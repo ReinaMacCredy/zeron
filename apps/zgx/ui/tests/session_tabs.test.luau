@@ -1065,3 +1065,17 @@ test("a chat's own agents fold into its mark on its tab and its row; another mak
 	expect(app:has("#sidebar-fan-a2")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
+
+test("a chat only its harness names, its agents at work: its tab leads with the harness's mark, not the project's tile", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 800)
+	app:frames(30)
+	app:command("harness_agents")
+	app:frames(10)
+	open(app, "Harness only")
+	expect(app:wait("#session-tab-h1-agents", { timeout_ms = 2000 })).to_be(true)
+	local lead = app:tree("#session-tab-h1-agents") :: string
+	expect(lead:find('text "A"', 1, true)).to_be_nil()
+	expect(select(2, lead:gsub("img", "")) >= 2).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

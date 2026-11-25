@@ -1416,6 +1416,30 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.start_a3",
+	title = "Fixture: a3 opens as the composer opens a chat it started",
+	run = function()
+		require("@app/screens/shell/route").open_session("a3", true)
+	end,
+}
+ui.command {
+	id = "harness_agents",
+	title = "Claude agents at work under a chat only its harness names",
+	run = function()
+		table.insert(model.chats, 1, {
+			id = "h1",
+			title = "Harness only",
+			project = "atlas",
+			device = "mac",
+			updated = NOW,
+			created = NOW - HOUR,
+			harness = "acp.factory-droid",
+			fan = { { key = "claude", mark = "claude", asking = false, count = 2 } },
+		})
+		publish()
+	end,
+}
+ui.command {
 	id = "arrive",
 	title = "A new session arrives",
 	run = function()

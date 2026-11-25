@@ -4148,7 +4148,9 @@
   "shell": {
     "split": {
       "add_left": "添加左侧分屏",
-      "add_right": "添加右侧分屏"
+      "add_right": "添加右侧分屏",
+      "left": "向左分屏",
+      "right": "向右分屏"
     },
     "sidebar": {
       "unknown_device": "未知设备",
@@ -4600,6 +4602,7 @@
     },
     "tabs": {
       "close": "关闭标签页",
+      "close_part": "关闭 {title}",
       "close_others": "关闭其他",
       "close_right": "关闭右侧",
       "close_left": "关闭左侧",

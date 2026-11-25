@@ -1350,7 +1350,7 @@ local function Composer(): Node
 			own_notice:set(nil)
 			store.creating(req)
 			store.open(chat_id)
-			route.open_session(chat_id)
+			route.open_session(chat_id, true)
 			sessions
 				.create({ id = chat_id, project = plan.project, branch = plan.branch, cloud = true, reach = reach:peek() })
 				:after(function(made: any)
@@ -1436,7 +1436,7 @@ local function Composer(): Node
 				-- chat's does.
 				own_notice:set(nil)
 				store.open(id)
-				route.open_session(id)
+				route.open_session(id, true)
 				store.send(req):after(function() end, function(_e: any) end)
 			end, function(e: any)
 				making = false
