@@ -32,6 +32,7 @@ local route = require("@app/screens/shell/route")
 local cloud = require("@account/cloud")
 local shared = require("@app/screens/chat/shared")
 local sessions = require("@account/sessions")
+local Roster = require("@app/screens/chat/roster")
 local cloud = require("@account/cloud")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local Compaction = require("@ds/compaction")
@@ -1950,6 +1951,13 @@ local function Composer(): Node
 				send(Outgoing.RESUME_PROMPT, { resume = true })
 			end,
 			limit = limit,
+			lead = ui.presence(function(): string?
+				local id = route.chat:get().session
+				local c = if id then Lanes.child_row(id) else nil
+				return if c and Roster.is_thread(c) then c.created_by else nil
+			end, function(owner: string): Node
+				return Lanes.OwnerLine { id = "thread-owner", chat = route.chat:peek().session :: string, owner = owner, words = "chat.lane_tab.opened_by", action = "common.back" }
+			end, { w_full = true, shrink = 0 }),
 			pills = Pills.Row {
 				bind = Pills.window_bind(),
 				tasks = asks.tasks,

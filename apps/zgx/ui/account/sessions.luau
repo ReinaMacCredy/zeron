@@ -217,6 +217,17 @@ function M.children(id: string?): { Child }
 	return (M.now:get().children or {})[id] or {}
 end
 
+function M.child(id: string): Child?
+	for _, list in M.now:get().children or {} do
+		for _, c in list do
+			if c.id == id then
+				return c
+			end
+		end
+	end
+	return nil
+end
+
 function M.archive(id: string)
 	ui.call("sessions.archive", id):after(function() end, quietly())
 end

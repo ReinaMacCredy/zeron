@@ -10,6 +10,7 @@ local status = require("@ds/status")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
+local Roster = require("@app/screens/chat/roster")
 local splits = require("@app/screens/shell/split")
 local frame = require("@app/screens/shell/frame")
 local art = require("@app/screens/shell/art")
@@ -61,6 +62,13 @@ local rows = splits.tree.steady(function(): { [string]: any }
 			settle = (c :: any).settle,
 			last_message = (c :: any).last_message,
 		}
+	end
+	for _, list in sessions.now:get().children or {} do
+		for _, c: any in list do
+			if Roster.is_thread(c) then
+				out[c.id] = { id = c.id, title = c.title, status = c.status, agent = c.agent, mark = c.mark, harness = c.harness, agent_icon = c.agent_icon, project = c.project, last_message = c.last_message }
+			end
+		end
 	end
 	return out
 end)

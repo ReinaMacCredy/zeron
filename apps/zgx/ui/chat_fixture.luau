@@ -1469,6 +1469,9 @@ local function seed_threads()
 	now.children = table.clone(now.children or {})
 	now.children.s1 = thread_children()
 	sessions.now:set(now)
+	-- (A thread s1 opened is a whole chat: it opens on the chat page.)
+	META["th-1"] = { title = "Write the release notes", project = "atlas", model = "opus", effort = "high", access = "full", plan = false }
+	TRANSCRIPTS["th-1"] = { { id = "th-1-m", role = "assistant", text = "Drafting the release notes from the merged commits." } }
 	TRANSCRIPTS.s1 = thread_transcript()
 	store.messages:set(thread_transcript())
 	local cat = table.clone(store.catalog:peek())

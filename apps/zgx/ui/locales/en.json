@@ -1484,13 +1484,14 @@
       },
       "heading": "{n} of {total} working",
       "subagents": "Subagents",
-      "previous": "Previous agents ({n})",
+      "previous": "Previous ({n})",
       "stop_all": "Stop all",
       "close": "Close",
       "kind": {
-        "agent": "Agent",
         "fork": "Fork",
-        "side_chat": "Side chat"
+        "side_chat": "Side chat",
+        "thread": "Thread",
+        "delegated": "Delegated"
       },
       "chip": {
         "thinking": "thinking",
@@ -4806,7 +4807,13 @@
       "open_in": "Open in {app}",
       "finder": "Finder",
       "commit": "Commit, push & PR",
-      "changes": "Changes"
+      "changes": "Changes",
+      "threads": "Threads",
+      "threads_running": "Threads · {n} running",
+      "opened_by": "Opened by",
+      "previous": "Previous agents",
+      "side_chats": "Side chats",
+      "show_more": "Show {n} more"
     },
     "init": {
       "couldnt_show": "{what} couldn't be shown",
@@ -4914,7 +4921,8 @@
       "subagent_of": "Subagent of {title}",
       "open_parent": "Open parent",
       "this_chat": "this chat",
-      "sidechat_of": "Sidechat of {title} · source transcript copied as reference-only context"
+      "sidechat_of": "Sidechat of {title} · source transcript copied as reference-only context",
+      "opened_by": "Opened by {title}"
     },
     "lanes": {
       "subagent": "Subagent",

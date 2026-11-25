@@ -348,6 +348,7 @@ export type Props = {
 	side_tab: any?,
 	pills: Node?,
 	panel: Node?,
+	lead: Node?,
 	-- How far the pill row's pills reach from its left, as laid out: it rises over the deck's folded pill only when they would meet it.
 	pills_reach: (() -> number)?,
 	-- How far the pill row stands raised, for the room the conversation keeps under it.
@@ -4354,6 +4355,7 @@ return ui.component(function(props: Props): Node
 		ui.column {
 			w_full = true,
 			y = risen(),
+			props.lead,
 			if props.notice
 				then notice_line(ui.computed(function(): Notice?
 					local n = (props.notice :: State<Notice?>):get()

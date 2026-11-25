@@ -832,6 +832,10 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("title", Value::from(title)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("project", opt(c["spaceId"].as_str())),
+        ("branch", opt(c["workTree"]["branch"].as_str().or(c["branch"].as_str()))),
+        ("cwd", opt(c["cwd"].as_str())),
+        ("work_path", opt(c["workTree"]["path"].as_str().filter(|_| !c["workTree"]["removed"].as_bool().unwrap_or(false)))),
+        ("live_branch", opt(live_branch(c))),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("errored", Value::Bool(with.errored)),
         ("updated", Value::from(updated as f64)),
@@ -3194,7 +3198,7 @@ mod tests {
               "config": { "harness": "codex", "model": "gpt-6.1" },
               "delegation": { "delegatedByChatId": "p", "status": "completed", "startedAt": "2026-11-01T10:05:00Z", "completedAt": "2026-11-01T10:07:03Z",
                               "route": { "source": "routed", "role": "builder" } } },
-            { "id": "th", "parentChatId": "p", "createdByChatId": "p", "title": "Notes", "deviceId": "d", "createdAt": "2026-11-01T10:08:00Z" },
+            { "id": "th", "parentChatId": "p", "createdByChatId": "p", "title": "Notes", "deviceId": "d", "createdAt": "2026-11-01T10:08:00Z", "cwd": "/w/p", "branch": "notes" },
         ]);
         let v = s.value();
         let kids = v.field("children").unwrap().field("p").unwrap().list();
@@ -3209,6 +3213,8 @@ mod tests {
         let th = kid("th");
         assert_eq!(th.field("created_by").map(crate::auth::text).as_deref(), Some("p"));
         assert!(matches!(th.field("delegated_by"), None | Some(zgx_script::Value::Nil)));
+        assert_eq!(th.field("cwd").map(crate::auth::text).as_deref(), Some("/w/p"));
+        assert_eq!(th.field("live_branch").map(crate::auth::text).as_deref(), Some("notes"));
     }
 
     /// Chats (a parent, two side chats, one working, one archived) and

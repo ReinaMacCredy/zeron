@@ -53,6 +53,7 @@
 -- move (`M.launched`).
 
 local sessions = require("@account/sessions")
+local Roster = require("@app/screens/chat/roster")
 local look = require("@app/screens/shell/project_look")
 
 local M = {}
@@ -344,7 +345,8 @@ local function chat_of(id: string?): sessions.Chat?
 			return c
 		end
 	end
-	return nil
+	local child = sessions.child(id)
+	return if Roster.is_thread(child) then child :: any else nil
 end
 local function project_of(id: string?): sessions.Project?
 	if not id or id == "none" then
@@ -548,6 +550,10 @@ ui.effect(function()
 				M.launched:set(true)
 				return
 			end
+		end
+		if Roster.is_thread(sessions.child(id)) then
+			M.launched:set(true)
+			return
 		end
 		local archived = false
 		for _, c in now.archived or {} do

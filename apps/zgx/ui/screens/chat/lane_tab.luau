@@ -282,6 +282,19 @@ local function pills_reach(slot: string): State<number>
 	return ui.state(`chat_lane_pills_reach_{slot}`, 0)
 end
 
+-- (Under the pill row, over the composer's box.)
+local function owners(chat: string, split: boolean?): Node
+	return ui.presence(function(): string?
+		if split then
+			return nil
+		end
+		local c = lanes.child_row(chat)
+		return if c and c.delegated_by then c.delegated_by else nil
+	end, function(owner: string): Node
+		return lanes.OwnerLine { id = "delegate-owner", chat = chat, owner = owner, words = "chat.lane_tab.subagent_of", action = "chat.lane_tab.open_parent" }
+	end, { w_full = true, shrink = 0 })
+end
+
 local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, step_effort: State<{ n: number, by: number }>, split: boolean?, focused: (() -> boolean)?, panel_key: string?, tab_id: string?, placeholder: string?): Node
 	local reach = pills_reach(tab_id or name)
 	local lifted = Dock.lift(tab_id or name)
@@ -1274,6 +1287,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_queue_remove = asks.on_queue_remove,
 		on_queue_reorder = asks.on_queue_reorder,
 		todos = asks.todos,
+		lead = owners(chat, split),
 		pills = Pills.Row {
 			id = `composer-pills-{chat}`,
 			keys = take_keys,
@@ -1334,71 +1348,6 @@ local function forking(chat: string): Node
 		end
 		return ds.EmptyState { icon = "git-branch", size = "sm", fill = true, title = ui.t("chat.lane_tab.forking") :: any }
 	end, { grow = 1, w_full = true })
-end
-
--- The shipping app's `delegate_owner_line`.
-local function owner_line(chat: string, owner: string): Node
-	local function title(): string
-		local p = Shared.chat_of(owner)
-		return if p then p.title else locale.s("chat.lane_tab.this_chat")
-	end
-	local c0 = lanes.child_row(chat)
-	local mark = if c0 then c0.mark or c0.agent else nil
-	return ui.row {
-		id = `delegate-owner-{chat}`,
-		w_full = true,
-		justify = "center",
-		items = "center",
-		gap = ui.raw(6, "side_chats.rs delegate_owner_line"),
-		py = ui.raw(4, "side_chats.rs delegate_owner_line"),
-		px = "$space.3",
-		text_size = ui.raw(11, "side_chats.rs delegate_owner_line"),
-		color = "$text.secondary",
-		selectable = false,
-		ui.div {
-			shrink = 0,
-			color = "$text.tertiary",
-			aria_hidden = true,
-			if mark then ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 12, bare = true } else ds.Icon { name = "bot", size = 12 },
-		},
-		ds.FadeText {
-			function(): string
-				return locale.s("chat.lane_tab.subagent_of", { title = title() })
-			end,
-			literal = true,
-			shrink = 1,
-			min_w = 0,
-		},
-		ui.button {
-			id = `delegate-owner-open-{chat}`,
-			label = locale.t("chat.lane_tab.open_parent"),
-			h = "auto" :: any,
-			p = 0,
-			bg = "#00000000",
-			hover = { bg = "#00000000", color = "$text.primary" },
-			active = { bg = "#00000000" },
-			color = "$text.primary",
-			cursor = "pointer",
-			shrink = 0,
-			on_click = function()
-				route.open_session(owner)
-			end,
-			ui.text { locale.t("chat.lane_tab.open_parent"), wrap = false, weight = "$font.weight.medium" },
-		},
-	}
-end
-
--- (Above the composer, in the dock: its measured height keeps the transcript clear.)
-local function owners(chat: string, split: boolean?): Node
-	return ui.presence(function(): string?
-		if split then
-			return nil
-		end
-		local c = lanes.child_row(chat)
-		return if c and c.delegated_by then c.delegated_by else nil
-	end, function(owner: string): Node
-		return owner_line(chat, owner)
-	end, { w_full = true, shrink = 0 })
 end
 
 -- A lane's composer's height as measured, by its slot.
@@ -1817,7 +1766,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = ui.column { w_full = true, owners(chat, split), composer(chat, view, `lane.{slot}`, focus, open_model, step_effort, data.split == true, if split then focused_now else nil, props.panel_key, slot, tab.placeholder) }, id = `lane-composer-{slot}` },
+					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, step_effort, data.split == true, if split then focused_now else nil, props.panel_key, slot, tab.placeholder), id = `lane-composer-{slot}` },
 				},
 			}
 			if zone then

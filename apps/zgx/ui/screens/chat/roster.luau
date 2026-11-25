@@ -8,6 +8,7 @@ export type Row = {
 	doc: string,
 	title: string,
 	tag: string?,
+	kind: string?,
 	mark: string?,
 	provider: string,
 	icon: string?,
@@ -29,6 +30,20 @@ local HARNESS_NAMES = { ["claude-code"] = "Claude Code", codex = "Codex", grok =
 
 local function name_of(harness: string?): string?
 	return if harness then HARNESS_NAMES[harness] or harness else nil
+end
+
+-- A thread another chat opened (create_thread): a whole chat, opened as one, though it's listed under its opener.
+function M.is_thread(c: any): boolean
+	return c ~= nil and c.kind == "agent" and c.created_by ~= nil and c.delegation == nil and c.child_kind == nil
+end
+
+local function kind_word(c: any): string?
+	if M.is_thread(c) then
+		return locale.s("ds.pills.kind.thread")
+	elseif c.kind == "side_chat" or c.kind == "fork" then
+		return locale.s(`ds.pills.kind.{c.kind}`)
+	end
+	return nil
 end
 
 local function spawn_row(sub: any, depth: number, input: any): Row?
@@ -128,6 +143,7 @@ function M.runs(input: any): { agents: { Row }, children: { Row }, listed: { Row
 					doc = c.id,
 					title = c.title,
 					tag = c.model or name_of(c.harness),
+					kind = locale.s("ds.pills.kind.delegated"),
 					mark = c.mark or c.agent,
 					provider = c.mark or c.agent or c.harness or "agent",
 					icon = c.agent_icon,
@@ -148,7 +164,8 @@ function M.runs(input: any): { agents: { Row }, children: { Row }, listed: { Row
 				chat = input.chat,
 				doc = c.id,
 				title = c.title,
-				tag = locale.s(`ds.pills.kind.{c.kind or "agent"}`),
+				tag = c.model or name_of(c.harness),
+				kind = kind_word(c),
 				mark = c.mark or c.agent,
 				provider = c.mark or c.agent or c.harness or "agent",
 				icon = c.agent_icon,

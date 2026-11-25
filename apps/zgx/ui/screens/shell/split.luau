@@ -1220,6 +1220,10 @@ function M.chat(id: string): any
 				end
 			end
 		end
+		local child = sessions.child(id)
+		if child then
+			return { title = child.title, agent = child.agent }
+		end
 		return { title = "", agent = nil }
 	end)
 end

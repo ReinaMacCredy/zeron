@@ -1484,13 +1484,14 @@
       },
       "heading": "{total} 个中 {n} 个运行中",
       "subagents": "子代理",
-      "previous": "之前的代理（{n}）",
+      "previous": "之前的（{n}）",
       "stop_all": "全部停止",
       "close": "关闭",
       "kind": {
-        "agent": "代理",
         "fork": "分支",
-        "side_chat": "侧边聊天"
+        "side_chat": "侧边聊天",
+        "thread": "线程",
+        "delegated": "已委派"
       },
       "chip": {
         "thinking": "思考",
@@ -4806,7 +4807,13 @@
       "open_in": "在{app}中打开",
       "finder": "访达",
       "commit": "提交、推送并创建 PR",
-      "changes": "更改"
+      "changes": "更改",
+      "threads": "线程",
+      "threads_running": "线程 · {n} 个运行中",
+      "opened_by": "打开者",
+      "previous": "之前的代理",
+      "side_chats": "侧边聊天",
+      "show_more": "再显示 {n} 个"
     },
     "init": {
       "couldnt_show": "无法显示{what}",
@@ -4914,7 +4921,8 @@
       "subagent_of": "{title} 的子智能体",
       "open_parent": "打开父线程",
       "this_chat": "此对话",
-      "sidechat_of": "{title} 的侧边对话 · 源对话已复制为仅供参考的上下文"
+      "sidechat_of": "{title} 的侧边对话 · 源对话已复制为仅供参考的上下文",
+      "opened_by": "由 {title} 打开"
     },
     "lanes": {
       "subagent": "子智能体",

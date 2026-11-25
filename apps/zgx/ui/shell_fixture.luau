@@ -1415,6 +1415,21 @@ ui.command {
 		publish()
 	end,
 }
+-- A thread Tidy the tests opened (create_thread), at work, and opened as a chat of its own.
+ui.command {
+	id = "fixture.thread_opened",
+	title = "Fixture: Tidy the tests opened a thread, shown on its own",
+	run = function()
+		local kids = (model :: any).children or {}
+		kids.a3 = kids.a3 or {}
+		table.insert(kids.a3, { id = "th1", parent = "a3", title = "Telemetry opt-out toggle", device = "mac", status = "working", updated = NOW - 5, created = NOW - 1213, kind = "agent", created_by = "a3", agent = "claude", mark = "claude", harness = "claude-code", model = "opus" })
+		;(model :: any).children = kids
+		publish()
+		local route = require("@app/screens/shell/route")
+		route.open_session("a3")
+		route.open_session("th1")
+	end,
+}
 ui.command {
 	id = "fixture.start_a3",
 	title = "Fixture: a3 opens as the composer opens a chat it started",

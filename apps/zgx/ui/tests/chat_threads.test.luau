@@ -15,14 +15,17 @@ local function calls(app: any): string
 	return app:state("calls") or ""
 end
 
-test("threads: Started thread names the thread as it's listed, and Open opens it in this chat's panel", function()
+test("threads: Started thread names the thread as it's listed, and Open opens it as a chat of its own, not in this chat's panel", function()
 	local app = open()
 	local tree = app:tree("#transcript")
 	expect(tree).to_contain("Started thread")
 	expect(tree).to_contain("Write the release notes")
+	local _, lanes_before = string.gsub(calls(app), ",lane:s1:side_chat:th%-1", "")
 	app:click('role:button "Open thread Write the release notes"')
 	app:frames(10)
-	expect(calls(app)).to_contain("lane:s1:side_chat:th-1")
+	expect(calls(app)).to_contain("open:th-1")
+	local _, lanes_after = string.gsub(calls(app), ",lane:s1:side_chat:th%-1", "")
+	expect(lanes_after).to_be(lanes_before)
 end)
 
 test("threads: a delegate says its harness, role and model, route, and how it stands in words", function()
@@ -132,14 +135,15 @@ test("threads: an open tab gives its card the open state; another's isn't", func
 	expect(app:count(".thread-card-open")).to_be(2)
 end)
 
-test("threads: a child opened from a row leaves the chat where it was; another chat opened, coming back finds its draft", function()
+test("threads: a thread opened from a row moves to it; another chat opened, coming back finds its draft", function()
 	local app = open()
 	app:type('role:textbox "Message"', "half a thought")
 	app:frames(10)
 	app:click('role:button "Open thread Write the release notes"')
 	app:frames(20)
-	expect(calls(app)).to_contain("lane:s1:side_chat:th-1")
-	expect(string.find(calls(app), "open:s2", 1, true)).to_be(nil)
+	expect(calls(app)).to_contain("open:th-1")
+	app:command("go_s1")
+	app:frames(30)
 	expect(app:text('role:textbox "Message"')).to_be("half a thought")
 	-- (Back steps the route as this does: tests/swipe.)
 	app:click('role:button "Message to Short chat"')

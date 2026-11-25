@@ -178,16 +178,19 @@ end }
 ui.command { id = "thread_fan", title = "What the thread's agents' pill shows", run = function()
 	local Pills = require("@app/screens/chat/pills")
 	local Roster = require("@app/screens/chat/roster")
-	local view = lanes.view("tab1")
+	local subs = {}
+	for i, part in { "accounts", "cloud", "updates", "misc" } do
+		table.insert(subs, { ref = `side-t--sub--{i}`, call = `call-{i}`, title = `Audit: {part}`, status = "running", model = "sonnet", at = NOW - 30 })
+	end
 	local runs = Pills.runs_of({
 		id = function(): string?
 			return "side-t"
 		end,
 		session = function(): any
-			return view.session:peek()
+			return { id = "side-t", harness = "claude-code" }
 		end,
 		subs = function(): { any }
-			return view.subagents:peek()
+			return subs
 		end,
 	}):peek()
 	local out = {}
