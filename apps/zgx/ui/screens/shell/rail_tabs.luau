@@ -63,7 +63,7 @@ local tops = ui.computed(function(): { [string]: number }
 	local y = 0
 	local rest = rest:get()
 	for _, key in all:get() do
-		local n = #marks_of(key)
+		local n = if M.hidden:get() then 1 else #marks_of(key)
 		local rule = if #held:get() > 0 and rest[1] == key then 9 else 0
 		out[key] = y + rule
 		y += rule + (if n <= 1 then CELL else n * PANE + (n - 1) + 2) + GAP
@@ -222,7 +222,12 @@ local function menu_cell(key: string): Node
 			return tabs.menu_items(key)
 		end,
 		ui.presence(function(): string
-			return table.concat(marks_of(key), "\0")
+			local ids = marks_of(key)
+			if M.hidden:get() and #ids > 1 then
+				local face = tabs.face(key)
+				return if table.find(ids, face) then face else ids[1]
+			end
+			return table.concat(ids, "\0")
 		end, function(which: string): Node
 			local ids = string.split(which, "\0")
 			if which == "" then
