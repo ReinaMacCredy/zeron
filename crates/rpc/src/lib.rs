@@ -344,6 +344,8 @@ pub mod methods {
     /// (the background engine's; this device's app only).
     pub const GET_BACKGROUND_SETTINGS: &str = "GetBackgroundSettings";
     pub const SET_BACKGROUND_SETTINGS: &str = "SetBackgroundSettings";
+    pub const GET_PRIVACY_SETTINGS: &str = "GetPrivacySettings";
+    pub const SET_PRIVACY_SETTINGS: &str = "SetPrivacySettings";
     /// A quitting app asks what's still working: `{ keepRunning, working }`.
     pub const QUIT_CHECK: &str = "QuitCheck";
     /// The app quits with the setting off: the engine stops once nothing is
@@ -1023,6 +1025,8 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            | methods::GET_PRIVACY_SETTINGS
+            | methods::SET_PRIVACY_SETTINGS
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.

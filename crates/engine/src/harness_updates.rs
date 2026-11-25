@@ -977,9 +977,13 @@ impl HarnessUpdateCoordinator {
             let mut retry = FIRST_RETRY;
             'checks: loop {
                 // Shutdown must not wait out slow probes or registry requests.
-                let snapshot = tokio::select! {
-                    _ = coordinator.inner.shutdown.cancelled() => break,
-                    snapshot = coordinator.check_all() => snapshot,
+                let snapshot = if coordinator.checks_on_a_timer() {
+                    tokio::select! {
+                        _ = coordinator.inner.shutdown.cancelled() => break,
+                        snapshot = coordinator.check_all() => snapshot,
+                    }
+                } else {
+                    coordinator.snapshot()
                 };
                 let failed = snapshot
                     .iter()
@@ -1004,6 +1008,9 @@ impl HarnessUpdateCoordinator {
                     if tokio::time::Instant::now() >= next_check {
                         break;
                     }
+                    if !coordinator.checks_on_a_timer() {
+                        continue;
+                    }
                     tokio::select! {
                         _ = coordinator.inner.shutdown.cancelled() => break 'checks,
                         _ = coordinator.recheck_changed_binaries() => {}
@@ -1016,7 +1023,7 @@ impl HarnessUpdateCoordinator {
     /// [`Self::recheck_changed_binaries`] in the background: a status view
     /// just opened, and a row stale since an outside update would show now.
     pub fn recheck_changed_binaries_soon(&self) {
-        if tokio::runtime::Handle::try_current().is_err() {
+        if tokio::runtime::Handle::try_current().is_err() || !self.checks_on_a_timer() {
             return;
         }
         let coordinator = self.clone();
@@ -1107,6 +1114,10 @@ impl HarnessUpdateCoordinator {
         self.inner.status_tx.send_replace(snapshot);
     }
 
+    fn checks_on_a_timer(&self) -> bool {
+        crate::privacy::load(&self.inner.data_dir).update_checks
+    }
+
     pub fn watch(&self) -> watch::Receiver<Vec<HarnessUpdateStatus>> {
         self.inner.status_tx.subscribe()
     }
@@ -1159,6 +1170,9 @@ impl HarnessUpdateCoordinator {
     /// Fetch the published policy when it is due. A missing file (404) is an
     /// empty policy; any other failure keeps the one in force.
     async fn refresh_compatibility(&self) {
+        if !crate::privacy::load(&self.inner.data_dir).catalogs {
+            return;
+        }
         let _refreshing = self.inner.compatibility_refresh.lock().await;
         let url = {
             let state = lock(&self.inner.compatibility);
@@ -5867,6 +5881,54 @@ esac
         assert!(!temp.path().join("updated").exists());
         coordinator.shutdown().await;
         restarted.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn with_update_checks_off_the_timer_checks_nothing() {
+        for on in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let settings = crate::privacy::PrivacySettings {
+                update_checks: on,
+                ..Default::default()
+            };
+            crate::privacy::save(temp.path(), &settings).unwrap();
+            let coordinator =
+                super::HarnessUpdateCoordinator::new(temp.path(), grok_fixture(temp.path()));
+            coordinator.start();
+            let mut checked = false;
+            for _ in 0..100 {
+                checked = coordinator.status(HarnessId::Grok).installed_version.is_some();
+                if checked {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            assert_eq!(checked, on, "update checks {on}");
+            coordinator.shutdown().await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn with_catalogs_off_the_compatibility_feed_is_never_fetched() {
+        let temp = tempfile::tempdir().unwrap();
+        let (url, hits) = policy_server(Some(r#"{"policies":[]}"#)).await;
+        let off = crate::privacy::PrivacySettings {
+            catalogs: false,
+            ..Default::default()
+        };
+        crate::privacy::save(temp.path(), &off).unwrap();
+        let coordinator =
+            super::HarnessUpdateCoordinator::new(temp.path(), grok_fixture(temp.path()));
+        coordinator.set_compatibility_feed(url);
+        coordinator.check_one(HarnessId::Grok).await.unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        crate::privacy::save(temp.path(), &crate::privacy::PrivacySettings::default()).unwrap();
+        coordinator.check_one(HarnessId::Grok).await.unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        coordinator.shutdown().await;
     }
 
     #[cfg(unix)]

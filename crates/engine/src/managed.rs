@@ -123,6 +123,14 @@ impl RpcService for ManagedRpc {
                     .map_err(|err| RpcError::Failed(format!("couldn't save: {err}")))?;
                 RpcReply::value(&settings)
             }
+            methods::GET_PRIVACY_SETTINGS => RpcReply::value(&crate::privacy::load(&self.data_dir)),
+            methods::SET_PRIVACY_SETTINGS => {
+                let settings: crate::privacy::PrivacySettings = serde_json::from_value(params)
+                    .map_err(|err| RpcError::BadParams(err.to_string()))?;
+                crate::privacy::save(&self.data_dir, &settings)
+                    .map_err(|err| RpcError::Failed(format!("couldn't save: {err}")))?;
+                RpcReply::value(&settings)
+            }
             methods::QUIT_CHECK => {
                 let working = match self.sessions().await {
                     Some(sessions) => sessions.chats_with_work().len(),

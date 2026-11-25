@@ -406,6 +406,7 @@ struct State {
 /// The engine's copy of the hosted list: read from disk once, refreshed in
 /// the background, applied to every catalog the engine lists.
 pub struct HostedModels {
+    data_dir: PathBuf,
     path: PathBuf,
     url: Option<String>,
     client: Option<reqwest::Client>,
@@ -472,6 +473,7 @@ impl HostedModels {
                 .ok()
         });
         Arc::new(Self {
+            data_dir: data_dir.to_path_buf(),
             path,
             url,
             client,
@@ -522,6 +524,7 @@ impl HostedModels {
             if state.fetching
                 || now < state.retry_at
                 || now.saturating_sub(state.fetched_at) < TTL.as_secs()
+                || !crate::privacy::load(&self.data_dir).catalogs
             {
                 return;
             }

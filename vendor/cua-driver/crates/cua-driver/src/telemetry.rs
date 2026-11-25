@@ -1,7 +1,7 @@
 //! Content-free product telemetry for Cua Driver.
 //!
-//! Routine telemetry is enabled by default, with precedence
-//! `environment override -> persisted preference -> enabled`. Disabling
+//! Routine telemetry is disabled by default, with precedence
+//! `environment override -> persisted preference -> disabled`. Disabling
 //! telemetry stops every request while retaining the local installation ID.
 //! Normal uninstall also retains telemetry state; `telemetry reset-id` and
 //! `uninstall --purge` are the explicit identity-erasure paths.
@@ -223,7 +223,7 @@ fn effective_enabled() -> (bool, &'static str) {
     if let Some(value) = persisted_enabled() {
         return (value, "persisted");
     }
-    (true, "default")
+    (false, "default")
 }
 
 pub fn status() -> TelemetryStatus {
@@ -2640,6 +2640,7 @@ mod tests {
             std::env::remove_var(ENV_TELEMETRY_ENABLED);
             std::env::remove_var(ENV_TELEMETRY_ENABLED_COMPAT);
         }
+        set_enabled(true).unwrap();
         let result = test(&root);
         let _ = std::fs::remove_dir_all(&root);
         unsafe {
@@ -2873,7 +2874,8 @@ mod tests {
     fn precedence_is_environment_then_persisted_then_default() {
         let _guard = ENV_LOCK.lock().unwrap();
         with_isolated_home(|_| {
-            assert_eq!(effective_enabled(), (true, "default"));
+            std::fs::remove_file(config_path().unwrap()).unwrap();
+            assert_eq!(effective_enabled(), (false, "default"));
             set_enabled(false).unwrap();
             assert_eq!(effective_enabled(), (false, "persisted"));
             unsafe {

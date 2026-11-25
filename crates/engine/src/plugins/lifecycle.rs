@@ -571,6 +571,11 @@ impl Plugins {
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 let plugins = Plugins { inner };
+                if !crate::privacy::load(&plugins.inner.data_dir).update_checks {
+                    drop(plugins);
+                    tokio::time::sleep(CHECK_EVERY).await;
+                    continue;
+                }
                 let checked = plugins.check_updates(None).await;
                 if let Some(n) = checked["updates"].as_array().map(Vec::len).filter(|n| *n > 0) {
                     tracing::info!(updates = n, "plugins: updates found");

@@ -1891,6 +1891,28 @@
         "description": "保持登录，但此设备的对话、对话列表和项目不会同步到 Zeron 的服务器。你的其他设备看不到它们，此设备也看不到其他设备的。切换时 Zeron 会重启其引擎。",
         "terms": "同步 本地 离线 隐私 服务器 云端 上传 对话 记录 设备 sync synced local only offline private privacy server cloud upload chats transcripts devices"
       },
+      "sends": {
+        "label": "Zeron 自动发送的内容",
+        "description": "Zeron 及其代理在你未要求时发出的请求。每项默认开启，直到你关闭。",
+        "count": "已开启 {on}/{total}",
+        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
+        "usage_checks": {
+          "label": "自动检查代理用量",
+          "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此 Mac 上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
+        },
+        "update_checks": {
+          "label": "检查代理和插件更新",
+          "description": "每 6 小时向 npm、GitHub、Homebrew 和各代理的开发方查询新版本，并向 GitHub 查询插件更新。关闭后：仅在你手动检查时查询。不影响 Zeron 自身的更新。"
+        },
+        "catalogs": {
+          "label": "下载模型列表和价格",
+          "description": "来自 Zeron 服务器的模型列表、来自 models.dev 的价格，以及 Zeron 支持的代理版本。关闭后：Zeron 使用已有的副本，且无法提醒不受支持的代理版本。"
+        },
+        "agent_telemetry": {
+          "label": "允许代理发送自己的遥测",
+          "description": "关闭后：Zeron 启动的每个代理都会带上 DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING 和 DO_NOT_TRACK，Codex 的 analytics 也会关闭。Claude Code 和 Codex 会遵守这些设置；其他代理可能仍会发送自己的数据。在每个代理启动时生效。"
+        }
+      },
       "links_in": {
         "external": "默认浏览器。",
         "tab": "对话旁边的浏览器标签页。"

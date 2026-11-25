@@ -78,6 +78,7 @@ pub mod mcp_servers;
 mod hosted_models;
 mod model_catalogs;
 mod model_prices;
+pub mod privacy;
 pub mod playbooks;
 pub mod predictions;
 pub mod model_publish;
@@ -620,6 +621,7 @@ impl EngineCore {
         acp_registry::start(data_dir, &registry);
         let harness_updates =
             harness_updates::HarnessUpdateCoordinator::new(data_dir, registry.clone());
+        privacy::apply(&privacy::load(data_dir));
         harness_updates.start();
         model_prices::start(data_dir);
         sessions.set_titles(TitleGenerator::new(

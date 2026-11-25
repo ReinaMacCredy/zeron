@@ -130,6 +130,7 @@ local engine: { [string]: any } = {
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
+	GetPrivacySettings = { agentTelemetry = true, catalogs = true, usageChecks = true, updateChecks = true },
 	-- (Settings → Compaction: the engine's defaults.)
 	GetCompactionSettings = {
 		enabled = true,
@@ -387,7 +388,7 @@ local answers: { [string]: (arg: any) -> any } = {
 				local w = table.clone(engine[get])
 				w.settings = arg.params
 				engine[get] = w
-			elseif m == "SetTitleSettings" or m == "SetBackgroundSettings" then
+			elseif m == "SetTitleSettings" or m == "SetBackgroundSettings" or m == "SetPrivacySettings" then
 				engine[get] = arg.params
 			elseif m == "SetToolSettings" then
 				engine[get] = { settings = arg.params, disabled = {} }
