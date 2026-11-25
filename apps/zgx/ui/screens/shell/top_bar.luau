@@ -10,6 +10,7 @@ local art = require("@app/screens/shell/art")
 local M = {}
 
 local CONTROL, GAP, PAST_NAV, PAST_EDGE = 24, 2, 20, 8
+local PAST_TOGGLE = 2
 
 -- (Read by what's beside it, which a `motion.tween` binding can't be.)
 local function sliding(key: string, to: () -> number): State<number>
@@ -48,8 +49,15 @@ local function page_edge(): number
 	return art.page_left:get()
 end
 
+-- (The sidebar away, Back stands as far in from the cove's wall as the notch's wall stands past New tab.)
 function M.nav_left(closed_up: number): number
-	return math.max(closed_up, page_edge() + PAST_EDGE)
+	return math.max(closed_up + (1 - reveal:get()) * (PAST_NAV - PAST_TOGGLE), page_edge() + PAST_EDGE)
+end
+
+function M.cove(): (number, number)
+	local left = art.card_left:get()
+	local wall = ds.TitleBar.nav_base() - PAST_TOGGLE
+	return left, left + math.max(wall - left, 0) * (1 - reveal:get())
 end
 
 function M.options_x(): number
