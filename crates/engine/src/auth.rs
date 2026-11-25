@@ -516,7 +516,7 @@ impl Auth {
     /// dev auth mode forces dev mode even when a client id is configured (matching the
     /// edge's "bearer = user id" verification).
     pub async fn detect(mut config: AuthConfig) -> Self {
-        if config.workos_client_id.is_some() {
+        if config.workos_client_id.is_some() && crate::privacy::load(&config.data_dir).catalogs {
             #[derive(Deserialize)]
             struct Health {
                 auth: Option<String>,

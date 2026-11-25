@@ -9,6 +9,8 @@ Modified by Synara's `apps/desktop/patches/cua-driver/0001-synara-native.patch`
 native revision 39), applied at the repository root with `git apply -p1`.
 Synara is MIT, Copyright (c) 2026 T3 Tools Inc. and Copyright (c) 2026
 Emanuele Di Pietro. The patch text and the upstream tree are not otherwise
-changed.
+changed, except that Zeron turns telemetry off by default
+(`crates/cua-driver/src/telemetry.rs`, `effective_enabled`): reapply that
+after any re-vendor.
 
 Build with `scripts/build-cua-driver.sh`; the pinned toolchain is 1.97.1.

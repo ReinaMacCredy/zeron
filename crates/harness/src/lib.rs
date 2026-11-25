@@ -793,7 +793,7 @@ pub fn installed_cli(exe: &str) -> Option<(std::path::PathBuf, Option<semver::Ve
 /// CLIs such as Homebrew's `gh` without changing the daemon's own environment.
 pub fn compose_login_shell_path(cmd: &mut tokio::process::Command) {
     compose_path(cmd.as_std_mut(), std::iter::empty());
-    apply_login_shell_env(cmd.as_std_mut());
+    apply_child_env(cmd.as_std_mut());
 }
 
 /// The user's own PATH (the login shell's, with this process's) and the
@@ -803,7 +803,7 @@ pub fn compose_login_shell_path(cmd: &mut tokio::process::Command) {
 /// shell's own `/bin` must not shadow the user's toolchain).
 pub fn compose_user_path(cmd: &mut process::Command) {
     compose_path(cmd.as_std_mut(), std::iter::empty());
-    apply_login_shell_env(cmd.as_std_mut());
+    apply_child_env(cmd.as_std_mut());
 }
 
 /// Compose the child's PATH: the resolved executable's directory first, then
@@ -832,7 +832,7 @@ fn compose_child_path_with(
             .into_iter()
             .chain(exe.parent().filter(|d| !d.as_os_str().is_empty())),
     );
-    apply_login_shell_env(cmd);
+    apply_child_env(cmd);
 }
 
 // A lock, not a OnceLock: a second engine in the same process must be able to replace it.
@@ -869,7 +869,7 @@ pub fn compose_child_path_ahead(
             .map(std::path::PathBuf::as_path)
             .chain(exe.parent().filter(|d| !d.as_os_str().is_empty())),
     );
-    apply_login_shell_env(cmd.as_std_mut());
+    apply_child_env(cmd.as_std_mut());
 }
 
 /// Apply the host-resolved run environment ([`RunRequest::env`] — credential
@@ -985,6 +985,39 @@ fn child_path_entries(
         !key.is_empty() && seen.insert(key)
     });
     paths
+}
+
+static AGENT_TELEMETRY_OFF: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+const TELEMETRY_OFF_ENV: [(&str, &str); 3] = [
+    ("DISABLE_TELEMETRY", "1"),
+    ("DISABLE_ERROR_REPORTING", "1"),
+    ("DO_NOT_TRACK", "1"),
+];
+
+pub fn set_agent_telemetry(allowed: bool) {
+    AGENT_TELEMETRY_OFF.store(!allowed, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn agent_telemetry_off() -> bool {
+    AGENT_TELEMETRY_OFF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn apply_child_env(cmd: &mut std::process::Command) {
+    apply_login_shell_env(cmd);
+    if agent_telemetry_off() {
+        apply_telemetry_off_env(cmd);
+    }
+}
+
+fn apply_telemetry_off_env(cmd: &mut std::process::Command) {
+    let explicit: Vec<std::ffi::OsString> = cmd.get_envs().map(|(k, _)| k.to_owned()).collect();
+    for (key, value) in TELEMETRY_OFF_ENV {
+        if !explicit.iter().any(|k| k == key) {
+            cmd.env(key, value);
+        }
+    }
 }
 
 /// Login-shell variables (TLS trust, SSH agent, locale) the child lacks:
@@ -1643,6 +1676,28 @@ mod path_tests {
             paths,
             [r"C:\Users\a\AppData\Roaming\npm", r"C:\nvm4w\nodejs"].map(PathBuf::from)
         );
+    }
+}
+
+#[cfg(test)]
+mod telemetry_env_tests {
+    #[test]
+    fn telemetry_off_sets_each_switch_but_keeps_what_the_driver_set() {
+        let mut cmd = std::process::Command::new("true");
+        cmd.env("DO_NOT_TRACK", "0");
+        super::apply_telemetry_off_env(&mut cmd);
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(envs.contains(&("DISABLE_TELEMETRY".into(), Some("1".into()))));
+        assert!(envs.contains(&("DISABLE_ERROR_REPORTING".into(), Some("1".into()))));
+        assert!(envs.contains(&("DO_NOT_TRACK".into(), Some("0".into()))));
     }
 }
 

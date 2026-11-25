@@ -1022,6 +1022,7 @@ impl AgentAccounts {
         let (account_key, profile) = match cached {
             Some(IdentityLookup::Known(key, profile)) => (key, profile),
             Some(IdentityLookup::Failed(at)) if at.elapsed() < IDENTITY_RETRY => return None,
+            _ if self.quiet() => return None,
             _ => {
                 let known = match upstream {
                     Upstream::Anthropic => match str_field(entry, "access") {

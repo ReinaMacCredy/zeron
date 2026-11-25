@@ -43,6 +43,7 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "predictions", title = ui.t("settings.predictions.show"), section = ui.t("settings.predictions.title"), terms = ui.t("settings.predictions.terms") },
 	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
+	{ key = "sends", title = ui.t("settings.general.sends.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.sends.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
@@ -101,6 +102,16 @@ local function set_keep_local(on: boolean)
 	end)
 end
 
+type Privacy = { agentTelemetry: boolean, catalogs: boolean, usageChecks: boolean, updateChecks: boolean }
+local privacy = ui.state("settings_privacy", nil :: Privacy?)
+local privacy_open = ui.state("settings_privacy_open", false)
+local SENDS = {
+	{ key = "usageChecks", name = "usage_checks" },
+	{ key = "updateChecks", name = "update_checks" },
+	{ key = "catalogs", name = "catalogs" },
+	{ key = "agentTelemetry", name = "agent_telemetry" },
+}
+
 local function load_all()
 	host.call("account.keeps_chats_local"):after(function(on: any)
 		keep_local:set(on == true)
@@ -109,6 +120,7 @@ local function load_all()
 	load("worktrees", "GetWorktreeSettings", worktrees)
 	load("titles", "GetTitleSettings", titles)
 	load("background", "GetBackgroundSettings", background)
+	load("privacy", "GetPrivacySettings", privacy)
 end
 
 -- A change to the engine's: shown now, back as it was if refused.
@@ -240,6 +252,56 @@ local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
+local function sends_switch(key: string, name: string): Node
+	local label = ui.t(`settings.general.sends.{name}.label`)
+	return ds.Settings.Row {
+		label = label,
+		description = ui.t(`settings.general.sends.{name}.description`),
+		control = engine_switch(label, function(): boolean?
+			local p = privacy:get()
+			return if p then (p :: any)[key] ~= false else nil
+		end, function(on: boolean)
+			local next = table.clone((privacy:peek() or {}) :: any)
+			next[key] = on
+			change("privacy", privacy, next, "SetPrivacySettings", next)
+		end),
+	}
+end
+
+local function sends_rows(): Node
+	local details: any = { w_full = true }
+	for _, s in SENDS do
+		table.insert(details, ds.Settings.Rule())
+		table.insert(details, sends_switch(s.key, s.name))
+	end
+	return ui.column {
+		w_full = true,
+		row("sends", {
+			label = ui.t("settings.general.sends.label"),
+			description = ui.t("settings.general.sends.description"),
+			value = function(): string
+				local p = privacy:get()
+				if not p then
+					return ""
+				end
+				local on = 0
+				for _, s in SENDS do
+					if (p :: any)[s.key] ~= false then
+						on += 1
+					end
+				end
+				return ui.t("settings.general.sends.count", { on = on, total = #SENDS }):get()
+			end,
+			on_click = function()
+				privacy_open:set(not privacy_open:peek())
+			end,
+		}),
+		ui.show(function(): boolean
+			return privacy_open:get()
+		end, ui.column(details)),
+	}
+end
+
 local function thread_naming_row(): Node
 	return row("thread_naming", {
 		label = ui.t("settings.general.thread_naming.label"),
@@ -367,6 +429,7 @@ function M.view(): Node
 						return keep_local:get()
 					end, set_keep_local),
 				}),
+				sends_rows(),
 			},
 		},
 		ds.Settings.Section {

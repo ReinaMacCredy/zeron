@@ -123,6 +123,8 @@ const ENGINE_METHODS: &[&str] = &[
     // "Keep Zeron running after you quit" (src/quit_prompt.rs).
     "GetBackgroundSettings",
     "SetBackgroundSettings",
+    "GetPrivacySettings",
+    "SetPrivacySettings",
     // Whether this window has the keys: banners set to "only when in the
     // background" hold while it does.
     "SetViewportFocus",

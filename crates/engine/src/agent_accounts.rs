@@ -921,6 +921,7 @@ struct Inner {
     /// list; a failed lookup waits [`IDENTITY_RETRY`] before the next. See
     /// [`stores`].
     identities: Mutex<HashMap<String, IdentityLookup>>,
+    quiet: std::sync::atomic::AtomicBool,
     /// Test seam: fixed CLI binaries per agent instead of PATH resolution.
     cli_overrides: Mutex<HashMap<HarnessId, PathBuf>>,
     instance_launch: Option<zeron_harness::LaunchOverrides>,
@@ -1043,6 +1044,7 @@ impl AgentAccounts {
                 claude_credentials: Mutex::new(None),
                 callback_routes,
                 identities: Mutex::new(HashMap::new()),
+                quiet: std::sync::atomic::AtomicBool::new(false),
                 cli_overrides: Mutex::new(HashMap::new()),
                 instance_launch,
                 instances: Mutex::new(HashMap::new()),
@@ -1238,6 +1240,21 @@ impl AgentAccounts {
         let _ops = self.inner.ops.lock().await;
         let listed = self.list_locked(force_usage).await;
         self.published(listed)
+    }
+
+    pub async fn list_quietly(&self) -> Result<AgentAccountsSnapshot, EngineError> {
+        if let Some(last) = self.inner.snapshots.borrow().clone() {
+            return Ok(last);
+        }
+        let _ops = self.inner.ops.lock().await;
+        self.inner.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
+        let listed = self.list_locked(false).await;
+        self.inner.quiet.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.published(listed)
+    }
+
+    fn quiet(&self) -> bool {
+        self.inner.quiet.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Caller holds [`Inner::ops`].
@@ -4080,6 +4097,7 @@ impl AgentAccounts {
         match cached {
             Some(IdentityLookup::Known(_, profile)) => return Some(profile.email),
             Some(IdentityLookup::Failed(at)) if at.elapsed() < IDENTITY_RETRY => return None,
+            _ if self.quiet() => return None,
             _ => {}
         }
         let email = self.google_email(token).await;
@@ -8205,6 +8223,27 @@ mod login_tests {
             )
             .unwrap();
         assert_eq!(slot.credentials["claudeAiOauth"]["refreshToken"], "rt");
+    }
+
+    #[tokio::test]
+    async fn a_quiet_list_asks_no_provider_and_a_forced_one_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (usage_url, probes) = fixed_server("200 OK", "{}").await;
+        let endpoints = ProbeEndpoints {
+            claude_usage: usage_url,
+            ..Default::default()
+        };
+        let accounts =
+            AgentAccounts::with_endpoints(config(tmp.path()), endpoints, Default::default());
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+
+        let quiet = accounts.list_quietly().await.unwrap();
+        assert!(quiet.accounts.iter().any(|a| a.harness == HarnessId::ClaudeCode));
+        accounts.list_quietly().await.unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        accounts.list(true).await.unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

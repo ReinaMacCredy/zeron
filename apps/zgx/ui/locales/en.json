@@ -1891,6 +1891,28 @@
         "description": "Stay signed in, but this device's chats, chat list and projects aren't synced to Zeron's servers. Your other devices won't see them, and this one won't see theirs. Zeron restarts its engine to switch.",
         "terms": "sync synced local only offline private privacy server cloud upload chats transcripts devices"
       },
+      "sends": {
+        "label": "What Zeron sends on its own",
+        "description": "Requests Zeron and its agents make without you asking. Each stays on until you turn it off.",
+        "count": "{on} of {total} on",
+        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
+        "usage_checks": {
+          "label": "Check agent usage automatically",
+          "description": "Asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns, with the logins your agents keep on this Mac. Off: only when you open the account picker."
+        },
+        "update_checks": {
+          "label": "Check for agent and plugin updates",
+          "description": "Asks npm, GitHub, Homebrew and each agent's maker for new versions every 6 hours, and GitHub for plugin updates. Off: only when you check yourself. Zeron's own updates aren't affected."
+        },
+        "catalogs": {
+          "label": "Download model lists and prices",
+          "description": "Model lists from Zeron's server, prices from models.dev, and which agent versions Zeron works with. Off: Zeron uses the copies it has and can't warn about an agent version it doesn't support."
+        },
+        "agent_telemetry": {
+          "label": "Let agents send their own telemetry",
+          "description": "Off: Claude Code, Codex and the other agents start with their telemetry and error reports turned off (DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING, DO_NOT_TRACK; Codex's analytics). Applies as each agent starts; an agent that ignores these still sends."
+        }
+      },
       "links_in": {
         "external": "Your default browser.",
         "tab": "A browser tab beside the conversation."

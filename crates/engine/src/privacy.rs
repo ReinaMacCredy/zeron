@@ -1,0 +1,72 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const FILE: &str = "privacy.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivacySettings {
+    #[serde(default = "on")]
+    pub agent_telemetry: bool,
+    #[serde(default = "on")]
+    pub catalogs: bool,
+    #[serde(default = "on")]
+    pub usage_checks: bool,
+    #[serde(default = "on")]
+    pub update_checks: bool,
+}
+
+fn on() -> bool {
+    true
+}
+
+impl Default for PrivacySettings {
+    fn default() -> Self {
+        Self {
+            agent_telemetry: true,
+            catalogs: true,
+            usage_checks: true,
+            update_checks: true,
+        }
+    }
+}
+
+fn path(data_dir: &Path) -> PathBuf {
+    data_dir.join(FILE)
+}
+
+pub fn load(data_dir: &Path) -> PrivacySettings {
+    zeron_harness::bounded_file::read(&path(data_dir), 64 * 1024)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn save(data_dir: &Path, settings: &PrivacySettings) -> std::io::Result<()> {
+    std::fs::create_dir_all(data_dir)?;
+    let tmp = data_dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(settings)?)?;
+    std::fs::rename(&tmp, path(data_dir))?;
+    apply(settings);
+    Ok(())
+}
+
+pub fn apply(settings: &PrivacySettings) {
+    zeron_harness::set_agent_telemetry(settings.agent_telemetry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_is_on_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()), PrivacySettings::default());
+        std::fs::write(path(dir.path()), br#"{"usageChecks":false}"#).unwrap();
+        let saved = load(dir.path());
+        assert!(!saved.usage_checks);
+        assert!(saved.agent_telemetry && saved.catalogs && saved.update_checks);
+    }
+}

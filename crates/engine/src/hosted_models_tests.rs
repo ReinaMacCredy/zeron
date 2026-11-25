@@ -521,3 +521,27 @@ async fn a_stale_list_refreshes_in_the_background_without_blocking() {
     assert_eq!(label_of(&hosted), "Haiku 4.5 (hosted)");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn with_catalogs_off_listing_fetches_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, seen) = server(vec![(200, Some("\"v1\""), good())]).await;
+    let off = crate::privacy::PrivacySettings {
+        catalogs: false,
+        ..Default::default()
+    };
+    crate::privacy::save(dir.path(), &off).unwrap();
+    let hosted = HostedModels::new(dir.path(), Some(url), true);
+    assert_eq!(label_of(&hosted), "Haiku 4.5");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(seen.lock().unwrap().is_empty());
+    crate::privacy::save(dir.path(), &crate::privacy::PrivacySettings::default()).unwrap();
+    label_of(&hosted);
+    for _ in 0..100 {
+        if !seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(seen.lock().unwrap().len(), 1);
+}

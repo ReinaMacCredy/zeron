@@ -115,7 +115,10 @@ pub(crate) fn start(root: &Path) {
     if let Some(saved) = saved {
         install(saved.providers);
     }
-    if fresh || tokio::runtime::Handle::try_current().is_err() {
+    if fresh
+        || !crate::privacy::load(root).catalogs
+        || tokio::runtime::Handle::try_current().is_err()
+    {
         return;
     }
     tokio::spawn(async move {

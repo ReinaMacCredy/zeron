@@ -913,6 +913,8 @@ struct ListAgentAccountsParams {
     #[serde(default)]
     force_usage: Option<bool>,
     #[serde(default)]
+    manual: bool,
+    #[serde(default)]
     instance_id: Option<String>,
 }
 
@@ -8901,10 +8903,13 @@ impl RpcService for EngineRpc {
             methods::LIST_AGENT_ACCOUNTS => {
                 let p: ListAgentAccountsParams = parse_params(params)?;
                 let (accounts, driver) = self.agent_accounts_for(p.instance_id.as_deref(), None)?;
-                let mut snapshot = accounts
-                    .list(p.force_usage.unwrap_or(false))
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let quiet = !p.manual && !crate::privacy::load(self.repos.data_dir()).usage_checks;
+                let listed = if quiet {
+                    accounts.list_quietly().await
+                } else {
+                    accounts.list(p.force_usage.unwrap_or(false)).await
+                };
+                let mut snapshot = listed.map_err(|e| RpcError::Failed(e.to_string()))?;
                 if let Some(driver) = driver {
                     snapshot.accounts.retain(|account| account.harness == driver);
                     snapshot.warnings.retain(|warning| warning.harness == driver);

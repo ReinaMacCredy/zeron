@@ -1126,6 +1126,9 @@ struct AppServer {
 fn app_server_command(exe: &Path, launch: &crate::LaunchOverrides) -> Command {
     let mut cmd = Command::new(exe);
     cmd.arg("app-server").args(&launch.args);
+    if crate::agent_telemetry_off() {
+        cmd.args(["-c", "analytics.enabled=false"]);
+    }
     crate::compose_child_path(&mut cmd, exe);
     launch.apply(&mut cmd, Some("CODEX_HOME"));
     cmd
