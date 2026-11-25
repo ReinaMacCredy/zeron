@@ -148,6 +148,8 @@ local function row(props: RowProps): Node
 end
 
 local SHOWN = 6
+local ROW, HEAD, RULE = 34, 28, 13
+local BODY_MAX, FOLD_MS = 272, 200
 local DOT = { working = "$info", completed = "$success", failed = "$danger", stopped = "$text.tertiary" }
 
 local function short(r: any, now: number): string
@@ -283,15 +285,15 @@ local Threads = ui.component(function(props: { session: () -> string? }): Node
 		end
 		return live, done, side
 	end
-	local function rows(list: { any }): Node
+	local function rows(list: { any }, from: number?, to: number?): Node
 		local out: { Node } = {}
-		for _, r in list do
-			table.insert(out, ThreadRow { run = r, clock = clock })
+		for i = from or 1, math.min(to or #list, #list) do
+			table.insert(out, ThreadRow { run = list[i], clock = clock })
 		end
 		return ui.column { w_full = true, table.unpack(out) }
 	end
 	local sig = ui.computed(function(): string
-		local parts = { opener:get() or "", tostring(more:get()), tostring(previous_open:get()) }
+		local parts = { opener:get() or "" }
 		for _, r in runs:get() do
 			table.insert(parts, `{r.id}:{r.state}:{r.asking == true}:{r.stoppable == true}:{r.title}:{r.mark or ""}`)
 		end
@@ -305,11 +307,21 @@ local Threads = ui.component(function(props: { session: () -> string? }): Node
 		if not owner and #live + #done + #side == 0 then
 			return ui.div {}
 		end
-		local shown_live = live
-		if not more:peek() and #live > SHOWN then
-			shown_live = table.move(live, 1, SHOWN, 1, {})
-		end
 		local p = if owner then Shared.chat_of(owner) else nil
+		local body_h = motion.tween(
+			ui.computed(function(): number
+				local open_more = more:get() or #live <= SHOWN
+				local h = (if open_more then #live else SHOWN + 1) * ROW
+				if #done > 0 then
+					h += ROW + (if previous_open:get() then #done * ROW else 0)
+				end
+				if #side > 0 then
+					h += RULE + HEAD + #side * ROW
+				end
+				return math.min(h, BODY_MAX)
+			end),
+			{ duration = FOLD_MS, ease = EASE }
+		)
 		return ui.column {
 			id = "chat-card-threads",
 			w_full = true,
@@ -331,55 +343,81 @@ local Threads = ui.component(function(props: { session: () -> string? }): Node
 					end,
 				}
 				else nil,
-			ui.scroll { w_full = true, h = ui.raw(math.min(#shown_live * 34, 216), "t3code's lineage list"), rows(shown_live) },
-			if #live > SHOWN and not more:peek()
-				then row {
-					id = "chat-card-threads-more",
-					icon = "lucide-chevron-down",
-					muted = true,
-					label = function(): string
-						return locale.s("chat.card.show_more", { n = #live - SHOWN })
-					end,
-					on_click = function()
-						more:set(true)
-					end,
-				}
-				else nil,
-			if #done > 0
-				then ui.column {
+			ui.scroll {
+				id = "chat-card-threads-list",
+				w_full = true,
+				h = body_h,
+				ui.column {
 					w_full = true,
-					row {
-						id = "chat-card-previous",
-						icon = "lucide-bot",
-						muted = true,
-						label = function(): string
-							return locale.s("chat.card.previous")
-						end,
-						trail = ui.row {
-							shrink = 0,
-							gap = "$space.2",
-							items = "center",
-							color = "$text.secondary",
-							if previous_open:peek() then nil else ui.text { tostring(#done), wrap = false, text_size = ui.raw(11.5, WHY), color = "$text.tertiary" },
-							ui.div {
-								rotate = ui.tween(ui.computed(function(): number
-									return if previous_open:get() then 0 else -90
-								end), { duration = 200, ease = EASE }),
-								Icon { name = "lucide-chevron-down", size = 14 },
+					rows(live, 1, SHOWN),
+					if #live > SHOWN
+						then ui.show(function(): boolean
+							return more:get()
+						end, function(): Node
+							return rows(live, SHOWN + 1)
+						end)
+						else nil,
+					if #live > SHOWN
+						then ui.show(function(): boolean
+							return not more:get()
+						end, function(): Node
+							return row {
+								id = "chat-card-threads-more",
+								icon = "lucide-chevron-down",
+								muted = true,
+								label = function(): string
+									return locale.s("chat.card.show_more", { n = #live - SHOWN })
+								end,
+								on_click = function()
+									more:set(true)
+								end,
+							}
+						end)
+						else nil,
+					if #done > 0
+						then row {
+							id = "chat-card-previous",
+							icon = "lucide-bot",
+							muted = true,
+							label = function(): string
+								return locale.s("chat.card.previous")
+							end,
+							trail = ui.row {
+								shrink = 0,
+								gap = "$space.2",
+								items = "center",
+								color = "$text.secondary",
+								ui.show(function(): boolean
+									return not previous_open:get()
+								end, function(): Node
+									return ui.text { tostring(#done), wrap = false, text_size = ui.raw(11.5, WHY), color = "$text.tertiary" }
+								end),
+								ui.div {
+									rotate = motion.tween(ui.computed(function(): number
+										return if previous_open:get() then 0 else -90
+									end), { duration = FOLD_MS, ease = EASE }),
+									Icon { name = "lucide-chevron-down", size = 14 },
+								},
 							},
-						},
-						on_click = function()
-							previous_open:set(not previous_open:peek())
-						end,
-					},
-					if previous_open:peek() then rows(done) else nil,
-				}
-				else nil,
-			if #side > 0 then divider() else nil,
-			if #side > 0 then heading(function(): string
-				return locale.s("chat.card.side_chats")
-			end) else nil,
-			if #side > 0 then rows(side) else nil,
+							on_click = function()
+								previous_open:set(not previous_open:peek())
+							end,
+						}
+						else nil,
+					if #done > 0
+						then ui.show(function(): boolean
+							return previous_open:get()
+						end, function(): Node
+							return rows(done)
+						end)
+						else nil,
+					if #side > 0 then divider() else nil,
+					if #side > 0 then heading(function(): string
+						return locale.s("chat.card.side_chats")
+					end) else nil,
+					if #side > 0 then rows(side) else nil,
+				},
+			},
 		}
 	end, { w_full = true })
 end)

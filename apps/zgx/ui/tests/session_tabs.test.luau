@@ -1089,3 +1089,38 @@ test("a chat only its harness names, its agents at work: its tab leads with the 
 	expect(select(2, lead:gsub("img", "")) >= 2).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
+
+test("a thread a chat opened opens as a tab of its own under its opener's line, Back returns; with ⌘ held it opens beside the chat", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("fixture.thread_made")
+	app:frames(30)
+	app:command("fixture.thread_open")
+	app:frames(30)
+	expect(app:has("#session-tab-th1")).to_be(true)
+	expect(app:tree("#thread-owner-th1")).to_contain("Opened by Tidy the tests")
+	app:click("#thread-owner-open-th1")
+	app:frames(30)
+	expect(app:has("#thread-owner-th1")).to_be(false)
+	app:hold("cmd")
+	app:command("fixture.thread_open")
+	app:frames(30)
+	app:release()
+	local function leaves(n: any, out: { [string]: boolean }): { [string]: boolean }
+		if n.kind == "leaf" then
+			out[n.id] = true
+		end
+		for _, c in n.children or {} do
+			leaves(c, out)
+		end
+		return out
+	end
+	local together = false
+	for _, t in app:state("inset_split_trees") :: any do
+		local ids = leaves(t, {})
+		together = together or (ids.th1 == true and ids.a3 == true)
+	end
+	expect(together).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

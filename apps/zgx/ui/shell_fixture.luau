@@ -1415,19 +1415,24 @@ ui.command {
 		publish()
 	end,
 }
--- A thread Tidy the tests opened (create_thread), at work, and opened as a chat of its own.
+-- A thread Tidy the tests opened (create_thread), at work, with Tidy the tests open.
 ui.command {
-	id = "fixture.thread_opened",
-	title = "Fixture: Tidy the tests opened a thread, shown on its own",
+	id = "fixture.thread_made",
+	title = "Fixture: Tidy the tests opened a thread",
 	run = function()
 		local kids = (model :: any).children or {}
 		kids.a3 = kids.a3 or {}
 		table.insert(kids.a3, { id = "th1", parent = "a3", title = "Telemetry opt-out toggle", device = "mac", status = "working", updated = NOW - 5, created = NOW - 1213, kind = "agent", created_by = "a3", agent = "claude", mark = "claude", harness = "claude-code", model = "opus" })
 		;(model :: any).children = kids
 		publish()
-		local route = require("@app/screens/shell/route")
-		route.open_session("a3")
-		route.open_session("th1")
+		require("@app/screens/shell/route").open_session("a3")
+	end,
+}
+ui.command {
+	id = "fixture.thread_open",
+	title = "Fixture: the thread opened from its opener's roster",
+	run = function()
+		require("@app/screens/chat/lanes").open("a3", { kind = "side_chat", id = "th1", title = "Telemetry opt-out toggle" })
 	end,
 }
 ui.command {

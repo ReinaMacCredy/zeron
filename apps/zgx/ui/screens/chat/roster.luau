@@ -34,7 +34,7 @@ end
 
 -- A thread another chat opened (create_thread): a whole chat, opened as one, though it's listed under its opener.
 function M.is_thread(c: any): boolean
-	return c ~= nil and c.kind == "agent" and c.created_by ~= nil and c.delegation == nil and c.child_kind == nil
+	return c ~= nil and c.kind == "agent" and c.created_by ~= nil and c.delegation == nil and c.child_kind == nil and not c.side
 end
 
 local function kind_word(c: any): string?

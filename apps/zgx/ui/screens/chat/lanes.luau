@@ -37,6 +37,7 @@ local SessionLanes = require("@ds/session_lanes")
 local sessions = require("@account/sessions")
 local Roster = require("@app/screens/chat/roster")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 local store = require("@app/screens/chat/store")
 
 local M = {}
@@ -259,11 +260,19 @@ M.typing_takes = nil :: ((session: string) -> boolean)?
 
 M.threads_opener = nil :: ((session: string, id: string) -> ())?
 
+-- (⌘ on macOS, Ctrl elsewhere: the sidebar's own reading of zgx's `cmd`.)
+local PRIMARY = if string.find(ui.shortcut_text("cmd"), "⌘", 1, true) then ui.modifiers.meta else ui.modifiers.control
+
 function M.open(session: string, lane: { kind: string, id: string, title: string, data: any? })
 	if lane.kind == "side_chat" then
 		local c = M.child_row(lane.id)
 		if Roster.is_thread(c) then
-			route.open_session(lane.id)
+			local focused = splits.focused:peek()
+			if PRIMARY:peek() and focused and focused ~= lane.id and splits.can_take(lane.id) then
+				splits.drop(lane.id, focused, "right", true)
+			else
+				route.open_session(lane.id)
+			end
 			return
 		end
 		local to_threads = M.threads_opener

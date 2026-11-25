@@ -848,6 +848,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         // "side"); none for a side chat the person started.
         // (The fork marks a person's side chat "side"; upstream marks only an agent's.)
         ("child_kind", opt(c["childKind"].as_str().filter(|kind| *kind != "side"))),
+        ("side", Value::Bool(c["childKind"].as_str() == Some("side"))),
         ("kind", Value::from(child_kind(c))),
         ("model", opt(c["config"]["model"].as_str())),
         ("reasoning", opt(c["config"]["reasoning"].as_str())),
@@ -3199,6 +3200,7 @@ mod tests {
               "delegation": { "delegatedByChatId": "p", "status": "completed", "startedAt": "2026-11-01T10:05:00Z", "completedAt": "2026-11-01T10:07:03Z",
                               "route": { "source": "routed", "role": "builder" } } },
             { "id": "th", "parentChatId": "p", "createdByChatId": "p", "title": "Notes", "deviceId": "d", "createdAt": "2026-11-01T10:08:00Z", "cwd": "/w/p", "branch": "notes" },
+            { "id": "sd", "parentChatId": "p", "createdByChatId": "p", "childKind": "side", "title": "Aside", "deviceId": "d", "createdAt": "2026-11-01T10:09:00Z" },
         ]);
         let v = s.value();
         let kids = v.field("children").unwrap().field("p").unwrap().list();
@@ -3215,6 +3217,8 @@ mod tests {
         assert!(matches!(th.field("delegated_by"), None | Some(zgx_script::Value::Nil)));
         assert_eq!(th.field("cwd").map(crate::auth::text).as_deref(), Some("/w/p"));
         assert_eq!(th.field("live_branch").map(crate::auth::text).as_deref(), Some("notes"));
+        assert!(matches!(th.field("side"), Some(zgx_script::Value::Bool(false))));
+        assert!(matches!(kid("sd").field("side"), Some(zgx_script::Value::Bool(true))));
     }
 
     /// Chats (a parent, two side chats, one working, one archived) and
