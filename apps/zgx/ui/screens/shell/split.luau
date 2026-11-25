@@ -43,6 +43,7 @@ local motion = require("@ds/motion")
 local M = {}
 
 M.MAX = 6
+M.NEW = "new-chat"
 -- The window's gap between the chats (`zeron.inset.gap`, ds/tokens).
 M.GAP = (ui.theme.get("zeron.inset.gap") :: number?) or 4
 
@@ -71,6 +72,7 @@ do
 		trees:set(open_tabs)
 	end
 end
+local new_draft = ui.persist("split_new_draft", "")
 -- (The tabs' order before a tab was a thing of its own: `trees` held only splits.)
 local old_order = ui.persist("shell_session_tabs", {} :: { string })
 
@@ -389,6 +391,17 @@ local function fresh_key(first: string, list: { Node }): string
 	return key
 end
 
+local function renamed(node: Node, from: string, to: string): Node
+	if node.kind == "leaf" then
+		return if node.id == from then leaf(to) else node
+	end
+	local kids: { Node } = {}
+	for _, c in node.children or {} do
+		table.insert(kids, renamed(c, from, to))
+	end
+	return { kind = node.kind, children = kids, shares = node.shares }
+end
+
 -- A tree as a tab, keeping that tab's key.
 local function keyed(tree: Node, key: string): Node
 	local out = table.clone(tree)
@@ -398,7 +411,20 @@ end
 
 M.focused = ui.computed(function(): string?
 	local c = route.chat:get()
+	if c.name == "home" and c.tab then
+		local t = tab_with_key(trees:get(), c.tab)
+		return if t and holds(t, M.NEW) and #leaves(t) >= 2 then M.NEW else nil
+	end
 	return if c.name == "session" then c.session else nil
+end)
+
+M.new_draft = steady(function(): string?
+	for _, t in trees:get() do
+		if holds(t, M.NEW) then
+			return new_draft:get()
+		end
+	end
+	return nil
 end)
 
 -- The tab showing: the one with the chat focused. (Nil until a chat with no tab has
@@ -490,8 +516,14 @@ ui.effect(function()
 			changed = true
 		end
 	end
-	if changed then
-		trees:set(out)
+	local real: { Node } = {}
+	for _, t in out do
+		if #leaves(t) ~= 1 or leaves(t)[1] ~= M.NEW then
+			table.insert(real, t)
+		end
+	end
+	if changed or #real ~= #out then
+		trees:set(real)
 	end
 end)
 -- (As the focus moves, not as the tabs change: a tab just closed, the focus on its way to another, doesn't come back.)
@@ -499,6 +531,15 @@ ui.effect(function()
 	local id = M.focused:get()
 	if not id or M.current:peek() then
 		return
+	end
+	local held = route.home_tab:peek()
+	if held and id == route.started then
+		for i, t in trees:peek() do
+			if key_of(t) == held and holds(t, M.NEW) then
+				trees:set_key({ i }, keyed(renamed(t, M.NEW, id), held))
+				return
+			end
+		end
 	end
 	local list = table.clone(trees:peek())
 	local tab = leaf(id)
@@ -562,7 +603,10 @@ function M.add_tabs(ids: { string })
 	end
 end
 
-function M.reconcile(gone: (id: string) -> boolean): boolean
+function M.reconcile(lost: (id: string) -> boolean): boolean
+	local function gone(id: string): boolean
+		return id ~= M.NEW and lost(id)
+	end
 	local out: { Node } = {}
 	local changed = false
 	local focused = M.focused:peek()
@@ -578,7 +622,7 @@ function M.reconcile(gone: (id: string) -> boolean): boolean
 		if rest then
 			table.insert(out, if rest == t then t else keyed(rest, key_of(t)))
 			if focused and gone(focused) and holds(t, focused) then
-				showing_left = leaves(rest)[1]
+				showing_left = leaves(without(rest, M.NEW))[1]
 			end
 		end
 	end
@@ -730,7 +774,7 @@ M.shown = steady(function(): Node?
 	local there = known:get()
 	if there then
 		for _, member in leaves(t) do
-			if member ~= id and not there[member] then
+			if member ~= id and member ~= M.NEW and not there[member] then
 				t = without(t, member)
 			end
 		end
@@ -937,6 +981,14 @@ ui.effect(function()
 		local start = settle_from[id]
 		from[id] = if t < 1 and start then mix(start, b, t) else b
 	end
+	-- (A New chat's chat started stands where it stood.)
+	if from[M.NEW] and not to[M.NEW] then
+		for id in to do
+			if not from[id] then
+				from[id] = from[M.NEW]
+			end
+		end
+	end
 	-- A pane just added: from the gap it comes in at.
 	local tree = M.shown:peek()
 	local shut = if tree then frames_of((with_new_shut(tree, was)), M.GAP) else {}
@@ -1006,9 +1058,13 @@ M.across = ui.computed(function(): number
 end)
 
 ui.effect(function()
-	local shown = M.members:get()
+	local shown = table.clone(M.members:get())
+	local at = table.find(shown, M.NEW)
+	if at then
+		table.remove(shown, at)
+	end
 	if not same(shown, M.grouped:peek()) then
-		M.grouped:set(table.clone(shown))
+		M.grouped:set(shown)
 	end
 end)
 
@@ -1027,6 +1083,14 @@ end
 
 function M.drop(id: string, target: string, side: string, focus: boolean)
 	if id == target then
+		if id == M.focused:peek() and #M.members:peek() == 0 then
+			local current = M.current:peek()
+			local key = if current then key_of(current) else id
+			ui.batch(function()
+				M.drop(M.NEW, id, if side == "left" then "right" else "left", false)
+				new_draft:set(route.new_chat_in(key))
+			end)
+		end
 		return
 	end
 	local focused = M.focused:peek()
@@ -1060,7 +1124,7 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	end
 	trees:set(list)
 	if focus then
-		route.open_session(id)
+		M.focus(id)
 	end
 end
 
@@ -1093,20 +1157,26 @@ function M.join_tab(id: string, key: string)
 end
 
 function M.close(id: string)
-	local shown = M.shown:peek()
-	if not shown then
+	local tab: Node? = nil
+	for _, t in trees:peek() do
+		if holds(t, id) then
+			tab = t
+			break
+		end
+	end
+	if not tab then
 		return
 	end
-	local order = leaves(shown)
+	local key = key_of(tab)
+	local current, shown = M.current:peek(), M.shown:peek()
+	local order = leaves(if shown and current and key_of(current) == key then shown else tab)
 	local at = table.find(order, id)
-	if not at then
+	if #order < 2 or not at then
 		return
 	end
 	local focused = M.focused:peek()
 	-- This tab less the pane. (Its chat goes on, in the sidebar.)
-	local current = M.current:peek()
-	local key = if current then key_of(current) else ""
-	local rest = without(shown, id)
+	local rest = without(tab, id)
 	local list: { Node } = {}
 	for _, t in trees:peek() do
 		if key_of(t) ~= key then
@@ -1120,13 +1190,22 @@ function M.close(id: string)
 		-- Its neighbour (the one after it, or before at the end) focused.
 		local next_id = order[at + 1] or order[at - 1]
 		if next_id then
-			route.open_session(next_id)
+			M.focus(next_id)
 		end
 	end
 end
 
 function M.focus(id: string)
-	route.open_session(id)
+	if id ~= M.NEW then
+		route.open_session(id)
+		return
+	end
+	for _, t in trees:peek() do
+		if holds(t, M.NEW) then
+			route.open_draft(new_draft:peek(), key_of(t))
+			return
+		end
+	end
 end
 
 -- A chat's title and agent, as the sidebar lists it: a computed that wakes

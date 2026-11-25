@@ -4148,7 +4148,9 @@
   "shell": {
     "split": {
       "add_left": "Add left split",
-      "add_right": "Add right split"
+      "add_right": "Add right split",
+      "left": "Split left",
+      "right": "Split right"
     },
     "sidebar": {
       "unknown_device": "Unknown device",
@@ -4600,6 +4602,7 @@
     },
     "tabs": {
       "close": "Close tab",
+      "close_part": "Close {title}",
       "close_others": "Close others",
       "close_right": "Close to the right",
       "close_left": "Close to the left",

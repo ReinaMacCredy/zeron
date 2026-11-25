@@ -1,5 +1,6 @@
 local ds = require("@ds")
 local motion = require("@ds/motion")
+local SessionRow = require("@ds/session_row")
 
 local M = {}
 
@@ -123,6 +124,125 @@ function M.Cards(props: Props): Node
 		pointer_events = "none",
 		card(props.pane, "left", layer, grow, left, enter),
 		card(props.pane, "right", layer, grow, right, enter),
+	}
+end
+
+export type HalvesProps = {
+	pane: string,
+	shown: () -> boolean,
+	hot: () -> string,
+	chat: any,
+}
+
+local FACE_MS = 200
+
+local function face(on: () -> boolean, props: { [any]: any }): Node
+	props.items = "center"
+	props.gap = "$space.2"
+	props.px = "$space.3"
+	props.py = "$space.2"
+	props.rounded = "$radius.md"
+	props.text_size = "$font.size.sm"
+	props.weight = "$font.weight.medium"
+	return ui.row {
+		absolute = true,
+		left = 0,
+		right = 0,
+		top = 0,
+		bottom = 0,
+		items = "center",
+		justify = "center",
+		opacity = motion.tween(ui.computed(function(): number
+			return if on() then 1 else 0
+		end), { duration = FACE_MS, ease = EASE_OUT }),
+		ui.row(props),
+	}
+end
+
+local function half(props: HalvesProps, side: string): Node
+	local function mine(): boolean
+		return props.hot() == side
+	end
+	local function other(): boolean
+		local hot = props.hot()
+		return hot ~= "" and hot ~= side
+	end
+	local function idle(): boolean
+		return props.hot() == ""
+	end
+	return ui.column {
+		id = `split-half-{props.pane}-{side}`,
+		absolute = true,
+		left = if side == "left" then 8 else "50%",
+		right = if side == "right" then 8 else "50%",
+		ml = if side == "right" then "$space.1" else nil,
+		mr = if side == "left" then "$space.1" else nil,
+		top = 8,
+		bottom = 8,
+		items = "center",
+		justify = "center",
+		rounded = "$zeron.inset.radius",
+		pointer_events = "none",
+		border = function(): number
+			return if mine() then 2 else 1
+		end,
+		border_dash = function(): any
+			return if idle() then { 4, 3 } else nil
+		end,
+		border_color = function(): string
+			return if mine() then "$zeron.inset.drop_edge" elseif other() then "$border.strong" else "$border"
+		end,
+		bg = function(): string
+			return if mine() then "$zeron.inset.drop" elseif other() then "$hover" else "#00000000"
+		end,
+		face(idle, {
+			color = "$text.secondary",
+			ds.Icon { name = "split-columns", size = 14 },
+			ui.text { ui.t(if side == "left" then "shell.split.left" else "shell.split.right"), wrap = false },
+		}),
+		face(mine, {
+			color = "$text.primary",
+			SessionRow.mark(function(): any
+				return { agent = props.chat:get().agent }
+			end, function(): boolean
+				return true
+			end),
+			ds.FadeText {
+				function(): string
+					return props.chat:get().title
+				end,
+				min_w = 0,
+				max_w = 280,
+			},
+		}),
+		face(other, {
+			color = "$text.primary",
+			bg = "$surface.raised",
+			border = 1,
+			border_color = "$border",
+			ds.Icon { name = "plus", size = 14 },
+			ui.text { ui.t("shell.palette.new_chat"), wrap = false },
+		}),
+	}
+end
+
+function M.Halves(props: HalvesProps): Node
+	local enter = follow(props.shown, ENTER_MS, 0)
+	return ui.div {
+		id = `split-halves-{props.pane}`,
+		absolute = true,
+		left = 0,
+		right = 0,
+		top = 0,
+		bottom = 0,
+		pointer_events = "none",
+		bg = "$zeron.inset.dim",
+		opacity = enter,
+		hidden = function(): boolean
+			return enter:get() <= 0 and not props.shown()
+		end,
+		half(props, "left"),
+		half(props, "right"),
 	}
 end
 
