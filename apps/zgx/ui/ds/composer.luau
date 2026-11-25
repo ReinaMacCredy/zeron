@@ -59,6 +59,7 @@ local ask = require("@self/composer_ask")
 local AskCard = require("@self/ask_card")
 local mentions = require("@self/composer_mentions")
 local references = require("@self/references")
+local PromptClip = require("@self/prompt_clip")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
@@ -244,7 +245,7 @@ export type Props = {
 	-- read, true taking it. Files copied in a file manager go to `on_files`.
 	on_paste_image: (() -> boolean)?,
 	-- Files dropped on the pill.
-	on_files: ((files: { any }) -> ())?,
+	on_files: ((files: { any }, words: string?) -> ())?,
 	-- Files are being dragged over it (the caller's, for a state of its
 	-- own; otherwise the pill's own sense of it).
 	dropping: State<boolean>?,
@@ -3395,10 +3396,19 @@ return ui.component(function(props: Props): Node
 						spoken.on_blur()
 					end
 				end,
+				on_copy = if props.refs and props.cargo
+					then function(e)
+						local text = references.encode((props.refs :: any)(), e.text)
+						local files = PromptClip.draft_files(text, (props.cargo :: any):peek())
+						return if #files > 0 then PromptClip.content(e.text, text, files) else nil
+					end
+					else nil,
 				on_paste = function(e)
 					-- (Files first: a copied file puts its name in `text` too.)
-					if e.files and #e.files > 0 and props.on_files then
-						props.on_files(e.files)
+					local clip = if e.text and props.on_files then PromptClip.read() else nil
+					local files = if clip then clip.files else e.files
+					if files and #files > 0 and props.on_files then
+						props.on_files(files, if clip then clip.text else nil)
 						return true
 					end
 					if e.text and m.paste(e.text) then

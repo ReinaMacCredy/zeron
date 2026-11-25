@@ -57,6 +57,7 @@ local Mark = require("@self/mark")
 local Tooltip = require("@self/tooltip")
 local control = require("@self/control")
 local Quote = require("@self/quote")
+local PromptClip = require("@self/prompt_clip")
 local SelectionMenu = require("@self/selection_menu")
 local AnnotationLayer = require("@self/annotation_layer")
 local Rail = require("@self/rail")
@@ -398,11 +399,12 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, ac
 	end
 	local stop: (() -> ())? = nil
 	local function copy()
-		local words = row:peek().copy
+		local now = row:peek()
+		local words = now.copy
 		if not words then
 			return
 		end
-		ui.clipboard.write(words)
+		ui.clipboard.write(PromptClip.content(words, words, if mine then PromptClip.sent_files(words, now.attachments) else {}))
 		set_copied(true)
 		if stop then
 			stop()

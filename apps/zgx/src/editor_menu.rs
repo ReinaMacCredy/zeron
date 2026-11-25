@@ -90,21 +90,20 @@ pub fn install(host: &ScriptHost, ui: WeakUi, platform: Platform) {
     };
     let ready = Rc::new(ready);
     {
-        let (platform, ready) = (platform.clone(), ready.clone());
+        let (ui, platform, ready) = (ui.clone(), platform.clone(), ready.clone());
         host.action("editor_menu.cut", move |_| {
-            if let (Some(editor), Some(service)) = (ready(), &*platform.borrow())
+            if let (Some(ui), Some(editor), Some(service)) = (ui.upgrade(), ready(), &*platform.borrow())
                 && !editor.is_read_only()
-                && service.0.set_clipboard_text(editor.copy())
             {
-                editor.cut();
+                editor.cut_to_clipboard(&ui, service);
             }
         });
     }
     {
-        let (platform, ready) = (platform.clone(), ready.clone());
+        let (ui, platform, ready) = (ui.clone(), platform.clone(), ready.clone());
         host.action("editor_menu.copy", move |_| {
-            if let (Some(editor), Some(service)) = (ready(), &*platform.borrow()) {
-                service.0.set_clipboard_text(editor.copy());
+            if let (Some(ui), Some(editor), Some(service)) = (ui.upgrade(), ready(), &*platform.borrow()) {
+                editor.copy_to_clipboard(&ui, service);
             }
         });
     }

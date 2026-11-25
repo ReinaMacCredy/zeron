@@ -1012,18 +1012,34 @@ function M.size_label(bytes: number): string
 	return if mb >= 1024 then string.format("%.1f GB", mb / 1024) else string.format("%.0f MB", mb)
 end
 
-local function stage_files(key: string, base: number, files: { any }, stats: { [string]: any }?)
+local function stage_files(key: string, base: number, files: { any }, stats: { [string]: any }?, words: string?)
 	local items: { any } = {}
 	local refused: { string } = {}
+	local numbers: { [number]: number } = {}
+	local have: { [string]: number } = {}
+	if words then
+		for _, item in cargo_in(key) do
+			if item.path and item.number then
+				have[item.path] = item.number
+			end
+		end
+	end
 	for _, f in files do
 		local name = AttachmentMentions.friendly_name(f.name or f.path or "file")
 		local stat = if stats and f.path then stats[f.path] else nil
-		if stat and not stat.readable then
+		if f.path and have[f.path] then
+			if type(f.number) == "number" then
+				numbers[f.number] = have[f.path]
+			end
+		elseif stat and not stat.readable then
 			table.insert(refused, locale.s("chat.composer.file_unreadable", { name = name }))
 		elseif stat and not stat.is_file then
 			table.insert(refused, locale.s("chat.composer.not_a_file", { name = name }))
 		else
 			local number = base + #items
+			if type(f.number) == "number" then
+				numbers[f.number] = number
+			end
 			if stat and stat.size > MAX_ATTACHMENT then
 				table.insert(items, {
 					id = chip_id("file"),
@@ -1039,8 +1055,7 @@ local function stage_files(key: string, base: number, files: { any }, stats: { [
 			else
 				local picture = is_image(name)
 				local ext = if picture then string.match(string.lower(name), "%.(%a+)$") else nil
-				local escaped = string.gsub(name, "([%[%]\\])", "\\%1")
-				local link = if picture then `[Image {number}](zeron-image:{number})` else `[{escaped}](zeron-attachment:{number})`
+				local link = if picture then AttachmentMentions.link(number) else AttachmentMentions.link(number, name)
 				table.insert(items, {
 					id = chip_id("file"),
 					kind = if picture then "image" else "file",
@@ -1067,14 +1082,23 @@ local function stage_files(key: string, base: number, files: { any }, stats: { [
 		end
 	end
 	ui.batch(function()
-		local words: { string } = {}
-		for _, item in items do
-			if item.shown then
-				table.insert(words, item.shown)
+		local put: { string } = {}
+		local named: { [number]: boolean } = {}
+		if words then
+			table.insert(put, references.decode(refs, AttachmentMentions.renumber(words, numbers)))
+			for _, m in AttachmentMentions.mentions(words) do
+				if numbers[m.index] then
+					named[numbers[m.index]] = true
+				end
 			end
 		end
-		if #words > 0 then
-			M.put_words(key, table.concat(words, " "), true)
+		for _, item in items do
+			if item.shown and not named[item.number] then
+				table.insert(put, item.shown)
+			end
+		end
+		if #put > 0 then
+			M.put_words(key, table.concat(put, " "), true)
 		end
 		push_cargo(key, items)
 		if #refused > 0 then
@@ -1083,7 +1107,7 @@ local function stage_files(key: string, base: number, files: { any }, stats: { [
 	end)
 end
 
-function M.attach_files(files: { any }, of: string?)
+function M.attach_files(files: { any }, of: string?, words: string?)
 	local key = of or here:peek()
 	refuse_in(key, nil)
 	-- (Taken now: a second attach can come before the host answers the first.)
@@ -1097,7 +1121,7 @@ function M.attach_files(files: { any }, of: string?)
 	end
 	local asked = if #paths > 0 then M.ask("chat.stat_files", { paths = paths }) else nil
 	if not asked then
-		stage_files(key, base, files, nil)
+		stage_files(key, base, files, nil, words)
 		return
 	end
 	asked:after(function(list: any)
@@ -1105,9 +1129,9 @@ function M.attach_files(files: { any }, of: string?)
 		for _, stat in list or {} do
 			stats[stat.path] = stat
 		end
-		stage_files(key, base, files, stats)
+		stage_files(key, base, files, stats, words)
 	end, function()
-		stage_files(key, base, files, nil)
+		stage_files(key, base, files, nil, words)
 	end)
 end
 
@@ -1354,11 +1378,11 @@ function M.cargo_props(of: string?, dropped: (() -> ())?): { [string]: any }
 				end
 			end, function() end)
 		end,
-		on_files = function(files: { any })
+		on_files = function(files: { any }, words: string?)
 			if dropped then
 				dropped()
 			end
-			M.attach_files(files, of)
+			M.attach_files(files, of, words)
 		end,
 		-- A picture pasted (a screenshot): written out by the host, then
 		-- carried as an image, as one dropped is, named as Zeron names
