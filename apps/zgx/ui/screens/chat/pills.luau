@@ -137,7 +137,7 @@ local function chat_row(id: string?): any
 			return c
 		end
 	end
-	return nil
+	return lanes.child_row(id)
 end
 
 function M.runs_of(bind: any, no_threads: boolean?): any

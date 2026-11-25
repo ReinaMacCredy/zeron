@@ -70,24 +70,9 @@ end
 -- What its tab says, and its icon, as the shipping app's.
 local M = {}
 
--- A side chat's row in the session list, as it stands now.
-local function row_of(chat: string?): any
-	if not chat then
-		return nil
-	end
-	for _, list in sessions.now:get().children or {} do
-		for _, c in list do
-			if c.id == chat then
-				return c
-			end
-		end
-	end
-	return nil
-end
-
 function M.title(tab: any): string
 	-- (Its chat's name as it's named or renamed; before that, as it was opened.)
-	local row = if tab.kind == "side_chat" then row_of(tab.chat) else nil
+	local row = if tab.kind == "side_chat" then lanes.child_row(tab.chat) else nil
 	if row and row.title and row.title ~= "" then
 		return row.title
 	end
@@ -126,27 +111,35 @@ function M.running(tab: any): boolean
 end
 
 -- The shipping app's `child_surface_mark`.
+local function mark_of(tab: any): string?
+	if tab.kind == "subagent" then
+		local mark = (tab.data or {}).agent
+		if not mark then
+			local parent = (tab.data or {}).parent
+			local p = if parent then Shared.chat_of(parent) else nil
+			mark = if p then p.mark else nil
+		end
+		return mark
+	end
+	local c = lanes.child_row(tab.chat)
+	if c and c.kind == "agent" and not lanes.forks:get()[tab.chat or ""] then
+		return c.mark or c.agent
+	end
+	return nil
+end
+
+local function bare_mark(mark: string): Node
+	return ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 14, bare = true }
+end
+
 function M.TabIcon(tab: any): Node
 	return ui.presence(function(): string
-		local mark: string? = nil
-		if tab.kind == "subagent" then
-			mark = (tab.data or {}).agent
-			if not mark then
-				local parent = (tab.data or {}).parent
-				local p = if parent then Shared.chat_of(parent) else nil
-				mark = if p then p.mark else nil
-			end
-		else
-			local c = if tab.chat then lanes.child_row(tab.chat) else nil
-			if c and c.kind == "agent" and not lanes.forks:get()[tab.chat or ""] then
-				mark = c.mark or c.agent
-			end
-		end
+		local mark = mark_of(tab)
 		return if mark then `mark:{mark}` else `icon:{M.icon(tab)}`
 	end, function(key: string): Node
 		local mark = string.match(key, "^mark:(.+)$")
 		if mark then
-			return ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 14, bare = true }
+			return bare_mark(mark)
 		end
 		return ds.Icon { name = string.sub(key, 6) :: any, size = 14 }
 	end, { shrink = 0 })
@@ -166,7 +159,7 @@ local function project_of(tab: any, picked: State<string?>): any
 			id = s.project
 			parent = nil
 		else
-			local row = row_of(chat)
+			local row = lanes.child_row(chat)
 			parent = if row then row.parent else nil
 		end
 	end
@@ -186,14 +179,22 @@ local function project_of(tab: any, picked: State<string?>): any
 	return nil
 end
 
--- A side chat's tile in its tab: its project's, as a chat's on the top bar (one
--- with no project, the side chat's glyph, there too).
+-- A side chat's tile in its tab, as a chat's on the top bar: its agent's mark;
+-- of no known agent, its project's (one with no project, the side chat's glyph).
 function M.tile(tab: any): Node
 	local picked = ui.state(`chat_lane_project_{tab.chat}`, nil :: string?)
 	return ui.presence(function(): string
+		local mark = mark_of(tab)
+		if mark then
+			return `mark:{mark}`
+		end
 		local p = project_of(tab, picked)
 		return if p then p.id else ""
 	end, function(which: string): Node
+		local mark = string.match(which, "^mark:(.+)$")
+		if mark then
+			return ui.row { w = 20, h = 20, items = "center", justify = "center", bare_mark(mark) }
+		end
 		if which == "" then
 			return ds.Tile { size = 20, inside = ds.Icon { name = "side-chat", size = 14 } }
 		end
@@ -227,7 +228,7 @@ end
 -- work (what a chat's tab on the top bar says).
 local TAB_STATES: { [string]: boolean } = { approval = true, input = true, working = true, connecting = true }
 function M.state(tab: any): string?
-	local row = row_of(tab.chat)
+	local row = lanes.child_row(tab.chat)
 	local kind = if row then row.status else nil
 	return if kind and TAB_STATES[kind] then kind else nil
 end

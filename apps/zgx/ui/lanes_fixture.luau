@@ -171,6 +171,31 @@ ui.command { id = "side_on_registry", title = "A side chat on Factory Droid", ru
 	children[1].agent = "acp.factory-droid"
 	publish()
 end }
+ui.command { id = "thread_delegating", title = "A thread its parent opened runs four subagents", run = function()
+	table.insert(children, 1, { id = "side-t", parent = "chat-1", title = "Audit the settings", device = "d", status = "working", updated = NOW - 30, created = NOW - 90, harness = "claude-code", agent = "claude", mark = "claude", model = "claude-opus-5-5", kind = "agent", created_by = "chat-1" })
+	publish()
+end }
+ui.command { id = "thread_fan", title = "What the thread's agents' pill shows", run = function()
+	local Pills = require("@app/screens/chat/pills")
+	local Roster = require("@app/screens/chat/roster")
+	local view = lanes.view("tab1")
+	local runs = Pills.runs_of({
+		id = function(): string?
+			return "side-t"
+		end,
+		session = function(): any
+			return view.session:peek()
+		end,
+		subs = function(): { any }
+			return view.subagents:peek()
+		end,
+	}):peek()
+	local out = {}
+	for _, t in Roster.tiles(runs.listed) do
+		table.insert(out, `{t.key}:{t.mark or ""}:{t.count}`)
+	end
+	ui.state("thread_fan", ""):set(table.concat(out, ","))
+end }
 ui.command { id = "fork_hold", title = "Forks wait", run = function()
 	fork_hold:set(true)
 end }
@@ -246,6 +271,13 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		if id == "side-a" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
 			lanes.view(slot).stats:set({ turns = 2, last = { tps = "48", output = "900" } })
+		elseif id == "side-t" then
+			lanes.view(slot).session:set({ id = id, state = "ready", harness = "claude-code", model = "claude-code/opus-5.5", project = "p1", device = "d", running = true })
+			local subs = {}
+			for i, part in { "accounts", "cloud", "updates", "misc" } do
+				table.insert(subs, { ref = `side-t--sub--{i}`, call = `call-{i}`, title = `Audit: {part}`, status = "running", model = "sonnet", at = NOW - 30 })
+			end
+			lanes.view(slot).subagents:set(subs)
 		end
 	end
 end
