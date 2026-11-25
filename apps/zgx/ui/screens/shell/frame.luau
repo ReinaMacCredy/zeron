@@ -77,7 +77,15 @@ fn bay_d(input: LayerInput) -> f32 {
 	if (cove.y - cove.x < 0.5) {
 		return b;
 	}
-	return max(b, bay_at(input.p, vec4<f32>(cove.x, cove.y, a.z, a.w), r));
+	// (The card's own edge is the cove's left side, a rounded corner of the card, not a wall: a wall's fillet raised a horn there.)
+	let c = vec2<f32>(cove.x + r, a.w + r);
+	var edge = cove.x - input.p.x;
+	if (input.p.y <= a.w) {
+		edge = -100000.0;
+	} else if (input.p.x < c.x && input.p.y < c.y) {
+		edge = length(input.p - c) - r;
+	}
+	return max(b, max(bay_at(input.p, vec4<f32>(-100000.0, cove.y, a.z, a.w), r), edge));
 }
 fn notch_d(input: LayerInput) -> f32 {
 	let b = bay_d(input);
@@ -709,7 +717,7 @@ local function strip_view(): Node
 			w = function(): number
 				return art.window:get().w
 			end,
-			h = ui.raw(TOP_BAR + 1, "the top bar and the card's first line"),
+			h = ui.raw(TOP_BAR + 1 + M.NOTCH_RADIUS, "the top bar and a corner under it"),
 		}
 		for _, k in kids do
 			table.insert(box, k)
@@ -790,7 +798,8 @@ local function strip_view(): Node
 		left = 0,
 		right = art.panel_gap,
 		top = 0,
-		h = ui.raw(TOP_BAR + 1, "the top bar and the card's first line"),
+		-- (Past the bar by a corner: the cove rounds the card's corner under its floor.)
+		h = ui.raw(TOP_BAR + 1 + M.NOTCH_RADIUS, "the top bar and a corner under it"),
 		pointer_events = "none",
 		hidden = function(): boolean
 			return art.expanded:get()
@@ -802,7 +811,7 @@ local function strip_view(): Node
 			left = 0,
 			right = 0,
 			top = 0,
-			h = ui.raw(TOP_BAR, "the top bar"),
+			h = ui.raw(TOP_BAR + M.NOTCH_RADIUS, "the top bar and a corner under it"),
 			layer_shader = NOTCH_KEEP,
 			layer_params = CUT_PARAMS,
 			strip,
@@ -845,7 +854,8 @@ local function strip_view(): Node
 			left = 0,
 			right = 0,
 			top = 0,
-			bottom = 0,
+			-- (The card's own edge draws the cove's corner under the floor.)
+			h = ui.raw(TOP_BAR + 1, "the top bar and the card's first line"),
 			layer_shader = NOTCH_EDGE,
 			layer_params = CUT_PARAMS,
 			opacity = faded_in(function(): number
@@ -894,7 +904,8 @@ end
 local function card_view(): Node
 	local radius = faded_in(inset_radius)
 	local top_left = faded_in(function(): number
-		return if art.notch:get().left then 0 else inset_radius()
+		local n = art.notch:get()
+		return if n.left and n.cove_r - n.cove_l < 0.5 then 0 else inset_radius()
 	end)
 	local top_right = faded_in(function(): number
 		return if art.notch:get().right then 0 else inset_radius()
