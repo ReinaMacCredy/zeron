@@ -1910,7 +1910,7 @@
         },
         "agent_telemetry": {
           "label": "允许代理发送自己的遥测",
-          "description": "关闭后：Claude Code、Codex 等代理启动时会关闭其遥测和错误报告（DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING、DO_NOT_TRACK；Codex 的 analytics）。在每个代理启动时生效；忽略这些设置的代理仍会发送。"
+          "description": "关闭后：Zeron 启动的每个代理都会带上 DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING 和 DO_NOT_TRACK，Codex 的 analytics 也会关闭。Claude Code 和 Codex 会遵守这些设置；其他代理可能仍会发送自己的数据。在每个代理启动时生效。"
         }
       },
       "links_in": {

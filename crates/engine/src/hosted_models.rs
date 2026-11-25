@@ -515,7 +515,7 @@ impl HostedModels {
     }
 
     fn refresh_if_stale(self: &Arc<Self>) {
-        if self.client.is_none() || !crate::privacy::load(&self.data_dir).catalogs {
+        if self.client.is_none() {
             return;
         }
         {
@@ -524,6 +524,7 @@ impl HostedModels {
             if state.fetching
                 || now < state.retry_at
                 || now.saturating_sub(state.fetched_at) < TTL.as_secs()
+                || !crate::privacy::load(&self.data_dir).catalogs
             {
                 return;
             }

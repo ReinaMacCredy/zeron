@@ -1881,6 +1881,45 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn with_catalogs_off_detect_never_probes_the_edge() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let edge = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request).await;
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let body = r#"{"auth":"workos"}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let config = || {
+            let mut config = AuthConfig::new(edge.clone(), dir.path());
+            config.workos_client_id = Some("client_test".into());
+            config
+        };
+        let off = crate::privacy::PrivacySettings {
+            catalogs: false,
+            ..Default::default()
+        };
+        crate::privacy::save(dir.path(), &off).unwrap();
+        Auth::detect(config()).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        crate::privacy::save(dir.path(), &crate::privacy::PrivacySettings::default()).unwrap();
+        Auth::detect(config()).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn concurrent_dns_failure_is_shared_with_http_and_room_consumers() {
         use crate::http_error::test_support::FailingDns;
         use std::sync::atomic::Ordering;

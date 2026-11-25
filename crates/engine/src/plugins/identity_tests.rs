@@ -624,6 +624,24 @@ async fn r13_revoking_a_devices_key_tells_that_device() {
     assert_eq!(shim::revoked(&fake), vec!["B-KEY".to_string()]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn update_checks_off_never_looks_for_plugin_updates() {
+    for on in [false, true] {
+        let f = fixture();
+        let settings = crate::privacy::PrivacySettings {
+            update_checks: on,
+            ..Default::default()
+        };
+        crate::privacy::save(&f.data, &settings).unwrap();
+        f.plugins.start();
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        let scans = || f.plugins.inner.scans.load(std::sync::atomic::Ordering::SeqCst);
+        let before = scans();
+        tokio::time::sleep(super::lifecycle::FIRST_CHECK).await;
+        assert_eq!(scans() > before, on, "update checks {on}");
+    }
+}
+
 /// Signed out (a directory to ask, as a production engine has, but no
 /// account), the key checks have nothing to do: no rescan of every plugin
 /// folder each half minute (`KEYS_RETRY`) while nothing changes.

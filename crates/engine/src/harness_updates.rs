@@ -5885,6 +5885,32 @@ esac
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn with_update_checks_off_the_timer_checks_nothing() {
+        for on in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let settings = crate::privacy::PrivacySettings {
+                update_checks: on,
+                ..Default::default()
+            };
+            crate::privacy::save(temp.path(), &settings).unwrap();
+            let coordinator =
+                super::HarnessUpdateCoordinator::new(temp.path(), grok_fixture(temp.path()));
+            coordinator.start();
+            let mut checked = false;
+            for _ in 0..100 {
+                checked = coordinator.status(HarnessId::Grok).installed_version.is_some();
+                if checked {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+            assert_eq!(checked, on, "update checks {on}");
+            coordinator.shutdown().await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn with_catalogs_off_the_compatibility_feed_is_never_fetched() {
         let temp = tempfile::tempdir().unwrap();
         let (url, hits) = policy_server(Some(r#"{"policies":[]}"#)).await;

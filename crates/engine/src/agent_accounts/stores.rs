@@ -921,7 +921,11 @@ impl AgentAccounts {
     /// The live per-provider logins of OpenCode / Pi: `(identified,
     /// unidentified)`. An unidentified login (an opaque token whose profile
     /// call failed) is still listed, active and unswitchable.
-    pub(super) async fn detect_keyed(&self, harness: HarnessId) -> (Vec<Detected>, Vec<Detected>) {
+    pub(super) async fn detect_keyed(
+        &self,
+        harness: HarnessId,
+        offline: bool,
+    ) -> (Vec<Detected>, Vec<Detected>) {
         let mut resolved = Vec::new();
         let mut unidentified = Vec::new();
         let Some(store) = read_json(&self.keyed_file(harness)) else {
@@ -932,7 +936,7 @@ impl AgentAccounts {
                 continue;
             };
             match self
-                .identify_entry(harness, store_key, upstream, entry)
+                .identify_entry(harness, store_key, upstream, entry, offline)
                 .await
             {
                 Some(detected) => resolved.push(detected),
@@ -964,7 +968,7 @@ impl AgentAccounts {
         }
         let upstream = upstream_of(harness, store_key)?;
         Some(
-            self.identify_entry(harness, store_key, upstream, &entry)
+            self.identify_entry(harness, store_key, upstream, &entry, false)
                 .await,
         )
     }
@@ -975,11 +979,12 @@ impl AgentAccounts {
         store_key: &str,
         upstream: Upstream,
         entry: &serde_json::Value,
+        offline: bool,
     ) -> Option<Detected> {
         match upstream {
             Upstream::OpenAi => openai_detected(store_key, entry, None),
             Upstream::Anthropic | Upstream::Copilot => {
-                self.identify_opaque(harness, store_key, upstream, entry)
+                self.identify_opaque(harness, store_key, upstream, entry, offline)
                     .await
             }
         }
@@ -994,6 +999,7 @@ impl AgentAccounts {
         store_key: &str,
         upstream: Upstream,
         entry: &serde_json::Value,
+        offline: bool,
     ) -> Option<Detected> {
         let secret = opaque_secret(entry)?;
         if let Some(slot) = self.read_slots(harness).into_iter().find(|slot| {
@@ -1022,7 +1028,7 @@ impl AgentAccounts {
         let (account_key, profile) = match cached {
             Some(IdentityLookup::Known(key, profile)) => (key, profile),
             Some(IdentityLookup::Failed(at)) if at.elapsed() < IDENTITY_RETRY => return None,
-            _ if self.quiet() => return None,
+            _ if offline => return None,
             _ => {
                 let known = match upstream {
                     Upstream::Anthropic => match str_field(entry, "access") {

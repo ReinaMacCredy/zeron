@@ -921,7 +921,6 @@ struct Inner {
     /// list; a failed lookup waits [`IDENTITY_RETRY`] before the next. See
     /// [`stores`].
     identities: Mutex<HashMap<String, IdentityLookup>>,
-    quiet: std::sync::atomic::AtomicBool,
     /// Test seam: fixed CLI binaries per agent instead of PATH resolution.
     cli_overrides: Mutex<HashMap<HarnessId, PathBuf>>,
     instance_launch: Option<zeron_harness::LaunchOverrides>,
@@ -1044,7 +1043,6 @@ impl AgentAccounts {
                 claude_credentials: Mutex::new(None),
                 callback_routes,
                 identities: Mutex::new(HashMap::new()),
-                quiet: std::sync::atomic::AtomicBool::new(false),
                 cli_overrides: Mutex::new(HashMap::new()),
                 instance_launch,
                 instances: Mutex::new(HashMap::new()),
@@ -1247,18 +1245,20 @@ impl AgentAccounts {
             return Ok(last);
         }
         let _ops = self.inner.ops.lock().await;
-        self.inner.quiet.store(true, std::sync::atomic::Ordering::Relaxed);
-        let listed = self.list_locked(false).await;
-        self.inner.quiet.store(false, std::sync::atomic::Ordering::Relaxed);
+        let listed = self.list_locked_as(false, true).await;
         self.published(listed)
-    }
-
-    fn quiet(&self) -> bool {
-        self.inner.quiet.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Caller holds [`Inner::ops`].
     async fn list_locked(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
+        self.list_locked_as(force_usage, false).await
+    }
+
+    async fn list_locked_as(
+        &self,
+        force_usage: bool,
+        offline: bool,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
         let mut warnings: Vec<AgentAccountWarning> = Vec::new();
         // Per agent, the live logins' account keys — one for single-login
         // agents, one per model provider for OpenCode / Pi.
@@ -1310,11 +1310,11 @@ impl AgentAccounts {
         let mut detected_more: Vec<(HarnessId, Detected)> = Vec::new();
         detected_more.extend(self.detect_grok().map(|d| (HarnessId::Grok, d)));
         detected_more.extend(self.detect_devin().map(|d| (HarnessId::Devin, d)));
-        let antigravity_file = self.detect_antigravity_file().await;
+        let antigravity_file = self.detect_antigravity_file(offline).await;
         let antigravity_in_file = antigravity_file.is_some();
         detected_more.extend(antigravity_file.map(|d| (HarnessId::Antigravity, d)));
         for harness in [HarnessId::Opencode, HarnessId::Pi] {
-            let (resolved, unresolved) = self.detect_keyed(harness).await;
+            let (resolved, unresolved) = self.detect_keyed(harness, offline).await;
             detected_more.extend(resolved.into_iter().map(|d| (harness, d)));
             for detected in unresolved {
                 live(harness, &detected);
@@ -1733,7 +1733,7 @@ impl AgentAccounts {
             HarnessId::Cursor => self.detect_cursor().map(|d| d.account_key),
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
             HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
-            HarnessId::Antigravity => self.detect_antigravity_file().await.map(|d| d.account_key),
+            HarnessId::Antigravity => self.detect_antigravity_file(false).await.map(|d| d.account_key),
             HarnessId::Opencode | HarnessId::Pi => self
                 .detect_keyed_entry(harness, store_key?)
                 .await
@@ -3211,7 +3211,7 @@ impl AgentAccounts {
             let outcome = match token {
                 Ok(token) => {
                     // (Remembered: the list names this login without asking again.)
-                    let email = this.antigravity_email(&token).await;
+                    let email = this.antigravity_email(&token, false).await;
                     match antigravity_file_login(&token, email) {
                         Some(detected) => this
                             .save_new_login(HarnessId::Antigravity, &detected)
@@ -3471,7 +3471,7 @@ impl AgentAccounts {
             } else {
                 let token = upload["material"]["antigravityToken"].clone();
                 drop(shred);
-                let email = self.antigravity_email(&token).await;
+                let email = self.antigravity_email(&token, false).await;
                 let detected = antigravity_file_login(&token, email).ok_or_else(|| {
                     EngineError::Other("Antigravity saved a Google login zeron can't read.".into())
                 })?;
@@ -4075,7 +4075,7 @@ impl AgentAccounts {
     /// through Zeron writes, and what Zeron's runs then read
     /// ([`zeron_harness::acp::antigravity_reads_token_file`]) — unless its home
     /// is set to another method, which runs instead.
-    async fn detect_antigravity_file(&self) -> Option<Detected> {
+    async fn detect_antigravity_file(&self, offline: bool) -> Option<Detected> {
         let home = self.inner.config.antigravity_home.as_ref()?;
         if zeron_harness::acp::antigravity_saved_auth_method(home)
             .is_some_and(|method| method != "oauth-personal")
@@ -4083,21 +4083,21 @@ impl AgentAccounts {
             return None;
         }
         let token = read_antigravity_token_file(home)?;
-        let email = self.antigravity_email(&token).await;
+        let email = self.antigravity_email(&token, offline).await;
         antigravity_file_login(&token, email)
     }
 
     /// Whose Google login `token` is: asked once per login (its refresh
     /// token's fingerprint), a failed lookup again after [`IDENTITY_RETRY`]
     /// rather than the login staying a nameless "Google account".
-    async fn antigravity_email(&self, token: &serde_json::Value) -> Option<String> {
+    async fn antigravity_email(&self, token: &serde_json::Value, offline: bool) -> Option<String> {
         let refresh = antigravity_refresh_token(token)?;
         let fingerprint = format!("antigravity:{}", crate::repos::hex(&Sha256::digest(refresh.as_bytes())));
         let cached = lock(&self.inner.identities).get(&fingerprint).cloned();
         match cached {
             Some(IdentityLookup::Known(_, profile)) => return Some(profile.email),
             Some(IdentityLookup::Failed(at)) if at.elapsed() < IDENTITY_RETRY => return None,
-            _ if self.quiet() => return None,
+            _ if offline => return None,
             _ => {}
         }
         let email = self.google_email(token).await;

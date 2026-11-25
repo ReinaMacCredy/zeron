@@ -1910,7 +1910,7 @@
         },
         "agent_telemetry": {
           "label": "Let agents send their own telemetry",
-          "description": "Off: Claude Code, Codex and the other agents start with their telemetry and error reports turned off (DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING, DO_NOT_TRACK; Codex's analytics). Applies as each agent starts; an agent that ignores these still sends."
+          "description": "Off: every agent Zeron starts gets DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and DO_NOT_TRACK, and Codex has its analytics turned off. Claude Code and Codex honor these; another agent may still send its own. Applies as each agent starts."
         }
       },
       "links_in": {
