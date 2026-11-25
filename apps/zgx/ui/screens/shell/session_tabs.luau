@@ -31,7 +31,6 @@ local TITLE_SIZE = ui.raw(12, "Zeron's tab title, at any text size")
 local BAR, LIFT = 42, 30
 local DROP = (BAR - TAB_H) / 2
 local PIN_MS = 240
-local WALL_SWEEP = 280
 local NO_WALL = 100000
 local THUMB_W, THUMB_H = 150, 92
 local LIFT_MORPH_MS = 160
@@ -178,7 +177,7 @@ local rider_hover = ui.state("shell_session_tab_rider_hover", false)
 local landed = false
 -- (Frozen for a drag, or the strip would shrink as the slot closes.)
 local tab_w = ui.state("shell_session_tab_w", TAB_MAX)
-local SHADE_PARAMS = { "layerParam0", "layerParam1", "layerParam2", "layerParam3", "layerParam4", "layerParam5", "layerParam6", "layerParam7" }
+local SHADE_PARAMS = { "layerParam0", "layerParam1", "layerParam2", "layerParam3", "layerParam4", "layerParam5", "layerParam6", "layerParam7", "layerParam8", "layerParam9" }
 local PAD = 8
 -- (A dragged tab carries its own fill, so the card rises into none.)
 local carved = ui.computed(function(): string?
@@ -1122,17 +1121,39 @@ local function tile_face(id: string, hovered: any): Node
 		bottom = 0,
 		items = "center",
 		justify = "center",
-		own_mark(id, PIN_MARK),
 		ui.presence(function(): string
-			return if hovered:get() then "unpin" else tab_state(id) or ""
+			local state = tab_state(id)
+			return if state == "waiting" then "working" else state or ""
 		end, function(which: string): Node
-			if which == "" then
-				return ui.div {}
-			elseif which == "unpin" then
-				return ui.div { absolute = true, right = ui.raw(-4, "past the tile's corner"), top = ui.raw(-4, "past the tile's corner"), unpin_button(id) }
-			end
-			return ui.div { id = `session-tab-{id}-state`, absolute = true, left = 0, right = 0, bottom = ui.raw(2, "under the mark"), items = "center", state_mark(which, 5, true) }
-		end, { absolute = true, left = 0, right = 0, top = 0, bottom = 0 }),
+			local kind = which :: status.Kind
+			return ui.row {
+				id = if which == "" then nil else `session-tab-{id}-state`,
+				label = if which == "" then nil else function(): string
+					return status.KINDS[(tab_state(id) or kind) :: status.Kind].long
+				end,
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				items = "center",
+				justify = "center",
+				if which == "" then own_mark(id, PIN_MARK)
+				elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = PIN_MARK }
+				else status.StatusDot { kind = kind, size = 6 },
+			}
+		end, {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			enter = motion.transition { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 200, ease = motion.EASE },
+			exit = motion.transition { opacity = 0, scale = 0.6, duration = 200 },
+		}),
+		ui.show(function(): boolean
+			return hovered:get()
+		end, ui.div { absolute = true, right = ui.raw(-4, "past the tile's corner"), top = ui.raw(-4, "past the tile's corner"), unpin_button(id) }),
 	}
 end
 
@@ -1664,8 +1685,9 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		local at = if key then table.find(strip:get(), key) else nil
 		local l, r
 		if at then
-			l = slot_left(at)
-			r = l + slot_w_at(at)
+			r = slot_left(at) + slot_w_at(at)
+			-- (The first one's left edge reaches back past the notch's wall: the card's raised corner and the tab are one.)
+			l = if at == 1 then -2 * frame.NOTCH_RADIUS else slot_left(at)
 		else
 			l = (carve_l:peek() + carve_r:peek()) / 2
 			r = l
@@ -1684,18 +1706,24 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	ui.effect(function()
 		local room = view.width or 0
 		local hidden = props.hidden ~= nil and props.hidden()
-		local a = start() - (1 - top_bar.reveal()) * WALL_SWEEP
+		local a = start()
 		local b = start() + room
 		local left = not hidden and room > 0 and a - frame.NOTCH_FLARE > art.card_left:get()
 		local right = not hidden and room > 0 and b + frame.NOTCH_FLARE < props.card_right()
 		local x0, x1 = if left then a else -NO_WALL, if right then b else NO_WALL
-		local was = art.notch:peek()
-		if was.x0 ~= x0 or was.x1 ~= x1 or was.left ~= left or was.right ~= right then
-			art.notch:set({ x0 = x0, x1 = x1, left = left, right = right })
+		local cove_l, cove_r = top_bar.cove()
+		if hidden then
+			cove_r = cove_l
 		end
-		local cl = start() + carve_l:get() - offset:get()
-		local cr = if hidden or room <= 0 then cl else start() + carve_r:get() - offset:get()
-		local want: { [string]: number } = { layerParam0 = x0, layerParam1 = x1, layerParam2 = frame.band_top(), layerParam3 = BAR, layerParam4 = cl, layerParam5 = cr, layerParam6 = DROP, layerParam7 = 10 }
+		local was = art.notch:peek()
+		if was.x0 ~= x0 or was.x1 ~= x1 or was.left ~= left or was.right ~= right or was.cove_l ~= cove_l or was.cove_r ~= cove_r then
+			art.notch:set({ x0 = x0, x1 = x1, left = left, right = right, cove_l = cove_l, cove_r = cove_r })
+		end
+		-- (A chosen tab scrolled back under the wall stops a corner short of the cove: nearer, the fillet with the cove's wall bulges into it.)
+		local cl = math.max(start() + carve_l:get() - offset:get(), cove_r + frame.NOTCH_RADIUS)
+		local cr = if hidden or room <= 0 then cl else math.max(start() + carve_r:get() - offset:get(), cl)
+		local top = frame.band_top()
+		local want: { [string]: number } = { layerParam0 = x0, layerParam1 = x1, layerParam2 = top, layerParam3 = BAR, layerParam4 = cl, layerParam5 = cr, layerParam6 = top, layerParam7 = frame.NOTCH_RADIUS, layerParam8 = cove_l, layerParam9 = cove_r }
 		local seen: { [any]: { [string]: number } } = {}
 		for _, ref in { art.strip, art.tab, art.edge } do
 			local el = ref:get()
