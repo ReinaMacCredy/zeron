@@ -1240,8 +1240,25 @@ impl AgentAccounts {
         self.published(listed)
     }
 
+    pub async fn list_quietly(&self) -> Result<AgentAccountsSnapshot, EngineError> {
+        if let Some(last) = self.inner.snapshots.borrow().clone() {
+            return Ok(last);
+        }
+        let _ops = self.inner.ops.lock().await;
+        let listed = self.list_locked_as(false, true).await;
+        self.published(listed)
+    }
+
     /// Caller holds [`Inner::ops`].
     async fn list_locked(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
+        self.list_locked_as(force_usage, false).await
+    }
+
+    async fn list_locked_as(
+        &self,
+        force_usage: bool,
+        offline: bool,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
         let mut warnings: Vec<AgentAccountWarning> = Vec::new();
         // Per agent, the live logins' account keys — one for single-login
         // agents, one per model provider for OpenCode / Pi.
@@ -1293,11 +1310,11 @@ impl AgentAccounts {
         let mut detected_more: Vec<(HarnessId, Detected)> = Vec::new();
         detected_more.extend(self.detect_grok().map(|d| (HarnessId::Grok, d)));
         detected_more.extend(self.detect_devin().map(|d| (HarnessId::Devin, d)));
-        let antigravity_file = self.detect_antigravity_file().await;
+        let antigravity_file = self.detect_antigravity_file(offline).await;
         let antigravity_in_file = antigravity_file.is_some();
         detected_more.extend(antigravity_file.map(|d| (HarnessId::Antigravity, d)));
         for harness in [HarnessId::Opencode, HarnessId::Pi] {
-            let (resolved, unresolved) = self.detect_keyed(harness).await;
+            let (resolved, unresolved) = self.detect_keyed(harness, offline).await;
             detected_more.extend(resolved.into_iter().map(|d| (harness, d)));
             for detected in unresolved {
                 live(harness, &detected);
@@ -1716,7 +1733,7 @@ impl AgentAccounts {
             HarnessId::Cursor => self.detect_cursor().map(|d| d.account_key),
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
             HarnessId::Devin => self.detect_devin().map(|d| d.account_key),
-            HarnessId::Antigravity => self.detect_antigravity_file().await.map(|d| d.account_key),
+            HarnessId::Antigravity => self.detect_antigravity_file(false).await.map(|d| d.account_key),
             HarnessId::Opencode | HarnessId::Pi => self
                 .detect_keyed_entry(harness, store_key?)
                 .await
@@ -3194,7 +3211,7 @@ impl AgentAccounts {
             let outcome = match token {
                 Ok(token) => {
                     // (Remembered: the list names this login without asking again.)
-                    let email = this.antigravity_email(&token).await;
+                    let email = this.antigravity_email(&token, false).await;
                     match antigravity_file_login(&token, email) {
                         Some(detected) => this
                             .save_new_login(HarnessId::Antigravity, &detected)
@@ -3454,7 +3471,7 @@ impl AgentAccounts {
             } else {
                 let token = upload["material"]["antigravityToken"].clone();
                 drop(shred);
-                let email = self.antigravity_email(&token).await;
+                let email = self.antigravity_email(&token, false).await;
                 let detected = antigravity_file_login(&token, email).ok_or_else(|| {
                     EngineError::Other("Antigravity saved a Google login zeron can't read.".into())
                 })?;
@@ -4058,7 +4075,7 @@ impl AgentAccounts {
     /// through Zeron writes, and what Zeron's runs then read
     /// ([`zeron_harness::acp::antigravity_reads_token_file`]) — unless its home
     /// is set to another method, which runs instead.
-    async fn detect_antigravity_file(&self) -> Option<Detected> {
+    async fn detect_antigravity_file(&self, offline: bool) -> Option<Detected> {
         let home = self.inner.config.antigravity_home.as_ref()?;
         if zeron_harness::acp::antigravity_saved_auth_method(home)
             .is_some_and(|method| method != "oauth-personal")
@@ -4066,20 +4083,21 @@ impl AgentAccounts {
             return None;
         }
         let token = read_antigravity_token_file(home)?;
-        let email = self.antigravity_email(&token).await;
+        let email = self.antigravity_email(&token, offline).await;
         antigravity_file_login(&token, email)
     }
 
     /// Whose Google login `token` is: asked once per login (its refresh
     /// token's fingerprint), a failed lookup again after [`IDENTITY_RETRY`]
     /// rather than the login staying a nameless "Google account".
-    async fn antigravity_email(&self, token: &serde_json::Value) -> Option<String> {
+    async fn antigravity_email(&self, token: &serde_json::Value, offline: bool) -> Option<String> {
         let refresh = antigravity_refresh_token(token)?;
         let fingerprint = format!("antigravity:{}", crate::repos::hex(&Sha256::digest(refresh.as_bytes())));
         let cached = lock(&self.inner.identities).get(&fingerprint).cloned();
         match cached {
             Some(IdentityLookup::Known(_, profile)) => return Some(profile.email),
             Some(IdentityLookup::Failed(at)) if at.elapsed() < IDENTITY_RETRY => return None,
+            _ if offline => return None,
             _ => {}
         }
         let email = self.google_email(token).await;
@@ -8205,6 +8223,27 @@ mod login_tests {
             )
             .unwrap();
         assert_eq!(slot.credentials["claudeAiOauth"]["refreshToken"], "rt");
+    }
+
+    #[tokio::test]
+    async fn a_quiet_list_asks_no_provider_and_a_forced_one_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (usage_url, probes) = fixed_server("200 OK", "{}").await;
+        let endpoints = ProbeEndpoints {
+            claude_usage: usage_url,
+            ..Default::default()
+        };
+        let accounts =
+            AgentAccounts::with_endpoints(config(tmp.path()), endpoints, Default::default());
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+
+        let quiet = accounts.list_quietly().await.unwrap();
+        assert!(quiet.accounts.iter().any(|a| a.harness == HarnessId::ClaudeCode));
+        accounts.list_quietly().await.unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        accounts.list(true).await.unwrap();
+        assert_eq!(probes.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

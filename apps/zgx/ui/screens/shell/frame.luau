@@ -44,15 +44,13 @@ local function scrim_of(placement: string): any
 	return { angle = 180, stops = { { 0, at("top") }, { 0.45, at("mid") }, { 1, at(if placement == "full" then "foot" else "none") } } }
 end
 local RAIL_SCRIM = { angle = 90, stops = { { 0, "#000000b8" }, { 1, "#00000000" } } }
--- (params as session_tabs sets them, in the window's points: [0] the notch's left wall, its right wall, the card's top, the bar's foot. A wall away, the chrome runs on past the card's edge.)
-M.NOTCH_FLARE, M.NOTCH_RADIUS = 14, 18
+-- (params as session_tabs sets them, in the window's points: [0] the notch's left wall, its right wall, the card's top, the bar's foot. A wall away, the chrome runs on past the card's edge. [1] the chosen tab's left, right, top and the one corner every wall, floor and tab takes: the card rises through the notch's floor there, as a browser's tab joins its page. [2] the cove's left and right walls, the sidebar away: a second bay at the card's left holding the window's lights and the sidebar's toggle, none while they stand together.)
+M.NOTCH_RADIUS = (ui.theme.get("radius.xl") :: number?) or 12
+M.NOTCH_FLARE = M.NOTCH_RADIUS
 local NOTCH = [[
-fn notch_d(input: LayerInput) -> f32 {
-	let f = 14.0;
-	let r = 18.0;
-	let a = input.params[0];
-	let u = min(input.p.x - a.x, a.y - input.p.x);
-	let y = input.p.y - a.z;
+fn bay_at(p: vec2<f32>, a: vec4<f32>, r: f32) -> f32 {
+	let u = min(p.x - a.x, a.y - p.x);
+	let y = p.y - a.z;
 	let depth = a.w - a.z;
 	if (u >= 0.0) {
 		if (y > depth - r && u < r) {
@@ -60,9 +58,9 @@ fn notch_d(input: LayerInput) -> f32 {
 		}
 		return min(u, depth - y);
 	}
-	if (y < f) {
-		if (u > -f) {
-			return length(vec2<f32>(u + f, y - f)) - f;
+	if (y < r) {
+		if (u > -r) {
+			return length(vec2<f32>(u + r, y - r)) - r;
 		}
 		return -y;
 	}
@@ -70,6 +68,40 @@ fn notch_d(input: LayerInput) -> f32 {
 		return r - length(vec2<f32>(r - u, y - (depth - r)));
 	}
 	return u;
+}
+fn bay_d(input: LayerInput) -> f32 {
+	let a = input.params[0];
+	let r = input.params[1].w;
+	let b = bay_at(input.p, a, r);
+	let cove = input.params[2];
+	if (cove.y - cove.x < 0.5) {
+		return b;
+	}
+	// (The card's own edge is the cove's left side, a rounded corner of the card, not a wall: a wall's fillet raised a horn there.)
+	let c = vec2<f32>(cove.x + r, a.w + r);
+	var edge = cove.x - input.p.x;
+	if (input.p.y <= a.w) {
+		edge = -100000.0;
+	} else if (input.p.x < c.x && input.p.y < c.y) {
+		edge = length(input.p - c) - r;
+	}
+	return max(b, max(bay_at(input.p, vec4<f32>(-100000.0, cove.y, a.z, a.w), r), edge));
+}
+fn notch_d(input: LayerInput) -> f32 {
+	let b = bay_d(input);
+	let t = input.params[1];
+	if (t.y - t.x < 1.0) {
+		return b;
+	}
+	let r = t.w;
+	let c = vec2<f32>((t.x + t.y) * 0.5, t.z + 40.0);
+	let q = abs(input.p - c) - vec2<f32>((t.y - t.x) * 0.5 - r, 40.0 - r);
+	let tab = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+	// (Fillets only where the tab meets the floor: along the card's top line the round union bulges over the line the tab shares with it.)
+	if (input.p.y < t.z + r) {
+		return min(b, tab);
+	}
+	return max(r, min(b, tab)) - length(max(vec2<f32>(r - b, r - tab), vec2<f32>(0.0)));
 }
 fn notch(input: LayerInput) -> f32 {
 	return clamp(notch_d(input) * input.scale + 0.5, 0.0, 1.0);
@@ -86,7 +118,9 @@ fn layer(input: LayerInput) -> vec4<f32> {
 local NOTCH_EDGE = ui.layer_shader(NOTCH .. [[
 fn layer(input: LayerInput) -> vec4<f32> {
 	let a = input.params[0];
-	if (min(input.p.x - a.x, a.y - input.p.x) < -16.0) {
+	let cove = input.params[2];
+	let in_cove = cove.y - cove.x >= 0.5 && input.p.x < cove.y + 16.0;
+	if (min(input.p.x - a.x, a.y - input.p.x) < -16.0 && !in_cove) {
 		return input.color;
 	}
 	let d = notch_d(input);
@@ -469,6 +503,7 @@ end
 local function fill_token(): string
 	return if M.framed:get() then "$zeron.inset.framed_bg" else "$zeron.inset.bg"
 end
+M.card_fill = fill_token
 
 -- crates/ui's `tab_fade` under the bar, in the card.
 local function tab_fade(): Node
@@ -682,7 +717,7 @@ local function strip_view(): Node
 			w = function(): number
 				return art.window:get().w
 			end,
-			h = ui.raw(TOP_BAR + 1, "the top bar and the card's first line"),
+			h = ui.raw(TOP_BAR + 1 + M.NOTCH_RADIUS, "the top bar and a corner under it"),
 		}
 		for _, k in kids do
 			table.insert(box, k)
@@ -763,7 +798,8 @@ local function strip_view(): Node
 		left = 0,
 		right = art.panel_gap,
 		top = 0,
-		h = ui.raw(TOP_BAR + 1, "the top bar and the card's first line"),
+		-- (Past the bar by a corner: the cove rounds the card's corner under its floor.)
+		h = ui.raw(TOP_BAR + 1 + M.NOTCH_RADIUS, "the top bar and a corner under it"),
 		pointer_events = "none",
 		hidden = function(): boolean
 			return art.expanded:get()
@@ -775,7 +811,7 @@ local function strip_view(): Node
 			left = 0,
 			right = 0,
 			top = 0,
-			h = ui.raw(TOP_BAR, "the top bar"),
+			h = ui.raw(TOP_BAR + M.NOTCH_RADIUS, "the top bar and a corner under it"),
 			layer_shader = NOTCH_KEEP,
 			layer_params = CUT_PARAMS,
 			strip,
@@ -818,7 +854,8 @@ local function strip_view(): Node
 			left = 0,
 			right = 0,
 			top = 0,
-			bottom = 0,
+			-- (The card's own edge draws the cove's corner under the floor.)
+			h = ui.raw(TOP_BAR + 1, "the top bar and the card's first line"),
 			layer_shader = NOTCH_EDGE,
 			layer_params = CUT_PARAMS,
 			opacity = faded_in(function(): number
@@ -845,6 +882,19 @@ local function strip_view(): Node
 						bottom = 0,
 						bg = edge_color,
 					},
+					ui.div {
+						absolute = true,
+						left = -8,
+						w = function(): number
+							local n = art.notch:get()
+							return if n.cove_r - n.cove_l < 0.5 then 0 else n.cove_r + M.NOTCH_FLARE + 9
+						end,
+						top = function(): number
+							return M.band_top() + 1
+						end,
+						bottom = 0,
+						bg = edge_color,
+					},
 				}, page_x, left_gap, M.band_top),
 			},
 		},
@@ -854,7 +904,8 @@ end
 local function card_view(): Node
 	local radius = faded_in(inset_radius)
 	local top_left = faded_in(function(): number
-		return if art.notch:get().left then 0 else inset_radius()
+		local n = art.notch:get()
+		return if n.left and n.cove_r - n.cove_l < 0.5 then 0 else inset_radius()
 	end)
 	local top_right = faded_in(function(): number
 		return if art.notch:get().right then 0 else inset_radius()

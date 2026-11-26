@@ -117,9 +117,14 @@ const ENGINE_METHODS: &[&str] = &[
     "SetAutoResumeLimits",
     "GetCodeMode",
     "SetCodeMode",
+    // Which agents run with only Zeron's MCP servers (their own hidden).
+    "GetZeronMcpOnly",
+    "SetZeronMcpOnly",
     // "Keep Zeron running after you quit" (src/quit_prompt.rs).
     "GetBackgroundSettings",
     "SetBackgroundSettings",
+    "GetPrivacySettings",
+    "SetPrivacySettings",
     // Whether this window has the keys: banners set to "only when in the
     // background" hold while it does.
     "SetViewportFocus",

@@ -328,7 +328,7 @@ pub fn install(host: &ScriptHost) {
                 let Some(agents) = weak.upgrade() else { return };
                 let keys: Vec<String> = agents.device_accounts.borrow().keys().cloned().collect();
                 for key in keys {
-                    agents.load_device(key, true);
+                    agents.load_device(key, true, false);
                 }
             }
         });
@@ -383,7 +383,7 @@ pub fn install(host: &ScriptHost) {
     let a = agents.clone();
     host.action("agents.watch_device", move |key| a.watch_device(text(&key)));
     let a = agents.clone();
-    host.action("agents.refresh_device", move |key| a.load_device(text(&key), true));
+    host.action("agents.refresh_device", move |key| a.load_device(text(&key), true, true));
     let a = agents.clone();
     host.async_action("agents.switch_on", move |args| {
         let a = a.clone();
@@ -1041,8 +1041,8 @@ impl Agents {
                 return;
             }
         }
-        self.load_accounts(false).await;
-        self.load_accounts(true).await;
+        self.load_accounts(false, false).await;
+        self.load_accounts(true, false).await;
         // Each registry agent's sign-in, asked of it (it's started for
         // that, so after the rest, and only those switched on).
         let registry: Vec<String> = self
@@ -1131,8 +1131,8 @@ impl Agents {
         }
     }
 
-    async fn load_accounts(&self, fresh_usage: bool) {
-        let params = self.addressed(json!({ "forceUsage": fresh_usage }));
+    async fn load_accounts(&self, fresh_usage: bool, manual: bool) {
+        let params = self.addressed(json!({ "forceUsage": fresh_usage, "manual": manual }));
         let asked_of = self.target.borrow().clone();
         match engine::get().call("ListAgentAccounts", params).await {
             // (Another device's, asked before the switch: not shown.)
@@ -1201,19 +1201,19 @@ impl Agents {
             !std::mem::replace(&mut device.asked, true)
         };
         if first {
-            self.load_device(key, true);
+            self.load_device(key, true, false);
         }
     }
 
     /// `key`'s accounts again. Forced, the engine asks the provider, so not
     /// more than `DEVICE_USAGE_MIN` apart; with nothing yet, what the engine
     /// kept paints first.
-    fn load_device(self: &Rc<Self>, key: String, force: bool) {
+    fn load_device(self: &Rc<Self>, key: String, force: bool, manual: bool) {
         let paint_first = {
             let mut devices = self.device_accounts.borrow_mut();
             let device = devices.entry(key.clone()).or_default();
             if force {
-                if device.last_forced.is_some_and(|at| at.elapsed() < DEVICE_USAGE_MIN) {
+                if !manual && device.last_forced.is_some_and(|at| at.elapsed() < DEVICE_USAGE_MIN) {
                     return;
                 }
                 device.last_forced = Some(Instant::now());
@@ -1223,7 +1223,8 @@ impl Agents {
         let me = self.clone();
         engine::get().spawn(async move {
             let target = (!key.is_empty()).then_some(key.as_str());
-            let params = |force: bool| addressed_to(target, json!({ "forceUsage": force }));
+            let params =
+                |force: bool| addressed_to(target, json!({ "forceUsage": force, "manual": manual }));
             if paint_first && let Ok(snapshot) = engine::get().call("ListAgentAccounts", params(false)).await {
                 me.keep_device(key.clone(), &snapshot);
             }
@@ -1266,7 +1267,7 @@ impl Agents {
             };
             match ready {
                 Some(ready) => me.schedule_device(key, ready, DEVICE_USAGE_MIN),
-                None => me.load_device(key, true),
+                None => me.load_device(key, true, false),
             }
         });
     }
@@ -1355,7 +1356,7 @@ impl Agents {
                 }
                 self.take_accounts(&snapshot);
                 self.settle(&id, generation, false);
-                self.load_accounts(true).await;
+                self.load_accounts(true, true).await;
                 Ok(Value::Nil)
             }
             Err(error) => {
@@ -1475,14 +1476,14 @@ impl Agents {
             }
             match poll["status"].as_str() {
                 Some("done") => {
-                    self.load_accounts(false).await;
+                    self.load_accounts(false, true).await;
                     if id.starts_with("acp.") {
                         // (Before it settles: the row goes from the sign-in
                         // to signed in, not back to the sign-in first.)
                         self.clone().load_sign_in(id.clone(), true).await;
                     }
                     self.settle(&id, generation, false);
-                    self.load_accounts(true).await;
+                    self.load_accounts(true, true).await;
                     return Ok(Value::Nil);
                 }
                 Some("error") => {
@@ -1617,7 +1618,7 @@ impl Agents {
         }
         let params = json!({ "provider": provider.as_str(), "key": key });
         engine::get().call("VaultPutApiKey", params).await.map_err(|error| engine::outcome(&error).to_string())?;
-        self.load_accounts(true).await;
+        self.load_accounts(true, true).await;
         Ok(Value::Nil)
     }
 
@@ -1724,7 +1725,7 @@ impl Agents {
         if state != "failed" {
             // Fresh usage and credits (the engine lets this probe through
             // at once after a reset).
-            self.load_accounts(true).await;
+            self.load_accounts(true, true).await;
         }
         match why {
             Some(why) => Err(why),

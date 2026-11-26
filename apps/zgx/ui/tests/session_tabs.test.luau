@@ -60,7 +60,8 @@ test("Back and Forward stand over the page, the tabs past them, closing up on th
 	app:frames(60)
 	local toggle = box(app, '#titlebar >> role:button "Toggle sidebar"')
 	back = box(app, '#titlebar >> role:button "Back"')
-	expect(back.x - (toggle.x + toggle.w) < 16).to_be(true)
+	-- (Past the cove the toggle stands in, on the card's raised corner.)
+	expect(back.x - (toggle.x + toggle.w) < 32).to_be(true)
 	expect(app:has("#titlebar-wordmark")).to_be(false)
 	-- (New tab past Forward, and the tabs past that.)
 	local plus = box(app, '#titlebar >> role:button "New tab"')
@@ -478,6 +479,15 @@ test("a tab pinned is a tile at the head of the strip, in the order pinned; unpi
 	expect(now[1]).to_be("b2")
 	expect(now[2]).to_be("a3")
 	expect(box(app, "#session-tab-a3").w > 36).to_be(true)
+	expect(app:has("#session-tab-b2-state")).to_be(false)
+	choose(app, "a1", "Pin tab")
+	local tile = app:tree("#session-tab-a1-tile") :: string
+	expect(tile:find("Working", 1, true) ~= nil).to_be(true)
+	-- (The state in the logo's place: no logo beside it.)
+	expect(tile:match("\n  @%d+ img") == nil).to_be(true)
+	app:command("finish")
+	app:frames(30)
+	expect(app:tree("#session-tab-a1-tile"):find("Completed", 1, true) ~= nil).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
@@ -1063,5 +1073,54 @@ test("a chat's own agents fold into its mark on its tab and its row; another mak
 	expect(app:has("#sidebar-fan-a1")).to_be(false)
 	expect(app:has("#session-tab-a2-agents")).to_be(true)
 	expect(app:has("#sidebar-fan-a2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a chat only its harness names, its agents at work: its tab leads with the harness's mark, not the project's tile", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1400, 800)
+	app:frames(30)
+	app:command("harness_agents")
+	app:frames(10)
+	open(app, "Harness only")
+	expect(app:wait("#session-tab-h1-agents", { timeout_ms = 2000 })).to_be(true)
+	local lead = app:tree("#session-tab-h1-agents") :: string
+	expect(lead:find('text "A"', 1, true)).to_be_nil()
+	expect(select(2, lead:gsub("img", "")) >= 2).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("a thread a chat opened opens as a tab of its own under its opener's line, Back returns; with ⌘ held it opens beside the chat", function()
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("fixture.thread_made")
+	app:frames(30)
+	app:command("fixture.thread_open")
+	app:frames(30)
+	expect(app:has("#session-tab-th1")).to_be(true)
+	expect(app:tree("#thread-owner-th1")).to_contain("Opened by Tidy the tests")
+	app:click("#thread-owner-open-th1")
+	app:frames(30)
+	expect(app:has("#thread-owner-th1")).to_be(false)
+	app:hold("cmd")
+	app:command("fixture.thread_open")
+	app:frames(30)
+	app:release()
+	local function leaves(n: any, out: { [string]: boolean }): { [string]: boolean }
+		if n.kind == "leaf" then
+			out[n.id] = true
+		end
+		for _, c in n.children or {} do
+			leaves(c, out)
+		end
+		return out
+	end
+	local together = false
+	for _, t in app:state("inset_split_trees") :: any do
+		local ids = leaves(t, {})
+		together = together or (ids.th1 == true and ids.a3 == true)
+	end
+	expect(together).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

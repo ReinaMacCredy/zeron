@@ -70,24 +70,9 @@ end
 -- What its tab says, and its icon, as the shipping app's.
 local M = {}
 
--- A side chat's row in the session list, as it stands now.
-local function row_of(chat: string?): any
-	if not chat then
-		return nil
-	end
-	for _, list in sessions.now:get().children or {} do
-		for _, c in list do
-			if c.id == chat then
-				return c
-			end
-		end
-	end
-	return nil
-end
-
 function M.title(tab: any): string
 	-- (Its chat's name as it's named or renamed; before that, as it was opened.)
-	local row = if tab.kind == "side_chat" then row_of(tab.chat) else nil
+	local row = if tab.kind == "side_chat" then lanes.child_row(tab.chat) else nil
 	if row and row.title and row.title ~= "" then
 		return row.title
 	end
@@ -126,27 +111,35 @@ function M.running(tab: any): boolean
 end
 
 -- The shipping app's `child_surface_mark`.
+local function mark_of(tab: any): string?
+	if tab.kind == "subagent" then
+		local mark = (tab.data or {}).agent
+		if not mark then
+			local parent = (tab.data or {}).parent
+			local p = if parent then Shared.chat_of(parent) else nil
+			mark = if p then p.mark else nil
+		end
+		return mark
+	end
+	local c = lanes.child_row(tab.chat)
+	if c and c.kind == "agent" and not lanes.forks:get()[tab.chat or ""] then
+		return c.mark or c.agent
+	end
+	return nil
+end
+
+local function bare_mark(mark: string): Node
+	return ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 14, bare = true }
+end
+
 function M.TabIcon(tab: any): Node
 	return ui.presence(function(): string
-		local mark: string? = nil
-		if tab.kind == "subagent" then
-			mark = (tab.data or {}).agent
-			if not mark then
-				local parent = (tab.data or {}).parent
-				local p = if parent then Shared.chat_of(parent) else nil
-				mark = if p then p.mark else nil
-			end
-		else
-			local c = if tab.chat then lanes.child_row(tab.chat) else nil
-			if c and c.kind == "agent" and not lanes.forks:get()[tab.chat or ""] then
-				mark = c.mark or c.agent
-			end
-		end
+		local mark = mark_of(tab)
 		return if mark then `mark:{mark}` else `icon:{M.icon(tab)}`
 	end, function(key: string): Node
 		local mark = string.match(key, "^mark:(.+)$")
 		if mark then
-			return ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 14, bare = true }
+			return bare_mark(mark)
 		end
 		return ds.Icon { name = string.sub(key, 6) :: any, size = 14 }
 	end, { shrink = 0 })
@@ -166,7 +159,7 @@ local function project_of(tab: any, picked: State<string?>): any
 			id = s.project
 			parent = nil
 		else
-			local row = row_of(chat)
+			local row = lanes.child_row(chat)
 			parent = if row then row.parent else nil
 		end
 	end
@@ -186,14 +179,22 @@ local function project_of(tab: any, picked: State<string?>): any
 	return nil
 end
 
--- A side chat's tile in its tab: its project's, as a chat's on the top bar (one
--- with no project, the side chat's glyph, there too).
+-- A side chat's tile in its tab, as a chat's on the top bar: its agent's mark;
+-- of no known agent, its project's (one with no project, the side chat's glyph).
 function M.tile(tab: any): Node
 	local picked = ui.state(`chat_lane_project_{tab.chat}`, nil :: string?)
 	return ui.presence(function(): string
+		local mark = mark_of(tab)
+		if mark then
+			return `mark:{mark}`
+		end
 		local p = project_of(tab, picked)
 		return if p then p.id else ""
 	end, function(which: string): Node
+		local mark = string.match(which, "^mark:(.+)$")
+		if mark then
+			return ui.row { w = 20, h = 20, items = "center", justify = "center", bare_mark(mark) }
+		end
 		if which == "" then
 			return ds.Tile { size = 20, inside = ds.Icon { name = "side-chat", size = 14 } }
 		end
@@ -227,7 +228,7 @@ end
 -- work (what a chat's tab on the top bar says).
 local TAB_STATES: { [string]: boolean } = { approval = true, input = true, working = true, connecting = true }
 function M.state(tab: any): string?
-	local row = row_of(tab.chat)
+	local row = lanes.child_row(tab.chat)
 	local kind = if row then row.status else nil
 	return if kind and TAB_STATES[kind] then kind else nil
 end
@@ -279,6 +280,19 @@ end
 -- How far a lane's pill row's pills reach, by its slot.
 local function pills_reach(slot: string): State<number>
 	return ui.state(`chat_lane_pills_reach_{slot}`, 0)
+end
+
+-- (Under the pill row, over the composer's box.)
+local function owners(chat: string, split: boolean?): Node
+	return ui.presence(function(): string?
+		if split then
+			return nil
+		end
+		local c = lanes.child_row(chat)
+		return if c and c.delegated_by then c.delegated_by else nil
+	end, function(owner: string): Node
+		return lanes.OwnerLine { id = "delegate-owner", chat = chat, owner = owner, words = "chat.lane_tab.subagent_of", action = "chat.lane_tab.open_parent" }
+	end, { w_full = true, shrink = 0 })
 end
 
 local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, step_effort: State<{ n: number, by: number }>, split: boolean?, focused: (() -> boolean)?, panel_key: string?, tab_id: string?, placeholder: string?): Node
@@ -1273,6 +1287,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_queue_remove = asks.on_queue_remove,
 		on_queue_reorder = asks.on_queue_reorder,
 		todos = asks.todos,
+		lead = owners(chat, split),
 		pills = Pills.Row {
 			id = `composer-pills-{chat}`,
 			keys = take_keys,
@@ -1333,71 +1348,6 @@ local function forking(chat: string): Node
 		end
 		return ds.EmptyState { icon = "git-branch", size = "sm", fill = true, title = ui.t("chat.lane_tab.forking") :: any }
 	end, { grow = 1, w_full = true })
-end
-
--- The shipping app's `delegate_owner_line`.
-local function owner_line(chat: string, owner: string): Node
-	local function title(): string
-		local p = Shared.chat_of(owner)
-		return if p then p.title else locale.s("chat.lane_tab.this_chat")
-	end
-	local c0 = lanes.child_row(chat)
-	local mark = if c0 then c0.mark or c0.agent else nil
-	return ui.row {
-		id = `delegate-owner-{chat}`,
-		w_full = true,
-		justify = "center",
-		items = "center",
-		gap = ui.raw(6, "side_chats.rs delegate_owner_line"),
-		py = ui.raw(4, "side_chats.rs delegate_owner_line"),
-		px = "$space.3",
-		text_size = ui.raw(11, "side_chats.rs delegate_owner_line"),
-		color = "$text.secondary",
-		selectable = false,
-		ui.div {
-			shrink = 0,
-			color = "$text.tertiary",
-			aria_hidden = true,
-			if mark then ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 12, bare = true } else ds.Icon { name = "bot", size = 12 },
-		},
-		ds.FadeText {
-			function(): string
-				return locale.s("chat.lane_tab.subagent_of", { title = title() })
-			end,
-			literal = true,
-			shrink = 1,
-			min_w = 0,
-		},
-		ui.button {
-			id = `delegate-owner-open-{chat}`,
-			label = locale.t("chat.lane_tab.open_parent"),
-			h = "auto" :: any,
-			p = 0,
-			bg = "#00000000",
-			hover = { bg = "#00000000", color = "$text.primary" },
-			active = { bg = "#00000000" },
-			color = "$text.primary",
-			cursor = "pointer",
-			shrink = 0,
-			on_click = function()
-				route.open_session(owner)
-			end,
-			ui.text { locale.t("chat.lane_tab.open_parent"), wrap = false, weight = "$font.weight.medium" },
-		},
-	}
-end
-
--- (Above the composer, in the dock: its measured height keeps the transcript clear.)
-local function owners(chat: string, split: boolean?): Node
-	return ui.presence(function(): string?
-		if split then
-			return nil
-		end
-		local c = lanes.child_row(chat)
-		return if c and c.delegated_by then c.delegated_by else nil
-	end, function(owner: string): Node
-		return owner_line(chat, owner)
-	end, { w_full = true, shrink = 0 })
 end
 
 -- A lane's composer's height as measured, by its slot.
@@ -1816,7 +1766,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 					hidden = function(): boolean
 						return split and focused_now()
 					end,
-					Dock.Dock { height = dock_h, composer = ui.column { w_full = true, owners(chat, split), composer(chat, view, `lane.{slot}`, focus, open_model, step_effort, data.split == true, if split then focused_now else nil, props.panel_key, slot, tab.placeholder) }, id = `lane-composer-{slot}` },
+					Dock.Dock { height = dock_h, composer = composer(chat, view, `lane.{slot}`, focus, open_model, step_effort, data.split == true, if split then focused_now else nil, props.panel_key, slot, tab.placeholder), id = `lane-composer-{slot}` },
 				},
 			}
 			if zone then

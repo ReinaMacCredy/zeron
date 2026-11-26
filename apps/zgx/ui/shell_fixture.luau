@@ -259,7 +259,17 @@ end
 store.catalog:set({
 	state = "ready",
 	harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
-	models = { { value = "opus", label = "Opus", harness = "claude-code" } },
+	models = {
+		{
+			value = "opus",
+			label = "Opus",
+			harness = "claude-code",
+			options = {
+				{ id = "contextWindow", label = "Context Window", default = "1m", choices = { { id = "200k", label = "200K" }, { id = "1m", label = "1M" } } },
+				{ id = "autoCompact", label = "Auto-compact", default = "auto", choices = { { id = "auto", label = "Auto" }, { id = "300k", label = "300K" }, { id = "400k", label = "400K" }, { id = "600k", label = "600K" }, { id = "800k", label = "800K" } } },
+			},
+		},
+	},
 } :: any)
 
 local HOUR = 3600
@@ -1402,6 +1412,50 @@ ui.command {
 				c.fan = { { key = "claude", mark = "claude", asking = false, count = 2 } }
 			end
 		end
+		publish()
+	end,
+}
+-- A thread Tidy the tests opened (create_thread), at work, with Tidy the tests open.
+ui.command {
+	id = "fixture.thread_made",
+	title = "Fixture: Tidy the tests opened a thread",
+	run = function()
+		local kids = (model :: any).children or {}
+		kids.a3 = kids.a3 or {}
+		table.insert(kids.a3, { id = "th1", parent = "a3", title = "Telemetry opt-out toggle", device = "mac", status = "working", updated = NOW - 5, created = NOW - 1213, kind = "agent", created_by = "a3", agent = "claude", mark = "claude", harness = "claude-code", model = "opus" })
+		;(model :: any).children = kids
+		publish()
+		require("@app/screens/shell/route").open_session("a3")
+	end,
+}
+ui.command {
+	id = "fixture.thread_open",
+	title = "Fixture: the thread opened from its opener's roster",
+	run = function()
+		require("@app/screens/chat/lanes").open("a3", { kind = "side_chat", id = "th1", title = "Telemetry opt-out toggle" })
+	end,
+}
+ui.command {
+	id = "fixture.start_a3",
+	title = "Fixture: a3 opens as the composer opens a chat it started",
+	run = function()
+		require("@app/screens/shell/route").open_session("a3", true)
+	end,
+}
+ui.command {
+	id = "harness_agents",
+	title = "Claude agents at work under a chat only its harness names",
+	run = function()
+		table.insert(model.chats, 1, {
+			id = "h1",
+			title = "Harness only",
+			project = "atlas",
+			device = "mac",
+			updated = NOW,
+			created = NOW - HOUR,
+			harness = "acp.factory-droid",
+			fan = { { key = "claude", mark = "claude", asking = false, count = 2 } },
+		})
 		publish()
 	end,
 }

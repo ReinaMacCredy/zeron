@@ -40,6 +40,9 @@ export type Props = {
 	-- over artwork (the sidebar collapsed, on a new session's canvas, a
 	-- wallpaper set). By default, whenever the sidebar is collapsed.
 	read island: (() -> boolean)?,
+	-- Whether the island holds the toggle alone, back and forward standing
+	-- past it on what's under the bar (a card's raised corner).
+	read island_toggle_only: boolean?,
 	-- At the bar's right end, centred on its line: the page's controls.
 	read actions: Node?,
 	-- Whether they stand over artwork (a new chat's wallpaper): then, while
@@ -175,6 +178,12 @@ end
 local function controls_w(start: number): number
 	local m = island.metrics()
 	return m.control + m.group + m.control + m.gap + m.control + controls_tail(start)
+end
+
+-- Where an island holding the toggle alone ends: ROW_PAD past it.
+local function toggle_island_end(full: boolean?, tracked: boolean?): number
+	local at = if full == nil then full_screen() else full
+	return toggle_in(at, tracked ~= false) + island.metrics().control + ROW_PAD
 end
 
 -- Whether the window is in full screen, untracked (a value to start from).
@@ -359,6 +368,9 @@ local TitleBar = ui.component(function(props: Props): Node
 	-- comes (Zeron's 28 to 32). Its end follows the row (full screen).
 	local ISLAND_LEFT = m.inset
 	local function island_w(full: boolean, tracked: boolean?): number
+		if props.island_toggle_only then
+			return toggle_island_end(full, tracked) - ISLAND_LEFT
+		end
 		local start = toggle_in(full, tracked)
 		return start + controls_w(start) - ISLAND_LEFT
 	end
@@ -669,6 +681,7 @@ local M = setmetatable({
 	controls_end = controls_end,
 	last_control_end = last_control_end,
 	nav_base = nav_base,
+	toggle_island_end = toggle_island_end,
 	window_buttons_right = window_buttons_right,
 	actions_right = actions_right,
 	middle = middle,

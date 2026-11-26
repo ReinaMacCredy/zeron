@@ -288,6 +288,25 @@ ui.command {
 		number_out:set(PastedText.number_of(number_in:peek()) or 0)
 	end,
 }
+ui.command {
+	id = "sent_with_pictures",
+	title = "A sent prompt naming a picture and a file it carries, and a picture it doesn't name",
+	run = function()
+		local text = "Look at [Image 1](zeron-image:1)\nand [notes \\[v2\\].md](zeron-attachment:2)"
+		require("@app/screens/chat/store").messages:push {
+			id = "pu1",
+			role = "user",
+			text = text,
+			copy = text,
+			attachments = {
+				{ kind = "image", name = "92a7aa9f-Image_1.png", path = "/up/92a7aa9f-Image_1.png", src = "assets/favicons/zgx.png" },
+				{ kind = "file", name = "1b2c3d4e-notes__v2_.md", path = "/up/1b2c3d4e-notes__v2_.md" },
+				{ kind = "image", name = "shot.png", path = "/up/shot.png", src = "assets/favicons/zgx.png" },
+			},
+			at = "Sep 8, 1:56 PM",
+		}
+	end,
+}
 local function images(count: number, kind: string)
 	local files: { any } = {}
 	for i = 1, count do

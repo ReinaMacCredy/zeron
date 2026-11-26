@@ -10,6 +10,7 @@ local status = require("@ds/status")
 local look = require("@app/screens/shell/project_look")
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
+local Roster = require("@app/screens/chat/roster")
 local splits = require("@app/screens/shell/split")
 local frame = require("@app/screens/shell/frame")
 local art = require("@app/screens/shell/art")
@@ -25,13 +26,12 @@ local M = {}
 local TAB_H, SLOT, TILE = 30, 24, 20
 local MARK = 14
 local TAB_MAX, TAB_MIN, TAB_GAP = 176, 128, 4
-local PIN_W, PIN_RULE, PIN_MARK = 36, 9, 15
+local PIN_W, PIN_RULE, PIN_MARK = 36, 9, 16
 local TAB_RADIUS = ui.raw(10, "a tab's corner in the notch")
 local TITLE_SIZE = ui.raw(12, "Zeron's tab title, at any text size")
 local BAR, LIFT = 42, 30
 local DROP = (BAR - TAB_H) / 2
 local PIN_MS = 240
-local WALL_SWEEP = 280
 local NO_WALL = 100000
 local THUMB_W, THUMB_H = 150, 92
 local LIFT_MORPH_MS = 160
@@ -63,11 +63,27 @@ local rows = splits.tree.steady(function(): { [string]: any }
 			last_message = (c :: any).last_message,
 		}
 	end
+	for _, list in sessions.now:get().children or {} do
+		for _, c: any in list do
+			if Roster.is_thread(c) then
+				out[c.id] = { id = c.id, title = c.title, status = c.status, agent = c.agent, mark = c.mark, harness = c.harness, agent_icon = c.agent_icon, project = c.project, last_message = c.last_message }
+			end
+		end
+	end
 	return out
 end)
 
 local function chat_of(id: string): any
 	return rows:get()[id]
+end
+local catalog = ui.shared("chat.catalog", { state = "looking", harnesses = {}, models = {} } :: any)
+local function harness_mark(harness: string?): string?
+	for _, h in catalog:get().harnesses or {} do
+		if h.id == harness then
+			return h.mark
+		end
+	end
+	return nil
 end
 local function project_of(c: any): any
 	if not c or not c.project then
@@ -115,12 +131,13 @@ M.tab_of = tab_of
 M.draft_in = draft_in
 local draft_put_away = ui.state("shell_session_tabs_drafts_away", {} :: { [string]: boolean })
 local drafts = ui.computed(function(): { string }
-	local home = route.chat:get().name == "home"
+	local home = route.chat:get().name == "home" and splits.focused:get() ~= splits.NEW
 	local active = route.draft:get()
 	local away = draft_put_away:get()
+	local held = splits.new_draft:get()
 	local out: { string } = {}
 	for _, key in chat_shared.new_drafts() do
-		if not away[key] or (home and key == active) then
+		if key ~= held and (not away[key] or (home and key == active)) then
 			table.insert(out, key)
 		end
 	end
@@ -153,7 +170,7 @@ end)
 
 local function selected_key(): string?
 	local name = route.current:get().name
-	if name == "session" then
+	if name == "session" or (name == "home" and splits.focused:get() == splits.NEW) then
 		return splits.current_key()
 	end
 	return if name == "home" then tab_of(route.draft:get()) else nil
@@ -168,8 +185,14 @@ local rider_hover = ui.state("shell_session_tab_rider_hover", false)
 local landed = false
 -- (Frozen for a drag, or the strip would shrink as the slot closes.)
 local tab_w = ui.state("shell_session_tab_w", TAB_MAX)
-local SHADE_PARAMS = { "layerParam0", "layerParam1", "layerParam2", "layerParam3" }
+local SHADE_PARAMS = { "layerParam0", "layerParam1", "layerParam2", "layerParam3", "layerParam4", "layerParam5", "layerParam6", "layerParam7", "layerParam8", "layerParam9" }
 local PAD = 8
+-- (A dragged tab carries its own fill, so the card rises into none.)
+local carved = ui.computed(function(): string?
+	local key = selected_key()
+	local d = drag:get()
+	return if key and not (d and d.key == key) then key else nil
+end)
 
 local pins = ui.computed(function(): number
 	local n = 0
@@ -182,8 +205,15 @@ local pins = ui.computed(function(): number
 end)
 M.pins = pins
 
+-- (Only a tab with a New chat in its split shows its chats one by one: other splits keep their stacked tiles.)
+local function new_in(key: string): boolean
+	return table.find(splits.panes(key), splits.NEW) ~= nil
+end
+local function parts_of(key: string): number
+	return if new_in(key) then #splits.panes(key) else 1
+end
 local function width_of(key: string): number
-	return if splits.is_pinned(key) then PIN_W else tab_w:get()
+	return if splits.is_pinned(key) then PIN_W else tab_w:get() * parts_of(key)
 end
 
 -- A tab's panes, as many as show (`STACK`), the one focused last first: the ones
@@ -218,7 +248,16 @@ end
 
 -- What a tab shows: of its chats, the one focused last.
 local function face(key: string): string
-	return stack_of(key)[1] or splits.panes(key)[1] or key
+	local first = stack_of(key)[1]
+	if first then
+		return first
+	end
+	for _, id in splits.panes(key) do
+		if id ~= splits.NEW then
+			return id
+		end
+	end
+	return key
 end
 M.face = face
 
@@ -313,7 +352,10 @@ end
 
 function M.close_showing(): boolean
 	local name = route.current:peek().name
-	if name == "home" then
+	if name == "home" and splits.focused:peek() == splits.NEW then
+		splits.close(splits.NEW)
+		return true
+	elseif name == "home" then
 		close_draft(route.draft:peek())
 		return true
 	end
@@ -502,18 +544,32 @@ local function agents_of(id: string): { any }
 	return Pills.fan_of(panes[1], if c then c.fan else nil) or {}
 end
 
+local function own(c: any): any
+	if not c or not (c.agent or c.mark or c.harness) then
+		return nil
+	end
+	return { mark = c.mark or c.agent or harness_mark(c.harness), agent = c.agent, harness = c.harness, agent_icon = c.agent_icon }
+end
+
 local function own_of(id: string): any
-	local c = chat_of(face(id))
-	return if c and (c.agent or c.mark) then c else nil
+	return own(chat_of(face(id)))
+end
+
+local function always(): boolean
+	return true
 end
 
 -- Model maker first, as the roster marks its agents.
-local function own_mark(id: string, size: number?): Node
+local function chat_mark(get: () -> any, size: number?): Node
 	return SessionRow.mark(function(): any
-		local c = own_of(id) or {}
-		return { agent = c.mark or c.agent, harness = c.harness, agent_icon = c.agent_icon }
-	end, function(): boolean
-		return true
+		local c = get() or {}
+		return { agent = c.mark, harness = c.harness, agent_icon = c.agent_icon }
+	end, always, size)
+end
+
+local function own_mark(id: string, size: number?): Node
+	return chat_mark(function(): any
+		return own_of(id)
 	end, size)
 end
 
@@ -565,10 +621,17 @@ local function agents_lead(id: string, bare: boolean): Node
 	}
 end
 
-local function title(id: string): string
-	local c = chat_of(face(id))
+local function part_title(pane: string): string
+	if pane == splits.NEW then
+		return ui.t("shell.palette.new_chat"):get()
+	end
+	local c = chat_of(pane)
 	local bot = if c then bots.of_chat(c.id) else nil
 	return if bot then bot.name elseif c then c.title else ""
+end
+
+local function title(id: string): string
+	return part_title(face(id))
 end
 
 local function lead(id: string, hovered: any): Node
@@ -602,11 +665,7 @@ local function lead(id: string, hovered: any): Node
 		elseif which == "grip" then
 			return ui.div { color = "$text.secondary", ds.Icon { name = "drag-handle", size = 14 } }
 		elseif which == "mark" then
-			return SessionRow.mark(function(): any
-				return chat() or {}
-			end, function(): boolean
-				return true
-			end)
+			return own_mark(id)
 		end
 		return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
 	end, {
@@ -749,10 +808,13 @@ local function corner(id: string, hovered: any, active: () -> boolean): Node
 		items = "center",
 		justify = "center",
 		ui.presence(function(): string
+			local state = tab_state(id)
+			if new_in(id) then
+				return if hovered:get() or active() then "" else state or ""
+			end
 			if hovered:get() then
 				return "close"
 			end
-			local state = tab_state(id)
 			if #splits.panes(id) >= 2 then
 				return state or (if active() then "close" else "")
 			end
@@ -819,14 +881,133 @@ local function tree_badge(id: string): Node
 	end, { shrink = 0 })
 end
 
+local function new_chat_mark(): Node
+	return ui.presence(function(): string
+		local m = require("@app/screens/chat/store").new_chat_model(nil)
+		return (if m then harness_mark(m.harness) else nil) or ""
+	end, function(name: string): Node
+		if name == "" then
+			return ds.Icon { name = "side-chat", size = 14 }
+		end
+		return SessionRow.mark(function(): any
+			return { agent = name }
+		end, always)
+	end, { shrink = 0, w = 16, h = 16, items = "center", justify = "center" })
+end
+
+local function pane_mark(pane: string): Node
+	return ui.presence(function(): string
+		local c = chat_of(pane)
+		return if c and (c.status == "working" or c.status == "connecting") then c.status else "mark"
+	end, function(which: string): Node
+		if which == "mark" then
+			return chat_mark(function(): any
+				return own(chat_of(pane))
+			end)
+		end
+		return SessionRow.state(which :: any)
+	end, { shrink = 0, w = 16, h = 16, items = "center", justify = "center" })
+end
+
+local function part(key: string, pane: string, hovered: any, active: () -> boolean): Node
+	return ui.row {
+		id = `session-tab-{key}-part-{pane}`,
+		grow = 1,
+		basis = 0,
+		min_w = 0,
+		h_full = true,
+		items = "center",
+		gap = ui.raw(6, "Zeron's tab's gaps"),
+		ui.show(function(): boolean
+			return splits.panes(key)[1] ~= pane
+		end, ui.div {
+			shrink = 0,
+			w = 1,
+			h = 12,
+			mr = ui.raw(2, "the rule between a split's parts"),
+			bg = function(): string
+				return frame.row_token("rule")
+			end,
+		}),
+		if pane == splits.NEW then new_chat_mark() else pane_mark(pane),
+		ds.FadeText {
+			function(): string
+				return part_title(pane)
+			end,
+			grow = 1,
+			min_w = 0,
+			text_size = TITLE_SIZE,
+			color = function(): string
+				if not active() then
+					return frame.strip_token("ink")
+				end
+				return if splits.focused:get() == pane then "$text.primary" else "$text.secondary"
+			end,
+		},
+		ui.row {
+			w = SLOT,
+			h = SLOT,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			ui.show(function(): boolean
+				return hovered:get() or active()
+			end, ds.IconButton {
+				id = `session-tab-{key}-close-{pane}`,
+				label = ui.t("shell.tabs.close_part", { title = function(): string
+					return part_title(pane)
+				end }),
+				tooltip = false,
+				size = "sm",
+				tone = "quiet",
+				w = SLOT,
+				h = SLOT,
+				rounded = "$radius.sm",
+				on_click = function()
+					splits.close(pane)
+				end,
+				ds.Icon { name = "close", size = 14 },
+			}),
+		},
+	}
+end
+
 local function face_row(id: string, hovered: any, active: () -> boolean): { any }
+	local function split(): boolean
+		return new_in(id)
+	end
+	local panes = ui.computed(function(): { string }
+		return splits.panes(id)
+	end)
 	return {
-		lead(id, hovered),
+		ui.show(function(): boolean
+			return not split()
+		end, lead(id, hovered)),
 		pen(function(): boolean
 			return #splits.panes(id) == 1 and chat_shared.draft_of(face(id)).text ~= ""
 		end),
+		ui.show(split, ui.row {
+			grow = 1,
+			min_w = 0,
+			h_full = true,
+			items = "center",
+			ui.each(panes, function(pane: string): Node
+				return part(id, pane, hovered, active)
+			end, {
+				key = function(pane: string): string
+					return pane
+				end,
+				direction = "row",
+				grow = 1,
+				min_w = 0,
+				h_full = true,
+				items = "center",
+			}),
+		}),
 		-- (Together: an empty badge would take a gap from the title.)
-		ui.row {
+		ui.show(function(): boolean
+			return not split()
+		end, ui.row {
 			grow = 1,
 			min_w = 0,
 			items = "center",
@@ -839,7 +1020,7 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 				text_size = TITLE_SIZE,
 			},
 			tree_badge(id),
-		},
+		}),
 		settle_button(id, hovered),
 		pin_button(id, hovered),
 		corner(id, hovered, active),
@@ -883,7 +1064,7 @@ local function tab_box(props: { [any]: any }, active: () -> boolean, washed: () 
 			return if active() then frame.row_token("rim") else "#00000000"
 		end,
 		opacity = ui.tween(ui.computed(function(): number
-			return if washed() or active() then 1 else 0
+			return if (washed() and not active()) or (active() and carved:get() == nil) then 1 else 0
 		end), { duration = math.max(motion.ms(120), 1), ease = "out(3)" }),
 	})
 	if tile then
@@ -897,7 +1078,9 @@ local function tab_box(props: { [any]: any }, active: () -> boolean, washed: () 
 			bg = function(): string
 				return frame.row_token("tile")
 			end,
-			opacity = tile,
+			opacity = function(): number
+				return if active() and carved:get() ~= nil then 0 else tile()
+			end,
 		})
 	end
 	return props
@@ -946,17 +1129,39 @@ local function tile_face(id: string, hovered: any): Node
 		bottom = 0,
 		items = "center",
 		justify = "center",
-		own_mark(id, PIN_MARK),
 		ui.presence(function(): string
-			return if hovered:get() then "unpin" else tab_state(id) or ""
+			local state = tab_state(id)
+			return if state == "waiting" then "working" else state or ""
 		end, function(which: string): Node
-			if which == "" then
-				return ui.div {}
-			elseif which == "unpin" then
-				return ui.div { absolute = true, right = 0, top = 0, unpin_button(id) }
-			end
-			return ui.div { id = `session-tab-{id}-state`, absolute = true, right = 3, top = 3, state_mark(which, 7, true) }
-		end, { absolute = true, left = 0, right = 0, top = 0, bottom = 0 }),
+			local kind = which :: status.Kind
+			return ui.row {
+				id = if which == "" then nil else `session-tab-{id}-state`,
+				label = if which == "" then nil else function(): string
+					return status.KINDS[(tab_state(id) or kind) :: status.Kind].long
+				end,
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				items = "center",
+				justify = "center",
+				if which == "" then own_mark(id, PIN_MARK)
+				elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = PIN_MARK }
+				else status.StatusDot { kind = kind, size = 6 },
+			}
+		end, {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			enter = motion.transition { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 200, ease = motion.EASE },
+			exit = motion.transition { opacity = 0, scale = 0.6, duration = 200 },
+		}),
+		ui.show(function(): boolean
+			return hovered:get()
+		end, ui.div { absolute = true, right = ui.raw(-4, "past the tile's corner"), top = ui.raw(-4, "past the tile's corner"), unpin_button(id) }),
 	}
 end
 
@@ -1075,7 +1280,12 @@ local function slot_left(at: number): number
 	if at <= k then
 		return PAD + (at - 1) * (PIN_W + TAB_GAP)
 	end
-	return PAD + zone_start(k) + (at - 1 - k) * (tab_w:get() + TAB_GAP)
+	local x = PAD + zone_start(k)
+	local list = strip:get()
+	for i = k + 1, at - 1 do
+		x += width_of(list[i] or "") + TAB_GAP
+	end
+	return x
 end
 
 local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion }): Node
@@ -1134,7 +1344,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		end,
 		selected = active,
 		w = function(): number
-			return if riding() then slot_w:get() else fold(tab_w:get(), PIN_W)
+			return if riding() then slot_w:get() else fold(tab_w:get() * parts_of(id), PIN_W)
 		end,
 		opacity = function(): number
 			return if riding() then 0 else 1
@@ -1156,7 +1366,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			end
 		end,
 		on_drag = function(): any
-			local w = if table.find(splits.pinned:peek(), id) then PIN_W else tab_w:peek()
+			local w = if table.find(splits.pinned:peek(), id) then PIN_W else tab_w:peek() * parts_of(id)
 			local list = shown:peek()
 			local el = own:peek()
 			local r = if el then ui.window_rect(el) else nil
@@ -1423,16 +1633,21 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		return #strip:get()
 	end
 	local function slot_w_at(at: number): number
-		return if at <= pins:get() then PIN_W else tab_w:get()
+		return if at <= pins:get() then PIN_W else width_of(strip:get()[at] or "")
 	end
 	ui.effect(function()
 		local room = view.width or 0
 		local k = pins:get()
-		local count = math.max(slots() - k, 1)
+		local list = strip:get()
+		local count = 0
+		for i = k + 1, #list do
+			count += parts_of(list[i])
+		end
+		count = math.max(count, 1)
 		if drag:get() or room <= 0 then
 			return
 		end
-		local w = math.clamp((room - PAD * 2 - zone_start(k) - TAB_GAP * (count - 1)) / count, TAB_MIN, TAB_MAX)
+		local w = math.clamp((room - PAD * 2 - zone_start(k) - TAB_GAP * math.max(#list - k - 1, 0)) / count, TAB_MIN, TAB_MAX)
 		if tab_w:peek() ~= w then
 			tab_w:set(w)
 		end
@@ -1471,20 +1686,52 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		end
 	end)
 	local start = props.start
+	local carve_l, carve_r = ui.state("shell_session_tab_carve_l", 0), ui.state("shell_session_tab_carve_r", 0)
+	local carve_placed = false
+	ui.effect(function()
+		local key = carved:get()
+		local at = if key then table.find(strip:get(), key) else nil
+		local l, r
+		if at then
+			r = slot_left(at) + slot_w_at(at)
+			-- (The first one's left edge reaches back past the notch's wall: the card's raised corner and the tab are one.)
+			l = if at == 1 then -2 * frame.NOTCH_RADIUS else slot_left(at)
+		else
+			l = (carve_l:peek() + carve_r:peek()) / 2
+			r = l
+		end
+		if not carve_placed then
+			carve_placed = at ~= nil
+			carve_l:set(l)
+			carve_r:set(r)
+			return
+		end
+		local ms = math.max(motion.ms(PIN_MS), 1)
+		anime.animate(carve_l, { value = l, duration = ms, ease = motion.DRAG_SLIDE.ease })
+		anime.animate(carve_r, { value = r, duration = ms, ease = motion.DRAG_SLIDE.ease })
+	end)
 	local cut_params: { [any]: { [string]: number } } = {}
 	ui.effect(function()
 		local room = view.width or 0
 		local hidden = props.hidden ~= nil and props.hidden()
-		local a = start() - (1 - top_bar.reveal()) * WALL_SWEEP
+		local a = start()
 		local b = start() + room
 		local left = not hidden and room > 0 and a - frame.NOTCH_FLARE > art.card_left:get()
 		local right = not hidden and room > 0 and b + frame.NOTCH_FLARE < props.card_right()
 		local x0, x1 = if left then a else -NO_WALL, if right then b else NO_WALL
-		local was = art.notch:peek()
-		if was.x0 ~= x0 or was.x1 ~= x1 or was.left ~= left or was.right ~= right then
-			art.notch:set({ x0 = x0, x1 = x1, left = left, right = right })
+		local cove_l, cove_r = top_bar.cove()
+		if hidden then
+			cove_r = cove_l
 		end
-		local want: { [string]: number } = { layerParam0 = x0, layerParam1 = x1, layerParam2 = frame.band_top(), layerParam3 = BAR }
+		local was = art.notch:peek()
+		if was.x0 ~= x0 or was.x1 ~= x1 or was.left ~= left or was.right ~= right or was.cove_l ~= cove_l or was.cove_r ~= cove_r then
+			art.notch:set({ x0 = x0, x1 = x1, left = left, right = right, cove_l = cove_l, cove_r = cove_r })
+		end
+		-- (A chosen tab scrolled back under the wall stops a corner short of the cove: nearer, the fillet with the cove's wall bulges into it.)
+		local cl = math.max(start() + carve_l:get() - offset:get(), cove_r + frame.NOTCH_RADIUS)
+		local cr = if hidden or room <= 0 then cl else math.max(start() + carve_r:get() - offset:get(), cl)
+		local top = frame.band_top()
+		local want: { [string]: number } = { layerParam0 = x0, layerParam1 = x1, layerParam2 = top, layerParam3 = BAR, layerParam4 = cl, layerParam5 = cr, layerParam6 = top, layerParam7 = frame.NOTCH_RADIUS, layerParam8 = cove_l, layerParam9 = cove_r }
 		local seen: { [any]: { [string]: number } } = {}
 		for _, ref in { art.strip, art.tab, art.edge } do
 			local el = ref:get()
@@ -1654,9 +1901,6 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 					end, function(id: string): Node
 						if id == "" then
 							return ui.div {}
-						end
-						local function always(): boolean
-							return true
 						end
 						local pinned = table.find(splits.pinned:peek(), id) ~= nil
 						local rider: { [any]: any } = tab_box({

@@ -16,6 +16,11 @@ local shell_view = require("@app/screens/shell/view")
 local route = require("@app/screens/shell/route")
 local BotMenu = require("@app/screens/bots/menu")
 local BotChat = require("@app/screens/bots/chat")
+local AgentMark = require("@ds/agent_mark")
+local P = require("@ds/pills")
+local Pills = require("@app/screens/chat/pills")
+local Roster = require("@app/screens/chat/roster")
+local Shared = require("@app/screens/chat/shared")
 
 local M = {}
 
@@ -44,7 +49,8 @@ local function chat_of(id: string?): sessions.Chat?
 			return c
 		end
 	end
-	return nil
+	local child = if id then sessions.child(id) else nil
+	return if Roster.is_thread(child) then child :: any else nil
 end
 
 local function device_of(id: string?): sessions.Device?
@@ -140,6 +146,281 @@ local function row(props: RowProps): Node
 			else nil,
 	}
 end
+
+local SHOWN = 6
+local ROW, HEAD, RULE = 34, 28, 13
+local BODY_MAX, FOLD_MS = 272, 200
+local DOT = { working = "$info", completed = "$success", failed = "$danger", stopped = "$text.tertiary" }
+
+local function short(r: any, now: number): string
+	return (string.match(Roster.state_text(r, now), "^%S+")) or ""
+end
+
+local ThreadRow = ui.component(function(props: { run: any, clock: any }): Node
+	local r = props.run
+	local hot = ui.use_state(false)
+	return ui.row {
+		class = "chat-card-thread",
+		w_full = true,
+		h = ui.raw(34, WHY),
+		px = ui.raw(10, WHY),
+		gap = ui.raw(11, WHY),
+		items = "center",
+		rounded = ui.raw(9, WHY),
+		role = "button",
+		label = r.title,
+		focusable = true,
+		cursor = "pointer",
+		hover = { bg = "$hover" },
+		focus = control.ring,
+		on_hover = function(inside: boolean)
+			hot:set(inside)
+		end,
+		on_click = function()
+			Pills.open_run(r)
+		end,
+		ui.div {
+			relative = true,
+			w = ui.raw(17, WHY),
+			h = ui.raw(17, WHY),
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			AgentMark { label = r.mark or "agent", mark = r.mark, icon = r.icon, size = 15, bare = true },
+			ui.div {
+				absolute = true,
+				right = -3,
+				bottom = -3,
+				w = 8,
+				h = 8,
+				rounded = 4,
+				border = 2,
+				border_color = "$surface.overlay",
+				bg = if r.asking then "$warning" else DOT[r.state] or "$text.tertiary",
+			},
+		},
+		ui.text { r.title, literal = true, truncate = true, grow = 1, min_w = 0, text_size = ui.raw(13.5, WHY), color = "$text.primary" },
+		ui.div {
+			relative = true,
+			shrink = 0,
+			items = "center",
+			ui.text {
+				function(): string
+					return short(r, props.clock.now:get())
+				end,
+				wrap = false,
+				tabular = true,
+				text_size = ui.raw(11.5, WHY),
+				color = if r.asking then "$warning" else "$text.tertiary",
+				opacity = function(): number
+					return if r.stoppable and hot:get() then 0 else 1
+				end,
+			},
+			ui.show(function(): boolean
+				return hot:get()
+			end, ui.row {
+				absolute = true,
+				right = -4,
+				items = "center",
+				if r.stoppable
+					then P.Stop { label = locale.s("ds.composer_dock.stop_named", { name = r.title }), on_click = function()
+						Pills.stop_run(r)
+					end }
+					else nil,
+			}),
+		},
+		ui.show(function(): boolean
+			return hot:get() and not r.stoppable
+		end, ui.row { shrink = 0, color = "$text.secondary", Icon { name = "arrow-right", size = 12 } }),
+	}
+end)
+
+local function heading(text: () -> string): Node
+	return ui.row {
+		w_full = true,
+		h = ui.raw(28, WHY),
+		px = ui.raw(10, WHY),
+		items = "center",
+		ui.text { text, wrap = false, text_size = ui.raw(11, WHY), color = "$text.tertiary" },
+	}
+end
+
+local function divider(): Node
+	return ui.div { h = 1, mx = ui.raw(4, WHY), my = ui.raw(6, WHY), bg = "$border" }
+end
+
+local Threads = ui.component(function(props: { session: () -> string? }): Node
+	local runs = ui.computed(function(): { any }
+		local out: { any } = {}
+		for _, r in Pills.window_runs().listed do
+			if r.depth == 0 then
+				table.insert(out, r)
+			end
+		end
+		table.sort(out, function(a: any, b: any): boolean
+			return (a.started or 0) > (b.started or 0)
+		end)
+		return out
+	end)
+	local opener = ui.computed(function(): string?
+		local id = props.session()
+		local c = if id then sessions.child(id) else nil
+		return if c and Roster.is_thread(c) then c.created_by else nil
+	end)
+	local clock = P.clock(function(): boolean
+		return Roster.working(runs:get()) > 0
+	end)
+	local more = ui.use_state(false)
+	local previous_open = ui.use_state(false)
+	local function split(): ({ any }, { any }, { any })
+		local live, done, side = {}, {}, {}
+		for _, r in runs:get() do
+			if r.child == "side_chat" then
+				table.insert(side, r)
+			elseif r.state == "working" then
+				table.insert(live, r)
+			else
+				table.insert(done, r)
+			end
+		end
+		return live, done, side
+	end
+	local function rows(list: { any }, from: number?, to: number?): Node
+		local out: { Node } = {}
+		for i = from or 1, math.min(to or #list, #list) do
+			table.insert(out, ThreadRow { run = list[i], clock = clock })
+		end
+		return ui.column { w_full = true, table.unpack(out) }
+	end
+	local sig = ui.computed(function(): string
+		local parts = { opener:get() or "" }
+		for _, r in runs:get() do
+			table.insert(parts, `{r.id}:{r.state}:{r.asking == true}:{r.stoppable == true}:{r.title}:{r.mark or ""}`)
+		end
+		return table.concat(parts, "\n")
+	end)
+	return ui.presence(function(): string
+		return sig:get()
+	end, function(): Node
+		local live, done, side = split()
+		local owner = opener:peek()
+		if not owner and #live + #done + #side == 0 then
+			return ui.div {}
+		end
+		local p = if owner then Shared.chat_of(owner) else nil
+		local body_h = motion.tween(
+			ui.computed(function(): number
+				local open_more = more:get() or #live <= SHOWN
+				local h = (if open_more then #live else SHOWN + 1) * ROW
+				if #done > 0 then
+					h += ROW + (if previous_open:get() then #done * ROW else 0)
+				end
+				if #side > 0 then
+					h += RULE + HEAD + #side * ROW
+				end
+				return math.min(h, BODY_MAX)
+			end),
+			{ duration = FOLD_MS, ease = EASE }
+		)
+		return ui.column {
+			id = "chat-card-threads",
+			w_full = true,
+			divider(),
+			heading(function(): string
+				local n = #live
+				return if n > 0 then locale.s("chat.card.threads_running", { n = n }) else locale.s("chat.card.threads")
+			end),
+			if owner
+				then row {
+					id = "chat-card-opener",
+					icon = "lucide-corner-down-right",
+					label = function(): string
+						return if p then p.title else locale.s("chat.lane_tab.this_chat")
+					end,
+					trail = ui.text { locale.t("chat.card.opened_by"), wrap = false, text_size = ui.raw(11.5, WHY), color = "$text.tertiary" },
+					on_click = function()
+						route.open_session(owner)
+					end,
+				}
+				else nil,
+			ui.scroll {
+				id = "chat-card-threads-list",
+				w_full = true,
+				h = body_h,
+				ui.column {
+					w_full = true,
+					rows(live, 1, SHOWN),
+					if #live > SHOWN
+						then ui.show(function(): boolean
+							return more:get()
+						end, function(): Node
+							return rows(live, SHOWN + 1)
+						end)
+						else nil,
+					if #live > SHOWN
+						then ui.show(function(): boolean
+							return not more:get()
+						end, function(): Node
+							return row {
+								id = "chat-card-threads-more",
+								icon = "lucide-chevron-down",
+								muted = true,
+								label = function(): string
+									return locale.s("chat.card.show_more", { n = #live - SHOWN })
+								end,
+								on_click = function()
+									more:set(true)
+								end,
+							}
+						end)
+						else nil,
+					if #done > 0
+						then row {
+							id = "chat-card-previous",
+							icon = "lucide-bot",
+							muted = true,
+							label = function(): string
+								return locale.s("chat.card.previous")
+							end,
+							trail = ui.row {
+								shrink = 0,
+								gap = "$space.2",
+								items = "center",
+								color = "$text.secondary",
+								ui.show(function(): boolean
+									return not previous_open:get()
+								end, function(): Node
+									return ui.text { tostring(#done), wrap = false, text_size = ui.raw(11.5, WHY), color = "$text.tertiary" }
+								end),
+								ui.div {
+									rotate = motion.tween(ui.computed(function(): number
+										return if previous_open:get() then 0 else -90
+									end), { duration = FOLD_MS, ease = EASE }),
+									Icon { name = "lucide-chevron-down", size = 14 },
+								},
+							},
+							on_click = function()
+								previous_open:set(not previous_open:peek())
+							end,
+						}
+						else nil,
+					if #done > 0
+						then ui.show(function(): boolean
+							return previous_open:get()
+						end, function(): Node
+							return rows(done)
+						end)
+						else nil,
+					if #side > 0 then divider() else nil,
+					if #side > 0 then heading(function(): string
+						return locale.s("chat.card.side_chats")
+					end) else nil,
+					if #side > 0 then rows(side) else nil,
+				},
+			},
+		}
+	end, { w_full = true })
+end)
 
 M.Card = ui.component(function(props: { session: () -> string? }): Node
 	local function chat(): sessions.Chat?
@@ -355,6 +636,7 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 				},
 			}
 		),
+		Threads { session = props.session },
 		bound.dialogs,
 	}, "popup"))
 end)

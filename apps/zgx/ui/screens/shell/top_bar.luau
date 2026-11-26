@@ -10,6 +10,8 @@ local art = require("@app/screens/shell/art")
 local M = {}
 
 local CONTROL, GAP, PAST_NAV, PAST_EDGE = 24, 2, 20, 8
+local PAST_TOGGLE = 2
+local PAST_ISLAND = 6
 
 -- (Read by what's beside it, which a `motion.tween` binding can't be.)
 local function sliding(key: string, to: () -> number): State<number>
@@ -48,8 +50,23 @@ local function page_edge(): number
 	return art.page_left:get()
 end
 
+-- (Over a new chat's wallpaper the toggle stands on its island, which the cove holds whole.)
+local function cove_wall(): number
+	if require("@app/screens/shell/frame").island() then
+		return ds.TitleBar.toggle_island_end() + PAST_ISLAND
+	end
+	return ds.TitleBar.nav_base() - PAST_TOGGLE
+end
+
+-- (The sidebar away, Back stands as far in from the cove's wall as the notch's wall stands past New tab.)
 function M.nav_left(closed_up: number): number
-	return math.max(closed_up, page_edge() + PAST_EDGE)
+	local shift = cove_wall() + PAST_NAV - ds.TitleBar.nav_base()
+	return math.max(closed_up + (1 - reveal:get()) * shift, page_edge() + PAST_EDGE)
+end
+
+function M.cove(): (number, number)
+	local left = art.card_left:get()
+	return left, left + math.max(cove_wall() - left, 0) * (1 - reveal:get())
 end
 
 function M.options_x(): number

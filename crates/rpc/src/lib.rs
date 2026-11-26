@@ -116,6 +116,10 @@ pub mod methods {
     /// (`{supported, enabled}`; set with `{harness, enabled}`).
     pub const GET_CODE_MODE: &str = "GetCodeMode";
     pub const SET_CODE_MODE: &str = "SetCodeMode";
+    /// Settings → Providers: which agents run with only Zeron's MCP servers
+    /// (their own hidden), and the choice per agent.
+    pub const GET_ZERON_MCP_ONLY: &str = "GetZeronMcpOnly";
+    pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
     pub const SET_HARNESS_ENABLED: &str = "SetHarnessEnabled";
     pub const LIST_MODELS: &str = "ListModels";
     pub const LIST_SKILLS: &str = "ListSkills";
@@ -133,6 +137,9 @@ pub mod methods {
     /// `{chatId}` -> `{text}`: the compaction reminder for a turn still
     /// running, asked by `zeron hook` after each Claude Code tool call.
     pub const MID_TURN_NUDGE: &str = "MidTurnNudge";
+    /// `{chatId}` -> `{text}`: what a Claude Code compaction must keep, asked
+    /// by `zeron hook` on PreCompact.
+    pub const PRE_COMPACT_NOTE: &str = "PreCompactNote";
     /// Tail of a live background process's output: `{chatId, taskId}` →
     /// stream of `{lines, running}`, ending after the task leaves the set.
     pub const WATCH_BACKGROUND_OUTPUT: &str = "WatchBackgroundOutput";
@@ -337,6 +344,8 @@ pub mod methods {
     /// (the background engine's; this device's app only).
     pub const GET_BACKGROUND_SETTINGS: &str = "GetBackgroundSettings";
     pub const SET_BACKGROUND_SETTINGS: &str = "SetBackgroundSettings";
+    pub const GET_PRIVACY_SETTINGS: &str = "GetPrivacySettings";
+    pub const SET_PRIVACY_SETTINGS: &str = "SetPrivacySettings";
     /// A quitting app asks what's still working: `{ keepRunning, working }`.
     pub const QUIT_CHECK: &str = "QuitCheck";
     /// The app quits with the setting off: the engine stops once nothing is
@@ -986,6 +995,23 @@ pub mod methods {
     /// shown as the engine's own are, under the same Settings, at most a few
     /// a minute for each `source`; clicking it opens `session`.
     pub const POST_NOTIFICATION: &str = "PostNotification";
+
+    // ── Managed MCP servers ──────────────────────────────────────────────────
+    pub const WATCH_MCP_SERVERS: &str = "WatchMcpServers";
+    pub const LIST_MCP_SERVERS: &str = "ListMcpServers";
+    pub const UPSERT_MCP_SERVER: &str = "UpsertMcpServer";
+    pub const SET_MCP_SERVER_ENABLED: &str = "SetMcpServerEnabled";
+    pub const DELETE_MCP_SERVER: &str = "DeleteMcpServer";
+    pub const START_MCP_AUTH: &str = "StartMcpAuth";
+    /// An agent asks for a change to the MCP servers; it waits for the
+    /// person (`ResolveMcpRequest`, this device's app alone).
+    pub const REQUEST_MCP_CHANGE: &str = "RequestMcpChange";
+    pub const GET_MCP_REQUEST: &str = "GetMcpRequest";
+    pub const RESOLVE_MCP_REQUEST: &str = "ResolveMcpRequest";
+    pub const POLL_MCP_AUTH: &str = "PollMcpAuth";
+    pub const CANCEL_MCP_AUTH: &str = "CancelMcpAuth";
+    pub const DISCONNECT_MCP_AUTH: &str = "DisconnectMcpAuth";
+    pub const REFRESH_MCP_SERVERS: &str = "RefreshMcpServers";
 }
 
 /// Methods answered only over this device's own local IPC, never to a peer
@@ -999,6 +1025,8 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            | methods::GET_PRIVACY_SETTINGS
+            | methods::SET_PRIVACY_SETTINGS
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
@@ -1050,6 +1078,19 @@ pub fn local_only(method: &str) -> bool {
             // another device (a Cloud machine among them) and never an agent.
             | methods::CLOUD_SET_REACH
             | methods::CLOUD_SESSION_SET_REACH
+            // Managed MCP server mutations and OAuth flows carry secrets or
+            // drive loopback auth callbacks: never cross the peer relay.
+            | methods::UPSERT_MCP_SERVER
+            | methods::SET_MCP_SERVER_ENABLED
+            | methods::DELETE_MCP_SERVER
+            | methods::START_MCP_AUTH
+            | methods::POLL_MCP_AUTH
+            | methods::CANCEL_MCP_AUTH
+            | methods::DISCONNECT_MCP_AUTH
+            // What an agent asks for is this device's to answer, here.
+            | methods::REQUEST_MCP_CHANGE
+            | methods::GET_MCP_REQUEST
+            | methods::RESOLVE_MCP_REQUEST
     )
 }
 
@@ -1153,6 +1194,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DELETE_TEMPLATE
             | methods::EXPORT_TEMPLATE
             | methods::IMPORT_TEMPLATE
+            // MCP servers: reading them (no secret is in the list), and
+            // asking for a change, which waits for the person (only this
+            // device's app answers it: `ResolveMcpRequest` isn't here).
+            | methods::LIST_MCP_SERVERS
+            | methods::REQUEST_MCP_CHANGE
+            | methods::GET_MCP_REQUEST
             // Themes: data only (no consent: a theme can't run anything),
             // read, made, changed, deleted (yours only) and worn. Not the
             // window's watch.
@@ -1194,6 +1241,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::LIST_PROJECT_ACTIONS
             | methods::LIST_TERMINALS
             | methods::MID_TURN_NUDGE
+            | methods::PRE_COMPACT_NOTE
             | methods::OPEN_TERMINAL
             | methods::PREVIEW_ROUTES
             | methods::PUBLISH_HTML_RENDER
@@ -1407,6 +1455,38 @@ mod tests {
             assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
             assert!(!agent_allowed(method), "{method}");
         }
+    }
+
+    #[test]
+    fn managed_mcp_server_mutations_and_auth_are_local_only_and_never_agent_allowed() {
+        for method in [
+            methods::UPSERT_MCP_SERVER,
+            methods::SET_MCP_SERVER_ENABLED,
+            methods::DELETE_MCP_SERVER,
+            methods::START_MCP_AUTH,
+            methods::POLL_MCP_AUTH,
+            methods::CANCEL_MCP_AUTH,
+            methods::DISCONNECT_MCP_AUTH,
+        ] {
+            assert!(local_only(method), "{method}");
+            assert!(peer_refused(method, &serde_json::Value::Null), "{method}");
+            assert!(!agent_allowed(method), "{method}");
+        }
+        for method in [methods::WATCH_MCP_SERVERS, methods::REFRESH_MCP_SERVERS] {
+            assert!(!local_only(method), "{method}");
+            assert!(!agent_allowed(method), "{method}");
+        }
+        // An agent reads the (secret-free) list, and asks; the person answers,
+        // in this device's app alone.
+        assert!(!local_only(methods::LIST_MCP_SERVERS));
+        assert!(agent_allowed(methods::LIST_MCP_SERVERS));
+        for method in [methods::REQUEST_MCP_CHANGE, methods::GET_MCP_REQUEST] {
+            assert!(local_only(method), "{method}");
+            assert!(agent_allowed(method), "{method}");
+        }
+        assert!(local_only(methods::RESOLVE_MCP_REQUEST));
+        assert!(peer_refused(methods::RESOLVE_MCP_REQUEST, &serde_json::Value::Null));
+        assert!(!agent_allowed(methods::RESOLVE_MCP_REQUEST));
     }
 
     #[test]

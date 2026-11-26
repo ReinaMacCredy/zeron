@@ -257,6 +257,19 @@ function M.prompt(text: string): string
 	end)
 end
 
+function M.renumber(text: string, numbers: { [number]: number }): string
+	local out: { string } = {}
+	local at = 1
+	for _, m in M.mentions(text) do
+		local to = numbers[m.index]
+		table.insert(out, string.sub(text, at, m.from - 1))
+		table.insert(out, if to == nil then m.label elseif m.image then M.link(to) else M.link(to, m.label))
+		at = m.to + 1
+	end
+	table.insert(out, string.sub(text, at))
+	return table.concat(out)
+end
+
 -- A mention of an attachment no longer attached (`attached`: the numbers
 -- that are) leaves as its plain label, never a link to nothing.
 function M.demote_unattached(text: string, attached: { number }): string

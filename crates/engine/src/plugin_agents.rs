@@ -42,7 +42,15 @@ pub struct EngineAgentHost {
 impl AgentHost for EngineAgentHost {
     fn accounts(&self, force: bool) -> BoxFuture<'static, Result<AgentAccountsSnapshot, String>> {
         let accounts = self.accounts.clone();
-        Box::pin(async move { accounts.list(force).await.map_err(|e| e.to_string()) })
+        let quiet = !crate::privacy::load(&self.data_dir).usage_checks;
+        Box::pin(async move {
+            let listed = if quiet {
+                accounts.list_quietly().await
+            } else {
+                accounts.list(force).await
+            };
+            listed.map_err(|e| e.to_string())
+        })
     }
 
     fn activate(&self, harness: HarnessId, account: String) -> BoxFuture<'static, Result<AgentAccountsSnapshot, String>> {

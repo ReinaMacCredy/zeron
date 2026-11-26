@@ -59,6 +59,7 @@ local ask = require("@self/composer_ask")
 local AskCard = require("@self/ask_card")
 local mentions = require("@self/composer_mentions")
 local references = require("@self/references")
+local PromptClip = require("@self/prompt_clip")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
@@ -244,7 +245,7 @@ export type Props = {
 	-- read, true taking it. Files copied in a file manager go to `on_files`.
 	on_paste_image: (() -> boolean)?,
 	-- Files dropped on the pill.
-	on_files: ((files: { any }) -> ())?,
+	on_files: ((files: { any }, words: string?) -> ())?,
 	-- Files are being dragged over it (the caller's, for a state of its
 	-- own; otherwise the pill's own sense of it).
 	dropping: State<boolean>?,
@@ -347,6 +348,7 @@ export type Props = {
 	side_tab: any?,
 	pills: Node?,
 	panel: Node?,
+	lead: Node?,
 	-- How far the pill row's pills reach from its left, as laid out: it rises over the deck's folded pill only when they would meet it.
 	pills_reach: (() -> number)?,
 	-- How far the pill row stands raised, for the room the conversation keeps under it.
@@ -2019,7 +2021,14 @@ return ui.component(function(props: Props): Node
 
 	local picker_open = props.model_open or ui.use_state(false)
 	local step_context = ui.use_state({ n = 0, by = 0 })
-	local sized = ui.use_state(nil :: context_usage.Sized?)
+	local function step_context_by(by: number): boolean
+		if has_text() then
+			return false
+		end
+		step_context:set({ n = step_context:peek().n + 1, by = by })
+		return true
+	end
+	local sized =ui.use_state(nil :: context_usage.Sized?)
 	local sizes = 0
 	local function context_stepped(label: string, moved: boolean)
 		sizes += 1
@@ -3150,6 +3159,14 @@ return ui.component(function(props: Props): Node
 	end
 	if props.toolbar_id then
 		composer_surface.fill_prediction = fill_prediction
+		composer_surface.step_context = function(by: number): boolean
+			local el = field:peek()
+			if not el or not step_context_by(by) then
+				return false
+			end
+			el:focus()
+			return true
+		end
 	end
 
 	-- A press on the composer's blank room (the pill's padding, its controls'
@@ -3380,10 +3397,19 @@ return ui.component(function(props: Props): Node
 						spoken.on_blur()
 					end
 				end,
+				on_copy = if props.refs and props.cargo
+					then function(e)
+						local text = references.encode((props.refs :: any)(), e.text)
+						local files = PromptClip.draft_files(text, (props.cargo :: any):peek())
+						return if #files > 0 then PromptClip.content(e.text, text, files) else nil
+					end
+					else nil,
 				on_paste = function(e)
 					-- (Files first: a copied file puts its name in `text` too.)
-					if e.files and #e.files > 0 and props.on_files then
-						props.on_files(e.files)
+					local clip = if e.text and props.on_files then PromptClip.read() else nil
+					local files = if clip then clip.files else e.files
+					if files and #files > 0 and props.on_files then
+						props.on_files(files, if clip then clip.text else nil)
 						return true
 					end
 					if e.text and m.paste(e.text) then
@@ -3425,8 +3451,7 @@ return ui.component(function(props: Props): Node
 					if unit and unit.keys(e) then
 						return true
 					end
-					if (e.key == "ArrowUp" or e.key == "ArrowDown") and e.shift and not e.cmd and not e.alt and not e.ctrl and not has_text() then
-						step_context:set({ n = step_context:peek().n + 1, by = if e.key == "ArrowUp" then 1 else -1 })
+					if (e.key == "ArrowUp" or e.key == "ArrowDown") and e.shift and not e.cmd and not e.alt and not e.ctrl and step_context_by(if e.key == "ArrowUp" then 1 else -1) then
 						return true
 					end
 					if e.key == "Tab" and e.alt and not e.cmd and not e.ctrl and mission_on() then
@@ -4330,6 +4355,7 @@ return ui.component(function(props: Props): Node
 		ui.column {
 			w_full = true,
 			y = risen(),
+			props.lead,
 			if props.notice
 				then notice_line(ui.computed(function(): Notice?
 					local n = (props.notice :: State<Notice?>):get()

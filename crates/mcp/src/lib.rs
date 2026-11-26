@@ -36,7 +36,10 @@ use zeron_rpc::{RpcClient, methods};
 
 mod bots;
 mod docs;
+pub mod http;
+mod mcp_servers;
 mod plugins;
+pub mod proxy;
 mod themes;
 pub mod ui_driver;
 mod visual;
@@ -106,6 +109,7 @@ pub fn tool_list() -> Value {
         list.extend(plugins::tools());
         list.extend(themes::tools());
         list.extend(bots::tools());
+        list.extend(mcp_servers::tools());
     }
     tools
 }
@@ -161,7 +165,7 @@ fn wait_on_background_tool() -> Value {
 fn compact_tool() -> Value {
     json!({
         "name": "compact",
-        "description": "Compact this chat's context into a summary once this turn ends; finish your reply after calling it. Use it at a natural boundary, not mid-edit. `focus`: what the summary keeps (plan, files changing, open failures, decisions). `continueWith`: your next message afterwards, such as \"Continue with slice 3\", so work goes on without the person; omit it to stop and wait. Sub-agents and background shells keep running and report back, so say in `continueWith` what they do; a runtime that must restart to compact refuses while they run. A message arriving first cancels it.",
+        "description": "Compact this chat's context into a summary once this turn ends; finish your reply after calling it. Use it when the work changes and the earlier part of the chat is no longer needed, not to make room: the chat makes room on its own. `focus`: what the summary keeps (plan, files changing, open failures, decisions). `continueWith`: your next message afterwards, such as \"Continue with slice 3\", so work goes on without the person; omit it to stop and wait. Sub-agents and background shells keep running and report back, so say in `continueWith` what they do; a runtime that must restart to compact refuses while they run. A message arriving first cancels it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -581,7 +585,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "html_render",
-            "description": format!("Show a finished HTML page (chart, table, diagram, collage, mockup) inline where it belongs in your reply: write the paragraph that leads to it, call this, then go on; the text adds only what the page doesn't say. Call it from the main conversation, not a subagent. Give exactly one of `html`, `path` or `url`, or only `close`. `html` is a finished page you wrote: the frame fits the page's height; a smaller `height` caps it and the rest scrolls. `path` is an .html file you already wrote in this thread's folder, shown as `html` is without reading it back. `url` is a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1], any port and path, such as a Vite preview): the person watches it live in a `height`-tall frame, with animations and hot reloads as they happen, and can click and scroll it; check it first with html_preview `url`. The rules below are for `html` and `path` pages. {} {} {} {}", html_render::PAGE_RULES, html_render::LAYOUT_GUIDE, html_render::PICK_GUIDE, html_render::THEME_GUIDE),
+            "description": format!("Show a finished HTML page (chart, table, diagram, collage, mockup) inline where it belongs in your reply: write the paragraph that leads to it, call this, then go on; the text adds only what the page doesn't say. Call it from the main conversation, not a subagent. Give exactly one of `html`, `path` or `url`, or only `close`. `html` is a finished page you wrote: the frame fits the page's height; a smaller `height` caps it and the rest scrolls. `path` is an .html file you already wrote in this thread's folder, shown as `html` is without reading it back. `url` is a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1], any port and path, such as a Vite preview): the person watches it live in a `height`-tall frame, with animations and hot reloads as they happen, and can click and scroll it; check it first with html_preview `url`. A `url` page carries no picks: its data-zeron-pick buttons do nothing, so options the person is to pick go in an `html` or `path` page. The rules below are for `html` and `path` pages. {} {} {} {}", html_render::PAGE_RULES, html_render::LAYOUT_GUIDE, html_render::PICK_GUIDE, html_render::THEME_GUIDE),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -982,6 +986,9 @@ impl ThreadTools {
             themes::DELETE_THEME => self.theme(methods::DELETE_THEME, args).await,
             themes::USE_THEME => self.theme(methods::USE_THEME, args).await,
             bots::BOT_MEMORY | bots::BOT_INBOX | bots::BOT_BOARD | bots::BOT_SCHEDULE => self.bot_files(name, args).await,
+            mcp_servers::LIST_MCP_SERVERS | mcp_servers::REQUEST_MCP_CHANGE => {
+                self.mcp_servers(name, args.clone()).await
+            }
             plugin if plugins::is_plugin_tool_name(plugin) => {
                 self.call_plugin_tool(plugin, args).await
             }
@@ -2899,7 +2906,6 @@ impl ThreadTools {
         Ok(json!({
             "queued": true,
             "runs": runs,
-            "context": queued["context"],
             "replacedEarlierRequest": queued["replaced"].as_bool().unwrap_or(false),
             "continueWith": args["continueWith"].as_str().is_some_and(|text| !text.trim().is_empty()),
         }))
@@ -4123,7 +4129,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 57] = [
+    const THREAD_TOOLS: [&str; 59] = [
         "list_threads",
         "read_thread",
         "create_thread",
@@ -4181,6 +4187,8 @@ mod tests {
         "bot_inbox",
         "bot_board",
         "bot_schedule",
+        "list_mcp_servers",
+        "request_mcp_change",
     ];
 
     fn chat(id: &str, space: Option<&str>, archived: bool, created_by: Option<&str>) -> Value {

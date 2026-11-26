@@ -53,11 +53,12 @@
 -- move (`M.launched`).
 
 local sessions = require("@account/sessions")
+local Roster = require("@app/screens/chat/roster")
 local look = require("@app/screens/shell/project_look")
 
 local M = {}
 
-export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
+export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string?, tab: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
 export type Choice = { value: string, label: string, hue: string?, src: string?, emoji: string?, project: string? }
@@ -296,6 +297,7 @@ end
 -- The project a new chat starts in (a space id; "none", none).
 local chosen = ui.persist("shell_project", nil :: string?)
 M.chosen = chosen
+M.home_tab = ui.state("shell_home_tab", nil :: string?)
 
 -- `next`, or `last` where they say the same (so what reads it hears
 -- nothing).
@@ -343,7 +345,8 @@ local function chat_of(id: string?): sessions.Chat?
 			return c
 		end
 	end
-	return nil
+	local child = sessions.child(id)
+	return if Roster.is_thread(child) then child :: any else nil
 end
 local function project_of(id: string?): sessions.Project?
 	if not id or id == "none" then
@@ -373,7 +376,7 @@ local where = steady(function(): Current
 	if p and p ~= "none" and sessions.state:get() == "ready" and not project_of(p) then
 		p = nil
 	end
-	return { name = "home", project = p }
+	return { name = "home", project = p, tab = M.home_tab:get() }
 end)
 M.current = where
 
@@ -475,12 +478,15 @@ M.from_new = nil :: string?
 -- says: opened another way, back or by a link, the chat follows a step later.)
 M.opening = nil :: ((id: string) -> ())?
 
-function M.open_session(id: string)
+M.started = nil :: string?
+
+function M.open_session(id: string, started: boolean?)
 	local r = at()
 	if r.name == "session" and r.params.id == id then
 		return
 	end
 	M.from_new = if r.name == "home" then id else nil
+	M.started = if started and r.name == "home" then id else nil
 	local opening = M.opening
 	if not opening then
 		go("session", { id = id })
@@ -544,6 +550,10 @@ ui.effect(function()
 				M.launched:set(true)
 				return
 			end
+		end
+		if Roster.is_thread(sessions.child(id)) then
+			M.launched:set(true)
+			return
 		end
 		local archived = false
 		for _, c in now.archived or {} do
@@ -732,18 +742,31 @@ function M.new_chat(project: string?, device: string?)
 		end
 		-- (gpui's `new_draft`: one written in stays a draft, and a fresh one opens beside it.)
 		local drafts = require("@app/screens/chat/shared")
-		if drafts.has_words(M.draft:peek()) then
+		-- (A split's New chat keeps its draft: this one has its own.)
+		if drafts.has_words(M.draft:peek()) or M.home_tab:peek() then
 			M.draft:set(drafts.mint_new())
 		end
+		M.home_tab:set(nil)
 		if at().name ~= "home" then
 			go("home")
 		end
 	end)
 end
 
-function M.open_draft(key: string)
+function M.new_chat_in(tab: string): string
+	local key = require("@app/screens/chat/shared").mint_new()
+	ui.batch(function()
+		M.new_chat()
+		M.draft:set(key)
+		M.home_tab:set(tab)
+	end)
+	return key
+end
+
+function M.open_draft(key: string, tab: string?)
 	ui.batch(function()
 		M.draft:set(key)
+		M.home_tab:set(tab)
 		if at().name ~= "home" then
 			go("home")
 		end

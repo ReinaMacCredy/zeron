@@ -20,7 +20,7 @@ return {
 	strip = ui.ref(),
 	tab = ui.ref(),
 	edge = ui.ref(),
-	notch = ui.state("shell_art_notch", { x0 = 0, x1 = 0, left = false, right = false }),
+	notch = ui.state("shell_art_notch", { x0 = 0, x1 = 0, left = false, right = false, cove_l = 0, cove_r = 0 }),
 	px = ui.state("shell_wallpaper_px", 0.5),
 	py = ui.state("shell_wallpaper_py", 0.5),
 }

@@ -233,6 +233,7 @@ return function(props: Props): Node
 				local frame: any = boundary.load("@app/screens/shell/frame")
 				return frame ~= nil and frame.island()
 			end,
+			island_toggle_only = true,
 			can_back = route.can_back,
 			can_forward = route.can_forward,
 			on_back = route.back,

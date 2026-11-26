@@ -2,31 +2,48 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
-version = "0.3.19"
+version = "0.3.20"
 date = "Nov 25"
+hero = "getting-around-tabs.jpg"
 
 [[entry.features]]
 id = "tab-notch"
 title = "Tabs sit in a notch, pin as tiles, and show on the rail"
-description = "The top of the chat card has a notch that holds the session tabs, with Back, Forward and New tab in its left corner and the chat's controls in the right one. Right-click a tab and choose Pin tab to keep it as a small tile at the head of the tabs. The app rail shows a mark for each open chat; the arrow above them hides them and shows their count."
+description = "The top of the chat card has a notch that holds the session tabs, with Back, Forward and New tab in its left corner and the chat's controls in the right one. Right-click a tab and choose Pin tab to keep it as a small tile at the head of the tabs. The tab you are on rises from the chat card itself, as a browser's tab joins its page. The app rail shows a mark for each open chat; the arrow above them folds them into a small deck with their count."
 details = "A hovered tab also shows a pin button between its tick and its close button, and a hovered tile an unpin button at its corner. A pinned tab stays until you unpin it: Cmd+W, a middle-click and the Close commands leave it. Pinning a tab is separate from Pin chat in the sidebar. New chat tabs have no mark on the rail. A chat waiting on background work shows a short running track in place of its dot."
 visual = "tab-notch"
+
+[[entry.features]]
+id = "upstream-0-3-19"
+title = "From upstream Zeron 0.3.19: MCP servers and picking several sessions"
+description = "Settings has an MCP page for the servers Zeron gives your agents: add a service from the list or a server of your own by URL or command, connect more than one account of a service, sign in with OAuth, and turn each one on or off. Signed in, they are kept in your vault and follow you to your devices and Cloud; otherwise they stay on this device. In Settings, Providers, an agent can be set to use only Zeron's MCP servers and leave out its own. An agent can ask to add, remove or switch a server, and nothing changes until you allow it. The command line does the same with zeron mcp list, add, sign-in, sign-out, rename, on, off and remove. In the sidebar, Shift-click picks out several sessions, and their right-click menu pins, moves, archives or deletes them together."
+
+[[entry.features]]
+id = "upstream-0-3-20"
+title = "From upstream Zeron 0.3.20: archived rows and smaller fixes"
+description = "An archived session shown in the sidebar keeps its own row, with its project, and follows the session when it comes back off the shelf. A message waiting when the engine starts is answered with Zeron's tools. In the model menu, an option's row is as wide as the menu. A section of the MCP page with nothing in it takes no room."
 
 [[entry.improvements]]
 text = "The Waiting pill says what waits: 1 question waiting, 2 approvals waiting, 1 plan waiting, or 3 waiting for you when the kinds differ. A new one from another chat opens the pill out for a few seconds with the chat that asks and what it asks, then folds back."
 visual = "waiting-reveal"
 
 [[entry.improvements]]
+text = "A hidden sidebar no longer slides out when the pointer comes near the rail, and Reveal sidebar on hover is gone from Settings: the sidebar button or Cmd+B brings it back."
+
+[[entry.improvements]]
 text = "Ctrl+Tab, set to cycle the tabs, goes through the open tabs most recently used first, as Cmd+Tab does: a quick press goes back to the tab you used before."
 
 [[entry.improvements]]
-text = "A reply's files are one list, with their folder, their count and Reveal in Finder at its head. Click a line to open the file in the right pane; hover it for Quick look, which shows an HTML file as its page and a Markdown file as it reads, and for Open in browser on an HTML file. The separate Open in card under a reply is gone: a page linked in the reply's words has Open in browser in its right-click menu."
+text = "A reply's files are one list, with their folder, their count and Reveal in Finder at its head. Click a line to open the file in the right pane; hover it for Quick look, which shows an HTML file as its page and a Markdown file as it reads, and for Open in browser on an HTML file; Show all under a long file shows the rest of it there. Words ending in a colon followed by whole paths show the words, then the files as a list, and a whole path to a file among a reply's words is a link that opens it. The separate Open in card under a reply is gone: a page linked in the reply's words has Open in browser in its right-click menu."
 
 [[entry.improvements]]
 text = "Fixed: in a chat with no project, an HTML file showed a blank page in the Files tab, and Reveal in Finder and Open in browser on its files failed."
 
 [[entry.improvements]]
 text = "Fixed: a compaction's clock started again from zero when you left its chat and came back; the Working pill's rows could stop following their threads after a quick change of the threads it shows."
+
+[[entry.improvements]]
+text = "Fixed: Shift+Up and Shift+Down did nothing to the context size on a new chat opened from Home, or after Escape in the message box; they step it now with an empty draft wherever the keys are, and the message box takes them."
 
 [[entry]]
 version = "0.3.18"

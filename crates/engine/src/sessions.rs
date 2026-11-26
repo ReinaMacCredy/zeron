@@ -73,7 +73,6 @@ pub struct CompactQueued {
     pub replaced: bool,
     pub background_tasks: usize,
     pub running_subagents: u32,
-    pub context: Option<String>,
 }
 
 /// Result of a manual context compaction — also the RPC result shape.
@@ -484,6 +483,10 @@ struct RunHandle {
     /// session whose setting has since flipped is replaced before its next
     /// turn.
     code_mode: bool,
+    /// Launched with only Zeron's MCP servers (Settings → Providers): its
+    /// MCP servers are fixed at launch, so a parked session whose setting
+    /// has since flipped is replaced before its next turn.
+    zeron_mcp_only: bool,
 }
 
 /// Which CLI binary a run of `harness` launches now: its real path, size and
@@ -504,7 +507,8 @@ struct ContextReading {
     tokens: u64,
     baseline: u64,
     window: Option<u64>,
-    threshold: Option<u64>,
+    /// The highest ask stop this reading has reached (`model_options::ask_stop`).
+    stop: Option<u64>,
 }
 
 impl ContextReading {
@@ -523,13 +527,6 @@ impl ContextReading {
     fn past_floor(&self, nudge: u64) -> bool {
         zeron_proto::stats_view::reminder_floor(nudge, self.baseline.min(self.tokens), self.window)
             .is_some_and(|floor| self.tokens >= floor)
-    }
-
-    /// `threshold` is where the CLI compacts on its own (`chat_compact_threshold`), not the window.
-    fn at_ceiling(&self) -> bool {
-        self.threshold
-            .filter(|threshold| *threshold > 0)
-            .is_some_and(|threshold| self.tokens * 100 >= threshold * 85)
     }
 }
 
@@ -702,6 +699,7 @@ enum RunMode {
         binary: Option<String>,
         side_chats_only: bool,
         code_mode: bool,
+        zeron_mcp_only: bool,
     },
     Compaction,
 }
@@ -722,25 +720,35 @@ impl RunSetup {
         mode: RunMode,
         review: Option<crate::auto_review::Review>,
     ) -> Self {
-        let (steerable, accepts_input, capacity, credential, binary, side_chats_only, code_mode) =
-            match mode {
-                RunMode::Turn {
-                    steerable,
-                    credential,
-                    binary,
-                    side_chats_only,
-                    code_mode,
-                } => (
-                    steerable,
-                    true,
-                    32,
-                    credential,
-                    binary,
-                    side_chats_only,
-                    code_mode,
-                ),
-                RunMode::Compaction => (false, false, 1, None, None, false, false),
-            };
+        let (
+            steerable,
+            accepts_input,
+            capacity,
+            credential,
+            binary,
+            side_chats_only,
+            code_mode,
+            zeron_mcp_only,
+        ) = match mode {
+            RunMode::Turn {
+                steerable,
+                credential,
+                binary,
+                side_chats_only,
+                code_mode,
+                zeron_mcp_only,
+            } => (
+                steerable,
+                true,
+                32,
+                credential,
+                binary,
+                side_chats_only,
+                code_mode,
+                zeron_mcp_only,
+            ),
+            RunMode::Compaction => (false, false, 1, None, None, false, false, false),
+        };
         let (steer_tx, steer_rx) = mpsc::channel(capacity);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (engine_tx, engine_rx) = mpsc::unbounded_channel();
@@ -856,6 +864,7 @@ impl RunSetup {
                 binary,
                 side_chats_only,
                 code_mode,
+                zeron_mcp_only,
             },
             controls,
             engine_rx,
@@ -921,6 +930,7 @@ struct Inner {
     /// while no run was live (between the failed run and its retry) found
     /// nothing to stop, and still ends the turn.
     user_stops: Mutex<HashMap<String, u64>>,
+    mcp_gateway: tokio::sync::Mutex<Option<McpGateway>>,
     /// Where this engine publishes its IPC bearer (`{data_dir}/ipc-token`),
     /// handed to the injected `zeron mcp` as a PATH, never the token itself.
     ipc_token_file: Mutex<Option<std::path::PathBuf>>,
@@ -978,8 +988,8 @@ struct Inner {
     compact_owed: Mutex<HashMap<String, String>>,
     work_tree_owed: Mutex<HashMap<String, String>>,
     restart_owed: Mutex<HashMap<String, String>>,
-    /// Context size at each chat's last reminder: the mid-turn one waits for it to grow.
-    nudged_at: Mutex<HashMap<String, u64>>,
+    /// The last ask stop each chat reached (`reach_ask_stop`).
+    ask_stops: Mutex<HashMap<String, u64>>,
     /// Chats `recover_stale` is re-dispatching: their Idle + aborted reply is not an ending.
     reviving: Mutex<std::collections::HashSet<String>>,
     /// Per chat: session ids the provider said it no longer has. Never
@@ -1009,12 +1019,18 @@ struct Inner {
     quota: Arc<crate::routing::quota::QuotaBook>,
     /// Plugins whose native MCP servers local runs get (absent in bare tests).
     plugins: OnceLock<crate::plugins::Plugins>,
+    /// Managed external MCP servers (Vault + local) stamped into runs and served
+    /// through the loopback MCP Gateway (absent in bare tests).
+    mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
     /// New chats' warm starts, by the id the chat will be created with
     /// ([`warm_start`]).
     warm: Mutex<HashMap<String, warm_start::WarmStart>>,
     /// Their leases (open, typed) when a test sets them.
     warm_leases: Mutex<Option<(std::time::Duration, std::time::Duration)>>,
 }
+
+/// The engine binary's stdio-to-HTTP MCP forwarder ([`zeron_mcp::proxy`]).
+pub const MCP_PROXY_SUBCOMMAND: &str = "mcp-proxy";
 
 /// How long a runtime parked between turns with nothing pending keeps its
 /// agent process when its driver resumes sessions whole
@@ -1138,6 +1154,11 @@ pub use warm_start::WarmOutcome;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct McpGateway {
+    server: Arc<zeron_mcp::http::McpHttpServer>,
+    grants: HashMap<String, zeron_mcp::http::Grant>,
 }
 
 #[derive(Clone)]
@@ -1435,6 +1456,7 @@ impl SessionsEngine {
                 revivals_starting: Mutex::new(std::collections::HashSet::new()),
                 cancelled_sends: Mutex::new(HashMap::new()),
                 user_stops: Mutex::new(HashMap::new()),
+                mcp_gateway: tokio::sync::Mutex::new(None),
                 ipc_token_file: Mutex::new(None),
                 viewers: Arc::default(),
                 journal,
@@ -1462,7 +1484,7 @@ impl SessionsEngine {
                 compact_owed: Mutex::new(HashMap::new()),
                 work_tree_owed: Mutex::new(HashMap::new()),
                 restart_owed: Mutex::new(HashMap::new()),
-                nudged_at: Mutex::new(HashMap::new()),
+                ask_stops: Mutex::new(HashMap::new()),
                 reviving: Mutex::new(std::collections::HashSet::new()),
                 rejected_resumes: Mutex::new(HashMap::new()),
                 fresh_start_notices: Mutex::new(std::collections::HashSet::new()),
@@ -1478,6 +1500,7 @@ impl SessionsEngine {
                 resume_schedule: OnceLock::new(),
                 quota: crate::routing::quota::QuotaBook::new(),
                 plugins: OnceLock::new(),
+                mcp_servers: OnceLock::new(),
                 warm: Mutex::new(HashMap::new()),
                 warm_leases: Mutex::new(None),
             }),
@@ -1521,6 +1544,12 @@ impl SessionsEngine {
         let _ = self.inner.plugins.set(plugins);
     }
 
+    /// Wire the managed external MCP servers service: runs get enabled remote
+    /// (gateway) and stdio servers stamped into `extra_mcp`.
+    pub fn set_mcp_servers(&self, mcp_servers: Arc<crate::mcp_servers::McpServers>) {
+        let _ = self.inner.mcp_servers.set(mcp_servers);
+    }
+
     /// Wire the doc host (called once at engine assembly; the two services are mutually
     /// referential by design — sessions stream into docs, docs execute commands here).
     pub fn set_doc_host(&self, host: DocHost) {
@@ -1537,6 +1566,9 @@ impl SessionsEngine {
     pub fn clear_doc_host(&self) {
         lock(&self.inner.doc_host).take();
         lock(&self.inner.computer).take();
+        if let Ok(mut gateway) = self.inner.mcp_gateway.try_lock() {
+            gateway.take();
+        }
     }
 
     pub fn set_computer(&self, computer: Arc<ComputerRuntime>) {
@@ -2512,6 +2544,7 @@ impl SessionsEngine {
         // `drive_run`; normalize here so parked-session routing and mid-turn
         // guards go through `code_mode_changed`.
         request.code_mode = false;
+        request.zeron_mcp_only = false;
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
@@ -2532,6 +2565,7 @@ impl SessionsEngine {
                 h.runtime_config.harness.clone(),
                 h.side_chats_only,
                 h.code_mode,
+                h.zeron_mcp_only,
             )
         });
         if let Some((
@@ -2547,6 +2581,7 @@ impl SessionsEngine {
             live_harness,
             side_chats_only,
             code_mode,
+            zeron_mcp_only,
         )) = routed
         {
             if idle {
@@ -2569,6 +2604,7 @@ impl SessionsEngine {
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
                 || self.code_mode_changed(chat_id, harness_id, code_mode)
+                || self.zeron_mcp_only_changed(chat_id, harness_id, zeron_mcp_only)
             {
                 None
             } else {
@@ -2745,6 +2781,7 @@ impl SessionsEngine {
         };
         let side_chats_only = self.inner.side_chats_only(chat_id, harness_id);
         let code_mode = self.inner.registry.code_mode(harness_id);
+        let zeron_mcp_only = self.inner.zeron_mcp_only(harness_id);
 
         // Engine-owned resume (zeron sessions.ts:736 — every dispatch read the
         // chat's stored harness session): callers always send `resume: None`;
@@ -2837,6 +2874,7 @@ impl SessionsEngine {
                 binary,
                 side_chats_only,
                 code_mode,
+                zeron_mcp_only,
             },
             Some(review),
         );
@@ -2973,6 +3011,7 @@ impl SessionsEngine {
             turn,
             side_chats_only,
             code_mode,
+            zeron_mcp_only,
             title,
         ));
         Ok(run_id)
@@ -3120,6 +3159,26 @@ impl SessionsEngine {
         }
         tracing::info!(chat = %chat_id, harness = ?harness_id,
             "code mode switched; replacing the parked session");
+        true
+    }
+
+    /// Whether a session parked between turns launched with "Only Zeron's
+    /// MCP servers" otherwise than a run would launch now (Settings →
+    /// Providers). Same guards as [`Self::code_mode_changed`].
+    fn zeron_mcp_only_changed(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        started: bool,
+    ) -> bool {
+        if started == self.inner.zeron_mcp_only(harness_id)
+            || self.turn_in_flight(chat_id)
+            || self.holds_background_work(chat_id)
+        {
+            return false;
+        }
+        tracing::info!(chat = %chat_id, harness = ?harness_id,
+            "MCP servers switched; replacing the parked session");
         true
     }
 
@@ -3650,6 +3709,47 @@ impl SessionsEngine {
         self.inner.mid_turn_nudge(chat_id)
     }
 
+    /// What a Claude Code compaction keeps, handed to it by a PreCompact hook: facts only, since
+    /// the summarizer distrusts instructions the person did not give.
+    pub fn pre_compact_note(&self, chat_id: &str) -> Option<String> {
+        let mut lines = Vec::new();
+        if let Some(text) = self.inner.last_user_text(chat_id) {
+            lines.push(format!("- The person's last message, word for word: {text}"));
+        }
+        if let Some((_, left)) = self.inner.plan_split(chat_id)
+            && !left.is_empty()
+        {
+            lines.push(format!("- Plan steps not run yet: {}", left.join("; ")));
+        }
+        if let Some(chat) = self
+            .inner
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+        {
+            let (path, branch, dirty) = match &chat.work_tree {
+                Some(tree) => (Some(tree.path.clone()), tree.branch.clone(), tree.dirty_files),
+                None => (chat.cwd.clone(), chat.branch.clone(), 0),
+            };
+            if let Some(path) = path {
+                let mut line = format!("- Working in {path}");
+                if let Some(branch) = branch {
+                    line.push_str(&format!(" on branch {branch}"));
+                }
+                if dirty > 0 {
+                    line.push_str(&format!(", {dirty} files changed and not committed"));
+                }
+                lines.push(line);
+            }
+        }
+        let (tasks, subagents) = self.background_work(chat_id);
+        if tasks + subagents as usize > 0 {
+            lines.push(format!(
+                "- Still running, and will report back: {tasks} background tasks and {subagents} sub-agents"
+            ));
+        }
+        (!lines.is_empty()).then(|| format!("Keep in the summary:\n{}", lines.join("\n")))
+    }
+
     pub fn request_compact(
         &self,
         chat_id: &str,
@@ -3690,18 +3790,10 @@ impl SessionsEngine {
         });
         self.inner
             .set_compact_plan(chat_id, Some(zeron_proto::CompactPlan::Agent));
-        let config = self
-            .inner
-            .workspace()
-            .and_then(|workspace| workspace.chat_config(chat_id));
         Ok(CompactQueued {
             replaced: replaced.is_some(),
             background_tasks,
             running_subagents,
-            context: self
-                .inner
-                .context_reading(chat_id, config.as_ref())
-                .map(|reading| reading.line()),
         })
     }
 
@@ -4429,6 +4521,7 @@ impl SessionsEngine {
                     .unwrap_or_else(|| "~".into());
                 RunRequest {
                     code_mode: false,
+                    zeron_mcp_only: false,
                     prompt: String::new(),
                     harness: Some(config.harness),
                     model: config.model,
@@ -5226,6 +5319,7 @@ impl SessionsEngine {
                     access: zeron_proto::AccessMode::FullAccess,
                     plan: false,
                     code_mode: false,
+                    zeron_mcp_only: false,
                     attachments: Vec::new(),
                     resume: None,
                     worktree: None,
@@ -5625,13 +5719,14 @@ impl Inner {
     ) -> Option<ContextReading> {
         let handle = self.doc_host()?.open(chat_id).ok()?;
         let usage = handle.doc().context_usage()?;
+        let tokens = usage.tokens?;
         Some(ContextReading {
-            tokens: usage.tokens?,
+            tokens,
             baseline: handle.doc().context_baseline(),
             window: config
                 .and_then(zeron_proto::model_options::chat_budget)
                 .or(usage.window),
-            threshold: zeron_proto::model_options::chat_compact_threshold(config, usage.window),
+            stop: zeron_proto::model_options::ask_stop(config, usage.window, tokens),
         })
     }
 
@@ -5693,7 +5788,8 @@ impl Inner {
         })
     }
 
-    fn plan_in_flight(&self, chat_id: &str) -> Option<String> {
+    /// The current plan's started step count and the titles of the steps not run yet.
+    fn plan_split(&self, chat_id: &str) -> Option<(usize, Vec<String>)> {
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         let steps: Vec<_> = workspace
@@ -5702,15 +5798,32 @@ impl Inner {
             .filter(|step| chat.in_current_plan(step))
             .collect();
         let (started, left): (Vec<_>, Vec<_>) =
-            steps.iter().partition(|step| workspace.step_started(step));
-        if started.is_empty() || left.is_empty() {
+            steps.into_iter().partition(|step| workspace.step_started(step));
+        Some((started.len(), left.into_iter().map(|step| step.title).collect()))
+    }
+
+    fn plan_in_flight(&self, chat_id: &str) -> Option<String> {
+        let (started, left) = self.plan_split(chat_id)?;
+        if started == 0 || left.is_empty() {
             return None;
         }
-        let titles: Vec<&str> = left.iter().map(|step| step.title.as_str()).collect();
         Some(format!(
             "Your current plan is still running and keeps its steps that have not run yet ({}): write only the steps this message adds, and they join that plan. To drop a step, mark it skipped with the plan tool, action \"step\".",
-            titles.join("; ")
+            left.join("; ")
         ))
+    }
+
+    fn last_user_text(&self, chat_id: &str) -> Option<String> {
+        let handle = self.doc_host()?.open(chat_id).ok()?;
+        let entries = handle.doc().read_entries().ok()?;
+        let text = entry_text(
+            entries
+                .iter()
+                .rev()
+                .find(|entry| entry.role == MessageRole::User && entry.from_chat_id.is_none())?,
+        );
+        // The CLI cuts a hook's output at 10,000 characters.
+        (!text.is_empty()).then(|| text.chars().take(4_000).collect())
     }
 
     fn mission(&self, chat_id: &str) -> Option<zeron_proto::ChatMission> {
@@ -5735,13 +5848,28 @@ impl Inner {
             None
         } else {
             let nudge = self.registry.compaction_settings().nudge_tokens;
-            self.reminder_reading(chat_id, harness_id)
+            let chat = self
+                .workspace()
+                .and_then(|workspace| workspace.chat(chat_id).ok().flatten());
+            let config = chat.as_ref().and_then(|chat| chat.config.as_ref());
+            // A delegated child has nobody steering it to hand work to.
+            let can_hand_off = chat.as_ref().is_some_and(|chat| chat.delegation.is_none())
+                && !self.tool_disabled(config, "delegate_task")
+                && !self.tool_disabled(config, "create_thread");
+            let reading = self.reminder_reading(chat_id, harness_id);
+            // The message itself asks, so a stop it arrives past is marked without a reminder.
+            if let Some(reading) = &reading {
+                self.reach_ask_stop(chat_id, reading);
+            }
+            reading
                 .filter(|reading| reading.past_floor(nudge))
-                .map(|reading| {
-                    format!(
-                        "{}. Before answering, decide whether this message starts a new task or topic or continues the current one. New task or topic: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. Continuing, including any follow-up question: do not compact.",
-                        reading.line(),
-                    )
+                .map(|_| {
+                    if can_hand_off {
+                        "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call delegate_task and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went."
+                    } else {
+                        "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. New task or topic: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. Continuing, including any follow-up question: do not compact."
+                    }
+                    .to_string()
                 })
         };
         let findings = self.findings_reminder(chat_id);
@@ -5776,30 +5904,32 @@ impl Inner {
         lock(&self.compact_owed).insert(chat_id.to_string(), note);
     }
 
-    /// Near the CLI's own compaction, once per `MID_TURN_NUDGE_STEP` of growth: a long run of
-    /// tool calls sees no new message.
-    /// No tags: the CLI wraps hook context in its own system reminder and escapes ours.
+    /// At each ask stop of a chat with an ask point, once: a long run of tool calls sees no new
+    /// message. Going on past it extends the chat to the next stop, so nothing else is asked of
+    /// the agent. No tags: the CLI wraps hook context in its own system reminder and escapes ours.
     fn mid_turn_nudge(&self, chat_id: &str) -> Option<String> {
         let harness_id = self.doc_host()?.harness_for(chat_id);
         let reading = self.reminder_reading(chat_id, harness_id)?;
-        let threshold = reading.threshold.filter(|_| reading.at_ceiling())?;
-        let tokens = reading.tokens;
-        let mut nudged = lock(&self.nudged_at);
-        let last = nudged.entry(chat_id.to_string()).or_insert(0);
-        // Smaller than at the last reminder: the chat compacted since.
-        if tokens < *last {
-            *last = tokens;
-            return None;
+        self.reach_ask_stop(chat_id, &reading).then(|| {
+            "This chat has reached the point where it decides whether to carry its history further. If the step you just finished closes a piece of work and the rest needs only its conclusions, call compact with continueWith naming the remaining steps and end your turn. Otherwise keep going: nothing else is needed.".to_string()
+        })
+    }
+
+    /// Whether `reading` reached an ask stop not reached before, marking it. A reading below the
+    /// last stop means the chat compacted since, which starts the stops over.
+    fn reach_ask_stop(&self, chat_id: &str, reading: &ContextReading) -> bool {
+        let mut reached = lock(&self.ask_stops);
+        let last = reached.entry(chat_id.to_string()).or_insert(0);
+        if reading.tokens < *last {
+            *last = 0;
         }
-        if *last > 0 && tokens < *last + MID_TURN_NUDGE_STEP {
-            return None;
+        match reading.stop {
+            Some(stop) if stop > *last => {
+                *last = stop;
+                true
+            }
+            _ => false,
         }
-        *last = tokens;
-        Some(format!(
-            "{}, and this turn is still running. At {} the chat compacts on its own, wherever the work is then. Keep going unless the step you just finished closes a piece of work and the rest needs only its conclusions. Then call compact with continueWith naming the remaining steps and end your turn: the chat compacts keeping what you name and resumes from continueWith.",
-            reading.line(),
-            format_tokens(threshold),
-        ))
     }
 
     fn wrapped_prompt(
@@ -6589,6 +6719,84 @@ impl Inner {
         self.doc_host()
             .and_then(|host| host.open(chat_id).ok())
             .is_some_and(|handle| handle.continues_with_sent_message())
+    }
+
+    /// Whether a run of `harness_id` gets only Zeron's MCP servers, its own
+    /// hidden: the person's choice in Settings → Providers (off until then).
+    pub(super) fn zeron_mcp_only(&self, harness_id: HarnessId) -> bool {
+        self.registry.zeron_mcp_only(harness_id)
+    }
+
+    /// Before a run's servers are collected: the vault's MCP connections
+    /// listed again when stale, so one added on another device is there.
+    pub(super) async fn refresh_mcp_servers_for_run(&self) {
+        if let Some(mcp_servers) = self.mcp_servers.get() {
+            mcp_servers.refresh_for_run().await;
+        }
+    }
+
+    /// Collect all extra MCP servers stamped onto an agent run of `chat_id`:
+    /// allowed plugins' native MCP servers plus managed external MCP servers
+    /// (remote servers routed via the loopback MCP Gateway + local stdio
+    /// servers). Names are deduplicated and `"zeron"` is always reserved.
+    pub(super) async fn extra_mcp_servers(&self, chat_id: &str) -> Vec<zeron_proto::McpServer> {
+        let mut out = self
+            .plugins
+            .get()
+            .map(crate::plugins::Plugins::native_mcp_servers)
+            .unwrap_or_default();
+        let mut seen: std::collections::HashSet<String> = out
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        seen.insert("zeron".to_owned());
+
+        if let Some(mcp_servers) = self.mcp_servers.get() {
+            let (endpoint, token) = self.mcp_gateway_grant(mcp_servers, chat_id).await;
+            for server in mcp_servers.extra_mcp_servers(endpoint.as_deref(), token.as_deref()) {
+                if seen.insert(server.name.clone()) {
+                    out.push(server);
+                }
+            }
+        }
+        out
+    }
+
+    // One token per chat, not per run: an agent process outlives a run
+    // (parked, warm, reconfigured in place) and keeps the config it launched with.
+    async fn mcp_gateway_grant(
+        &self,
+        mcp_servers: &Arc<crate::mcp_servers::McpServers>,
+        chat_id: &str,
+    ) -> (Option<Arc<zeron_mcp::http::McpHttpServer>>, Option<String>) {
+        let mut gateway = self.mcp_gateway.lock().await;
+        if gateway.is_none() {
+            match zeron_mcp::http::McpHttpServer::bind(mcp_servers.gateway()).await {
+                Ok(server) => {
+                    *gateway = Some(McpGateway {
+                        server: Arc::new(server),
+                        grants: HashMap::new(),
+                    })
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, "MCP gateway: could not bind; runs get no remote MCP servers");
+                }
+            }
+        }
+        let Some(gateway) = gateway.as_mut() else {
+            return (None, None);
+        };
+        let token = match gateway.grants.entry(chat_id.to_owned()) {
+            std::collections::hash_map::Entry::Occupied(grant) => Some(grant.get().token().to_owned()),
+            std::collections::hash_map::Entry::Vacant(slot) => match gateway.server.grant() {
+                Ok(grant) => Some(slot.insert(grant).token().to_owned()),
+                Err(err) => {
+                    tracing::warn!(error = %err, "MCP gateway: no token for a run");
+                    None
+                }
+            },
+        };
+        (Some(gateway.server.clone()), token)
     }
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
@@ -7448,7 +7656,6 @@ fn compaction_note(note: &str, pre_tokens: Option<u64>, post_tokens: Option<u64>
     }
 }
 
-const MID_TURN_NUDGE_STEP: u64 = 50_000;
 
 fn format_tokens(tokens: u64) -> String {
     if tokens >= 1000 {
@@ -8573,6 +8780,7 @@ async fn drive_run(
     turn: TurnControl,
     side_chats_only: bool,
     code_mode: bool,
+    zeron_mcp_only: bool,
     mut title: Option<crate::titles::TitleAfterFirstOutput>,
 ) {
     let device_id = inner.device_id.clone();
@@ -8629,6 +8837,8 @@ async fn drive_run(
             Some("native subagents switched")
         } else if taken.parked.code_mode != code_mode {
             Some("code mode switched")
+        } else if taken.parked.zeron_mcp_only != zeron_mcp_only {
+            Some("MCP servers switched")
         } else {
             None
         }
@@ -8638,14 +8848,12 @@ async fn drive_run(
             .discard_taken(harness.as_ref(), &chat_id, taken, reason)
             .await;
     }
-    // Plugins' native MCP servers come from this host's own allowed plugins,
-    // run from their verified snapshots — never from what a sender put here.
-    request.extra_mcp = inner
-        .plugins
-        .get()
-        .map(crate::plugins::Plugins::native_mcp_servers)
-        .unwrap_or_default();
+    // Plugins' native MCP servers and managed external MCP servers come from
+    // this host's own configuration — never from what a sender put here.
+    inner.refresh_mcp_servers_for_run().await;
+    request.extra_mcp = inner.extra_mcp_servers(&chat_id).await;
     request.code_mode = code_mode;
+    request.zeron_mcp_only = zeron_mcp_only;
     // The MCP servers the agent starts from this run's config: the only
     // children it may hold when stopped idle (see the reaper).
     let mut known_servers: Vec<zeron_harness::process::KnownServer> = request
@@ -11077,13 +11285,13 @@ mod tests {
         tokens: u64,
         baseline: u64,
         window: Option<u64>,
-        threshold: Option<u64>,
+        stop: Option<u64>,
     ) -> ContextReading {
         ContextReading {
             tokens,
             baseline,
             window,
-            threshold,
+            stop,
         }
     }
 
@@ -11105,24 +11313,6 @@ mod tests {
             !reading(40_000, 90_000, None, None).past_floor(30_000),
             "a baseline above the reading frees nothing"
         );
-        assert!(!reading(900_000, 0, None, None).at_ceiling());
-    }
-
-    #[test]
-    fn the_ceiling_sits_below_the_clis_own_threshold() {
-        use zeron_proto::model_options::compact_threshold;
-        let small = compact_threshold("200k", "auto");
-        assert_eq!(small, Some(167_000));
-        assert!(!reading(141_949, 0, None, small).at_ceiling());
-        assert!(reading(141_950, 0, None, small).at_ceiling());
-        assert!(
-            reading(166_999, 0, None, small).at_ceiling(),
-            "the CLI compacts at 167K; the old 85% of the 200K window (170K) came after it"
-        );
-        let large = compact_threshold("1m", "400k");
-        assert_eq!(large, Some(367_000));
-        assert!(!reading(311_949, 0, None, large).at_ceiling());
-        assert!(reading(311_950, 0, None, large).at_ceiling());
     }
 
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {
@@ -12158,6 +12348,7 @@ mod tests {
             access: zeron_proto::AccessMode::FullAccess,
             plan: false,
             code_mode: false,
+            zeron_mcp_only: false,
             resume: None,
             attachments: Vec::new(),
             worktree: None,

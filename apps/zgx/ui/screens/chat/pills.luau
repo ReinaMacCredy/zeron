@@ -137,7 +137,7 @@ local function chat_row(id: string?): any
 			return c
 		end
 	end
-	return nil
+	return lanes.child_row(id)
 end
 
 function M.runs_of(bind: any, no_threads: boolean?): any
@@ -246,6 +246,9 @@ local function open_row(r: any)
 	end
 end
 
+M.open_run = open_row
+M.stop_run = stop_run
+
 local REASONING = { minimal = true, low = true, medium = true, high = true, xhigh = true, xHigh = true, max = true, ultra = true, ultracode = true, ultrathink = true }
 
 local function reasoning_word(level: string): string
@@ -272,6 +275,7 @@ local function run_row(r: any, clock: any, on_open: (any) -> ()): Node
 			return r.state
 		end, frame = clock.frame },
 		FadeText { r.title, literal = true, grow = 1, basis = 0, min_w = 0, text_size = ui.raw(13, "background.rs row"), color = "$text.primary" },
+		if r.kind then ui.text { r.kind, shrink = 0, wrap = false, text_size = ui.raw(11, "background.rs model_tag"), color = "$zeron.composer.faint" } else nil,
 		if r.tag then P.ModelTag { tag = r.tag, mark = r.mark, icon = r.icon } else nil,
 		if r.reasoning then P.Chip { key = locale.t("ds.pills.chip.thinking"), value = reasoning_word(r.reasoning) } else nil,
 		if r.tokens then P.Chip { key = locale.t("ds.pills.chip.tokens"), value = Roster.compact(r.tokens) } else nil,

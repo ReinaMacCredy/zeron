@@ -163,6 +163,9 @@ return function(props: Props): Node
 	local function grouped(): boolean
 		return grouped_now:get()
 	end
+	local function paged(): boolean
+		return not grouped() or splits.focused:get() == splits.NEW
+	end
 	local split_ref = ui.ref()
 	-- Where a chat's card stands in the page (alone, all of it).
 	local function box_of(id: string?): any
@@ -215,7 +218,7 @@ return function(props: Props): Node
 	pane.on_key = function(): boolean
 		local typing: any = boundary.load("@app/screens/chat/typing")
 		if typing then
-			typing.through_control()
+			typing.through_control(true)
 		end
 		return false
 	end
@@ -241,7 +244,7 @@ return function(props: Props): Node
 	pane.border = 1
 	pane.border_color = "#00000000"
 	pane.pointer_events = function(): any
-		return if grouped() then "none" else "auto"
+		return if paged() then "auto" else "none"
 	end
 	-- No `on_navigate`: a trackpad's swipe over the page scrolls and never
 	-- steps the history (that's the title bar's arrows, the mouse's buttons,
@@ -259,7 +262,7 @@ return function(props: Props): Node
 		right = 0,
 		-- (In a split, empty over the focused pane: the pointer goes to it.)
 		pointer_events = function(): any
-			return if grouped() then "none" else "auto"
+			return if paged() then "auto" else "none"
 		end,
 		top = 0,
 		bottom = 0,
@@ -268,9 +271,7 @@ return function(props: Props): Node
 			return if on_plugin() then 0 else 1
 		end,
 		-- (In a split, the panes show the chats: the chat page isn't made.)
-		ui.show(function(): boolean
-			return not grouped()
-		end, view),
+		ui.show(paged, view),
 	})
 	-- (In a split, the chat page isn't made: the window still watches the
 	-- focused chat, for the composer and the focused pane's transcript.)
@@ -279,13 +280,13 @@ return function(props: Props): Node
 	-- latest" its pill pairs with: the chat page's, or the focused pane's.
 	-- Its lane is `split-<chat>`: the panes', below.)
 	ui.effect(function()
-		local key = if grouped() then `lane.split-{splits.focused:get()}` else "page"
+		local key = if paged() then "page" else `lane.split-{splits.focused:get()}`
 		if chat_shared.at_foot:peek() ~= key then
 			chat_shared.at_foot:set(key)
 		end
 	end)
 	ui.effect(function()
-		if grouped() then
+		if not paged() then
 			chat_store.open(splits.focused:get())
 		end
 	end)
@@ -423,7 +424,7 @@ return function(props: Props): Node
 			if splits.dragging:get() then
 				return held:get()
 			end
-			return near() and (#splits.members:get() >= 2 or #splits.tabs:get() > 1)
+			return near()
 		end
 		local face: { [any]: any } = Glass.fill {
 			class = "pane-grip",
@@ -1410,7 +1411,7 @@ return function(props: Props): Node
 		local want: { [string]: boolean } = {}
 		if grouped() then
 			for _, id in members:get() do
-				want[id] = true
+				want[id] = id ~= splits.NEW or nil
 			end
 		end
 		for id in watched do
@@ -1460,6 +1461,9 @@ return function(props: Props): Node
 	-- the focused one; a pane's own over another.
 	local function composer_room(id: string, extra: number?): () -> number
 		-- (A pane's own, as its lane measures it: a draft with a chip stands taller.)
+		if id == splits.NEW then
+			return home_room
+		end
 		local own = LaneTab.dock_height(`split-{id}`)
 		return function(): number
 			local h = if splits.focused:get() == id then chat_shared.dock_h:get() else own:get()
@@ -1470,7 +1474,7 @@ return function(props: Props): Node
 		local props: { [any]: any } = table.clone(if alone then HALVES[side] else ZONES[side])
 		props.id = `split-zone-{id}-{side}`
 		props.absolute = true
-		if id == HOME then
+		if id == HOME or id == splits.NEW then
 			props.bottom = home_room
 		elseif side ~= "top" then
 			props.bottom = composer_room(id, if alone then 8 else nil)
@@ -1481,7 +1485,8 @@ return function(props: Props): Node
 			if id == HOME then
 				return d ~= nil and payload.split_pane == nil
 			end
-			return d ~= nil and d ~= id and splits.can_take(d)
+			-- (A lone chat dropped by its own edge splits with a New chat.)
+			return d ~= nil and (if d == id then alone else splits.can_take(d))
 		end
 		props.on_drag_over = function(_payload: any)
 			carried_over(id)
@@ -1574,7 +1579,100 @@ return function(props: Props): Node
 			}),
 		}
 	end
+	-- (The focused pane lifted, the others sunk.)
+	local function card_look(look: { [any]: any }, focused: () -> boolean): { [any]: any }
+		look.bg = function(): string
+			if frame.framed:get() then
+				return "$zeron.inset.framed_bg"
+			end
+			-- (In light the card's own tone, every pane, as Zeron's: a lift over 245 would stand paler than the bar's 253 over it.)
+			local kind = ui.theme.kind()
+			if kind == "light" or kind == "high-contrast-light" then
+				return "$zeron.inset.bg"
+			end
+			return if focused() then "$zeron.inset.active" else "$zeron.inset.inactive"
+		end
+		look.rounded = "$zeron.inset.radius"
+		look.border = 1
+		look.border_color = function(): string
+			if frame.framed:get() then
+				return "$zeron.inset.framed_edge"
+			end
+			return if focused() then "$zeron.inset.focus_edge" else "$zeron.inset.edge"
+		end
+		look.shadow = function(): any
+			return if frame.framed:get() then CARD_LIFT else false
+		end
+		return look
+	end
+	local function dim(focused: () -> boolean, hovered: any): Node
+		return ui.div {
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			pointer_events = "none",
+			bg = function(): string
+				if focused() then
+					return "#00000000"
+				end
+				return if hovered:get() then "$zeron.inset.dim_hover" else "$zeron.inset.dim"
+			end,
+		}
+	end
+	local function new_chat_item(id: string): Node
+		local function focused(): boolean
+			return splits.focused:get() == id
+		end
+		local hovered = ui.use_state(false)
+		local card = ui.column(card_look({
+			id = "split-new-chat",
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			overflow = "hidden",
+			items = "center",
+			justify = "center",
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_press = function()
+				if not focused() then
+					splits.focus(id)
+				end
+			end,
+			ui.show(function(): boolean
+				return not focused()
+			end, ui.text {
+				ui.t("shell.palette.new_chat"),
+				color = "$text.tertiary",
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+			}),
+			dim(focused, hovered),
+		}, focused))
+		local item: { [any]: any } = {
+			id = `split-pane-{id}`,
+			class = "split-pane",
+			pointer_events = "none",
+			rounded = "$zeron.inset.radius",
+			overflow = function(): string
+				return if splits.opening_size(id) then "hidden" else "visible"
+			end,
+			ui.show(grouped, card),
+		}
+		splits.place(item, function(): any
+			return box_of(id)
+		end)
+		return ui.column(item)
+	end
 	local function pane_item(id: string): Node
+		if id == splits.NEW then
+			return new_chat_item(id)
+		end
 		local lane_slot = `split-{id}`
 		local function focused(): boolean
 			return splits.focused:get() == id
@@ -1603,7 +1701,7 @@ return function(props: Props): Node
 		-- scrolls); a press anywhere in it (heard as it comes up from what
 		-- took it) focuses it, and a press on its composer gives the
 		-- window's composer, its draft the same, the keys.
-		local card = ui.column {
+		local card = ui.column(card_look({
 			ref = card_ref,
 			absolute = true,
 			left = 0,
@@ -1620,29 +1718,6 @@ return function(props: Props): Node
 				return if size then ui.raw(size.h, "the size it's opening to") else 0
 			end,
 			overflow = "hidden",
-			-- (The focused pane lifted, the others sunk.)
-			bg = function(): string
-				if frame.framed:get() then
-					return "$zeron.inset.framed_bg"
-				end
-				-- (In light the card's own tone, every pane, as Zeron's: a lift over 245 would stand paler than the bar's 253 over it.)
-				local kind = ui.theme.kind()
-				if kind == "light" or kind == "high-contrast-light" then
-					return "$zeron.inset.bg"
-				end
-				return if focused() then "$zeron.inset.active" else "$zeron.inset.inactive"
-			end,
-			rounded = "$zeron.inset.radius",
-			border = 1,
-			border_color = function(): string
-				if frame.framed:get() then
-					return "$zeron.inset.framed_edge"
-				end
-				return if focused() then "$zeron.inset.focus_edge" else "$zeron.inset.edge"
-			end,
-			shadow = function(): any
-				return if frame.framed:get() then CARD_LIFT else false
-			end,
 			on_hover = function(inside: boolean)
 				hovered:set(inside)
 			end,
@@ -1762,20 +1837,7 @@ return function(props: Props): Node
 			end)()),
 			-- Dimmed while another is focused, lighter under the pointer;
 			-- it takes no pointer of its own.
-			ui.div {
-				absolute = true,
-				left = 0,
-				right = 0,
-				top = 0,
-				bottom = 0,
-				pointer_events = "none",
-				bg = function(): string
-					if focused() then
-						return "#00000000"
-					end
-					return if hovered:get() then "$zeron.inset.dim_hover" else "$zeron.inset.dim"
-				end,
-			},
+			dim(focused, hovered),
 			-- What's carried over it, while it isn't focused (focused, the
 			-- chat page's overlay stands over it).
 			DropOverlay {
@@ -1794,7 +1856,7 @@ return function(props: Props): Node
 			ui.show(function(): boolean
 				return resizing_split:get()
 			end, size_veil(id, card_ref)),
-		}
+		}, focused))
 		local item: { [any]: any } = {
 			-- (`#split-pane-<session>`, `.split-pane`: a chat's pane, the
 			-- session under it.)
@@ -1826,8 +1888,11 @@ return function(props: Props): Node
 		end
 		local home_page = id == HOME
 		local alone = home_page or #members:peek() == 1
+		local function own(): boolean
+			return not home_page and alone and splits.carried:get() == id
+		end
 		local function carded(): boolean
-			return home_page or #members:get() == 1 or (drag_pane:get() or splits.focused:get()) == id
+			return not own() and (home_page or #members:get() == 1 or (drag_pane:get() or splits.focused:get()) == id)
 		end
 		-- (Zeron's cards alone say where a left or right drop lands, with two panes or fewer.)
 		local preview = ui.show(function(): boolean
@@ -1835,7 +1900,7 @@ return function(props: Props): Node
 			if side == "" then
 				return false
 			end
-			return not ((side == "left" or side == "right") and #members:get() <= 2 and carded())
+			return not own() and not ((side == "left" or side == "right") and #members:get() <= 2 and carded())
 		end, ui.div {
 			id = "split-landing",
 			absolute = true,
@@ -1870,12 +1935,19 @@ return function(props: Props): Node
 			end,
 			bottom = if home_page then home_room else composer_room(id, 8),
 		}
+		local halves = SplitCards.Halves {
+			pane = id,
+			shown = own,
+			hot = held,
+			chat = splits.chat(id),
+		}
 		-- (The sides last: over the top's and bottom's ends, they own the
 		-- corners.)
 		local item: { [any]: any } = {
 			pointer_events = "none",
 			preview,
 			cards,
+			halves,
 		}
 		for _, side in if alone then { "left", "right" } else { "top", "bottom", "left", "right" } do
 			table.insert(item, zone(id, side, alone))
@@ -2025,7 +2097,7 @@ return function(props: Props): Node
 		if not splits.dragging:get() or expanded() then
 			return {}
 		end
-		return if home() then { HOME } else members:get()
+		return if home() and not grouped() then { HOME } else members:get()
 	end)
 	-- The page's room: the page's card at the focused chat's place, the
 	-- split's panes under it.

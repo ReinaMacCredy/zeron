@@ -35,7 +35,9 @@ local ds = require("@ds")
 local locale = require("@ds/locale")
 local SessionLanes = require("@ds/session_lanes")
 local sessions = require("@account/sessions")
+local Roster = require("@app/screens/chat/roster")
 local route = require("@app/screens/shell/route")
+local splits = require("@app/screens/shell/split")
 local store = require("@app/screens/chat/store")
 
 local M = {}
@@ -258,11 +260,23 @@ M.typing_takes = nil :: ((session: string) -> boolean)?
 
 M.threads_opener = nil :: ((session: string, id: string) -> ())?
 
+-- (⌘ on macOS, Ctrl elsewhere: the sidebar's own reading of zgx's `cmd`.)
+local PRIMARY = if string.find(ui.shortcut_text("cmd"), "⌘", 1, true) then ui.modifiers.meta else ui.modifiers.control
+
 function M.open(session: string, lane: { kind: string, id: string, title: string, data: any? })
-	local to_threads = M.threads_opener
-	if to_threads and lane.kind == "side_chat" then
+	if lane.kind == "side_chat" then
 		local c = M.child_row(lane.id)
-		if c and c.delegation ~= nil then
+		if Roster.is_thread(c) then
+			local focused = splits.focused:peek()
+			if PRIMARY:peek() and focused and focused ~= lane.id and splits.can_take(lane.id) then
+				splits.drop(lane.id, focused, "right", true)
+			else
+				route.open_session(lane.id)
+			end
+			return
+		end
+		local to_threads = M.threads_opener
+		if to_threads and c and c.delegation ~= nil then
 			to_threads(session, lane.id)
 			return
 		end
@@ -280,15 +294,58 @@ function M.open_subagent(session: string, sub: any)
 	M.open(session, { kind = "subagent", id = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), data = { frozen = frozen, parent = session, agent = sub.agent } })
 end
 
-function M.child_row(id: string): any
-	for _, list in sessions.now:get().children or {} do
-		for _, c in list do
-			if c.id == id then
-				return c
-			end
-		end
+M.child_row = sessions.child
+
+-- The shipping app's `delegate_owner_line`: the chat that opened `chat`, named, and the way back to it.
+function M.OwnerLine(props: { id: string, chat: string, owner: string, words: string, action: string }): Node
+	local function title(): string
+		local p = require("@app/screens/chat/shared").chat_of(props.owner)
+		return if p then p.title else locale.s("chat.lane_tab.this_chat")
 	end
-	return nil
+	local c0 = M.child_row(props.chat)
+	local mark = if c0 then c0.mark or c0.agent else nil
+	return ui.row {
+		id = `{props.id}-{props.chat}`,
+		w_full = true,
+		justify = "center",
+		items = "center",
+		gap = ui.raw(6, "side_chats.rs delegate_owner_line"),
+		py = ui.raw(4, "side_chats.rs delegate_owner_line"),
+		px = "$space.3",
+		text_size = ui.raw(11, "side_chats.rs delegate_owner_line"),
+		color = "$text.secondary",
+		selectable = false,
+		ui.div {
+			shrink = 0,
+			color = "$text.tertiary",
+			aria_hidden = true,
+			if mark then ds.AgentMark.Mark { label = mark, mark = mark, seed = mark, size = 12, bare = true } else ds.Icon { name = "bot", size = 12 },
+		},
+		ds.FadeText {
+			function(): string
+				return locale.s(props.words, { title = title() })
+			end,
+			literal = true,
+			shrink = 1,
+			min_w = 0,
+		},
+		ui.button {
+			id = `{props.id}-open-{props.chat}`,
+			label = locale.t(props.action),
+			h = "auto" :: any,
+			p = 0,
+			bg = "#00000000",
+			hover = { bg = "#00000000", color = "$text.primary" },
+			active = { bg = "#00000000" },
+			color = "$text.primary",
+			cursor = "pointer",
+			shrink = 0,
+			on_click = function()
+				route.open_session(props.owner)
+			end,
+			ui.text { locale.t(props.action), wrap = false, weight = "$font.weight.medium" },
+		},
+	}
 end
 
 -- (The panel's, as `opener`.)
@@ -383,7 +440,7 @@ end
 -- The shipping app's `open_thread`.
 function M.open_thread(id: string)
 	local c = M.child_row(id)
-	if c and c.parent then
+	if c and c.parent and not Roster.is_thread(c) then
 		await(c.parent, { chat = id })
 		return
 	end

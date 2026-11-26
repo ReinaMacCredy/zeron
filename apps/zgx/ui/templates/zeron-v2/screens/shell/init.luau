@@ -480,6 +480,9 @@ return function(): Node
 			if typing and typing.prediction_key and typing.prediction_key(e) then
 				return true
 			end
+			if typing and typing.context_key and typing.context_key(e) then
+				return true
+			end
 			if typing then
 				typing.key(e)
 			end
@@ -560,9 +563,13 @@ return function(): Node
 					return ui.div {}
 				end
 				local function chat(): any
-					for _, c in sessions.now:get().chats do
-						if c.id == id then
-							return c
+					local now = sessions.now:get()
+					-- (An archived one's too, from its shelf.)
+					for _, list in { now.chats, now.archived or {} } do
+						for _, c in list do
+							if c.id == id then
+								return c
+							end
 						end
 					end
 					return nil
