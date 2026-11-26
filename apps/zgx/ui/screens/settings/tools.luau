@@ -6,6 +6,8 @@ local search = require("@app/screens/settings/search")
 local visits = require("@app/screens/settings/visits")
 local compaction = require("@app/screens/settings/compaction")
 local route = require("@app/screens/shell/route")
+local Computer = require("@app/screens/settings/computer")
+local DeviceHub = require("@app/screens/settings/device_hub")
 
 local M = {}
 
@@ -22,8 +24,6 @@ local groups = ui.state("settings_tools_groups", nil :: { any }?)
 local open_groups = ui.state("settings_tools_open", {} :: { [string]: boolean })
 local saving = ui.state("settings_tools_saving", 0)
 local failed = ui.state("settings_tools_failed", nil :: string?)
--- (Their own switches: Settings → Computer use, and Device hub's agent access.)
-local LINKED: { [string]: string } = { computer = "computer", devices = "devices" }
 local ICONS: { [string]: string } = {
 	threads = "chat-round-line",
 	workspace = "terminal",
@@ -39,7 +39,7 @@ local function engine_settings(): any?
 	return t and t.settings
 end
 
-local function load()
+local function read_tools()
 	compaction.engine("GetToolSettings"):after(function(v: any)
 		tools:set(v)
 		failed:set(nil)
@@ -47,6 +47,27 @@ local function load()
 		failed:set(compaction.says(err))
 	end)
 end
+
+local function load()
+	read_tools()
+	Computer.load()
+	DeviceHub.load()
+end
+
+type Own = { page: string, read: () -> boolean?, editable: () -> boolean, write: (on: boolean) -> () }
+local OWN: { [string]: Own } = {
+	computer = { page = "computer", read = Computer.control, editable = Computer.control_editable, write = Computer.set_control },
+	devices = {
+		page = "device_hub",
+		read = DeviceHub.agent_access,
+		editable = DeviceHub.agent_access_editable,
+		write = function(on: boolean)
+			DeviceHub.set_agent_access(on, function()
+				read_tools()
+			end)
+		end,
+	},
+}
 
 -- The groups' counts follow what the engine says is off.
 ui.effect(function()
@@ -117,8 +138,13 @@ local function current(g: any): any
 end
 
 local function group_on(g: any): boolean
-	if LINKED[g.group] then
-		return current(g).count.live_tools > 0
+	local own = OWN[g.group]
+	if own then
+		local on = own.read()
+		if on == nil then
+			return current(g).count.live_tools > 0
+		end
+		return on
 	end
 	local s = engine_settings()
 	return s ~= nil and not has(s.disabledGroups, g.group)
@@ -157,12 +183,12 @@ end
 local function totals(): (number, number, boolean, boolean, boolean)
 	local live_n, total, all, any_on, any_off = 0, 0, true, false, false
 	for _, g in groups:get() or {} do
-		live_n += g.count.live_tools
+		live_n += if group_on(g) then g.count.live_tools else 0
 		total += g.count.tools
 		local st = state_of(g)
 		all = all and st == "on"
-		any_on = any_on or (st ~= "off" and not LINKED[g.group])
-		any_off = any_off or (st ~= "on" and not LINKED[g.group])
+		any_on = any_on or (st ~= "off" and not OWN[g.group])
+		any_off = any_off or (st ~= "on" and not OWN[g.group])
 	end
 	return live_n, total, all, any_on, any_off
 end
@@ -171,7 +197,7 @@ local function turn_all(on: boolean)
 	save(function(next: any)
 		local disabled_groups = {}
 		for _, g in groups:peek() or {} do
-			if not LINKED[g.group] and not on then
+			if not OWN[g.group] and not on then
 				table.insert(disabled_groups, g.group)
 			end
 		end
@@ -287,7 +313,7 @@ local COUNT = 168
 
 local function tool_row(g: any, tool: any): Node
 	local function editable(): boolean
-		return group_on(g) and not LINKED[g.group] and (tool.needs == nil or live(tool.needs))
+		return group_on(g) and not OWN[g.group] and (tool.needs == nil or live(tool.needs))
 	end
 	local function dim(): any
 		return if group_on(g) and (tool.needs == nil or live(tool.needs)) then nil else "$zeron.disabled"
@@ -337,7 +363,7 @@ local function group_row(g: any): Node
 	local function toggle()
 		open_groups:set_key(g.group, if is_open() then nil else true)
 	end
-	local linked = LINKED[g.group]
+	local own = OWN[g.group]
 	return ui.column {
 		id = `tools-group-{g.group}`,
 		w_full = true,
@@ -387,7 +413,7 @@ local function group_row(g: any): Node
 				gap = "$zeron.space.hair",
 				ui.text { g.title, text_size = "$font.size.md", line_height = "$font.line.md", weight = "$font.weight.medium", color = "$text.primary", wrap = true },
 				ui.text { g.summary, text_size = "$font.size.sm", line_height = "$font.line.sm", color = "$text.secondary", wrap = true },
-				if linked
+				if own
 					then ui.row {
 						id = `tools-link-{g.group}`,
 						ds.Link {
@@ -395,7 +421,7 @@ local function group_row(g: any): Node
 							tone = "quiet",
 							size = "sm",
 							on_click = function()
-								route.settings(if linked == "devices" then "device_hub" else linked)
+								route.settings(own.page)
 							end,
 						},
 					}
@@ -423,6 +449,10 @@ local function group_row(g: any): Node
 				switch(g.title, function(): boolean
 					return group_on(g)
 				end, function(v: boolean)
+					if own then
+						own.write(v)
+						return
+					end
 					save(function(next: any)
 						next.disabledGroups = without(next.disabledGroups, g.group)
 						if not v then
@@ -430,7 +460,7 @@ local function group_row(g: any): Node
 						end
 					end)
 				end, function(): boolean
-					return linked ~= nil or saving:get() > 0
+					return if own then not own.editable() else saving:get() > 0
 				end),
 			},
 		},

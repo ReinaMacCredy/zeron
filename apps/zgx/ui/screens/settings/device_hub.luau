@@ -106,6 +106,33 @@ local function load()
 end
 M.load = load
 
+function M.agent_access(): boolean?
+	local h = hub()
+	return if h and h.settings then h.settings.agentAccessEnabled == true else nil
+end
+function M.agent_access_editable(): boolean
+	local h = hub()
+	return h ~= nil and h.settings ~= nil and h.settings.enabled == true and not model.busy(h) and pending:get() == nil
+end
+function M.set_agent_access(on: boolean, done: ((ok: boolean) -> ())?)
+	local before = api.hub:peek()
+	if before == nil or before.settings == nil then
+		return
+	end
+	local shown = table.clone(before)
+	shown.settings = table.clone(before.settings)
+	shown.settings.agentAccessEnabled = on
+	api.hub:set(shown)
+	call("agent", "ConfigureDeviceHub", { agentAccessEnabled = on }, function(ok: boolean)
+		if not ok then
+			api.hub:set(before)
+		end
+		if done then
+			done(ok)
+		end
+	end)
+end
+
 local function list(what: string, inspect_only: boolean)
 	update_error:set(nil)
 	call(what, "ListHubDevices", if inspect_only then { inspectOnly = true } else {})
@@ -543,7 +570,7 @@ function M.view(): Node
 			value = agent_switch,
 			label = t("agent.label"),
 			on_change = function(v: boolean)
-				call("agent", "ConfigureDeviceHub", { agentAccessEnabled = v })
+				M.set_agent_access(v)
 			end,
 		}),
 	}
