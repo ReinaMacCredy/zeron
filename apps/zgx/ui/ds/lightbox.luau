@@ -178,12 +178,14 @@ end
 -- The picture to the clipboard, through the host (`image.copy`, off the
 -- main thread); where the host has none (the gallery under `zgx run`),
 -- nothing.
-local function copy_image(item: Item)
-	local path = item.path or item.src
+function M.copy_image(path: string, done: (() -> ())?)
 	local ok, promise = pcall(ui.call, "image.copy", { path = path })
 	if ok and promise then
 		promise:after(function()
 			toast.show { title = locale.s("ds.lightbox.image_copied"), tone = "success" }
+			if done then
+				done()
+			end
 		end, function(err: any)
 			toast.show { title = locale.s("ds.lightbox.copy_failed"), body = tostring(err), tone = "danger" }
 		end)
@@ -867,7 +869,7 @@ local StageView = ui.component(function(st: Stage): Node
 		elseif e.cmd and e.key == "1" then
 			zoom_to(1, nil, nil, true)
 		elseif e.cmd and e.key == "c" and it then
-			copy_image(it)
+			M.copy_image(it.path or it.src)
 		elseif e.key == "Escape" then
 			-- (Here, not the modal's: it would let focus go at once, while the
 			-- thumbnail it goes back to is still lifted out.)
@@ -1011,7 +1013,7 @@ local StageView = ui.component(function(st: Stage): Node
 	table.insert(island_props, button("copy", "ds.lightbox.copy_image", "cmd+c", function()
 		local it = item()
 		if it then
-			copy_image(it)
+			M.copy_image(it.path or it.src)
 		end
 	end))
 	table.insert(island_props, button("close", "common.close", "escape", function()
@@ -1063,7 +1065,7 @@ local StageView = ui.component(function(st: Stage): Node
 					label = locale.t("ds.lightbox.copy_image_menu"),
 					shortcut = "cmd+c",
 					on_click = function()
-						copy_image(it)
+						M.copy_image(it.path or it.src)
 					end,
 				},
 				ui.menu_item {

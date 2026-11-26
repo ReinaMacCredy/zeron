@@ -291,7 +291,9 @@
       "outside": "Read-only: outside this chat's folder.",
       "pdf_page": "Page {n} of {total}",
       "table_named": "{name}, as a table",
-      "not_a_table": "Line {line} isn't well-formed CSV, so this shows its source."
+      "not_a_table": "Line {line} isn't well-formed CSV, so this shows its source.",
+      "copy_contents": "Copy Contents",
+      "copy_image": "Copy Image"
     },
     "dropdown": {
       "placeholder": "Choose…",
@@ -1363,7 +1365,12 @@
       "quick_look_file": "Quick look {name}",
       "close_preview": "Close preview",
       "count": "{n, plural, one {# file} other {# files}}",
-      "open_file_in_browser": "Open {name} in the browser"
+      "open_file_in_browser": "Open {name} in the browser",
+      "copy_contents": "Copy contents",
+      "copy_image": "Copy image",
+      "copy_file": "Copy the contents of {name}",
+      "copy_image_file": "Copy the image {name}",
+      "copy_failed": "Couldn't copy {name}"
     },
     "emoji_picker": {
       "search": "Search emoji",

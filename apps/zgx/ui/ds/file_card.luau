@@ -7,6 +7,8 @@ local HtmlFile = require("@self/html_file")
 local DataTable = require("@self/data_table")
 local Csv = require("@self/csv")
 local ReplyPicture = require("@self/reply_picture")
+local Lightbox = require("@self/lightbox")
+local toast = require("@self/toast")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
 
@@ -381,6 +383,8 @@ M.Row = ui.component(function(props: RowProps): Node
 		local target = item.target
 		local over = ui.use_state(false)
 		local focused = ui.use_state(false)
+		local copied = ui.use_state(false)
+		local copied_v = 0
 		local function focus()
 			focused:set(true)
 		end
@@ -406,6 +410,43 @@ M.Row = ui.component(function(props: RowProps): Node
 		end
 		local function acting(): boolean
 			return not gone(target) and (over:get() or focused:get() or peeked() or showing())
+		end
+		local function picture(): boolean
+			local f = file_of(target)
+			return f ~= nil and PICTURE[ext_of(f.name)] == true
+		end
+		local function copyable(): boolean
+			return not gone(target) and (not picture() or (files.whole ~= nil and files.here() and files.whole(target) ~= nil))
+		end
+		local function flash()
+			copied_v += 1
+			local v = copied_v
+			copied:set(true)
+			ui.after(1400, function()
+				if copied_v == v then
+					copied:set(false)
+				end
+			end)
+		end
+		local function copy()
+			if picture() then
+				local whole = if files.whole then files.whole(target) else nil
+				if whole then
+					Lightbox.copy_image(whole, flash)
+				end
+				return
+			end
+			local function failed()
+				toast.show { title = locale.s("ds.file_card.copy_failed", { name = name() }), tone = "danger" }
+			end
+			files.read(target):after(function(r: any)
+				if type(r) ~= "table" or type(r.text) ~= "string" or r.truncated or r.encoding == "binary" or r.encoding == "unsupported" then
+					failed()
+					return
+				end
+				ui.clipboard.write(r.text)
+				flash()
+			end, failed)
 		end
 		return ui.row {
 			class = "md-file-line",
@@ -536,6 +577,20 @@ M.Row = ui.component(function(props: RowProps): Node
 								files.browse(target)
 							end
 						end,
+					}),
+					ui.show(copyable, IconButton {
+						icon = function(): Icon.Name
+							return if copied:get() then "check" else "copy"
+						end,
+						size = "md",
+						class = "md-file-copy",
+						label = function(): string
+							return locale.s(if picture() then "ds.file_card.copy_image_file" else "ds.file_card.copy_file", { name = name() })
+						end,
+						tooltip = locale.s(if PICTURE[ext_of(name())] then "ds.file_card.copy_image" else "ds.file_card.copy_contents"),
+						on_focus = focus,
+						on_blur = blur,
+						on_click = copy,
 					}),
 					IconButton {
 						icon = "eye",

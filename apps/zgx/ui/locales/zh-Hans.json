@@ -291,7 +291,9 @@
       "outside": "只读：在此对话的文件夹之外。",
       "pdf_page": "第 {n} 页，共 {total} 页",
       "table_named": "{name}（表格）",
-      "not_a_table": "第 {line} 行不是有效的 CSV，因此显示源代码。"
+      "not_a_table": "第 {line} 行不是有效的 CSV，因此显示源代码。",
+      "copy_contents": "拷贝内容",
+      "copy_image": "拷贝图像"
     },
     "dropdown": {
       "placeholder": "选择…",
@@ -1363,7 +1365,12 @@
       "quick_look_file": "快速查看 {name}",
       "close_preview": "关闭预览",
       "count": "{n, plural, other {# 个文件}}",
-      "open_file_in_browser": "在浏览器中打开 {name}"
+      "open_file_in_browser": "在浏览器中打开 {name}",
+      "copy_contents": "拷贝内容",
+      "copy_image": "拷贝图像",
+      "copy_file": "拷贝 {name} 的内容",
+      "copy_image_file": "拷贝图像 {name}",
+      "copy_failed": "无法拷贝 {name}"
     },
     "emoji_picker": {
       "search": "搜索表情",

@@ -67,6 +67,7 @@ local TexView = require("@self/tex_view")
 -- (Zoom eases as the lightbox's does: one system.)
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
+local Lightbox = require("@self/lightbox")
 
 export type Status = "modified" | "added" | "untracked" | "renamed" | "deleted" | "conflict" | "ignored"
 export type Head = "line" | "stack" | "path"
@@ -688,7 +689,7 @@ local function component(props: Props): Node
 	local zoom_label = ui.use_state("100%")
 	local page_label = ui.use_state("")
 	local copied = ui.use_state(false)
-	local copied_v = 0
+	local copied_contents = ui.use_state(false)
 	local image_commands: { [string]: () -> () } = {}
 	-- What the editor shows; what was last read or saved; whether they
 	-- differ; and whether the file moved on disk under them.
@@ -876,20 +877,27 @@ local function component(props: Props): Node
 		return if d then d.text or "" else ""
 	end
 
+	local function flasher(lit: State<boolean>): () -> ()
+		local v = 0
+		return function()
+			v += 1
+			local mine = v
+			lit:set(true)
+			ui.after(1400, function()
+				if v == mine then
+					lit:set(false)
+				end
+			end)
+		end
+	end
+	local flash_path, flash_contents = flasher(copied), flasher(copied_contents)
 	local function copy_path()
 		local d = doc_peek()
 		if not d then
 			return
 		end
 		ui.clipboard.write(d.absolute or d.path)
-		copied_v += 1
-		local v = copied_v
-		copied:set(true)
-		ui.after(1400, function()
-			if copied_v == v then
-				copied:set(false)
-			end
-		end)
+		flash_path()
 	end
 
 	-- The folders it is in: the project first, each a click away from the
@@ -1316,6 +1324,29 @@ local function component(props: Props): Node
 			return room() < width and (also == nil or also())
 		end
 	end
+	local function contents_copyable(): boolean
+		local d = doc()
+		local k = kind()
+		if not d or d.state ~= "ready" then
+			return false
+		end
+		return if k == "image" then d.image ~= nil else k ~= "pdf" and d.text ~= nil
+	end
+	local function copy_contents()
+		local d = doc_peek()
+		if not d or d.state ~= "ready" then
+			return
+		end
+		if d.image then
+			Lightbox.copy_image(d.image, flash_contents)
+		elseif d.text ~= nil and not d.pdf then
+			ui.clipboard.write(text:peek())
+			flash_contents()
+		end
+	end
+	local function contents_glyph(): Icon.Name
+		return if copied_contents:get() then "check" else "copy"
+	end
 	local function has_file(): boolean
 		return kind() ~= "none"
 	end
@@ -1372,7 +1403,6 @@ local function component(props: Props): Node
 	row { label = "ds.file_viewer.zoom_out", icon = "minus", keys = "cmd+-", when = narrower(ROOM_SWITCH, zoomable), on_click = zoom("zoom_out") }
 	row { label = "ds.file_viewer.fit", keys = "cmd+0", when = zoomable, on_click = zoom("fit") }
 	row { label = "ds.file_viewer.actual_size", keys = "cmd+1", when = zoomable, on_click = zoom("actual") }
-	row { label = "ds.file_viewer.copy_path", icon = "copy", keys = "alt+cmd+c", when = narrower(ROOM_ALL, has_file), on_click = copy_path }
 	local open_default = on_path(props.on_open_default)
 	if open_default then
 		row { label = "ds.file_viewer.binary.open_default", icon = "arrow-up-right", when = and_openable(is_pdf), on_click = open_default }
@@ -1525,22 +1555,32 @@ local function component(props: Props): Node
 			}),
 			ui.show(previewable, source_switch()),
 			ui.show(zoomable, zoom_controls()),
-			ui.show(function(): boolean
-				return has_file() and room() >= ROOM_ALL
-			end, ui.row {
+			ui.show(has_file, ui.row {
 				gap = "$zeron.space.hair",
 				items = "center",
 				ui.div { w = 1, h = 16, mx = "$space.1", bg = "$border" },
+				ui.show(function(): boolean
+					return contents_copyable() and kind() ~= "image"
+				end, action("ds.file_viewer.copy_contents", contents_glyph, copy_contents)),
+				ui.show(function(): boolean
+					return contents_copyable() and kind() == "image"
+				end, action("ds.file_viewer.copy_image", contents_glyph, copy_contents)),
 				action(
 					"ds.file_viewer.copy_path",
 					function(): Icon.Name
-						return if copied:get() then "check" else "copy"
+						return if copied:get() then "check" else "document"
 					end,
 					copy_path,
 					"alt+cmd+c"
 				),
-				if reveal_file then ui.show(openable, action("ds.file_viewer.reveal", "folder", reveal_file, "alt+cmd+r")) else nil,
-				if open_file then ui.show(openable, action("ds.file_viewer.open_in_editor", "arrow-up-right", open_file)) else nil,
+				ui.show(function(): boolean
+					return room() >= ROOM_ALL
+				end, ui.row {
+					gap = "$zeron.space.hair",
+					items = "center",
+					if reveal_file then ui.show(openable, action("ds.file_viewer.reveal", "folder", reveal_file, "alt+cmd+r")) else nil,
+					if open_file then ui.show(openable, action("ds.file_viewer.open_in_editor", "arrow-up-right", open_file)) else nil,
+				}),
 			}),
 			-- (The menu places its anchor, the ⋯ button.)
 			ui.show(has_file, ui.menu(Menu.panel {

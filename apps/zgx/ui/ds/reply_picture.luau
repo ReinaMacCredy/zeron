@@ -264,19 +264,7 @@ function M.layout(list: { { src: string, w: number?, h: number? } }, inner: numb
 	return places, widest, math.max(0, y - gap)
 end
 
--- The picture to the clipboard (`image.copy`, decoded off the main thread
--- by the host), the path, Finder: as the lightbox's.
-local function copy_image(file: string)
-	local ok, promise = pcall(ui.call, "image.copy", { path = file })
-	if ok and promise then
-		promise:after(function()
-			toast.show { title = locale.s("ds.lightbox.image_copied"), tone = "success" }
-		end, function(err: any)
-			toast.show { title = locale.s("ds.lightbox.copy_failed"), body = tostring(err), tone = "danger" }
-		end)
-	end
-end
-
+-- The path and Finder, as the lightbox's.
 local function copy_path(path: string)
 	ui.clipboard.write(path)
 	toast.show { title = locale.s("ds.lightbox.path_copied"), tone = "success" }
@@ -559,7 +547,7 @@ local Frame = ui.component(function(props: FrameProps): Node
 			control_button("copy", locale.t("ds.reply_picture.copy_image"), inner, function()
 				local f = file()
 				if f ~= "" then
-					copy_image(f)
+					Lightbox.copy_image(f)
 				end
 			end, focus),
 		},
@@ -606,7 +594,7 @@ local Frame = ui.component(function(props: FrameProps): Node
 				{ label = locale.t("ds.reply_picture.open"), icon = "expand-arrows", on_select = open },
 				{ separator = true },
 				{ label = locale.t("ds.reply_picture.copy_image_menu"), icon = "copy", on_select = function()
-					copy_image(p.src or "")
+					Lightbox.copy_image(p.src or "")
 				end },
 			}
 			if p.path then

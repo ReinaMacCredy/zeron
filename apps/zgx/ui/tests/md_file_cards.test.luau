@@ -11,7 +11,7 @@ end
 local function cards(app: any): number
 	local n = 0
 	for label in string.gmatch(app:tree("#reply"), 'button "([^"]+)" ') do
-		if not (string.find(label, "^Quick look ") or string.find(label, "^Open ") or label == "Reveal in Finder" or label == "Close preview") then
+		if not (string.find(label, "^Quick look ") or string.find(label, "^Open ") or string.find(label, "^Copy ") or label == "Reveal in Finder" or label == "Close preview") then
 			n += 1
 		end
 	end
@@ -46,6 +46,16 @@ test("file cards: a paragraph or list naming only listed files is cards, those o
 		end
 	end
 	expect(lists).to_be(1)
+end)
+
+test("file cards: a line's Copy puts the file's text on the clipboard; a picture with no file on this Mac has none", function()
+	local app = open()
+	app:hover(REPORT)
+	app:frames(15)
+	app:click('role:button "Copy the contents of checkout-latency-report.md"')
+	app:frames(10)
+	expect(app:clipboard()).to_contain("# Checkout latency, week 47")
+	expect(app:has('role:button "Copy the image chart.png"')).to_be(false)
 end)
 
 test("file cards: a press opens the file in the panel; its eye opens the file's head under the list, Markdown as it reads, another's takes its place, the open one's closes it", function()
