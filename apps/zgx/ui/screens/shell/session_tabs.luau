@@ -1687,14 +1687,16 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	end)
 	local start = props.start
 	local carve_l, carve_r = ui.state("shell_session_tab_carve_l", 0), ui.state("shell_session_tab_carve_r", 0)
+	local hug = ui.state("shell_session_tab_hug", 0)
 	local carve_placed = false
 	ui.effect(function()
 		local key = carved:get()
 		local at = if key then table.find(strip:get(), key) else nil
+		local last = at ~= nil and at == slots()
 		local l, r
 		if at then
-			r = slot_left(at) + slot_w_at(at)
-			-- (The first one's left edge reaches back past the notch's wall: the card's raised corner and the tab are one.)
+			-- (The first one's left edge reaches back past the notch's wall, the last one's right edge on past the other, which comes in to meet it: the card's raised corner and the tab are one.)
+			r = slot_left(at) + slot_w_at(at) + (if last then 2 * frame.NOTCH_RADIUS else 0)
 			l = if at == 1 then -2 * frame.NOTCH_RADIUS else slot_left(at)
 		else
 			l = (carve_l:peek() + carve_r:peek()) / 2
@@ -1704,11 +1706,13 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			carve_placed = at ~= nil
 			carve_l:set(l)
 			carve_r:set(r)
+			hug:set(if last then 1 else 0)
 			return
 		end
 		local ms = math.max(motion.ms(PIN_MS), 1)
 		anime.animate(carve_l, { value = l, duration = ms, ease = motion.DRAG_SLIDE.ease })
 		anime.animate(carve_r, { value = r, duration = ms, ease = motion.DRAG_SLIDE.ease })
+		anime.animate(hug, { value = if last then 1 else 0, duration = ms, ease = motion.DRAG_SLIDE.ease })
 	end)
 	local cut_params: { [any]: { [string]: number } } = {}
 	ui.effect(function()
@@ -1716,6 +1720,10 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		local hidden = props.hidden ~= nil and props.hidden()
 		local a = start()
 		local b = start() + room
+		local n = slots()
+		if n > 0 then
+			b -= hug:get() * math.max(b - (start() + slot_left(n) + slot_w_at(n) + PAD - offset:get()), 0)
+		end
 		local left = not hidden and room > 0 and a - frame.NOTCH_FLARE > art.card_left:get()
 		local right = not hidden and room > 0 and b + frame.NOTCH_FLARE < props.card_right()
 		local x0, x1 = if left then a else -NO_WALL, if right then b else NO_WALL
