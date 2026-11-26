@@ -339,3 +339,20 @@ test("a session's menu walks with Ctrl+N and Ctrl+P as with the arrows, as Zeron
 	app:frames(3)
 	expect(focused()).to_be("Pin")
 end)
+
+test("a chat named twice, by the host or by its places, shows once", function()
+	local app = open()
+	local now = table.clone(app:state("sessions") :: any)
+	local chats = table.clone(now.chats)
+	table.insert(chats, table.clone(chats[1]))
+	now.chats = chats
+	now.places = { pinned = { "a2" }, sections = { { id = "s1", name = "Mine", sessions = { "a2" }, collapsed = false } } }
+	app:set_state("sessions", now)
+	app:frames(30)
+	local function count(label: string): number
+		local _, n = app:tree(SIDE):gsub(` button "{label}"`, "")
+		return n
+	end
+	expect(count("Fix the build")).to_be(1)
+	expect(count("Write the docs")).to_be(1)
+end)

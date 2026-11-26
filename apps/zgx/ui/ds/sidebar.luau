@@ -2338,10 +2338,15 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					local ids: { string } = {}
 					local heights: { number } = {}
 					local out: Laid = { ids = ids, heights = heights, total = 0 }
+					local seen: { [string]: boolean } = {}
 					for i, s in list do
-						local h = SLOT + (if i < #list then list_gap() else 0)
-						out.ids[i], out.heights[i] = s.id, h
-						out.total += h
+						if not seen[s.id] then
+							seen[s.id] = true
+							local h = SLOT + (if i < #list then list_gap() else 0)
+							table.insert(ids, s.id)
+							table.insert(heights, h)
+							out.total += h
+						end
 					end
 					return out
 				end)
@@ -3588,6 +3593,20 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end })
 		end
 
+		-- (One row a key, the first: zgx's list panics on a key repeated, as a
+		-- chat the host names twice, or pinned and in a section, would give.)
+		local function shaped(): Shape
+			local kept: { Item } = {}
+			local at: { [string]: number } = {}
+			for _, it in items do
+				if not at[it.key] then
+					table.insert(kept, it)
+					at[it.key] = #kept
+				end
+			end
+			return { items = kept, at = at, counts = counts }
+		end
+
 		-- The list's rows as they're laid out (every place's added).
 		local function finish(): Shape
 			-- A place folding or unfolding moves only the rows that can show:
@@ -3649,11 +3668,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					items = kept
 				end
 			end
-			local at: { [string]: number } = {}
-			for i, it in items do
-				at[it.key] = i
-			end
-			return { items = items, at = at, counts = counts }
+			return shaped()
 		end
 
 		-- Pinned: while it has any, or while a session is dragged (to be
@@ -3848,11 +3863,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			shelf_rows("inbox", "ds.sidebar.inbox", false)
 			shelf_rows("working", "ds.sidebar.working", false)
 			shelf_rows("settled", "ds.sidebar.settled", true)
-			local at: { [string]: number } = {}
-			for i, it in items do
-				at[it.key] = i
-			end
-			return { items = items, at = at, counts = counts }
+			return shaped()
 		end
 		-- The groups.
 		local all_groups, title = groups_of(by, placed)
