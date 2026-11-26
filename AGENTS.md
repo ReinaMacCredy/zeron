@@ -101,8 +101,10 @@ the next session does not mistake them for abandoned.
   repeat is costly, or the bug has come back before. A wrong condition or
   value plain at the changed line gets none.
 - When a test is warranted, add the assertion to a nearby test before writing
-  a new case or building a new fixture. New behavior gets a test only where no
-  existing test covers it and it could plausibly regress.
+  a new case or building a new fixture.
+- A small behavior change is proven by one run in a `Zeron Dev <N>` app,
+  shown in the reply. It leaves a test only for one of those three reasons,
+  not because the behavior is new.
 
 ## Build hygiene
 
