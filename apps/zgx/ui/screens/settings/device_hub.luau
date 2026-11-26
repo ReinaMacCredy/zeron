@@ -119,13 +119,20 @@ function M.set_agent_access(on: boolean, done: ((ok: boolean) -> ())?)
 	if before == nil or before.settings == nil then
 		return
 	end
-	local shown = table.clone(before)
-	shown.settings = table.clone(before.settings)
-	shown.settings.agentAccessEnabled = on
-	api.hub:set(shown)
+	local was = before.settings.agentAccessEnabled
+	local function show(value: any)
+		local now = api.hub:peek()
+		if now and now.settings then
+			local next = table.clone(now)
+			next.settings = table.clone(now.settings)
+			next.settings.agentAccessEnabled = value
+			api.hub:set(next)
+		end
+	end
+	show(on)
 	call("agent", "ConfigureDeviceHub", { agentAccessEnabled = on }, function(ok: boolean)
 		if not ok then
-			api.hub:set(before)
+			show(was)
 		end
 		if done then
 			done(ok)
