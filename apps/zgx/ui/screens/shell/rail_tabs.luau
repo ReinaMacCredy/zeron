@@ -269,41 +269,37 @@ local Cell = ui.component(function(props: { key: string }): Node
 		local k = rank()
 		anime.animate(folded, { value = want, duration = math.max(motion.ms(FOLD_MS), 1), delay = motion.ms(k * 25), ease = FOLD_EASE })
 	end)
-	-- (The fold rides an inner column: a row the list slides gets a translate over its root's own, which dropped the fold's `y`.)
 	return ui.column {
 		shrink = 0,
+		items = "center",
 		pointer_events = function(): string
 			return if M.hidden:get() then "none" else "auto"
 		end,
-		ui.column {
+		y = function(): number
+			return folded:get() * (rank() * DECK_STEP - (tops:get()[key] or 0))
+		end,
+		scale = function(): number
+			return 1 - folded:get() * (1 - DECK_SCALE)
+		end,
+		opacity = function(): number
+			return if rank() < DECK_SHOWN then 1 else 1 - folded:get()
+		end,
+		ui.show(function(): boolean
+			return #held:get() > 0 and rest:get()[1] == key
+		end, ui.div {
+			id = "rail-tabs-rule",
+			h = 1,
+			w = 18,
+			my = ui.raw(4, "round the rule"),
 			shrink = 0,
-			items = "center",
-			y = function(): number
-				return folded:get() * (rank() * DECK_STEP - (tops:get()[key] or 0))
-			end,
-			scale = function(): number
-				return 1 - folded:get() * (1 - DECK_SCALE)
+			bg = function(): string
+				return frame.row_token("rule")
 			end,
 			opacity = function(): number
-				return if rank() < DECK_SHOWN then 1 else 1 - folded:get()
+				return 1 - folded:get()
 			end,
-			ui.show(function(): boolean
-				return #held:get() > 0 and rest:get()[1] == key
-			end, ui.div {
-				id = "rail-tabs-rule",
-				h = 1,
-				w = 18,
-				my = ui.raw(4, "round the rule"),
-				shrink = 0,
-				bg = function(): string
-					return frame.row_token("rule")
-				end,
-				opacity = function(): number
-					return 1 - folded:get()
-				end,
-			}),
-			menu_cell(key),
-		},
+		}),
+		menu_cell(key),
 	}
 end)
 
@@ -318,7 +314,10 @@ local function each(list: any): Node
 		end,
 		direction = "column",
 		gap = ui.raw(GAP, "between the rail's tab marks"),
-		animate = motion.layout(motion.DRAG_SLIDE),
+		-- (Folded, the deck places the marks itself: a slide would carry them through the count.)
+		animate = function(): any
+			return if M.hidden:peek() then nil else motion.layout(motion.DRAG_SLIDE)
+		end,
 	})
 end
 
