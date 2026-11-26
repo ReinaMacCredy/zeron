@@ -139,7 +139,7 @@ local engine: { [string]: any } = {
 		missions = true,
 		beforeResume = true,
 	},
-	GetToolSettings = { settings = { disabledTools = {}, disabledGroups = {}, agentsUseFullToken = false }, disabled = { "computer_screenshot" } },
+	GetToolSettings = { settings = { disabledTools = {}, disabledGroups = {}, agentsUseFullToken = false }, disabled = { "computer_screenshot", "device_open" } },
 	-- (Settings → Computer use: the engine's defaults, and two apps once allowed always.)
 	GetComputerSettings = {
 		computerControlEnabled = false,
@@ -188,6 +188,9 @@ local TOOL_GROUPS = {
 	{ group = "computer", title = "Computer", summary = "Use the desktop.", tools = {
 		{ name = "computer_screenshot", summary = "" },
 	} },
+	{ group = "devices", title = "Device hub", summary = "Simulators and emulators.", tools = {
+		{ name = "device_open", summary = "" },
+	} },
 }
 local function tool_off(_: string): any
 	local off = table.clone(engine.GetToolSettings.settings.disabledTools or {})
@@ -201,7 +204,7 @@ local function tool_off(_: string): any
 			for _, x in engine.GetToolSettings.settings.disabledTools or {} do
 				own = own or x == t.name
 			end
-			if (group_off or own or g.group == "computer") and not table.find(off, t.name) then
+			if (group_off or own or g.group == "computer" or g.group == "devices") and not table.find(off, t.name) then
 				table.insert(off, t.name)
 			end
 		end

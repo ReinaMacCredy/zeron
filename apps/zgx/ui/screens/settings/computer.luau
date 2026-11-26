@@ -118,6 +118,15 @@ local function save(patch: { [string]: any })
 	end)
 end
 
+function M.control(): boolean?
+	local s = settings:get()
+	return if s then s.computerControlEnabled == true else nil
+end
+M.control_editable = editable
+function M.set_control(on: boolean)
+	save({ computerControlEnabled = on })
+end
+
 -- For the transcript's consent card (gpui's `approved_once`): its first-use words show until one is allowed, and while it isn't known.
 local asked = false
 function M.shows_disclosure(): boolean
