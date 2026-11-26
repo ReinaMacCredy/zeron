@@ -42,6 +42,9 @@ local LINE_MOST = 400
 local READ_MOST = 2 * 1024 * 1024
 local PICTURE = { png = true, jpg = true, jpeg = true, gif = true, webp = true }
 local PAGE = { html = true, htm = true }
+local BINARY = { pdf = true, zip = true, gz = true, tgz = true, bz2 = true, xz = true, zst = true, tar = true, ["7z"] = true, rar = true, dmg = true, pkg = true, iso = true, exe = true, dll = true, so = true, dylib = true, a = true, o = true, class = true, jar = true, wasm = true, bin = true, dat = true, db = true, sqlite = true, ico = true, icns = true, bmp = true, tif = true, tiff = true, heic = true, psd = true, mp3 = true, mp4 = true, m4a = true, m4v = true, mov = true, wav = true, aac = true, flac = true, ogg = true, webm = true, avi = true, mkv = true, ttf = true, otf = true, woff = true, woff2 = true, doc = true, docx = true, xls = true, xlsx = true, ppt = true, pptx = true, key = true, numbers = true, pages = true }
+-- (The engine's MAX_PREVIEW_FILE_BYTES: a read past it comes back cut.)
+local COPY_MOST = 8 * 1024 * 1024
 local PROSE = { md = true, markdown = true }
 local PROSE_LINES, RENDER_MOST = 40, 360
 local WHOLE_MOST = 2000
@@ -511,7 +514,13 @@ M.Row = ui.component(function(props: RowProps): Node
 			return f ~= nil and PICTURE[ext_of(f.name)] == true
 		end
 		local function copyable(): boolean
-			return not gone(target) and (not picture() or (files.whole ~= nil and files.here() and files.whole(target) ~= nil))
+			if gone(target) then
+				return false
+			elseif picture() then
+				return files.whole ~= nil and files.here() and files.whole(target) ~= nil
+			end
+			local f = file_of(target)
+			return not BINARY[ext_of(name())] and (f == nil or (f.size or 0) <= COPY_MOST)
 		end
 		local function flash()
 			copied_v += 1

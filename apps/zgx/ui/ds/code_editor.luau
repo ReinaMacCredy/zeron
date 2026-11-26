@@ -2360,7 +2360,7 @@ return ui.component(function(props: Props): Node
 		local k = string.lower(e.key)
 		local cmd = e.cmd
 		if cmd and not e.alt then
-			if k == "c" and not e.shift then
+			if k == "c" and not e.shift and not e.ctrl then
 				return copy_selection()
 			elseif k == "a" and not e.shift then
 				place(0, #view.text)

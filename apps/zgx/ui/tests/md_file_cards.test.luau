@@ -49,7 +49,7 @@ test("file cards: a paragraph or list naming only listed files is cards, those o
 	expect(lists).to_be(1)
 end)
 
-test("file cards: a line's Copy puts the file's text on the clipboard; a picture with no file on this Mac has none", function()
+test("file cards: a line's Copy puts the file's text on the clipboard; a picture with no file on this Mac, or a PDF, has none", function()
 	local app = open()
 	app:hover(REPORT)
 	app:frames(15)
@@ -57,6 +57,13 @@ test("file cards: a line's Copy puts the file's text on the clipboard; a picture
 	app:frames(10)
 	expect(app:clipboard()).to_contain("# Checkout latency, week 47")
 	expect(app:has('role:button "Copy the image chart.png"')).to_be(false)
+	app:set_state("test_extra", { "spec.pdf" })
+	app:set_state("test_reply", app:state("test_reply") .. "\n\nspec.pdf")
+	expect(app:wait('role:button "spec.pdf"', { timeout_ms = 3000 })).to_be(true)
+	app:hover('role:button "spec.pdf"')
+	app:frames(15)
+	expect(app:has('role:button "Quick look spec.pdf"')).to_be(true)
+	expect(app:has('role:button "Copy the contents of spec.pdf"')).to_be(false)
 end)
 
 test("file cards: a press opens the file in the panel; its eye opens the file's head under the list, Markdown as it reads, another's takes its place, the open one's closes it", function()
