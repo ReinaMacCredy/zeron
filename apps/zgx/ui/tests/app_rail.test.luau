@@ -241,6 +241,32 @@ test("the open chats stand on the rail by their marks, a click going to one; fol
 	expect(app:error()).to_be_nil()
 end)
 
+test("folded, a chat closed or the chats reordered leaves the rest in the deck, under their count", function()
+	local app = open()
+	local function leaves(ids: { string }): { any }
+		local out = {}
+		for _, id in ids do
+			table.insert(out, { kind = "leaf", id = id })
+		end
+		return out
+	end
+	local function top(id: string): number
+		return tonumber(app:tree(`#rail-tab-{id}`):match(" %-?[%d.]+,(%-?[%d.]+) ")) :: number
+	end
+	app:set_state("inset_split_trees", leaves({ "a1", "a2", "a3", "b1" }))
+	app:frames(30)
+	app:click("#rail-tabs-toggle")
+	app:frames(60)
+	app:set_state("inset_split_trees", leaves({ "a2", "a3", "b1" }))
+	app:frames(60)
+	expect(top("a3") - top("a2")).to_be(4)
+	expect(top("b1") - top("a2")).to_be(8)
+	app:set_state("inset_split_trees", leaves({ "b1", "a3", "a2" }))
+	app:frames(60)
+	expect(top("a2") - top("b1")).to_be(8)
+	expect(app:error()).to_be_nil()
+end)
+
 test("a split's marks fold into one card of the deck, its focused chat's, and stand as a pair again unfolded", function()
 	local app = open()
 	app:click('#shell-sidebar >> role:button "Fix the build"')
