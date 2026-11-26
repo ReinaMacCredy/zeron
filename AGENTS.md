@@ -95,8 +95,14 @@ the next session does not mistake them for abandoned.
 - Verification is required; new tests are not. Spacing, color, size, copy,
   and layout tweaks are proven with a `Zeron Dev <N>` screenshot, never a new
   UI fixture test that pins pixel bounds.
-- Add a test only for behavior no existing test covers and that could
-  plausibly regress; extend a nearby test before building a new fixture.
+- A fix is proven by reproducing the bug before and after, in the reply. It
+  leaves a test only when the cause cannot be seen at the changed line
+  (timing, ordering, focus or window state, state carried across modules), a
+  repeat is costly, or the bug has come back before. A wrong condition or
+  value plain at the changed line gets none.
+- When a test is warranted, add the assertion to a nearby test before writing
+  a new case or building a new fixture. New behavior gets a test only where no
+  existing test covers it and it could plausibly regress.
 
 ## Build hygiene
 
