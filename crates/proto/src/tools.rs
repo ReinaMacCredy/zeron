@@ -452,7 +452,6 @@ impl ToolSettings {
         for name in chat_disabled
             .iter()
             .filter_map(|name| name.strip_prefix(ZERON_TOOL_PREFIX))
-            .map(renamed)
         {
             for label in action_labels(name).unwrap_or(&[]).iter().chain([&name]) {
                 settings.set_tool(label, false);
@@ -476,19 +475,20 @@ fn renamed(name: &str) -> &str {
     }
 }
 
-/// Saved switches and profiles read with the tools' current names, so
-/// every reader can match them exactly.
 pub(crate) fn current_names<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
-    let names = Vec::<String>::deserialize(deserializer)?;
-    Ok(names
-        .into_iter()
-        .map(|name| match name.strip_prefix(ZERON_TOOL_PREFIX) {
+    let mut names = Vec::new();
+    for name in Vec::<String>::deserialize(deserializer)? {
+        let name = match name.strip_prefix(ZERON_TOOL_PREFIX) {
             Some(tool) => zeron_rule(renamed(tool)),
             None => renamed(&name).to_owned(),
-        })
-        .collect())
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Ok(names)
 }
 
 /// Tools that fold several former tools into actions keep a switch per action, under the former names.
@@ -808,7 +808,7 @@ mod tests {
         );
         let profile: crate::AgentProfile = serde_json::from_value(serde_json::json!({
             "id": "lean", "name": "Lean", "harness": "codex",
-            "disabledTools": ["mcp__zeron__delegate_task", "mcp__zeron__task_cancel", "WebFetch"],
+            "disabledTools": ["mcp__zeron__delegate_task", "mcp__zeron__task_cancel", "WebFetch", "mcp__zeron__create_chat"],
         }))
         .unwrap();
         assert_eq!(
@@ -819,13 +819,19 @@ mod tests {
                 "WebFetch"
             ])
         );
+        let config: crate::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "codex", "model": null, "reasoning": null, "sandbox": "workspace-write",
+            "disabledTools": ["mcp__zeron__delegate_task"],
+        }))
+        .unwrap();
+        assert_eq!(config.disabled_tools, profile.disabled_tools[..1]);
         assert!(group_live(ToolGroup::Delegation, &settings.disabled(&[])));
     }
 
     #[test]
     fn a_chat_turns_off_its_zeron_entries_only() {
         let chat = vec![
-            "mcp__zeron__delegate_task".to_owned(),
+            "mcp__zeron__create_chat".to_owned(),
             "WebFetch".to_owned(),
             "mcp__xcode".to_owned(),
         ];
