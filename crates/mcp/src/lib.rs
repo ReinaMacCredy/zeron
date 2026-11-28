@@ -2463,13 +2463,17 @@ impl ThreadTools {
     }
 
     async fn ensure_within_reach(&self, chat: &Chat, args: &Value) -> Result<(), String> {
+        match self.ensure_own(chat, args).await {
+            Err(_) if self.manages(&chat.id).await? => Ok(()),
+            own => own,
+        }
+    }
+
+    async fn ensure_own(&self, chat: &Chat, args: &Value) -> Result<(), String> {
         if args["peer"] == true || self.delegation == Delegation::Off {
             return Ok(());
         }
-        if chat.id == self.chat_id
-            || chat.is_child_of(&self.chat_id)
-            || self.manages(&chat.id).await?
-        {
+        if chat.id == self.chat_id || chat.is_child_of(&self.chat_id) {
             return Ok(());
         }
         if self.delegation == Delegation::Child {
@@ -3885,7 +3889,7 @@ impl ThreadTools {
         let ids = self.peer_ids(args).await?;
         for id in &ids {
             let chat = self.peer(id).await?;
-            self.ensure_within_reach(&chat, args).await?;
+            self.ensure_own(&chat, args).await?;
         }
         if archived {
             let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
@@ -8908,6 +8912,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(theirs.contains("isn't your child chat"), "{theirs}");
+        let archive = holder
+            .set_thread(&json!({ "threadId": "c", "archived": true }))
+            .await
+            .unwrap_err();
+        assert!(archive.contains("isn't your child chat"), "{archive}");
     }
 
     #[tokio::test]
