@@ -37,7 +37,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let bottom = UIStackView()
     private var bottomRest: NSLayoutConstraint?
     private let jump = Glass.circleButton(symbol: "arrow.down", size: 40, pointSize: 15)
-    private let titleView = SessionTitleView()
     private var shown = SessionChrome()
     private let openedAt = CACurrentMediaTime()
     private var reportedOpen = false
@@ -64,7 +63,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self?.saveDraft()
         }
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.titleView = titleView
+        navigationItem.titleView = UIView()
         menuItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: sessionMenu(title: "", subtitle: ""))
         menuItem.accessibilityIdentifier = "session-menu"
         companionsItem = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), primaryAction: UIAction { [weak self] _ in
@@ -1239,10 +1238,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             Toast.show(error, in: view.window)
             DispatchQueue.main.async { self.source.clearQueueError() }
         }
-        if c.title != old.title || c.subtitle != old.subtitle {
+        if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {
+            navigationItem.title = c.title
             menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
-        titleView.set(title: c.title, subtitle: c.subtitle)
         list.uploadProgress = c.uploadProgress
         renderEmptyNotice(c.emptyNotice)
         composer.running = c.running
@@ -1602,43 +1601,6 @@ extension UIViewController {
         let y = view.convert(CGPoint(x: 0, y: middle), from: window).y
         let safeBottom = view.bounds.maxY - view.safeAreaInsets.bottom
         return (safeBottom - y - ComposerBar.restHeight / 2).rounded()
-    }
-}
-
-/// Two-line navigation title: session title over "project @ device".
-final class SessionTitleView: UIView {
-    private let title = FadingLabel()
-    private let subtitle = FadingLabel()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        title.font = Fonts.ui(.sansSemibold, 16)
-        title.textColor = Palette.text
-        title.fitsAlignment = .center
-        subtitle.font = Fonts.ui(.sans, 12)
-        subtitle.textColor = Palette.secondary
-        subtitle.fitsAlignment = .center
-        let stack = UIStackView(arrangedSubviews: [title, subtitle])
-        stack.axis = .vertical
-        stack.alignment = .center
-        stack.spacing = 1
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            widthAnchor.constraint(lessThanOrEqualToConstant: 240),
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func set(title t: String, subtitle s: String) {
-        title.text = t
-        subtitle.text = s
-        subtitle.isHidden = s.isEmpty
     }
 }
 
