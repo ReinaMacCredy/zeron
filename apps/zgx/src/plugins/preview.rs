@@ -90,6 +90,7 @@ pub const BLOCKED: &[&str] = &[
     "threads.mark",
     "threads.retry",
     "threads.carry",
+    "takeover.release",
     "chat.respond",
     // (Lets an agent use this computer.)
     "chat.answer_computer",
