@@ -36,7 +36,8 @@
 --
 -- A diff is the git pages' (ds/git): a hunk's header, then its
 -- lines, each with its old and new numbers and its sign, added lines on the
--- success's wash and removed on the danger's, in mono.
+-- success's wash and removed on the danger's, in mono, each line whole (the
+-- lines scroll sideways as one, as the git pages' do).
 --
 --   ToolDetail { tool = function() return tool end }
 
@@ -605,7 +606,10 @@ local function diff_view(d: Diff, path: string?): Node
 		py = "$space.1",
 		class = "tool-diff",
 		label = if d.path then locale.t("ds.tool_detail.diff_of", { path = d.path }) else locale.t("ds.tool_detail.diff_of_file"),
-		ui.column { w_full = true, table.unpack(rows) },
+		ui.scroll_x {
+			w_full = true,
+			ui.column { min_w = "100%", table.unpack(rows) },
+		},
 		more_line(d.more),
 	}
 end
