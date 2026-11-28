@@ -1078,9 +1078,7 @@ impl DocHost {
             .map(|step| step.images.clone())
             .unwrap_or_default();
         if let Err(err) = self
-            .start_child(
-                &params, task, role, &owner.id, &chat_id, anchor, &title, images,
-            )
+            .start_child(&params, task, role, &chat_id, anchor, &title, images)
             .await
         {
             if let Some(step) = &step {
@@ -1313,7 +1311,6 @@ impl DocHost {
         params: &DelegateTaskParams,
         task: &str,
         role: Option<crate::routing::Role>,
-        owner_id: &str,
         chat_id: &str,
         anchor: String,
         title: &str,
@@ -1321,9 +1318,6 @@ impl DocHost {
     ) -> Result<(), EngineError> {
         let workspace = self.workspace_or_fail()?;
         workspace.rename_chat(chat_id, title)?;
-        if let Some(sessions) = self.sessions() {
-            sessions.bind_delegate(owner_id, &params.task, chat_id);
-        }
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
             Some(role) => format!(

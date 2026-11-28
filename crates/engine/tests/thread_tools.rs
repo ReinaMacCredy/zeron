@@ -3250,7 +3250,7 @@ impl Harness for DelegatingHarness {
 }
 
 #[tokio::test]
-async fn the_delegate_task_and_create_thread_chips_link_to_the_threads_they_opened() {
+async fn the_create_thread_chip_links_to_the_thread_it_opened() {
     let release = Arc::new(tokio::sync::Notify::new());
     let rig = rig_on(Arc::new(DelegatingHarness {
         release: release.clone(),
@@ -3260,12 +3260,6 @@ async fn the_delegate_task_and_create_thread_chips_link_to_the_threads_they_open
     let core = &rig.core;
     queue_human_run(core, "lead", "cmd-1", "msg-1");
     wait_for(|| working(core, "lead"), "the owner's turn").await;
-    let child = core
-        .doc_host
-        .delegate_task(delegate(" probe the cache "), Default::default())
-        .await
-        .unwrap()
-        .task_id;
     let peer = core
         .doc_host
         .create_thread(
@@ -3293,12 +3287,7 @@ async fn the_delegate_task_and_create_thread_chips_link_to_the_threads_they_open
             })
         })
     };
-    wait_for(
-        || chip_ref("tc-1").flatten().is_some() && chip_ref("tc-2").flatten().is_some(),
-        "the chip bindings",
-    )
-    .await;
-    assert_eq!(chip_ref("tc-1").flatten().as_deref(), Some(child.as_str()));
+    wait_for(|| chip_ref("tc-2").flatten().is_some(), "the chip binding").await;
     assert_eq!(chip_ref("tc-2").flatten().as_deref(), Some(peer.as_str()));
     core.shutdown().await;
 }
@@ -3342,49 +3331,6 @@ async fn a_child_that_finishes_mid_turn_wakes_its_owner_once_that_turn_ends() {
     )
     .await;
     assert!(wakes(core, "lead")[0].contains(&child));
-    core.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_delegate_chip_binds_to_the_child_that_finished_before_the_tool_result() {
-    let release = Arc::new(tokio::sync::Notify::new());
-    let rig = rig_on(Arc::new(DelegatingHarness {
-        release: release.clone(),
-        steerable: true,
-        steers: Arc::default(),
-    }));
-    let core = &rig.core;
-    queue_human_run(core, "lead", "cmd-1", "msg-1");
-    wait_for(|| working(core, "lead"), "the owner's turn").await;
-    let child = core
-        .doc_host
-        .delegate_task(delegate("probe the cache"), Default::default())
-        .await
-        .unwrap()
-        .task_id;
-    wait_for(
-        || !delegation(core, &child).is_running(),
-        "the child to finish",
-    )
-    .await;
-    release.notify_one();
-    wait_for(|| wakes(core, "lead").len() == 1, "the owner's wake").await;
-    let bound = || {
-        entries(core, "lead")
-            .iter()
-            .flat_map(|entry| &entry.parts)
-            .find_map(|part| match part {
-                zeron_doc::MessagePart::Tool {
-                    id, subagent_ref, ..
-                } if id == "tc-1" => subagent_ref.clone(),
-                _ => None,
-            })
-    };
-    wait_for(
-        || bound().as_deref() == Some(child.as_str()),
-        "the chip bound to its child",
-    )
-    .await;
     core.shutdown().await;
 }
 
