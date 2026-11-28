@@ -1698,6 +1698,32 @@ impl DocHost {
             .is_some_and(|queue| queue.iter().any(|row| row.id == anchor))
     }
 
+    /// What `parent`'s Stop ends: the subagent tasks it held, plus every
+    /// child here still running on a delegation record it owns (reviews).
+    pub(crate) fn children_to_stop(
+        &self,
+        parent: &str,
+        tasks: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut children: Vec<String> = tasks.into_iter().collect();
+        let chats = self
+            .workspace()
+            .and_then(|workspace| workspace.read_chats().ok())
+            .unwrap_or_default();
+        children.extend(
+            chats
+                .into_iter()
+                .filter(|chat| chat.device_id == self.inner.config.device_id)
+                .filter(|chat| {
+                    owned_by(chat, parent).is_some_and(|d| d.is_running() && !d.cancel_requested)
+                })
+                .map(|chat| chat.id),
+        );
+        children.sort();
+        children.dedup();
+        children
+    }
+
     fn owned_child(&self, owner: &str, task_id: &str) -> Result<(Chat, Vec<Chat>), EngineError> {
         let workspace = self.workspace_or_fail()?;
         let chats = workspace.read_chats()?;

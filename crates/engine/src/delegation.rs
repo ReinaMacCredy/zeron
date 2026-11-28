@@ -586,7 +586,14 @@ impl Supervisor {
     async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
-        for parent in self.tasks.parents() {
+        let owners = chats.iter().filter_map(|chat| {
+            chat.delegation
+                .as_ref()
+                .filter(|d| d.is_running() && !d.cancel_requested)
+                .map(|d| d.delegated_by_chat_id.clone())
+        });
+        let parents: HashSet<String> = self.tasks.parents().into_iter().chain(owners).collect();
+        for parent in parents {
             let archived = chats.iter().find(|c| c.id == parent).is_some_and(|c| c.archived);
             if archived || self.workspace.chat_deleted(&parent) {
                 self.stop(&parent, None);
@@ -670,8 +677,9 @@ impl Supervisor {
     /// Stop what `parent` started, for good: the person's Stop, or its chat
     /// put away.
     fn stop(&self, parent: &str, current_turn: Option<&str>) {
-        for task in self.tasks.stop_parent(parent, current_turn) {
-            interrupt(&self.doc_host, &task.child_chat_id);
+        let tasks = self.tasks.stop_parent(parent, current_turn);
+        for child in self.doc_host.children_to_stop(parent, tasks.into_iter().map(|t| t.child_chat_id)) {
+            interrupt(&self.doc_host, &child);
         }
     }
 
@@ -932,8 +940,25 @@ impl Supervisor {
     }
 }
 
-/// Stop a child's turn, wherever it runs.
+/// Stop a child for good, wherever it runs. One here with a delegation
+/// record is torn down as `cancel_task` does it, so a usage-limit resume or a
+/// deferred start can't bring it back.
 pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
+    let owner = doc_host
+        .workspace()
+        .and_then(|workspace| workspace.chat(child).ok().flatten())
+        .filter(|chat| chat.device_id == doc_host.device_id())
+        .and_then(|chat| chat.delegation.filter(|d| d.is_running()))
+        .map(|d| d.delegated_by_chat_id);
+    if let Some(owner) = owner {
+        let (host, child) = (doc_host.clone(), child.to_owned());
+        doc_host.spawn_worker(async move {
+            if let Err(error) = host.task_cancel(&owner, &child).await {
+                tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
+            }
+        });
+        return;
+    }
     if let Err(error) = doc_host.queue_command(child, SessionCommandPayload::Interrupt { teardown: false }) {
         tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
     }

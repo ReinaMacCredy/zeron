@@ -6198,7 +6198,8 @@ impl DocHost {
         let _drain = handle.drain_lock.lock().await;
         // What it delegated stops with it, here and on other devices, whether
         // its turn runs or ended into waiting on it.
-        let delegated = sessions.stop_delegated(&handle.chat_id);
+        let delegated =
+            self.children_to_stop(&handle.chat_id, sessions.stop_delegated(&handle.chat_id));
         for child in &delegated {
             crate::delegation::interrupt(self, child);
         }

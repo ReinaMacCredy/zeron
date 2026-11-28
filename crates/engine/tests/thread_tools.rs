@@ -1682,7 +1682,7 @@ async fn a_child_that_hits_its_limit_mid_run_switches_to_its_owner() {
 }
 
 #[tokio::test]
-async fn a_cancelled_child_drops_its_pending_limit() {
+async fn a_cancelled_or_owner_stopped_child_drops_its_pending_limit() {
     let rig = codex_rig_that_limits();
     let child = limited_child(&rig).await;
     rig.core
@@ -1703,6 +1703,20 @@ async fn a_cancelled_child_drops_its_pending_limit() {
             .all(|chat| chat.chat_id != child),
         "no switch or resume is left for a cancelled child"
     );
+    rig.core.shutdown().await;
+
+    let rig = codex_rig_that_limits();
+    let stopped = limited_child(&rig).await;
+    queue_interrupt(&rig.core, "lead");
+    wait_for(
+        || {
+            delegation(&rig.core, &stopped).status == zeron_proto::DelegationStatus::Cancelled
+                && limit_offer(&rig, &stopped).is_none()
+        },
+        "the owner's Stop ends its child resting on a limit",
+    )
+    .await;
+    assert!(prompts_with(&rig, zeron_proto::RESUME_PROMPT).is_empty());
     rig.core.shutdown().await;
 }
 
@@ -2175,7 +2189,7 @@ async fn an_owner_stop_stops_its_child_and_disposes_its_result() {
     .await;
     assert_eq!(
         delegation(&rig.core, &child).status,
-        zeron_proto::DelegationStatus::Interrupted
+        zeron_proto::DelegationStatus::Cancelled
     );
     let task = rig.core.sessions.delegations().of_parent("lead");
     assert_eq!(task[0].delivery_state, zeron_proto::DeliveryState::Disposed);
