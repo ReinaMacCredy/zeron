@@ -1502,6 +1502,7 @@
       "done": "✓ {n} Done",
       "asking": "{n} Asking",
       "asking_one": "Asking",
+      "needs_approval": "Needs approval",
       "state": {
         "working": "Working",
         "completed": "Completed",

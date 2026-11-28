@@ -1502,6 +1502,7 @@
       "done": "✓ {n} 个完成",
       "asking": "{n} 个提问中",
       "asking_one": "提问中",
+      "needs_approval": "需要批准",
       "state": {
         "working": "运行中",
         "completed": "已完成",

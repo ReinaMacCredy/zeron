@@ -7,6 +7,8 @@ local FadeText = require("@ds/fade_text")
 local Menu = require("@ds/menu")
 local locale = require("@ds/locale")
 local T = require("@ds/transcript")
+local Button = require("@ds/button")
+local SelectionMenu = require("@ds/selection_menu")
 local RowProps = require("@app/screens/chat/row_props")
 local sessions = require("@account/sessions")
 local store = require("@app/screens/chat/store")
@@ -31,6 +33,7 @@ local SHELLS_W, DETAIL_W, LOG_H = 420, 600, 300
 local PLACE = { side = "top", align = "start", offset = 8 }
 
 local usage = ui.shared("chat.roster_usage", {} :: { [string]: any })
+local asks = ui.shared("chat.asks", {} :: { [string]: string })
 local shell_output = ui.shared("chat.shell_output", {} :: { [string]: any })
 local published_subs = ui.shared("chat.subagents", {} :: { any })
 local plan_hidden = ui.persist("chat_plan_hidden", {} :: { [string]: boolean })
@@ -152,6 +155,7 @@ function M.runs_of(bind: any, no_threads: boolean?): any
 			subs = bind.subs(),
 			children = sessions.children(id),
 			usage = usage:get(),
+			asks = asks:get(),
 			turn_at = if s then s.turn_at else nil,
 			harness = if s then s.harness else nil,
 			agent = if row then (row :: any).mark or row.agent else nil,
@@ -212,7 +216,7 @@ local function stop_run(r: any)
 	local function fail()
 		ds.toast.show { title = locale.s("chat.composer.couldnt_stop_task"), tone = "danger" }
 	end
-	local p = if r.delegated then store.cancel_delegate(id, r.id) else store.stop_task(id, r.id)
+	local p = if r.child then store.stop(r.doc) elseif r.delegated then store.cancel_delegate(id, r.id) else store.stop_task(id, r.id)
 	if p then
 		p:after(function() end, fail)
 	else
@@ -256,7 +260,8 @@ local function reasoning_word(level: string): string
 	return if REASONING[level] then locale.s(`ds.pills.reasoning.{string.lower(level)}`) else level
 end
 
-local function run_row(r: any, clock: any, on_open: (any) -> ()): Node
+local function run_row(run: any, clock: any, on_open: (any) -> ()): Node
+	local r = run:peek()
 	return ui.row {
 		class = "pills-roster-row",
 		h = ROW_H,
@@ -270,38 +275,226 @@ local function run_row(r: any, clock: any, on_open: (any) -> ()): Node
 		role = "button",
 		label = r.title,
 		on_click = function()
-			on_open(r)
+			on_open(run:peek())
 		end,
 		P.Glyph { state = function()
-			return r.state
+			return run:get().state
 		end, frame = clock.frame },
-		FadeText { r.title, literal = true, grow = 1, basis = 0, min_w = 0, text_size = ui.raw(13, "background.rs row"), color = "$text.primary" },
+		FadeText { function(): string
+			return run:get().title
+		end, literal = true, grow = 1, basis = 0, min_w = 0, text_size = ui.raw(13, "background.rs row"), color = "$text.primary" },
 		if r.kind then ui.text { r.kind, shrink = 0, wrap = false, text_size = ui.raw(11, "background.rs model_tag"), color = "$zeron.composer.faint" } else nil,
 		if r.tag then P.ModelTag { tag = r.tag, mark = r.mark, icon = r.icon } else nil,
 		if r.reasoning then P.Chip { key = locale.t("ds.pills.chip.thinking"), value = reasoning_word(r.reasoning) } else nil,
-		if r.tokens then P.Chip { key = locale.t("ds.pills.chip.tokens"), value = Roster.compact(r.tokens) } else nil,
+		ui.show(function(): boolean
+			return run:get().tokens ~= nil
+		end, P.Chip { key = locale.t("ds.pills.chip.tokens"), value = function(): string
+			return Roster.compact(run:get().tokens or 0)
+		end }),
 		ui.text {
 			function(): string
-				return Roster.state_text(r, clock.now:get())
+				return Roster.state_text(run:get(), clock.now:get())
 			end,
 			shrink = 0,
 			tabular = true,
 			wrap = false,
 			text_size = "$font.size.xs",
 			color = function(): string
-				return if r.asking then "$warning" else "$zeron.composer.faint"
+				return if run:get().asking then "$warning" else "$zeron.composer.faint"
 			end,
 		},
 		ui.div {
 			w = 20,
 			h = 20,
 			shrink = 0,
-			if r.stoppable
-				then P.Stop { label = locale.s("ds.composer_dock.stop_named", { name = r.title }), on_click = function()
-					stop_run(r)
-				end }
-				else nil,
+			ui.show(function(): boolean
+				return run:get().stoppable == true
+			end, P.Stop { label = locale.s("ds.composer_dock.stop_named", { name = r.title }), on_click = function()
+				stop_run(run:peek())
+			end }),
 		},
+	}
+end
+
+local ASK_HOLD = 4000
+local ASK_FOLD = { duration = 200, ease = "cubicBezier(.2,.8,.2,1)" }
+local ASK_FADE = { duration = 160 }
+
+local function ask_body(ask: any, child: string, natural: any, open: () -> ()): Node
+	local first = ask:peek()
+	local held = ui.use_state(nil :: string?)
+	local letting_go: (() -> ())? = nil
+	local function let_go()
+		if letting_go then
+			letting_go()
+			letting_go = nil
+		end
+	end
+	ui.on_cleanup(let_go)
+	local function pick(id: string)
+		if held:peek() then
+			return
+		end
+		if id == "open" then
+			open()
+			return
+		end
+		held:set(id)
+		letting_go = ui.after(ASK_HOLD, function()
+			letting_go = nil
+			held:set(nil)
+		end)
+		lanes.answer_child(child, id, function()
+			let_go()
+			held:set(nil)
+			ds.toast.show { title = locale.s("chat.delegates.failed"), tone = "danger" }
+		end)
+	end
+	local function answer(x: any): Node
+		return Button {
+			x.label,
+			size = "sm",
+			shape = "pill",
+			tone = if x.primary then "primary" elseif first.options and x.id ~= "open" then "secondary" else "ghost",
+			h = 24,
+			px = "$zeron.space.snug",
+			max_w = "100%",
+			text_size = "$font.size.xs",
+			disabled = function(): boolean
+				return held:get() ~= nil
+			end,
+			busy = function(): boolean
+				return held:get() == x.id
+			end,
+			on_click = function()
+				pick(x.id)
+			end,
+		}
+	end
+	local answers: { Node } = {}
+	for _, x in first.answers do
+		table.insert(answers, answer(x))
+	end
+	return ui.column {
+		w_full = true,
+		shrink = 0,
+		pl = ui.raw(34, "under the row's words: its inset, the glyph and the gap"),
+		pr = ui.raw(12, "background.rs row"),
+		pb = "$space.2",
+		gap = "$space.2",
+		on_resize = function(size: { w: number, h: number })
+			if math.abs(natural:peek() - size.h) >= 0.5 then
+				natural:set(size.h)
+			end
+		end,
+		if first.code
+			then ui.column {
+				w_full = true,
+				px = "$zeron.space.snug",
+				py = "$zeron.space.tight",
+				rounded = "$zeron.composer.tray.row_radius",
+				bg = "$zeron.code.wash",
+				border = 1,
+				border_color = "$zeron.prose.code.edge",
+				SelectionMenu {
+					w_full = true,
+					ui.text {
+						first.code,
+						literal = true,
+						wrap = true,
+						font = "$font.mono",
+						text_size = "$font.size.sm",
+						line_height = "$font.line.sm",
+						color = "$text.primary",
+					},
+				},
+			}
+			else nil,
+		if first.words
+			then ui.text {
+				first.words,
+				literal = true,
+				wrap = true,
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = if first.code then "$text.tertiary" else "$text.primary",
+			}
+			else nil,
+		ui.row {
+			w_full = true,
+			gap = "$space.1",
+			wrap = first.options == true,
+			items = "center",
+			justify = if first.options then nil else "end",
+			table.unpack(answers),
+		},
+	}
+end
+
+local AskCard = ui.component(function(props: { run: any, on_open: (any) -> () }): Node
+	local child = props.run:peek().doc
+	local asked = ui.computed(function(): any
+		return if props.run:get().state == "working" then lanes.ask_of(child) else nil
+	end)
+	local kept = ui.use_state(asked:peek())
+	local folding: (() -> ())? = nil
+	ui.effect(function()
+		local a = asked:get()
+		if folding then
+			folding()
+			folding = nil
+		end
+		if a then
+			kept:set(a)
+		elseif kept:peek() then
+			folding = ui.after(motion.ms(ASK_FOLD.duration), function()
+				folding = nil
+				kept:set(nil)
+			end)
+		end
+	end)
+	ui.on_cleanup(function()
+		if folding then
+			folding()
+		end
+	end)
+	local natural = ui.use_state(if asked:peek() then LIST_MAX else ROW_H * 2)
+	return ui.column {
+		w_full = true,
+		shrink = 0,
+		overflow = "hidden",
+		max_h = motion.tween(ui.computed(function(): number
+			return if asked:get() then natural:get() else 0
+		end), ASK_FOLD),
+		opacity = motion.tween(ui.computed(function(): number
+			return if asked:get() then 1 else 0
+		end), ASK_FADE),
+		ui.presence(function(): string?
+			local a = kept:get()
+			return if a then a.id or "" else nil
+		end, function(): Node
+			return ask_body(kept, child, natural, function()
+				props.on_open(props.run:peek())
+			end)
+		end, { w_full = true }),
+	}
+end)
+
+local function run_line(run: any, clock: any, on_open: (any) -> ()): Node
+	local looks = ui.computed(function(): string
+		local r = run:get()
+		return `{r.title}\0{r.kind or ""}\0{r.tag or ""}\0{r.mark or ""}\0{r.icon or ""}\0{r.reasoning or ""}`
+	end)
+	local row = ui.presence(looks, function(): Node
+		return run_row(run, clock, on_open)
+	end, { w_full = true })
+	if not run:peek().child then
+		return row
+	end
+	return ui.column {
+		w_full = true,
+		row,
+		AskCard { run = run, on_open = on_open },
 	}
 end
 
@@ -570,8 +763,10 @@ M.RosterBody = ui.component(function(props: { bind: any, clock: any?, no_threads
 		end
 	end
 	local offset = ui.use_state(0)
+	local laid = ui.use_state(0)
 	local function total(): number
-		return #lines:get() * ROW_H
+		local h = laid:get()
+		return if h > 0 then h else #lines:get() * ROW_H
 	end
 	local list = ui.column {
 		id = "pills-roster",
@@ -629,34 +824,38 @@ M.RosterBody = ui.component(function(props: { bind: any, clock: any?, no_threads
 			h = function(): number
 				return math.min(total(), LIST_MAX)
 			end,
-			ui.list {
+			ui.scroll {
 				w_full = true,
 				h_full = true,
-				data = lines,
-				key = function(l: any): string
-					return l.key
-				end,
-				heights = function(): { number }
-					local out: { number } = {}
-					for i in lines:get() do
-						out[i] = ROW_H
-					end
-					return out
-				end,
 				offset = offset,
 				overscroll = "contain",
-				role = "list",
-				row = function(l: any): Node
+				ui.each(lines, function(l: any, _: any, line: any): Node
 					if l.kind == "previous" then
 						return ui.row {
 							h = ROW_H,
 							pl = ui.raw(12, "background.rs row"),
 							items = "center",
-							ui.text { locale.s("ds.pills.previous", { n = l.n }), text_size = "$font.size.xs", color = "$text.secondary", wrap = false },
+							ui.text { function(): string
+								return locale.s("ds.pills.previous", { n = line:get().n })
+							end, text_size = "$font.size.xs", color = "$text.secondary", wrap = false },
 						}
 					end
-					return run_row(l.run, clock, on_open)
-				end,
+					return run_line(ui.computed(function(): any
+						return line:get().run
+					end), clock, on_open)
+				end, {
+					key = function(l: any): string
+						return l.key
+					end,
+					w_full = true,
+					shrink = 0,
+					role = "list",
+					on_resize = function(size: { w: number, h: number })
+						if math.abs(laid:peek() - size.h) >= 0.5 then
+							laid:set(size.h)
+						end
+					end,
+				}),
 			},
 		},
 	}

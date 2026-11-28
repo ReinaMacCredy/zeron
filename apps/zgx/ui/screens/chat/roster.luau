@@ -18,6 +18,7 @@ export type Row = {
 	delegated: boolean?,
 	child: string?,
 	asking: boolean?,
+	ask_kind: string?,
 	depth: number,
 	stoppable: boolean?,
 	frozen: boolean?,
@@ -133,6 +134,7 @@ function M.runs(input: any): { agents: { Row }, children: { Row }, listed: { Row
 		end
 		local asking = c.status == "input" or c.status == "awaitingInput"
 		local moving = asking or c.status == "working"
+		local ask_kind = if asking then (input.asks or {})[c.id] else nil
 		if c.delegation then
 			local state = DELEGATION[c.delegation] or (if moving then "working" else "completed")
 			local started = c.delegated_at or c.created
@@ -152,6 +154,7 @@ function M.runs(input: any): { agents: { Row }, children: { Row }, listed: { Row
 					started = started,
 					delegated = true,
 					asking = asking,
+					ask_kind = ask_kind,
 					depth = 0,
 					stoppable = state == "working",
 					frozen = state ~= "working",
@@ -169,11 +172,13 @@ function M.runs(input: any): { agents: { Row }, children: { Row }, listed: { Row
 				mark = c.mark or c.agent,
 				provider = c.mark or c.agent or c.harness or "agent",
 				icon = c.agent_icon,
-				state = (if moving then "working" elseif c.status == "failed" then "failed" else "completed") :: any,
+				state = (if moving then "working" elseif c.status == "failed" then "failed" elseif c.stopped then "stopped" else "completed") :: any,
 				started = c.created,
 				child = c.kind or "agent",
 				asking = asking,
+				ask_kind = ask_kind,
 				depth = 0,
+				stoppable = moving,
 			})
 		end
 	end
@@ -304,7 +309,7 @@ end
 function M.state_text(r: Row, now: number): string
 	if r.state == "working" then
 		if r.asking then
-			return locale.s("ds.pills.asking_one")
+			return locale.s(if r.ask_kind == "approval" then "ds.pills.needs_approval" else "ds.pills.asking_one")
 		end
 		return if r.started then M.elapsed(now - r.started) else locale.s("ds.pills.state.working")
 	end
