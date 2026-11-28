@@ -17,6 +17,7 @@ A sent message that uses Markdown, such as a list, a heading, or a code block, s
 - Click the paperclip (**Attach images**) to pick files. Any file works, not only images.
 - Drag files onto the conversation (**Drop to attach**).
 - Paste an image or a copied file.
+- Paste a prompt you copied from another chat in Zeron: its pictures and files come with it, numbered after the ones already in your draft.
 
 Each attachment appears as a chip in your text: images are named **Image 1**, **Image 2**, and so on. Click an image chip to see it full size, and press Escape to close it. To remove an attachment, delete its chip. Files can be up to 24 MB each.
 
@@ -53,7 +54,7 @@ With an empty composer, Cmd+Enter does the same as clicking the newest row's but
 
 ## Stopping the agent
 
-With an empty composer during a run, the send button becomes **Stop**. You can also type `/stop`. To stop with Escape, turn on **Stop active agent with Escape** in Settings > General > Chat; it is off by default. Enter never stops a run. Stop ends the agent's current turn only: subagents and background shells it started keep running and report back when they finish. Stop those from the Sidecar's **Beside this thread** list, one by one or with **Stop all** (see [Delegation and subagents](zeron://docs/delegation)). On Pi, and when a stop does not take effect within 15 seconds, Stop ends the agent's process instead, and its subagents and background shells end with it. A task the agent delegated to another chat during the stopped turn keeps running either way, but it does not wake the agent when it finishes: its chip and its row in the Sidecar show the result.
+With an empty composer during a run, the send button becomes **Stop**. You can also type `/stop`. To stop with Escape, turn on **Stop active agent with Escape** in Settings > General > Chat; it is off by default. Enter never stops a run. Stop ends the agent's current turn and every task the agent delegated: those children stop too, on every device, and their results no longer wake the agent. Subagents the agent runs itself and background shells it started keep running and report back when they finish. Stop those from the Sidecar's **Beside this thread** list, one by one or with **Stop all** (see [Delegation and subagents](zeron://docs/delegation)). On Pi, and when a stop does not take effect within 15 seconds, Stop ends the agent's process instead, and its subagents and background shells end with it.
 
 When a turn stopped short (you stopped it, or it ended with an error) and the composer is empty, the button becomes a play triangle (**Resume**). Click it to have the agent pick up where it left off.
 
@@ -80,6 +81,7 @@ The **Waiting** card above the composer, for a plan from another chat, offers th
 - When a send or a run fails, a chip shows the reason: **Warning** in amber when the engine is not connected, **Error** in red otherwise. Click it to dismiss it.
 - **Compacting context…** shows while the chat is being [compacted](zeron://docs/compaction).
 - When the chat's agent reaches a usage limit, one notice says which limit and when it resets, with a button to switch to the model Zeron suggests (or **Switch model** to pick one) and **Wait for reset**. While Zeron waits for the reset, the notice says so and offers **Cancel**. See [Usage and cost](zeron://docs/usage).
+- Pills above the composer: the agents pill while this chat's agents run, the shells pill (**N Running**) for background shells, the **Terminals** pill for the terminals of every chat, and **Waiting** for what other chats ask (see [When an agent asks](zeron://docs/agent-questions)). See [Terminal](zeron://docs/terminal).
 
 ## The session footer
 

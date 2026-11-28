@@ -21,7 +21,7 @@ An empty pane opens on the tool you picked last, else on **Changes** in a git pr
 
 ## Agents, forks and side chats
 
-Every thread a chat starts opens here as a tab with a badge for its kind: an agent, a delegated task, a fork, a side chat, or a thread an agent started. It opens the same tab from every place you click it: the transcript chip, the Sidecar's **Beside this thread** list, the Files tab, the Cmd+I tray, or the command palette. A tab that is already open is brought forward instead of opened twice. A running child keeps its icon with a small dot on the badge.
+Every child a chat starts opens here as a tab with a badge for its kind: an agent, a delegated task, a fork or a side chat. It opens the same tab from every place you click it: the transcript chip, the Sidecar's **Beside this thread** list, the Files tab, the Cmd+I tray, or the command palette. A tab that is already open is brought forward instead of opened twice. A running child keeps its icon with a small dot on the badge. A thread an agent started with `create_thread` opens as a chat of its own instead; see [Agents and other threads](zeron://docs/threads).
 
 When the tabs do not fit, the tabs you are not on shrink to their badges, and past that a **⋯ N** button lists the rest. The tab you are on always keeps its name and close button.
 
@@ -106,7 +106,7 @@ Hover the **Chats** header for **New side chat** (an empty chat that starts fres
 
 ## Edit files
 
-Press Cmd+S to save. Markdown files open as a preview; click **Show Markdown code** to edit the source. The header also has **Reveal file in tree**, **Open in default editor** (for files on this computer), and a word wrap toggle.
+Press Cmd+S to save. Markdown files open as a preview; click **Show Markdown code** to edit the source. The header always has **Copy Path** (Alt+Cmd+C) and, except for a PDF, **Copy Contents** (**Copy Image** for a picture), Ctrl+Cmd+C. Ctrl+Cmd+C copies the whole file even while you edit it. **Reveal in Finder**, **Open in Editor** (for files on this computer) and the word wrap toggle show when the header has room, and otherwise are in its ⋯ menu.
 
 You can edit UTF-8 text files up to 1 MB inside the chat's folder. Some files open read-only or not at all, with a line saying why:
 

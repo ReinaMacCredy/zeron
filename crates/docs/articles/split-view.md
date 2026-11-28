@@ -7,9 +7,10 @@ Open a session, then drag another session onto the conversation. You can drag a 
 ![Two sessions side by side](split-view.jpg)
 
 - Dropping onto the composer instead adds a mention of that thread to your message.
-- Drafts, terminal tabs, and the session you already have open cannot be split; their drop zones dim.
+- To split a lone chat with a new one, hover near the top of its card and drag the grip to the left or right edge of the page. The chat takes one half and a **New chat** the other, focused. Sending from it puts the new chat in its place.
+- Drafts and terminal tabs cannot be split; their drop zones dim.
 - Dropping on a side that already holds a session replaces it. Dropping one half onto the other side swaps them.
-- You can have one split at a time. A new pair replaces the old one.
+- Each split keeps its own tab, so several can stay open.
 
 Splitting works by dragging only; there is no menu row or shortcut for it.
 

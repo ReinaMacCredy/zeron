@@ -26,7 +26,7 @@ Some rows are not ordinary messages:
 
 ## Move around
 
-With two or more prompts and a wide enough window, short ticks run down the left edge of the transcript, one per prompt you sent. The tick for the part you are reading is brighter. Hover a tick to preview the prompt and the start of the reply; click it to jump there.
+With two or more prompts and a wide enough window, short ticks run down the left edge of the transcript, one per prompt you sent. The tick for the part you are reading is brighter. Hover the ticks to open a list of every prompt, each with the first line of its reply; click a row to jump there. With the pointer in the list, Up and Down move, Return jumps and Escape closes it, and the keys go back to the composer. A prompt another chat sent starts with that chat's mark; hover the mark for the chat's name.
 
 While you are at the end of the chat, it follows new output as it arrives. Scroll up and it stays where you are. Once you are well above the end, a **Scroll to bottom** pill floats above the composer; click it to return.
 
@@ -77,9 +77,10 @@ When a paragraph or list in a reply only names files, or a sentence ends in a co
 | Click a file's line | The file opens in the right pane. The line of the file the pane shows is filled. |
 | Hover a line and click the eye (**Quick look**) | The start of the file opens under its line, inside the list, and the line stays where it is: an HTML file as its page, a Markdown file as it reads, a CSV file as a table, a picture as itself. Its top has the file's kind and size, **Open in right pane** and a close button; **Show all N lines** under a long file shows the whole file there, **Show fewer lines** folds it back. |
 | Hover an HTML file's line and click the globe (**Open in browser**) | The page opens in your default app for web pages. |
+| Hover a line and click the copy button (**Copy contents**, or **Copy image** for a picture) | The file's text goes to the clipboard, or a picture's pixels. The button is left off for a PDF, an archive, other binary files and files over 8 MB. |
 | Right-click a line | The file link menu. |
 
-A file named before it was written joins the list once it exists, and one that has gone says **No longer on this machine**. An HTML file linked in the reply's words has **Open in browser** in its link menu. A whole path to a file, written among the reply's words, is a link: click it to open the file in the right pane.
+A file named before it was written joins the list once it exists, and one that has gone says **No longer on this machine**. An HTML file linked in the reply's words has **Open in browser** in its link menu. A whole path to a file, written among the reply's words, is a link: click it to open the file in the right pane. Paths that start with ~/ resolve on this Mac. In a list, a run of two or more items that are only a file makes one group, and an item with words after its file stays a bullet.
 
 ## Code and diagrams
 
@@ -100,6 +101,8 @@ Click an image in the transcript (an attachment, an image the agent made, or a p
 - Press Escape or click to close.
 
 Right-click an image for **Copy path** and **Copy image**.
+
+A picture an agent names by a whole path shows in the reply, also from outside the chat's folder when the chat runs on this Mac. A chat on another device only shows pictures from its own folder.
 
 ## Annotate a reply
 
@@ -122,7 +125,7 @@ The agent's tool calls fold into groups. Each group's title sums up what happene
 
 ![The agent's tool calls grouped under one summary](conversation-tools.jpg)
 
-Inside a group, each chip names one call. Click a chip to see exactly what ran and its output or diff.
+Inside a group, each chip names one call. Click a chip to see exactly what ran and its output or diff. A long line in a diff scrolls sideways.
 
 | On a chip | What it does |
 | --- | --- |

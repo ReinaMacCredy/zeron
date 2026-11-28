@@ -13,13 +13,13 @@ The agent does this through the tools in the **Threads** group of [Settings > Co
 
 `list_threads` lists the chats on this device, newest first, with each one's project, live status (idle, working, waiting for input, or errored) and the start of its newest message. A chat that waits on a question carries that question. Archived chats are left out unless the agent asks for them. The agent can narrow the list to one project, one status, or the chats a given chat started or delegated.
 
-`read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. It leaves out the agent's thinking unless asked, and shows each tool call as one line.
+`read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. It leaves out the agent's thinking unless asked, and shows each tool call as one line. With `includeToolDetail` it also returns each tool call as the chat kept it: the input (file contents, edits and MCP arguments left out), whether it failed, and its kept output, a one-line summary or a command's last 10 lines. With `toolOutput` set to a command's id it reads that command's whole output instead, with secrets redacted, a piece at a time; this works for commands in chats on this device. Both are part of `read_thread`, so they follow its switch.
 
 ## Start a new chat
 
 `create_thread` opens a new chat and gives it a first message. The new chat runs in this chat's project and folder, unless the agent names another project on this device or a folder. It gets this chat's agent, model, reasoning level, access mode and tools, but never this chat's profile or instructions. The agent can pick another agent, model or reasoning level, or start it on an [agent profile](zeron://docs/agent-profiles); the profile's mode applies only when it is no higher than this chat's.
 
-In the chat that started it, a line reads **Started thread** with the new chat's name and **Open**, which opens the new chat as a tab in the right pane with an **Agent** badge. While the chat that started it has a sidebar row, the new chat has none of its own: it is listed in that chat's **Live state** column under **Beside this thread**. The agent can also wait for the new chat's first turn and read its replies.
+In the chat that started it, a line reads **Started thread** with the new chat's name and **Open**, which opens the new chat as a chat of its own, with a line above its composer that reads **Opened by** and the name of the chat that started it, and **Back**. Cmd-click (Ctrl elsewhere) a thread's row to open it beside the chat you are in, as a split. While the chat that started it has a sidebar row, the new chat has none of its own: it is listed in that chat's **Live state** column under **Beside this thread**. The agent can also wait for the new chat's first turn and read its replies.
 
 ## Message another chat
 

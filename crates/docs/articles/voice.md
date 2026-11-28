@@ -2,16 +2,20 @@ Dictation turns your speech into text in the composer, using a speech model that
 
 ## Turn on dictation
 
-Open [Settings > This Mac > Voice](zeron://settings/voice) and switch on **Dictation**. The first time, Zeron downloads the speech model (Parakeet v3); the row shows its size and then the download progress. Dictation turns on when the download finishes.
+Open [Settings > This Mac > Voice](zeron://settings/voice) and switch on **Dictation**. The first time, Zeron downloads a speech model, **Parakeet Ultra** unless you picked another; its row under **Speech models** shows the size, then the download progress with **Cancel**. Dictation turns on when the download finishes.
 
 The same card has:
 
 - **Microphone**, shown once dictation is on and the model is downloaded: **System default** or a specific input. If the microphone you chose is unplugged, it shows as **Disconnected microphone** and Zeron records from the system default until it comes back.
 - **Shortcut**, always shown: hold to talk, release to transcribe. The default is Cmd+D. You can rebind it before the model is downloaded.
 
-Clicking **Dictation** while the model downloads cancels the download.
+Turning **Dictation** off while the download it started runs cancels that download; **Cancel** on the model's row does too.
 
-The **Speech model** card has **Remove** to delete the downloaded model. Switching **Dictation** off keeps the model on disk.
+Each model's row has **Remove** while any of its files are on disk, and **Download** picks a stopped download up where it left off. Removing the model in use switches to another downloaded model, or turns dictation off when there is none. Switching **Dictation** off keeps the models on disk.
+
+The **Speech models** list has a row per model with its size and how many languages it knows. **Download** gets a model and puts it in use, **Use** switches to one you have, and **In use** marks the one dictation uses. **Cohere Transcribe** is the second model; it picks the language of each recording among your system's languages that it knows. On Linux and Windows its row says **Slower on this computer**. On a computer whose processor lacks AVX2, the list says speech models can't run there.
+
+Under the list, **Keep the model ready** sets how long the model stays in memory after you dictate: **Instant**, **15 seconds**, **1 minute**, **5 minutes** (the default), **15 minutes**, **1 hour** or **Always**. The row says how much memory the model holds. A released model loads again as you start speaking.
 
 ## Dictate into the composer
 
@@ -21,12 +25,15 @@ The composer tells you where dictation is:
 
 | Status | Meaning |
 | --- | --- |
-| **Getting ready…** | The microphone is starting. Wait for **Listening** before you speak. |
+| **Starting…** | The microphone is starting, or the last dictation is still finishing. Wait for **Listening** before you speak. |
 | **Listening** | Speak now; release when you are done. |
 | **Transcribing…** | Your audio is being turned into text on this device. |
-| **No speech detected** | Nothing was heard. Check your microphone, then try again. |
+| **No speech recognized. Your draft is unchanged.** | Nothing was heard. Check your microphone, then try again. |
 | **Hold to dictate** | You tapped instead of holding. Keep holding the microphone or the shortcut while you speak. |
-| **Dictation unavailable** or **Dictation stopped** | Something went wrong; the reason is shown under it. Click **Dismiss** to clear it. |
+| **Still transcribing** | Transcribing is taking longer than usual. The words land in your draft when they are ready; Escape stops it. |
+| **Dictation stopped** | Something went wrong; the reason is shown under it. Click **Dismiss** to clear it. |
+
+The first time, macOS asks for microphone access; the press waits for your answer, and recording starts if you allow it while still holding. A press while the last dictation is finishing waits, then starts. If you type while you dictate, the words land at the caret as the draft stands, as one undo step. Words that arrive while an input method is composing wait until it ends.
 
 To throw a recording away, click the **×** that replaces the attach button while you dictate (**Cancel dictation**), or press Escape.
 

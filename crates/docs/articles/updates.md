@@ -38,7 +38,7 @@ From a terminal, `zeron update` checks and installs in one step, and `zeron upda
 
 When agent CLIs (Claude, Codex, and others) have an update on any of your devices, the **Help** menu in the app rail shows **Agent updates** with how many; click it to open [Settings > Devices & updates > Updates](zeron://settings/updates), where each agent has **Update** and **Update all** updates every agent that has one. On a new install, setup's **Your agents** step shows the same count with **Update all**.
 
-[Settings > Devices & updates > Updates](zeron://settings/updates) sets each agent's **Update policy**: **Notify**, **Auto when idle**, or **Off**. The refresh button in the header of [Settings > Providers](zeron://settings/providers) looks for new versions.
+[Settings > Devices & updates > Updates](zeron://settings/updates) sets each agent's **Update policy**: **Notify**, **Auto when idle**, or **Off**. The refresh button in the header of [Settings > Providers](zeron://settings/providers) looks for new versions. With **Check for agent and plugin updates** off in [Settings > General](zeron://settings/general) under **Privacy**, Zeron looks only when you check yourself.
 
 ## Resuming after a usage limit
 
@@ -69,3 +69,12 @@ The question-mark button in the app rail (**Help**) opens a menu with:
 ## One sheet per launch
 
 Zeron shows at most one sheet each time it starts. A new install opens on setup in three steps: a welcome that offers sync (**Use without an account** keeps everything on this device), **Your agents**, and a last step with a link to these docs. After an update it is the What's new card above, and only one card is shown however many releases you skipped. How Tasks and plans work is in [Tasks](zeron://docs/tasks) and [Mission](zeron://docs/mission).
+
+## What Zeron sends on its own
+
+**What Zeron sends on its own**, under **Privacy** in [Settings > General](zeron://settings/general), lists four kinds of request Zeron and its agents make without you asking. Each is on until you turn it off, and the row says how many are on, such as **4 of 4 on**.
+
+- **Check agent usage automatically** asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns. Off, it asks only when you open the account picker.
+- **Check for agent and plugin updates** looks for new agent versions every 6 hours, and for plugin updates. Off, it looks only when you check yourself. Zeron's own updates are not affected.
+- **Download model lists and prices** fetches model lists, prices from models.dev, and which agent versions Zeron works with. Off, Zeron uses the copies it has and cannot warn about an agent version it does not support.
+- **Let agents send their own telemetry**: off, every agent Zeron starts gets its telemetry and error reports turned off. Claude Code and Codex honor this; another agent may still send its own. It applies as each agent starts.

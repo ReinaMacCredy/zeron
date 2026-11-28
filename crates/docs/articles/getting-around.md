@@ -14,13 +14,13 @@ The narrow strip on the left switches between Zeron's pages. Hover a button to s
 | **Skills** | The [Skills](zeron://docs/skills) page: every skill your agents find. |
 | **Pull requests** | The [Pull requests](zeron://pull-requests) board. |
 
-Between those buttons and the ones at the foot, the rail shows a mark for each chat you have open as a tab: the agent's mark, which turns into the loading ring while the chat works, as its tab's does, with a dot under it when the chat asks or has failed, or a short running track while it waits on background work. The chat you are on stands on a tile the color of the chat card. Hover a mark for the chat's title, click it to go there, and right-click it for the tab's menu. The marks of pinned tabs stand first, above a short rule; a split shows its chats' marks joined in one cell. New chat tabs have no mark. The arrow above the marks folds them: they slide up into a small deck under it, with how many there are and a dot for the most urgent one (asking, then failed, then working). Click the deck or the arrow to unfold them. Zeron remembers whether they are hidden.
+Between those buttons and the ones at the foot, the rail shows a mark for each chat you have open as a tab: the agent's mark, which turns into the loading ring while the chat works, as its tab's does, with a dot under it when the chat asks or has failed, or a short running track while it waits on background work. The chat you are on stands on a tile the color of the chat card. Hover a mark for the chat's title, click it to go there, and right-click it for the tab's menu. The marks of pinned tabs stand first, above a short rule; a split shows its chats' marks joined in one cell. New chat tabs have no mark. The arrow above the marks folds them: they slide up into a small deck under it, with a dot for the most urgent one (asking, then failed, then working). A split folds as one card of the deck, with the mark of the chat in focus. Click the deck or the arrow to unfold them. Zeron remembers whether they are hidden.
 
 What needs you right now is not on the rail: questions, plans and decisions wait in the **Waiting** pill above the composer, and the pill on the right of the titlebar counts the rest, with Cmd+I for its tray. See **Needs you and running** below.
 
 Further down the rail:
 
-- The **usage ring** shows the tightest limit window of the agent accounts you use. Hover it for a card with each account's windows and when they reset, and click it to open the [Usage](zeron://usage) page. At a limit it turns red. See [Usage](zeron://docs/usage).
+- The **usage ring** shows the tightest limit window of the agent accounts you use. Hover it for a card with each account's windows and how much of each is used, and click it to open the [Usage](zeron://usage) page. At a limit it turns red. See [Usage](zeron://docs/usage).
 - A microphone button for voice mode, when Codex is installed and turned on in [Settings > Providers](zeron://settings/providers). See [Voice and dictation](zeron://docs/voice).
 - **Help**: these docs, what's new, keyboard shortcuts, **Star Zeron on GitHub**, and **Agent updates** when an agent CLI has one. See [Updates and what's new](zeron://docs/updates).
 - A download button, when an app update is available.
@@ -65,7 +65,7 @@ On a trackpad that supports it, you feel a light tick when the swipe is far enou
 
 ## Session tabs
 
-The top of the chat card has a notch, as a browser has: the card rises to the window's top at both corners, and between them the window dips in and holds a tab for each session open on this device. **Back**, **Forward** and **New tab** sit in the left corner, and the chat's controls in the right one. With the sidebar hidden the tabs start beside the window's buttons, and with the right pane open they run to the card's edge.
+The top of the chat card has a notch, as a browser has: the card rises to the window's top at both corners, and between them the window dips in and holds a tab for each session open on this device. **Back**, **Forward** and **New tab** sit in the left corner, and the chat's controls in the right one. With the sidebar hidden, a cove at the card's left holds the window's buttons and the sidebar button, and **Back**, **Forward** and **New tab** stay on the card's raised corner beside it. With the right pane open the tabs run to the card's edge.
 
 A tab shows the agent's mark (which changes while the agent works), the title, and a status dot that turns into a close button when you hover the tab or select it. While a chat waits on work its agent left running in the background, the dot is a prompt arrow and a short track with a pill running along it. The tab you are on is part of the chat card: it rises from the card through the notch's floor, as a browser's tab joins its page, and slides to the next tab you pick.
 
@@ -82,7 +82,7 @@ Closing a tab only hides it here. The session keeps running and stays in the sid
 
 ### Pinned tabs
 
-**Pin tab**, in a tab's menu or as the pin button that shows between the tick and the close button when you hover a tab, turns it into a small tile with only the agent's mark and its status dot, at the head of the tabs before a short rule. Hover the tile for the chat's title. Pinned tabs stand in the order you pinned them, and dragging reorders them among themselves.
+**Pin tab**, in a tab's menu or as the pin button that shows between the tick and the close button when you hover a tab, turns it into a small tile with the agent's mark, which gives way to the chat's state while it has one, such as the working ring or the done check. Pinned tiles stand in a fixed row on the card's raised corner, right after **New tab**, and only the other tabs scroll. The pinned tab you are on sits bare on the card. Hover the tile for the chat's title. Pinned tabs stand in the order you pinned them, and dragging reorders them among themselves.
 
 A pinned tab stays until you unpin it: it has no close button, Cmd+W and a middle-click leave it, and **Close others**, **Close to the right**, **Close to the left** and **Close idle tabs** skip it. Hover the tile and click the unpin button at its corner, or right-click it and choose **Unpin tab**, to make it a normal tab again, first among the unpinned ones.
 

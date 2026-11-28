@@ -19,10 +19,13 @@ The dock runs the full width under the chat and the **Live state** column. Each 
 
 A terminal tab fills the window like a session. Open one from the Cmd+K palette with **New terminal**, **New Claude Code CLI**, or **New Codex CLI**. The last two start `claude` or `codex` directly. With the sidebar collapsed, the **+** (tooltip **New tab**) in the titlebar offers the same rows.
 
-Terminal tabs start in the selected chat's folder, or the selected project, or your home folder. Open terminals are listed under **Terminals** in the sidebar.
+Terminal tabs start in the selected chat's folder, or the selected project, or your home folder. Open terminals of every chat are listed in the **Terminals** pill above the composer.
 
-- Closing a tab in the titlebar, or pressing Cmd+W, hides it but keeps the process running. Click its row under **Terminals** to bring it back.
-- The close button on the sidebar row (tooltip **Close terminal**) ends the process.
+- Closing a terminal tab ends its process. When something still runs in it, Zeron asks first: **Close this tab?**
+
+## The Terminals pill
+
+When any chat has a terminal open, a **Terminals** pill sits above the composer with the other pills. It reads **N running** while something runs, otherwise **N terminals**, and shows a red dot when one failed. Click it for a card that lists the terminals of every chat, the chat you are in first and marked **this chat**, each chat headed by its name and its folder or branch. A row shows the terminal's name, how long it has run, **idle**, or **exit N**, and under it the last line of its output. Click a row to open that chat on that terminal's tab. A terminal tab's title ends with the chat's folder or branch.
 
 ## Copy, paste, and quoting
 

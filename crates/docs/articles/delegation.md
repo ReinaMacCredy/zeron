@@ -24,7 +24,7 @@ A clear **When to use** note, such as "Security reviews of Rust code", is what l
 
 ## In the background or waiting
 
-A child always runs in the background. The agent gets the task's id and carries on, or ends its turn: its chat then reads **Waiting** and Zeron wakes it once with the results, children that settle within a moment of each other in one message. With `wake: "all"` the agent is woken once, when every child its turn started has settled. A child working on another of your devices (`device`) is watched the same way; while that device can't be reached the task reads **unreachable**, never failed. A wake cut off by a restart is sent again.
+A child always runs in the background. The agent gets the task's id and carries on, or ends its turn: its chat then reads **Waiting** and Zeron wakes it once with the results, children that settle within a moment of each other in one message. With `wake: "all"` the agent is woken once, when every child its turn started has settled. A child working on another of your devices (`device`) is watched the same way; while that device can't be reached the task reads **unreachable**, never failed. A wake cut off by a restart is sent again. To start several children at once the agent calls `create_chats`, which starts its requests together.
 
 If the parent is in the middle of a turn when a child settles, the result waits for that turn to end. When the parent is a mission lead, the wake also names the plan step each child ran and what to do next.
 
@@ -64,7 +64,7 @@ With Zeron's `task_status` tool, the agent lists the tasks it delegated, newest 
 
 ## The Live state column
 
-The **Live state** column on the right of a chat has three sections: **Workspace**, **Beside this thread** and **Actions**. **Beside this thread** lists the chat's children, with a count of running agents in its header, such as **Beside this thread · 2 agents running**. Running agents come first. Each row shows the agent's icon and its task. A running row shows its elapsed time; a failed one reads **Failed**, and one that was stopped reads **Stopped**. Finished agents fold under **Previous agents**. Side chats, forks and threads an agent started follow, then background shells. Click any row to open that child as a tab in the right pane; the row of the open one reads **Open**.
+The **Live state** column on the right of a chat has three sections: **Workspace**, **Beside this thread** and **Actions**. **Beside this thread** lists the chat's children, with a count of running agents in its header, such as **Beside this thread · 2 agents running**. Running agents come first. Each row shows the agent's icon and its task. A running row shows its elapsed time; a failed one reads **Failed**, and one that was stopped reads **Stopped**. Finished agents fold under **Previous agents**. Side chats, forks and threads an agent started follow, then background shells. Click any row to open that child as a tab in the right pane; the row of the open one reads **Open**. A thread an agent started opens as a chat of its own.
 
 The chevron at the top folds the column to a narrow rail, and the rail's top button expands it again. While a tab is open in the right pane, the column shows as the rail: its **Workspace**, **Beside this thread** and **Actions** buttons each open that section as a popover, and the **Beside this thread** button counts the running agents.
 

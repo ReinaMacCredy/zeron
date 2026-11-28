@@ -15,7 +15,7 @@ The ring at the right of the session footer shows how much of the context window
 The bar in that card carries up to three marks. Hover one to read it:
 
 - where the agent starts being reminded that a new task should compact first
-- where the agent is warned that the window is nearly full, at 85% of the next mark
+- where the agent is warned that the window is nearly full, at 85% of the next mark, or, when the chat has an ask point in the model picker's **Context** card, at the next ask stop above the chat's tokens
 - where Claude Code compacts on its own
 
 A mark is left out when it does not apply: the reminder is **Off**, the reminder point is past the warning, or the agent has no known point where it compacts by itself.
@@ -100,6 +100,8 @@ Click a finished divider to open it. **Asked to keep** is the focus the agent or
 
 A message you send while a compaction runs waits in the queue, marked **Sends after compaction**, and goes out when it ends.
 
+After Codex, OpenCode, Pi or ACP agents compact, the next prompt carries a note of what Zeron kept: the focus, the plan steps left, the work tree, running work, your messages (clipped) and, when `read_thread` is on, a pointer to read the old transcript.
+
 Chats from earlier versions may hold classifier decisions. They are no longer shown; the compactions around them appear as plain dividers.
 
 ## Settings
@@ -120,6 +122,6 @@ Switch off **The cache is about to expire** and **The work changed**. Zeron then
 
 ## Long context for Claude
 
-For Claude models that support it, the model picker has a **Context** card. **Long context** switches between a 1M and a 200K window, and its slider sets when the chat compacts. Either change starts a new Claude process on your next message.
+For Claude models that support it, the model picker has a **Context** card. **Long context** switches between a 1M and a 200K window. Its slider sets where the chat asks the agent whether to compact, shown as **asks at ~N**. **Agent may extend to** sets how far the agent may go on past that stop before Claude Code compacts; with **Off** the chat never asks, and the slider sets where it compacts, shown as **compacts at ~N**. When the agent goes on past a stop, the thumb moves to the stop where the chat asks next and is tagged **Agent**, with **Yours** under the stop you set, and the readout says where it went past and where the chat asks again (**The Agent went on past** … **asks again at** …). Let go of a drag on the stop the thumb shows to make it yours. After a compaction the thumb returns to your stop. Switching the window or changing where the chat compacts starts a new Claude process on your next message, and the card says so; moving only the ask stop applies at once, with no restart.
 
 With an empty composer, Shift+Up and Shift+Down step the same sizes without opening the picker: 200K, 300K, 400K, 600K, 800K and 1M. The context ring says the tokens in use and the new size for a moment, for example **592K / 1M**, in the warning color when the size is below what the chat holds. With text in the composer the keys select text as usual.
