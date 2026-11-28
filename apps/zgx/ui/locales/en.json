@@ -898,8 +898,7 @@
       "attached_image": "Attached image",
       "attached_file": "Attached file",
       "attached_images": "{n} attached images",
-      "attached_files": "{n} attached files",
-      "count": "{n} prompts"
+      "attached_files": "{n} attached files"
     },
     "transcript": {
       "copy_message": "Copy message",

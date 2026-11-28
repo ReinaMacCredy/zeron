@@ -728,7 +728,6 @@ return {
 	["ds.message_rail.attached_file"] = "Attached file",
 	["ds.message_rail.attached_images"] = "{n} attached images",
 	["ds.message_rail.attached_files"] = "{n} attached files",
-	["ds.message_rail.count"] = "{n} prompts",
 	["ds.transcript.copy_message"] = "Copy message",
 	["ds.transcript.message_actions"] = "Message actions",
 	["ds.transcript.switched"] = "Switched from {from} to {to}",

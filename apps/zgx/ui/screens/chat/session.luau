@@ -445,9 +445,7 @@ local function Session(id: Id?): Node
 							-- ⌘F's find (screens/chat/find): its matches marked.
 							find = Find.marks(),
 							over = function(t: any): Node
-								return MessageRail.MessageRail { transcript = t, gate = true, refocus = function()
-									shared.focus:add(1)
-								end }
+								return MessageRail.MessageRail { transcript = t, gate = true }
 							end,
 							branch = Branch.props(which),
 							working = {
