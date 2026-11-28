@@ -879,7 +879,7 @@ local function Composer(): Node
 			local row = harness_row()
 			local profile = composer_profiles.find(draft_profile:get())
 			local off: { string } = if profile then (profile :: any).tools_off or {} else {}
-			return row ~= nil and row.offers_mission == true and not table.find(off, "mcp__zeron__plan") and not table.find(off, "mcp__zeron__create_chat") and not table.find(off, "mcp__zeron__delegate_task")
+			return row ~= nil and row.offers_mission == true and not table.find(off, "mcp__zeron__plan") and not table.find(off, "mcp__zeron__create_chat")
 		end
 		local s = open()
 		return s ~= nil and (s :: any).mission_offered == true
