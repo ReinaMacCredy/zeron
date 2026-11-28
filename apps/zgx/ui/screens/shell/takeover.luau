@@ -32,6 +32,10 @@ function M.release()
 end
 
 local typed_at: { [string]: number } = {}
+ui.effect(function()
+	M.holder:get()
+	typed_at = {}
+end)
 function M.typed(id: string)
 	if M.state:peek().holder == nil then
 		return
