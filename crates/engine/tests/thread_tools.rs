@@ -4069,24 +4069,31 @@ impl Harness for AskingHarness {
                 .await;
             let mut text = "noted".to_string();
             if asks {
-                let answers = (request_input)(vec![zeron_proto::UserInputQuestion {
-                    note: None,
-                    id: "q-curl".into(),
-                    header: "Agent question".into(),
-                    question: "Execute `curl -o main.jpg https://example.com/a.jpg`".into(),
-                    options: vec!["Yes, proceed".into(), "No".into()],
-                    multi_select: false,
-                    kind: None,
-                    prefill: None,
-                    multiline: false,
-                    approval,
-                    action: None,
-                    details: Vec::new(),
-                    allow_note: false,
-                    quick: false,
-                }])
-                .await
-                .unwrap_or_default();
+                let command = "Execute `curl -o main.jpg https://example.com/a.jpg`";
+                let question = if approval {
+                    zeron_proto::UserInputQuestion {
+                        id: "q-curl".into(),
+                        ..zeron_harness::approval::question("Approve command", command)
+                    }
+                } else {
+                    zeron_proto::UserInputQuestion {
+                        note: None,
+                        id: "q-curl".into(),
+                        header: "Agent question".into(),
+                        question: command.into(),
+                        options: vec!["Yes, proceed".into(), "No".into()],
+                        multi_select: false,
+                        kind: None,
+                        prefill: None,
+                        multiline: false,
+                        approval,
+                        action: None,
+                        details: Vec::new(),
+                        allow_note: false,
+                        quick: false,
+                    }
+                };
+                let answers = (request_input)(vec![question]).await.unwrap_or_default();
                 text = answers
                     .first()
                     .and_then(|a| a.labels.first().cloned())
@@ -4181,20 +4188,16 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
     )
     .await;
     let request = pending_request(&rig.core, &child).unwrap();
-    let asked = |rig: &Rig| {
-        wakes(&rig.core, "lead")
-            .into_iter()
-            .filter(|w| {
-                zeron_proto::delegation::wake_notice(w)
-                    .is_some_and(|(notice, _)| notice.kind == zeron_proto::WakeKind::Question)
-            })
-            .collect::<Vec<_>>()
-    };
+    let asked = |rig: &Rig| prompts_with(rig, "is waiting for input");
     wait_for(|| !asked(&rig).is_empty(), "the owner's input wake").await;
     let wake = asked(&rig).remove(0);
-    assert!(wake.contains(&format!("request=\"{request}\"")), "{wake}");
+    assert!(
+        wake.starts_with(&format!("Delegated task {child} (")),
+        "{wake}"
+    );
+    assert!(wake.contains(&format!("requestId {request}")), "{wake}");
     assert!(wake.contains("Execute `curl -o main.jpg"), "{wake}");
-    assert!(wake.contains("Yes, proceed | No"), "{wake}");
+    assert!(wake.contains("Options: \"Yes\" | \"No\""), "{wake}");
 
     assert!(
         rig.core
@@ -4204,7 +4207,7 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
                 &request,
                 vec![zeron_proto::UserInputAnswer {
                     question_id: "q-curl".into(),
-                    labels: vec!["Yes, proceed".into()],
+                    labels: vec![zeron_proto::APPROVAL_ALLOW.into()],
                     note: None,
                 }],
             )
@@ -4215,7 +4218,7 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
         "the child to finish",
     )
     .await;
-    wait_for(|| wakes(&rig.core, "lead").len() == 2, "the result's wake").await;
+    wait_for(|| wakes(&rig.core, "lead").len() == 1, "the result's wake").await;
     wait_for(|| idle(&rig.core, "lead"), "the owner's turns").await;
     assert_eq!(asked(&rig).len(), 1, "one wake per request");
     rig.core.shutdown().await;
@@ -4328,7 +4331,7 @@ async fn an_input_wake_answered_before_the_owner_reads_it_is_dropped() {
                 &request,
                 vec![zeron_proto::UserInputAnswer {
                     question_id: "q-curl".into(),
-                    labels: vec!["Yes, proceed".into()],
+                    labels: vec![zeron_proto::APPROVAL_ALLOW.into()],
                     note: None,
                 }],
             )
@@ -4353,7 +4356,7 @@ async fn an_input_wake_answered_before_the_owner_reads_it_is_dropped() {
         zeron_proto::WakeKind::Results,
         "the answered question never reached the owner"
     );
-    assert!(body.contains("Yes, proceed"), "{body}");
+    assert!(body.contains(zeron_proto::APPROVAL_ALLOW), "{body}");
     rig.core.shutdown().await;
 }
 

@@ -2022,7 +2022,11 @@ impl DocHost {
         let owner = asker
             .delegation
             .as_ref()
-            .filter(|d| d.is_running() && d.wake != DelegationWake::Never && !supervised(&asker))
+            .filter(|d| {
+                d.is_running()
+                    && d.wake != DelegationWake::Never
+                    && (!supervised(&asker) || zeron_proto::is_approval(questions))
+            })
             .map(|d| d.delegated_by_chat_id.clone());
         let mut targets: Vec<String> = owner.iter().cloned().collect();
         for watcher in self
