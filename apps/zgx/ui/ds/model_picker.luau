@@ -2403,7 +2403,10 @@ return ui.component(function(props: Props): Node
 			if COMPACT:peek() ~= to then
 				flip()
 			end
-			slide:set(24 * dir)
+			ui.batch(function()
+				slide:set(24 * dir)
+				reveal:set(0)
+			end)
 			anime.animate(slide, { value = 0, duration = motion.PANEL_MS, ease = motion.PANEL_EASE })
 			anime.animate(reveal, { value = 1, duration = 150, ease = motion.EASE })
 			ui.after(motion.PANEL_MS, function()
