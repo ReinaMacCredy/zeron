@@ -32,7 +32,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `context_settings`, `compact` | Read the chat's context settings and set its auto-compact window, and compact its own context. See [Compaction and context](zeron://docs/compaction). |
 | | `docs` | Read these Docs and the release notes to answer how Zeron works and the full reference for `show_visual`. |
 | **Delegation** | `list_projects`, `orchestrator_capabilities` | Look up your projects, the agents installed on this device, and their models: a short list per agent (the models in use plus the first eight), with a count of the rest and a search for any of them. |
-| | `delegate_task`, `task_status`, `task_cancel` | Start a child agent, read how it is doing, and stop it. See [Delegation and subagents](zeron://docs/delegation). |
+| | `create_chat`, `create_chats`, `task_status`, `cancel_task` | Start child agents in the background, read how they are doing, and stop one. See [Delegation and subagents](zeron://docs/delegation). |
 | | `plan` | Write this chat's plan of steps, mark each step done or skipped, and read the plan. See [Mission](zeron://docs/mission). |
 | | `review_changes`, `resolve_findings` | Start a code review, and report what it did about each finding. See [Code review](zeron://docs/review). |
 | | `agent_profiles` | Create, change, or remove your agent profiles when you ask. See [Agent profiles](zeron://docs/agent-profiles). |
@@ -65,7 +65,7 @@ Open [Settings > Context & tools > Tools](zeron://settings/tools). Each group ha
 
 The picture at the top of the page lights a wire for each group that is on, and dims it while only some of the group's tools are on. **Turn all off** turns every group off; **Turn all on** turns every group on, Computer included, and turns every single tool back on. It turns on Device hub only when the Device hub itself is on in [Settings > Devices & updates > Device hub](zeron://settings/device-hub).
 
-Some tools depend on another. When you turn one off, the tools that need it are off too and say so, for example **Off while delegate_task is off**.
+Some tools depend on another. When you turn one off, the tools that need it are off too and say so, for example **Off while create_chat is off**.
 
 The **Computer** group is the same switch as [Settings > This Mac > Computer use](zeron://settings/computer), and the **Device hub** group is the same switch as agent access in [Settings > Devices & updates > Device hub](zeron://settings/device-hub). Both start off. While the Device hub itself is off, the group's switch is greyed out and its link reads **Turn on Device hub first**.
 
