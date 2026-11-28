@@ -26,7 +26,7 @@ local M = {}
 local TAB_H, SLOT, TILE = 30, 24, 20
 local MARK = 14
 local TAB_MAX, TAB_MIN, TAB_GAP = 176, 128, 4
-local PIN_W, PIN_RULE, PIN_MARK = 36, 9, 16
+local PIN_W, PIN_MARK, PIN_LEAD = 36, 16, 6
 local TAB_RADIUS = ui.raw(10, "a tab's corner in the notch")
 local TITLE_SIZE = ui.raw(12, "Zeron's tab title, at any text size")
 local BAR, LIFT = 42, 30
@@ -155,6 +155,15 @@ local strip = ui.computed(function(): { string }
 	end
 	return out
 end)
+local rest = ui.computed(function(): { string }
+	local out: { string } = {}
+	for _, key in strip:get() do
+		if not splits.is_pinned(key) then
+			table.insert(out, key)
+		end
+	end
+	return out
+end)
 ui.effect(function()
 	if route.chat:get().name ~= "home" then
 		return
@@ -204,6 +213,8 @@ local pins = ui.computed(function(): number
 	return n
 end)
 M.pins = pins
+-- (A tab moving between the pinned and the rest is built anew there: it folds on from where it was.)
+local fold_at: { [string]: number } = {}
 
 -- (Only a tab with a New chat in its split shows its chats one by one: other splits keep their stacked tiles.)
 local function new_in(key: string): boolean
@@ -1272,17 +1283,10 @@ local function leave_strip()
 	anime.animate(slot_w, { value = 0, duration = motion.DRAG_SLIDE.duration, ease = motion.DRAG_SLIDE.ease })
 end
 
-local function zone_start(pinned: number): number
-	return pinned * (PIN_W + TAB_GAP) + (if pinned > 0 then PIN_RULE else 0)
-end
 local function slot_left(at: number): number
-	local k = pins:get()
-	if at <= k then
-		return PAD + (at - 1) * (PIN_W + TAB_GAP)
-	end
-	local x = PAD + zone_start(k)
-	local list = strip:get()
-	for i = k + 1, at - 1 do
+	local x = PAD
+	local list = rest:get()
+	for i = 1, at - 1 do
 		x += width_of(list[i] or "") + TAB_GAP
 	end
 	return x
@@ -1319,14 +1323,19 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 	local function pinned(): boolean
 		return splits.is_pinned(id)
 	end
-	local pin_t = ui.use_state(if table.find(splits.pinned:peek(), id) then 1 else 0)
+	local pin_t = ui.use_state(fold_at[id] or (if table.find(splits.pinned:peek(), id) then 1 else 0))
+	ui.effect(function()
+		fold_at[id] = pin_t:get()
+	end)
 	local folding: any, folded = nil, pin_t:peek() == 1
+	local wide = tab_w:peek() * parts_of(id)
 	ui.effect(function()
 		local on = pinned()
 		if on == folded then
 			return
 		end
 		folded = on
+		wide = tab_w:peek() * parts_of(id)
 		if folding then
 			folding:cancel()
 		end
@@ -1344,7 +1353,10 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		end,
 		selected = active,
 		w = function(): number
-			return if riding() then slot_w:get() else fold(tab_w:get() * parts_of(id), PIN_W)
+			if riding() then
+				return slot_w:get()
+			end
+			return fold(if pinned() then wide else tab_w:get() * parts_of(id), PIN_W)
 		end,
 		opacity = function(): number
 			return if riding() then 0 else 1
@@ -1366,12 +1378,13 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			end
 		end,
 		on_drag = function(): any
-			local w = if table.find(splits.pinned:peek(), id) then PIN_W else tab_w:peek() * parts_of(id)
+			local on = table.find(splits.pinned:peek(), id) ~= nil
+			local w = if on then PIN_W else tab_w:peek() * parts_of(id)
 			local list = shown:peek()
 			local el = own:peek()
 			local r = if el then ui.window_rect(el) else nil
 			lift_at:set({ x = 0, y = 0, gx = 0, gy = 0, top = if r then r.y else 0, w = w })
-			rider_x:set(slot_left(table.find(list, id) or 1))
+			rider_x:set(if on then ((table.find(list, id) or 1) - 1) * (PIN_W + TAB_GAP) else slot_left(table.find(rest:peek(), id) or 1))
 			slot_w:set(w)
 			landed = false
 			drag:set({ key = id, w = w, order = list, grab = nil, out = false })
@@ -1487,10 +1500,6 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		label = ui.t("panel.tab.actions"),
 		ring = "$radius.lg",
 		shrink = 0,
-		ml = function(): any
-			local k = pins:get()
-			return ui.raw(if k > 0 and shown:get()[k + 1] == id then PIN_RULE else 0, "the rule's room after the pinned")
-		end,
 		items = function(): { any }
 			return menu_items(id)
 		end,
@@ -1623,38 +1632,44 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	-- as wide as the overflow (`fade_overflow`) is a hard edge while that's a
 	-- few points. Over the last few, as the end comes to rest, it goes.
 	local offset = ui.state("shell_session_tabs_offset", 0)
-	local view, content = ui.ref(), ui.ref()
+	local view, content, pin_row = ui.ref(), ui.ref(), ui.ref()
 	local function bands(): { number }
 		local at = offset:get()
 		local past = (content.width or 0) - (view.width or 0) - at
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
 	local function slots(): number
-		return #strip:get()
+		return #rest:get()
 	end
 	local function slot_w_at(at: number): number
-		return if at <= pins:get() then PIN_W else width_of(strip:get()[at] or "")
+		return width_of(rest:get()[at] or "")
+	end
+	local start = props.start
+	local function pins_left(): number
+		return start() - top_bar.PAST_NAV + PIN_LEAD
+	end
+	local function wall(): number
+		return if pins:get() > 0 then start() + PIN_LEAD + (pin_row.width or 0) else start()
 	end
 	ui.effect(function()
 		local room = view.width or 0
-		local k = pins:get()
-		local list = strip:get()
+		local list = rest:get()
 		local count = 0
-		for i = k + 1, #list do
-			count += parts_of(list[i])
+		for _, key in list do
+			count += parts_of(key)
 		end
 		count = math.max(count, 1)
 		if drag:get() or room <= 0 then
 			return
 		end
-		local w = math.clamp((room - PAD * 2 - zone_start(k) - TAB_GAP * math.max(#list - k - 1, 0)) / count, TAB_MIN, TAB_MAX)
+		local w = math.clamp((room - PAD * 2 - TAB_GAP * math.max(#list - 1, 0)) / count, TAB_MIN, TAB_MAX)
 		if tab_w:peek() ~= w then
 			tab_w:set(w)
 		end
 	end)
 	local function showing_at(): number?
 		local key = selected_key()
-		return if key then table.find(strip:get(), key) else nil
+		return if key then table.find(rest:get(), key) else nil
 	end
 	-- The tab showing, always clear of the overflow and its fade: as it's opened,
 	-- as tabs come and go, and as the strip's room changes (the panel opening).
@@ -1685,13 +1700,12 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			offset:set(want)
 		end
 	end)
-	local start = props.start
 	local carve_l, carve_r = ui.state("shell_session_tab_carve_l", 0), ui.state("shell_session_tab_carve_r", 0)
 	local hug = ui.state("shell_session_tab_hug", 0)
 	local carve_placed = false
 	ui.effect(function()
 		local key = carved:get()
-		local at = if key then table.find(strip:get(), key) else nil
+		local at = if key then table.find(rest:get(), key) else nil
 		local last = at ~= nil and at == slots()
 		local l, r
 		if at then
@@ -1718,11 +1732,11 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	ui.effect(function()
 		local room = view.width or 0
 		local hidden = props.hidden ~= nil and props.hidden()
-		local a = start()
-		local b = start() + room
+		local a = wall()
+		local b = a + room
 		local n = slots()
 		if n > 0 then
-			b -= hug:get() * math.max(b - (start() + slot_left(n) + slot_w_at(n) + PAD - offset:get()), 0)
+			b -= hug:get() * math.max(b - (a + slot_left(n) + slot_w_at(n) + PAD - offset:get()), 0)
 		end
 		local left = not hidden and room > 0 and a - frame.NOTCH_FLARE > art.card_left:get()
 		local right = not hidden and room > 0 and b + frame.NOTCH_FLARE < props.card_right()
@@ -1736,8 +1750,8 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			art.notch:set({ x0 = x0, x1 = x1, left = left, right = right, cove_l = cove_l, cove_r = cove_r })
 		end
 		-- (A chosen tab scrolled back under the wall stops a corner short of the cove: nearer, the fillet with the cove's wall bulges into it.)
-		local cl = math.max(start() + carve_l:get() - offset:get(), cove_r + frame.NOTCH_RADIUS)
-		local cr = if hidden or room <= 0 then cl else math.max(start() + carve_r:get() - offset:get(), cl)
+		local cl = math.max(a + carve_l:get() - offset:get(), cove_r + frame.NOTCH_RADIUS)
+		local cr = if hidden or room <= 0 then cl else math.max(a + carve_r:get() - offset:get(), cl)
 		local top = frame.band_top()
 		local want: { [string]: number } = { layerParam0 = x0, layerParam1 = x1, layerParam2 = top, layerParam3 = BAR, layerParam4 = cl, layerParam5 = cr, layerParam6 = top, layerParam7 = frame.NOTCH_RADIUS, layerParam8 = cove_l, layerParam9 = cove_r }
 		local seen: { [any]: { [string]: number } } = {}
@@ -1768,6 +1782,18 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	end, function(id: string): boolean
 		return id == route.from_new
 	end)
+	local function split_list(on_pins: boolean): any
+		return ui.computed(function(): { string }
+			local out: { string } = {}
+			for _, id in tab_motion.list:get() do
+				if splits.is_pinned(id) == on_pins then
+					table.insert(out, id)
+				end
+			end
+			return out
+		end)
+	end
+	local pinned_list, rest_list = split_list(true), split_list(false)
 	local function over_band(_: any, e: any)
 		local d = drag:peek()
 		if not d then
@@ -1778,8 +1804,8 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		local pinned = table.find(splits.pinned:peek(), d.key) ~= nil
 		local first = if pinned then 1 else k + 1
 		local count = if pinned then k else #list - k
-		local origin = if pinned then 0 else zone_start(k)
-		local x = e.x - start() + offset:peek() - PAD - origin
+		local origin = if pinned then 0 else PAD
+		local x = if pinned then e.x - pins_left() else e.x - wall() + offset:peek() - PAD
 		local slot = d.w + TAB_GAP
 		if d.grab == nil or d.out then
 			local at = (table.find(list, d.key) or first) - first + 1
@@ -1790,15 +1816,57 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			d = again
 			anime.animate(slot_w, { value = d.w, duration = motion.DRAG_SLIDE.duration, ease = motion.DRAG_SLIDE.ease })
 		end
-		rider_x:set(PAD + origin + math.clamp(x - (d.grab :: number), -6, (count - 1) * slot + 6))
+		rider_x:set(origin + math.clamp(x - (d.grab :: number), -6, (count - 1) * slot + 6))
 		local to = first + math.clamp(math.floor(x / slot) + 1, 1, count) - 1
 		if list[to] ~= d.key then
 			splits.move_tab(d.key, list[to])
 		end
 	end
-	local function ruled(): boolean
-		local k = pins:get()
-		return k > 0 and slots() > k
+	local function rider(on_pins: boolean): Node
+		return ui.show(function(): boolean
+			local d = drag:get()
+			return d ~= nil and not d.out and splits.is_pinned(d.key) == on_pins
+		end, ui.presence(function(): string
+			local d = drag:get()
+			return if d then d.key else ""
+		end, function(id: string): Node
+			if id == "" then
+				return ui.div {}
+			end
+			local pinned = table.find(splits.pinned:peek(), id) ~= nil
+			local rider: { [any]: any } = tab_box({
+				w = function(): number
+					local d = drag:get()
+					return if d then d.w else width_of(id)
+				end,
+				pl = if pinned then 0 else nil,
+				pr = if pinned then 0 else nil,
+				overflow = "visible",
+			}, always, function(): boolean
+				return false
+			end, if pinned
+				then function(): number
+					return 1
+				end
+				else nil)
+			if pinned then
+				table.insert(rider, tile_face(id, rider_hover))
+			else
+				for _, part in face_row(id, rider_hover, always) do
+					table.insert(rider, part)
+				end
+			end
+			return ui.div {
+				id = "session-tab-rider",
+				absolute = true,
+				left = function(): number
+					return rider_x:get()
+				end,
+				top = DROP,
+				pointer_events = "none",
+				ui.row(rider),
+			}
+		end))
 	end
 	-- From the window's left whatever the sidebar is doing, so they stay put as
 	-- it moves. (Only the tabs' own part takes the pointer.)
@@ -1826,17 +1894,42 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			min_w = 0,
 			h_full = true,
 			ml = function(): any
-				return ui.raw(start(), "past what stands before the tabs")
+				return ui.raw(if pins:get() > 0 then pins_left() else start(), "past what stands before the tabs")
 			end,
 			window_drag = true,
 			pointer_events = "auto",
 			pr = function(): any
 				return ui.raw(props.right(), "clear of the title bar's controls at the right")
 			end,
+			ui.row {
+				id = "session-tabs-pinned",
+				ref = pin_row,
+				relative = true,
+				shrink = 0,
+				h_full = true,
+				pt = ui.raw(DROP, "a tab stands on the bar's line"),
+				w = function(): any
+					return if pins:get() == 0 then 0 else nil
+				end,
+				ui.each(pinned_list, function(id: string): Node
+					return Tab { chat = id, motion = tab_motion }
+				end, {
+					key = function(id: string): string
+						return id
+					end,
+					direction = "row",
+					gap = ui.raw(TAB_GAP, "Zeron's gap between tabs"),
+					animate = motion.layout(motion.DRAG_SLIDE),
+				}),
+				rider(true),
+			},
 			ui.scroll_x {
 				id = "session-tabs-scroll",
 				ref = view,
 				offset = offset,
+				ml = function(): any
+					return ui.raw(if pins:get() > 0 then top_bar.PAST_NAV else 0, "past the pinned, the notch's flare")
+				end,
 				grow = 1,
 				min_w = 0,
 				h_full = true,
@@ -1847,29 +1940,13 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 					h_full = true,
 					px = ui.raw(PAD, "the notch's room round its tabs"),
 					pt = ui.raw(DROP, "a tab stands on the bar's line"),
-					ui.div {
-						id = "session-tabs-rule",
-						absolute = true,
-						left = function(): number
-							return ui.raw(PAD + pins:get() * (PIN_W + TAB_GAP) + (PIN_RULE - TAB_GAP) / 2 - 0.5, "between the pinned and the rest")
-						end,
-						top = ui.raw(DROP + (TAB_H - 18) / 2, "the rule after the pinned"),
-						w = 1,
-						h = 18,
-						bg = function(): string
-							return frame.row_token("rule")
-						end,
-						opacity = ui.tween(ui.computed(function(): number
-							return if ruled() and drag:get() == nil then 1 else 0
-						end), { duration = math.max(motion.ms(120), 1), ease = "out(3)" }),
-					},
 					ui.row {
 						-- (An empty `ui.each` still takes 16 points.)
 						w = function(): any
-							return if #shown:get() == 0 then 0 else nil
+							return if #rest_list:get() == 0 then 0 else nil
 						end,
 						shrink = 0,
-						ui.each(tab_motion.list, function(id: string): Node
+						ui.each(rest_list, function(id: string): Node
 							return Tab { chat = id, motion = tab_motion }
 						end, {
 							key = function(id: string): string
@@ -1885,9 +1962,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 							return if #drafts:get() == 0 then 0 else nil
 						end,
 						ml = function(): any
-							local both = #shown:get() > 0 and #drafts:get() > 0
-							local after_pins = both and pins:get() == #shown:get()
-							return ui.raw((if both then TAB_GAP else 0) + (if after_pins then PIN_RULE else 0), "Zeron's gap between tabs")
+							return ui.raw(if #rest_list:get() > 0 and #drafts:get() > 0 then TAB_GAP else 0, "Zeron's gap between tabs")
 						end,
 						shrink = 0,
 						ui.each(drafts, function(key: string): Node
@@ -1900,50 +1975,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 							gap = ui.raw(TAB_GAP, "Zeron's gap between tabs"),
 						}),
 					},
-					ui.show(function(): boolean
-						local d = drag:get()
-						return d ~= nil and not d.out
-					end, ui.presence(function(): string
-						local d = drag:get()
-						return if d then d.key else ""
-					end, function(id: string): Node
-						if id == "" then
-							return ui.div {}
-						end
-						local pinned = table.find(splits.pinned:peek(), id) ~= nil
-						local rider: { [any]: any } = tab_box({
-							w = function(): number
-								local d = drag:get()
-								return if d then d.w else width_of(id)
-							end,
-							pl = if pinned then 0 else nil,
-							pr = if pinned then 0 else nil,
-							overflow = "visible",
-						}, always, function(): boolean
-							return false
-						end, if pinned
-							then function(): number
-								return 1
-							end
-							else nil)
-						if pinned then
-							table.insert(rider, tile_face(id, rider_hover))
-						else
-							for _, part in face_row(id, rider_hover, always) do
-								table.insert(rider, part)
-							end
-						end
-						return ui.div {
-							id = "session-tab-rider",
-							absolute = true,
-							left = function(): number
-								return rider_x:get()
-							end,
-							top = DROP,
-							pointer_events = "none",
-							ui.row(rider),
-						}
-					end)),
+					rider(false),
 				},
 			},
 		},

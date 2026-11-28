@@ -10,6 +10,7 @@ local art = require("@app/screens/shell/art")
 local M = {}
 
 local CONTROL, GAP, PAST_NAV, PAST_EDGE = 24, 2, 20, 8
+M.PAST_NAV = PAST_NAV
 local PAST_TOGGLE = 2
 local PAST_ISLAND = 6
 
