@@ -1,3 +1,5 @@
+local Mark = require("@self/mark")
+local Icon = require("@self/icon")
 local glass = require("@self/glass")
 local locale = require("@self/locale")
 local look = require("@self/look")
@@ -545,6 +547,22 @@ local function MessageRail(props: Props): Node
 		local reply = if r then reply_source(t, r) else nil
 		local prompt = if m then preview_text(prompt_source(m), "$font.size.sm", ink, 1, ROW_BYTES) else nil
 		local said = if reply then preview_text(reply, "$font.size.xs", "$text.tertiary", 1, ROW_BYTES) else nil
+		local from = if m then m.sender else nil
+		if from and prompt then
+			local c = if t.chat_of then t.chat_of(from.chat) else nil
+			prompt = ui.row {
+				gap = ui.raw(5, "transcript.rs caption_label"),
+				items = "center",
+				min_w = 0,
+				ui.row {
+					id = `message-rail-from-{id}`,
+					shrink = 0,
+					tooltip = locale.s("ds.transcript.message_from") .. " " .. (if c then c.title else from.title),
+					if c and c.mark then Mark { name = c.mark, size = 14, bare = true } else Icon { name = "chat-round-line", size = 14 },
+				},
+				ui.column { grow = 1, min_w = 0, prompt },
+			}
+		end
 		return ui.row {
 			id = `message-rail-row-{id}`,
 			w_full = true,
