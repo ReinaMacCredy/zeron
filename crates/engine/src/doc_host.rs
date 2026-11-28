@@ -4982,6 +4982,9 @@ impl DocHost {
             return Err(EngineError::Other("a thread cannot message itself".into()));
         }
         let (handle, id) = self.push_thread_row(chat_id, from_chat_id, text, attachments)?;
+        if let Some(from) = from_chat_id {
+            self.register_follow_up(chat_id, from, &id);
+        }
         self.send_thread_row(&handle, &id).await;
         Ok(id)
     }
@@ -6183,7 +6186,7 @@ impl DocHost {
     /// permission to release the next queued message. The same lock used by
     /// drains closes the race between clicking Cancel and the status watcher.
     /// A plain Stop ends only the turn: background subagents and shells
-    /// keep running and report back. A `teardown` (`task_cancel`) also ends
+    /// keep running and report back. A `teardown` (`cancel_task`) also ends
     /// a parked runtime still running background work, which the idle
     /// reaper spares.
     async fn interrupt_and_pause_queue(

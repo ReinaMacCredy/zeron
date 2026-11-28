@@ -3471,7 +3471,7 @@
     },
     "agent_profiles": {
       "title": "Agent profiles",
-      "description": "Saved agent, model, mode and effort. Pick one from the model picker, or let an agent pick one for delegate_task.",
+      "description": "Saved agent, model, mode and effort. Pick one from the model picker, or let an agent pick one for create_chat.",
       "terms": "profile preset delegate model instructions",
       "new": "New profile",
       "new_terms": "create agent profile",
@@ -3501,7 +3501,7 @@
       "instructions_hint": "Added to the agent's system prompt on every run of a chat using this profile.",
       "notes": "When to use",
       "notes_placeholder": "Use for UI work: components, layout and design tokens.",
-      "notes_hint": "Agents read this to pick a profile for delegate_task.",
+      "notes_hint": "Agents read this to pick a profile for create_chat.",
       "all_tools_on": "All tools on",
       "tools_off": "{n} off",
       "keep_current": "Keep current",
@@ -3793,7 +3793,7 @@
     "routing": {
       "title": "Routing",
       "terms": "routing roles delegate delegation sub-agent child harness model quota fallback",
-      "description": "Which harness and model a delegated child runs on when the agent passes a role and no model. An explicit model in delegate_task always wins. Quota comes from the Usage page.",
+      "description": "Which harness and model a delegated child runs on when the agent passes a role and no model. An explicit model in create_chat always wins. Quota comes from the Usage page.",
       "loading": "Loading…",
       "couldnt_load": "Couldn't read the routing settings",
       "couldnt_save": "Couldn't save the routing settings",
@@ -3870,7 +3870,7 @@
       "depth": {
         "label": "Delegation depth",
         "description": "How many levels of delegated tasks an agent may nest.",
-        "terms": "delegation depth nest levels delegate_task"
+        "terms": "delegation depth nest levels create_chat delegate_task"
       },
       "children": {
         "label": "Delegated tasks per chat",

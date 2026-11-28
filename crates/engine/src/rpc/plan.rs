@@ -166,7 +166,7 @@ fn target_change(target: Option<&RouteTarget>) -> String {
         format!(" at {} reasoning", level.label())
     });
     format!(
-        "runs on {}{model}{reasoning}: start it with delegate_task and its stepId, without target or profile.",
+        "runs on {}{model}{reasoning}: start it with create_chat and its stepId, without target or profile.",
         target.harness.display_name()
     )
 }
@@ -346,7 +346,7 @@ impl EngineRpc {
                 return Err(refused(
                     &if chat.created_by_chat_id.as_deref() == Some(lead) {
                         format!(
-                            "threadId {thread} is a peer thread, not one this chat owns; run the step on its own thread with delegate_task and its stepId"
+                            "threadId {thread} is a peer thread, not one this chat owns; run the step on its own thread with create_chat and its stepId"
                         )
                     } else {
                         format!("threadId {thread} is not a thread this chat owns")
@@ -563,10 +563,10 @@ impl EngineRpc {
         let (title, id) = (&step.title, &step.id);
         let text = match step.chat_id {
             Some(thread) => format!(
-                "Step \"{title}\" needs another run (stepId {id}). Check its thread {thread} with read_thread, then send it what to fix with send_message_to_thread, or start the step again with delegate_task and stepId {id}."
+                "Step \"{title}\" needs another run (stepId {id}). Check its thread {thread} with read_thread, then send it what to fix with send_message_to_thread, or start the step again with create_chat and stepId {id}."
             ),
             None => format!(
-                "Step \"{title}\" has not started (stepId {id}). Run it with delegate_task and stepId {id}."
+                "Step \"{title}\" has not started (stepId {id}). Run it with create_chat and stepId {id}."
             ),
         };
         self.tell_lead(&lead.id, &text, Vec::new()).await.map(drop)

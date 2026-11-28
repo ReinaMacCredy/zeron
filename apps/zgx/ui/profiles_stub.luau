@@ -205,7 +205,7 @@ function M.install(o: { note: (string) -> (), meta: { [string]: any }, publish: 
 			note(`profile_tools:{args.harness}`)
 			return settled({
 				groups = {
-					{ id = "Threads", title = "Threads", tools = { { name = "create_thread", rule = "mcp__zeron__create_thread", locked = false }, { name = "delegate_task", rule = "mcp__zeron__delegate_task", locked = false } } },
+					{ id = "Threads", title = "Threads", tools = { { name = "create_thread", rule = "mcp__zeron__create_thread", locked = false }, { name = "create_chat", rule = "mcp__zeron__create_chat", locked = false } } },
 					{ id = "Computer", title = "Computer", tools = { { name = "screenshot", rule = "mcp__zeron__screenshot", locked = true } } },
 				},
 				claude = if args.harness == "claude-code" then { state = "ready", builtin = { { id = "web", title = "Web", summary = "Fetch and search", rules = { "WebFetch", "WebSearch" } } }, mcp = {} } else nil,

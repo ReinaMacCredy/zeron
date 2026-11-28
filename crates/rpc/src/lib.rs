@@ -85,7 +85,7 @@ pub mod methods {
     /// `{enabled}` → `{enabled}`.
     pub const GET_PREDICTION_SETTINGS: &str = "GetPredictionSettings";
     pub const SET_PREDICTION_SETTINGS: &str = "SetPredictionSettings";
-    /// `delegate_task` limits (d69). No params / `DelegationSettings` → `{}`.
+    /// `create_chat` limits (d69). No params / `DelegationSettings` → `{}`.
     pub const GET_DELEGATION_SETTINGS: &str = "GetDelegationSettings";
     pub const SET_DELEGATION_SETTINGS: &str = "SetDelegationSettings";
     pub const GET_ROUTING_SETTINGS: &str = "GetRoutingSettings";

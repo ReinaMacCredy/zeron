@@ -2503,7 +2503,7 @@ impl EngineRpc {
         ))
     }
 
-    /// `Err(reply)` is the delegate_task answer when no child starts: the agent runs it natively.
+    /// `Err(reply)` is the create_chat answer when no child starts: the agent runs it natively.
     fn route_delegation(
         &self,
         mut p: crate::doc_host::DelegateTaskParams,

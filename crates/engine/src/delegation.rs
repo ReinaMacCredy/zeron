@@ -611,7 +611,30 @@ impl Supervisor {
                 self.tasks.update_task(&task.task_id, |task| task.target_device_id = device);
                 continue;
             }
-            let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
+            let seen = evidence(&task, row_of(sessions, &task), now);
+            // A child with a delegation record of its own also waits on its
+            // background work and its children, and settles a turn its engine lost.
+            let status = match child.and_then(|c| c.delegation.as_ref()) {
+                Some(record) if record.is_running() => seen.map(|s| {
+                    if s.is_settled() {
+                        DelegatedStatus::Running
+                    } else {
+                        s
+                    }
+                }),
+                Some(record)
+                    if record.anchor == task.message_id
+                        && !seen.is_some_and(DelegatedStatus::is_settled) =>
+                {
+                    Some(match record.status {
+                        zeron_proto::DelegationStatus::Completed => DelegatedStatus::Completed,
+                        zeron_proto::DelegationStatus::Failed => DelegatedStatus::Failed,
+                        _ => DelegatedStatus::Cancelled,
+                    })
+                }
+                _ => seen,
+            };
+            let Some(status) = status else {
                 continue;
             };
             if status.is_settled() {
@@ -756,6 +779,16 @@ impl Supervisor {
             return Some(*at - now);
         }
         let timing = self.tasks.timing();
+        for task in self.tasks.held().into_iter().filter(|t| {
+            t.parent_chat_id == parent
+                && t.status.is_settled()
+                && t.delivery_state == DeliveryState::Pending
+                && self.doc_host.step_marked(&t.child_chat_id)
+        }) {
+            self.tasks.update_task(&task.task_id, |task| {
+                task.delivery_state = DeliveryState::Disposed
+            });
+        }
         let held: Vec<DelegatedTask> = self
             .tasks
             .held()
@@ -820,7 +853,18 @@ impl Supervisor {
             open: open.len(),
         };
         let body = match kind {
-            WakeKind::Results => results_body(&tasks, &open),
+            WakeKind::Results => {
+                let settled: Vec<(String, DelegatedStatus)> = tasks
+                    .iter()
+                    .map(|t| (t.child_chat_id.clone(), t.status))
+                    .collect();
+                let mut body = results_body(&tasks, &open);
+                if let Some(notes) = self.doc_host.handback_notes(&settled) {
+                    body.push_str("\n\n");
+                    body.push_str(&notes);
+                }
+                body
+            }
             WakeKind::Question => questions_body(&self.doc_host, &tasks),
         };
         let text = delegation::wake_message(&notice, &body);
@@ -930,7 +974,7 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
         ));
         match task.result.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(result) => body.push_str(&delegation::quoted_result(&clip(result))),
-            None => body.push_str("(No reply could be read. Use read_chat on that chat.)"),
+            None => body.push_str("(No reply could be read. Use read_thread on that chat.)"),
         }
         body.push_str("\n</result>\n");
     }
@@ -983,7 +1027,7 @@ fn clip(text: &str) -> String {
         return text.to_owned();
     }
     let head: String = text.chars().take(RESULT_LIMIT).collect();
-    format!("{head}\n… (cut short: read_chat has the rest)")
+    format!("{head}\n… (cut short: read_thread has the rest)")
 }
 
 /// A child's reply to a task's message, as its transcript stands here.

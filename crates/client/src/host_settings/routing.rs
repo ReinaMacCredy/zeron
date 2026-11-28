@@ -10,7 +10,7 @@ use crate::client::Client;
 use crate::error::{ClientError, Result};
 
 const INTRO: &str = "Which harness and model a delegated child runs on when the agent passes a \
-                     role and no model. An explicit model in delegate_task always wins.";
+                     role and no model. An explicit model in create_chat always wins.";
 
 async fn settings(client: &Client, device_id: &str) -> Result<RoutingSettings> {
     client

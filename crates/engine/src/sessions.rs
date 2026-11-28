@@ -1250,6 +1250,7 @@ impl Inner {
         #[cfg(not(target_os = "macos"))]
         let computer_guidance =
             computer_control.then(crate::computer::tools::guidance::computer_tool_instructions);
+        let delegation = self.delegation(chat_id);
         let delegation_guidance = Some(crate::routing::guidance::guidance(
             &self.registry.routing_settings(),
             crate::routing::guidance::own_model(config.as_ref()),
@@ -1262,6 +1263,9 @@ impl Inner {
             delegation_guidance
                 .as_deref()
                 .filter(|_| live(ToolGroup::Delegation)),
+            delegation
+                .instructions()
+                .filter(|_| !disabled.contains("create_chat")),
             live(ToolGroup::Pages).then_some(zeron_proto::html_render::GUIDANCE),
             live(ToolGroup::Devices).then_some(crate::device_hub::DEVICE_TOOL_INSTRUCTIONS),
         ]
@@ -1270,6 +1274,12 @@ impl Inner {
         .collect();
         let guidance = (!blocks.is_empty()).then(|| blocks.join("\n\n"));
         let mut env = vec![(zeron_rpc::COMPUTER_RUN_SECRET_ENV.into(), secret.into())];
+        if let Some(value) = delegation.env_value() {
+            env.push((
+                zeron_proto::McpServer::ASYNC_DELEGATION_ENV.into(),
+                value.into(),
+            ));
+        }
         if side_chats_only {
             env.push((
                 zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV.into(),
@@ -6073,7 +6083,7 @@ impl Inner {
         let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
         let off = |tool| self.tool_disabled(chat.config.as_ref(), tool);
         chat.mission()
-            .filter(|_| !off("plan") && !off("delegate_task"))
+            .filter(|_| !off("plan") && !off("create_chat"))
     }
 
     fn context_nudge(
@@ -6097,7 +6107,7 @@ impl Inner {
             let config = chat.as_ref().and_then(|chat| chat.config.as_ref());
             // A delegated child has nobody steering it to hand work to.
             let can_hand_off = chat.as_ref().is_some_and(|chat| chat.delegation.is_none())
-                && !self.tool_disabled(config, "delegate_task")
+                && !self.tool_disabled(config, "create_chat")
                 && !self.tool_disabled(config, "create_thread");
             let reading = self.reminder_reading(chat_id, harness_id);
             // The message itself asks, so a stop it arrives past is marked without a reminder.
@@ -6108,7 +6118,7 @@ impl Inner {
                 .filter(|reading| reading.past_floor(nudge))
                 .map(|_| {
                     if can_hand_off {
-                        "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call delegate_task and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went."
+                        "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call create_chat and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went."
                     } else {
                         "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. New task or topic: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. Continuing, including any follow-up question: do not compact."
                     }
@@ -7110,19 +7120,24 @@ impl Inner {
         self.registry.zeron_mcp_only(harness_id)
     }
 
-    /// How a run of `chat_id` is told to delegate (Settings → General).
+    /// How a run of `chat_id` is told to delegate: always in the background
+    /// here, whatever Settings → General says.
     pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
-        if !self.async_delegation.get().is_some_and(|setting| setting.enabled())
-            || zeron_proto::voice::is_orchestrator_chat(chat_id)
-        {
+        if zeron_proto::voice::is_orchestrator_chat(chat_id) {
             return zeron_mcp::Delegation::Off;
         }
-        match self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten()) {
-            Some(chat) if chat.child_kind == Some(zeron_proto::ChildKind::Subagent) => {
+        match self
+            .workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+        {
+            Some(chat)
+                if chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                    || chat.delegation.is_some() =>
+            {
                 zeron_mcp::Delegation::Child
             }
             // A side chat is the person's conversation, and delegates to no one.
-            Some(chat) if chat.child_kind.is_some() || chat.delegation.is_some() => zeron_mcp::Delegation::Off,
+            Some(chat) if chat.child_kind.is_some() => zeron_mcp::Delegation::Off,
             _ => zeron_mcp::Delegation::Parent,
         }
     }
@@ -12193,7 +12208,7 @@ mod tests {
                 .and_then(|server| server.guidance)
         };
         let mut settings = zeron_proto::tools::ToolSettings::default();
-        settings.set_tool("delegate_task", false);
+        settings.set_tool("create_chat", false);
         registry.set_tool_settings(settings.clone());
         assert_eq!(
             guidance(false),

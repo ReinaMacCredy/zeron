@@ -12,7 +12,7 @@ Ask in your own words:
 - "Hand the test fix to a worker and keep going on the export."
 - "Run these four changes in parallel and review each one before you report."
 
-The agent hands work out with `delegate_task` and plans with `plan`; see [Delegation and subagents](zeron://docs/delegation) for how a child is started, which agent and model it runs on, and what it may do.
+The agent hands work out with `create_chat` and plans with `plan`; see [Delegation and subagents](zeron://docs/delegation) for how a child is started, which agent and model it runs on, and what it may do.
 
 ## Mission in the composer
 
@@ -25,7 +25,7 @@ A row of options opens above the composer's controls while Mission is on:
 
 Mission stays on for the chat until you turn it off, and each chat has its own. A `/` command you type is not a mission turn. Messages the lead gets from its threads, and the note it gets when you approve or edit the plan, never ask for a new plan.
 
-Mission and the agent's own **Plan mode** (in the access menu) turn each other off: Plan mode is the agent's native read-only planning, Mission is Zeron's plan with steps on threads. The key, the label and the shortcut are not offered where a chat cannot lead: a side chat, a thread's own composer, and a chat whose `plan` or `delegate_task` tool is off.
+Mission and the agent's own **Plan mode** (in the access menu) turn each other off: Plan mode is the agent's native read-only planning, Mission is Zeron's plan with steps on threads. The key, the label and the shortcut are not offered where a chat cannot lead: a side chat, a thread's own composer, and a chat whose `plan` or `create_chat` tool is off.
 
 ## The Threads tab
 
