@@ -276,6 +276,7 @@ export type Props = {
 	transcript: any,
 	gate: boolean?,
 	name: string?,
+	refocus: (() -> ())?,
 }
 
 local function MessageRail(props: Props): Node
@@ -396,6 +397,22 @@ local function MessageRail(props: Props): Node
 
 	local over_rail, over_panel = false, false
 	local cancel_close: (() -> ())? = nil
+	local panel_ref = ui.ref()
+	local keyed = false
+	local function close()
+		local had = keyed
+		keyed = false
+		open:set(false)
+		hover:set(0)
+		if had and props.refocus then
+			props.refocus()
+		elseif had then
+			local el = panel_ref:peek()
+			if el then
+				el:blur()
+			end
+		end
+	end
 	local function settle_open()
 		if cancel_close then
 			cancel_close()
@@ -410,8 +427,7 @@ local function MessageRail(props: Props): Node
 		cancel_close = ui.after(CLOSE_MS, function()
 			cancel_close = nil
 			if not over_rail and not over_panel then
-				open:set(false)
-				hover:set(0)
+				close()
 			end
 		end)
 	end
@@ -539,6 +555,7 @@ local function MessageRail(props: Props): Node
 			pt = ui.raw(5, "the mockup's row inset"),
 			rounded = ui.raw(8, "the mockup's row corner"),
 			cursor = "pointer",
+			focus_on_press = false,
 			bg = function(): string
 				return if hover:get() == ix() then "$hover" else "#00000000"
 			end,
@@ -579,9 +596,37 @@ local function MessageRail(props: Props): Node
 			p = ui.raw(PANEL_PAD, "the mockup's panel inset"),
 			rounded = "$radius.xl",
 			pointer_events = "auto",
+			ref = panel_ref,
+			focusable = true,
 			on_hover = function(inside: boolean)
 				over_panel = inside
 				settle_open()
+				local el = panel_ref:peek()
+				if inside and not keyed and el and el:focus { scroll = false } then
+					keyed = true
+				end
+			end,
+			on_blur = function()
+				keyed = false
+			end,
+			on_key = function(e: any): boolean
+				local count = n:peek()
+				local now = hover:peek()
+				if e.key == "ArrowDown" or e.key == "ArrowUp" then
+					local step = if e.key == "ArrowDown" then 1 else -1
+					local next = if now > 0 then math.clamp(now + step, 1, count) else lit:peek().first
+					hover:set(next)
+					reveal(next, false)
+					return true
+				elseif e.key == "Enter" and now > 0 then
+					go(now)
+					return true
+				elseif e.key == "Escape" then
+					over_rail, over_panel = false, false
+					close()
+					return true
+				end
+				return false
 			end,
 		}, "menu")
 		table.insert(shell, ui.row {
