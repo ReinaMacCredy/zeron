@@ -848,6 +848,7 @@ mod tests {
             id: "e1".into(),
             role: zeron_doc::MessageRole::Assistant,
             parts: vec![zeron_doc::MessagePart::Tool {
+                chats: Vec::new(),
                 id: "p1".into(),
                 call: zeron_proto::ToolCall::Mcp {
                     server: "zeron".into(),
@@ -1144,3 +1145,4 @@ mod tests {
         assert!(live_page("http://localhost:5391/", " ", 400.0).is_err());
     }
 }
+

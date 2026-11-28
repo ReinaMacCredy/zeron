@@ -72,7 +72,7 @@ pub use session::{
     RoomState, SendOutcome, SendRequest, SessionHandle, SessionSnapshot, SkillFile, SnapshotDelta,
     SnapshotWatch, TranscriptLoad,
 };
-pub use subagents::{SubagentInfo, SubagentSink, SubagentState, SubagentWatch};
+pub use subagents::{SubagentInfo, SubagentOrigin, SubagentSink, SubagentState, SubagentWatch};
 pub use terminal::{TerminalInfo, TerminalLink, TerminalReplies, TerminalSink, TerminalUpdate};
 pub use workspace::{
     ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, OutlineRow, ProjectRef, ProjectView,

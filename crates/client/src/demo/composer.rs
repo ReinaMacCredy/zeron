@@ -389,6 +389,7 @@ pub(super) fn subagent_transcript(doc_id: &str) -> Vec<zeron_doc::SessionMessage
 pub(super) fn background_session(chat_id: &str) -> Option<Session> {
     if chat_id == "chat-blog" {
         return Some(Session {
+            blocked_on_wait: false,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: super::fixtures::STUDIO.into(),
@@ -408,6 +409,7 @@ pub(super) fn background_session(chat_id: &str) -> Option<Session> {
         });
     }
     (chat_id == "chat-home").then(|| Session {
+        blocked_on_wait: false,
         last_completed_turn: None,
         chat_id: chat_id.into(),
         device_id: super::fixtures::MAC.into(),
@@ -559,3 +561,6 @@ pub(super) fn instance_models(method: &str, params: &Value) -> Option<crate::err
     ))
     .unwrap_or_default()))
 }
+
+
+

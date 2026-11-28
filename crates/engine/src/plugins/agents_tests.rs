@@ -78,7 +78,7 @@ pub(crate) fn session(chat: &str, status: SessionStatus, outcome: Option<DoneSta
         compact_hold: None,
         running_subagent_models: Vec::new(),
         compact_plan: None,
-        last_turn_outcome: outcome.map(|status| NativeTurnOutcome { status, finished_at: Utc::now() }),
+        last_turn_outcome: outcome.map(|status| NativeTurnOutcome { status, finished_at: Utc::now(), resumes: false }),
         terminal_activity: None,
         last_completed_turn: None,
         chat_id: chat.into(),
@@ -89,6 +89,7 @@ pub(crate) fn session(chat: &str, status: SessionStatus, outcome: Option<DoneSta
         running_subagents: 0,
         background_tasks: Vec::new(),
         waiting: None,
+        blocked_on_wait: false,
     }
 }
 
@@ -1325,3 +1326,4 @@ async fn with_nobody_listening_the_pre_run_hook_reads_nothing_and_waits_for_no_o
     f.answer("p", Ok(json!({ "account": "a2" })), Duration::ZERO);
     assert_eq!(f.agents.preparing(HarnessId::ClaudeCode, "c1").await.as_deref(), Some("a2"));
 }
+

@@ -26,6 +26,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// What's working alongside: subagents, side chats, terminals.
     private let strip = CompanionStrip()
     private var companionsItem: UIBarButtonItem!
+    /// The session's ⋯ menu as its own button (horizontal bars).
+    private var menuItem: UIBarButtonItem!
     private var companionTokens: [AnyObject] = []
     /// Shown beside another session (the inspector holds a side chat): it
     /// isn't the split's current session.
@@ -63,13 +65,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.titleView = titleView
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: sessionMenu())
-        navigationItem.rightBarButtonItem?.accessibilityIdentifier = "session-menu"
+        menuItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: sessionMenu(title: "", subtitle: ""))
+        menuItem.accessibilityIdentifier = "session-menu"
         companionsItem = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), primaryAction: UIAction { [weak self] _ in
             self?.showCompanions(section: nil)
         })
         companionsItem.accessibilityLabel = "Agents, side chats and terminals"
         companionsItem.accessibilityIdentifier = "session-companions"
+        // How it reads if the bar runs out of room and folds it into ⋯.
+        companionsItem.menuRepresentation = UIAction(title: "Agents, Side Chats & Terminals", image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
+            self?.showCompanions(section: nil)
+        }
         // The session has its own composer, so the tab bar's voice control
         // steps aside with the accessory; the call stays a tap away up here.
         let voiceBar = VoiceBarItem(app: app, host: self)
@@ -77,20 +83,17 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         // A custom view reads as horizontal-only; on iPhone Duo it joins ⋯ in
         // the vertical bar.
         #if compiler(>=6.4)
-        if #available(iOS 27.1, *) { voiceBar.item.axisBehavior = .verticalPreferred }
-        #endif
-        let menu = navigationItem.rightBarButtonItem!
-        let companions = companionsItem!
-        let syncVoice = { [weak self, weak voiceBar] in
-            guard let self, let voiceBar else { return }
-            let items = voiceBar.visible ? [menu, companions, voiceBar.item] : [menu, companions]
-            if self.navigationItem.rightBarButtonItems?.count != items.count {
-                self.navigationItem.setRightBarButtonItems(items, animated: self.view.window != nil)
+        if #available(iOS 27.1, *) {
+            voiceBar.item.axisBehavior = .verticalPreferred
+            // Folding or turning the Duo moves the bar between the edge and the top.
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: SessionViewController, _) in
+                self.syncBarItems()
             }
         }
-        voiceToken = app.voice.observe(syncVoice)
-        hostsToken = app.observe(syncVoice)
-        syncVoice()
+        #endif
+        voiceToken = app.voice.observe { [weak self] in self?.syncBarItems() }
+        hostsToken = app.observe { [weak self] in self?.syncBarItems() }
+        syncBarItems()
 
         list.frame = view.bounds
         list.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -336,6 +339,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         companionTokens = [
             app.observeSession(chatId) { [weak self] in self?.scheduleCompanionSync() },
             app.observe { [weak self] in self?.scheduleCompanionSync() },
+            // The transcript's rows that name other chats (a delegated
+            // chat's start line: Working, Needs you) read them again.
+            app.observeWorkspace { [weak self] in self?.engine.workspaceChanged() },
             app.terminals.observe { [weak self] chat in
                 guard let self, chat == self.chatId else { return }
                 self.scheduleCompanionSync()
@@ -389,6 +395,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         var state = CompanionStrip.State()
         state.agents = agents.count
         state.runningAgents = agents.filter { $0.state == .running }.count
+        // A delegated child's ask shows on its row, not here: the chip and
+        // badge say one needs you.
+        state.askingAgents = agents.filter { $0.asks && $0.state == .running }.count
         state.sideChats = sides
         state.terminals = tabs.count
         state.liveTerminals = tabs.filter(\.isLive).count
@@ -398,7 +407,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             if wasEmpty != state.isEmpty { render(animated: animated) }
         }
         // Violet like the working glyphs: a running agent isn't an alert.
-        companionsItem.badge = state.runningAgents > 0 ? {
+        // One that needs you is: amber, with how many ask.
+        companionsItem.badge = state.askingAgents > 0 ? {
+            var badge = UIBarButtonItem.Badge.count(state.askingAgents)
+            badge.backgroundColor = Palette.warning
+            // (Dark's amber is a bright yellow: black reads on it.)
+            badge.foregroundColor = Palette.dual(.white, .black)
+            return badge
+        }() : state.runningAgents > 0 ? {
             var badge = UIBarButtonItem.Badge.count(state.runningAgents)
             badge.backgroundColor = Palette.accent
             badge.foregroundColor = .white
@@ -407,7 +423,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if parentId != nil, navigationItem.subtitle == nil {
             let parent = parentId.flatMap { app.row($0)?.title } ?? ""
             navigationItem.titleView = nil
-            navigationItem.title = "Side chat"
+            navigationItem.title = app.row(chatId)?.delegated == true ? "Subagent" : "Side chat"
             navigationItem.subtitle = parent
         }
     }
@@ -446,6 +462,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             sheet.detents = [.medium(), .large()]
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            #if DEBUG
+            // Screenshots: `-companions-large` opens it at full height.
+            if ProcessInfo.processInfo.arguments.contains("-companions-large") { sheet.selectedDetentIdentifier = .large }
+            #endif
         }
         hub.open = { [weak self, weak nav] vc in
             nav?.dismiss(animated: true)
@@ -616,7 +636,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         func value(_ flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         }
-        if args.contains("-companions") {
+        if args.contains("-companions") || args.contains("-companions-large") {
             showCompanions(section: nil)
         } else if args.contains("-terminal") {
             let vc = TerminalViewController(app: app, chatId: chatId, tab: nil)
@@ -1219,6 +1239,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             Toast.show(error, in: view.window)
             DispatchQueue.main.async { self.source.clearQueueError() }
         }
+        if c.title != old.title || c.subtitle != old.subtitle {
+            menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
+        }
         titleView.set(title: c.title, subtitle: c.subtitle)
         list.uploadProgress = c.uploadProgress
         renderEmptyNotice(c.emptyNotice)
@@ -1414,46 +1437,90 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         return sheet
     }
 
-    private func sessionMenu() -> UIMenu {
-        UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
-            guard let self else { return done([]) }
-            let vm = self.app.session(self.chatId)
-            let pinned = vm?.pinned ?? false
-            let isSide = self.parentId != nil
-            let companions = UIMenu(options: .displayInline, children: [
-                UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { _ in
-                    guard let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
-                    self.openSideChat(id)
-                },
-                UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
-            ])
-            let stop = self.still.receiving
-                ? [UIAction(title: "Stop Computer Use", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { _ in self.confirmComputerStop() }]
-                : []
-            let items: [UIMenuElement?] = [
-                companions,
-                UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(self.chatId, !pinned) },
-                UIAction(title: "Session Info", image: UIImage(systemName: "info.circle")) { _ in self.openInfo() },
-                UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openAgentTerminal(nil) },
-                UIAction(title: "Project Actions", image: UIImage(systemName: "play.rectangle")) { _ in self.openProjectActions() },
-                UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.string = self.engine.frame().plainText()
-                },
-                self.source.agentsAction { [weak self] id in self?.router?.openSession(id) },
-                self.source.reviewAction(),
-                self.sidechatAction(),
-                self.source.handoffMenu { [weak self] id in self?.router?.openSession(id) },
-                self.compactAction(),
-                UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in
-                    self.app.archive(self.chatId)
-                    self.leave()
-                },
-                UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
-                    self.confirmDelete(app: self.app, self.chatId) { self.leave() }
-                },
-            ]
-            done(stop + items.compactMap { $0 })
+    /// Whether the bar is the vertical strip at the screen's edge (iPhone Duo).
+    private var onVerticalBar: Bool {
+        #if compiler(>=6.4)
+        if #available(iOS 27.1, *) { return traitCollection.verticalBarEdge != .unspecified }
+        #endif
+        return false
+    }
+
+    /// ⋯, companions and voice (once a host can run it). On the vertical
+    /// bar a short strip (the keyboard up) folds what doesn't fit into a
+    /// system ⋯ of its own, which sat under ours: there the session menu is
+    /// that ⋯'s content instead, so there's one ⋯ and whatever folds into it
+    /// lists by name.
+    private func syncBarItems() {
+        guard let voiceBar else { return }
+        let vertical = onVerticalBar
+        var items: [UIBarButtonItem] = vertical ? [companionsItem] : [menuItem, companionsItem]
+        if voiceBar.visible { items.append(voiceBar.item) }
+        if vertical != (navigationItem.additionalOverflowItems != nil) {
+            navigationItem.additionalOverflowItems = vertical ? UIDeferredMenuElement.uncached { [weak self] done in
+                guard let self else { return done([]) }
+                done(self.sessionMenuItems(header: Self.menuHeader(title: self.shown.title, subtitle: self.shown.subtitle)))
+            } : nil
+        }
+        let current = navigationItem.rightBarButtonItems ?? []
+        guard current.count != items.count || !zip(current, items).allSatisfy({ $0 === $1 }) else { return }
+        navigationItem.setRightBarButtonItems(items, animated: view.window != nil)
+    }
+
+    /// Headed by the session's title over "project @ device".
+    private func sessionMenu(title: String, subtitle: String) -> UIMenu {
+        UIMenu(title: Self.menuHeader(title: title, subtitle: subtitle), children: [UIDeferredMenuElement.uncached { [weak self] done in
+            done(self?.sessionMenuItems(header: nil) ?? [])
         }])
+    }
+
+    /// The header wraps: title, then where it runs, on its own line (a
+    /// menu's subtitle isn't drawn in the header).
+    private static func menuHeader(title: String, subtitle: String) -> String {
+        subtitle.isEmpty ? title : "\(title)\n\(subtitle)"
+    }
+
+    /// The menu's actions. With a `header` (the system ⋯ on the vertical
+    /// bar, which lists them directly) it titles the first section, so it
+    /// still heads the menu.
+    private func sessionMenuItems(header: String?) -> [UIMenuElement] {
+        let vm = self.app.session(self.chatId)
+        let pinned = vm?.pinned ?? false
+        let isSide = self.parentId != nil
+        let companions = UIMenu(options: .displayInline, children: [
+            UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { _ in
+                guard let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
+                self.openSideChat(id)
+            },
+            UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
+        ])
+        let stop = self.still.receiving
+            ? [UIAction(title: "Stop Computer Use", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { _ in self.confirmComputerStop() }]
+            : []
+        let items: [UIMenuElement?] = [
+            companions,
+            UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(self.chatId, !pinned) },
+            UIAction(title: "Session Info", image: UIImage(systemName: "info.circle")) { _ in self.openInfo() },
+            UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openAgentTerminal(nil) },
+            UIAction(title: "Project Actions", image: UIImage(systemName: "play.rectangle")) { _ in self.openProjectActions() },
+            UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = self.engine.frame().plainText()
+            },
+            self.source.agentsAction { [weak self] id in self?.router?.openSession(id) },
+            self.source.reviewAction(),
+            self.sidechatAction(),
+            self.source.handoffMenu { [weak self] id in self?.router?.openSession(id) },
+            self.compactAction(),
+            UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in
+                self.app.archive(self.chatId)
+                self.leave()
+            },
+            UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
+                self.confirmDelete(app: self.app, self.chatId) { self.leave() }
+            },
+        ]
+        let all: [UIMenuElement] = stop + items.compactMap { $0 }
+        guard let header else { return all }
+        return [UIMenu(title: header, options: .displayInline, children: all)]
     }
 
     private func fork() {

@@ -373,8 +373,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let a = t.clone();
     host.async_action("tasks.create", move |args| {
         let a = a.clone();
-        async move {
-            crate::plugins::preview::refuse("tasks.create")?;
+        { let allowed = crate::plugins::preview::refuse("tasks.create"); async move {
+            allowed?;
             let title = args.field("title").map(text).unwrap_or_default();
             if title.trim().is_empty() {
                 return Err("empty".to_string());
@@ -383,20 +383,20 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             let order = top_order_key(&a.list.borrow(), &id[..12.min(id.len())]);
             mutate(create_params(&args, &id, order)).await?;
             Ok(Value::from(id.as_str()))
-        }
+        } }
     });
-    host.async_action("tasks.update", |args| async move {
-        crate::plugins::preview::refuse("tasks.update")?;
+    host.async_action("tasks.update", |args| { let allowed = crate::plugins::preview::refuse("tasks.update"); async move {
+        allowed?;
         let id = args.field("id").map(text).unwrap_or_default();
         mutate(json!({ "op": "updateTask", "taskId": id, "patch": patch_of(&args) })).await
-    });
-    host.async_action("tasks.delete", |args| async move {
-        crate::plugins::preview::refuse("tasks.delete")?;
+    } });
+    host.async_action("tasks.delete", |args| { let allowed = crate::plugins::preview::refuse("tasks.delete"); async move {
+        allowed?;
         let id = args.field("id").map(text).unwrap_or_default();
         mutate(json!({ "op": "deleteTask", "taskId": id })).await
-    });
-    host.async_action("tasks.assign", |args| async move {
-        crate::plugins::preview::refuse("tasks.assign")?;
+    } });
+    host.async_action("tasks.assign", |args| { let allowed = crate::plugins::preview::refuse("tasks.assign"); async move {
+        allowed?;
         let id = args.field("id").map(text).unwrap_or_default();
         let chat = args.field("chat").map(text).unwrap_or_default();
         if chat.is_empty() {
@@ -404,9 +404,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         let send = args.field("send").is_some_and(Value::truthy);
         mutate(json!({ "op": "assignTask", "taskId": id, "chatId": chat, "send": send })).await
-    });
-    host.async_action("tasks.start", |args| async move {
-        crate::plugins::preview::refuse("tasks.start")?;
+    } });
+    host.async_action("tasks.start", |args| { let allowed = crate::plugins::preview::refuse("tasks.start"); async move {
+        allowed?;
         let id = args.field("id").map(text).unwrap_or_default();
         let picks = args.field("picks").cloned().unwrap_or(Value::Nil);
         let config = crate::chat::draft_config(&picks);
@@ -427,7 +427,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         mutate(params).await?;
         Ok(Value::from(chat.as_str()))
-    });
+    } });
     host.async_action("tasks.today", |args| async move {
         let since = args.field("since").and_then(Value::as_f64).unwrap_or(0.0) as i64;
         let answer = engine::get().call("GetTodayRuns", json!({ "sinceMs": since })).await?;
@@ -437,12 +437,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let path = args.field("path").map(text).unwrap_or_default();
         crate::files::attachment_here(&path).await
     });
-    host.async_action("tasks.upload_image", |args| async move {
-        crate::plugins::preview::refuse("tasks.upload_image")?;
+    host.async_action("tasks.upload_image", |args| { let allowed = crate::plugins::preview::refuse("tasks.upload_image"); async move {
+        allowed?;
         let path = args.field("path").map(text).unwrap_or_default();
         let name = std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("image").to_string();
         crate::chat::upload(&path, &name, None).await.map(|p| Value::from(p.as_str())).map_err(String::from)
-    });
+    } });
 }
 
 #[cfg(test)]

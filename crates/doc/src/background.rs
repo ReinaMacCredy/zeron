@@ -160,6 +160,7 @@ mod tests {
 
     fn tool(id: &str, call: ToolCall, status: Option<SubagentStatus>) -> MessagePart {
         MessagePart::Tool {
+            chats: Vec::new(),
             id: id.into(),
             call,
             is_error: false,
@@ -318,3 +319,4 @@ mod tests {
         assert_eq!(agent_runs(&transcript, 0).len(), 1);
     }
 }
+

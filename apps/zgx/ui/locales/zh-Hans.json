@@ -913,6 +913,22 @@
       "display_failed": "无法显示此内容",
       "image_failed": "无法显示这张图片",
       "visual_failed": "无法显示这个可视化",
+      "delegated": {
+        "stopped": "已停止",
+        "open_chat": "打开 {title}",
+        "delegating": "{n, plural, other {正在委派给 # 个子代理}}",
+        "delegated": "{n, plural, other {已委派给 # 个子代理}}",
+        "starting": "{n, plural, other {正在启动 # 个对话}}",
+        "started": "{n, plural, other {已启动 # 个对话}}",
+        "messaging": "{n, plural, other {正在向 # 个对话发送消息}}",
+        "messaged": "{n, plural, other {已向 # 个对话发送消息}}",
+        "running": "{n, plural, other {# 个运行中}}",
+        "need_you": "{n, plural, other {# 个需要你处理}}",
+        "needs_approval": "需要批准",
+        "asks": "有问题",
+        "failed": "失败",
+        "untitled": "子代理"
+      },
       "forked_from": "分叉自 {title}",
       "continued_from": "接续自 {title}",
       "context_handoff": "上下文交接",
@@ -922,6 +938,10 @@
       "several_messages": "多条消息",
       "two_names": "{first}和{final}",
       "n_messages": "{n} 条消息",
+      "mention": "提及",
+      "attach": "附加",
+      "mention_hint": "在草稿中提及所选内容",
+      "attach_hint": "将所选内容附加到消息",
       "edit_message": "编辑消息",
       "rewind_here": "回退到这里",
       "fork_here": "从这里分叉",
@@ -1111,8 +1131,11 @@
     },
     "model_picker": {
       "starred": "已加星标",
+      "star": "加星标",
+      "unstar": "移除星标",
       "fast_mode": "快速模式",
       "default": "默认",
+      "reasoning": "推理强度",
       "account": "账号",
       "account_of": "{name} 账户",
       "no_account": "无",
@@ -1966,6 +1989,11 @@
         "off": "退出时，Zeron 会在对话完成后停止。",
         "terms": "后台 退出 关闭 引擎 智能体 运行 停止 内存 电池 background quit close engine agents"
       },
+      "async_delegation": {
+        "label": "在后台委派",
+        "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
+        "terms": "子代理, 编排, 等待, 异步"
+      },
       "description": "语言、切换、隐私、工作树和提交。"
     },
     "engine": {
@@ -2165,7 +2193,9 @@
         "helper_on": "动画直接跳到最终状态。",
         "helper_off": "即使系统要求减少动态效果，动画也会播放。",
         "label": "减弱动态效果",
-        "terms": "动画 辅助功能 动态 淡入淡出 animation accessibility movement fade spring"
+        "terms": "动画 辅助功能 动态 淡入淡出 animation accessibility movement fade spring",
+        "system_on": "电脑的“减弱动态效果”开启时启用：移动立即完成，淡入淡出时间缩短。",
+        "description": "移动立即完成，淡入淡出时间缩短。电脑的“减弱动态效果”开启时始终启用。"
       },
       "accented": {
         "label": "全局强调色",
@@ -2182,7 +2212,8 @@
         "helper_opaque": "纯色表面",
         "kind_frosted": "磨砂",
         "kind_opaque": "不透明",
-        "terms": "玻璃 半透明 不透明 透明 模糊 材质 glass translucent opaque transparency blur vibrancy material"
+        "terms": "玻璃 半透明 不透明 透明 模糊 材质 glass translucent opaque transparency blur vibrancy material",
+        "description": "透过窗口显示桌面。关闭时窗口不透明。"
       },
       "font_default": "默认（{name}）",
       "font_search": "搜索字体",
@@ -2414,6 +2445,16 @@
       "capture_section": "截取",
       "quick_section": "快速记录到任务",
       "permissions": "macOS 权限",
+      "permissions_description": "macOS 会向打开 Zeron 的 App 请求这些权限：可能是 Zeron 本身，也可能是启动它的终端或编辑器。请在“系统设置”→“隐私与安全性”中为该 App 授权，然后退出并重新打开一次。",
+      "ready": "已就绪",
+      "required": "必需",
+      "set_up": "设置",
+      "press": "按下快捷键",
+      "press_now": "按下快捷键…",
+      "change_shortcut": "更改快捷键，当前为 {keys}",
+      "open_system_settings": "打开系统设置",
+      "changed": "更改了权限？返回 Zeron 后再次检查。",
+      "check_again": "再次检查",
       "intro": {
         "title": "拍一张 Appshot，把另一个应用的窗口给智能体看",
         "body": "在任意应用处于最前方时按下快捷键。{app} 会把该窗口截取为图片，切回前台，并把截图附加到会话输入框；在你发送消息之前，截图只保存在这台设备上。",
@@ -2457,6 +2498,12 @@
         "terms": "提示音 快门 chime shutter",
         "description": "截取窗口时播放简短的快门声。"
       },
+      "shortcut": {
+        "label": "全局快捷键",
+        "terms": "快捷键 按键 hotkey keys",
+        "ready": "其他应用处于前台时也可使用此快捷键。",
+        "unavailable": "此快捷键不可用。请选择其他组合键。"
+      },
       "preview": "试听",
       "preview_label": "试听截取声音",
       "input": {
@@ -2467,12 +2514,14 @@
       "capture": {
         "label": "屏幕录制",
         "terms": "屏幕录制 窗口截取 权限 screen recording window capture permission",
-        "description": "让 {app} 截取最前方窗口的图像。只在你按下组合键的那一刻截取你选中的那个窗口。"
+        "description": "让 {app} 截取最前方窗口的图像。只在你按下组合键的那一刻截取你选中的那个窗口。",
+        "allow": "允许截取窗口"
       },
       "text": {
         "label": "辅助功能",
         "terms": "辅助功能 应用文本 权限 accessibility application text permission",
-        "description": "可选。让 {app} 读取被截取窗口中可见和屏幕外的文本，使智能体获得的不只是像素。不启用也可以截图。"
+        "description": "可选。让 {app} 读取被截取窗口中可见和屏幕外的文本，使智能体获得的不只是像素。不启用也可以截图。",
+        "allow": "启用文本截取"
       },
       "badge": {
         "granted": "已授权",
@@ -3376,6 +3425,7 @@
         "description": "在浏览器的 ⋯ 菜单中加入“检查页面”，对此后打开的页面生效。",
         "terms": "开发者工具 网页检查器 检查元素 控制台 devtools"
       },
+      "page_title": "浏览",
       "links_and_search": "链接与搜索",
       "zoom": "缩放"
     },
@@ -3932,7 +3982,7 @@
     },
     "voice": {
       "title": "语音",
-      "terms": "语音 听写 麦克风 模型 parakeet speech dictation microphone",
+      "terms": "语音 听写 麦克风 模型 speech dictation microphone model parakeet cohere",
       "description": "对着输入框说话。转写在本设备上完成,音频不会被保存或发送。",
       "couldnt": "语音无法完成此操作",
       "microphone": "麦克风",
@@ -3961,14 +4011,35 @@
         "section": "听写",
         "label": "听写",
         "description": "按住麦克风说话,松开即可。发送前可以编辑文字。",
-        "needs_download": "开启后将下载 {total} MB 的语音模型。",
+        "needs_download": "开启后将下载 {total} 的语音模型。",
         "downloading": "正在下载 · {done} / {total} MB。关闭以取消。"
       },
       "shortcut": {
         "label": "快捷键",
         "description": "按住说话,松开转写。"
       },
+      "keep": {
+        "label": "保持模型就绪",
+        "description": "就绪时，{name} 占用 {memory} 内存。释放后，会在你开始说话时重新加载。",
+        "instant": "立即释放",
+        "s15": "15 秒",
+        "m1": "1 分钟",
+        "m5": "5 分钟",
+        "m15": "15 分钟",
+        "h1": "1 小时",
+        "always": "始终"
+      },
       "model": {
+        "title": "语音模型",
+        "about": "{size} · {n} 种语言",
+        "unsupported": "这台电脑的处理器无法运行语音模型（需要 AVX2）。",
+        "downloading": "正在下载 · {done} / {total}",
+        "about_slow": "{size} · {n} 种语言 · 在这台电脑上较慢",
+        "mb": "{n} MB",
+        "gb": "{n} GB",
+        "download": "下载",
+        "use": "使用",
+        "in_use": "使用中",
         "label": "语音模型",
         "description": "Parakeet v3 · {total} MB",
         "remove": "移除"
@@ -4213,6 +4284,7 @@
         "reconnecting": "正在重新连接…"
       },
       "update_notice": "更新通知",
+      "star": "在 GitHub 上加星标",
       "copied": "已拷贝{what}",
       "menu": {
         "sections": "分区",
@@ -4599,7 +4671,11 @@
       },
       "stop_waiting": "停止等待",
       "stop_waiting_failed": "无法停止等待",
-      "wake_failed": "无法唤醒此会话"
+      "wake_failed": "无法唤醒此会话",
+      "waiting_more": "{first} 等另外 {n} 个",
+      "waiting_on_chat": "另一个对话",
+      "stop_delegated": "停止子代理",
+      "stop_delegated_failed": "无法停止子代理"
     },
     "rail": {
       "label": "应用侧栏",
@@ -5121,6 +5197,8 @@
       "hold": "按住听写",
       "hold_hint": "说话时请按住麦克风或快捷键。",
       "no_speech": "未识别到语音。草稿未更改。",
+      "late": "仍在转写",
+      "late_body": "文字转写完成后会插入草稿。按 Esc 停止。",
       "transcribing": "正在转写…",
       "starting": "正在启动…"
     },
@@ -5215,6 +5293,14 @@
       "setup_summary": "已设置 Cloud 机器",
       "woke_summary": "已唤醒 Cloud 机器",
       "unreachable": "已中断——无法连接到{host}"
+    },
+    "delegates": {
+      "allow": "允许一次",
+      "deny": "拒绝",
+      "answer": "在其对话中回答",
+      "other": "其他",
+      "failed": "无法回复该子代理",
+      "stop_failed": "无法停止该子代理"
     },
     "completions": {
       "search_failed": "文件搜索失败",
@@ -5713,6 +5799,7 @@
       "out_of_date": "Zeron 引擎版本过旧",
       "restart_tip": "Zeron 已在后台更新。重新启动引擎会结束其中正在运行的任务。",
       "theirs_tip": "引擎是在此 App 外启动的：请在那里重新启动以更新。",
+      "short": "引擎已过期",
       "old": "此版本 Zeron 需要更新的引擎",
       "old_tip": "引擎版本低于此版本的要求。打开“关于与更新”即可回到稳定版。",
       "short_old": "需要更新的引擎"

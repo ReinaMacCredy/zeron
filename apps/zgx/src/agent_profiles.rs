@@ -67,7 +67,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let p = profiles.clone();
     host.async_action("profiles.save", move |args| {
         let p = p.clone();
+        let allowed = crate::plugins::preview::refuse("profiles.save");
         async move {
+            allowed?;
             let id = args.field("id").map(text).filter(|s| !s.is_empty());
             let draft = draft_of(args.field("draft").unwrap_or(&Value::Nil))?;
             p.write("UpsertAgentProfile", json!({ "profileId": id, "profile": draft })).await
@@ -76,7 +78,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let p = profiles.clone();
     host.async_action("profiles.absorb", move |args| {
         let p = p.clone();
+        let allowed = crate::plugins::preview::refuse("profiles.save");
         async move {
+            allowed?;
             let id = args.field("id").map(text).unwrap_or_default();
             let profile = find(&id).ok_or("Agent profile not found")?;
             let config = current_config(args.field("current").unwrap_or(&Value::Nil)).ok_or("failed")?;
@@ -87,7 +91,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let p = profiles.clone();
     host.async_action("profiles.remove", move |args| {
         let p = p.clone();
+        let allowed = crate::plugins::preview::refuse("profiles.save");
         async move {
+            allowed?;
             let id = args.field("id").map(text).unwrap_or_default();
             p.write("DeleteAgentProfile", json!({ "profileId": id })).await
         }
@@ -95,7 +101,9 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let p = profiles.clone();
     host.async_action("profiles.reorder", move |args| {
         let p = p.clone();
+        let allowed = crate::plugins::preview::refuse("profiles.save");
         async move {
+            allowed?;
             let ids: Vec<String> = args.field("ids").map(Value::list).unwrap_or_default().iter().map(text).collect();
             p.write("ReorderAgentProfiles", json!({ "profileIds": ids })).await
         }
@@ -203,7 +211,6 @@ impl Profiles {
     }
 
     async fn write(self: &Rc<Self>, method: &str, params: Json) -> Result<Value, String> {
-        crate::plugins::preview::refuse("profiles.save")?;
         let snapshot = engine::get().call(method, params).await?;
         self.took(snapshot)?;
         Ok(Value::Nil)

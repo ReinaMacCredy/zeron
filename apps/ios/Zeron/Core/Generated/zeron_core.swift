@@ -6235,8 +6235,9 @@ public func FfiConverterTypePullRequestPage_lower(_ value: PullRequestPage) -> U
 public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     /**
-     * The subagents this session's agent spawned, in transcript order
-     * (pull after `SessionChanged`).
+     * This session's subagents: those its agent spawned, in transcript
+     * order, then the chats it delegated to, oldest first (pull after
+     * `SessionChanged` or `WorkspaceChanged`).
      */
     func subagents()  -> [SubagentRow]
     
@@ -6464,8 +6465,9 @@ open class SessionHandle: SessionHandleProtocol, @unchecked Sendable {
 
     
     /**
-     * The subagents this session's agent spawned, in transcript order
-     * (pull after `SessionChanged`).
+     * This session's subagents: those its agent spawned, in transcript
+     * order, then the chats it delegated to, oldest first (pull after
+     * `SessionChanged` or `WorkspaceChanged`).
      */
 open func subagents() -> [SubagentRow]  {
     return try!  FfiConverterSequenceTypeSubagentRow.lift(try! rustCall() {
@@ -8171,6 +8173,14 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
      */
     func visual(id: String)  -> VisualSession?
     
+    /**
+     * The workspace changed (`WorkspaceChanged`): the followed session's
+     * rows that name other chats read them again. A delegated chat's start
+     * line says how that chat stands, which changes with the chat, not with
+     * this session. Rows whose chats didn't change are kept.
+     */
+    func workspaceChanged() 
+    
 }
 /**
  * One transcript's layout engine.
@@ -8400,6 +8410,20 @@ open func visual(id: String) -> VisualSession?  {
         FfiConverterString.lower(id),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The workspace changed (`WorkspaceChanged`): the followed session's
+     * rows that name other chats read them again. A delegated chat's start
+     * line says how that chat stands, which changes with the chat, not with
+     * this session. Rows whose chats didn't change are kept.
+     */
+open func workspaceChanged()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_transcriptview_workspace_changed(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
 }
     
 
@@ -22628,13 +22652,33 @@ public func FfiConverterTypeStyleDesc_lower(_ value: StyleDesc) -> RustBuffer {
 
 
 /**
- * One subagent a session's agent spawned.
+ * One subagent of a session: one its agent spawned in its own runtime, or a
+ * chat it delegated to (`chat_id`), on any device and provider, opened,
+ * stopped and answered as any chat is.
  */
 public struct SubagentRow: Equatable, Hashable {
     /**
-     * The spawn's tool part id.
+     * The spawn's tool part id; a delegated chat's id.
      */
     public var id: String
+    /**
+     * A delegated chat: its id (open it with `open_session`; it stops and
+     * answers through its own handle).
+     */
+    public var chatId: String?
+    /**
+     * A delegated chat's device, when it isn't the parent's.
+     */
+    public var deviceName: String?
+    /**
+     * A delegated chat's wire harness (`codex`), for its mark.
+     */
+    public var harness: String?
+    /**
+     * A delegated chat asks the person something (its own handle's
+     * `open_input`).
+     */
+    public var asks: Bool
     /**
      * The child's transcript doc (`None` until the host binds one).
      */
@@ -22653,8 +22697,22 @@ public struct SubagentRow: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * The spawn's tool part id.
+         * The spawn's tool part id; a delegated chat's id.
          */id: String, 
+        /**
+         * A delegated chat: its id (open it with `open_session`; it stops and
+         * answers through its own handle).
+         */chatId: String?, 
+        /**
+         * A delegated chat's device, when it isn't the parent's.
+         */deviceName: String?, 
+        /**
+         * A delegated chat's wire harness (`codex`), for its mark.
+         */harness: String?, 
+        /**
+         * A delegated chat asks the person something (its own handle's
+         * `open_input`).
+         */asks: Bool, 
         /**
          * The child's transcript doc (`None` until the host binds one).
          */docId: String?, title: String, model: String?, kind: String?, state: SubagentState, 
@@ -22662,6 +22720,10 @@ public struct SubagentRow: Equatable, Hashable {
          * Its latest output line while it works.
          */tail: String?, startedAtMs: Int64) {
         self.id = id
+        self.chatId = chatId
+        self.deviceName = deviceName
+        self.harness = harness
+        self.asks = asks
         self.docId = docId
         self.title = title
         self.model = model
@@ -22688,6 +22750,10 @@ public struct FfiConverterTypeSubagentRow: FfiConverterRustBuffer {
         return
             try SubagentRow(
                 id: FfiConverterString.read(from: &buf), 
+                chatId: FfiConverterOptionString.read(from: &buf), 
+                deviceName: FfiConverterOptionString.read(from: &buf), 
+                harness: FfiConverterOptionString.read(from: &buf), 
+                asks: FfiConverterBool.read(from: &buf), 
                 docId: FfiConverterOptionString.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
                 model: FfiConverterOptionString.read(from: &buf), 
@@ -22700,6 +22766,10 @@ public struct FfiConverterTypeSubagentRow: FfiConverterRustBuffer {
 
     public static func write(_ value: SubagentRow, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
+        FfiConverterOptionString.write(value.chatId, into: &buf)
+        FfiConverterOptionString.write(value.deviceName, into: &buf)
+        FfiConverterOptionString.write(value.harness, into: &buf)
+        FfiConverterBool.write(value.asks, into: &buf)
         FfiConverterOptionString.write(value.docId, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
         FfiConverterOptionString.write(value.model, into: &buf)
@@ -40799,6 +40869,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_visual() != 55147) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_workspace_changed() != 65214) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_orbrenderer_next_frame() != 6064) {

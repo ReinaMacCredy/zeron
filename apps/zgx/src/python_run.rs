@@ -492,7 +492,6 @@ fn keep_run(dir: &Path, key: &str, python: &Python, code: &str, chat: Option<&Pa
 }
 
 async fn start(arg: Value) -> Result<Value, String> {
-    crate::plugins::preview::refuse("python.run")?;
     let Some(Some(python)) = PYTHON.get() else { return Err("Python isn't available on this Mac".into()) };
     let code = arg.field("code").map(crate::auth::text).unwrap_or_default();
     if code.trim().is_empty() {
@@ -554,7 +553,7 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     });
     host.function("python.available", |_| Value::from(matches!(PYTHON.get(), Some(Some(_)))));
     host.function("python.result", |arg| result(&key_of(&arg)));
-    host.async_action("python.run", |arg| async move { start(arg).await });
+    host.async_action("python.run", |arg| { let allowed = crate::plugins::preview::refuse("python.run"); async move { allowed?; start(arg).await } });
     host.action("python.stop", |arg| {
         let key = key_of(&arg);
         RUNS.with(|r| {

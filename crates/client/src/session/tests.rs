@@ -293,6 +293,7 @@ fn park_on_background_agent(session: &SessionHandle, held_by_subagents: bool) {
         .unwrap()
         .registry_write(|doc| {
             doc.upsert_session(&zeron_proto::Session {
+                blocked_on_wait: false,
                 last_completed_turn: None,
                 running_subagents: 1,
                 running_subagent_models: Vec::new(),
@@ -493,3 +494,4 @@ fn terminals_and_project_actions_come_from_the_chats_host() {
         "a terminal belongs to its chat"
     );
 }
+

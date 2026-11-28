@@ -5,7 +5,7 @@ use chrono::Utc;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
-    ChildRoute, ConversationSourceContext, Delegation, DelegationStatus, DelegationWake, Device,
+    ChildKind, ChildRoute, ConversationSourceContext, Delegation, DelegationStatus, DelegationWake, Device,
     HarnessId, LimitOffer, LimitResume, LimitResumes, OfferChoice, ReasoningLevel, RouteTarget,
     SandboxLevel, Session, SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange,
     SidebarSettle, Space, WaitingKind, WaitingOn,
@@ -50,6 +50,34 @@ pub(crate) struct DemoChat {
     /// Put to sleep (the Activity view): until this far from now (ms; past,
     /// it has woken), put to sleep this long ago.
     pub sleep: Option<(i64, i64)>,
+    /// A child its parent's agent delegated to ([`ChildKind::Subagent`]).
+    pub subagent: bool,
+}
+
+/// What a parent waits on: its delegated children still at work (working,
+/// or asking the person).
+fn waiting_on_children(parent: &str, all: &[DemoChat], now: i64) -> Option<SessionWaiting> {
+    let open: Vec<&DemoChat> = all
+        .iter()
+        .filter(|c| c.subagent && c.parent == Some(parent))
+        .filter(|c| matches!(c.status, Some(SessionStatus::Working | SessionStatus::AwaitingInput)))
+        .collect();
+    let since = open.iter().map(|c| now - c.created_ago_ms).min()?;
+    Some(SessionWaiting {
+        since: ms(since),
+        on: open
+            .iter()
+            .map(|c| WaitingOn {
+                id: format!("task-{}", c.id),
+                kind: WaitingKind::SubagentChat,
+                label: c.title.into(),
+                child_chat_id: Some(c.id.into()),
+                device_id: Some(c.device.into()),
+                harness: Some(c.harness),
+                started_at: Some(ms(now - c.created_ago_ms)),
+            })
+            .collect(),
+    })
 }
 
 /// Each host's `settle_after_days` (`GetSidebarSettings`); the rest keep the default.
@@ -88,6 +116,7 @@ pub(crate) fn chats() -> Vec<DemoChat> {
         instance: None,
         waiting_on: None,
         sleep: None,
+        subagent: false,
     };
     vec![
         DemoChat {
@@ -264,6 +293,85 @@ pub(crate) fn chats() -> Vec<DemoChat> {
                 STUDIO,
                 "Draft the launch post",
                 "## Outline",
+            )
+        },
+        // Background delegation: a parent that handed work to four
+        // subagents and waits on the three still open: one on another device
+        // asking to run a command, one asking a question.
+        DemoChat {
+            last_ago_ms: 3 * MIN,
+            created_ago_ms: 20 * MIN,
+            status: Some(SessionStatus::Idle),
+            ..chat(
+                "chat-release",
+                Some("space-zeron"),
+                MAC,
+                "Release check",
+                "Four subagents are on it; I'll summarise when they report back.",
+            )
+        },
+        DemoChat {
+            parent: Some("chat-release"),
+            subagent: true,
+            harness: Codex,
+            model: "gpt-5.6-terra",
+            reasoning: High,
+            status: Some(SessionStatus::AwaitingInput),
+            last_ago_ms: MIN,
+            created_ago_ms: 4 * MIN,
+            ..chat(
+                "chat-release-audit",
+                Some("space-zeron-vps"),
+                VPS,
+                "Audit the parser",
+                "Codex wants to run a fuzz target.",
+            )
+        },
+        DemoChat {
+            parent: Some("chat-release"),
+            subagent: true,
+            model: "claude-haiku-5-5",
+            reasoning: Medium,
+            status: Some(SessionStatus::Working),
+            last_ago_ms: 20_000,
+            created_ago_ms: 4 * MIN - 1_000,
+            ..chat(
+                "chat-release-notes",
+                Some("space-zeron"),
+                MAC,
+                "Draft the release notes",
+                "Reading the commits since 0.3.19.",
+            )
+        },
+        DemoChat {
+            parent: Some("chat-release"),
+            subagent: true,
+            model: "claude-haiku-5-5",
+            reasoning: Medium,
+            status: Some(SessionStatus::AwaitingInput),
+            last_ago_ms: 40_000,
+            created_ago_ms: 4 * MIN - 1_500,
+            ..chat(
+                "chat-release-branch",
+                Some("space-zeron"),
+                MAC,
+                "Cut the release branch",
+                "Which branch should 0.3.21 be cut from?",
+            )
+        },
+        DemoChat {
+            parent: Some("chat-release"),
+            subagent: true,
+            model: "claude-haiku-5-5",
+            reasoning: Medium,
+            last_ago_ms: 2 * MIN,
+            created_ago_ms: 4 * MIN - 2_000,
+            ..chat(
+                "chat-release-bench",
+                Some("space-zeron"),
+                MAC,
+                "Time the benchmark",
+                "bench.py: 0.90s for 60 runs.",
             )
         },
         DemoChat {
@@ -945,6 +1053,7 @@ pub(crate) fn seed(
     for space in &spaces {
         doc.upsert_space(space)?;
     }
+    let all = chats();
     for mut demo in chats() {
         if computer_still && demo.id == "chat-computer" {
             demo.status = Some(SessionStatus::Working);
@@ -1002,7 +1111,7 @@ pub(crate) fn seed(
             room_gen: Some(2),
             sidechat_source_chat_id: demo.side_of.map(str::to_owned),
             created_by_chat_id: demo.parent.map(str::to_owned),
-            child_kind: None,
+            child_kind: demo.subagent.then_some(ChildKind::Subagent),
             forked_from_chat_id: None,
             previous_harnesses: demo.previous.to_vec(),
             delegation: demo
@@ -1061,14 +1170,14 @@ pub(crate) fn seed(
                 held_by_subagents: false,
                 compacting: demo.compacting,
                 background_tasks: Vec::new(),
-                waiting: demo.waiting_on.map(|command| SessionWaiting {
-                    since: ms(last),
-                    on: vec![WaitingOn {
-                        id: format!("bg-{}", demo.id),
-                        kind: WaitingKind::Process,
-                        label: command.into(),
-                    }],
-                }),
+                waiting: demo
+                    .waiting_on
+                    .map(|command| SessionWaiting {
+                        since: ms(last),
+                        on: vec![WaitingOn::runtime(format!("bg-{}", demo.id), WaitingKind::Process, command)],
+                    })
+                    .or_else(|| waiting_on_children(demo.id, &all, now)),
+                blocked_on_wait: false,
             })?;
         }
         if let Some((until_in, slept_ago)) = demo.sleep {
@@ -1201,3 +1310,4 @@ pub(crate) fn today_reply(device_id: &str, method: &str, now_ms: i64) -> Option<
         _ => None,
     }
 }
+

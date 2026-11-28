@@ -555,8 +555,53 @@ pub struct TranscriptView {
     watch: Mutex<Option<zeron_client::SnapshotWatch>>,
     /// A subagent's transcript being followed instead.
     subagent: Mutex<Option<crate::client_ffi::companions::SubagentFollow>>,
+    /// The followed session and its client, to read again when the
+    /// workspace changes (`workspace_changed`).
+    followed: Mutex<Option<(Arc<crate::client_ffi::CoreClient>, zeron_client::SessionHandle)>>,
     visuals: Arc<crate::visual::VisualHub>,
     client: Mutex<Option<zeron_client::Client>>,
+}
+
+/// A session snapshot as layout input, with the workspace as it stands (for
+/// the chats its rows name: agent messages' senders, delegated chats' state).
+fn session_input(
+    snap: &zeron_client::SessionSnapshot,
+    client: &crate::client_ffi::CoreClient,
+    chat_id: &str,
+) -> TranscriptInput {
+    let harness = client.client.workspace().session(chat_id).and_then(|session| {
+        let wire = session.harness.clone()?;
+        serde_json::from_value(serde_json::Value::String(wire)).ok()
+    });
+    let entries = snap.transcript_messages();
+    let chats: seams::Chats = std::iter::once(chat_id.to_owned())
+        .chain(entries.iter().flat_map(|e| seams::entry_refs(e)))
+        .filter_map(|id| {
+            let chat = seams::ChatRef::of(&client.client.chat(&id)?);
+            Some((id.clone(), seams::ChatRef { limit: client.client.limit_resume(&id), ..chat }))
+        })
+        .collect();
+    TranscriptInput {
+        entries,
+        pending: snap
+            .pending
+            .iter()
+            .map(|p| PendingUser {
+                id: p.message_id.clone(),
+                text: p.text.clone(),
+            })
+            .collect(),
+        working: snap.working,
+        working_since_ms: snap.working_since_ms,
+        token_rate: snap.token_rate,
+        compaction: snap.compaction.clone(),
+        streaming: snap.streaming,
+        input_answers: snap.input_answers.clone(),
+        harness,
+        chat_id: Some(chat_id.to_owned()),
+        chats: Arc::new(chats),
+        workspace: Some(client.client().workspace()),
+    }
 }
 
 /// Feeds a followed subagent's transcript to the layout worker.
@@ -608,6 +653,7 @@ impl TranscriptView {
             shared,
             watch: Mutex::new(None),
             subagent: Mutex::new(None),
+            followed: Mutex::new(None),
             visuals,
             client: Mutex::new(None),
         })
@@ -643,50 +689,25 @@ impl TranscriptView {
         let tx = Mutex::new(self.tx.lock().unwrap().clone());
         let weak = Arc::downgrade(&client);
         let guard = handle.watch(move |snap| {
-            let client = weak.upgrade();
-            let harness = client.as_ref().and_then(|client| {
-                let wire = client.client.workspace().session(&chat_id)?.harness.clone()?;
-                serde_json::from_value(serde_json::Value::String(wire)).ok()
-            });
-            let entries = snap.transcript_messages();
-            let workspace = client.as_ref().map(|client| client.client().workspace());
-            let chats: seams::Chats = client
-                .map(|client| {
-                    std::iter::once(chat_id.clone())
-                        .chain(entries.iter().flat_map(|e| seams::entry_refs(e)))
-                        .filter_map(|id| {
-                            let chat = seams::ChatRef::of(&client.client.chat(&id)?);
-                            Some((id.clone(), seams::ChatRef { limit: client.client.limit_resume(&id), ..chat }))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let input = TranscriptInput {
-                entries,
-                pending: snap
-                    .pending
-                    .iter()
-                    .map(|p| PendingUser {
-                        id: p.message_id.clone(),
-                        text: p.text.clone(),
-                    })
-                    .collect(),
-                working: snap.working,
-                working_since_ms: snap.working_since_ms,
-                token_rate: snap.token_rate,
-                compaction: snap.compaction.clone(),
-                streaming: snap.streaming,
-                input_answers: snap.input_answers.clone(),
-                harness,
-                chat_id: Some(chat_id.clone()),
-                chats: Arc::new(chats),
-                workspace,
-            };
-            let _ = tx.lock().unwrap().send(Msg::Input(input));
+            if let Some(client) = weak.upgrade() {
+                let _ = tx.lock().unwrap().send(Msg::Input(session_input(&snap, &client, &chat_id)));
+            }
         });
         *self.watch.lock().unwrap() = Some(guard);
         *self.client.lock().unwrap() = Some(client.client().clone());
+        *self.followed.lock().unwrap() = Some((client, handle));
         true
+    }
+
+    /// The workspace changed (`WorkspaceChanged`): the followed session's
+    /// rows that name other chats read them again. A delegated chat's start
+    /// line says how that chat stands, which changes with the chat, not with
+    /// this session. Rows whose chats didn't change are kept.
+    pub fn workspace_changed(&self) {
+        let Some((client, handle)) = self.followed.lock().unwrap().clone() else {
+            return;
+        };
+        self.send(Msg::Input(session_input(&handle.snapshot(), &client, handle.chat_id())));
     }
 
     /// Follow a subagent's transcript, read-only: `doc_id` (spawned in
@@ -757,6 +778,7 @@ impl TranscriptView {
 
     pub fn close(&self) {
         self.watch.lock().unwrap().take();
+        self.followed.lock().unwrap().take();
         self.subagent.lock().unwrap().take();
         self.visuals.shutdown();
         self.send(Msg::Shutdown);
@@ -1073,3 +1095,4 @@ impl Worker {
 
 #[cfg(test)]
 pub(crate) mod tests;
+

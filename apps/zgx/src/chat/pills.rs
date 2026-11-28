@@ -92,11 +92,11 @@ pub(super) fn install(host: &ScriptHost) {
     });
     host.async_action("chat.cancel_delegate", move |args| async move { cancel_delegate(args).await.map_err(String::from) });
     host.async_action("chat.waiting_answer", move |args| {
-        async move {
-            crate::plugins::preview::refuse("chat.respond")?;
+        { let allowed = crate::plugins::preview::refuse("chat.respond"); async move {
+            allowed?;
             let chats = CHATS.with(Rc::clone);
             chats.waiting_answer(args).await.map(|_| Value::Nil).map_err(String::from)
-        }
+        } }
     });
     host.async_action("chat.waiting_back", move |args| async move {
         let chats = CHATS.with(Rc::clone);
@@ -423,6 +423,57 @@ impl Chats {
         for shared in self.waiting_shared.borrow().iter() {
             shared.set(value.clone());
         }
+        let value = self.ask_details_value();
+        for shared in self.ask_parts_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+    }
+
+    /// What each waiting chat asks, by chat: `{ request, kind, command?,
+    /// detail?, options }`, an approval with what it would do, a question with
+    /// the options one press answers it by.
+    pub(super) fn ask_details_value(&self) -> Value {
+        Value::record(self.waiting.borrow().iter().filter(|(_, w)| !w.answered).map(|(id, w)| {
+            let questions = w.questions.as_slice();
+            let opt = |v: Option<&str>| v.map_or(Value::Nil, Value::from);
+            let words = questions.first().and_then(|q| q["question"].as_str()).unwrap_or_default();
+            let approval = is_approval(questions);
+            let (command, detail) = if approval {
+                approval_parts(words, questions[0]["note"].as_str())
+            } else {
+                (None, Some(words.to_owned()))
+            };
+            let options = pickable(questions).into_iter().map(Value::from).collect::<Vec<_>>();
+            (
+                id.as_str(),
+                Value::record([
+                    ("request", Value::from(w.request.as_str())),
+                    ("kind", Value::from(if approval { "approval" } else { "question" })),
+                    ("command", opt(command)),
+                    ("detail", opt(detail.as_deref())),
+                    ("options", Value::List(options.into())),
+                ]),
+            )
+        }))
+    }
+
+    /// What a chat asks, answered where it isn't shown (`chat.respond_child`: a
+    /// child's, on the chat that delegated to it): an approval allowed once, or
+    /// not; a question, by one of its options (`option`).
+    pub(super) async fn respond_child(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+        let id = args.field("chat").map(text).unwrap_or_default();
+        let request = args.field("request").map(text).unwrap_or_default();
+        let questions = self.waiting.borrow().get(&id).filter(|w| w.request == request && !w.answered).ok_or("missing")?.questions.clone();
+        let option = args.field("option").map(text).unwrap_or_default();
+        let decision = args.field("decision").map(text).unwrap_or_default();
+        let answer = match decision.as_str() {
+            "once" | "deny" if is_approval(&questions) => Value::record([("decision", Value::from(decision.as_str()))]),
+            "option" if pickable(&questions).contains(&option.as_str()) => {
+                Value::record([("decision", Value::from("option")), ("values", Value::List(Rc::from([Value::from(option.as_str())])))])
+            }
+            _ => return Err("missing"),
+        };
+        self.answer(&id, &request, &questions, &answer).await
     }
 
     pub(super) fn land_ask<'a>(self: &Rc<Self>, chat: &str, newest_first: impl Iterator<Item = &'a Json> + Clone) {

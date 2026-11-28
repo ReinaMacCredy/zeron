@@ -35,26 +35,26 @@ pub fn install(host: &ScriptHost) {
             Ok(crate::plugins::json_value(&listed))
         }
     });
-    host.async_action("playbooks.create", |_| async move {
-        crate::plugins::preview::refuse("playbooks.create")?;
+    host.async_action("playbooks.create", |_| { let allowed = crate::plugins::preview::refuse("playbooks.create"); async move {
+        allowed?;
         let made = engine::get().call("CreatePlaybook", json!({})).await.map_err(|e| failed(&e))?;
         let path = made["path"].as_str().ok_or("failed")?.to_owned();
         open::that_detached(&path).map_err(|e| e.to_string())?;
         Ok(Value::from(path.as_str()))
-    });
-    host.async_action("playbooks.triage", |_| async move {
-        crate::plugins::preview::refuse("playbooks.triage")?;
+    } });
+    host.async_action("playbooks.triage", |_| { let allowed = crate::plugins::preview::refuse("playbooks.triage"); async move {
+        allowed?;
         let started = engine::get().call("StartTriage", json!({})).await.map_err(|e| failed(&e))?;
         Ok(Value::from(started["prompt"].as_str().ok_or("failed")?))
-    });
+    } });
     let k = known.clone();
     host.async_action("playbooks.open", move |arg| {
         let path = listed(&k, &arg);
-        async move {
-            crate::plugins::preview::refuse("playbooks.open")?;
+        { let allowed = crate::plugins::preview::refuse("playbooks.open"); async move {
+            allowed?;
             open::that_detached(path?).map_err(|e| e.to_string())?;
             Ok(Value::Nil)
-        }
+        } }
     });
     let k = known.clone();
     host.async_action("playbooks.reveal", move |arg| {
@@ -70,14 +70,14 @@ pub fn install(host: &ScriptHost) {
     host.async_action("playbooks.trash", move |arg| {
         let path = listed(&k, &arg);
         let k = k.clone();
-        async move {
-            crate::plugins::preview::refuse("playbooks.trash")?;
+        { let allowed = crate::plugins::preview::refuse("playbooks.trash"); async move {
+            allowed?;
             let path = path?;
             let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
             trash(Path::new(&path), &home.join(".Trash")).map_err(|e| e.to_string())?;
             k.borrow_mut().remove(&path);
             Ok(Value::Nil)
-        }
+        } }
     });
 }
 

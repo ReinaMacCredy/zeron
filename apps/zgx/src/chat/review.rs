@@ -34,20 +34,20 @@ pub(super) fn install(host: &ScriptHost) {
         load_stats(&chat, scope).await;
         Ok(Value::Nil)
     });
-    host.async_action("review.start", move |args| async move {
-        crate::plugins::preview::refuse("review.start")?;
+    host.async_action("review.start", move |args| { let allowed = crate::plugins::preview::refuse("review.start"); async move {
+        allowed?;
         start(args).await
-    });
+    } });
     host.action("review.dismiss", move |args| {
         let chat = args.field("chat").map(text).unwrap_or_default();
         let id = args.field("id").map(text).unwrap_or_default();
         with(&chat, |r| r.dismiss(&id));
         publish();
     });
-    host.async_action("review.fix", move |args| async move {
-        crate::plugins::preview::refuse("review.fix")?;
+    host.async_action("review.fix", move |args| { let allowed = crate::plugins::preview::refuse("review.fix"); async move {
+        allowed?;
         fix(args).await
-    });
+    } });
     host.async_action("review.reviewers", move |args| async move {
         let current = args.field("current").map(crate::plugins::value_json).unwrap_or(Json::Null);
         Ok::<_, String>(reviewers_value(&reviewer_options().await, &current))

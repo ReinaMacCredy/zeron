@@ -3439,6 +3439,10 @@ return ui.component(function(props: Props): Node
 						toggle_collapsed()
 						return true
 					end
+					-- (A dictation shortcut's own key, held on: never typed.)
+					if spoken and spoken.on_key and spoken.on_key(e) then
+						return true
+					end
 					if dictating() and e.key == "Escape" then
 						if on_cancel_dictation then
 							on_cancel_dictation()

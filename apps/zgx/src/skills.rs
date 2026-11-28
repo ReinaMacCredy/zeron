@@ -55,11 +55,11 @@ pub fn install(host: &ScriptHost) {
     let k = known.clone();
     host.async_action("skills.open", move |arg| {
         let path = listed(&k, &arg);
-        async move {
-            crate::plugins::preview::refuse("skills.open")?;
+        { let allowed = crate::plugins::preview::refuse("skills.open"); async move {
+            allowed?;
             open::that_detached(path?).map_err(|e| e.to_string())?;
             Ok(Value::Nil)
-        }
+        } }
     });
     let k = known.clone();
     host.async_action("skills.reveal", move |arg| {
@@ -76,15 +76,15 @@ pub fn install(host: &ScriptHost) {
             _ => Err("no paths".into()),
         };
         let k = k.clone();
-        async move {
-            crate::plugins::preview::refuse("skills.trash")?;
+        { let allowed = crate::plugins::preview::refuse("skills.trash"); async move {
+            allowed?;
             let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
             for path in paths? {
                 move_to_trash(Path::new(&path), &home.join(".Trash")).map_err(|e| e.to_string())?;
                 k.borrow_mut().remove(&path);
             }
             Ok(Value::Nil)
-        }
+        } }
     });
 }
 

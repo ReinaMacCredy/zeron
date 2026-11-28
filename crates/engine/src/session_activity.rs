@@ -205,6 +205,7 @@ fn project(
             compact_hold: Default::default(),
             compact_plan: Default::default(),
             waiting: None,
+            blocked_on_wait: false,
         });
         row.terminal_activity = Some(activity.clone());
         // OSC 7501 has no heartbeat requirement. The PTY owner supplies the
@@ -287,6 +288,7 @@ mod tests {
             compact_hold: Default::default(),
             compact_plan: Default::default(),
             waiting: None,
+            blocked_on_wait: false,
         };
         let activity = TerminalActivity {
             terminal_id: "pty".into(),

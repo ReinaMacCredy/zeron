@@ -24,6 +24,7 @@ pub mod capability_errors {
     pub const TOOL_OUTPUT_NOT_FINISHED: &str = "tool_output.not_finished";
 }
 pub mod background;
+pub mod delegation;
 pub mod change_request_assessment;
 pub mod chat_mentions;
 pub mod chat_wallpaper;
@@ -87,6 +88,10 @@ pub mod workspace;
 
 pub use agent::*;
 pub use cloud::*;
+pub use delegation::{
+    CohortDisposition, CompletionWake, DelegatedInput, DelegatedStatus, DelegatedTask, DelegatedTaskView,
+    DelegationBaseline, DelegationMode, DeliveryState, WakeItem, WakeKind, WakeNotice,
+};
 pub use entities::*;
 pub use home::*;
 pub use mcp::*;
@@ -114,3 +119,4 @@ pub fn version_triple(version: &str) -> Option<(u64, u64, u64)> {
         .ok()?;
     Some((major, minor, patch))
 }
+

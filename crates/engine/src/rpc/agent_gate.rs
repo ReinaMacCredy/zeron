@@ -214,7 +214,15 @@ impl EngineRpc {
             return Ok(params);
         }
         // What an agent waits on is its own chat's to say, whatever it sends.
-        if method == methods::AWAIT_BACKGROUND {
+        // So is what it delegated.
+        if matches!(
+            method,
+            methods::AWAIT_BACKGROUND
+                | methods::REGISTER_DELEGATED_TASK
+                | methods::UPDATE_DELEGATED_TASK
+                | methods::NOTE_HANDED
+                | methods::LIST_DELEGATED_TASKS
+        ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));
             };
@@ -235,11 +243,21 @@ impl EngineRpc {
             Some(calling) => calling.ceiling,
             None => Some(LEAST),
         };
+        let background = self.sessions.async_delegation().enabled();
         let attributed = |target: &str, text: &str| {
+            let delegated = background
+                && calling.as_ref().is_some_and(|c| {
+                    chats.iter().any(|chat| {
+                        chat.id == target
+                            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                            && chat.created_by_chat_id.as_deref() == Some(c.id.as_str())
+                    })
+                });
             agent_messages::attributed(
                 calling.as_ref().map(|c| (c.id.as_str(), c.label.as_str())),
                 target,
                 text,
+                delegated,
             )
         };
         if command {
@@ -1003,3 +1021,4 @@ mod tests {
         core.sessions.shutdown().await;
     }
 }
+

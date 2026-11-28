@@ -662,26 +662,26 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
     let f = t.clone();
     host.action("threads.follow", move |args| f.follow(strings(args.field("chats"))));
-    host.async_action("threads.approve", |args| async move {
-        crate::plugins::preview::refuse("threads.approve")?;
+    host.async_action("threads.approve", |args| { let allowed = crate::plugins::preview::refuse("threads.approve"); async move {
+        allowed?;
         approve(args.field("chat").map(text).unwrap_or_default()).await
-    });
-    host.async_action("threads.edit", |args| async move {
-        crate::plugins::preview::refuse("threads.edit")?;
+    } });
+    host.async_action("threads.edit", |args| { let allowed = crate::plugins::preview::refuse("threads.edit"); async move {
+        allowed?;
         mutate(edit_params(&args)).await
-    });
-    host.async_action("threads.mark", |args| async move {
-        crate::plugins::preview::refuse("threads.mark")?;
+    } });
+    host.async_action("threads.mark", |args| { let allowed = crate::plugins::preview::refuse("threads.mark"); async move {
+        allowed?;
         mutate(mark_params(&args)?).await
-    });
-    host.async_action("threads.retry", |args| async move {
-        crate::plugins::preview::refuse("threads.retry")?;
+    } });
+    host.async_action("threads.retry", |args| { let allowed = crate::plugins::preview::refuse("threads.retry"); async move {
+        allowed?;
         mutate(json!({ "op": "retryStep", "stepId": args.field("step").map(text).unwrap_or_default() })).await
-    });
-    host.async_action("threads.carry", |args| async move {
-        crate::plugins::preview::refuse("threads.carry")?;
+    } });
+    host.async_action("threads.carry", |args| { let allowed = crate::plugins::preview::refuse("threads.carry"); async move {
+        allowed?;
         mutate(json!({ "op": "carryStep", "stepId": args.field("step").map(text).unwrap_or_default() })).await
-    });
+    } });
 }
 
 #[cfg(test)]

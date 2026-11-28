@@ -212,8 +212,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             .ok_or("failed")?
             .map(|url| Value::from(url.as_str()))
     });
-    host.async_action("bots.create", |args| async move {
-        crate::plugins::preview::refuse("bots.create")?;
+    host.async_action("bots.create", |args| { let allowed = crate::plugins::preview::refuse("bots.create"); async move {
+        allowed?;
         let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
         let name = field("name").unwrap_or_default();
         if name.trim().is_empty() {
@@ -239,12 +239,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         }
         mutate(params).await?;
         Ok(Value::from_json(&json!({ "id": id, "chat": chat }).to_string()).unwrap_or(Value::Nil))
-    });
+    } });
     let a = t.clone();
     host.async_action("bots.update", move |args| {
         let a = a.clone();
-        async move {
-            crate::plugins::preview::refuse("bots.update")?;
+        { let allowed = crate::plugins::preview::refuse("bots.update"); async move {
+            allowed?;
             let id = args.field("id").map(text).unwrap_or_default();
             let mut patch = marks_of(&args);
             if let Some(avatar) = avatar_of(&args) {
@@ -269,13 +269,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 });
             }
             mutate(json!({ "op": "updateBot", "botId": id, "patch": patch })).await
-        }
+        } }
     });
-    host.async_action("bots.delete", |args| async move {
-        crate::plugins::preview::refuse("bots.delete")?;
+    host.async_action("bots.delete", |args| { let allowed = crate::plugins::preview::refuse("bots.delete"); async move {
+        allowed?;
         let id = args.field("id").map(text).unwrap_or_default();
         mutate(json!({ "op": "deleteBot", "botId": id })).await
-    });
+    } });
 }
 
 #[cfg(test)]

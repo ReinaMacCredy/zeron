@@ -1760,14 +1760,14 @@ impl DocHost {
         let host = self.clone();
         self.spawn_worker(async move {
             tokio::time::sleep(handback_settle()).await;
-            if let Err(err) = host.deliver_wake(&handle, &row_id).await {
+            if let Err(err) = host.deliver_queued_wake(&handle, &row_id).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "delivering a wake failed");
             }
         });
         Ok(())
     }
 
-    async fn deliver_wake(
+    async fn deliver_queued_wake(
         &self,
         handle: &Arc<ChatDocHandle>,
         row_id: &str,
@@ -1908,7 +1908,7 @@ impl DocHost {
             self.save_snapshot(&handle);
             row.id
         };
-        self.deliver_wake(&handle, &row_id).await
+        self.deliver_queued_wake(&handle, &row_id).await
     }
 
     pub fn set_thread_watches_for(
@@ -2426,6 +2426,7 @@ mod tests {
 
     fn session(status: SessionStatus) -> Session {
         Session {
+            blocked_on_wait: false,
             last_completed_turn: None,
             chat_id: "child".into(),
             device_id: "dev".into(),
@@ -2556,6 +2557,7 @@ mod tests {
         let hold = chrono::Duration::minutes(10);
         let mut s = session(SessionStatus::Idle);
         s.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+            resumes: false,
             status: zeron_proto::DoneStatus::Completed,
             finished_at: now - chrono::Duration::minutes(3),
         });
@@ -2582,6 +2584,7 @@ mod tests {
             "past the cap the turn's end stands"
         );
         s.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+            resumes: false,
             status: zeron_proto::DoneStatus::Interrupted,
             finished_at: now,
         });
@@ -2599,6 +2602,7 @@ mod tests {
         let ended = now - chrono::Duration::minutes(10);
         let mut s = session(SessionStatus::Idle);
         s.last_turn_outcome = Some(zeron_proto::NativeTurnOutcome {
+            resumes: false,
             status: zeron_proto::DoneStatus::Completed,
             finished_at: ended,
         });
@@ -2898,3 +2902,4 @@ mod tests {
         assert_eq!(zeron_proto::transcript::step_handback_threads(&text), ["l"]);
     }
 }
+

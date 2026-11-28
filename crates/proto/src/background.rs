@@ -312,6 +312,7 @@ mod tests {
 
     fn session(tasks: Vec<BackgroundTask>) -> Session {
         Session {
+            blocked_on_wait: false,
             last_completed_turn: None,
             chat_id: "c1".into(),
             device_id: "dev".into(),
@@ -613,3 +614,4 @@ mod tests {
         assert_eq!(elapsed_label(-3), "0s");
     }
 }
+

@@ -532,6 +532,17 @@ pub struct SessionRow {
     pub sidechat_of: Option<String>,
     pub sidechat_expired: bool,
     pub sidechats: Vec<String>,
+    /// A child its parent's agent delegated to (listed among the parent's
+    /// subagents, not its side chats).
+    pub delegated: bool,
+    /// What it waits on while `Waiting`, a line each ("Codex · Mac mini ·
+    /// Fix the parser"), first things first.
+    pub waiting_on: Vec<String>,
+    /// Waiting since (ms).
+    pub waiting_since_ms: Option<i64>,
+    /// A subagent it delegated to asks the person something (its row's
+    /// `indicator` reads `AwaitingInput` for it).
+    pub child_asks: bool,
     /// 2 = chat2; 1 = legacy (not dialable).
     pub room_gen: u32,
     /// Asleep until then (ms; the Activity view's Asleep). `None` when
@@ -590,6 +601,10 @@ impl From<&zc::SessionRow> for SessionRow {
             sidechat_of: r.sidechat_of.clone(),
             sidechat_expired: r.sidechat_expired,
             sidechats: r.sidechats.clone(),
+            delegated: r.delegated,
+            waiting_on: r.waiting_on.clone(),
+            waiting_since_ms: r.waiting_since_ms,
+            child_asks: r.child_asks,
             room_gen: r.room_gen,
             sleep_until_ms: r.sleep_until_ms,
             woke_at_ms: r.woke_at_ms,
@@ -1402,3 +1417,4 @@ mod tests {
         assert_eq!(switched.over(Some(existing)).unwrap().instance_id, None);
     }
 }
+

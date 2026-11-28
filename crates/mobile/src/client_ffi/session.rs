@@ -250,6 +250,9 @@ pub struct InputRequest {
     pub request_id: String,
     pub questions: Vec<UserInputQuestion>,
     pub destructive: bool,
+    /// An approval (a command or an edit to allow): answered "Yes" (allow
+    /// once) or "No" (deny) on its one question.
+    pub is_approval: bool,
 }
 
 impl From<&zc::InputRequest> for InputRequest {
@@ -272,6 +275,7 @@ impl From<&zc::InputRequest> for InputRequest {
                 })
                 .collect(),
             destructive: i.destructive,
+            is_approval: zeron_proto::is_approval(&i.questions),
         }
     }
 }
@@ -885,3 +889,4 @@ impl SessionHandle {
         Ok(self.inner.remove_send(&message_id)?)
     }
 }
+

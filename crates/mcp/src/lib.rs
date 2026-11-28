@@ -65,6 +65,24 @@ const MODEL_LIST_WAIT: Duration = Duration::from_secs(20);
 const LISTED_MODELS: usize = 8;
 const UNAVAILABLE_HARNESS: &str = "Harness is not installed or is switched off.";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Delegation {
+    #[default]
+    Off,
+    Parent,
+    Child,
+}
+
+impl Delegation {
+    pub fn env_value(self) -> Option<&'static str> {
+        match self {
+            Delegation::Off => None,
+            Delegation::Parent => Some("parent"),
+            Delegation::Child => Some("child"),
+        }
+    }
+}
+
 pub struct ThreadTools {
     client: RpcClient,
     chat_id: String,
@@ -7994,3 +8012,4 @@ mod tests {
         );
     }
 }
+
