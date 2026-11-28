@@ -47,7 +47,7 @@ end
 -- folder), as Zeron opens a transcript's links (crates/ui
 -- workspace_links.rs `resolve_workspace_file_link`): a `zeron-file:`
 -- mention; a relative path (its file name with a `.`); an absolute one
--- (`file://` too), inside `root` or not (`outside`, its whole path); each
+-- (`file://` too, or `~/` from `home`), inside `root` or not (`outside`, its whole path); each
 -- with a line from `#L12`, `#L12C5`, `#L12-L20`, `:12`, `:12:5` or
 -- `:12-20`. nil for anything else: a web link, `mailto:`, a path that
 -- climbs out (`..`), a line 0 or a range backwards.
@@ -208,12 +208,18 @@ end
 
 -- Whether a link is a file of the chat's (in its folder `root`): a reply
 -- draws it as the chip a prompt's mention is (ds/markdown `link_chip`).
-function M.chip(target: string, root: string?): boolean
-	local r = M.resolve(target, root)
+function M.chip(target: string, root: string?, home: string?): boolean
+	local r = M.resolve(target, root, home)
 	return r ~= nil and not r.outside
 end
 
-function M.resolve(target: string, root: string?): Resolved?
+-- (Only a session on this Mac: another machine's home is not known here.)
+function M.home(s: { device: string? }?): string?
+	local now = (require :: any)("@account/sessions").now:peek()
+	return if s and (s.device == nil or s.device == now.here) and now.home ~= "" then now.home else nil
+end
+
+function M.resolve(target: string, root: string?, home: string?): Resolved?
 	target = string.match(target, "^%s*(.-)%s*$") or target
 	if target == "" then
 		return nil
@@ -250,6 +256,9 @@ function M.resolve(target: string, root: string?): Resolved?
 		return nil
 	end
 	local line, column = line1 or line2, column1 or column2
+	if home and not file_url and string.sub(path, 1, 2) == "~/" then
+		path = string.gsub(home, "/+$", "") .. string.sub(path, 2)
+	end
 	local end_line = if line1 then end1 else end2
 	if string.sub(path, 1, 1) == "/" then
 		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not string.find(file_name(path), ".", 1, true)) then

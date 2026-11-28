@@ -78,7 +78,7 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 		end
 		local s = session()
 		local cwd = if s then s.cwd else nil
-		local r = FileLinks.resolve(target, cwd)
+		local r = FileLinks.resolve(target, cwd, FileLinks.home(s))
 		if not r then
 			return {}
 		end

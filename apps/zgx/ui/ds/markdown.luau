@@ -358,6 +358,7 @@ type Ctx = {
 	invocations: boolean?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	file_cards: FileCard.Files?,
+	files_known: FileCard.Files?,
 	live: (() -> boolean)?,
 	hold: (() -> ())?,
 	chains: { [number]: FileChain }?,
@@ -1899,6 +1900,7 @@ local function no_cards(ctx: Ctx?): Ctx?
 		return ctx
 	end
 	local plain = table.clone(ctx)
+	plain.files_known = ctx.file_cards
 	plain.file_cards = nil
 	return plain
 end
@@ -2073,28 +2075,40 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 				}
 			end
 		end
-		local file = sole_file(b.s, ctx)
+		local file, linked = sole_file(b.s, ctx)
 		if file then
-			local name = string.match(string.gsub(file, "[:#].*$", ""), "([^/]+)$") or file
-			return ui.row {
-				class = "md-file-row",
-				w_full = true,
-				min_w = 0,
-				gap = ui.raw(4, "gpui's sole file row"),
-				items = "center",
-				ui.row {
-					w = 20,
-					h = 20,
-					shrink = 0,
+			local path: string = file
+			local function row(): Node
+				local name = string.match(string.gsub(path, "[:#].*$", ""), "([^/]+)$") or path
+				return ui.row {
+					class = "md-file-row",
+					w_full = true,
+					min_w = 0,
+					gap = ui.raw(4, "gpui's sole file row"),
 					items = "center",
-					justify = "center",
-					rounded = ui.raw(4, "gpui's file icon well"),
-					bg = "$hover",
-					aria_hidden = true,
-					FileIcon { name = name, size = 14 },
-				},
-				ui.div { grow = 1, min_w = 0, runs(b.s, style, ctx, veil_id) },
-			}
+					ui.row {
+						w = 20,
+						h = 20,
+						shrink = 0,
+						items = "center",
+						justify = "center",
+						rounded = ui.raw(4, "gpui's file icon well"),
+						bg = "$hover",
+						aria_hidden = true,
+						FileIcon { name = name, size = 14 },
+					},
+					ui.div { grow = 1, min_w = 0, runs(b.s, style, ctx, veil_id) },
+				}
+			end
+			local files = if ctx and not linked then ctx.file_cards or ctx.files_known else nil
+			if files then
+				return ui.presence(function(): string
+					return if files.find(path) then "file" else "words"
+				end, function(k: string): Node
+					return if k == "file" then row() else runs(b.s, style, ctx, veil_id)
+				end, { w_full = true, min_w = 0 })
+			end
+			return row()
 		end
 		return runs(b.s, style, ctx, veil_id)
 	elseif b.t == "h" then

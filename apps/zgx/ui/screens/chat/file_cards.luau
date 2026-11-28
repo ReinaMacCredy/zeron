@@ -83,7 +83,7 @@ return function(session: () -> any?, shows: ((chat: string, path: string) -> boo
 	local function place(target: string): (files.Target?, string, string, boolean)
 		local s = session()
 		local cwd = if s then s.cwd else nil
-		local r = if s and cwd then FileLinks.resolve(target, cwd) else nil
+		local r = if s and cwd then FileLinks.resolve(target, cwd, FileLinks.home(s)) else nil
 		if not (s and cwd and r) then
 			return nil, "", "", false
 		end
