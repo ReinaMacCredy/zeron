@@ -492,10 +492,19 @@ function M.pages(key: () -> string?, messages: State<{ any }>, session: () -> an
 		sent = function(title: string, message: string): any
 			return M.sent_of(M.with_queue(key(), messages:get()), title, message)
 		end,
-		pick = function(card: string, title: string, message: string, p: any)
+		pick = function(card: string, title: string, message: string, p: any, focus: boolean?)
 			local k = key()
 			if k then
 				M.place(k, card, title, p, M.sent_of(M.with_queue(k, messages:peek()), title, message))
+				if focus then
+					-- (A frame on: the window's focus sync has handed the clicked page the keys by then, so the field takes them back.)
+					ui.after(0, function()
+						local el = references.field(shared.refs_key(k))
+						if el then
+							el:focus()
+						end
+					end)
+				end
 			end
 		end,
 		ready = function(card: string, title: string, message: string, groups: { any })
