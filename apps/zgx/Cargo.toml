@@ -73,7 +73,7 @@ zgx-run = { git = "https://github.com/ReinaMacCredy/zgx", rev = "f1122394ebe8441
 # `ico`: sites' favicons (the browser tab's: src/favicons.rs), most of
 # which are .ico files (Facebook's; any site with only /favicon.ico).
 # `jpeg`: a Bot's uploaded avatar, made small enough to sync (src/bots.rs).
-image = { version = "0.25.10", default-features = false, features = ["webp", "ico", "jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["webp", "ico", "jpeg", "png", "tiff"] }
 # The account (src/auth.rs): the edge over HTTPS from worker threads, its
 # JSON, and the browser.
 ureq = { version = "2", features = ["json"] }
@@ -155,7 +155,7 @@ zeron-zgx-pixels = { path = "pixels" }
 # The app's macOS appearance (`appearance`): the same objc2 zgx builds on.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSBundle", "NSData", "NSError", "NSGeometry", "NSURL", "NSURLRequest"] }
 # A Device tab's H.264 frames (src/device_video.rs), decoded by VideoToolbox
 # as the shipping app's device panel decodes them (crates/ui).
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
@@ -163,7 +163,10 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTBase", "VTDecompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
 # A detent's trackpad tap (src/haptics.rs), as the shipping app's.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback", "NSImage", "NSResponder", "NSView"] }
+# html_preview's windowless page (src/preview_host.rs), as the shipping app's.
+block2 = "0.6"
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
 # Appshots (src/appshots/macos.rs, the shipping app's capture, ported): its
 # CoreGraphics window list and capture, Carbon hot key, AX walk and blocks.
 objc = "0.2"
