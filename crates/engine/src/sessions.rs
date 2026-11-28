@@ -1264,7 +1264,7 @@ impl Inner {
                 .filter(|_| live(ToolGroup::Delegation)),
             delegation
                 .instructions()
-                .filter(|_| live(ToolGroup::Delegation)),
+                .filter(|_| !disabled.contains("create_chat")),
             live(ToolGroup::Pages).then_some(zeron_proto::html_render::GUIDANCE),
             live(ToolGroup::Devices).then_some(crate::device_hub::DEVICE_TOOL_INSTRUCTIONS),
         ]

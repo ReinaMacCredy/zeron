@@ -626,6 +626,49 @@ async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
         .await
         .unwrap();
     let second_child = second["chatId"].as_str().unwrap().to_owned();
+    let studio: zeron_proto::Device = serde_json::from_value(
+        json!({ "id": "other-device", "name": "Studio", "platform": "macos", "lastSeenAt": null }),
+    )
+    .unwrap();
+    rig.core.workspace.upsert_device_row(&studio);
+    let far = tools
+        .call(
+            "create_chat",
+            &json!({ "prompt": "hold far", "harness": "codex", "device": "Studio" }),
+        )
+        .await
+        .unwrap();
+    let far_child = far["chatId"].as_str().unwrap().to_owned();
+    let row = rig.core.workspace.chat(&far_child).unwrap().unwrap();
+    assert_eq!(
+        (
+            row.device_id.as_str(),
+            row.child_kind,
+            row.created_by_chat_id.as_deref()
+        ),
+        ("other-device", Some(ChildKind::Subagent), Some("parent"))
+    );
+    let far_task = rig
+        .tasks()
+        .await
+        .into_iter()
+        .find(|t| t.task.child_chat_id == far_child)
+        .unwrap();
+    assert_eq!(json!(far_task.task.task_id), far["taskId"]);
+    assert_eq!(far_task.task.target_device_id, "other-device");
+    let commands = || {
+        rig.core
+            .doc_host
+            .open(&far_child)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap()
+    };
+    assert!(commands().iter().any(|c| matches!(
+        &c.payload,
+        SessionCommandPayload::Run { message_id, request } if *message_id == far_task.task.message_id && request.prompt == "hold far"
+    )));
     rig.until("the second child works", |r| {
         r.status_of(&second_child) == Some(SessionStatus::Working)
     })
@@ -641,6 +684,12 @@ async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
         r.status_of(&second_child) == Some(SessionStatus::Idle)
     })
     .await;
+    assert!(
+        commands()
+            .iter()
+            .any(|c| matches!(c.payload, SessionCommandPayload::Interrupt { .. })),
+        "the other device's child is asked to stop through its chat"
+    );
     rig.stage.open("b");
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(rig.wakes().len(), 1, "a stopped child wakes nobody");

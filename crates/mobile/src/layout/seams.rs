@@ -399,7 +399,7 @@ pub(crate) fn route_detail(route: &ChildRoute, ran: Option<(HarnessId, Option<&s
             rows.push(format!("Role: {role}"));
             rows.extend(ran_as.map(|r| format!("Runs on: {r}")));
             rows.push("Scope: Global default".to_owned());
-            rows.push("Override: pass model in delegate_task.".to_owned());
+            rows.push("Override: pass model in create_chat.".to_owned());
             "Routed by Settings > Routing".to_owned()
         }
     };

@@ -2013,7 +2013,6 @@ impl ThreadTools {
                 json!({
                     "chatId": chat_id,
                     "command": { "kind": "run", "request": request, "messageId": message_id },
-                    "fromChatId": self.chat_id,
                 }),
             )
             .await;
