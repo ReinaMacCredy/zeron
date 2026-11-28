@@ -1272,6 +1272,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::PREVIEW_ROUTES
             | methods::PUBLISH_HTML_RENDER
             | methods::READ_TERMINAL
+            | methods::READ_TOOL_OUTPUT
             | methods::READ_WORKSPACE_PAGE
             | methods::REQUEST_COMPACT
             | methods::REQUEST_SECRET
@@ -1921,7 +1922,6 @@ mod tests {
             methods::WRITE_WORKSPACE_FILE,
             // The window's own watch of the theme files.
             methods::WATCH_THEMES,
-            methods::READ_TOOL_OUTPUT,
         ] {
             assert!(!agent_allowed(method), "{method}");
             match agent.call(method, serde_json::json!({})).await {
@@ -1939,6 +1939,11 @@ mod tests {
         // for a chat with full access.
         let asked = agent
             .call(methods::RUN_COMMAND, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");
+        let asked = agent
+            .call(methods::READ_TOOL_OUTPUT, serde_json::json!({}))
             .await
             .unwrap();
         assert!(asked.as_str().unwrap().starts_with("Agent"), "{asked}");

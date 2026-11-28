@@ -72,7 +72,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::CREATE_THREAD => "create_thread",
         methods::SEND_THREAD_MESSAGE | methods::QUEUE_MESSAGE => "send_message_to_thread",
         methods::SET_THREAD_WATCHES => "watch_threads",
-        methods::GET_THREAD_SUMMARY => "read_thread",
+        methods::GET_THREAD_SUMMARY | methods::READ_TOOL_OUTPUT => "read_thread",
         methods::DELEGATE_TASK => "create_chat",
         methods::TASK_STATUS => "task_status",
         methods::TASK_CANCEL => "cancel_task",

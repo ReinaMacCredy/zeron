@@ -303,7 +303,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "read_thread",
-            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); whole outputs are not readable. `pendingInput` is the question it is blocked on, or null.",
+            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -312,7 +312,9 @@ fn thread_tool_list() -> Value {
                     "before": { "type": "string" },
                     "includeReasoning": { "type": "boolean" },
                     "includeTools": { "type": "boolean" },
-                    "includeToolDetail": { "type": "boolean" }
+                    "includeToolDetail": { "type": "boolean" },
+                    "toolOutput": { "type": "string", "description": "A command's tool id, from `tools`." },
+                    "offset": { "type": "integer", "minimum": 0 }
                 },
                 "required": ["threadId"],
                 "additionalProperties": false
@@ -1280,6 +1282,17 @@ impl ThreadTools {
     pub async fn read_thread(&self, args: &Value) -> Result<Value, String> {
         let thread_id = Self::thread_id(args)?;
         self.open_peer(thread_id).await?;
+        if let Some(tool_id) = args["toolOutput"].as_str() {
+            let mut chunk = self
+                .call_engine(
+                    methods::READ_TOOL_OUTPUT,
+                    json!({ "chatId": thread_id, "toolId": tool_id, "offset": args["offset"].as_u64().unwrap_or(0) }),
+                )
+                .await?;
+            chunk["threadId"] = json!(thread_id);
+            chunk["toolId"] = json!(tool_id);
+            return Ok(chunk);
+        }
         let limit = args["limit"]
             .as_u64()
             .map(|n| n as usize)
