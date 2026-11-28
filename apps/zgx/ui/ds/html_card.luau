@@ -14,7 +14,7 @@ local M = {}
 export type Pages = {
 	chosen: (card: string) -> { any },
 	sent: (title: string, message: string) -> { list: { any }, locked: { [string]: boolean }, closed: boolean? },
-	pick: (card: string, title: string, message: string, p: any) -> (),
+	pick: (card: string, title: string, message: string, p: any, focus: boolean?) -> (),
 	remote: () -> boolean,
 	device_name: (() -> string?)?,
 	tray: ((card: string) -> { n: number, total: number, open: boolean }?)?,
@@ -734,14 +734,14 @@ local function Page(props: any): Node
 			e.sheet_theme = retheme(e.sheet, e.sheet_theme)
 		end
 	end)
-	local function take_pick(value: any)
+	local function take_pick(value: any, focus: boolean)
 		if value.pick ~= nil and pages then
 			local p = clean_pick(value.pick)
 			if p then
 				if #p.groups > 0 then
 					e.groups = p.groups
 				end
-				pages.pick(key, props.title, props.message, p)
+				pages.pick(key, props.title, props.message, p, focus)
 			end
 		end
 	end
@@ -753,7 +753,7 @@ local function Page(props: any): Node
 	end
 	local function heard(value: any, _origin: any, main_frame: any)
 		if signed(value, main_frame, e.picks) then
-			take_pick(value)
+			take_pick(value, true)
 			take_select(value)
 			return
 		end
@@ -782,7 +782,7 @@ local function Page(props: any): Node
 	-- (The sheet's copy is wider: its height is not the card's.)
 	local function sheet_heard(value: any, _origin: any, main_frame: any)
 		if signed(value, main_frame, e.picks) then
-			take_pick(value)
+			take_pick(value, false)
 		elseif signed(value, main_frame, e.nonce) and type(value.ready) == "table" then
 			e.sheet_shown = nil
 			e.sheet_theme = retheme(e.sheet, e.sheet_theme)
