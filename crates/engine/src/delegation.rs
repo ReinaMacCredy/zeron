@@ -940,9 +940,7 @@ impl Supervisor {
     }
 }
 
-/// Stop a child for good, wherever it runs. One here with a delegation
-/// record is torn down as `cancel_task` does it, so a usage-limit resume or a
-/// deferred start can't bring it back.
+/// Stop a child for good, wherever it runs.
 pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
     let owner = doc_host
         .workspace()

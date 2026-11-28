@@ -1109,8 +1109,6 @@ impl ThreadTools {
         self.peer_where(thread_id).await.map(|(chat, _)| chat)
     }
 
-    /// [`Self::peer`], and whether it runs on another device (a child of
-    /// the caller's there).
     async fn peer_where(&self, thread_id: &str) -> Result<(Chat, bool), String> {
         let (caller, peers) = self.peers().await?;
         let chat = peers
@@ -2077,8 +2075,6 @@ impl ThreadTools {
         started
     }
 
-    /// A follow-up to this chat's child on another device: a task of its own,
-    /// so its result wakes this chat, sent through the child's commands.
     async fn send_to_remote_child(&self, chat: &Chat, text: &str) -> Result<String, String> {
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let message_id = uuid::Uuid::new_v4().to_string();

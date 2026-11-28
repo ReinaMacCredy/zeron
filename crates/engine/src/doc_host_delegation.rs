@@ -1692,8 +1692,6 @@ impl DocHost {
             .is_some_and(|queue| queue.iter().any(|row| row.id == anchor))
     }
 
-    /// What `parent`'s Stop ends: the subagent tasks it held, plus every
-    /// child here still running on a delegation record it owns (reviews).
     pub(crate) fn children_to_stop(
         &self,
         parent: &str,
