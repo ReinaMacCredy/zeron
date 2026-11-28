@@ -121,7 +121,7 @@ local function Session(id: Id?): Node
 			return
 		end
 		local s = store.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
+		local r = FileLinks.resolve(target, if s then s.cwd else nil, FileLinks.home(s))
 		local panel: any = boundary.load("@app/screens/panel")
 		local id = which()
 		if r and panel and panel.open_file and id then

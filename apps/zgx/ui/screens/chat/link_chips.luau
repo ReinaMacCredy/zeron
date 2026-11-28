@@ -16,7 +16,7 @@ return function(session: () -> any?): (target: string) -> { file: boolean?, skil
 		if skill then
 			return { skill = skill }
 		end
-		if FileLinks.chip(target, if s then s.cwd else nil) then
+		if FileLinks.chip(target, if s then s.cwd else nil, FileLinks.home(s)) then
 			return { file = true }
 		end
 		return nil

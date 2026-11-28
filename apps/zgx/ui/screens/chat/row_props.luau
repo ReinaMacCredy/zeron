@@ -100,7 +100,7 @@ function M.add(props: { [string]: any }, chat: () -> string?, session: () -> any
 	if props.open_link then
 		props.file_link = function(target: string): boolean
 			local s = peek()
-			local r = FileLinks.resolve(target, if s then s.cwd else nil)
+			local r = FileLinks.resolve(target, if s then s.cwd else nil, FileLinks.home(s))
 			return r ~= nil
 		end
 		props.file_cards = FileCards(peek, M.shows_file)
