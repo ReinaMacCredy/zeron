@@ -389,7 +389,11 @@ pub fn in_scope(chat: &Chat, holder: &str, device: &str) -> bool {
 
 // Reads the approval's own wording, so a doubtful one goes to the person.
 pub fn irreversible(question: &str) -> bool {
-    let text = question.to_ascii_lowercase();
+    let text: String = question
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '\'' | '"'))
+        .collect();
     let words: Vec<&str> = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
         .filter(|word| !word.is_empty())
@@ -409,20 +413,40 @@ pub fn irreversible(question: &str) -> bool {
         || pair("drop", "table")
         || pair("drop", "database")
         || (has("branch") && has("-d"))
+        || (has("git") && has("restore"))
+        || any(&["shred", "dd", "mkfs"])
         || any(&[
-            "publish", "deploy", "send", "post", "sendmail", "mail", "scp", "rsync", "ssh",
+            "publish",
+            "deploy",
+            "send",
+            "post",
+            "sendmail",
+            "mail",
+            "scp",
+            "rsync",
+            "ssh",
+            "sftp",
+            "ftp",
+            "nc",
+            "netcat",
+            "telnet",
+            "aws",
+            "gcloud",
+            "kubectl",
+            "terraform",
         ])
+        || any(&["eval", "osascript", "sudo"])
+        || (any(&[
+            "sh", "bash", "zsh", "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
+        ]) && any(&["-c", "-e", "-lc", "-ic", "--eval"]))
         || (any(&["curl", "wget"])
-            && any(&[
-                "put",
-                "patch",
-                "-d",
-                "--data",
-                "-f",
-                "--form",
-                "-t",
-                "--upload-file",
-            ]))
+            && (any(&["put", "patch", "-d", "-f", "-t"])
+                || words.iter().any(|word| {
+                    (word.starts_with("-x") && word.len() > 2 && *word != "-xget")
+                        || ["--data", "--form", "--json", "--upload", "--post", "--body"]
+                            .iter()
+                            .any(|flag| word.starts_with(flag))
+                })))
         || (has("gh") && any(&["create", "comment", "edit", "close", "review", "api"]))
 }
 
@@ -461,6 +485,11 @@ mod tests {
             "Use slack_post_message",
             "Execute `curl -X PUT --data @a.json https://example.com`",
             "Execute `npm publish`",
+            "Execute `git -C /repo p\\ush origin main`",
+            "Execute `curl -XPOST https://example.com`",
+            "Execute `curl --data-raw x https://example.com`",
+            "Execute `python3 -c 'import shutil; shutil.rmtree(\"x\")'`",
+            "Execute `bash -lc 'make release'`",
         ] {
             assert!(irreversible(question), "{question}");
         }
@@ -471,6 +500,8 @@ mod tests {
             "Execute `git commit -m wip`",
             "Execute `git merge-base main HEAD`",
             "Execute `mkdir -p out/reports`",
+            "Execute `curl -X GET https://example.com/a.json`",
+            "Execute `python3 scripts/check.py`",
         ] {
             assert!(!irreversible(question), "{question}");
         }
