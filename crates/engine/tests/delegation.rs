@@ -669,6 +669,27 @@ async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
         &c.payload,
         SessionCommandPayload::Run { message_id, request } if *message_id == far_task.task.message_id && request.prompt == "hold far"
     )));
+    let followed = tools
+        .call(
+            "send_message_to_thread",
+            &json!({ "threadId": far_child, "text": "and the tests" }),
+        )
+        .await
+        .unwrap();
+    assert!(commands().iter().any(|c| matches!(
+        &c.payload,
+        SessionCommandPayload::Run { message_id, request } if json!(message_id) == followed["messageId"] && request.prompt.ends_with("and the tests")
+    )));
+    let far_tasks = rig.tasks().await;
+    assert_eq!(
+        far_tasks.iter().filter(|t| t.task.child_chat_id == far_child).count(),
+        2,
+        "the follow-up is a task of its own"
+    );
+    tools
+        .call("read_thread", &json!({ "threadId": far_child }))
+        .await
+        .unwrap();
     rig.until("the second child works", |r| {
         r.status_of(&second_child) == Some(SessionStatus::Working)
     })
