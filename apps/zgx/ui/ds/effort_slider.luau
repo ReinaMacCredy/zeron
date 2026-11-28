@@ -225,9 +225,9 @@ return ui.component(function(props: Props): Node
 	local function tap()
 		pcall(ui.invoke, "haptic.step")
 	end
-	local function set(i: number, quiet: boolean?)
+	local function set(i: number, quiet: boolean?, again: boolean?)
 		local l = levels()[i]
-		if not l or l.value == props.value:peek() then
+		if not l or (not again and l.value == props.value:peek()) then
 			return
 		end
 		if props.on_change then
@@ -289,10 +289,12 @@ return ui.component(function(props: Props): Node
 		local x = under(e)
 		put(x, false)
 		local i = level_at(x)
-		if i ~= index() then
+		if i ~= live:peek() then
+			if i ~= index() then
+				tap()
+			end
 			live:set(i)
 			say_live(i)
-			tap()
 		end
 	end
 	-- Let go: the level it was over taken, as the thumb settles on it.
@@ -303,7 +305,8 @@ return ui.component(function(props: Props): Node
 			live:set(nil)
 			say_live(nil)
 			if i then
-				set(i, true)
+				-- A plain track can show a level other than the one it writes (the context card's derived ask stop).
+				set(i, true, plain)
 			end
 		end)
 	end

@@ -275,13 +275,17 @@ test("the context card: a limit chip sets where the chat compacts, then the trac
 	settle(app)
 	expect(app:has('#model-picker-context-notice >> ~"went on past ~367K · asks again at ~567K"')).to_be(true)
 	expect(app:has('#model-picker-context-readout >> ~"asks at ~567K"')).to_be(true)
+	-- Let go on the stop the Agent carried it to (the track's middle): that stop is taken.
+	app:drag('#model-picker-context >> role:group "Context"', '#model-picker-context >> role:group "Context"')
+	settle(app)
+	expect((app:state("test_picker_options") or {}).askAt).to_be("600k")
 	app:click("#model-picker-extend-off")
 	settle(app)
 	picks = app:state("test_picker_options") or {}
 	expect(picks.askAt).to_be(nil)
-	expect(picks.autoCompact).to_be("400k")
+	expect(picks.autoCompact).to_be("600k")
 	expect(app:has('#model-picker-context-readout >> ~"asks at"')).to_be(false)
-	expect(app:has('#model-picker-context-readout >> ~"compacts at ~367K"')).to_be(true)
+	expect(app:has('#model-picker-context-readout >> ~"compacts at ~567K"')).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 
