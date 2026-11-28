@@ -16261,14 +16261,24 @@ public struct InputRequest: Equatable, Hashable {
     public var requestId: String
     public var questions: [UserInputQuestion]
     public var destructive: Bool
+    /**
+     * An approval (a command or an edit to allow): answered "Yes" (allow
+     * once) or "No" (deny) on its one question.
+     */
+    public var isApproval: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(entryId: String, requestId: String, questions: [UserInputQuestion], destructive: Bool) {
+    public init(entryId: String, requestId: String, questions: [UserInputQuestion], destructive: Bool, 
+        /**
+         * An approval (a command or an edit to allow): answered "Yes" (allow
+         * once) or "No" (deny) on its one question.
+         */isApproval: Bool) {
         self.entryId = entryId
         self.requestId = requestId
         self.questions = questions
         self.destructive = destructive
+        self.isApproval = isApproval
     }
 
     
@@ -16290,7 +16300,8 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
                 entryId: FfiConverterString.read(from: &buf), 
                 requestId: FfiConverterString.read(from: &buf), 
                 questions: FfiConverterSequenceTypeUserInputQuestion.read(from: &buf), 
-                destructive: FfiConverterBool.read(from: &buf)
+                destructive: FfiConverterBool.read(from: &buf), 
+                isApproval: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -16299,6 +16310,7 @@ public struct FfiConverterTypeInputRequest: FfiConverterRustBuffer {
         FfiConverterString.write(value.requestId, into: &buf)
         FfiConverterSequenceTypeUserInputQuestion.write(value.questions, into: &buf)
         FfiConverterBool.write(value.destructive, into: &buf)
+        FfiConverterBool.write(value.isApproval, into: &buf)
     }
 }
 
@@ -21761,6 +21773,25 @@ public struct SessionRow: Equatable, Hashable {
     public var sidechatExpired: Bool
     public var sidechats: [String]
     /**
+     * A child its parent's agent delegated to (listed among the parent's
+     * subagents, not its side chats).
+     */
+    public var delegated: Bool
+    /**
+     * What it waits on while `Waiting`, a line each ("Codex · Mac mini ·
+     * Fix the parser"), first things first.
+     */
+    public var waitingOn: [String]
+    /**
+     * Waiting since (ms).
+     */
+    public var waitingSinceMs: Int64?
+    /**
+     * A subagent it delegated to asks the person something (its row's
+     * `indicator` reads `AwaitingInput` for it).
+     */
+    public var childAsks: Bool
+    /**
      * 2 = chat2; 1 = legacy (not dialable).
      */
     public var roomGen: UInt32
@@ -21819,6 +21850,21 @@ public struct SessionRow: Equatable, Hashable {
          * On the Settled shelf (its host's `settle_after_days`, or a Settle).
          */settled: Bool, sidechatOf: String?, sidechatExpired: Bool, sidechats: [String], 
         /**
+         * A child its parent's agent delegated to (listed among the parent's
+         * subagents, not its side chats).
+         */delegated: Bool, 
+        /**
+         * What it waits on while `Waiting`, a line each ("Codex · Mac mini ·
+         * Fix the parser"), first things first.
+         */waitingOn: [String], 
+        /**
+         * Waiting since (ms).
+         */waitingSinceMs: Int64?, 
+        /**
+         * A subagent it delegated to asks the person something (its row's
+         * `indicator` reads `AwaitingInput` for it).
+         */childAsks: Bool, 
+        /**
          * 2 = chat2; 1 = legacy (not dialable).
          */roomGen: UInt32, 
         /**
@@ -21871,6 +21917,10 @@ public struct SessionRow: Equatable, Hashable {
         self.sidechatOf = sidechatOf
         self.sidechatExpired = sidechatExpired
         self.sidechats = sidechats
+        self.delegated = delegated
+        self.waitingOn = waitingOn
+        self.waitingSinceMs = waitingSinceMs
+        self.childAsks = childAsks
         self.roomGen = roomGen
         self.sleepUntilMs = sleepUntilMs
         self.wokeAtMs = wokeAtMs
@@ -21932,6 +21982,10 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 sidechatOf: FfiConverterOptionString.read(from: &buf), 
                 sidechatExpired: FfiConverterBool.read(from: &buf), 
                 sidechats: FfiConverterSequenceString.read(from: &buf), 
+                delegated: FfiConverterBool.read(from: &buf), 
+                waitingOn: FfiConverterSequenceString.read(from: &buf), 
+                waitingSinceMs: FfiConverterOptionInt64.read(from: &buf), 
+                childAsks: FfiConverterBool.read(from: &buf), 
                 roomGen: FfiConverterUInt32.read(from: &buf), 
                 sleepUntilMs: FfiConverterOptionInt64.read(from: &buf), 
                 wokeAtMs: FfiConverterOptionInt64.read(from: &buf), 
@@ -21979,6 +22033,10 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.sidechatOf, into: &buf)
         FfiConverterBool.write(value.sidechatExpired, into: &buf)
         FfiConverterSequenceString.write(value.sidechats, into: &buf)
+        FfiConverterBool.write(value.delegated, into: &buf)
+        FfiConverterSequenceString.write(value.waitingOn, into: &buf)
+        FfiConverterOptionInt64.write(value.waitingSinceMs, into: &buf)
+        FfiConverterBool.write(value.childAsks, into: &buf)
         FfiConverterUInt32.write(value.roomGen, into: &buf)
         FfiConverterOptionInt64.write(value.sleepUntilMs, into: &buf)
         FfiConverterOptionInt64.write(value.wokeAtMs, into: &buf)
@@ -40562,7 +40620,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_pullrequestpage_url() != 13514) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_sessionhandle_subagents() != 16247) {
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_subagents() != 29129) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_background_roster() != 32820) {
