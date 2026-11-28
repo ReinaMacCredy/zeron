@@ -303,7 +303,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "read_thread",
-            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. `pendingInput` is the question it is blocked on, or null.",
+            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); whole outputs are not readable. `pendingInput` is the question it is blocked on, or null.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -311,7 +311,8 @@ fn thread_tool_list() -> Value {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     "before": { "type": "string" },
                     "includeReasoning": { "type": "boolean" },
-                    "includeTools": { "type": "boolean" }
+                    "includeTools": { "type": "boolean" },
+                    "includeToolDetail": { "type": "boolean" }
                 },
                 "required": ["threadId"],
                 "additionalProperties": false
@@ -1295,11 +1296,12 @@ impl ThreadTools {
         let start = end.saturating_sub(limit);
         let reasoning = args["includeReasoning"].as_bool().unwrap_or(false);
         let tools = args["includeTools"].as_bool().unwrap_or(true);
+        let detail = args["includeToolDetail"].as_bool().unwrap_or(false);
         Ok(json!({
             "threadId": thread_id,
             "entries": entries[start..end]
                 .iter()
-                .map(|entry| render_entry(entry, reasoning, tools))
+                .map(|entry| render_entry(entry, reasoning, tools, detail))
                 .collect::<Vec<_>>(),
             "before": (start > 0).then(|| entries[start]["id"].clone()),
             "pendingInput": pending_input(&entries, None),
@@ -3978,7 +3980,7 @@ fn new_peer_entries(
                 .is_some_and(|id| seen.insert(id.to_string()))
         })
         .map(|e| {
-            let rendered = render_entry(e, false, true);
+            let rendered = render_entry(e, false, true, false);
             json!({ "id": rendered["id"], "fromChatId": rendered["fromChatId"], "text": rendered["text"] })
         })
         .collect()
@@ -4404,12 +4406,17 @@ fn stamp(at: DateTime<Utc>) -> String {
 
 /// One transcript entry as the agent reads it: prose kept, thinking dropped
 /// unless `reasoning` asks for it (as its own field), every other part named,
-/// tool lines only with `tools`. Tool inputs stay render-only in the doc, so
-/// they never reach a peer through here either.
-fn render_entry(entry: &Value, reasoning: bool, tools: bool) -> Value {
+/// tool lines only with `tools`, each call as the doc keeps it with `detail`:
+/// the doc holds only sanitized inputs and kept outputs, so nothing more
+/// reaches a peer through here.
+fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Value {
     let mut lines: Vec<(String, usize)> = Vec::new();
     let mut thinking: Vec<&str> = Vec::new();
+    let mut calls: Vec<Value> = Vec::new();
     for part in entry["parts"].as_array().into_iter().flatten() {
+        if detail && part["kind"] == "tool" {
+            calls.push(tool_detail(part));
+        }
         let line = match part["kind"].as_str().unwrap_or("") {
             "text" => match part["text"].as_str() {
                 Some(text) => text.to_string(),
@@ -4454,11 +4461,33 @@ fn render_entry(entry: &Value, reasoning: bool, tools: bool) -> Value {
     if !thinking.is_empty() {
         out["reasoning"] = json!(thinking.join("\n\n"));
     }
+    if !calls.is_empty() {
+        out["tools"] = json!(calls);
+    }
     if entry["fromChatId"].is_string() {
         out["fromChatId"] = entry["fromChatId"].clone();
     }
     if entry["status"].is_string() && entry["status"] != "complete" {
         out["status"] = entry["status"].clone();
+    }
+    out
+}
+
+fn tool_detail(part: &Value) -> Value {
+    let mut out = json!({
+        "id": part["id"],
+        "call": match &part["call"] {
+            Value::Null => json!({ "name": part["name"] }),
+            call => call.clone(),
+        },
+    });
+    for key in ["isError", "output", "outputTruncated", "outputLines", "diffStats"] {
+        if !matches!(part[key], Value::Null | Value::Bool(false)) {
+            out[key] = part[key].clone();
+        }
+    }
+    if part["resolved"] == false {
+        out["resolved"] = json!(false);
     }
     out
 }
@@ -8501,13 +8530,23 @@ mod tests {
             vec![
                 input_part("req-1", false, None),
                 input_part("req-0", true, None),
+                json!({ "kind": "tool", "id": "x", "resolved": true, "isError": true, "output": "exit 1", "outputTruncated": false,
+                        "call": { "kind": "exec", "command": "cargo test" } }),
             ],
         ));
         let page = self::tests::rig(fake)
             .tools
-            .read_thread(&json!({ "threadId": "b" }))
+            .read_thread(&json!({ "threadId": "b", "includeToolDetail": true }))
             .await
             .unwrap();
+        assert_eq!(
+            page["entries"][5]["tools"],
+            json!([{ "id": "x", "call": { "kind": "exec", "command": "cargo test" }, "isError": true, "output": "exit 1" }])
+        );
+        assert_eq!(
+            page["entries"][4]["tools"][0],
+            json!({ "id": "k", "call": { "name": "Bash" } })
+        );
         assert_eq!(page["pendingInput"]["requestId"], "req-1");
         assert_eq!(page["pendingInput"]["questions"][0]["id"], "q1");
         assert!(page["entries"][5].get("reasoning").is_none());
