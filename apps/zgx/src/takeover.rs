@@ -116,6 +116,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     }
     let me = t.clone();
     host.action("takeover.tabs", move |args| {
+        if crate::plugins::preview::refuse("takeover.tabs").is_err() {
+            return;
+        }
         let tabs = json!({
             "open": strings(args.field("open")),
             "pinned": strings(args.field("pinned")),
@@ -126,7 +129,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     host.action("takeover.typing", |id| {
         let id = text(&id);
-        if !id.is_empty() {
+        if !id.is_empty() && crate::plugins::preview::refuse("takeover.typing").is_ok() {
             report("ReportPersonTyping", json!({ "chatId": id }));
         }
     });
