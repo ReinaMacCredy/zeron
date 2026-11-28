@@ -1254,6 +1254,7 @@ return {
 	["ds.pills.done"] = "✓ {n} Done",
 	["ds.pills.asking"] = "{n} Asking",
 	["ds.pills.asking_one"] = "Asking",
+	["ds.pills.needs_approval"] = "Needs approval",
 	["ds.pills.state.working"] = "Working",
 	["ds.pills.state.completed"] = "Completed",
 	["ds.pills.state.stopped"] = "Stopped",
