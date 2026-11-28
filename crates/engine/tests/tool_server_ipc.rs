@@ -216,6 +216,15 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .expect("the delegate's row");
     assert!(child.is_child_of(LEAD));
 
+    let output = tools
+        .call(
+            "read_thread",
+            &json!({ "threadId": LEAD, "toolOutput": "nope" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(output.contains("tool_output.unavailable"), "{output}");
+
     let agent = zeron_rpc::connect_ws(&format!("ws://127.0.0.1:{port}"), Some(token.trim()))
         .await
         .unwrap();
