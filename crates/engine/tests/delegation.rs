@@ -566,6 +566,95 @@ async fn settled_only_waits_for_its_whole_cohort() {
 
 /// A Stop on a waiting parent stops what it delegated, and nothing of it
 /// comes back: the parent reads stopped, never finished.
+/// The agent's own tool, end to end: \`create_chat\` starts a subagent child
+/// whose result wakes its parent once, through the delegation supervisor and
+/// no other way, and the parent's Stop ends the next child it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let tools =
+        zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(rig.core.rpc_service()), "parent")
+            .with_delegation(zeron_mcp::Delegation::Parent);
+    rig.parent_working().await;
+    let started = tools
+        .call(
+            "create_chat",
+            &json!({ "prompt": "hold a", "harness": "codex", "title": "Audit" }),
+        )
+        .await
+        .unwrap();
+    let child = started["chatId"].as_str().unwrap().to_owned();
+    let chat = rig.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!(chat.child_kind, Some(ChildKind::Subagent));
+    assert_eq!(chat.created_by_chat_id.as_deref(), Some("parent"));
+    let tasks = rig.tasks().await;
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(json!(tasks[0].task.task_id), started["taskId"]);
+    assert_eq!(tasks[0].task.child_chat_id, child);
+    rig.until("the child works", |r| {
+        r.status_of(&child) == Some(SessionStatus::Working)
+    })
+    .await;
+    rig.parent_parked().await;
+    rig.stage.open("a");
+    rig.finished().await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let wakes = rig.wakes();
+    assert_eq!(wakes.len(), 1, "one wake");
+    assert!(wakes[0].1.contains("result a"), "{}", wakes[0].1);
+    let asked = rig
+        .entries("parent")
+        .iter()
+        .filter(|e| e.role == MessageRole::User)
+        .count();
+    assert_eq!(asked, 2, "its own message and the one wake, nothing else");
+    let status = tools.call("task_status", &json!({})).await.unwrap();
+    assert_eq!(status["tasks"][0]["status"], "completed");
+    assert_eq!(status["tasks"][0]["workState"], "result_available");
+
+    rig.send("parent", HarnessId::Mock, "hold again");
+    rig.until("the parent works again", |r| {
+        r.status_of("parent") == Some(SessionStatus::Working)
+    })
+    .await;
+    let second = tools
+        .call(
+            "create_chat",
+            &json!({ "prompt": "hold b", "harness": "codex" }),
+        )
+        .await
+        .unwrap();
+    let second_child = second["chatId"].as_str().unwrap().to_owned();
+    rig.until("the second child works", |r| {
+        r.status_of(&second_child) == Some(SessionStatus::Working)
+    })
+    .await;
+    rig.core
+        .doc_host
+        .queue_command(
+            "parent",
+            SessionCommandPayload::Interrupt { teardown: false },
+        )
+        .unwrap();
+    rig.until("the second child is stopped", |r| {
+        r.status_of(&second_child) == Some(SessionStatus::Idle)
+    })
+    .await;
+    rig.stage.open("b");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rig.wakes().len(), 1, "a stopped child wakes nobody");
+    let task = rig
+        .tasks()
+        .await
+        .into_iter()
+        .find(|t| t.task.child_chat_id == second_child)
+        .unwrap();
+    assert_eq!(task.task.status, DelegatedStatus::Cancelled);
+    assert_eq!(task.task.delivery_state, DeliveryState::Disposed);
+    rig.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
     let dir = tempfile::tempdir().unwrap();
@@ -693,7 +782,7 @@ async fn a_wait_on_another_device_survives_a_restart_and_a_quiet_spell() {
     assert_eq!(notice.tasks[0].device_id, "other-device");
     assert_eq!(notice.tasks[0].status, DelegatedStatus::Completed);
     // (Its transcript never reached this device: said so, not made up.)
-    assert!(body.contains("read_chat"), "{body}");
+    assert!(body.contains("read_thread"), "{body}");
     rig.core.shutdown().await;
 }
 

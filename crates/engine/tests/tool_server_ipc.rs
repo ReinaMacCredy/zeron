@@ -206,12 +206,12 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
     assert!(opened["terminal"]["id"].is_string(), "{opened}");
 
     let delegated = tools
-        .call("delegate_task", &json!({ "task": "write the parser" }))
+        .call("create_chat", &json!({ "prompt": "write the parser" }))
         .await
-        .expect("delegate_task");
+        .expect("create_chat");
     let child = core
         .workspace
-        .chat(delegated["taskId"].as_str().expect("task id"))
+        .chat(delegated["chatId"].as_str().expect("chat id"))
         .unwrap()
         .expect("the delegate's row");
     assert!(child.is_child_of(LEAD));

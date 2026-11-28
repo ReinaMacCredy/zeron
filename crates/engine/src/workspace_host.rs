@@ -1289,6 +1289,29 @@ impl WorkspaceHost {
         )
     }
 
+    pub fn create_subagent_chat(
+        &self,
+        chat_id: &str,
+        space_id: Option<&str>,
+        device_id: Option<&str>,
+        config: Option<ChatConfig>,
+        cwd: Option<String>,
+        delegation: zeron_proto::Delegation,
+    ) -> Result<(), EngineError> {
+        let parent = delegation.delegated_by_chat_id.clone();
+        self.insert_chat(
+            chat_id,
+            space_id,
+            device_id,
+            None,
+            config,
+            cwd,
+            Some(&parent),
+            Some(zeron_proto::ChildKind::Subagent),
+            Some(delegation),
+        )
+    }
+
     /// [`Self::create_chat_from`] with an explicit host: a chat run on Cloud
     /// is hosted by its session device, not the device owning the project's
     /// folder, nor (for a side chat of a Cloud chat with no project) the
