@@ -1183,8 +1183,10 @@
       "extend_off": "Off",
       "applies_now": "Applies now, no restart.",
       "applies_restart": "Applies from the next message: this chat restarts and its background tasks stop.",
-      "extended": "The agent went on past ~{at} · asks again at ~{next}",
-      "extended_last": "The agent went on past ~{at} · compacts at ~{limit}"
+      "extended": "The Agent went on past ~{at} · asks again at ~{next}",
+      "extended_last": "The Agent went on past ~{at} · compacts at ~{limit}",
+      "tag_yours": "Yours",
+      "tag_agent": "Agent"
     },
     "effort_slider": {
       "reasoning": "Reasoning"
