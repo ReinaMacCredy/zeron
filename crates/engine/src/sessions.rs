@@ -99,6 +99,13 @@ pub enum SteerOutcome {
     DeferredByUpdate,
     /// No live steerable run — the caller should dispatch the prompt as a new turn.
     NotSteerable,
+    WaitsForTurnEnd,
+}
+
+enum TurnStop {
+    Stopped,
+    Unsettled,
+    NotStopped,
 }
 
 struct PendingInput {
@@ -3492,14 +3499,21 @@ impl SessionsEngine {
         })
     }
 
+    pub(crate) fn steer_stops_turn(&self, chat_id: &str, prompt: &str) -> bool {
+        zeron_proto::agent_messages::agent_message_sender(prompt).is_none()
+            && self.steer_stops_tool(chat_id)
+    }
+
     /// An explicit steer, read by the agent at once. While a tool call is
     /// open ([`Self::steer_stops_tool`]) the turn is stopped in place first:
     /// the foreground call ends, the runtime and its background work (shells,
     /// terminals, agents) stay, and the prompt starts the next turn in that
     /// same runtime. Steers sent earlier that the stop cancelled go first,
-    /// under their own ids. Otherwise, or when the stop doesn't settle, it
-    /// is an ordinary steer ([`Self::steer_at`]), read at the next step
-    /// boundary. Nothing here tears a runtime down.
+    /// under their own ids. When the stop doesn't settle the turn may never
+    /// read its mailbox, so the steer waits for the turn to end
+    /// ([`SteerOutcome::WaitsForTurnEnd`]). Otherwise it is an ordinary steer
+    /// ([`Self::steer_at`]), read at the next step boundary. Nothing here
+    /// tears a runtime down.
     ///
     /// A message from another chat never stops the turn: Claude Code words
     /// every interrupt as the person rejecting the tool call and telling the
@@ -3514,28 +3528,30 @@ impl SessionsEngine {
         computer_control: Option<bool>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let from_another_chat = zeron_proto::agent_messages::agent_message_sender(prompt).is_some();
-        if !from_another_chat
-            && self.steer_stops_tool(chat_id)
-            && self.stop_turn_keeping_runtime(chat_id).await
-        {
-            let earlier = lock(&self.inner.runs)
-                .get(chat_id)
-                .map(|h| std::mem::take(&mut *lock(&h.redeliver)))
-                .unwrap_or_default();
-            for steer in earlier {
-                let outcome = self
-                    .steer_at(
-                        chat_id,
-                        &steer.prompt,
-                        &steer.attachments,
-                        Some(steer.message_id),
-                        None,
-                        now_ms(),
-                    )
-                    .await?;
-                if outcome != SteerOutcome::Accepted {
-                    tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
+        if self.steer_stops_turn(chat_id, prompt) {
+            match self.stop_turn_keeping_runtime(chat_id).await {
+                TurnStop::Unsettled => return Ok(SteerOutcome::WaitsForTurnEnd),
+                TurnStop::NotStopped => {}
+                TurnStop::Stopped => {
+                    let earlier = lock(&self.inner.runs)
+                        .get(chat_id)
+                        .map(|h| std::mem::take(&mut *lock(&h.redeliver)))
+                        .unwrap_or_default();
+                    for steer in earlier {
+                        let outcome = self
+                            .steer_at(
+                                chat_id,
+                                &steer.prompt,
+                                &steer.attachments,
+                                Some(steer.message_id),
+                                None,
+                                now_ms(),
+                            )
+                            .await?;
+                        if outcome != SteerOutcome::Accepted {
+                            tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
+                        }
+                    }
                 }
             }
         }
@@ -3552,9 +3568,8 @@ impl SessionsEngine {
 
     /// End the in-flight turn in place for a steer, keeping the runtime and
     /// its background work. Unlike [`Self::stop_turn`] it never falls back
-    /// to tearing the runtime down: false when the run can't stop in place
-    /// or the stop doesn't settle, and the steer then waits its turn.
-    async fn stop_turn_keeping_runtime(&self, chat_id: &str) -> bool {
+    /// to tearing the runtime down.
+    async fn stop_turn_keeping_runtime(&self, chat_id: &str) -> TurnStop {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         let target = lock(&self.inner.runs)
@@ -3570,10 +3585,10 @@ impl SessionsEngine {
                 )
             });
         let Some((run_id, turn, redeliver_on_stop)) = target else {
-            return false;
+            return TurnStop::NotStopped;
         };
         if !self.turn_in_flight(chat_id) {
-            return false;
+            return TurnStop::NotStopped;
         }
         // The stopped turn is replaced, not crashed: never revived.
         self.note_user_stop(chat_id);
@@ -3582,17 +3597,17 @@ impl SessionsEngine {
         let deadline = tokio::time::Instant::now() + STOP_SETTLE;
         while tokio::time::Instant::now() < deadline {
             if !self.is_live(chat_id, &run_id) {
-                return false;
+                return TurnStop::NotStopped;
             }
             if !self.turn_in_flight(chat_id) {
-                return true;
+                return TurnStop::Stopped;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         // Not settled: a late stop clears its steers as any stop does.
         redeliver_on_stop.swap(false, AcqRel);
         tracing::warn!(chat = %chat_id, "a steer's turn stop did not settle; it waits for the turn");
-        false
+        TurnStop::Unsettled
     }
 
     /// A Stop acting now cancels these messages, sent before it but still
@@ -3606,6 +3621,12 @@ impl SessionsEngine {
             .entry(chat_id.to_string())
             .or_default()
             .extend(message_ids);
+    }
+
+    pub fn uncancel_sent_message(&self, chat_id: &str, message_id: &str) {
+        if let Some(ids) = lock(&self.inner.cancelled_sends).get_mut(chat_id) {
+            ids.remove(message_id);
+        }
     }
 
     pub fn working_chats(&self, harnesses: Option<&[HarnessId]>) -> Vec<String> {

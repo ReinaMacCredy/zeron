@@ -6258,6 +6258,7 @@ impl DocHost {
         // therefore wait without disturbing the active turn's runway, then
         // anchor the prompt only once this exact row reaches the transcript.
         let message_id = item.id.clone();
+        sessions.uncancel_sent_message(chat_id, &message_id);
         let from_person = item.from_chat_id.is_none()
             && !item.engine_sent
             && item.delegated_tasks.is_empty()
@@ -6343,17 +6344,30 @@ impl DocHost {
                 .is_none_or(|cfg| sessions.live_run_matches_config(chat_id, cfg))
         {
             note_turn(!sessions.turn_in_flight(chat_id));
-            match sessions
-                .steer_now(
-                    chat_id,
-                    &prompt,
-                    attachments.clone(),
-                    Some(message_id.clone()),
-                    Some(computer_control),
-                    now_ms(),
-                )
-                .await?
-            {
+            let outcome = if from_person {
+                sessions
+                    .steer_now(
+                        chat_id,
+                        &prompt,
+                        attachments.clone(),
+                        Some(message_id.clone()),
+                        Some(computer_control),
+                        now_ms(),
+                    )
+                    .await?
+            } else {
+                sessions
+                    .steer_at(
+                        chat_id,
+                        &prompt,
+                        &attachments,
+                        Some(message_id.clone()),
+                        Some(computer_control),
+                        now_ms(),
+                    )
+                    .await?
+            };
+            match outcome {
                 SteerOutcome::Accepted => {
                     self.wake_delivered(&item.delegated_tasks);
                     if from_person {
@@ -6372,6 +6386,16 @@ impl DocHost {
                     return Err(EngineError::Other(
                         "agent update pending; the message remains queued".into(),
                     ));
+                }
+                SteerOutcome::WaitsForTurnEnd => {
+                    if let Some(request) = held {
+                        lock(&handle.held_sends).insert(item.id.clone(), request);
+                    }
+                    handle
+                        .doc
+                        .insert_queued(handle.steer_slot(&item.id)?, item)?;
+                    handle.publish_queue();
+                    return Ok(());
                 }
                 // The run died under us between the status read and the send;
                 // fall through and start a fresh turn with it.
@@ -8112,8 +8136,10 @@ impl DocHost {
         }
         // The transcript shows the send while mailbox backpressure holds it.
         // A pending agent update instead holds it in the queue below, where a
-        // transcript copy would duplicate it until the update finishes.
+        // transcript copy would duplicate it until the update finishes; so
+        // would a steer whose stop of the turn does not settle.
         if !sessions.live_run_update_pending(chat_id)
+            && !sessions.steer_stops_turn(chat_id, &prompt)
             && let Some(message_id) = message_id.as_deref()
             && let Err(err) =
                 handle.write_user_message(message_id, &prompt, issued_at.min(now_ms()))
@@ -8122,6 +8148,7 @@ impl DocHost {
         }
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay).
+        let stopped_before = lock(&handle.stopped_by).clone();
         match sessions
             .steer_now(
                 chat_id,
@@ -8191,6 +8218,31 @@ impl DocHost {
                 Ok((
                     SessionCommandStatus::Applied,
                     Some("held until the agent update finishes".into()),
+                ))
+            }
+            SteerOutcome::WaitsForTurnEnd => {
+                let id = message_id.unwrap_or_else(new_id);
+                {
+                    let _drain = handle.drain_lock.lock().await;
+                    let stopped = *lock(&handle.stopped_by) != stopped_before;
+                    self.hold_until_turn_end(
+                        handle,
+                        &id,
+                        &prompt,
+                        issued_at,
+                        true,
+                        computer_generation,
+                        None,
+                    )?;
+                    // A Stop sent during the wait holds it back with the rest.
+                    if stopped {
+                        handle.queue_paused.store(true, Ordering::Release);
+                    }
+                }
+                self.drain_queue(handle).await;
+                Ok((
+                    SessionCommandStatus::Applied,
+                    Some("held until the turn ends".into()),
                 ))
             }
         }
