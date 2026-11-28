@@ -2354,12 +2354,18 @@ async fn run_session(session: Session) {
                                 }
                             }
                         }
+                        if phase == Phase::Completed
+                            && item_type(item) == "contextCompaction"
+                            && !send(&event_tx, AgentEvent::Compacted {
+                                pre_tokens: None,
+                                post_tokens: None,
+                            }).await
+                        { break 'main; }
                         if phase == Phase::Completed {
                             let output = match item_type(item) {
                                 "exitedReviewMode" => {
                                     item.get("review").and_then(Value::as_str).map(str::to_owned)
                                 }
-                                "contextCompaction" => Some("Context compacted.".to_owned()),
                                 // Plan mode's proposed plan: Codex lifts it
                                 // out of the agent message into its own item
                                 // (the completed one is authoritative, its
@@ -2657,10 +2663,8 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
 
-                    // The parent thread compacted itself mid-run (codex's own
-                    // auto-compaction). Manual compaction runs on its own
-                    // stream in `compact_session`, so there is nothing to
-                    // report here — the next tokenUsage update moves the meter.
+                    // Reported by the contextCompaction item; the next
+                    // tokenUsage update moves the meter.
                     "thread/compacted" => {}
 
                     "error" => {
