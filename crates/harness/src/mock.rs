@@ -1900,7 +1900,8 @@ fn long_tool_mode() -> bool {
 /// arrives while the command runs waits for it to finish (a step-boundary
 /// agent's), then is answered `Heard: <prompt>`. A host stop
 /// ([`crate::TurnControl::stop_turn`]) kills the foreground command alone
-/// and ends the turn in place; a teardown takes everything. With
+/// and ends the turn in place (`ZERON_MOCK_STOP_IGNORED=1`: ignored, as by a
+/// CLI whose event loop is blocked); a teardown takes everything. With
 /// `ZERON_MOCK_PID_DIR`, the processes' ids go to `<first prompt>.bg.pid`
 /// and `<first prompt>.fg.pid` there.
 fn long_tool_run(
@@ -1918,6 +1919,9 @@ fn long_tool_run(
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(120);
+    let stop_ignored = std::env::var("ZERON_MOCK_STOP_IGNORED")
+        .ok()
+        .is_some_and(|v| !v.is_empty() && v != "0");
     let pid_dir = std::env::var_os("ZERON_MOCK_PID_DIR").map(std::path::PathBuf::from);
     // (Named for the runtime's first prompt, so runtimes don't share files.)
     let slug: String = first
@@ -2030,7 +2034,7 @@ fn long_tool_run(
                         let _ = child.kill().await;
                         break 'turns;
                     }
-                    _ = turn.stop_requested() => {
+                    _ = turn.stop_requested(), if !stop_ignored => {
                         let _ = child.kill().await;
                         break true;
                     }

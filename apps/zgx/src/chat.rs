@@ -4806,7 +4806,12 @@ impl View {
         }
         let method = queue_send_method(!paths.is_empty());
         match self.row_call(&id, &whole, method, routed(json!({ "chatId": id, "id": whole })), "sent", true).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                if self.in_queue(&id, &whole) {
+                    self.unshow(&shown);
+                }
+                Ok(())
+            }
             Err(why) => {
                 self.unshow(&shown);
                 Err(why)
@@ -4816,7 +4821,10 @@ impl View {
 
     async fn queue_op(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), Outcome> {
         let result = self.queue_call(&args).await;
-        if !matches!(result, Ok(true)) {
+        let id = args.field("id").map(text).unwrap_or_default();
+        // A turn that did not stop for it keeps it for the turn's end: it shows in the queue.
+        let queued_again = shown.as_deref().is_some_and(|item| self.in_queue(&id, item));
+        if !matches!(result, Ok(true)) || queued_again {
             self.unshow(&shown);
         }
         match result {
@@ -4861,6 +4869,12 @@ impl View {
         self.row_call(&id, &item, method, params, said, false).await
     }
 
+    fn in_queue(&self, chat: &str, item: &str) -> bool {
+        self.open.borrow().as_ref().is_some_and(|o| {
+            o.id == chat && o.queue.iter().any(|q| q["id"].as_str() == Some(item))
+        })
+    }
+
     // A row queued a moment ago reaches another device as the doc syncs, so a miss is asked again.
     // `just_queued`: this row was queued here a moment ago, so not being listed yet doesn't mean it left.
     async fn row_call(&self, chat: &str, item: &str, method: &str, params: Json, said: &str, just_queued: bool) -> Result<bool, Outcome> {
@@ -4873,9 +4887,7 @@ impl View {
             if answer[said].as_bool() != Some(false) {
                 return Ok(true);
             }
-            let here = self.open.borrow().as_ref().is_some_and(|o| {
-                o.id == chat && o.queue.iter().any(|q| q["id"].as_str() == Some(item))
-            });
+            let here = self.in_queue(chat, item);
             if !here && !just_queued {
                 return Ok(false);
             }
@@ -4883,9 +4895,7 @@ impl View {
             wait *= 2;
         }
         // Six seconds on, heard here and gone from the list: it ran as the next turn.
-        let here = self.open.borrow().as_ref().is_some_and(|o| {
-            o.id == chat && o.queue.iter().any(|q| q["id"].as_str() == Some(item))
-        });
+        let here = self.in_queue(chat, item);
         if just_queued && !here {
             return Ok(false);
         }
