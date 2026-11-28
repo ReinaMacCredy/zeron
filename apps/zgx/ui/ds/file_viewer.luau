@@ -1561,10 +1561,10 @@ local function component(props: Props): Node
 				ui.div { w = 1, h = 16, mx = "$space.1", bg = "$border" },
 				ui.show(function(): boolean
 					return contents_copyable() and kind() ~= "image"
-				end, action("ds.file_viewer.copy_contents", contents_glyph, copy_contents, "ctrl+cmd+c")),
+				end, action("ds.file_viewer.copy_contents", contents_glyph, copy_contents, "ctrl+meta+c")),
 				ui.show(function(): boolean
 					return contents_copyable() and kind() == "image"
-				end, action("ds.file_viewer.copy_image", contents_glyph, copy_contents, "ctrl+cmd+c")),
+				end, action("ds.file_viewer.copy_image", contents_glyph, copy_contents, "ctrl+meta+c")),
 				action(
 					"ds.file_viewer.copy_path",
 					function(): Icon.Name
@@ -2064,12 +2064,14 @@ local function component(props: Props): Node
 	end
 	box.ref = focus_ref
 	box.on_key = function(e: KeyEvent): boolean?
+		-- Off macOS `cmd` is Ctrl itself, so Ctrl held with it reads as Ctrl and Meta.
+		local with_ctrl = e.ctrl and e.meta
 		if not e.cmd or e.shift or string.lower(e.key) ~= "c" then
 			return nil
-		elseif e.alt and not e.ctrl and has_file() then
+		elseif e.alt and not with_ctrl and has_file() then
 			copy_path()
 			return true
-		elseif e.ctrl and not e.alt and contents_copyable() then
+		elseif with_ctrl and not e.alt and contents_copyable() then
 			copy_contents()
 			return true
 		end

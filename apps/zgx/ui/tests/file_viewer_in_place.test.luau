@@ -62,7 +62,7 @@ test("the header's Copy Contents puts the open file's text on the clipboard, and
 	app:click('#line >> role:button "Copy Path"')
 	app:frames(5)
 	expect(app:clipboard()).to_contain("src/ds/card.luau")
-	app:key("ctrl+cmd+c")
+	app:key("ctrl+meta+c")
 	app:frames(5)
 	expect(app:clipboard()).to_be("x\n")
 	app:key("alt+cmd+c")
