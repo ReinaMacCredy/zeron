@@ -5479,6 +5479,15 @@
         "tab": "标签",
         "close": "关闭"
       }
+    },
+    "terminals": {
+      "title": "Terminals",
+      "running": "{n} running",
+      "count": "{n, plural, one {# terminal} other {# terminals}}",
+      "summary": "{n} running · {chats, plural, one {# chat} other {# chats}}",
+      "here": "this chat",
+      "idle": "idle",
+      "exit": "exit {code}"
     }
   },
   "sidecar": {

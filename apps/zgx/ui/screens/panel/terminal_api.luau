@@ -6,6 +6,7 @@
 --   api.claimed(claim)             that terminal's id, once it's open
 --   api.command(id, device)        the bridge's command line, for ui.term
 --   api.status(id, device)         { busy, exited }
+--   api.glance(id, device, chat)   { busy, exited, code?, line }: its last screen line too
 --   api.run_report(id, device, after, tail)   a run action's next report:
 --                                  { code?, exited, gone, after, tail }
 --   api.close(id, device)          the engine's terminal ended
@@ -33,6 +34,10 @@ end
 
 function M.status(id: string, device: string?): any
 	return ui.call("terminal.status", { id = id, device = device })
+end
+
+function M.glance(id: string, device: string?, chat: string): any
+	return ui.call("terminal.glance", { id = id, device = device, chat = chat })
 end
 
 function M.close(id: string, device: string?): any

@@ -13,6 +13,7 @@ local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local Roster = require("@app/screens/chat/roster")
 local Waiting = require("@app/screens/chat/waiting")
+local TerminalsPill = require("@app/screens/chat/terminals_pill")
 local Threads = require("@app/screens/chat/threads")
 local PicksPill = require("@app/screens/chat/picks_pill")
 local Pages = require("@app/screens/chat/pages")
@@ -1173,6 +1174,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local roster_open = ui.use_state(false)
 	local shells_open = ui.use_state(false)
 	local waiting_open = ui.use_state(false)
+	local terminals_open = ui.use_state(false)
 	local picks_open = if props.picks then Pages.tray else ui.use_state(false)
 	local shell_detail = ui.use_state(nil :: string?)
 	ui.effect(function()
@@ -1183,6 +1185,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	tracked(roster_open)
 	tracked(shells_open)
 	tracked(waiting_open)
+	tracked(terminals_open)
 	tracked(picks_open)
 	floating[roster_open] = true
 	floating[shells_open] = true
@@ -1202,7 +1205,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local row_ref = ui.ref()
 	local width = ui.use_state(640)
 	ui.effect(function()
-		if shells_open:get() or waiting_open:get() or picks_open:get() then
+		if shells_open:get() or waiting_open:get() or terminals_open:get() or picks_open:get() then
 			ui.after(0, function()
 				local w = row_ref.width
 				if w and w > 0 and width:peek() ~= w then
@@ -1212,7 +1215,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 		end
 	end)
 	local function only(open: any)
-		for _, other in { roster_open, shells_open, waiting_open, picks_open } do
+		for _, other in { roster_open, shells_open, waiting_open, terminals_open, picks_open } do
 			if other ~= open and other:peek() then
 				other:set(false)
 			end
@@ -1231,6 +1234,11 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	ui.effect(function()
 		if waiting_open:get() then
 			only(waiting_open)
+		end
+	end)
+	ui.effect(function()
+		if terminals_open:get() then
+			only(terminals_open)
 		end
 	end)
 	ui.effect(function()
@@ -1440,34 +1448,45 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 			Icon { name = "close", size = 10 },
 		},
 	}
-	local shells_pill = P.Pill {
-		id = "pills-shells-pill",
-		class = "pills-pill",
-		label = function(): string
-			return locale.s("ds.pills.shells", { n = #shells:get() })
-		end,
-		active = function(): boolean
-			return shells_open:get()
-		end,
-		expanded = function(): boolean
-			return shells_open:get()
-		end,
-		on_press = press_in,
-		on_click = function()
-			toggle(shells_open)
-		end,
-		P.Dots { frame = clock.frame },
-		ui.text { ">_", ml = ui.raw(4, "background.rs pill_leading"), font = "$font.mono", text_size = ui.raw(10.5, "background.rs shells pill"), color = "$text.secondary", wrap = false },
-		ui.text { function(): string
-			return locale.s("ds.pills.shells", { n = #shells:get() })
-		end, id = "pills-shells-count", wrap = false },
-	}
-	local function pill_slot(shown: () -> string, build: () -> Node, gives: boolean?): Node
+	local function shells_pill(): Node
+		return P.Pill {
+			id = "pills-shells-pill",
+			class = "pills-pill",
+			label = function(): string
+				return locale.s("ds.pills.shells", { n = #shells:get() })
+			end,
+			active = function(): boolean
+				return shells_open:get()
+			end,
+			expanded = function(): boolean
+				return shells_open:get()
+			end,
+			on_press = press_in,
+			on_click = function()
+				toggle(shells_open)
+			end,
+			P.Dots { frame = clock.frame },
+			ui.text { ">_", ml = ui.raw(4, "background.rs pill_leading"), font = "$font.mono", text_size = ui.raw(10.5, "background.rs shells pill"), color = "$text.secondary", wrap = false },
+			ui.text { function(): string
+				return locale.s("ds.pills.shells", { n = #shells:get() })
+			end, id = "pills-shells-count", wrap = false },
+		}
+	end
+	local function terminals_pill(): Node
+		return TerminalsPill.Pill {
+			open = terminals_open,
+			width = function(): number
+				return width:get()
+			end,
+			here = bind.id,
+		}
+	end
+	local function pill_slot(shown: () -> string, build: (which: string) -> Node, gives: boolean?): Node
 		return ui.presence(shown, function(which: string): Node
 			if which == "" then
 				return ui.div { w = 0, h = 0 }
 			end
-			return build()
+			return build(which)
 		end, { enter = enter, exit = exit, shrink = if gives then 100 else 0, min_w = if gives then 0 else nil })
 	end
 	local function card(open: any, class: string, inset: any, place: { [string]: any }, body: () -> Node, rounded: any?): Node
@@ -1527,9 +1546,15 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 			return agents_pill
 		end, true),
 		pill_slot(function(): string
-			return if #shells:get() > 0 then "shells" else ""
-		end, function(): Node
-			return shells_pill
+			local s, t = #shells:get() > 0, main and TerminalsPill.shown()
+			return if s and t then "both" elseif s then "shells" elseif t then "terminals" else ""
+		end, function(which: string): Node
+			if which == "shells" then
+				return shells_pill()
+			elseif which == "terminals" then
+				return terminals_pill()
+			end
+			return ui.row { gap = ui.raw(6, "background.rs render_corner"), items = "end", shells_pill(), terminals_pill() }
 		end),
 		card(roster_open, "pills-roster-panel", 0, { right = 0 }, function(): Node
 			return M.RosterBody {
