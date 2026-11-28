@@ -1682,7 +1682,7 @@ async fn a_child_that_hits_its_limit_mid_run_switches_to_its_owner() {
 }
 
 #[tokio::test]
-async fn a_cancelled_child_drops_its_pending_limit() {
+async fn a_cancelled_or_owner_stopped_child_drops_its_pending_limit() {
     let rig = codex_rig_that_limits();
     let child = limited_child(&rig).await;
     rig.core
@@ -1703,6 +1703,20 @@ async fn a_cancelled_child_drops_its_pending_limit() {
             .all(|chat| chat.chat_id != child),
         "no switch or resume is left for a cancelled child"
     );
+    rig.core.shutdown().await;
+
+    let rig = codex_rig_that_limits();
+    let stopped = limited_child(&rig).await;
+    queue_interrupt(&rig.core, "lead");
+    wait_for(
+        || {
+            delegation(&rig.core, &stopped).status == zeron_proto::DelegationStatus::Cancelled
+                && limit_offer(&rig, &stopped).is_none()
+        },
+        "the owner's Stop ends its child resting on a limit",
+    )
+    .await;
+    assert!(prompts_with(&rig, zeron_proto::RESUME_PROMPT).is_empty());
     rig.core.shutdown().await;
 }
 
@@ -2175,7 +2189,7 @@ async fn an_owner_stop_stops_its_child_and_disposes_its_result() {
     .await;
     assert_eq!(
         delegation(&rig.core, &child).status,
-        zeron_proto::DelegationStatus::Interrupted
+        zeron_proto::DelegationStatus::Cancelled
     );
     let task = rig.core.sessions.delegations().of_parent("lead");
     assert_eq!(task[0].delivery_state, zeron_proto::DeliveryState::Disposed);
@@ -3236,7 +3250,7 @@ impl Harness for DelegatingHarness {
 }
 
 #[tokio::test]
-async fn the_delegate_task_and_create_thread_chips_link_to_the_threads_they_opened() {
+async fn the_create_thread_chip_links_to_the_thread_it_opened() {
     let release = Arc::new(tokio::sync::Notify::new());
     let rig = rig_on(Arc::new(DelegatingHarness {
         release: release.clone(),
@@ -3246,12 +3260,6 @@ async fn the_delegate_task_and_create_thread_chips_link_to_the_threads_they_open
     let core = &rig.core;
     queue_human_run(core, "lead", "cmd-1", "msg-1");
     wait_for(|| working(core, "lead"), "the owner's turn").await;
-    let child = core
-        .doc_host
-        .delegate_task(delegate(" probe the cache "), Default::default())
-        .await
-        .unwrap()
-        .task_id;
     let peer = core
         .doc_host
         .create_thread(
@@ -3279,12 +3287,7 @@ async fn the_delegate_task_and_create_thread_chips_link_to_the_threads_they_open
             })
         })
     };
-    wait_for(
-        || chip_ref("tc-1").flatten().is_some() && chip_ref("tc-2").flatten().is_some(),
-        "the chip bindings",
-    )
-    .await;
-    assert_eq!(chip_ref("tc-1").flatten().as_deref(), Some(child.as_str()));
+    wait_for(|| chip_ref("tc-2").flatten().is_some(), "the chip binding").await;
     assert_eq!(chip_ref("tc-2").flatten().as_deref(), Some(peer.as_str()));
     core.shutdown().await;
 }
@@ -3328,49 +3331,6 @@ async fn a_child_that_finishes_mid_turn_wakes_its_owner_once_that_turn_ends() {
     )
     .await;
     assert!(wakes(core, "lead")[0].contains(&child));
-    core.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_delegate_chip_binds_to_the_child_that_finished_before_the_tool_result() {
-    let release = Arc::new(tokio::sync::Notify::new());
-    let rig = rig_on(Arc::new(DelegatingHarness {
-        release: release.clone(),
-        steerable: true,
-        steers: Arc::default(),
-    }));
-    let core = &rig.core;
-    queue_human_run(core, "lead", "cmd-1", "msg-1");
-    wait_for(|| working(core, "lead"), "the owner's turn").await;
-    let child = core
-        .doc_host
-        .delegate_task(delegate("probe the cache"), Default::default())
-        .await
-        .unwrap()
-        .task_id;
-    wait_for(
-        || !delegation(core, &child).is_running(),
-        "the child to finish",
-    )
-    .await;
-    release.notify_one();
-    wait_for(|| wakes(core, "lead").len() == 1, "the owner's wake").await;
-    let bound = || {
-        entries(core, "lead")
-            .iter()
-            .flat_map(|entry| &entry.parts)
-            .find_map(|part| match part {
-                zeron_doc::MessagePart::Tool {
-                    id, subagent_ref, ..
-                } if id == "tc-1" => subagent_ref.clone(),
-                _ => None,
-            })
-    };
-    wait_for(
-        || bound().as_deref() == Some(child.as_str()),
-        "the chip bound to its child",
-    )
-    .await;
     core.shutdown().await;
 }
 
@@ -4055,24 +4015,31 @@ impl Harness for AskingHarness {
                 .await;
             let mut text = "noted".to_string();
             if asks {
-                let answers = (request_input)(vec![zeron_proto::UserInputQuestion {
-                    note: None,
-                    id: "q-curl".into(),
-                    header: "Agent question".into(),
-                    question: "Execute `curl -o main.jpg https://example.com/a.jpg`".into(),
-                    options: vec!["Yes, proceed".into(), "No".into()],
-                    multi_select: false,
-                    kind: None,
-                    prefill: None,
-                    multiline: false,
-                    approval,
-                    action: None,
-                    details: Vec::new(),
-                    allow_note: false,
-                    quick: false,
-                }])
-                .await
-                .unwrap_or_default();
+                let command = "Execute `curl -o main.jpg https://example.com/a.jpg`";
+                let question = if approval {
+                    zeron_proto::UserInputQuestion {
+                        id: "q-curl".into(),
+                        ..zeron_harness::approval::question("Approve command", command)
+                    }
+                } else {
+                    zeron_proto::UserInputQuestion {
+                        note: None,
+                        id: "q-curl".into(),
+                        header: "Agent question".into(),
+                        question: command.into(),
+                        options: vec!["Yes, proceed".into(), "No".into()],
+                        multi_select: false,
+                        kind: None,
+                        prefill: None,
+                        multiline: false,
+                        approval,
+                        action: None,
+                        details: Vec::new(),
+                        allow_note: false,
+                        quick: false,
+                    }
+                };
+                let answers = (request_input)(vec![question]).await.unwrap_or_default();
                 text = answers
                     .first()
                     .and_then(|a| a.labels.first().cloned())
@@ -4167,20 +4134,16 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
     )
     .await;
     let request = pending_request(&rig.core, &child).unwrap();
-    let asked = |rig: &Rig| {
-        wakes(&rig.core, "lead")
-            .into_iter()
-            .filter(|w| {
-                zeron_proto::delegation::wake_notice(w)
-                    .is_some_and(|(notice, _)| notice.kind == zeron_proto::WakeKind::Question)
-            })
-            .collect::<Vec<_>>()
-    };
+    let asked = |rig: &Rig| prompts_with(rig, "is waiting for input");
     wait_for(|| !asked(&rig).is_empty(), "the owner's input wake").await;
     let wake = asked(&rig).remove(0);
-    assert!(wake.contains(&format!("request=\"{request}\"")), "{wake}");
+    assert!(
+        wake.starts_with(&format!("Delegated task {child} (")),
+        "{wake}"
+    );
+    assert!(wake.contains(&format!("requestId {request}")), "{wake}");
     assert!(wake.contains("Execute `curl -o main.jpg"), "{wake}");
-    assert!(wake.contains("Yes, proceed | No"), "{wake}");
+    assert!(wake.contains("Options: \"Yes\" | \"No\""), "{wake}");
 
     assert!(
         rig.core
@@ -4190,7 +4153,7 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
                 &request,
                 vec![zeron_proto::UserInputAnswer {
                     question_id: "q-curl".into(),
-                    labels: vec!["Yes, proceed".into()],
+                    labels: vec![zeron_proto::APPROVAL_ALLOW.into()],
                     note: None,
                 }],
             )
@@ -4201,7 +4164,7 @@ async fn a_child_blocked_on_a_tool_approval_wakes_its_owner_with_the_request() {
         "the child to finish",
     )
     .await;
-    wait_for(|| wakes(&rig.core, "lead").len() == 2, "the result's wake").await;
+    wait_for(|| wakes(&rig.core, "lead").len() == 1, "the result's wake").await;
     wait_for(|| idle(&rig.core, "lead"), "the owner's turns").await;
     assert_eq!(asked(&rig).len(), 1, "one wake per request");
     rig.core.shutdown().await;
@@ -4314,7 +4277,7 @@ async fn an_input_wake_answered_before_the_owner_reads_it_is_dropped() {
                 &request,
                 vec![zeron_proto::UserInputAnswer {
                     question_id: "q-curl".into(),
-                    labels: vec!["Yes, proceed".into()],
+                    labels: vec![zeron_proto::APPROVAL_ALLOW.into()],
                     note: None,
                 }],
             )
@@ -4339,7 +4302,7 @@ async fn an_input_wake_answered_before_the_owner_reads_it_is_dropped() {
         zeron_proto::WakeKind::Results,
         "the answered question never reached the owner"
     );
-    assert!(body.contains("Yes, proceed"), "{body}");
+    assert!(body.contains(zeron_proto::APPROVAL_ALLOW), "{body}");
     rig.core.shutdown().await;
 }
 

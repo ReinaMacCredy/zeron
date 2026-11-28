@@ -243,7 +243,11 @@ pub struct ChatConfig {
     pub instance_id: Option<String>,
     /// Tools this chat runs without, in Claude's spelling (see
     /// [`crate::tools::ZERON_TOOL_PREFIX`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::current_names",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub disabled_tools: Vec<String>,
     /// The chat's access mode; absent on chats created before modes, which
     /// ran with full access.
@@ -3059,7 +3063,11 @@ pub struct AgentProfile {
     pub notes: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub instructions: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::current_names",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub disabled_tools: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_agent: bool,
@@ -3082,7 +3090,7 @@ pub struct AgentProfileDraft {
     pub notes: String,
     #[serde(default)]
     pub instructions: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::tools::current_names")]
     pub disabled_tools: Vec<String>,
 }
 

@@ -1078,9 +1078,7 @@ impl DocHost {
             .map(|step| step.images.clone())
             .unwrap_or_default();
         if let Err(err) = self
-            .start_child(
-                &params, task, role, &owner.id, &chat_id, anchor, &title, images,
-            )
+            .start_child(&params, task, role, &chat_id, anchor, &title, images)
             .await
         {
             if let Some(step) = &step {
@@ -1313,7 +1311,6 @@ impl DocHost {
         params: &DelegateTaskParams,
         task: &str,
         role: Option<crate::routing::Role>,
-        owner_id: &str,
         chat_id: &str,
         anchor: String,
         title: &str,
@@ -1321,9 +1318,6 @@ impl DocHost {
     ) -> Result<(), EngineError> {
         let workspace = self.workspace_or_fail()?;
         workspace.rename_chat(chat_id, title)?;
-        if let Some(sessions) = self.sessions() {
-            sessions.bind_delegate(owner_id, &params.task, chat_id);
-        }
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
             Some(role) => format!(
@@ -1698,6 +1692,30 @@ impl DocHost {
             .is_some_and(|queue| queue.iter().any(|row| row.id == anchor))
     }
 
+    pub(crate) fn children_to_stop(
+        &self,
+        parent: &str,
+        tasks: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut children: Vec<String> = tasks.into_iter().collect();
+        let chats = self
+            .workspace()
+            .and_then(|workspace| workspace.read_chats().ok())
+            .unwrap_or_default();
+        children.extend(
+            chats
+                .into_iter()
+                .filter(|chat| chat.device_id == self.inner.config.device_id)
+                .filter(|chat| {
+                    owned_by(chat, parent).is_some_and(|d| d.is_running() && !d.cancel_requested)
+                })
+                .map(|chat| chat.id),
+        );
+        children.sort();
+        children.dedup();
+        children
+    }
+
     fn owned_child(&self, owner: &str, task_id: &str) -> Result<(Chat, Vec<Chat>), EngineError> {
         let workspace = self.workspace_or_fail()?;
         let chats = workspace.read_chats()?;
@@ -1996,7 +2014,11 @@ impl DocHost {
         let owner = asker
             .delegation
             .as_ref()
-            .filter(|d| d.is_running() && d.wake != DelegationWake::Never && !supervised(&asker))
+            .filter(|d| {
+                d.is_running()
+                    && d.wake != DelegationWake::Never
+                    && (!supervised(&asker) || zeron_proto::is_approval(questions))
+            })
             .map(|d| d.delegated_by_chat_id.clone());
         let mut targets: Vec<String> = owner.iter().cloned().collect();
         for watcher in self

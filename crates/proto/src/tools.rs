@@ -378,6 +378,7 @@ pub fn tool_group(group: ToolGroup) -> &'static ToolGroupInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ToolSettings {
+    #[serde(deserialize_with = "current_names")]
     pub disabled_tools: Vec<String>,
     pub disabled_groups: Vec<ToolGroup>,
     /// Lab: runs started after this is on get the full IPC token.
@@ -393,7 +394,7 @@ pub struct ToolSettingsState {
 
 impl ToolSettings {
     pub fn tool_on(&self, name: &str) -> bool {
-        !self.disabled_tools.iter().any(|tool| renamed(tool) == name)
+        !self.disabled_tools.iter().any(|tool| tool == name)
     }
 
     pub fn group_on(&self, group: ToolGroup) -> bool {
@@ -401,8 +402,7 @@ impl ToolSettings {
     }
 
     pub fn set_tool(&mut self, name: &str, on: bool) {
-        self.disabled_tools
-            .retain(|tool| renamed(tool) != renamed(name));
+        self.disabled_tools.retain(|tool| tool != name);
         if !on {
             self.disabled_tools.push(name.to_owned());
         }
@@ -452,7 +452,6 @@ impl ToolSettings {
         for name in chat_disabled
             .iter()
             .filter_map(|name| name.strip_prefix(ZERON_TOOL_PREFIX))
-            .map(renamed)
         {
             for label in action_labels(name).unwrap_or(&[]).iter().chain([&name]) {
                 settings.set_tool(label, false);
@@ -476,14 +475,20 @@ fn renamed(name: &str) -> &str {
     }
 }
 
-fn same_rule(a: &str, b: &str) -> bool {
-    match (
-        a.strip_prefix(ZERON_TOOL_PREFIX),
-        b.strip_prefix(ZERON_TOOL_PREFIX),
-    ) {
-        (Some(a), Some(b)) => renamed(a) == renamed(b),
-        _ => a == b,
+pub(crate) fn current_names<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let mut names = Vec::new();
+    for name in Vec::<String>::deserialize(deserializer)? {
+        let name = match name.strip_prefix(ZERON_TOOL_PREFIX) {
+            Some(tool) => zeron_rule(renamed(tool)),
+            None => renamed(&name).to_owned(),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
     }
+    Ok(names)
 }
 
 /// Tools that fold several former tools into actions keep a switch per action, under the former names.
@@ -635,17 +640,14 @@ pub fn zeron_rule(tool: &str) -> String {
 }
 
 pub fn set_rules(disabled: &mut Vec<String>, rules: &[String], on: bool) {
-    disabled.retain(|rule| !rules.iter().any(|other| same_rule(rule, other)));
+    disabled.retain(|rule| !rules.contains(rule));
     if !on {
         disabled.extend(rules.iter().cloned());
     }
 }
 
 pub fn rules_on(disabled: &[String], rules: &[String]) -> usize {
-    rules
-        .iter()
-        .filter(|rule| !disabled.iter().any(|off| same_rule(off, rule)))
-        .count()
+    rules.iter().filter(|rule| !disabled.contains(rule)).count()
 }
 
 pub fn zeron_unlocked(info: &ToolGroupInfo, ceiling: &[String]) -> Vec<String> {
@@ -678,7 +680,7 @@ pub fn unlisted_rules(disabled: &[String], inventory: &HarnessToolInventory) -> 
                 action_labels(name).is_none()
                     && !TOOL_GROUPS
                         .iter()
-                        .any(|info| info.tools().iter().any(|tool| tool.name == renamed(name)))
+                        .any(|info| info.tools().iter().any(|tool| tool.name == name))
             }
             None => {
                 !inventory.builtin.iter().any(|g| g.tools.contains(rule))
@@ -791,8 +793,9 @@ mod tests {
         let delegation =
             BTreeSet::from(["cancel_task", "create_chat", "create_chats", "task_status"]);
         assert_eq!(settings.disabled(&[]), delegation);
-        let mut saved = ToolSettings::default();
-        saved.set_tool("delegate_task", false);
+        let mut saved: ToolSettings =
+            serde_json::from_value(serde_json::json!({ "disabledTools": ["delegate_task"] }))
+                .unwrap();
         assert_eq!(
             saved.disabled(&[]),
             delegation,
@@ -803,17 +806,32 @@ mod tests {
             saved.disabled(&[]).is_empty(),
             "and turned back on by its new name"
         );
-        let mut chat = rules(&["mcp__zeron__delegate_task"]);
-        assert_eq!(rules_on(&chat, &rules(&["mcp__zeron__create_chat"])), 0);
-        set_rules(&mut chat, &rules(&["mcp__zeron__create_chat"]), true);
-        assert!(chat.is_empty());
+        let profile: crate::AgentProfile = serde_json::from_value(serde_json::json!({
+            "id": "lean", "name": "Lean", "harness": "codex",
+            "disabledTools": ["mcp__zeron__delegate_task", "mcp__zeron__task_cancel", "WebFetch", "mcp__zeron__create_chat"],
+        }))
+        .unwrap();
+        assert_eq!(
+            profile.disabled_tools,
+            rules(&[
+                "mcp__zeron__create_chat",
+                "mcp__zeron__cancel_task",
+                "WebFetch"
+            ])
+        );
+        let config: crate::ChatConfig = serde_json::from_value(serde_json::json!({
+            "harness": "codex", "model": null, "reasoning": null, "sandbox": "workspace-write",
+            "disabledTools": ["mcp__zeron__delegate_task"],
+        }))
+        .unwrap();
+        assert_eq!(config.disabled_tools, profile.disabled_tools[..1]);
         assert!(group_live(ToolGroup::Delegation, &settings.disabled(&[])));
     }
 
     #[test]
     fn a_chat_turns_off_its_zeron_entries_only() {
         let chat = vec![
-            "mcp__zeron__delegate_task".to_owned(),
+            "mcp__zeron__create_chat".to_owned(),
             "WebFetch".to_owned(),
             "mcp__xcode".to_owned(),
         ];
