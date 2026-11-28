@@ -1005,6 +1005,7 @@ struct Inner {
     /// Skips one reminder so a summary still over the floor cannot re-compact on its own continuation.
     agent_compacted: Mutex<std::collections::HashSet<String>>,
     compact_owed: Mutex<HashMap<String, String>>,
+    compacted_owed: Mutex<HashMap<String, String>>,
     work_tree_owed: Mutex<HashMap<String, String>>,
     restart_owed: Mutex<HashMap<String, String>>,
     /// The last ask stop each chat reached (`reach_ask_stop`).
@@ -1523,6 +1524,7 @@ impl SessionsEngine {
                 mission_turns: Mutex::new(mission_turns),
                 agent_compacted: Mutex::new(std::collections::HashSet::new()),
                 compact_owed: Mutex::new(HashMap::new()),
+                compacted_owed: Mutex::new(HashMap::new()),
                 work_tree_owed: Mutex::new(HashMap::new()),
                 restart_owed: Mutex::new(HashMap::new()),
                 ask_stops: Mutex::new(HashMap::new()),
@@ -1968,34 +1970,15 @@ impl SessionsEngine {
     /// background shells) — parked or not: what its driver reports, or the
     /// subagents its session is parked on.
     pub fn holds_background_work(&self, chat_id: &str) -> bool {
-        self.driver_reports_background(chat_id)
+        self.inner.driver_reports_background(chat_id)
             || self
                 .session_status(chat_id)
                 .is_some_and(|s| s.held_by_subagents)
     }
 
-    fn driver_reports_background(&self, chat_id: &str) -> bool {
-        lock(&self.inner.runs)
-            .get(chat_id)
-            .is_some_and(|h| h.turn.background_live())
-    }
-
-    fn background_work(&self, chat_id: &str) -> (usize, u32) {
-        let (tasks, subagents) = self.session_status(chat_id).map_or((0, 0), |s| {
-            (
-                s.background_tasks.len(),
-                s.running_subagents.max(u32::from(s.held_by_subagents)),
-            )
-        });
-        (
-            tasks.max(usize::from(self.driver_reports_background(chat_id))),
-            subagents,
-        )
-    }
-
     /// The run's exit only stamps this work stopped: nothing else tells the chat or the agent.
     fn note_restart_ends_work(&self, chat_id: &str) {
-        let (tasks, subagents) = self.background_work(chat_id);
+        let (tasks, subagents) = self.inner.background_work(chat_id);
         if tasks + subagents as usize == 0 {
             return;
         }
@@ -2049,7 +2032,7 @@ impl SessionsEngine {
     }
 
     fn restart_ends_work(&self, chat_id: &str, in_place: bool) -> bool {
-        let (tasks, subagents) = self.background_work(chat_id);
+        let (tasks, subagents) = self.inner.background_work(chat_id);
         !in_place && tasks + subagents as usize > 0
     }
 
@@ -3854,37 +3837,7 @@ impl SessionsEngine {
         if let Some(text) = self.inner.last_user_text(chat_id) {
             lines.push(format!("- The person's last message, word for word: {text}"));
         }
-        if let Some((_, left)) = self.inner.plan_split(chat_id)
-            && !left.is_empty()
-        {
-            lines.push(format!("- Plan steps not run yet: {}", left.join("; ")));
-        }
-        if let Some(chat) = self
-            .inner
-            .workspace()
-            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
-        {
-            let (path, branch, dirty) = match &chat.work_tree {
-                Some(tree) => (Some(tree.path.clone()), tree.branch.clone(), tree.dirty_files),
-                None => (chat.cwd.clone(), chat.branch.clone(), 0),
-            };
-            if let Some(path) = path {
-                let mut line = format!("- Working in {path}");
-                if let Some(branch) = branch {
-                    line.push_str(&format!(" on branch {branch}"));
-                }
-                if dirty > 0 {
-                    line.push_str(&format!(", {dirty} files changed and not committed"));
-                }
-                lines.push(line);
-            }
-        }
-        let (tasks, subagents) = self.background_work(chat_id);
-        if tasks + subagents as usize > 0 {
-            lines.push(format!(
-                "- Still running, and will report back: {tasks} background tasks and {subagents} sub-agents"
-            ));
-        }
+        lines.extend(self.inner.kept_state(chat_id));
         (!lines.is_empty()).then(|| format!("Keep in the summary:\n{}", lines.join("\n")))
     }
 
@@ -3902,7 +3855,7 @@ impl SessionsEngine {
                 harness.display_name()
             )));
         }
-        let (background_tasks, running_subagents) = self.background_work(chat_id);
+        let (background_tasks, running_subagents) = self.inner.background_work(chat_id);
         if !harness.compacts_in_place() && background_tasks + running_subagents as usize > 0 {
             return Err(EngineError::Other(BACKGROUND_WORK_REFUSAL.into()));
         }
@@ -4331,6 +4284,8 @@ impl SessionsEngine {
                 post_tokens,
             )?;
             attach_compaction_summary(&self.inner, harness, handle.chat_id(), written);
+            self.inner
+                .owe_compacted_note(handle.chat_id(), harness.id(), note.focus.as_deref());
         }
         self.compaction_outcome(handle.chat_id(), drain)
     }
@@ -5743,6 +5698,7 @@ struct HarnessPrompt {
 #[derive(Default)]
 struct Owed {
     note: Option<String>,
+    compacted: Option<String>,
     work_tree: Option<String>,
     restart: Option<String>,
     agent_compacted: bool,
@@ -5782,6 +5738,10 @@ impl Inner {
         let wrapped = self.wrapped_prompt(chat_id, typed, user_entry_id, computer);
         let owed = Owed {
             note: self.take_compact_note(chat_id, typed),
+            compacted: zeron_proto::invocation::leading_command(typed)
+                .is_none()
+                .then(|| lock(&self.compacted_owed).remove(chat_id))
+                .flatten(),
             work_tree: zeron_proto::invocation::leading_command(typed)
                 .is_none()
                 .then(|| lock(&self.work_tree_owed).remove(chat_id))
@@ -5809,6 +5769,11 @@ impl Inner {
     fn restore_owed(&self, chat_id: &str, owed: Owed) {
         if let Some(note) = owed.note {
             lock(&self.compact_owed)
+                .entry(chat_id.to_string())
+                .or_insert(note);
+        }
+        if let Some(note) = owed.compacted {
+            lock(&self.compacted_owed)
                 .entry(chat_id.to_string())
                 .or_insert(note);
         }
@@ -5964,6 +5929,133 @@ impl Inner {
         ))
     }
 
+    fn driver_reports_background(&self, chat_id: &str) -> bool {
+        lock(&self.runs)
+            .get(chat_id)
+            .is_some_and(|h| h.turn.background_live())
+    }
+
+    fn background_work(&self, chat_id: &str) -> (usize, u32) {
+        let (tasks, subagents) = lock(&self.statuses).get(chat_id).map_or((0, 0), |s| {
+            (
+                s.background_tasks.len(),
+                s.running_subagents.max(u32::from(s.held_by_subagents)),
+            )
+        });
+        (
+            tasks.max(usize::from(self.driver_reports_background(chat_id))),
+            subagents,
+        )
+    }
+
+    fn kept_state(&self, chat_id: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some((_, left)) = self.plan_split(chat_id)
+            && !left.is_empty()
+        {
+            lines.push(format!("- Plan steps not run yet: {}", left.join("; ")));
+        }
+        if let Some(chat) = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+        {
+            let (path, branch, dirty) = match &chat.work_tree {
+                Some(tree) => (Some(tree.path.clone()), tree.branch.clone(), tree.dirty_files),
+                None => (chat.cwd.clone(), chat.branch.clone(), 0),
+            };
+            if let Some(path) = path {
+                let mut line = format!("- Working in {path}");
+                if let Some(branch) = branch {
+                    line.push_str(&format!(" on branch {branch}"));
+                }
+                if dirty > 0 {
+                    line.push_str(&format!(", {dirty} files changed and not committed"));
+                }
+                lines.push(line);
+            }
+        }
+        let (tasks, subagents) = self.background_work(chat_id);
+        if tasks + subagents as usize > 0 {
+            lines.push(format!(
+                "- Still running, and will report back: {tasks} background tasks and {subagents} sub-agents"
+            ));
+        }
+        lines
+    }
+
+    /// Claude Code gets these facts before it compacts, through the PreCompact hook.
+    fn owe_compacted_note(&self, chat_id: &str, harness_id: HarnessId, focus: Option<&str>) {
+        if harness_id == HarnessId::ClaudeCode {
+            return;
+        }
+        let mut lines = Vec::new();
+        if let Some(focus) = focus {
+            lines.push(format!("- The compaction was asked to keep: {focus}"));
+        }
+        lines.extend(self.kept_state(chat_id));
+        let messages = self.person_messages(chat_id);
+        if !messages.is_empty() {
+            lines.push(format!(
+                "- The person's messages in this chat, oldest first, word for word up to each cut:\n{}",
+                messages.join("\n")
+            ));
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let config = self
+            .workspace()
+            .and_then(|workspace| workspace.chat_config(chat_id));
+        if !self.tool_disabled(config.as_ref(), "read_thread") {
+            lines.push(format!(
+                "- Earlier turns in full: read_thread with threadId {chat_id}"
+            ));
+        }
+        lock(&self.compacted_owed).insert(
+            chat_id.to_string(),
+            format!(
+                "This chat's context was just compacted, and its summary may have lost details. What Zeron kept from before it:\n{}",
+                lines.join("\n")
+            ),
+        );
+    }
+
+    fn person_messages(&self, chat_id: &str) -> Vec<String> {
+        let Some(entries) = self
+            .doc_host()
+            .and_then(|host| host.open(chat_id).ok())
+            .and_then(|handle| handle.doc().read_entries().ok())
+        else {
+            return Vec::new();
+        };
+        let texts: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.role == MessageRole::User && entry.from_chat_id.is_none())
+            .map(entry_text)
+            .filter(|text| !text.is_empty())
+            .collect();
+        let mut kept = Vec::new();
+        let mut used = 0;
+        for (index, text) in texts.iter().enumerate().rev() {
+            let max = if index + 1 == texts.len() { 4_000 } else { 500 };
+            let line = format!(
+                "  - {}",
+                clip_chars(&zeron_proto::view::single_line(text), max)
+            );
+            if used + line.len() > 12_000 {
+                break;
+            }
+            used += line.len();
+            kept.push(line);
+        }
+        let left_out = texts.len() - kept.len();
+        kept.reverse();
+        if left_out > 0 {
+            kept.insert(0, format!("  - ({left_out} earlier messages left out)"));
+        }
+        kept
+    }
+
     fn last_user_text(&self, chat_id: &str) -> Option<String> {
         let handle = self.doc_host()?.open(chat_id).ok()?;
         let entries = handle.doc().read_entries().ok()?;
@@ -6025,6 +6117,7 @@ impl Inner {
         };
         let findings = self.findings_reminder(chat_id);
         let lines: Vec<&str> = [
+            owed.compacted.as_deref(),
             owed.note.as_deref(),
             owed.work_tree.as_deref(),
             owed.restart.as_deref(),
@@ -10629,6 +10722,7 @@ async fn drive_run(
                     focus: None,
                 });
             compacting_since = None;
+            inner.owe_compacted_note(&chat_id, harness.id(), note.focus.as_deref());
             match record_compaction(doc_ref, &device_id, &note, *pre_tokens, *post_tokens) {
                 Ok(written) => attach_compaction_summary(&inner, &harness, &chat_id, written),
                 Err(err) => {
