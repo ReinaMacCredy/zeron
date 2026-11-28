@@ -5047,7 +5047,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 60] = [
+    const THREAD_TOOLS: [&str; 61] = [
         "list_threads",
         "read_thread",
         "create_thread",
