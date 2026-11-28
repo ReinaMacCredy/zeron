@@ -1739,6 +1739,50 @@ local function file_refs(list: { MarkdownRun }, out: { FileCard.Item }, seen: { 
 	return true
 end
 
+local function file_runs(b: MarkdownBlock): { { b: MarkdownBlock, cards: boolean } }?
+	if b.t ~= "ul" and b.t ~= "ol" then
+		return nil
+	end
+	local pure: { boolean } = {}
+	for i, item in b.items do
+		local only = item[1]
+		pure[i] = #item == 1 and only.t == "p" and file_refs(only.s, {}, {})
+	end
+	local carded: { boolean } = {}
+	local any = false
+	local i = 1
+	while i <= #b.items do
+		local j = i
+		while j < #b.items and pure[j + 1] == pure[i] do
+			j += 1
+		end
+		for k = i, j do
+			carded[k] = pure[i] and j > i
+		end
+		any = any or carded[i]
+		i = j + 1
+	end
+	if not any then
+		return nil
+	end
+	local out: { { b: MarkdownBlock, cards: boolean } } = {}
+	i = 1
+	while i <= #b.items do
+		local j = i
+		while j < #b.items and carded[j + 1] == carded[i] do
+			j += 1
+		end
+		local part = table.clone(b)
+		part.items = table.move(b.items, i, j, 1, {})
+		if b.t == "ol" then
+			part.start = b.start + i - 1
+		end
+		table.insert(out, { b = part, cards = carded[i] })
+		i = j + 1
+	end
+	return out
+end
+
 local function cards_of(b: MarkdownBlock): { FileCard.Item }?
 	local out: { FileCard.Item } = {}
 	local seen: { [string]: boolean } = {}
@@ -1982,6 +2026,33 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		end, { w_full = true, min_w = 0 })
 	end
 	local cards = if ctx and ctx.file_cards then cards_of(b) else nil
+	local parts = if ctx and ctx.file_cards and not cards then file_runs(b) else nil
+	if parts and ctx then
+		local held: { { FileCard.Item } } = {}
+		for _, p in parts do
+			local c = if p.cards then cards_of(p.b) else nil
+			if c then
+				table.insert(held, c)
+			end
+		end
+		return ui.presence(function(): string
+			for _, c in held do
+				if (cards_state(nil, c, ctx)) == "words" then
+					return "words"
+				end
+			end
+			return "split"
+		end, function(k: string): Node
+			if k == "words" then
+				return block(b, ink, no_cards(ctx), veil_id)
+			end
+			local nodes: { Node } = {}
+			for i, p in parts do
+				table.insert(nodes, block(p.b, ink, if p.cards then ctx else no_cards(ctx), if veil_id then `{veil_id}.p{i}` else nil))
+			end
+			return ui.column { w_full = true, min_w = 0, gap = if ctx.small then "$space.3" else "$space.4", nodes }
+		end, { w_full = true, min_w = 0 })
+	end
 	if cards and ctx and ctx.file_cards then
 		local files, plain = ctx.file_cards, no_cards(ctx)
 		return ui.presence(function(): string
