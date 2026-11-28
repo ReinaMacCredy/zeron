@@ -16,6 +16,7 @@ local VISUALS: { [string]: Visual } = {
 	["swipe-dot"] = require("@app/screens/shell/whats_new_visuals/swipe_dot"),
 	["tab-drag"] = require("@app/screens/shell/whats_new_visuals/tab_drag"),
 	["tab-notch"] = require("@app/screens/shell/whats_new_visuals/tab_notch"),
+	["chief-of-staff"] = require("@app/screens/shell/whats_new_visuals/chief_of_staff"),
 	["text-annotation"] = text_annotation.card,
 	["text-annotation-hero"] = text_annotation.hero,
 	["skills-page"] = require("@app/screens/shell/whats_new_visuals/skills_page"),
@@ -29,6 +30,7 @@ local VISUALS: { [string]: Visual } = {
 	["mission-threads"] = require("@app/screens/shell/whats_new_visuals/mission_threads"),
 	["mission-plan"] = require("@app/screens/shell/whats_new_visuals/mission_plan"),
 	["waiting-reveal"] = require("@app/screens/shell/whats_new_visuals/waiting_reveal"),
+	["terminals-pill"] = require("@app/screens/shell/whats_new_visuals/terminals_pill"),
 }
 
 function M.has(id: string?): boolean

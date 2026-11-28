@@ -2,6 +2,63 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.21"
+date = "Nov 29"
+hero = "chief-of-staff.jpg"
+
+[[entry.features]]
+id = "chief-of-staff"
+title = "One chat can look after all your other threads"
+description = "Tell an agent to take over your threads and it becomes your chief of staff: it answers what other threads ask when the answer follows from their task, approves what can be undone, sends a stalled thread on towards its own goal, and settles the ones that are done and closes their tabs. Anything that pushes, merges, deletes or sends something outside still comes to you, in that chat, with the thread's question word for word. The threads it looks after fold into small tiles on the tab bar, and the Zeron mark at the end of the bar shows how many there are."
+details = "A thread is yours again from the first character you type in it, and goes back 10 minutes after you last typed or sent there. Opening a folded tab only looks: the tab opens out and stays looked after. A tab with an unsent draft never folds, and pinned tabs and the tab you are on are never closed. Tasks another chat delegated stay with that chat. Click the mark at the end of the tab bar for the list of threads and Hand back, or tell the agent to hand them back; archiving its chat ends it too. One chat at a time holds the threads, and it keeps them across a restart."
+visual = "chief-of-staff"
+
+[[entry.features]]
+id = "terminals-pill"
+title = "Every chat's terminals in one pill"
+description = "When any chat has a terminal open, a Terminals pill sits above the composer. It lists the terminals of every chat, the chat you are in first: each row shows whether the terminal runs, sits idle or failed, and the last line of its output. Click a row to open that chat on that terminal's tab."
+details = "The pill reads how many run, and shows a red dot when one failed. A terminal tab's title ends with its chat's folder or branch."
+visual = "terminals-pill"
+
+[[entry.features]]
+id = "upstream-0-3-21"
+title = "From upstream Zeron 0.3.21: delegation in the background and two dictation models"
+description = "An agent hands work to subagent chats on any provider or device with create_chat, and they always run in the background: the chat that asked reads Waiting and is woken once with the results, and its Stop or archive ends the chats it started. Dictation runs on Parakeet Ultra, with Cohere Transcribe as a second model; Settings, Voice lists the speech models to download, use and remove, and sets how long a model stays ready. In the sidebar, a tall project folds around the session kept in view. On iPhone, Duo's vertical bar has one menu button."
+
+[[entry.improvements]]
+text = "The Usage ring is back on the rail, above your account: it shows the tightest limit among your agent accounts with that agent's mark inside, its hover card lists each account's windows, and a click opens the Usage page. Usage on the rail in Settings, Usage hides it."
+
+[[entry.improvements]]
+text = "Hovering the message rail opens every prompt of the chat as a list, each with the first line of its reply; the arrow keys, Return and Escape work in it. A prompt another chat sent carries that chat's mark."
+
+[[entry.improvements]]
+text = "A file card's line has a copy button that copies the file's text, or a picture itself. The file viewer's header always shows Copy Contents (Ctrl+Cmd+C) and Copy Path (Alt+Cmd+C)."
+
+[[entry.improvements]]
+text = "A thread a chat opened opens as a chat of its own, and Cmd-click opens it beside the chat you are in. The agents pill names each row's kind, shows a child's question under its row where you can answer it, and says when a child's last turn was stopped."
+
+[[entry.improvements]]
+text = "Settings, General, Privacy lists what Zeron sends on its own: four switches for automatic usage checks, agent and plugin update checks, model list and price downloads, and the agents' own telemetry. Each is on until you turn it off."
+
+[[entry.improvements]]
+text = "In Settings, Tools, the Computer and Device hub switches turn their own settings on and off instead of sitting locked."
+
+[[entry.improvements]]
+text = "Drag a lone chat by its grip to the left or right edge of the page to split it with a New chat. A prompt copied from another chat pastes into the composer with its pictures and files."
+
+[[entry.improvements]]
+text = "With the sidebar hidden, a cove at the card's left holds the sidebar button, and Back, Forward and New tab stand on the card's raised corner. Pinned tabs stand in a fixed row after New tab, and only the other tabs scroll. The folded deck of open chats on the rail shows its status dot without a count."
+
+[[entry.improvements]]
+text = "The model picker's compact and full layouts push into each other as you switch. Once an agent goes on past an ask stop, the context card's thumb and the context meter's mark move to where the chat asks next."
+
+[[entry.improvements]]
+text = "After Codex, OpenCode, Pi or an ACP agent compacts, the next prompt carries what Zeron kept. An edit's diff under its tool row scrolls sideways. For agents, read_thread can return each tool call in detail and a command's whole output."
+
+[[entry.improvements]]
+text = "Fixed: a message sent to steer a turn whose stop never settled could show as sent and never run; html_preview did nothing in the new app; a reply's picture outside the chat's folder did not draw; a chat listed twice in the sidebar stopped the app; folded chats on the rail slid through their count when a chat closed; Enter did not send after clicking a pick on an HTML page."
+
+[[entry]]
 version = "0.3.20"
 date = "Nov 25"
 hero = "getting-around-tabs.jpg"
