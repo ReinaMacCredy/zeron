@@ -33,7 +33,7 @@ local function box(app: any, label: string): (number, number)
 	return 0, 0
 end
 
-test("a reply's pictures read once each, from the chat's folder; a URL and a home path are never read", function()
+test("a reply's pictures read once each, from the chat's folder; a URL and a home path are never read, a whole path outside the folder is drawn from the disk here", function()
 	local app = open_reply()
 	local got = reads(app)
 	table.sort(got)

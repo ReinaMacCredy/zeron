@@ -3408,6 +3408,9 @@ ui.command {
 	id = "kinds_image_above",
 	title = "A reply above shows a picture still coming",
 	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "/work/atlas"
+		store.session:set(s)
 		local n = kinds_at:peek()
 		store.messages:set_key({ n * 2, "blocks" }, { { id = "t", kind = "text", text = `Reply {n} says a line of words.\n\n![late](/work/atlas/late.png)` } })
 	end,
