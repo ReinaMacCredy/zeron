@@ -108,7 +108,7 @@ const ENGINE_METHODS: &[&str] = &[
     // General's Predictions (the composer's suggested next message).
     "GetPredictionSettings",
     "SetPredictionSettings",
-    // Settings → Routing: each role's route and the out-of-quota rules, and delegate_task's limits.
+    // Settings → Routing: each role's route and the out-of-quota rules, and create_chat's limits.
     "GetRoutingSettings",
     "SetRoutingSettings",
     "GetDelegationSettings",

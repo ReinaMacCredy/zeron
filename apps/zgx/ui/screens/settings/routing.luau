@@ -3,7 +3,7 @@
 -- mission_delegation.rs): which agent and model a delegated child runs on
 -- when the agent passes a role and no model, what happens when that agent
 -- is out of quota, Claude Code's own sub-agents, what the agents are told,
--- and delegate_task's limits. All the engine's (Get/SetRoutingSettings,
+-- and create_chat's limits. All the engine's (Get/SetRoutingSettings,
 -- Get/SetDelegationSettings, through ENGINE_METHODS): a change goes at once,
 -- and what the engine saved is what shows. The quota and the fallback lines
 -- are PreviewRoutes' (host `settings.routing_preview`, read as gpui reads

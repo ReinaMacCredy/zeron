@@ -156,7 +156,7 @@ local engine: { [string]: any } = {
 	},
 	-- (General → Predictions: the engine's defaults.)
 	GetPredictionSettings = { enabled = false },
-	-- (Settings → Routing: the engine's defaults, nothing routed; delegate_task's limits.)
+	-- (Settings → Routing: the engine's defaults, nothing routed; create_chat's limits.)
 	GetRoutingSettings = { roles = {}, outOfQuota = "native", fallback = {}, midRun = "after30s", native = "sameModelOnly" },
 	GetDelegationSettings = { maxDepth = 2, maxRunningChildren = 8 },
 	-- (Settings → Code review: Auto, no instructions.)
