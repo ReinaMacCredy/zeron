@@ -1590,7 +1590,7 @@ return ui.component(function(props: Props): Node
 		end
 		local function extending(): boolean
 			local _, a = context_pair()
-			return a ~= nil and asks_at() ~= nil and stop:get() ~= track_id(a)
+			return a ~= nil and asks_at() ~= nil and shown_id(a) ~= track_id(a)
 		end
 		-- Past the ask point: the stop the agent last went on past, and where the chat asks or compacts next.
 		local function extended(): string?
@@ -1599,7 +1599,7 @@ return ui.component(function(props: Props): Node
 			end
 			local _, a = context_pair()
 			local list = long_stops(a :: Option)
-			local at = SIZES[list[place(a :: Option, stop:get()) - 1].id] - HEADROOM
+			local at = SIZES[list[place(a :: Option, shown_id(a :: Option)) - 1].id] - HEADROOM
 			local next = asks_next()
 			if next then
 				return locale.s("ds.model_picker.extended", { at = context_usage.short_tokens(at), next = context_usage.short_tokens(next) })
@@ -1830,7 +1830,8 @@ return ui.component(function(props: Props): Node
 					justify = "center",
 					color = "$accent",
 					left = function(): number
-						return stop_left(stop:get() or "")
+						local _, a = context_pair()
+						return if a then stop_left(shown_id(a)) else 0
 					end,
 					ui.text { locale.t("ds.model_picker.tag_agent") },
 				},
