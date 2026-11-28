@@ -480,13 +480,19 @@ local AskCard = ui.component(function(props: { run: any, on_open: (any) -> () })
 end)
 
 local function run_line(run: any, clock: any, on_open: (any) -> ()): Node
-	local r = run:peek()
-	if not (r.child or r.delegated) then
+	local looks = ui.computed(function(): string
+		local r = run:get()
+		return `{r.title}\0{r.kind or ""}\0{r.tag or ""}\0{r.mark or ""}\0{r.icon or ""}\0{r.reasoning or ""}`
+	end)
+	local row = ui.presence(looks, function(): Node
 		return run_row(run, clock, on_open)
+	end, { w_full = true })
+	if not run:peek().child then
+		return row
 	end
 	return ui.column {
 		w_full = true,
-		run_row(run, clock, on_open),
+		row,
 		AskCard { run = run, on_open = on_open },
 	}
 end

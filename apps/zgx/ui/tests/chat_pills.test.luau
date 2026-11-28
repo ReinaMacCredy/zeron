@@ -131,6 +131,9 @@ test("a row's thinking is its agent's own effort, never the chat's, before or af
 	pop(app)
 	expect(app:has('#pills-roster >> ~"X-High"')).to_be(true)
 	expect(app:has('#pills-roster >> ~"Low"')).to_be(false)
+	app:set_state("test_subs", { sub("a", "running", { reasoning = "max" }), sub("b", "running", { reasoning = "xhigh" }) })
+	pop(app)
+	expect(app:has('#pills-roster >> ~"Max"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
