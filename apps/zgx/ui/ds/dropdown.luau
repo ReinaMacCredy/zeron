@@ -174,6 +174,8 @@ export type Props = {
 	no_mark_icon: (() -> Icon.Name?)?,
 	-- What the panel's contents fade by, changing page inside it.
 	content_opacity: (() -> number)?,
+	content_x: (() -> number)?,
+	morphing: (() -> boolean)?,
 	-- What the trigger says instead of the chosen item, while it says
 	-- anything (a chip with nothing to choose: "No project").
 	say: (() -> (string | Message)?)?,
@@ -1123,6 +1125,48 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local trigger_ref = ui.ref()
+	local content_ref = ui.ref()
+	local natural = ui.use_state({ w = 0, h = 0 })
+	local inset = ui.use_state(0)
+	local morph_w = ui.use_state(0)
+	local morph_h = ui.use_state(0)
+	local above = ui.use_state(false)
+	local morphing = props.morphing
+	local function morphed(): boolean
+		return morphing ~= nil and morphing()
+	end
+	local function target_w(): number
+		local w: any = props.width
+		if type(w) == "number" then
+			return w
+		end
+		local call: () -> number = w
+		return call()
+	end
+	if morphing then
+		local seeded = false
+		ui.effect(function()
+			local on = morphed()
+			local w = target_w()
+			local h = natural:get().h
+			if not on then
+				seeded = false
+				return
+			end
+			if not seeded then
+				seeded = true
+				local el, t = content_ref:peek(), trigger_ref:peek()
+				ui.batch(function()
+					above:set(el ~= nil and t ~= nil and (el.y or 0) < (t.y or 0))
+					morph_w:set(w)
+					morph_h:set(h + inset:peek())
+				end)
+				return
+			end
+			anime.animate(morph_w, motion.panel(w))
+			anime.animate(morph_h, motion.panel(h + inset:peek()))
+		end)
+	end
 	-- (Its trigger gone from view, as Settings stand over the page: closed, not left
 	-- with nothing to hang from.)
 	ui.effect(function()
@@ -1221,7 +1265,31 @@ return ui.component(function(props: Props): Node
 		open = open,
 		anchor = trigger,
 		placement = props.placement or { side = "bottom", align = "start", offset = 6 },
-		w = props.width or "$zeron.menu.width",
+		w = if morphing
+			then function(): number
+				return if morphed() then morph_w:get() else target_w()
+			end
+			else props.width or "$zeron.menu.width",
+		min_h = if morphing
+			then function(): number
+				return if morphed() then morph_h:get() else 0
+			end
+			else nil,
+		max_h = if morphing
+			then function(): number
+				return if morphed() then morph_h:get() else 100000
+			end
+			else nil,
+		justify = if morphing
+			then function(): string
+				return if morphed() and above:get() then "end" else "start"
+			end
+			else nil,
+		overflow = if morphing
+			then function(): string
+				return if morphed() then "hidden" else "visible"
+			end
+			else nil,
 		build = function()
 			-- The keys: up and down move the highlight, Enter takes it.
 			local function keys(e): boolean
@@ -1722,6 +1790,26 @@ return ui.component(function(props: Props): Node
 				table.insert(rows, if props.extra_when then ui.show(props.extra_when, foot) else foot)
 			end
 			local function finish(col: { [any]: any }): Node
+				if morphing then
+					col.ref = content_ref
+					col.shrink = 0
+					col.x = props.content_x
+					col.min_w = function(): number
+						return if morphed() then target_w() - inset:get() else 0
+					end
+					col.max_w = function(): number
+						return if morphed() then target_w() - inset:get() else 100000
+					end
+					col.on_resize = function(size: { w: number, h: number })
+						local was = natural:peek()
+						if math.abs(size.w - was.w) >= 0.5 or math.abs(size.h - was.h) >= 0.5 then
+							natural:set({ w = size.w, h = size.h })
+						end
+						if not morphed() then
+							inset:set(target_w() - size.w)
+						end
+					end
+				end
 				if corridor and not props.submenu then
 					col.on_pointer_move = function(ev: PointerEvent)
 						corridor:move_parent({ x = ev.x, y = ev.y })

@@ -2347,6 +2347,10 @@ return ui.component(function(props: Props): Node
 	end
 	-- Changing page, the new one fades in (the panel itself stays solid).
 	local reveal = ui.use_state(1)
+	local slide = ui.use_state(0)
+	local morphing = ui.use_state(false)
+	local morph_n = 0
+	local pending: boolean? = nil
 	local reveal_was = listing:peek()
 	ui.effect(function()
 		local now = listing:get()
@@ -2362,12 +2366,51 @@ return ui.component(function(props: Props): Node
 	end)
 	-- The other layout, opening on what it opens on.
 	toggle_layout = function()
-		ui.batch(function()
-			COMPACT:set(not COMPACT:peek())
-			listing:set(false)
-			tab:set(nil)
-			tray_at:set(nil)
-			query:set("")
+		local to = not (if pending ~= nil then pending else COMPACT:peek())
+		local function flip()
+			reveal_was = false
+			ui.batch(function()
+				COMPACT:set(to)
+				listing:set(false)
+				tab:set(nil)
+				tray_at:set(nil)
+				query:set("")
+			end)
+		end
+		morph_n += 1
+		local n = morph_n
+		if motion.reduced_now() then
+			pending = nil
+			ui.batch(function()
+				morphing:set(false)
+				slide:set(0)
+			end)
+			flip()
+			reveal:set(0)
+			anime.animate(reveal, { value = 1, duration = motion.FADE, ease = motion.EASE })
+			return
+		end
+		pending = to
+		local dir = if to then -1 else 1
+		morphing:set(true)
+		anime.animate(reveal, { value = 0, duration = 90, ease = "in(2)" })
+		anime.animate(slide, { value = -24 * dir, duration = 90, ease = "in(2)" })
+		ui.after(90, function()
+			if n ~= morph_n then
+				return
+			end
+			pending = nil
+			if COMPACT:peek() ~= to then
+				flip()
+			end
+			slide:set(24 * dir)
+			anime.animate(slide, { value = 0, duration = motion.PANEL_MS, ease = motion.PANEL_EASE })
+			anime.animate(reveal, { value = 1, duration = 150, ease = motion.EASE })
+			ui.after(motion.PANEL_MS, function()
+				if n == morph_n then
+					morphing:set(false)
+				end
+			end)
 		end)
 	end
 
@@ -2652,6 +2695,12 @@ return ui.component(function(props: Props): Node
 		end,
 		content_opacity = function(): number
 			return reveal:get()
+		end,
+		content_x = function(): number
+			return slide:get()
+		end,
+		morphing = function(): boolean
+			return morphing:get()
 		end,
 		-- (The name the catalog can't give, as the host says it; else, with no model, what stands in.)
 		say = function(): string?
