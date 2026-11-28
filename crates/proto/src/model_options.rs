@@ -62,10 +62,14 @@ pub fn chat_compact_threshold(
 /// moving it never restarts the CLI.
 pub const ASK_AT: &str = "askAt";
 
-/// Where Zeron first asks the agent whether the chat's history still earns its place: `askAt`
-/// less the CLI's headroom, while that is below where the CLI compacts.
-pub fn chat_ask_threshold(config: Option<&ChatConfig>, reported_window: Option<u64>) -> Option<u64> {
-    ask_stops(config, reported_window).next()
+/// Where Zeron next asks the agent whether the chat's history still earns its place: the first
+/// ask stop above `tokens`.
+pub fn chat_ask_threshold(
+    config: Option<&ChatConfig>,
+    reported_window: Option<u64>,
+    tokens: u64,
+) -> Option<u64> {
+    ask_stops(config, reported_window).find(|at| *at > tokens)
 }
 
 /// The highest ask stop `tokens` has reached: `askAt` and each `autoCompact` choice above it,
@@ -266,7 +270,17 @@ mod tests {
             "claude-code",
             serde_json::json!({"contextWindow": "1m", "autoCompact": "800k", "askAt": "400k"}),
         );
-        assert_eq!(chat_ask_threshold(Some(&asks), None), Some(367_000));
+        assert_eq!(chat_ask_threshold(Some(&asks), None, 0), Some(367_000));
+        assert_eq!(
+            chat_ask_threshold(Some(&asks), None, 367_000),
+            Some(567_000),
+            "past a stop, the next"
+        );
+        assert_eq!(
+            chat_ask_threshold(Some(&asks), None, 567_000),
+            None,
+            "past the last, only the compaction"
+        );
         assert_eq!(ask_stop(Some(&asks), None, 366_999), None);
         assert_eq!(ask_stop(Some(&asks), None, 600_000), Some(567_000));
         assert_eq!(
@@ -274,12 +288,12 @@ mod tests {
             Some(567_000),
             "800K is where the CLI compacts, not a stop"
         );
-        assert_eq!(chat_ask_threshold(Some(&claude_400k), None), None, "no askAt, no ask");
+        assert_eq!(chat_ask_threshold(Some(&claude_400k), None, 0), None, "no askAt, no ask");
         let at_limit = config(
             "claude-code",
             serde_json::json!({"contextWindow": "1m", "autoCompact": "400k", "askAt": "400k"}),
         );
-        assert_eq!(chat_ask_threshold(Some(&at_limit), None), None);
+        assert_eq!(chat_ask_threshold(Some(&at_limit), None, 0), None);
     }
 
     #[test]

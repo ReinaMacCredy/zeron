@@ -7637,7 +7637,7 @@ fn compaction_readout(chats: &Chats, open: &Open, config: &Json) -> (Value, Valu
         .get()
         .zip(open.context_baseline)
         .and_then(|(nudge, baseline)| reminder_floor(nudge, tokens.map_or(baseline, |t| baseline.min(t)), window));
-    let ask = zeron_proto::model_options::chat_ask_threshold(config.as_ref(), reported);
+    let ask = zeron_proto::model_options::chat_ask_threshold(config.as_ref(), reported, tokens.unwrap_or(0));
     let marks = ContextMarks::of(window, threshold, floor, ask);
     let harness = config.map_or("", |c| c.harness.display_name());
     let next = NextCompaction::of(session.as_ref(), chats.chat_compacting(&open.id), tokens, marks.auto, harness);
@@ -11860,6 +11860,10 @@ mod tests {
         let asks = json!({ "harness": "claude-code", "model": null, "reasoning": null, "sandbox": "workspace-write", "modelOptions": { "askAt": "600k" } });
         let (_, marks) = compaction_readout(&chats, &open, &asks);
         assert_eq!((num(&marks, "auto"), num(&marks, "warn")), (Some(967_000.), Some(567_000.)), "the agent is asked at its ask point");
+        open.context_usage.0 = Some(600_000.);
+        let (_, marks) = compaction_readout(&chats, &open, &asks);
+        assert_eq!(num(&marks, "warn"), Some(767_000.), "gone on past it, the next stop the picker shows");
+        open.context_usage.0 = Some(100_000.);
         chats.reminder.set(Some(150_000));
         let (_, marks) = compaction_readout(&chats, &open, &config);
         assert_eq!(num(&marks, "floor"), Some(170_000.));
