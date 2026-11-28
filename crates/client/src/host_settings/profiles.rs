@@ -360,7 +360,7 @@ fn list_page(snapshot: &AgentProfilesSnapshot, labels: &[Option<String>], prompt
                 title: None,
                 footer: Some(
                     "Saved agent, model, mode and effort. Pick one from the model picker, or let \
-                     an agent pick one for delegate_task."
+                     an agent pick one for create_chat."
                         .into(),
                 ),
                 rows,
@@ -470,7 +470,7 @@ fn editor_page(profile: &AgentProfile, models: &[ModelInfo]) -> Page {
             },
             Section {
                 title: None,
-                footer: Some("Agents read this to pick a profile for delegate_task.".into()),
+                footer: Some("Agents read this to pick a profile for create_chat.".into()),
                 rows: vec![
                     text(
                         "instructions",

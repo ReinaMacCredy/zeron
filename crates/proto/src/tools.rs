@@ -165,8 +165,13 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "Harnesses, their models and availability, from the same catalog as the composer.",
             ),
             tool(
-                "delegate_task",
-                "Delegate one task to a Zeron-owned child agent of this chat.",
+                "create_chat",
+                "Delegate a task to a child agent of this chat, in the background.",
+            ),
+            needs(
+                "create_chats",
+                "Delegate several tasks at once.",
+                "create_chat",
             ),
             tool(
                 "plan",
@@ -186,13 +191,13 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
             ),
             needs(
                 "task_status",
-                "Read a delegated task created by this chat.",
-                "delegate_task",
+                "Read the tasks this chat delegated.",
+                "create_chat",
             ),
             needs(
-                "task_cancel",
-                "Request interruption of an active delegated task.",
-                "delegate_task",
+                "cancel_task",
+                "Take back a task this chat delegated.",
+                "create_chat",
             ),
             tool(
                 "bot_memory",
@@ -388,7 +393,7 @@ pub struct ToolSettingsState {
 
 impl ToolSettings {
     pub fn tool_on(&self, name: &str) -> bool {
-        !self.disabled_tools.iter().any(|tool| tool == name)
+        !self.disabled_tools.iter().any(|tool| renamed(tool) == name)
     }
 
     pub fn group_on(&self, group: ToolGroup) -> bool {
@@ -446,6 +451,7 @@ impl ToolSettings {
         for name in chat_disabled
             .iter()
             .filter_map(|name| name.strip_prefix(ZERON_TOOL_PREFIX))
+            .map(renamed)
         {
             for label in action_labels(name).unwrap_or(&[]).iter().chain([&name]) {
                 settings.set_tool(label, false);
@@ -460,6 +466,14 @@ impl ToolSettings {
 }
 
 pub const ZERON_TOOL_PREFIX: &str = "mcp__zeron__";
+
+fn renamed(name: &str) -> &str {
+    match name {
+        "delegate_task" => "create_chat",
+        "task_cancel" => "cancel_task",
+        other => other,
+    }
+}
 
 /// Tools that fold several former tools into actions keep a switch per action, under the former names.
 pub const ACTION_TOOLS: [(&str, &[&str]); 2] = [
@@ -759,10 +773,16 @@ mod tests {
     #[test]
     fn a_dependent_tool_follows_its_need() {
         let mut settings = ToolSettings::default();
-        settings.set_tool("delegate_task", false);
+        settings.set_tool("create_chat", false);
+        let delegation =
+            BTreeSet::from(["cancel_task", "create_chat", "create_chats", "task_status"]);
+        assert_eq!(settings.disabled(&[]), delegation);
+        let mut saved = ToolSettings::default();
+        saved.set_tool("delegate_task", false);
         assert_eq!(
-            settings.disabled(&[]),
-            BTreeSet::from(["delegate_task", "task_cancel", "task_status"])
+            saved.disabled(&[]),
+            delegation,
+            "a switch saved before the rename"
         );
         assert!(group_live(ToolGroup::Delegation, &settings.disabled(&[])));
     }
@@ -776,7 +796,7 @@ mod tests {
         ];
         assert_eq!(
             ToolSettings::default().for_chat(&chat).disabled(&[]),
-            BTreeSet::from(["delegate_task", "task_cancel", "task_status"])
+            BTreeSet::from(["cancel_task", "create_chat", "create_chats", "task_status"])
         );
     }
 
