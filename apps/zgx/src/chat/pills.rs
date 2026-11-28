@@ -429,9 +429,6 @@ impl Chats {
         }
     }
 
-    /// What each waiting chat asks, by chat: `{ request, kind, command?,
-    /// detail?, options }`, an approval with what it would do, a question with
-    /// the options one press answers it by.
     pub(super) fn ask_details_value(&self) -> Value {
         Value::record(self.waiting.borrow().iter().filter(|(_, w)| !w.answered).map(|(id, w)| {
             let questions = w.questions.as_slice();
@@ -457,9 +454,6 @@ impl Chats {
         }))
     }
 
-    /// What a chat asks, answered where it isn't shown (`chat.respond_child`: a
-    /// child's, on the chat that delegated to it): an approval allowed once, or
-    /// not; a question, by one of its options (`option`).
     pub(super) async fn respond_child(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("chat").map(text).unwrap_or_default();
         let request = args.field("request").map(text).unwrap_or_default();

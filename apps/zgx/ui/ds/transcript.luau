@@ -3922,7 +3922,7 @@ local function Transcript(props: Props): Node
 				max_w = measure,
 				min_w = 0,
 				-- Anywhere on a message shows its lane (Zeron's entry hover).
-				on_hover = if m.role == "switch" or m.role == "system"
+				on_hover = if m.role == "switch" or m.role == "system" or m.role == "wake"
 					then nil
 					else function(inside: boolean)
 						pointer_in = inside
