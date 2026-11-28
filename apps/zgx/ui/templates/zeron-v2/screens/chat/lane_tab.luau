@@ -1277,7 +1277,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 			return
 		end
 		local s = view.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
+		local r = FileLinks.resolve(target, if s then s.cwd else nil, FileLinks.home(s))
 		local panel: any = boundary.load("@app/screens/panel")
 		local home = home_session()
 		if r and panel and panel.open_file and home then
