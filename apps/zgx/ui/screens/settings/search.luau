@@ -340,7 +340,7 @@ local function titled(title: string): Node
 		table.insert(runs, ui.span { part("match"), bg = "$zeron.match.wash", color = "$zeron.match.ink", radius = ui.raw(2, "a match's tint hugs its letters, inside the line") })
 		table.insert(runs, ui.span { part("after") })
 	end
-	local props: { [any]: any } = { text_size = "$font.size.md", line_height = "$font.line.md" }
+	local props: { [any]: any } = { text_size = "$font.size.md", line_height = "$font.line.md", wrap = true, min_w = 0 }
 	for i, r in runs do
 		props[i] = r
 	end
@@ -456,6 +456,7 @@ function M.Field(): Node
 					text_size = "$font.size.xs",
 					line_height = "$font.line.xs",
 					color = "$text.tertiary",
+					truncate = true,
 				}),
 			},
 		}

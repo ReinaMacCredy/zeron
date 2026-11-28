@@ -215,7 +215,7 @@ test("an install that can't update itself explains why from the rail; a developm
 	expect(app:has("#update-rail-button")).to_be(false)
 end)
 
-test("the open chats stand on the rail by their marks, a click going to one; folded, they lie as a deck with their count, a click on it unfolding them", function()
+test("the open chats stand on the rail by their marks, a click going to one; folded, they lie as a deck with no number under it, a click on it unfolding them", function()
 	local app = open()
 	app:click('#shell-sidebar >> role:button "Write the docs"')
 	app:frames(30)
@@ -230,7 +230,8 @@ test("the open chats stand on the rail by their marks, a click going to one; fol
 	app:click("#rail-tabs-toggle")
 	app:frames(40)
 	expect(app:has("#rail-tabs-deck")).to_be(true)
-	expect(app:has("#rail-tabs-count")).to_be(true)
+	expect(app:has("#rail-tabs-count")).to_be(false)
+	expect(app:tree("#app-rail")).to_contain("Show 2 open chats")
 	app:click("#rail-tabs-deck")
 	app:frames(40)
 	expect(app:has("#rail-tabs-deck")).to_be(false)
@@ -241,7 +242,7 @@ test("the open chats stand on the rail by their marks, a click going to one; fol
 	expect(app:error()).to_be_nil()
 end)
 
-test("folded, a chat closed or the chats reordered leaves the rest in the deck, under their count, without a slide through it", function()
+test("folded, a chat closed or the chats reordered leaves the rest in the deck without a slide through it", function()
 	local app = open()
 	local function leaves(ids: { string }): { any }
 		local out = {}

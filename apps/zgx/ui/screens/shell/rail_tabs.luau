@@ -416,34 +416,17 @@ M.Zone = ui.component(function(): Node
 				end,
 			}),
 			ui.presence(function(): string
-				return if M.hidden:get() then "count" else ""
-			end, function(which: string): Node
-				if which == "" then
+				return if M.hidden:get() then urgent() or "" else ""
+			end, function(kind: string): Node
+				if kind == "" then
 					return ui.div {}
 				end
 				return ui.row {
-					id = "rail-tabs-count",
+					id = "rail-tabs-urgent",
 					w = CELL,
 					justify = "center",
 					items = "center",
-					gap = ui.raw(3, "the count and its dot"),
-					ui.text {
-						function(): string
-							return tostring(count())
-						end,
-						color = "$text.primary",
-						text_size = ui.raw(11, "the rail's count"),
-						weight = "$font.weight.semibold",
-						tabular = true,
-					},
-					ui.presence(function(): string
-						return urgent() or ""
-					end, function(kind: string): Node
-						if kind == "" then
-							return ui.div {}
-						end
-						return ui.div { id = "rail-tabs-urgent", status.StatusDot { kind = kind :: any, size = 7 } }
-					end),
+					status.StatusDot { kind = kind :: any, size = 7 },
 				}
 			end, {
 				absolute = true,
