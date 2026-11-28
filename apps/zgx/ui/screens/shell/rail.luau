@@ -6,7 +6,6 @@ local motion = require("@ds/motion")
 local PrivateText = require("@ds/private_text")
 local Tooltip = require("@ds/tooltip")
 local UpdateGlyph = require("@ds/update_glyph")
-local agents = require("@account/agents")
 local auth = require("@account/auth")
 local boundary = require("@app/screens/shell/boundary")
 local keys = require("@app/screens/shell/keys")
@@ -14,6 +13,7 @@ local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
 local art = require("@app/screens/shell/art")
 local tasks_store = require("@app/screens/tasks/store")
+local Builtins = require("@app/screens/plugins/builtins")
 local bots_store = require("@app/screens/bots/store")
 local updates = require("@app/screens/shell/updates")
 
@@ -28,18 +28,6 @@ local MENU_RADIUS, MENU_ROW = ui.raw(12, "the Bots menus' corner"), ui.raw(31, "
 local AVATAR = 24
 local HOVER_FADE = "cubicBezier(.4, 0, .2, 1)"
 local REPO = "https://github.com/zeronsh/comet"
-
-local PROVIDERS = {
-	{ id = "claude-code", name = "Claude Code" },
-	{ id = "codex", name = "Codex" },
-	{ id = "cursor", name = "Cursor" },
-	{ id = "grok", name = "Grok" },
-	{ id = "devin", name = "Devin" },
-	{ id = "opencode", name = "OpenCode" },
-	{ id = "pi", name = "Pi" },
-	{ id = "hermes", name = "Hermes" },
-	{ id = "muse", name = "Muse Code" },
-}
 
 local pages = ui.shared("plugins.pages", {} :: { any })
 
@@ -334,33 +322,6 @@ local function more(): Node
 	})
 end
 
-type Live = { provider: any, account: any }
-
--- One a provider: its account in use, while that reports windows.
-local function live_accounts(): { Live }
-	local on = agents.on_device:get()[""]
-	local out: { Live } = {}
-	for _, provider in PROVIDERS do
-		for _, account in (on and on[provider.id]) or {} do
-			if account.active and #account.windows > 0 then
-				table.insert(out, { provider = provider, account = account })
-				break
-			end
-		end
-	end
-	return out
-end
-
-local function most_used(account: any): number
-	local most = 0
-	for _, w in account.windows do
-		most = math.max(most, math.clamp(w.used, 0, 1))
-	end
-	return most
-end
-M.live_accounts = live_accounts
-M.most_used = most_used
-
 local function help_row(id: string, icon: any, label: string, on_click: () -> ()): Node
 	return Menu.Row { id = id, icon = icon, label = ui.t(label), on_click = on_click }
 end
@@ -613,6 +574,15 @@ local function settings_entry(): Node
 	}
 end
 
+local function usage_entry(): Node
+	return ui.presence(function(): string?
+		return if Builtins.on("usage") then "usage" else nil
+	end, function(): Node
+		local usage: any = boundary.load("@app/screens/shell/rail_usage")
+		return if usage then usage.Ring() else ui.div {}
+	end)
+end
+
 local function tab_marks(): Node
 	local marks: any = boundary.load("@app/screens/shell/rail_tabs")
 	return if marks then marks.Zone() else ui.div { grow = 1 }
@@ -629,6 +599,7 @@ M.Rail = ui.component(function(): Node
 		help(),
 		settings_entry(),
 		update_entry(),
+		usage_entry(),
 		account_entry(),
 	}
 	local rail: { [any]: any } = {

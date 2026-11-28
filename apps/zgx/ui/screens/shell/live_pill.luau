@@ -10,7 +10,7 @@ local sessions = require("@account/sessions")
 local boundary = require("@app/screens/shell/boundary")
 local chat_shared = require("@app/screens/chat/shared")
 local keys = require("@app/screens/shell/keys")
-local rail = require("@app/screens/shell/rail")
+local rail_usage = require("@app/screens/shell/rail_usage")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -580,8 +580,8 @@ local function footer(): Node
 				shells += (c.tasks and c.tasks.shells) or 0
 			end
 			local parts: { string } = { tostring(shells) }
-			for _, live in rail.live_accounts() do
-				table.insert(parts, `{live.provider.name}\0{math.floor(rail.most_used(live.account) * 100 + 0.5)}%`)
+			for _, live in rail_usage.live_accounts() do
+				table.insert(parts, `{live.provider.name}\0{math.floor(rail_usage.most_used(live.account) * 100 + 0.5)}%`)
 			end
 			return table.concat(parts, "\n")
 		end, function(sig: string): Node
