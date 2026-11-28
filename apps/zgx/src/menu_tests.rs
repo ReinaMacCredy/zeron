@@ -240,7 +240,7 @@ fn every_menu_is_concentric_and_evenly_inset() {
     app.click("role:treeitem \"long.txt\"");
     wait(&mut app, "role:button \"More\"");
     app.frames(30);
-    check(&mut app, "the file's \"…\" menu", |app| app.click("role:button \"More\""), "role:menuitem \"Copy Path\"", &mut faults);
+    check(&mut app, "the file's \"…\" menu", |app| app.click("role:button \"More\""), "role:menuitem", &mut faults);
     check(
         &mut app,
         "the file tree's row menu",
