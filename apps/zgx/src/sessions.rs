@@ -231,6 +231,7 @@ struct RowWith {
     created_by: Option<String>,
     fan: Vec<FanTile>,
     errored: bool,
+    stopped: bool,
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
     turn: Option<String>,
@@ -819,6 +820,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         created_by: None,
         fan: Vec::new(),
         errored: session.is_some_and(errored),
+        stopped: session.is_some_and(stopped),
         turn: None,
     };
     if rows.get(&key).is_some_and(|row| row.with == with) {
@@ -845,6 +847,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("live_branch", opt(live_branch(c))),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("errored", Value::Bool(with.errored)),
+        ("stopped", Value::Bool(with.stopped)),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
         ("harness", opt(harness)),
@@ -931,6 +934,7 @@ fn top_row(
         created_by,
         fan: fan_tiles(harness, c["config"]["model"].as_str(), zeron_proto::view::running_subagents(session, at), zeron_proto::view::running_subagent_models(session, at), children),
         errored: session.is_some_and(errored),
+        stopped: session.is_some_and(stopped),
         turn: finished_turn(session, at).0,
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
@@ -2484,6 +2488,10 @@ fn started(session: &Session, now: chrono::DateTime<chrono::Utc>) -> Option<i64>
 
 fn errored(session: &Session) -> bool {
     session.last_turn_outcome.is_some_and(|o| o.status == zeron_proto::DoneStatus::Errored)
+}
+
+fn stopped(session: &Session) -> bool {
+    session.last_turn_outcome.is_some_and(|o| o.status == zeron_proto::DoneStatus::Interrupted && !o.resumes)
 }
 
 /// When the next live state that shows (a run, or a wait: not idle, not yet

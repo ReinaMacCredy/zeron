@@ -153,7 +153,8 @@ local BODY_MAX, FOLD_MS = 272, 200
 local DOT = { working = "$info", completed = "$success", failed = "$danger", stopped = "$text.tertiary" }
 
 local function short(r: any, now: number): string
-	return (string.match(Roster.state_text(r, now), "^%S+")) or ""
+	local said = Roster.state_text(r, now)
+	return if r.asking then said else (string.match(said, "^%S+")) or ""
 end
 
 local ThreadRow = ui.component(function(props: { run: any, clock: any }): Node

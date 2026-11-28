@@ -30,6 +30,8 @@
 //!   terminal.command { id, device? }         the bridge's command line
 //!   terminal.status { id, device? }          { busy, exited }: whether
 //!                                            closing ends a program
+//!   terminal.glance { id, device?, chat }    { busy, exited, code?, line }:
+//!                                            its status and last screen line
 //!   terminal.close { id, device? }           the engine's terminal ended
 //!   terminal.write { id, device?, text }     typed into it, as if from the
 //!                                            keyboard (an agent's sign-in
@@ -82,6 +84,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             ("exited", Value::Bool(reply["exited"].as_bool().unwrap_or(false))),
         ]))
     });
+    host.async_action("terminal.glance", |arg| async move { glance(arg).await });
     host.async_action("terminal.run_report", |arg| async move { run_report(arg).await });
     host.async_action("terminal.close", |arg| async move {
         call_for("CloseTerminal", &arg, Map::new()).await?;
@@ -126,6 +129,26 @@ async fn call_for(method: &str, arg: &Value, mut params: Map<String, Json>) -> R
         params.insert("targetDeviceId".into(), Json::String(device));
     }
     engine::get().call(method, Json::Object(params)).await.map_err(said)
+}
+
+async fn glance(arg: Value) -> Result<Value, String> {
+    let status = call_for("TerminalStatus", &arg, Map::new()).await?;
+    let mut params = Map::new();
+    params.insert("chatId".into(), Json::String(text(arg.field("chat"))));
+    params.insert("lines".into(), json!(12));
+    let screen = call_for("ReadTerminal", &arg, params).await.ok();
+    let line = screen
+        .as_ref()
+        .and_then(|s| s["lines"].as_array())
+        .and_then(|lines| lines.iter().rev().filter_map(Json::as_str).map(str::trim).find(|l| !l.is_empty()))
+        .unwrap_or("");
+    let code = screen.as_ref().and_then(|s| s["terminal"]["exitCode"].as_f64());
+    Ok(Value::record([
+        ("busy", Value::Bool(status["busy"].as_bool().unwrap_or(false))),
+        ("exited", Value::Bool(status["exited"].as_bool().unwrap_or(false))),
+        ("code", code.map_or(Value::Nil, Value::from)),
+        ("line", Value::from(line)),
+    ]))
 }
 
 /// OpenTerminal's parameters for `target`, but its size.

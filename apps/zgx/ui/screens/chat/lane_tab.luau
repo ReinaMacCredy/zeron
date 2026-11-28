@@ -1587,7 +1587,12 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		over = if tab.kind == "subagent"
 			then nil
 			else function(t: any): Node
-				return MessageRail.MessageRail { transcript = t, gate = split, name = `lane.{slot}` }
+				return MessageRail.MessageRail { transcript = t, gate = split, name = `lane.{slot}`, refocus = function()
+					local el = if fields[chat] then fields[chat]:peek() else nil
+					if el then
+						el:focus()
+					end
+				end }
 			end,
 		messages = messages,
 		draft = reply,

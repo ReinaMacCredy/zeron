@@ -186,13 +186,13 @@ mod tests {
     #[test]
     fn turning_a_group_off_keeps_its_own_tool_choices() {
         let mut settings = ToolSettings::default();
-        assert!(edit(&mut settings, "tool:delegate_task", false));
+        assert!(edit(&mut settings, "tool:create_chat", false));
         assert!(edit(&mut settings, "group:delegation", false));
         assert!(!settings.group_on(ToolGroup::Delegation));
-        assert!(!settings.tool_on("delegate_task"));
+        assert!(!settings.tool_on("create_chat"));
         assert!(edit(&mut settings, "all-on", true));
         assert!(settings.group_on(ToolGroup::Delegation));
-        assert!(settings.tool_on("delegate_task"));
+        assert!(settings.tool_on("create_chat"));
         assert!(!edit(&mut settings, "group:computer", true));
     }
 

@@ -951,9 +951,9 @@ impl MockHarness {
             let calls = delegate_calls(&json, &request.prompt, script::chat_id(Some(server)));
             for (ix, input) in calls.into_iter().enumerate() {
                 let id = format!("mock-delegate-{ix}");
-                let result = mock_mcp_call(server, "delegate_task", input.clone()).await;
+                let result = mock_mcp_call(server, "create_chat", input.clone()).await;
                 if let Ok(view) = serde_json::from_str::<serde_json::Value>(&mock_mcp_text(&result))
-                    && let Some(child) = view["childThreadId"].as_str()
+                    && let Some(child) = view["chatId"].as_str()
                 {
                     mark_delegated(child);
                 }
@@ -962,7 +962,7 @@ impl MockHarness {
                         id: id.clone(),
                         call: zeron_proto::ToolCall::Mcp {
                             server: "zeron".into(),
-                            tool: "delegate_task".into(),
+                            tool: "create_chat".into(),
                             input: Some(input),
                         },
                     },
@@ -1516,7 +1516,7 @@ fn delegate_calls(json: &str, prompt: &str, chat: Option<&str>) -> Vec<serde_jso
         _ => return Vec::new(),
     };
     let own_child = calls.iter().any(|call| {
-        call["task"]
+        call["prompt"]
             .as_str()
             .map(str::trim)
             .is_some_and(|task| !task.is_empty() && prompt.contains(task))
@@ -1559,9 +1559,9 @@ async fn mission_calls(server: &zeron_proto::McpServer, prompt: &str) -> Vec<Moc
             .flatten()
             .filter(|step| step["status"] == "planned")
         {
-            let input = serde_json::json!({ "task": step["title"], "stepId": step["id"] });
-            let result = mock_mcp_call(server, "delegate_task", input.clone()).await;
-            calls.push(("delegate_task", input, result));
+            let input = serde_json::json!({ "prompt": step["title"], "stepId": step["id"] });
+            let result = mock_mcp_call(server, "create_chat", input.clone()).await;
+            calls.push(("create_chat", input, result));
         }
     }
     calls
@@ -1900,7 +1900,8 @@ fn long_tool_mode() -> bool {
 /// arrives while the command runs waits for it to finish (a step-boundary
 /// agent's), then is answered `Heard: <prompt>`. A host stop
 /// ([`crate::TurnControl::stop_turn`]) kills the foreground command alone
-/// and ends the turn in place; a teardown takes everything. With
+/// and ends the turn in place (`ZERON_MOCK_STOP_IGNORED=1`: ignored, as by a
+/// CLI whose event loop is blocked); a teardown takes everything. With
 /// `ZERON_MOCK_PID_DIR`, the processes' ids go to `<first prompt>.bg.pid`
 /// and `<first prompt>.fg.pid` there.
 fn long_tool_run(
@@ -1918,6 +1919,9 @@ fn long_tool_run(
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(120);
+    let stop_ignored = std::env::var("ZERON_MOCK_STOP_IGNORED")
+        .ok()
+        .is_some_and(|v| !v.is_empty() && v != "0");
     let pid_dir = std::env::var_os("ZERON_MOCK_PID_DIR").map(std::path::PathBuf::from);
     // (Named for the runtime's first prompt, so runtimes don't share files.)
     let slug: String = first
@@ -2030,7 +2034,7 @@ fn long_tool_run(
                         let _ = child.kill().await;
                         break 'turns;
                     }
-                    _ = turn.stop_requested() => {
+                    _ = turn.stop_requested(), if !stop_ignored => {
                         let _ = child.kill().await;
                         break true;
                     }
@@ -2133,10 +2137,10 @@ mod tests {
 
     #[test]
     fn mock_delegate_fires_once_per_chat_and_never_in_its_children() {
-        let one = r#"{"task":"say hi","role":"worker"}"#;
+        let one = r#"{"prompt":"say hi","role":"worker"}"#;
         assert_eq!(
             delegate_calls(one, "start", Some("chat-a")),
-            vec![serde_json::json!({"task": "say hi", "role": "worker"})]
+            vec![serde_json::json!({"prompt": "say hi", "role": "worker"})]
         );
         assert!(delegate_calls(one, "Delegated task t1 finished.", Some("chat-a")).is_empty());
         assert!(delegate_calls(one, "say hi", Some("chat-b")).is_empty());

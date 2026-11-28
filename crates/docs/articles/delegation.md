@@ -24,19 +24,21 @@ A clear **When to use** note, such as "Security reviews of Rust code", is what l
 
 ## In the background or waiting
 
-By default a child runs in the background. The agent gets the task's id and carries on, or ends its turn, and Zeron wakes it when the child is done. If you stop the turn that started the child, the child keeps running, but Zeron does not wake the agent for it; the child's chip and `task_status` still show its result.
+A child always runs in the background. The agent gets the task's id and carries on, or ends its turn: its chat then reads **Waiting** and Zeron wakes it once with the results, children that settle within a moment of each other in one message. With `wake: "all"` the agent is woken once, when every child its turn started has settled. A child working on another of your devices (`device`) is watched the same way; while that device can't be reached the task reads **unreachable**, never failed. A wake cut off by a restart is sent again.
+
+If the parent is in the middle of a turn when a child settles, the result waits for that turn to end. When the parent is a mission lead, the wake also names the plan step each child ran and what to do next.
 
 When the agent needs the result before it can go on, it can wait for the child instead: up to 10 minutes by default, 30 at most. If that time runs out, the child keeps running and the parent's agent is woken when the result is ready.
 
+If you stop the parent, or archive it, its running children stop too, on every device, and their results no longer wake it.
+
 ## Delegated task chips
 
-When an agent delegates, a chip appears in the transcript with the child's agent, title, model, and status: **Running**, **Completed**, **Failed**, or **Stopped**. When the child is done, the chip shows how long it took, and the parent chat gets a row such as **Delegated task “Audit” finished**, or **failed** or **stopped**, with **Open subagent**. Children that finish within half a second of each other share one row, such as **2 delegated tasks finished: Audit, Lint**, without the **Open subagent** button. The parent's agent gets each child's final reply in that message, cut short after 4,000 characters.
+When an agent delegates, the transcript shows a row for each child with its title, agent and device, and how it stands now: running, waiting, completed, failed or stopped. Click it to open the child. Chats from before this keep their chips, with the child's agent, title, model and status, and **Open subagent** on their finished rows.
 
-Messages a delegated thread sends back while it works are grouped: consecutive messages from one thread are one card in the parent's transcript, with the thread's title, its model, a live dot or its outcome, and the newest message's first two lines. Click the card's header to read every message in order, or its title to open the thread. A finished row that comes right after that card is not drawn on its own; the card's badge says how the task ended.
+Messages a delegated thread sends back while it works are grouped: consecutive messages from one thread are one card in the parent's transcript, with the thread's title, its model, a live dot or its outcome, and the newest message's first two lines. Click the card's header to read every message in order, or its title to open the thread.
 
 ![A delegated task's finished row with Open subagent](delegation-finished.jpg)
-
-If the parent's agent is in the middle of a turn and its agent takes messages mid-turn, the message reaches it inside that turn. Otherwise it waits for the turn to end and then starts a new one. Archiving the parent chat drops the message.
 
 Click the chip to open the child chat as a tab in the right pane, with an **Agent** badge; clicking the chip again, or the child's row in the **Live state** column, brings back the same tab. The chip of a child that is open in the pane has an accent border. The tab has its own composer, so you can talk to the child directly. A line above that composer reads **Subagent of** the parent chat, with **Open parent** to jump back. A delegated chat has no sidebar row while its parent chat has one; find it in the parent's **Live state** column.
 
@@ -44,7 +46,7 @@ Built-in subagents of agents such as Claude Code get a chip too; it opens a read
 
 ## When a child asks
 
-A child can stop on a question or on a tool approval. Zeron then wakes the parent's agent with the question, its options and its request id, even when the parent is waiting for that child.
+A child can stop on a question or on a tool approval. After a few seconds, and once the parent is not in the middle of a turn, Zeron wakes the parent's agent with the question, its options and its request id, even when the parent is waiting for that child.
 
 The parent's agent answers with Zeron's `respond_to_input` tool when the answer follows from the task or from an earlier decision. It can grant a tool approval only when the parent chat runs at **Full access**. Anything else, and anything only you can decide, it asks you or leaves to you. Computer use consent is always yours to give.
 
@@ -56,9 +58,9 @@ You can talk to a child yourself in its tab. When you send a message to a delega
 
 ## Check on or stop a task
 
-With Zeron's `task_status` tool, the agent reads where a task stands: still working, waiting on children of its own, or done, with the child's final result, or the error when it failed. It can read a task another chat delegated too, without affecting that chat.
+With Zeron's `task_status` tool, the agent lists the tasks it delegated, newest first, or reads one: where it stands, on which device, and whether that device can be reached now: still working, waiting on children of its own, or done, with the child's final result, or the error when it failed. It can read a task another chat delegated too, without affecting that chat.
 
-`task_cancel` stops a running child. A result the child already finished stays readable.
+`cancel_task` stops a running child, and its result no longer wakes the agent. A result the child already finished stays readable.
 
 ## The Live state column
 
@@ -83,6 +85,6 @@ The **Delegation** section at the bottom of [Settings > Agents > Routing](zeron:
 
 An agent that hits a limit is told so and cannot start the task.
 
-To have an agent work with your other chats instead of its own children, see [Agents and other threads](zeron://docs/threads).
+An agent works with its own children. To message, answer, stop or archive any other chat it has to say why (`peer: true`): you asked for it, it is answering a message that chat sent, or there is no other way. Reading other chats stays open. To have an agent work with your other chats instead of its own children, see [Agents and other threads](zeron://docs/threads).
 
-> To stop agents from delegating at all, turn off **delegate_task** in the **Delegation** group of [Settings > Context & tools > Tools](zeron://settings/tools).
+> To stop agents from delegating at all, turn off **create_chat** in the **Delegation** group of [Settings > Context & tools > Tools](zeron://settings/tools).

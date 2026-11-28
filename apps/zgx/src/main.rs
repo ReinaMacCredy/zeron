@@ -74,6 +74,8 @@ mod tex;
 #[cfg(target_os = "macos")]
 mod python_run;
 mod plugins;
+#[cfg(target_os = "macos")]
+mod preview_host;
 mod previews;
 mod projects;
 mod quit_prompt;
@@ -949,6 +951,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         visuals::install(cx, &host);
         // Agent pages in a transcript (src/html_pages.rs).
         html_pages::install(&host);
+        #[cfg(target_os = "macos")]
+        preview_host::install(cx);
         #[cfg(target_os = "macos")]
         python_run::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).

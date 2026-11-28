@@ -2686,6 +2686,7 @@ fn mission_offered(chat: &Json, config: &Json) -> bool {
     chat["parentChatId"].is_null()
         && config["harness"].as_str().is_none_or(offers_mission)
         && !off("mcp__zeron__plan")
+        && !off("mcp__zeron__create_chat")
         && !off("mcp__zeron__delegate_task")
 }
 
@@ -4805,7 +4806,12 @@ impl View {
         }
         let method = queue_send_method(!paths.is_empty());
         match self.row_call(&id, &whole, method, routed(json!({ "chatId": id, "id": whole })), "sent", true).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                if self.in_queue(&id, &whole) {
+                    self.unshow(&shown);
+                }
+                Ok(())
+            }
             Err(why) => {
                 self.unshow(&shown);
                 Err(why)
@@ -4815,7 +4821,10 @@ impl View {
 
     async fn queue_op(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), Outcome> {
         let result = self.queue_call(&args).await;
-        if !matches!(result, Ok(true)) {
+        let id = args.field("id").map(text).unwrap_or_default();
+        // A turn that did not stop for it keeps it for the turn's end: it shows in the queue.
+        let queued_again = shown.as_deref().is_some_and(|item| self.in_queue(&id, item));
+        if !matches!(result, Ok(true)) || queued_again {
             self.unshow(&shown);
         }
         match result {
@@ -4860,6 +4869,12 @@ impl View {
         self.row_call(&id, &item, method, params, said, false).await
     }
 
+    fn in_queue(&self, chat: &str, item: &str) -> bool {
+        self.open.borrow().as_ref().is_some_and(|o| {
+            o.id == chat && o.queue.iter().any(|q| q["id"].as_str() == Some(item))
+        })
+    }
+
     // A row queued a moment ago reaches another device as the doc syncs, so a miss is asked again.
     // `just_queued`: this row was queued here a moment ago, so not being listed yet doesn't mean it left.
     async fn row_call(&self, chat: &str, item: &str, method: &str, params: Json, said: &str, just_queued: bool) -> Result<bool, Outcome> {
@@ -4872,9 +4887,7 @@ impl View {
             if answer[said].as_bool() != Some(false) {
                 return Ok(true);
             }
-            let here = self.open.borrow().as_ref().is_some_and(|o| {
-                o.id == chat && o.queue.iter().any(|q| q["id"].as_str() == Some(item))
-            });
+            let here = self.in_queue(chat, item);
             if !here && !just_queued {
                 return Ok(false);
             }
@@ -4882,9 +4895,7 @@ impl View {
             wait *= 2;
         }
         // Six seconds on, heard here and gone from the list: it ran as the next turn.
-        let here = self.open.borrow().as_ref().is_some_and(|o| {
-            o.id == chat && o.queue.iter().any(|q| q["id"].as_str() == Some(item))
-        });
+        let here = self.in_queue(chat, item);
         if just_queued && !here {
             return Ok(false);
         }
@@ -8691,7 +8702,7 @@ fn zeron_tool(call: &Json) -> Option<&str> {
     }
 }
 
-const SAID_TOOLS: &[&str] = &["plan", "read_thread", "send_message_to_thread", "task_cancel", "task_status"];
+const SAID_TOOLS: &[&str] = &["plan", "read_thread", "send_message_to_thread", "task_cancel", "cancel_task", "task_status"];
 
 type MarkedStep = Option<(String, String)>;
 
@@ -8723,8 +8734,8 @@ fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
         },
         "read_thread" => ("Read thread", title("threadId"), None),
         "send_message_to_thread" => ("Messaged thread", title("threadId"), None),
-        "task_cancel" => ("Stopped task", title("taskId"), None),
-        _ => ("Checked task", title("taskId"), None),
+        "task_cancel" | "cancel_task" => ("Stopped task", title("taskId").or_else(|| title("task")), None),
+        _ => ("Checked task", title("taskId").or_else(|| title("task")), None),
     };
     (verb.to_owned(), target, step)
 }
@@ -12050,12 +12061,12 @@ mod tests {
         assert_eq!((f(&done, "verb"), f(&done, "step"), f(&done, "step_state")), ("Marked step done".into(), "s1".into(), "done".into()), "the UI names the step by its number");
         assert_eq!(f(&row(zeron("plan", json!({ "action": "write", "stepCount": 3 }))), "target"), "3 steps", "the doc keeps a write's step count");
         CHATS.with(|c| c.chats.borrow_mut().insert("th-said".into(), json!({ "title": "Port the parser" })));
-        for (tool, key) in [("read_thread", "threadId"), ("send_message_to_thread", "threadId"), ("task_cancel", "taskId"), ("task_status", "taskId")] {
+        for (tool, key) in [("read_thread", "threadId"), ("send_message_to_thread", "threadId"), ("task_cancel", "taskId"), ("cancel_task", "task"), ("task_status", "taskId"), ("task_status", "task")] {
             assert_eq!(f(&row(zeron(tool, json!({ key: "th-said" }))), "target"), "Port the parser", "{tool}");
         }
         CHATS.with(|c| c.chats.borrow_mut().remove("th-said"));
         assert!(row(zeron("plan", json!({ "action": "step" }))).field("plan").is_none(), "only a write holds the plan card");
-        for (tool, verb) in [("read_thread", "Read thread"), ("send_message_to_thread", "Messaged thread"), ("task_cancel", "Stopped task"), ("task_status", "Checked task")] {
+        for (tool, verb) in [("read_thread", "Read thread"), ("send_message_to_thread", "Messaged thread"), ("task_cancel", "Stopped task"), ("cancel_task", "Stopped task"), ("task_status", "Checked task")] {
             let said = row(call("t", json!({ "kind": "mcp", "server": "zeron", "tool": tool })));
             assert_eq!((f(&said, "verb"), f(&said, "target")), (verb.into(), String::new()), "{tool}");
         }

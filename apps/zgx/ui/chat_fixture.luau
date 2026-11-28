@@ -269,6 +269,27 @@ do
 			ui.shared("chat.asks", {} :: { [string]: string }):set({ k1 = "question" })
 		end,
 	}
+	ui.command {
+		id = "delegated_answered",
+		title = "The asking child takes its answer and goes on working",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local kids = {}
+			for _, c in children.s2 or {} do
+				local kid = table.clone(c)
+				if kid.id == "k1" then
+					kid.status = "working"
+				end
+				table.insert(kids, kid)
+			end
+			children.s2 = kids
+			now.children = children
+			sessions.now:set(now)
+			ui.shared("chat.ask_details", {} :: { [string]: any }):set({})
+			ui.shared("chat.asks", {} :: { [string]: string }):set({})
+		end,
+	}
 	-- s2 hands work to them: the call still out, then its chats there.
 	local function handing(live: boolean)
 		return {
@@ -3387,6 +3408,9 @@ ui.command {
 	id = "kinds_image_above",
 	title = "A reply above shows a picture still coming",
 	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "/work/atlas"
+		store.session:set(s)
 		local n = kinds_at:peek()
 		store.messages:set_key({ n * 2, "blocks" }, { { id = "t", kind = "text", text = `Reply {n} says a line of words.\n\n![late](/work/atlas/late.png)` } })
 	end,

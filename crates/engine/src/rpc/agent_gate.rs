@@ -73,10 +73,10 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::SEND_THREAD_MESSAGE | methods::QUEUE_MESSAGE => "send_message_to_thread",
         methods::SET_THREAD_WATCHES => "watch_threads",
         methods::SET_TAKEOVER | methods::CLOSE_TAKEOVER_TABS => "takeover",
-        methods::GET_THREAD_SUMMARY => "read_thread",
-        methods::DELEGATE_TASK => "delegate_task",
+        methods::GET_THREAD_SUMMARY | methods::READ_TOOL_OUTPUT => "read_thread",
+        methods::DELEGATE_TASK => "create_chat",
         methods::TASK_STATUS => "task_status",
-        methods::TASK_CANCEL => "task_cancel",
+        methods::TASK_CANCEL => "cancel_task",
         methods::BOT_MEMORY => "bot_memory",
         methods::BOT_INBOX => "bot_inbox",
         methods::BOT_BOARD => "bot_board",
@@ -244,16 +244,14 @@ impl EngineRpc {
             Some(calling) => calling.ceiling,
             None => Some(LEAST),
         };
-        let background = self.sessions.async_delegation().enabled();
         let attributed = |target: &str, text: &str| {
-            let delegated = background
-                && calling.as_ref().is_some_and(|c| {
-                    chats.iter().any(|chat| {
-                        chat.id == target
-                            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
-                            && chat.created_by_chat_id.as_deref() == Some(c.id.as_str())
-                    })
-                });
+            let delegated = calling.as_ref().is_some_and(|c| {
+                chats.iter().any(|chat| {
+                    chat.id == target
+                        && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                        && chat.created_by_chat_id.as_deref() == Some(c.id.as_str())
+                })
+            });
             agent_messages::attributed(
                 calling.as_ref().map(|c| (c.id.as_str(), c.label.as_str())),
                 target,

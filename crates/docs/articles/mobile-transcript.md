@@ -16,7 +16,7 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 
 ## Other agents in the transcript
 
-- A `delegate_task` call shows as a chip with the agent's brand mark, its role and model, and whether it was **routed**, **fell back**, or **chosen by agent**. Tap the badge for how it was routed; tap the arrow to open the child thread. See [Delegation](zeron://docs/delegation).
+- A `delegate_task` call in an older chat shows as a chip with the agent's brand mark, its role and model, and whether it was **routed**, **fell back**, or **chosen by agent**. Tap the badge for how it was routed; tap the arrow to open the child thread. See [Delegation](zeron://docs/delegation).
 - Subagent rows carry the model maker's mark, or else the chat's agent mark, or else a bot.
 - **Started thread** rows name a thread the agent created, with **Open**.
 - Messages from another thread show who sent them, and tapping the name opens that thread. Handback quotes from finished steps fold under their message, and a queued message from another thread names its sender.

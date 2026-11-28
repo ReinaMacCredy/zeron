@@ -206,15 +206,24 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
     assert!(opened["terminal"]["id"].is_string(), "{opened}");
 
     let delegated = tools
-        .call("delegate_task", &json!({ "task": "write the parser" }))
+        .call("create_chat", &json!({ "prompt": "write the parser" }))
         .await
-        .expect("delegate_task");
+        .expect("create_chat");
     let child = core
         .workspace
-        .chat(delegated["taskId"].as_str().expect("task id"))
+        .chat(delegated["chatId"].as_str().expect("chat id"))
         .unwrap()
         .expect("the delegate's row");
     assert!(child.is_child_of(LEAD));
+
+    let output = tools
+        .call(
+            "read_thread",
+            &json!({ "threadId": LEAD, "toolOutput": "nope" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(output.contains("tool_output.unavailable"), "{output}");
 
     let agent = zeron_rpc::connect_ws(&format!("ws://127.0.0.1:{port}"), Some(token.trim()))
         .await

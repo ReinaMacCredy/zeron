@@ -28,7 +28,7 @@ Routes apply only when a child is created. Changing the table never moves a chat
 
 ## What wins over a route
 
-An agent can still choose: a `profile`, a `target.harness` or a `target.model` in its `delegate_task` call, or a harness or model for a plan's step, always wins over the route; a plan step's own agent that is out of quota falls back as a routed one does. The child's chip then reads **chosen by agent** and names the route it skipped. A reasoning level alone keeps the route and only changes the reasoning.
+An agent can still choose: a `profile`, a `target.harness` or a `target.model` in its `create_chat` call, or a harness or model for a plan's step, always wins over the route; a plan step's own agent that is out of quota falls back as a routed one does. The child's chip then reads **chosen by agent** and names the route it skipped. A reasoning level alone keeps the route and only changes the reasoning.
 
 Tasks started with **Same as lead** skip routing for their steps. Code review children keep their own reviewer from [Settings > Agents > Code review](zeron://settings/code-review).
 
@@ -55,9 +55,9 @@ Top-level chats keep the [usage limit notice](zeron://docs/usage) in their compo
 
 **Claude Code native sub-agents** sets how Claude Code's own sub-agent tool fits in:
 
-- **Only when same model** (the default): agents are told to use their native sub-agent only when the routed model is their own model, and `delegate_task` with the role otherwise. A quota fallback to **Native sub-agent** relaxes this for that one task.
-- **Always allowed**: native sub-agents are fine for any work; `delegate_task` is for another agent or model.
-- **Off**: Claude Code chats that Zeron starts lose their native sub-agent tool from their next turn, so they delegate with `delegate_task`, and a quota fallback opens a Zeron child on the chat's own model.
+- **Only when same model** (the default): agents are told to use their native sub-agent only when the routed model is their own model, and `create_chat` with the role otherwise. A quota fallback to **Native sub-agent** relaxes this for that one task.
+- **Always allowed**: native sub-agents are fine for any work; `create_chat` is for another agent or model.
+- **Off**: Claude Code chats that Zeron starts lose their native sub-agent tool from their next turn, so they delegate with `create_chat`, and a quota fallback opens a Zeron child on the chat's own model.
 
 What **Off** does not cover: Codex, OpenCode and other agents' own sub-agent features, chats with the **Delegation** tools turned off in [Settings > Context & tools > Tools](zeron://settings/tools) (they keep native sub-agents so they can still delegate), a turn that is already running, and agents started by other MCP servers. **Only when same model** is guidance only; nothing enforces it per call.
 

@@ -96,6 +96,8 @@ end
 -- What the panel uses of it (screens/panel/terminal's).
 type TerminalModule = {
 	title: (tab: state.Tab) -> string?,
+	label: (tab: state.Tab) -> string,
+	where: (chat: string?) -> string?,
 	closing: (tab: state.Tab, done: (busy: boolean) -> ()) -> (),
 	close: (tab: state.Tab) -> (),
 	Terminal: (props: { key: string, tab: string, project: any?, session: any? }) -> Node,
@@ -570,6 +572,25 @@ function M.run_in_terminal(session: any, text: string): boolean
 	return true
 end
 
+local flashing = ui.state("panel_tab_flash", nil :: string?)
+local FLASH_MS = 600
+
+function M.show_tab(session: string, id: string): boolean
+	local k = state.key(session)
+	if not k or not state.find(k, id) then
+		return false
+	end
+	state.activate(k, id)
+	set_panel(true)
+	flashing:set(id)
+	ui.after(FLASH_MS, function()
+		if flashing:peek() == id then
+			flashing:set(nil)
+		end
+	end)
+	return true
+end
+
 function M.open_url(session: any, url: string?, project: any?, page: any?): boolean
 	local k = state.key(session, project, page)
 	if not k then
@@ -889,15 +910,8 @@ local function title_of(tab: Tab): (string, boolean)
 		local path, dirty = Files.tab_file(tab.id)
 		return if path then base_name(path) else ui.t("panel.tab.files"):get(), dirty
 	end
-	-- (A run action's: its name, as the shipping app titles it.)
-	if tab.title and tab.title ~= "" then
-		return tab.title, false
-	end
-	if Terminal and Terminal.title then
-		local t = Terminal.title(tab)
-		if t and t ~= "" then
-			return t, false
-		end
+	if Terminal and Terminal.label then
+		return Terminal.label(tab), false
 	end
 	return ui.t("panel.tab.terminal", { n = tab.n or 1 }):get(), false
 end
@@ -1250,6 +1264,11 @@ M.Panel = ui.component(function(props: Props): Node
 						end),
 					}
 					else { panel = id },
+				outline = function(): any
+					return if flashing:get() == id then "$zeron.focus.width" else 0
+				end,
+				outline_offset = "$zeron.focus.offset",
+				outline_color = "$zeron.focus.ring",
 				role = "tab",
 				label = title,
 				selected = is_active,
@@ -1372,11 +1391,37 @@ M.Panel = ui.component(function(props: Props): Node
 					if which == "rename" then
 						return rename_field(id)
 					end
-					return FadeText {
+					local text = FadeText {
 						title,
 						max_w = LABEL_MAX,
 						text_size = "$font.size.sm",
 						weight = "$font.weight.medium",
+					}
+					if tab.kind ~= "terminal" or not (Terminal and Terminal.where) then
+						return text
+					end
+					local function where(): string?
+						local k = key:get()
+						return Terminal.where(if k then string.match(k, "^chat:(.+)$") else nil)
+					end
+					return ui.row {
+						items = "center",
+						gap = ui.raw(4, "the mockup's tab suffix"),
+						min_w = 0,
+						text,
+						ui.show(function(): boolean
+							return where() ~= nil
+						end, ui.text {
+							function(): string
+								return `· {where() or ""}`
+							end,
+							id = `panel-tab-where-{id}`,
+							literal = true,
+							wrap = false,
+							shrink = 0,
+							text_size = "$font.size.sm",
+							color = "$text.tertiary",
+						}),
 					}
 				end),
 				-- Its end: × under the pointer, a dot while unsaved.

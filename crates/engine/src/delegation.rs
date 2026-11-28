@@ -586,7 +586,14 @@ impl Supervisor {
     async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
         let now = Utc::now();
         let mut next: Option<Duration> = None;
-        for parent in self.tasks.parents() {
+        let owners = chats.iter().filter_map(|chat| {
+            chat.delegation
+                .as_ref()
+                .filter(|d| d.is_running() && !d.cancel_requested)
+                .map(|d| d.delegated_by_chat_id.clone())
+        });
+        let parents: HashSet<String> = self.tasks.parents().into_iter().chain(owners).collect();
+        for parent in parents {
             let archived = chats.iter().find(|c| c.id == parent).is_some_and(|c| c.archived);
             if archived || self.workspace.chat_deleted(&parent) {
                 self.stop(&parent, None);
@@ -611,7 +618,30 @@ impl Supervisor {
                 self.tasks.update_task(&task.task_id, |task| task.target_device_id = device);
                 continue;
             }
-            let Some(status) = evidence(&task, row_of(sessions, &task), now) else {
+            let seen = evidence(&task, row_of(sessions, &task), now);
+            // A child with a delegation record of its own also waits on its
+            // background work and its children, and settles a turn its engine lost.
+            let status = match child.and_then(|c| c.delegation.as_ref()) {
+                Some(record) if record.is_running() => seen.map(|s| {
+                    if s.is_settled() {
+                        DelegatedStatus::Running
+                    } else {
+                        s
+                    }
+                }),
+                Some(record)
+                    if record.anchor == task.message_id
+                        && !seen.is_some_and(DelegatedStatus::is_settled) =>
+                {
+                    Some(match record.status {
+                        zeron_proto::DelegationStatus::Completed => DelegatedStatus::Completed,
+                        zeron_proto::DelegationStatus::Failed => DelegatedStatus::Failed,
+                        _ => DelegatedStatus::Cancelled,
+                    })
+                }
+                _ => seen,
+            };
+            let Some(status) = status else {
                 continue;
             };
             if status.is_settled() {
@@ -647,8 +677,9 @@ impl Supervisor {
     /// Stop what `parent` started, for good: the person's Stop, or its chat
     /// put away.
     fn stop(&self, parent: &str, current_turn: Option<&str>) {
-        for task in self.tasks.stop_parent(parent, current_turn) {
-            interrupt(&self.doc_host, &task.child_chat_id);
+        let tasks = self.tasks.stop_parent(parent, current_turn);
+        for child in self.doc_host.children_to_stop(parent, tasks.into_iter().map(|t| t.child_chat_id)) {
+            interrupt(&self.doc_host, &child);
         }
     }
 
@@ -756,6 +787,16 @@ impl Supervisor {
             return Some(*at - now);
         }
         let timing = self.tasks.timing();
+        for task in self.tasks.held().into_iter().filter(|t| {
+            t.parent_chat_id == parent
+                && t.status.is_settled()
+                && t.delivery_state == DeliveryState::Pending
+                && self.doc_host.step_marked(&t.child_chat_id)
+        }) {
+            self.tasks.update_task(&task.task_id, |task| {
+                task.delivery_state = DeliveryState::Disposed
+            });
+        }
         let held: Vec<DelegatedTask> = self
             .tasks
             .held()
@@ -820,7 +861,18 @@ impl Supervisor {
             open: open.len(),
         };
         let body = match kind {
-            WakeKind::Results => results_body(&tasks, &open),
+            WakeKind::Results => {
+                let settled: Vec<(String, DelegatedStatus)> = tasks
+                    .iter()
+                    .map(|t| (t.child_chat_id.clone(), t.status))
+                    .collect();
+                let mut body = results_body(&tasks, &open);
+                if let Some(notes) = self.doc_host.handback_notes(&settled) {
+                    body.push_str("\n\n");
+                    body.push_str(&notes);
+                }
+                body
+            }
             WakeKind::Question => questions_body(&self.doc_host, &tasks),
         };
         let text = delegation::wake_message(&notice, &body);
@@ -888,8 +940,23 @@ impl Supervisor {
     }
 }
 
-/// Stop a child's turn, wherever it runs.
+/// Stop a child for good, wherever it runs.
 pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
+    let owner = doc_host
+        .workspace()
+        .and_then(|workspace| workspace.chat(child).ok().flatten())
+        .filter(|chat| chat.device_id == doc_host.device_id())
+        .and_then(|chat| chat.delegation.filter(|d| d.is_running()))
+        .map(|d| d.delegated_by_chat_id);
+    if let Some(owner) = owner {
+        let (host, child) = (doc_host.clone(), child.to_owned());
+        doc_host.spawn_worker(async move {
+            if let Err(error) = host.task_cancel(&owner, &child).await {
+                tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
+            }
+        });
+        return;
+    }
     if let Err(error) = doc_host.queue_command(child, SessionCommandPayload::Interrupt { teardown: false }) {
         tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
     }
@@ -930,7 +997,7 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
         ));
         match task.result.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
             Some(result) => body.push_str(&delegation::quoted_result(&clip(result))),
-            None => body.push_str("(No reply could be read. Use read_chat on that chat.)"),
+            None => body.push_str("(No reply could be read. Use read_thread on that chat.)"),
         }
         body.push_str("\n</result>\n");
     }
@@ -983,7 +1050,7 @@ fn clip(text: &str) -> String {
         return text.to_owned();
     }
     let head: String = text.chars().take(RESULT_LIMIT).collect();
-    format!("{head}\n… (cut short: read_chat has the rest)")
+    format!("{head}\n… (cut short: read_thread has the rest)")
 }
 
 /// A child's reply to a task's message, as its transcript stands here.

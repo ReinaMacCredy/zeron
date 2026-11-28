@@ -48,6 +48,7 @@ local TEXT = table.concat({
 	"Never read:",
 	"![A URL](https://example.com/x.png)",
 	"![Home](~/x.png)",
+	"![Outside](/elsewhere/out.png)",
 	"![A GIF](assets/pictures/blink.gif)",
 }, "\n\n")
 

@@ -174,6 +174,7 @@ local function ask_of(child: string): any
 	table.insert(answers, { id = "open", label = locale.s(if picks then "chat.delegates.other" else "chat.delegates.answer"), primary = not picks })
 	return { id = ask.request, words = ask.detail, options = picks, answers = answers }
 end
+M.ask_of = ask_of
 function M.tasks(session: string?): { any }
 	local asking, active, finished = {}, {}, {}
 	for _, s in subagents:get() do
@@ -257,10 +258,14 @@ function M.answer_task(session: string, ref: string, answer: string, failed: () 
 	if answer == "open" then
 		M.open_task(session, ref)
 	elseif child then
-		local ask = ask_details:peek()[child]
-		local option = if string.sub(answer, 1, #OPTION) == OPTION then string.sub(answer, #OPTION + 1) else nil
-		store.respond_child(child, if ask then ask.request else "", if option then "option" else answer, option):after(function() end, failed)
+		M.answer_child(child, answer, failed)
 	end
+end
+
+function M.answer_child(child: string, answer: string, failed: () -> ())
+	local ask = ask_details:peek()[child]
+	local option = if string.sub(answer, 1, #OPTION) == OPTION then string.sub(answer, #OPTION + 1) else nil
+	store.respond_child(child, if ask then ask.request else "", if option then "option" else answer, option):after(function() end, failed)
 end
 
 -- A lane's chat, as the host watches it in `slot`.

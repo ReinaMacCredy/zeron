@@ -17,6 +17,7 @@ local locale = require("@ds/locale")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/terminal_api")
 local files_paths = require("@app/screens/files/paths")
+local sessions = require("@account/sessions")
 
 type Tab = state.Tab
 
@@ -65,6 +66,30 @@ function M.title(tab: Tab): string?
 		return t.title
 	end)
 	return if ok and type(title) == "string" and title ~= "" then title else nil
+end
+
+function M.label(tab: Tab): string
+	if tab.title and tab.title ~= "" then
+		return tab.title
+	end
+	return M.title(tab) or ui.t("panel.tab.terminal", { n = tab.n or 1 }):get()
+end
+
+function M.where(chat: string?): string?
+	if not chat then
+		return nil
+	end
+	for _, c in sessions.now:get().chats do
+		if c.id == chat then
+			local folder = if c.work_path then string.match(c.work_path, "([^/\\]+)[/\\]*$") else nil
+			if folder and folder ~= "" then
+				return folder
+			end
+			local branch = c.live_branch or c.branch
+			return if branch and branch ~= "" then branch else nil
+		end
+	end
+	return nil
 end
 
 function M.closing(tab: Tab, done: (boolean) -> ())
@@ -122,6 +147,12 @@ local function watch_run(id: string, terminal: string, device: string?, after: s
 	end, function()
 		over(true)
 	end)
+end
+
+function M.watch(tab: Tab)
+	if tab.terminal and state.runs:peek()[tab.id] then
+		watch_run(tab.id, tab.terminal, tab.device)
+	end
 end
 
 export type Props = { key: string, tab: string, project: any?, session: any?, [any]: any }

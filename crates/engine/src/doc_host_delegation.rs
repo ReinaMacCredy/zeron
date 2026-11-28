@@ -34,6 +34,8 @@ pub struct DelegateTaskParams {
     #[serde(default)]
     pub wake: Option<DelegationWake>,
     #[serde(default)]
+    pub completion_wake: Option<zeron_proto::CompletionWake>,
+    #[serde(default)]
     pub client_request_id: Option<String>,
     #[serde(default)]
     pub chosen: Vec<crate::routing::Chosen>,
@@ -79,6 +81,8 @@ pub struct TaskView {
     pub findings: Option<Vec<FindingView>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegated_task_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -216,12 +220,12 @@ fn quiet_text(child: &Chat, step: Option<(&str, &str)>, minutes: i64) -> String 
     let title = one_line(child.title.as_deref().unwrap_or("Untitled"), TITLE_CHARS);
     match step {
         Some((step_id, step_title)) => format!(
-            "Step \"{}\" (stepId {step_id}) on thread {} {quiet}\nRead it with read_thread, nudge it with send_message_to_thread, or stop it with task_cancel.",
+            "Step \"{}\" (stepId {step_id}) on thread {} {quiet}\nRead it with read_thread, nudge it with send_message_to_thread, or stop it with cancel_task.",
             zeron_proto::view::single_line(step_title),
             child.id
         ),
         None => format!(
-            "Delegated task {} (\"{title}\") {quiet}\nRead it with task_status, nudge it with send_message_to_thread, or stop it with task_cancel.",
+            "Delegated task {} (\"{title}\") {quiet}\nRead it with task_status, nudge it with send_message_to_thread, or stop it with cancel_task.",
             child.id
         ),
     }
@@ -303,14 +307,14 @@ fn step_next(steps: &[&TaskHandback]) -> Option<String> {
     Some(match steps {
         [] => return None,
         [one] if reruns_step(one) => format!(
-            "Read it with read_thread, then send the thread a fix with send_message_to_thread, run the step again with delegate_task and stepId {}, or mark it skipped with the plan tool.",
+            "Read it with read_thread, then send the thread a fix with send_message_to_thread, run the step again with create_chat and stepId {}, or mark it skipped with the plan tool.",
             one.step.as_ref().map_or("", |(id, _)| id.as_str())
         ),
         [_] => "Read it with read_thread, then mark the step done or skipped with the plan tool, action \"step\", or tell the thread what is still missing with send_message_to_thread.".to_string(),
         many => {
             let mut next = "Read them with read_thread, then mark each step done or skipped with the plan tool, action \"step\", or tell its thread what is still missing with send_message_to_thread.".to_string();
             if many.iter().any(|step| reruns_step(step)) {
-                next.push_str(" A failed step can also run again with delegate_task and its stepId.");
+                next.push_str(" A failed step can also run again with create_chat and its stepId.");
             }
             next
         }
@@ -485,6 +489,12 @@ impl Drop for PeerStart<'_> {
     fn drop(&mut self) {
         lock(&self.host.inner.starting_peers).remove(&self.chat_id);
     }
+}
+
+pub(crate) fn supervised(chat: &Chat) -> bool {
+    chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+        && chat.delegated_by().is_some()
+        && chat.created_by_chat_id.as_deref() == chat.delegated_by()
 }
 
 fn owned_by<'a>(chat: &'a Chat, owner: &str) -> Option<&'a Delegation> {
@@ -987,14 +997,26 @@ impl DocHost {
             (Some(space_id), None) => (Some(space_id), None),
             (None, None) => (owner.space_id.as_deref(), owner.cwd.clone()),
         };
-        workspace.create_delegated_chat(
-            &chat_id,
-            space_id,
-            Some(&owner.device_id),
-            config,
-            cwd,
-            delegation,
-        )?;
+        let review = key.is_some_and(|key| key.starts_with(crate::review::REQUEST_PREFIX));
+        if review {
+            workspace.create_delegated_chat(
+                &chat_id,
+                space_id,
+                Some(&owner.device_id),
+                config,
+                cwd,
+                delegation,
+            )?;
+        } else {
+            workspace.create_subagent_chat(
+                &chat_id,
+                space_id,
+                Some(&owner.device_id),
+                config,
+                cwd,
+                delegation,
+            )?;
+        }
         let bind =
             |chat_id: Option<String>, earlier: Vec<String>, turn: Option<zeron_proto::StepTurn>| {
                 zeron_proto::TaskStepPatch {
@@ -1027,14 +1049,36 @@ impl DocHost {
             .filter(|title| !title.is_empty())
             .or(step.as_ref().map(|step| step.title.as_str()))
             .map_or_else(|| clip(task, TITLE_CHARS), |title| clip(title, 512));
+        let registered = if review {
+            None
+        } else {
+            match self.register_subagent(&owner, &chat_id, &anchor, &title, &params) {
+                Ok(task_id) => Some(task_id),
+                Err(err) => {
+                    if let Some(step) = &step {
+                        workspace
+                            .update_task_step(
+                                &step.id,
+                                &bind(
+                                    step.chat_id.clone(),
+                                    step.earlier.clone(),
+                                    step.turn.clone(),
+                                ),
+                            )
+                            .ok();
+                    }
+                    workspace.delete_chat(&chat_id).ok();
+                    self.purge_chat(&chat_id);
+                    return Err(err);
+                }
+            }
+        };
         let images = step
             .as_ref()
             .map(|step| step.images.clone())
             .unwrap_or_default();
         if let Err(err) = self
-            .start_child(
-                &params, task, role, &owner.id, &chat_id, anchor, &title, images,
-            )
+            .start_child(&params, task, role, &chat_id, anchor, &title, images)
             .await
         {
             if let Some(step) = &step {
@@ -1048,6 +1092,9 @@ impl DocHost {
                         ),
                     )
                     .ok();
+            }
+            if let (Some(task_id), Some(sessions)) = (&registered, self.sessions()) {
+                sessions.delegations().discard(&owner.id, task_id);
             }
             workspace.update_chat_delegation(&chat_id, |d| {
                 d.status = DelegationStatus::Failed;
@@ -1067,6 +1114,142 @@ impl DocHost {
             .find(|chat| chat.id == chat_id)
             .ok_or_else(|| failure("orchestration_error", "the child chat vanished"))?;
         Ok(self.task_view(child, &chats))
+    }
+
+    fn register_subagent(
+        &self,
+        owner: &Chat,
+        chat_id: &str,
+        anchor: &str,
+        title: &str,
+        params: &DelegateTaskParams,
+    ) -> Result<String, EngineError> {
+        let sessions = self
+            .sessions()
+            .ok_or_else(|| failure("orchestration_error", "sessions not wired"))?;
+        let child = self
+            .workspace_or_fail()?
+            .chat(chat_id)?
+            .ok_or_else(|| failure("orchestration_error", "the child chat vanished"))?;
+        let task = sessions
+            .delegations()
+            .register(crate::delegation::NewTask {
+                parent_chat_id: owner.id.clone(),
+                parent_turn_id: crate::delegation::current_turn(self, &owner.id),
+                child_chat_id: child.id.clone(),
+                target_device_id: child.device_id.clone(),
+                message_id: anchor.to_string(),
+                harness: child
+                    .config
+                    .as_ref()
+                    .map_or_else(|| self.harness_for(&child.id), |c| c.harness),
+                model: child.config.as_ref().and_then(|c| c.model.clone()),
+                title: title.chars().take(120).collect(),
+                mode: if params.wait {
+                    zeron_proto::DelegationMode::Wait
+                } else {
+                    zeron_proto::DelegationMode::Async
+                },
+                completion_wake: params.completion_wake.unwrap_or_default(),
+                baseline: Default::default(),
+            })
+            .map_err(|err| failure("invalid_request", err))?;
+        Ok(task.task_id)
+    }
+
+    pub(crate) fn step_marked(&self, chat_id: &str) -> bool {
+        self.workspace()
+            .is_some_and(|workspace| marked_step_threads(workspace).contains(chat_id))
+    }
+
+    pub(crate) fn handback_notes(
+        &self,
+        settled: &[(String, zeron_proto::DelegatedStatus)],
+    ) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chats = workspace.read_chats().ok()?;
+        let steps = workspace.read_task_steps().ok()?;
+        let now = Utc::now();
+        let mut lines = Vec::new();
+        let mut ran = Vec::new();
+        for (child, status) in settled {
+            let delegation = chats
+                .iter()
+                .find(|chat| &chat.id == child)
+                .and_then(|chat| chat.delegation.as_ref());
+            let facts = delegation
+                .and_then(|d| turn_facts(&self.child_entries(child)?, &d.anchor))
+                .map(|facts| facts.line());
+            let held = delegation
+                .and_then(|d| d.completed_at)
+                .zip(self.sessions().and_then(|s| s.session_status(child)))
+                .and_then(|(completed_at, session)| {
+                    background_note(&session, completed_at, now, background_hold())
+                });
+            let notes: Vec<String> = facts.into_iter().chain(held).collect();
+            if !notes.is_empty() {
+                lines.push(format!("{child}: {}", notes.join(" ")));
+            }
+            if let Some(step) = step_run_by(&steps, child) {
+                ran.push(TaskHandback {
+                    id: child.clone(),
+                    title: String::new(),
+                    status: Some(match status {
+                        zeron_proto::DelegatedStatus::Failed => DelegationStatus::Failed,
+                        zeron_proto::DelegatedStatus::Cancelled => DelegationStatus::Interrupted,
+                        _ => DelegationStatus::Completed,
+                    }),
+                    result: String::new(),
+                    step: Some((step.id.clone(), step.title.clone())),
+                    closed_plan: closed_place(&chats, &steps, step),
+                    notes: Vec::new(),
+                });
+            }
+        }
+        lines.extend(ran.iter().map(|task| status_and_reply(task).0));
+        lines.extend(step_next(&ran.iter().collect::<Vec<_>>()));
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    pub(super) fn register_follow_up(&self, chat_id: &str, from: &str, message_id: &str) {
+        let (Some(workspace), Some(sessions)) = (self.workspace(), self.sessions()) else {
+            return;
+        };
+        let Some(child) = workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|child| supervised(child) && child.delegated_by() == Some(from))
+        else {
+            return;
+        };
+        let rows = workspace.merged_sessions(&sessions.watch_sessions());
+        let registered = sessions.delegations().register(crate::delegation::NewTask {
+            parent_chat_id: from.to_string(),
+            parent_turn_id: crate::delegation::current_turn(self, from),
+            child_chat_id: child.id.clone(),
+            target_device_id: child.device_id.clone(),
+            message_id: message_id.to_string(),
+            harness: child
+                .config
+                .as_ref()
+                .map_or_else(|| self.harness_for(&child.id), |c| c.harness),
+            model: child.config.as_ref().and_then(|c| c.model.clone()),
+            title: child
+                .title
+                .as_deref()
+                .map(zeron_proto::view::single_line)
+                .unwrap_or_else(|| "Subagent".into())
+                .chars()
+                .take(120)
+                .collect(),
+            mode: zeron_proto::DelegationMode::Async,
+            completion_wake: Default::default(),
+            baseline: crate::delegation::baseline_of(&rows, &child),
+        });
+        if let Err(err) = registered {
+            tracing::debug!(chat = %chat_id, error = %err, "a follow-up was not recorded as a task");
+        }
     }
 
     pub(super) fn admit_start(
@@ -1128,7 +1311,6 @@ impl DocHost {
         params: &DelegateTaskParams,
         task: &str,
         role: Option<crate::routing::Role>,
-        owner_id: &str,
         chat_id: &str,
         anchor: String,
         title: &str,
@@ -1136,9 +1318,6 @@ impl DocHost {
     ) -> Result<(), EngineError> {
         let workspace = self.workspace_or_fail()?;
         workspace.rename_chat(chat_id, title)?;
-        if let Some(sessions) = self.sessions() {
-            sessions.bind_delegate(owner_id, &params.task, chat_id);
-        }
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
             Some(role) => format!(
@@ -1213,7 +1392,21 @@ impl DocHost {
             .as_ref()
             .filter(|findings| findings.iter().any(|finding| finding.outcome.is_none()))
             .map(|_| resolve_next(&child.id));
+        let delegated_task_id = delegation.delegated_by_chat_id.as_str();
+        let delegated_task_id = self
+            .sessions()
+            .filter(|_| supervised(child))
+            .and_then(|sessions| {
+                sessions
+                    .delegations()
+                    .of_parent(delegated_task_id)
+                    .into_iter()
+                    .rev()
+                    .find(|task| task.child_chat_id == child.id)
+            })
+            .map(|task| task.task_id);
         TaskView {
+            delegated_task_id,
             task_id: child.id.clone(),
             child_thread_id: child.id.clone(),
             title: child.title.clone(),
@@ -1497,6 +1690,30 @@ impl DocHost {
             .ok()
             .and_then(|handle| handle.doc.read_queue().ok())
             .is_some_and(|queue| queue.iter().any(|row| row.id == anchor))
+    }
+
+    pub(crate) fn children_to_stop(
+        &self,
+        parent: &str,
+        tasks: impl IntoIterator<Item = String>,
+    ) -> Vec<String> {
+        let mut children: Vec<String> = tasks.into_iter().collect();
+        let chats = self
+            .workspace()
+            .and_then(|workspace| workspace.read_chats().ok())
+            .unwrap_or_default();
+        children.extend(
+            chats
+                .into_iter()
+                .filter(|chat| chat.device_id == self.inner.config.device_id)
+                .filter(|chat| {
+                    owned_by(chat, parent).is_some_and(|d| d.is_running() && !d.cancel_requested)
+                })
+                .map(|chat| chat.id),
+        );
+        children.sort();
+        children.dedup();
+        children
     }
 
     fn owned_child(&self, owner: &str, task_id: &str) -> Result<(Chat, Vec<Chat>), EngineError> {
@@ -1797,7 +2014,11 @@ impl DocHost {
         let owner = asker
             .delegation
             .as_ref()
-            .filter(|d| d.is_running() && d.wake != DelegationWake::Never)
+            .filter(|d| {
+                d.is_running()
+                    && d.wake != DelegationWake::Never
+                    && (!supervised(&asker) || zeron_proto::is_approval(questions))
+            })
             .map(|d| d.delegated_by_chat_id.clone());
         let mut targets: Vec<String> = owner.iter().cloned().collect();
         let manager = self.managed_by(chat_id);
@@ -2281,6 +2502,7 @@ impl DocHost {
             d.completed_at = Some(observed);
             if !d.delivery.is_some_and(DelegationDelivery::is_final) {
                 if marked
+                    || supervised(child)
                     || owner.as_ref().is_none_or(|owner| {
                         owner.archived
                             || owner
@@ -2895,7 +3117,7 @@ mod tests {
         stopped.step = Some(("st".into(), "Build it".into()));
         assert_eq!(
             wake_text(&[stopped, task("e", Some(DelegationStatus::Completed), "")]),
-            "Step \"Build it\" (stepId st) was interrupted on its thread s.\n\nDelegated task e (\"Title e\") completed.\n\nRead it with read_thread, then send the thread a fix with send_message_to_thread, run the step again with delegate_task and stepId st, or mark it skipped with the plan tool. Use task_status with taskId e to read the result.",
+            "Step \"Build it\" (stepId st) was interrupted on its thread s.\n\nDelegated task e (\"Title e\") completed.\n\nRead it with read_thread, then send the thread a fix with send_message_to_thread, run the step again with create_chat and stepId st, or mark it skipped with the plan tool. Use task_status with taskId e to read the result.",
             "a step and a task in one wake each keep their own next line"
         );
         let mut late = task("l", Some(DelegationStatus::Completed), "");

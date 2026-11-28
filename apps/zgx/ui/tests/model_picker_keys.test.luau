@@ -274,6 +274,7 @@ test("the context card: a limit chip sets where the chat compacts, then the trac
 	app:wait(2500)
 	settle(app)
 	expect(app:has('#model-picker-context-notice >> ~"went on past ~367K · asks again at ~567K"')).to_be(true)
+	expect(app:has('#model-picker-context-readout >> ~"asks at ~567K"')).to_be(true)
 	app:click("#model-picker-extend-off")
 	settle(app)
 	picks = app:state("test_picker_options") or {}

@@ -898,7 +898,8 @@
       "attached_image": "已附加图片",
       "attached_file": "已附加文件",
       "attached_images": "已附加 {n} 张图片",
-      "attached_files": "已附加 {n} 个文件"
+      "attached_files": "已附加 {n} 个文件",
+      "count": "{n} 条提示"
     },
     "transcript": {
       "copy_message": "拷贝消息",
@@ -1182,8 +1183,10 @@
       "extend_off": "Off",
       "applies_now": "Applies now, no restart.",
       "applies_restart": "Applies from the next message: this chat restarts and its background tasks stop.",
-      "extended": "The agent went on past ~{at} · asks again at ~{next}",
-      "extended_last": "The agent went on past ~{at} · compacts at ~{limit}"
+      "extended": "The Agent went on past ~{at} · asks again at ~{next}",
+      "extended_last": "The Agent went on past ~{at} · compacts at ~{limit}",
+      "tag_yours": "Yours",
+      "tag_agent": "Agent"
     },
     "effort_slider": {
       "reasoning": "推理强度"
@@ -1501,6 +1504,7 @@
       "done": "✓ {n} 个完成",
       "asking": "{n} 个提问中",
       "asking_one": "提问中",
+      "needs_approval": "需要批准",
       "state": {
         "working": "运行中",
         "completed": "已完成",
@@ -3469,7 +3473,7 @@
     },
     "agent_profiles": {
       "title": "智能体配置",
-      "description": "保存的智能体、模型、模式和推理强度。可在模型选择器中选用，也可让智能体为 delegate_task 选用。",
+      "description": "保存的智能体、模型、模式和推理强度。可在模型选择器中选用，也可让智能体为 create_chat 选用。",
       "terms": "配置 预设 委派 模型 指令",
       "new": "新建配置",
       "new_terms": "创建 智能体配置",
@@ -3499,7 +3503,7 @@
       "instructions_hint": "使用此配置的对话每次运行时都会添加到智能体的系统提示词中。",
       "notes": "使用场景",
       "notes_placeholder": "用于界面工作：组件、布局和设计令牌。",
-      "notes_hint": "智能体会读取此内容，为 delegate_task 选择配置。",
+      "notes_hint": "智能体会读取此内容，为 create_chat 选择配置。",
       "all_tools_on": "所有工具已开启",
       "tools_off": "已关闭 {n} 个",
       "keep_current": "保持当前",
@@ -3791,7 +3795,7 @@
     "routing": {
       "title": "路由",
       "terms": "路由 角色 委派 子代理 子任务 智能体 模型 额度 回退 routing",
-      "description": "当智能体只指定角色而未指定模型时，委派出的子任务在哪个智能体和模型上运行。delegate_task 中明确指定的模型总是优先。额度来自“用量”页面。",
+      "description": "当智能体只指定角色而未指定模型时，委派出的子任务在哪个智能体和模型上运行。create_chat 中明确指定的模型总是优先。额度来自“用量”页面。",
       "loading": "正在载入…",
       "couldnt_load": "无法读取路由设置",
       "couldnt_save": "无法保存路由设置",
@@ -3868,7 +3872,7 @@
       "depth": {
         "label": "委派深度",
         "description": "智能体最多可以嵌套多少层委派任务。",
-        "terms": "委派 深度 嵌套 层级 delegate_task"
+        "terms": "委派 深度 嵌套 层级 create_chat delegate_task"
       },
       "children": {
         "label": "每个对话的委派任务数",
@@ -5484,6 +5488,15 @@
         "tab": "标签",
         "close": "关闭"
       }
+    },
+    "terminals": {
+      "title": "Terminals",
+      "running": "{n} running",
+      "count": "{n, plural, one {# terminal} other {# terminals}}",
+      "summary": "{n} running · {chats, plural, one {# chat} other {# chats}}",
+      "here": "this chat",
+      "idle": "idle",
+      "exit": "exit {code}"
     }
   },
   "sidecar": {

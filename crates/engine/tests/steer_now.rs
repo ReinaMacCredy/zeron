@@ -7,7 +7,7 @@
 //! in (`Harness::steer_stops_tool`) keep the step-boundary wait, and so does
 //! a message from another chat.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,6 +37,8 @@ struct Ledger {
     turn: Mutex<Option<TurnControl>>,
     /// Ends the open command.
     release: tokio::sync::Notify,
+    /// Never takes a turn stop, as a CLI whose event loop is blocked.
+    ignores_stop: AtomicBool,
 }
 
 /// One persistent agent process per `run()`, reading steers at step
@@ -163,7 +165,7 @@ impl Harness for StepAgent {
                             let _ = send(done(DoneStatus::Interrupted)).await;
                             return;
                         }
-                        _ = turn.stop_requested() => break true,
+                        _ = turn.stop_requested(), if !ledger.ignores_stop.load(Ordering::SeqCst) => break true,
                         _ = ledger.release.notified() => break false,
                         steer = controls.steering.recv() => {
                             let Some(steer) = steer else { return };
@@ -444,6 +446,135 @@ async fn a_steer_with_no_command_running_stops_nothing() {
     wait_for(|| read(&rig).iter().any(|p| p == "and then"), "the steer").await;
     assert_eq!(rig.ledger.stops.load(Ordering::SeqCst), 0);
     assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
+    rig.core.sessions.shutdown().await;
+}
+
+/// A turn that never stops for the steer never reads its mailbox either: the
+/// steer waits in the queue, out of the transcript, and runs once the turn
+/// ends.
+#[tokio::test]
+async fn a_steer_the_turn_never_stops_for_waits_for_the_turn_end() {
+    let rig = rig(true);
+    rig.ledger.ignores_stop.store(true, Ordering::SeqCst);
+    let _turn = running_a_command(&rig).await;
+    wait_for(
+        || rig.core.sessions.steer_stops_tool(CHAT),
+        "the command to be open",
+    )
+    .await;
+    steer(&rig, "are you stuck?", "m-stuck");
+    let doc = rig.core.doc_host.open(CHAT).unwrap();
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    wait_for(
+        || {
+            doc.doc()
+                .read_queue()
+                .unwrap()
+                .iter()
+                .any(|row| row.id == "m-stuck")
+        },
+        "the steer to wait in the queue",
+    )
+    .await;
+    assert!(
+        !doc.doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.id == "m-stuck"),
+        "not in the transcript while it waits"
+    );
+    assert_eq!(read(&rig).len(), 1, "the agent has not read it");
+    rig.ledger.release.notify_one();
+    wait_for(
+        || read(&rig).iter().any(|p| p.starts_with("are you stuck?")),
+        "the steer once the turn ends",
+    )
+    .await;
+    wait_for(
+        || status(&rig.core) == Some(SessionStatus::Idle),
+        "its turn to park",
+    )
+    .await;
+    assert_eq!(
+        doc.doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .filter(|e| e.id == "m-stuck")
+            .count(),
+        1,
+        "in the transcript once"
+    );
+    assert!(doc.doc().read_queue().unwrap().is_empty());
+    rig.core.sessions.shutdown().await;
+}
+
+/// A Stop sent while that steer waits holds it back in the queue with the
+/// rest; sent again, it runs.
+#[tokio::test]
+async fn a_stop_during_the_wait_keeps_the_steer_in_the_queue() {
+    let rig = rig(true);
+    rig.ledger.ignores_stop.store(true, Ordering::SeqCst);
+    let _turn = running_a_command(&rig).await;
+    wait_for(
+        || rig.core.sessions.steer_stops_tool(CHAT),
+        "the command to be open",
+    )
+    .await;
+    steer(&rig, "are you stuck?", "m-stuck");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    rig.core
+        .doc_host
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { teardown: false })
+        .unwrap();
+    let doc = rig.core.doc_host.open(CHAT).unwrap();
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    wait_for(
+        || rig.ledger.kills.load(Ordering::SeqCst) == 1,
+        "the Stop to tear the runtime down",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        doc.doc()
+            .read_queue()
+            .unwrap()
+            .iter()
+            .any(|row| row.id == "m-stuck"),
+        "held back in the queue"
+    );
+    assert!(
+        !doc.doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .any(|e| e.id == "m-stuck"),
+        "not in the transcript"
+    );
+    assert_eq!(read(&rig).len(), 1, "the agent has not read it");
+    assert!(
+        rig.core
+            .doc_host
+            .steer_queued_now(CHAT, "m-stuck")
+            .await
+            .unwrap()
+    );
+    wait_for(
+        || read(&rig).iter().any(|p| p.starts_with("are you stuck?")),
+        "the steer sent again",
+    )
+    .await;
+    assert_eq!(
+        doc.doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .filter(|e| e.id == "m-stuck")
+            .count(),
+        1,
+        "in the transcript once"
+    );
     rig.core.sessions.shutdown().await;
 }
 

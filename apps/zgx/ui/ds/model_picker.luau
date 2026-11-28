@@ -1503,11 +1503,26 @@ return ui.component(function(props: Props): Node
 			end
 			return out
 		end
+		-- Past an ask stop the agent went on: the chat asks next at the stop after it, below the limit (the engine's `ask_stops`).
+		local function shown_id(auto: Option): string
+			local id = track_id(auto)
+			local n = if props.context_tokens then props.context_tokens() else nil
+			if not n or not long_on() or not ask_of(auto, if props.options then props.options:get() else {}) then
+				return id
+			end
+			local list = long_stops(auto)
+			local limit = place(auto, chosen(auto).id)
+			local at = place(auto, id)
+			while at < limit and n >= (SIZES[list[at].id] or SIZES.auto) - HEADROOM do
+				at += 1
+			end
+			return list[at].id
+		end
 		local names = ui.ref()
 		local stop = ui.use_state(nil :: string?)
 		ui.effect(function()
 			local _, a = context_pair()
-			local v = if a then track_id(a) else nil
+			local v = if a then shown_id(a) else nil
 			if stop:peek() ~= v then
 				stop:set(v)
 			end
@@ -1532,6 +1547,19 @@ return ui.component(function(props: Props): Node
 				end)
 			end
 		end
+		local function stop_left(value: string): number
+			local list = long_levels()
+			local at = 0
+			for i, other in list do
+				if other.value == value then
+					at = i - 1
+				end
+			end
+			-- Past the 200K zone (44 and its gap), the stops share the
+			-- thumb's half width as their inset.
+			local run = math.max((names.width or 200) - 48 - 44, 0)
+			return 48 + 22 + (at / math.max(#list - 1, 1)) * run - 20
+		end
 		local function asks_at(): number?
 			local _, a = context_pair()
 			local id = if a and long_on() then ask_of(a, if props.options then props.options:get() else {}) else nil
@@ -1552,21 +1580,31 @@ return ui.component(function(props: Props): Node
 			end
 			return out
 		end
-		-- Past the ask point: the agent went on, and where the chat asks or compacts next.
+		local function asks_next(): number?
+			local _, a = context_pair()
+			if not (a and asks_at()) then
+				return nil
+			end
+			local id = shown_id(a)
+			return if place(a, id) < place(a, chosen(a).id) then SIZES[id] - HEADROOM else nil
+		end
+		local function extending(): boolean
+			local _, a = context_pair()
+			return a ~= nil and asks_at() ~= nil and shown_id(a) ~= track_id(a)
+		end
+		-- Past the ask point: the stop the agent last went on past, and where the chat asks or compacts next.
 		local function extended(): string?
-			local at = asks_at()
-			local n = if props.context_tokens then props.context_tokens() else nil
-			if not at or not n or n < at then
+			if not extending() then
 				return nil
 			end
 			local _, a = context_pair()
-			local limit = (SIZES[chosen(a :: Option).id] or SIZES.auto) - HEADROOM
-			for _, c in long_stops(a :: Option) do
-				local next = (SIZES[c.id] or SIZES.auto) - HEADROOM
-				if next > n and next < limit then
-					return locale.s("ds.model_picker.extended", { at = context_usage.short_tokens(at), next = context_usage.short_tokens(next) })
-				end
+			local list = long_stops(a :: Option)
+			local at = SIZES[list[place(a :: Option, shown_id(a :: Option)) - 1].id] - HEADROOM
+			local next = asks_next()
+			if next then
+				return locale.s("ds.model_picker.extended", { at = context_usage.short_tokens(at), next = context_usage.short_tokens(next) })
 			end
+			local limit = (SIZES[chosen(a :: Option).id] or SIZES.auto) - HEADROOM
 			return locale.s("ds.model_picker.extended_last", { at = context_usage.short_tokens(at), limit = context_usage.short_tokens(limit) })
 		end
 		local function threshold(): string
@@ -1735,24 +1773,17 @@ return ui.component(function(props: Props): Node
 						bg = "#00000000",
 						hover = { color = "$text.primary" },
 						left = function(): number
-							local list = long_levels()
-							local at = 0
-							for i, other in list do
-								if other.value == l.value then
-									at = i - 1
-								end
-							end
-							-- Past the 200K zone (44 and its gap), the stops share the
-							-- thumb's half width as their inset.
-							local run = math.max((names.width or 200) - 48 - 44, 0)
-							return 48 + 22 + (at / math.max(#list - 1, 1)) * run - 20
+							return stop_left(l.value)
 						end,
 						text_size = ui.raw(10.5, "gpui's stop names"),
 						weight = function()
 							return if long_on() and stop:get() == l.value then "$font.weight.semibold" else "$font.weight.regular"
 						end,
 						color = function()
-							return if long_on() and stop:get() == l.value then "$text.primary" else "$text.tertiary"
+							if not (long_on() and stop:get() == l.value) then
+								return "$text.tertiary"
+							end
+							return if extending() then "$accent" else "$text.primary"
 						end,
 						on_click = function()
 							local w, a = pair()
@@ -1767,6 +1798,43 @@ return ui.component(function(props: Props): Node
 						return l.value
 					end,
 				}),
+			},
+			ui.div {
+				id = "model-picker-context-tags",
+				w_full = true,
+				relative = true,
+				overflow = "hidden",
+				h = ui.tween(ui.computed(function(): number
+					return if extending() then 12 else 0
+				end), { duration = 180 }),
+				opacity = ui.tween(ui.computed(function(): number
+					return if extending() then 1 else 0
+				end), { duration = 140 }),
+				text_size = ui.raw(9.5, "the mockup's stop tags"),
+				ui.row {
+					absolute = true,
+					top = 0,
+					w = 40,
+					justify = "center",
+					color = "$text.tertiary",
+					left = function(): number
+						local _, a = context_pair()
+						return if a then stop_left(track_id(a)) else 0
+					end,
+					ui.text { locale.t("ds.model_picker.tag_yours") },
+				},
+				ui.row {
+					absolute = true,
+					top = 0,
+					w = 40,
+					justify = "center",
+					color = "$accent",
+					left = function(): number
+						local _, a = context_pair()
+						return if a then stop_left(shown_id(a)) else 0
+					end,
+					ui.text { locale.t("ds.model_picker.tag_agent") },
+				},
 			},
 			-- How far the agent may carry the chat past the track: Off keeps today's one number.
 			ui.show(long_on, ui.column {
@@ -1842,10 +1910,10 @@ return ui.component(function(props: Props): Node
 				},
 				ui.text { "\u{a0}·\u{a0}" },
 				ui.show(function(): boolean
-					return asks_at() ~= nil
+					return asks_next() ~= nil
 				end, ui.text {
 					function(): string
-						local at = asks_at()
+						local at = asks_next()
 						return if at then locale.s("ds.model_picker.asks_at", { at = context_usage.short_tokens(at) }) .. "\u{a0}·\u{a0}" else ""
 					end,
 					color = "$accent",
@@ -2347,6 +2415,10 @@ return ui.component(function(props: Props): Node
 	end
 	-- Changing page, the new one fades in (the panel itself stays solid).
 	local reveal = ui.use_state(1)
+	local slide = ui.use_state(0)
+	local morphing = ui.use_state(false)
+	local morph_n = 0
+	local pending: boolean? = nil
 	local reveal_was = listing:peek()
 	ui.effect(function()
 		local now = listing:get()
@@ -2362,12 +2434,54 @@ return ui.component(function(props: Props): Node
 	end)
 	-- The other layout, opening on what it opens on.
 	toggle_layout = function()
-		ui.batch(function()
-			COMPACT:set(not COMPACT:peek())
-			listing:set(false)
-			tab:set(nil)
-			tray_at:set(nil)
-			query:set("")
+		local to = not (if pending ~= nil then pending else COMPACT:peek())
+		local function flip()
+			reveal_was = false
+			ui.batch(function()
+				COMPACT:set(to)
+				listing:set(false)
+				tab:set(nil)
+				tray_at:set(nil)
+				query:set("")
+			end)
+		end
+		morph_n += 1
+		local n = morph_n
+		if motion.reduced_now() then
+			pending = nil
+			ui.batch(function()
+				morphing:set(false)
+				slide:set(0)
+			end)
+			flip()
+			reveal:set(0)
+			anime.animate(reveal, { value = 1, duration = motion.FADE, ease = motion.EASE })
+			return
+		end
+		pending = to
+		local dir = if to then -1 else 1
+		morphing:set(true)
+		anime.animate(reveal, { value = 0, duration = 90, ease = "in(2)" })
+		anime.animate(slide, { value = -24 * dir, duration = 90, ease = "in(2)" })
+		ui.after(90, function()
+			if n ~= morph_n then
+				return
+			end
+			pending = nil
+			if COMPACT:peek() ~= to then
+				flip()
+			end
+			ui.batch(function()
+				slide:set(24 * dir)
+				reveal:set(0)
+			end)
+			anime.animate(slide, { value = 0, duration = motion.PANEL_MS, ease = motion.PANEL_EASE })
+			anime.animate(reveal, { value = 1, duration = 150, ease = motion.EASE })
+			ui.after(motion.PANEL_MS, function()
+				if n == morph_n then
+					morphing:set(false)
+				end
+			end)
 		end)
 	end
 
@@ -2652,6 +2766,12 @@ return ui.component(function(props: Props): Node
 		end,
 		content_opacity = function(): number
 			return reveal:get()
+		end,
+		content_x = function(): number
+			return slide:get()
+		end,
+		morphing = function(): boolean
+			return morphing:get()
 		end,
 		-- (The name the catalog can't give, as the host says it; else, with no model, what stands in.)
 		say = function(): string?

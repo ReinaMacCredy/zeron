@@ -9,7 +9,7 @@
 //! archive-cascades another chat. Two tools act on another chat's turn by
 //! owner ruling (d49, 2026-09-25): interrupt_thread stops it and
 //! respond_to_input answers its pending question. Delegated tasks (d67) are
-//! owned children, not peers: task_cancel stops one.
+//! owned children, not peers: cancel_task stops one.
 
 #![recursion_limit = "256"]
 
@@ -74,12 +74,31 @@ pub enum Delegation {
     Child,
 }
 
+const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child chats. Start a standalone chat (`create_thread`), or act on a chat that isn't your child (`peer: true`), only when the person asks or there is no other way.";
+const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, and don't message the other chat to report. Ask a question only if you can't go on.";
+
 impl Delegation {
     pub fn env_value(self) -> Option<&'static str> {
         match self {
             Delegation::Off => None,
             Delegation::Parent => Some("parent"),
             Delegation::Child => Some("child"),
+        }
+    }
+
+    pub fn instructions(self) -> Option<&'static str> {
+        match self {
+            Delegation::Off => None,
+            Delegation::Parent => Some(DELEGATES),
+            Delegation::Child => Some(DELEGATE),
+        }
+    }
+
+    fn from_env() -> Self {
+        match std::env::var(zeron_proto::McpServer::ASYNC_DELEGATION_ENV).as_deref() {
+            Ok("parent") => Delegation::Parent,
+            Ok("child") => Delegation::Child,
+            _ => Delegation::Off,
         }
     }
 }
@@ -94,6 +113,7 @@ pub struct ThreadTools {
     advertised_plugin_tools: Mutex<Option<BTreeSet<String>>>,
     waits_on_background: bool,
     mission_lead: tokio::sync::OnceCell<bool>,
+    delegation: Delegation,
 }
 
 /// `ReasoningLevel`'s serde names, spelled out so the schema can list them.
@@ -139,10 +159,10 @@ const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 const MISSION_TOOLS: [&str; 8] = [
     "plan",
     "orchestrator_capabilities",
-    "delegate_task",
+    "create_chat",
     "send_message_to_thread",
     "read_thread",
-    "task_cancel",
+    "cancel_task",
     "task_status",
     WAIT_ON_BACKGROUND,
 ];
@@ -229,10 +249,46 @@ fn thread_tool_list() -> Value {
             "additionalProperties": false
         }
     });
+    let peer = json!({ "type": "boolean", "description": "For a chat that isn't your child: set only when the person asked for this, when you're answering a message that chat sent you, or when there is no other way." });
+    let chat_request = json!({
+        "type": "object",
+        "properties": {
+            "prompt": { "type": "string", "description": "The whole task: the child starts without this chat's history." },
+            "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default): a child of this chat. chat: a standalone top-level chat, as create_thread opens; only when the person asks for one." },
+            "title": { "type": "string", "maxLength": 512 },
+            "harness": { "type": "string", "description": "Such as claude-code or codex; default this chat's." },
+            "model": { "type": "string", "description": "As that harness names it; default this chat's model on the same harness, else the harness default." },
+            "reasoning": { "type": "string", "enum": REASONING_LEVELS },
+            "device": { "type": "string", "description": "Another of the person's devices (id or name) to run it on; default this one." },
+            "project": { "type": "string", "description": "Project id, path or name (on that device)." },
+            "cwd": { "type": "string", "description": "An existing directory." },
+            "mode": { "type": "string", "enum": ["async", "wait"], "default": "async", "description": "async returns a taskId at once and wakes you with the result; wait blocks until the child's turn ends or timeoutMs passes, and returns the result." },
+            "wake": { "type": "string", "enum": ["each", "all"], "default": "each", "description": "When the result wakes you: each as it settles (with whatever else settled by then), or once all the tasks this turn started have." },
+            "timeoutMs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS * 1000, "description": "For mode wait; default 10 minutes. A wait that times out goes on in the background." },
+            "profile": { "type": "string", "description": "Agent profile id; target and access override it." },
+            "target": {
+                "type": "object",
+                "description": "harness, model and reasoning in one; the top-level ones override it.",
+                "properties": {
+                    "harness": { "type": "string" },
+                    "model": { "type": "string" },
+                    "reasoning": { "type": "string", "enum": REASONING_LEVELS }
+                },
+                "additionalProperties": false
+            },
+            "role": { "type": "string", "description": "worker | validator | research | design | general; with no harness, model or profile it runs on that role's Settings > Routing route." },
+            "stepId": { "type": "string", "description": "A step id from the plan tool: the child runs that step, with its title, images, role and target." },
+            "access": { "type": "string", "enum": ["inherit", "supervised", "auto-accept-edits", "auto-review", "full-access"], "description": "Only narrows this chat's." },
+            "clientRequestId": { "type": "string", "maxLength": 256, "description": "Idempotency key: a retry returns the original task." },
+            "quotaChoice": { "type": "string", "enum": ["native", "fallback", "wait"], "description": "Only after a quota_exhausted error, with the person's answer: your native sub-agent, the next fallback harness, or wait for the reset." }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+    });
     json!([
         {
             "name": "list_threads",
-            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegate_task children, `settled`, and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`.",
+            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -248,7 +304,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "read_thread",
-            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. `pendingInput` is the question it is blocked on, or null.",
+            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -256,7 +312,10 @@ fn thread_tool_list() -> Value {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     "before": { "type": "string" },
                     "includeReasoning": { "type": "boolean" },
-                    "includeTools": { "type": "boolean" }
+                    "includeTools": { "type": "boolean" },
+                    "includeToolDetail": { "type": "boolean" },
+                    "toolOutput": { "type": "string", "description": "A command's tool id, from `tools`." },
+                    "offset": { "type": "integer", "minimum": 0 }
                 },
                 "required": ["threadId"],
                 "additionalProperties": false
@@ -285,14 +344,15 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "send_message_to_thread",
-            "description": "Send a message to another thread on this device. An idle thread starts a turn with it; a working one reads it at its next step, or at turn end if it takes no mid-turn input. `wait` blocks until the turn that read it ends (`timeoutSeconds` default 600, max 1800) and adds `turn`: `status`, `timedOut`, the assistant `replies` after the message, and `pendingInput`.",
+            "description": "Send a message to another thread on this device; one that is not your child needs `peer: true`. An idle thread starts a turn with it; a working one reads it at its next step, or at turn end if it takes no mid-turn input. `wait` blocks until the turn that read it ends (`timeoutSeconds` default 600, max 1800) and adds `turn`: `status`, `timedOut`, the assistant `replies` after the message, and `pendingInput`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "threadId": thread_id,
                     "text": { "type": "string" },
                     "wait": wait,
-                    "timeoutSeconds": timeout
+                    "timeoutSeconds": timeout,
+                    "peer": peer
                 },
                 "required": ["threadId", "text"],
                 "additionalProperties": false
@@ -325,7 +385,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "set_thread",
-            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
+            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -334,14 +394,15 @@ fn thread_tool_list() -> Value {
                     "title": { "type": "string" },
                     "archived": { "type": "boolean" },
                     "settled": { "type": "boolean" },
-                    "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto-review", "full-access"] }
+                    "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto-review", "full-access"] },
+                    "peer": peer
                 },
                 "additionalProperties": false
             }
         },
         {
             "name": "takeover",
-            "description": "Look after the person's threads as their chief of staff: call it with `start` when they ask this chat to take over or manage all their threads, and with `release` when they say to hand them back. `start` puts every thread on this device in this chat's care, ones opened later included, except delegate_task children and a thread the person is typing in; it returns the rules to work by and the threads now managed. From then on Zeron wakes this chat when a managed thread asks something, at once, and with its other changes folded into one message. `status` repeats the rules and the list. One chat a device holds it; it survives a restart and ends when this chat is archived.",
+            "description": "Look after the person's threads as their chief of staff: call it with `start` when they ask this chat to take over or manage all their threads, and with `release` when they say to hand them back. `start` puts every thread on this device in this chat's care, ones opened later included, except delegated children and a thread the person is typing in; it returns the rules to work by and the threads now managed. From then on Zeron wakes this chat when a managed thread asks something, at once, and with its other changes folded into one message. `status` repeats the rules and the list. One chat a device holds it; it survives a restart and ends when this chat is archived.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "action": { "type": "string", "enum": ["start", "status", "release"] } },
@@ -351,17 +412,17 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "interrupt_thread",
-            "description": "Stop another thread's running turn, as its stop button does.",
+            "description": "Stop another thread's running turn, as its stop button does; one that is not your child needs `peer: true`.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "threadId": thread_id },
+                "properties": { "threadId": thread_id, "peer": peer },
                 "required": ["threadId"],
                 "additionalProperties": false
             }
         },
         {
             "name": "respond_to_input",
-            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged.",
+            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`; one that is not your child needs `peer: true`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -379,7 +440,8 @@ fn thread_tool_list() -> Value {
                             "required": ["questionId", "labels"],
                             "additionalProperties": false
                         }
-                    }
+                    },
+                    "peer": peer
                 },
                 "required": ["threadId", "answers"],
                 "additionalProperties": false
@@ -521,7 +583,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "plan",
-            "description": "This chat's plan: steps, each run on a thread this chat owns. `write` replaces the steps that have not started with `steps` [{title, notes, role, target, threadId}] and keeps the rest; `overview` and `resources` (port:<n>, slot:<name>, path:<path in the project>; [] clears) replace theirs when given. A mission's size caps the current plan's steps after a `write` (Small 5, Medium 10, Large 50, Unlimited none); merge steps when refused. A step's `threadId` hands it to a thread this chat delegated that runs no open step. Replaced steps' images move to the same-titled step or the overview (`imagesMoved`). Run a step with delegate_task and its `stepId`. `step` marks `stepId` `state` done, skipped or open; a step is done only once marked, a closed plan's step too. A `write` in the turn of the person's new goal, when a step of the current plan has started and none is working, closes that plan and starts the next: its steps are numbered from 1, so your step 1 is the person's step 1; a plan none of whose steps started is replaced instead. `read` returns the current plan: `plan` (its number), `overview`, `planPending` (run no step until the person approves) and each step's `status` (planned, working, waitingOnYou, readyForReview, failed, cancelled, done or skipped), `threadId` and `target`, plus `closedPlans` (`plan`, `done`, `total`, `toReview`, and `notRun`: the steps that plan never ran, [{stepId, title}]; to do one, write it into the current plan).",
+            "description": "This chat's plan: steps, each run on a thread this chat owns. `write` replaces the steps that have not started with `steps` [{title, notes, role, target, threadId}] and keeps the rest; `overview` and `resources` (port:<n>, slot:<name>, path:<path in the project>; [] clears) replace theirs when given. A mission's size caps the current plan's steps after a `write` (Small 5, Medium 10, Large 50, Unlimited none); merge steps when refused. A step's `threadId` hands it to a thread this chat delegated that runs no open step. Replaced steps' images move to the same-titled step or the overview (`imagesMoved`). Run a step with create_chat and its `stepId`. `step` marks `stepId` `state` done, skipped or open; a step is done only once marked, a closed plan's step too. A `write` in the turn of the person's new goal, when a step of the current plan has started and none is working, closes that plan and starts the next: its steps are numbered from 1, so your step 1 is the person's step 1; a plan none of whose steps started is replaced instead. `read` returns the current plan: `plan` (its number), `overview`, `planPending` (run no step until the person approves) and each step's `status` (planned, working, waitingOnYou, readyForReview, failed, cancelled, done or skipped), `threadId` and `target`, plus `closedPlans` (`plan`, `done`, `total`, `toReview`, and `notRun`: the steps that plan never ran, [{stepId, title}]; to do one, write it into the current plan).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -537,7 +599,7 @@ fn thread_tool_list() -> Value {
                                 "role": { "type": "string", "description": "worker | validator | research | design | general; Settings > Routing picks where the step runs." },
                                 "target": {
                                     "type": "object",
-                                    "description": "The agent this step runs on, ahead of its role's route; delegate_task with this stepId uses it unless the call passes target or profile.",
+                                    "description": "The agent this step runs on, ahead of its role's route; create_chat with this stepId uses it unless the call passes target or profile.",
                                     "properties": {
                                         "harness": { "type": "string" },
                                         "model": { "type": "string" },
@@ -663,7 +725,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "orchestrator_capabilities",
-            "description": format!("List what delegate_task and create_thread can run on: each harness with whether it runs now, its reasoning levels and models (pinned ones plus the first {LISTED_MODELS} in catalog order; `omittedModels` counts the rest and `search` finds any of them), each model's one-line `notes` on cost and fit, and its `quota`; `guidance` on choosing a model and effort; the run settings a child inherits; where each delegate_task role is routed (Settings > Routing); the saved agent profiles (pick by `whenToUse`, pass the id as `profile`); and the delegation limits. `harness` narrows it to one harness and adds each model's label, reasoning levels and options."),
+            "description": format!("List what create_chat and create_thread can run on: each harness with whether it runs now, its reasoning levels and models (pinned ones plus the first {LISTED_MODELS} in catalog order; `omittedModels` counts the rest and `search` finds any of them), each model's one-line `notes` on cost and fit, and its `quota`; `guidance` on choosing a model and effort; the run settings a child inherits; where each create_chat role is routed (Settings > Routing); the saved agent profiles (pick by `whenToUse`, pass the id as `profile`); and the delegation limits. `harness` narrows it to one harness and adds each model's label, reasoning levels and options."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -674,35 +736,19 @@ fn thread_tool_list() -> Value {
             }
         },
         {
-            "name": "delegate_task",
-            "description": "Start a Zeron-owned child agent of this chat on `task` alone, without this chat's history. Harness, model, reasoning and access mode inherit unless `profile` or `target` sets them; a `role` with neither runs on its Settings > Routing route, and `access` only narrows. `stepId` runs that step of this chat's plan: the child takes the step's title, images, role and `target` (a `target` or `profile` on the call beats it). `projectId` and `cwd` start it in another project or folder. `mode` async (default) returns its `taskId` at once and the child's completion wakes this chat; `wait`, only when this turn needs the result, blocks until it finishes or `timeoutMs` passes (`waitTimedOut` leaves the child running). `childThreadId` is the child's backing storage, not a top-level thread.",
+            "name": "create_chat",
+            "description": "Delegate work to a child of this chat (kind subagent, the default) on any installed harness and model (orchestrator_capabilities), on this device or another of the person's (`device`). Put the whole task in `prompt`. It runs in the background: this returns a taskId and chatId at once, you carry on or end your turn, your chat then reads as waiting, and Zeron wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats. Harness, model, reasoning and access mode inherit unless `profile`, `target` or `harness`/`model`/`reasoning` set them; a `role` with none of them runs on its Settings > Routing route, and `access` only narrows. `stepId` runs that step of this chat's plan. `project` and `cwd` start it in another project or folder.",
+            "inputSchema": chat_request.clone()
+        },
+        {
+            "name": "create_chats",
+            "description": "Delegate to several children at once (create_chat's arguments per request, each with its prompt). All run together in the background and wake you as they settle (`wake: \"all\"` on each: once, when every one has). End your turn when you have nothing else to do. Results keep request order and carry per-request errors; the requests that started are not rolled back.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task": { "type": "string", "description": "A self-contained brief." },
-                    "profile": { "type": "string", "description": "Agent profile id; target and access override it." },
-                    "target": {
-                        "type": "object",
-                        "properties": {
-                            "harness": { "type": "string" },
-                            "model": { "type": "string", "description": "As that harness names it; default this chat's model on the same harness, else the harness default." },
-                            "reasoning": { "type": "string", "enum": REASONING_LEVELS }
-                        },
-                        "additionalProperties": false
-                    },
-                    "title": { "type": "string", "maxLength": 512 },
-                    "role": { "type": "string", "description": "worker | validator | research | design | general." },
-                    "stepId": { "type": "string", "description": "A step id from the plan tool." },
-                    "projectId": { "type": "string", "description": "Project id, path or name from list_projects." },
-                    "cwd": { "type": "string", "description": "An existing directory." },
-                    "mode": { "type": "string", "enum": ["async", "wait"] },
-                    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS * 1000, "description": "For mode wait; default 10 minutes." },
-                    "clientRequestId": { "type": "string", "maxLength": 256, "description": "Idempotency key: a retry returns the original task." },
-                    "access": { "type": "string", "enum": ["inherit", "supervised", "auto-accept-edits", "auto-review", "full-access"] },
-                    "permissionMode": { "type": "string", "enum": ["ask", "auto", "full"], "description": "Old name for access." },
-                    "quotaChoice": { "type": "string", "enum": ["native", "fallback", "wait"], "description": "Only after a quota_exhausted error, with the person's answer: your native sub-agent, the next fallback harness, or wait for the reset." }
+                    "requests": { "type": "array", "minItems": 1, "maxItems": 16, "items": chat_request }
                 },
-                "required": ["task"],
+                "required": ["requests"],
                 "additionalProperties": false
             }
         },
@@ -724,24 +770,20 @@ fn thread_tool_list() -> Value {
         resolve_findings,
         {
             "name": "task_status",
-            "description": "Read a delegated task or review: `workState` working, waiting_for_children or result_available (a finished turn with live nested work is not a finished task); `summary`, the final result or error, stable once published; a finished task that runs again reads working again. Another chat's task (taskId is its child thread id) reads without touching that chat's wake and adds `ownerChatId`; reading this chat's own finished task acknowledges its wake.",
+            "description": "The work this chat delegated, newest first: each task's child chat, device, harness, status (queued, running, awaitingInput, completed, failed, cancelled), whether its device can be reached now (`unreachable`), `workState` (working, waiting_for_children, result_available) and `summary`, the final result or error. You don't need it to get results: they wake you. `task` (a taskId or the child's chatId) reads one, a review (review_changes) with its findings, or another chat's task without touching its wake.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "taskId": { "type": "string" } },
-                "required": ["taskId"],
+                "properties": { "task": { "type": "string", "description": "One task's id. Omit for all, newest first." } },
                 "additionalProperties": false
             }
         },
         {
-            "name": "task_cancel",
-            "description": "Interrupt an active delegated task and drop its wake. Finished results stay readable.",
+            "name": "cancel_task",
+            "description": "Take back a task this chat delegated: stops its child chat's turn, and its result no longer wakes you. Finished results stay readable.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "taskId": { "type": "string" },
-                    "reason": { "type": "string", "maxLength": 2000 }
-                },
-                "required": ["taskId"],
+                "properties": { "task": { "type": "string", "description": "The taskId (or the child's chatId)." } },
+                "required": ["task"],
                 "additionalProperties": false
             }
         }
@@ -765,11 +807,17 @@ impl ThreadTools {
             waits_on_background: std::env::var(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
                 .is_ok_and(|value| value == "1"),
             mission_lead: tokio::sync::OnceCell::new(),
+            delegation: Delegation::from_env(),
         }
     }
 
     pub fn with_run_secret(mut self, secret: Option<String>) -> Self {
         self.run_secret = secret;
+        self
+    }
+
+    pub fn with_delegation(mut self, delegation: Delegation) -> Self {
+        self.delegation = delegation;
         self
     }
 
@@ -998,11 +1046,12 @@ impl ThreadTools {
             "device" => self.device_tool(args).await,
             "list_projects" => self.list_projects().await,
             "orchestrator_capabilities" => self.orchestrator_capabilities(args).await,
-            "delegate_task" => self.delegate_task(args).await,
+            "create_chat" => self.create_chat(args, 0).await,
+            "create_chats" => self.create_chats(args).await,
             "review_changes" => self.review_changes(args).await,
             "resolve_findings" => self.resolve_findings(args).await,
             "task_status" => self.task_status(args).await,
-            "task_cancel" => self.task_cancel(args).await,
+            "cancel_task" => self.cancel_task(args).await,
             WAIT_ON_BACKGROUND if self.waits_on_background => self.wait_on_background(args).await,
             plugins::CREATE_PLUGIN => self.create_plugin(args).await,
             plugins::LIST_PLUGINS => self.list_plugins().await,
@@ -1072,7 +1121,8 @@ impl ThreadTools {
         let peers = chats
             .into_iter()
             .filter(|chat| {
-                chat.device_id == caller.device_id && !zeron_proto::is_supervisor_chat(&chat.id)
+                (chat.device_id == caller.device_id || chat.is_child_of(&caller.id))
+                    && !zeron_proto::is_supervisor_chat(&chat.id)
             })
             .collect();
         Ok((caller, peers))
@@ -1080,11 +1130,17 @@ impl ThreadTools {
 
     /// `thread_id` as one of the caller's peers, or a scope error.
     async fn peer(&self, thread_id: &str) -> Result<Chat, String> {
-        let (_, peers) = self.peers().await?;
-        peers
+        self.peer_where(thread_id).await.map(|(chat, _)| chat)
+    }
+
+    async fn peer_where(&self, thread_id: &str) -> Result<(Chat, bool), String> {
+        let (caller, peers) = self.peers().await?;
+        let chat = peers
             .into_iter()
             .find(|chat| chat.id == thread_id)
-            .ok_or_else(|| format!("no thread {thread_id} on this device"))
+            .ok_or_else(|| format!("no thread {thread_id} on this device"))?;
+        let remote = chat.device_id != caller.device_id;
+        Ok((chat, remote))
     }
 
     /// A peer this chat may read or change: a Zeron system chat only takes messages.
@@ -1253,6 +1309,17 @@ impl ThreadTools {
     pub async fn read_thread(&self, args: &Value) -> Result<Value, String> {
         let thread_id = Self::thread_id(args)?;
         self.open_peer(thread_id).await?;
+        if let Some(tool_id) = args["toolOutput"].as_str() {
+            let mut chunk = self
+                .call_engine(
+                    methods::READ_TOOL_OUTPUT,
+                    json!({ "chatId": thread_id, "toolId": tool_id, "offset": args["offset"].as_u64().unwrap_or(0) }),
+                )
+                .await?;
+            chunk["threadId"] = json!(thread_id);
+            chunk["toolId"] = json!(tool_id);
+            return Ok(chunk);
+        }
         let limit = args["limit"]
             .as_u64()
             .map(|n| n as usize)
@@ -1269,11 +1336,12 @@ impl ThreadTools {
         let start = end.saturating_sub(limit);
         let reasoning = args["includeReasoning"].as_bool().unwrap_or(false);
         let tools = args["includeTools"].as_bool().unwrap_or(true);
+        let detail = args["includeToolDetail"].as_bool().unwrap_or(false);
         Ok(json!({
             "threadId": thread_id,
             "entries": entries[start..end]
                 .iter()
-                .map(|entry| render_entry(entry, reasoning, tools))
+                .map(|entry| render_entry(entry, reasoning, tools, detail))
                 .collect::<Vec<_>>(),
             "before": (start > 0).then(|| entries[start]["id"].clone()),
             "pendingInput": pending_input(&entries, None),
@@ -1409,16 +1477,21 @@ impl ThreadTools {
         if thread_id == self.chat_id {
             return Err("a thread cannot message itself".into());
         }
-        self.peer(thread_id).await?;
-        let queued = self
-            .call_engine(
+        let (chat, remote) = self.peer_where(thread_id).await?;
+        self.ensure_within_reach(&chat, args).await?;
+        let message_id = if remote {
+            json!(self.send_to_remote_child(&chat, text).await?)
+        } else {
+            self.call_engine(
                 methods::SEND_THREAD_MESSAGE,
                 json!({ "chatId": thread_id, "fromChatId": self.chat_id, "text": text }),
             )
-            .await?;
-        let mut sent = json!({ "threadId": thread_id, "messageId": queued["id"] });
+            .await?["id"]
+                .take()
+        };
+        let mut sent = json!({ "threadId": thread_id, "messageId": message_id });
         if args["wait"].as_bool() == Some(true) {
-            let message_id = queued["id"].as_str().ok_or("engine returned no id")?;
+            let message_id = message_id.as_str().ok_or("engine returned no id")?;
             sent["turn"] = self
                 .await_turn(thread_id, Some(message_id), wait_timeout(args))
                 .await?;
@@ -1693,57 +1766,493 @@ impl ThreadTools {
         .await
     }
 
-    pub async fn delegate_task(&self, args: &Value) -> Result<Value, String> {
-        let task = args["task"]
+    pub async fn create_chat(&self, args: &Value, index: usize) -> Result<Value, String> {
+        match args["kind"].as_str() {
+            None | Some("subagent") => {}
+            Some("chat") => return self.create_standalone(args).await,
+            Some(other) => return Err(format!("kind is subagent or chat, not {other}")),
+        }
+        let prompt = args["prompt"]
             .as_str()
             .filter(|t| !t.trim().is_empty())
-            .ok_or("task is required")?;
+            .ok_or("prompt is required")?;
         let wait = match args["mode"].as_str() {
             None | Some("async") => false,
             Some("wait") => true,
             Some(_) => return Err("mode must be async or wait".into()),
         };
+        let completion_wake = match args["wake"].as_str() {
+            None | Some("each") => "always",
+            Some("all") => "settledOnly",
+            Some(_) => return Err("wake must be each or all".into()),
+        };
         let (caller, _) = self.peers().await?;
-        let space_id = match args["projectId"].as_str() {
+        let target = request_target(args);
+        if let Some(device) = self.other_device(&caller, args["device"].as_str()).await? {
+            let started = self
+                .create_remote_chat(
+                    &caller,
+                    &device,
+                    args,
+                    prompt,
+                    &target,
+                    wait,
+                    completion_wake,
+                )
+                .await?;
+            self.note_handed(index, &started.chat_id, args["title"].as_str())
+                .await;
+            return self
+                .finish_remote(started, wait, wait_timeout_ms(args))
+                .await;
+        }
+        let space_id = match args["project"].as_str() {
             Some(key) => Some(project_of(&self.projects(&caller).await?, key)?.id.clone()),
             None => None,
         };
         let mut run = self
-            .run_settings(&caller, args, &args["target"], "model_unavailable: ")
+            .run_settings(&caller, args, &target, "model_unavailable: ")
             .await?;
         if let Some(mode) = access_arg(args)? {
             run["access"] = json!(mode);
         }
         run["ownerChatId"] = json!(self.chat_id);
-        run["task"] = json!(task);
+        run["task"] = json!(prompt);
         run["title"] = json!(args["title"].as_str());
         run["role"] = json!(args["role"].as_str());
         run["stepId"] = json!(args["stepId"].as_str().filter(|id| !id.is_empty()));
         run["spaceId"] = json!(space_id);
         run["cwd"] = json!(args["cwd"].as_str());
-        run["chosen"] = json!(chosen_fields(args, &args["target"]));
+        run["chosen"] = json!(chosen_fields(args, &target));
         run["quotaChoice"] = json!(args["quotaChoice"].as_str());
         run["wait"] = json!(wait);
+        run["completionWake"] = json!(completion_wake);
         run["clientRequestId"] = json!(args["clientRequestId"].as_str());
-        let mut view = self.call_engine(methods::DELEGATE_TASK, run).await?;
+        let view = self.call_engine(methods::DELEGATE_TASK, run).await?;
         if view["status"] == "use_native" {
             return Ok(view);
         }
+        let mut view = started_view(view);
+        let child = view["chatId"]
+            .as_str()
+            .ok_or("engine returned no chatId")?
+            .to_string();
+        self.note_handed(index, &child, view["title"].as_str())
+            .await;
         if !wait {
-            view["waitTimedOut"] = json!(false);
+            view["note"] = json!(BACKGROUND_NOTE);
             return Ok(view);
         }
-        let task_id = view["taskId"]
+        let task_id = view["taskId"].as_str().map(str::to_string);
+        let mut waited = started_view(self.wait_for_task(&child, wait_timeout_ms(args)).await?);
+        if let Some(task_id) = task_id {
+            self.after_wait(&task_id, &mut waited).await;
+            waited["taskId"] = json!(task_id);
+        }
+        Ok(waited)
+    }
+
+    pub async fn create_chats(&self, args: &Value) -> Result<Value, String> {
+        let requests = args["requests"]
+            .as_array()
+            .filter(|requests| !requests.is_empty())
+            .ok_or("requests must be a nonempty list")?;
+        let results = futures::future::join_all(requests.iter().enumerate().map(
+            |(index, request)| async move {
+                match Box::pin(self.create_chat(request, index)).await {
+                    Ok(result) => json!({ "result": result }),
+                    Err(error) => json!({ "error": error }),
+                }
+            },
+        ))
+        .await;
+        Ok(json!({ "results": results }))
+    }
+
+    async fn create_standalone(&self, args: &Value) -> Result<Value, String> {
+        if let Some(key) = [
+            "device",
+            "target",
+            "role",
+            "stepId",
+            "access",
+            "permissionMode",
+            "wake",
+            "clientRequestId",
+            "quotaChoice",
+        ]
+        .into_iter()
+        .find(|key| !args[*key].is_null())
+        {
+            return Err(format!(
+                "kind chat opens a chat on this device as create_thread does and takes no {key}: drop it, or use kind subagent"
+            ));
+        }
+        let mut thread = json!({});
+        for key in [
+            "prompt",
+            "title",
+            "project",
+            "cwd",
+            "profile",
+            "harness",
+            "model",
+            "reasoning",
+        ] {
+            if !args[key].is_null() {
+                thread[key] = args[key].clone();
+            }
+        }
+        if args["mode"] == "wait" {
+            thread["wait"] = json!(true);
+        }
+        if let Some(ms) = args["timeoutMs"].as_u64() {
+            thread["timeoutSeconds"] = json!(ms.div_ceil(1000));
+        }
+        self.create_thread(&thread).await
+    }
+
+    async fn note_handed(&self, index: usize, chat: &str, title: Option<&str>) {
+        let title = title.map(str::trim).filter(|t| !t.is_empty());
+        if let Err(error) = self
+            .call_engine(
+                methods::NOTE_HANDED,
+                json!({ "chatId": self.chat_id, "index": index, "handedChatId": chat, "title": title, "message": false }),
+            )
+            .await
+        {
+            tracing::debug!(%error, "the engine wasn't told which chat a call made");
+        }
+    }
+
+    async fn other_device(
+        &self,
+        caller: &Chat,
+        key: Option<&str>,
+    ) -> Result<Option<zeron_proto::Device>, String> {
+        let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
+            return Ok(None);
+        };
+        let devices: Vec<zeron_proto::Device> =
+            self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+        let device = devices
+            .into_iter()
+            .find(|d| d.id == key || d.name.eq_ignore_ascii_case(key))
+            .ok_or_else(|| format!("no device {key:?} on this account"))?;
+        Ok((device.id != caller.device_id).then_some(device))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_remote_chat(
+        &self,
+        caller: &Chat,
+        device: &zeron_proto::Device,
+        args: &Value,
+        prompt: &str,
+        target: &Value,
+        wait: bool,
+        completion_wake: &str,
+    ) -> Result<RemoteStart, String> {
+        if args["stepId"].as_str().is_some_and(|id| !id.is_empty()) {
+            return Err("a plan step runs on this device: drop device, or stepId".into());
+        }
+        let profile = match args["profile"].as_str().filter(|id| !id.trim().is_empty()) {
+            Some(id) => Some(self.agent_profile(id).await?),
+            None => None,
+        };
+        let target = profile_target(profile.as_ref(), target);
+        let mut config = caller
+            .config
+            .clone()
+            .ok_or("this chat has no run settings to hand on")?;
+        if let Some(harness) = target["harness"].as_str() {
+            let harness: HarnessId = serde_json::from_value(json!(harness))
+                .map_err(|_| format!("unknown harness {harness:?}"))?;
+            if harness != config.harness {
+                config.model = None;
+            }
+            config.harness = harness;
+        }
+        if let Some(model) = target["model"].as_str().filter(|m| !m.trim().is_empty()) {
+            config.model = Some(model.to_string());
+        }
+        if let Some(reasoning) = target["reasoning"].as_str() {
+            config.reasoning = Some(
+                serde_json::from_value(json!(reasoning))
+                    .map_err(|_| format!("unknown reasoning level {reasoning:?}"))?,
+            );
+        }
+        config.instructions = profile
+            .as_ref()
+            .map(|p| p.instructions.clone())
+            .unwrap_or_default();
+        config.profile_id = profile.as_ref().map(|p| p.id.clone());
+        config.instance_id = None;
+        config.mission = None;
+        if let Some(profile) = &profile {
+            for name in &profile.disabled_tools {
+                if !config.disabled_tools.contains(name) {
+                    config.disabled_tools.push(name.clone());
+                }
+            }
+            if profile.harness == config.harness && !profile.model_options.is_empty() {
+                config.model_options = profile.model_options.clone();
+            }
+        }
+        let asked = access_arg(args)?.or(profile.as_ref().and_then(|p| p.access));
+        if let Some(mode) = asked {
+            if mode > config.access {
+                return Err("permission_escalation_denied: a new chat may only narrow this chat's access mode".into());
+            }
+            config.access = mode;
+        }
+        let spaces: Vec<Space> = self.snapshot(methods::WATCH_SPACES, json!({})).await?;
+        let there: Vec<Space> = spaces
+            .into_iter()
+            .filter(|space| space.device_id == device.id)
+            .collect();
+        let space = match args["project"].as_str() {
+            Some(key) => Some(project_of(&there, key)?.clone()),
+            None => None,
+        };
+        let cwd = args["cwd"]
             .as_str()
-            .ok_or("engine returned no taskId")?
-            .to_string();
-        let timeout = Duration::from_millis(
-            args["timeoutMs"]
-                .as_u64()
-                .unwrap_or(DEFAULT_WAIT_SECS * 1000)
-                .clamp(1, MAX_WAIT_SECS * 1000),
-        );
-        self.await_task(&task_id, timeout).await
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(str::to_string);
+        let chat_id = uuid::Uuid::new_v4().to_string();
+        let mut create = json!({
+            "op": "createChat",
+            "chatId": chat_id,
+            "deviceId": device.id,
+            "config": config,
+            "createdByChatId": self.chat_id,
+            "childKind": "subagent",
+        });
+        if let Some(space) = &space {
+            create["spaceId"] = json!(space.id);
+        }
+        if let Some(cwd) = &cwd {
+            create["cwd"] = json!(cwd);
+        }
+        self.call_engine(methods::MUTATE, create).await?;
+        let started: Result<RemoteStart, String> = async {
+            let title = args["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty());
+            if let Some(title) = title {
+                self.call_engine(
+                    methods::MUTATE,
+                    json!({ "op": "renameChat", "chatId": chat_id, "title": title }),
+                )
+                .await?;
+            }
+            let role = args["role"]
+                .as_str()
+                .map(str::trim)
+                .filter(|r| !r.is_empty() && *r != "general");
+            let prompt = match role {
+                Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
+                None => prompt.to_string(),
+            };
+            let message_id = uuid::Uuid::new_v4().to_string();
+            let task = self
+                .call_engine(
+                    methods::REGISTER_DELEGATED_TASK,
+                    json!({
+                        "chatId": self.chat_id,
+                        "childChatId": chat_id,
+                        "messageId": message_id,
+                        "mode": if wait { "wait" } else { "async" },
+                        "completionWake": completion_wake,
+                        "title": title,
+                    }),
+                )
+                .await?;
+            let task_id = task["taskId"]
+                .as_str()
+                .ok_or("engine returned no taskId")?
+                .to_string();
+            let request = run_request(
+                &config,
+                &prompt,
+                cwd.or(space.as_ref().map(|s| s.path.clone())),
+            );
+            let sent = self
+                .call_engine(
+                    methods::QUEUE_COMMAND,
+                    json!({
+                        "chatId": chat_id,
+                        "command": { "kind": "run", "request": request, "messageId": message_id },
+                    }),
+                )
+                .await;
+            if let Err(error) = sent {
+                let _ = self.update_task(&task_id, "discard", None).await;
+                return Err(error);
+            }
+            Ok(RemoteStart {
+                result: json!({
+                    "taskId": task_id,
+                    "chatId": chat_id,
+                    "deviceId": device.id,
+                    "title": title,
+                    "harness": config.harness,
+                    "model": config.model,
+                    "status": "queued",
+                }),
+                task_id,
+                chat_id: chat_id.clone(),
+            })
+        }
+        .await;
+        if started.is_err() {
+            let _ = self
+                .call_engine(
+                    methods::MUTATE,
+                    json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }),
+                )
+                .await;
+        }
+        started
+    }
+
+    async fn send_to_remote_child(&self, chat: &Chat, text: &str) -> Result<String, String> {
+        let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let command = match status_of(&sessions, &chat.id, Utc::now()) {
+            "awaiting_input" => {
+                return Err(format!(
+                    "thread {} is waiting for an answer: use respond_to_input",
+                    chat.id
+                ));
+            }
+            "working" => json!({ "kind": "steer", "prompt": text, "messageId": message_id }),
+            _ => {
+                let config = chat
+                    .config
+                    .as_ref()
+                    .ok_or("that chat has no run settings to run it with")?;
+                let spaces: Vec<Space> = self.snapshot(methods::WATCH_SPACES, json!({})).await?;
+                let cwd = chat.cwd.clone().or_else(|| {
+                    spaces
+                        .into_iter()
+                        .find(|space| chat.space_id.as_deref() == Some(space.id.as_str()))
+                        .map(|space| space.path)
+                });
+                json!({ "kind": "run", "request": run_request(config, text, cwd), "messageId": message_id })
+            }
+        };
+        let task = self
+            .call_engine(
+                methods::REGISTER_DELEGATED_TASK,
+                json!({
+                    "chatId": self.chat_id,
+                    "childChatId": chat.id,
+                    "messageId": message_id,
+                    "mode": "async",
+                    "completionWake": "always",
+                    "title": chat.title,
+                }),
+            )
+            .await?;
+        let task_id = task["taskId"].as_str().ok_or("engine returned no taskId")?;
+        let sent = self
+            .call_engine(
+                methods::QUEUE_COMMAND,
+                json!({ "chatId": chat.id, "command": command }),
+            )
+            .await;
+        if let Err(error) = sent {
+            let _ = self.update_task(task_id, "discard", None).await;
+            return Err(error);
+        }
+        Ok(message_id)
+    }
+
+    async fn finish_remote(
+        &self,
+        started: RemoteStart,
+        wait: bool,
+        timeout: Duration,
+    ) -> Result<Value, String> {
+        let mut result = started.result;
+        if !wait {
+            result["note"] = json!(BACKGROUND_NOTE);
+            return Ok(result);
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let task = self
+                .delegated()
+                .await?
+                .into_iter()
+                .find(|t| t.task.task_id == started.task_id)
+                .ok_or("the task is gone")?;
+            if task.task.status.is_settled() {
+                result["status"] = json!(task.task.status);
+                result["summary"] = json!(task.task.result);
+                let _ = self
+                    .update_task(&started.task_id, "acknowledge", Some(task.task.status))
+                    .await;
+                return Ok(result);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                result["status"] = json!(task.task.status);
+                result["waitTimedOut"] = json!(true);
+                result["note"] = json!(WAIT_HANDED_ON);
+                let _ = self.update_task(&started.task_id, "async", None).await;
+                return Ok(result);
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    async fn delegated(&self) -> Result<Vec<zeron_proto::DelegatedTaskView>, String> {
+        let tasks = self
+            .call_engine(
+                methods::LIST_DELEGATED_TASKS,
+                json!({ "chatId": self.chat_id }),
+            )
+            .await?;
+        serde_json::from_value(tasks).map_err(|e| format!("ListDelegatedTasks: {e}"))
+    }
+
+    async fn update_task(
+        &self,
+        task_id: &str,
+        action: &str,
+        status: Option<zeron_proto::DelegatedStatus>,
+    ) -> Result<bool, String> {
+        let reply = self
+            .call_engine(
+                methods::UPDATE_DELEGATED_TASK,
+                json!({ "chatId": self.chat_id, "taskId": task_id, "action": action, "status": status }),
+            )
+            .await?;
+        Ok(reply["ok"] == true)
+    }
+
+    async fn after_wait(&self, task_id: &str, view: &mut Value) {
+        let settled = match view["status"].as_str() {
+            _ if view["workState"] != "result_available" => None,
+            Some("completed") => Some(zeron_proto::DelegatedStatus::Completed),
+            Some("failed") => Some(zeron_proto::DelegatedStatus::Failed),
+            _ => Some(zeron_proto::DelegatedStatus::Cancelled),
+        };
+        let updated = match settled {
+            Some(status) => self.update_task(task_id, "acknowledge", Some(status)).await,
+            None => {
+                if view["note"].is_null() {
+                    view["note"] = json!(WAIT_HANDED_ON);
+                }
+                self.update_task(task_id, "async", None).await
+            }
+        };
+        if let Err(error) = updated {
+            tracing::warn!(%error, "a delegated task couldn't be updated");
+        }
     }
 
     async fn run_settings(
@@ -1781,19 +2290,6 @@ impl ThreadTools {
         }))
     }
 
-    async fn await_task(&self, task_id: &str, timeout: Duration) -> Result<Value, String> {
-        let waited = self.wait_for_task(task_id, timeout).await;
-        if waited.is_err() {
-            let _ = self
-                .call_engine(
-                    methods::TASK_WAKE_ALWAYS,
-                    json!({ "chatId": self.chat_id, "taskId": task_id }),
-                )
-                .await;
-        }
-        waited
-    }
-
     async fn wait_for_task(&self, task_id: &str, timeout: Duration) -> Result<Value, String> {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut chats = self
@@ -1808,25 +2304,15 @@ impl ThreadTools {
                 return Ok(view);
             }
             if view["status"] == "waiting" {
-                self.call_engine(
-                    methods::TASK_WAKE_ALWAYS,
-                    json!({ "chatId": self.chat_id, "taskId": task_id }),
-                )
-                .await?;
                 let mut view = view;
                 view["note"] = json!(
-                    "The child is blocked on input. Its question reaches this chat as a message; answer or escalate it. The result wakes this chat when it is ready."
+                    "The child is blocked on input. Its question reaches this chat; answer or escalate it. The result wakes this chat when it is ready."
                 );
                 return Ok(view);
             }
             tokio::select! {
                 item = chats.recv(), if watching => watching = item.is_some(),
                 _ = tokio::time::sleep_until(deadline) => {
-                    self.call_engine(
-                        methods::TASK_WAKE_ALWAYS,
-                        json!({ "chatId": self.chat_id, "taskId": task_id }),
-                    )
-                    .await?;
                     let mut view = self.read_task(task_id).await?;
                     view["waitTimedOut"] = json!(view["workState"] != "result_available");
                     return Ok(view);
@@ -1847,8 +2333,7 @@ impl ThreadTools {
         Ok(view)
     }
 
-    pub async fn task_status(&self, args: &Value) -> Result<Value, String> {
-        let task_id = Self::task_id(args)?;
+    async fn fork_task(&self, task_id: &str) -> Result<Value, String> {
         let owner = self
             .peer(task_id)
             .await
@@ -1870,13 +2355,133 @@ impl ThreadTools {
         Ok(view)
     }
 
-    pub async fn task_cancel(&self, args: &Value) -> Result<Value, String> {
-        let task_id = Self::task_id(args)?;
-        self.call_engine(
-            methods::TASK_CANCEL,
-            json!({ "chatId": self.chat_id, "taskId": task_id }),
-        )
-        .await
+    pub async fn task_status(&self, args: &Value) -> Result<Value, String> {
+        let key = args["task"]
+            .as_str()
+            .or(args["taskId"].as_str())
+            .filter(|id| !id.is_empty());
+        let mut tasks = self.delegated().await?;
+        tasks.reverse();
+        if let Some(key) = key {
+            tasks.retain(|t| t.task.task_id == key || t.task.child_chat_id == key);
+            tasks.truncate(1);
+            if tasks.is_empty() {
+                return Ok(json!({ "tasks": [started_view(self.fork_task(key).await?)] }));
+            }
+        }
+        let mut rows = Vec::new();
+        for task in &tasks {
+            rows.push(self.task_row(task).await);
+        }
+        Ok(json!({ "tasks": rows }))
+    }
+
+    async fn task_row(&self, view: &zeron_proto::DelegatedTaskView) -> Value {
+        let task = &view.task;
+        let mut row = json!({
+            "taskId": task.task_id,
+            "chatId": task.child_chat_id,
+            "deviceId": task.target_device_id,
+            "title": task.title,
+            "harness": task.harness,
+            "model": task.model,
+            "status": task.status,
+            "mode": task.mode,
+            "delivery": task.delivery_state,
+            "stopped": view.cohort == zeron_proto::CohortDisposition::Stopped,
+            "unreachable": view.unreachable,
+            "startedAt": task.created_at,
+            "settledAt": task.settled_at,
+        });
+        if let Ok(fork) = self
+            .call_engine(
+                methods::TASK_STATUS,
+                json!({ "chatId": self.chat_id, "taskId": task.child_chat_id, "acknowledge": false }),
+            )
+            .await
+        {
+            for key in ["workState", "summary", "findings", "next"] {
+                if !fork[key].is_null() {
+                    row[key] = fork[key].clone();
+                }
+            }
+        }
+        if row["summary"].is_null()
+            && let Some(result) = &task.result
+        {
+            row["summary"] = json!(result);
+        }
+        if task.status.is_settled()
+            && task.delivery_state == zeron_proto::DeliveryState::Pending
+            && !row["summary"].is_null()
+            && let Err(error) = self
+                .update_task(&task.task_id, "acknowledge", Some(task.status))
+                .await
+        {
+            tracing::warn!(%error, "a read task couldn't be acknowledged");
+        }
+        row
+    }
+
+    pub async fn cancel_task(&self, args: &Value) -> Result<Value, String> {
+        let key = args["task"]
+            .as_str()
+            .or(args["taskId"].as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or("task is required")?;
+        let task = self
+            .delegated()
+            .await?
+            .into_iter()
+            .rev()
+            .find(|t| t.task.task_id == key || t.task.child_chat_id == key);
+        let Some(task) = task else {
+            return self
+                .call_engine(
+                    methods::TASK_CANCEL,
+                    json!({ "chatId": self.chat_id, "taskId": key }),
+                )
+                .await;
+        };
+        self.update_task(&task.task.task_id, "cancel", None).await?;
+        let child = task.task.child_chat_id;
+        if let Err(error) = self
+            .call_engine(
+                methods::TASK_CANCEL,
+                json!({ "chatId": self.chat_id, "taskId": child }),
+            )
+            .await
+        {
+            tracing::debug!(%error, "the child has no delegation record of its own");
+        }
+        Ok(json!({ "taskId": task.task.task_id, "chatId": child, "status": "cancelled" }))
+    }
+
+    async fn ensure_within_reach(&self, chat: &Chat, args: &Value) -> Result<(), String> {
+        if args["peer"] == true || self.delegation == Delegation::Off {
+            return Ok(());
+        }
+        if chat.id == self.chat_id || chat.is_child_of(&self.chat_id) {
+            return Ok(());
+        }
+        if self.delegation == Delegation::Child {
+            let (caller, _) = self.peers().await?;
+            if caller
+                .delegated_by()
+                .or(caller.created_by_chat_id.as_deref())
+                == Some(chat.id.as_str())
+            {
+                return Err("That chat delegated this work to you, and your final reply goes back to it by itself: put your result there and end your turn. Set peer: true only if it must hear something before you can finish.".into());
+            }
+        }
+        Err(format!(
+            "{} isn't your child chat. Work with the chats you created (create_chat starts one). Set peer: true only if the person asked you to act on it, you're answering a message it sent you, or there is no other way.",
+            chat.title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .unwrap_or(&chat.id)
+        ))
     }
 
     pub async fn interrupt_thread(&self, args: &Value) -> Result<Value, String> {
@@ -1884,7 +2489,8 @@ impl ThreadTools {
         if thread_id == self.chat_id {
             return Err("a thread cannot interrupt itself".into());
         }
-        self.open_peer(thread_id).await?;
+        let chat = self.open_peer(thread_id).await?;
+        self.ensure_within_reach(&chat, args).await?;
         let queued = self
             .call_engine(
                 methods::QUEUE_COMMAND,
@@ -1909,7 +2515,8 @@ impl ThreadTools {
             Some(other) => return Err(format!("scope is once or run, not {other}")),
         };
         let (caller, _) = self.peers().await?;
-        self.open_peer(thread_id).await?;
+        let chat = self.open_peer(thread_id).await?;
+        self.ensure_within_reach(&chat, args).await?;
         let request_id = args["requestId"].as_str();
         let entries = self.entries_of(thread_id).await?;
         let pending = pending_input(&entries, request_id).ok_or_else(|| match request_id {
@@ -3269,6 +3876,10 @@ impl ThreadTools {
     async fn set_thread_archived(&self, args: &Value) -> Result<Value, String> {
         let archived = args["archived"].as_bool().ok_or("archived is required")?;
         let ids = self.peer_ids(args).await?;
+        for id in &ids {
+            let chat = self.peer(id).await?;
+            self.ensure_within_reach(&chat, args).await?;
+        }
         if archived {
             let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
             let now = Utc::now();
@@ -3525,10 +4136,71 @@ fn new_peer_entries(
                 .is_some_and(|id| seen.insert(id.to_string()))
         })
         .map(|e| {
-            let rendered = render_entry(e, false, true);
+            let rendered = render_entry(e, false, true, false);
             json!({ "id": rendered["id"], "fromChatId": rendered["fromChatId"], "text": rendered["text"] })
         })
         .collect()
+}
+
+const BACKGROUND_NOTE: &str = "Running in the background. Carry on, or end your turn: this chat then reads as waiting, and you're woken with the result. Don't poll or wait for it.";
+const WAIT_HANDED_ON: &str =
+    "Not finished: it goes on in the background, and you're woken with the result once it is.";
+
+struct RemoteStart {
+    result: Value,
+    task_id: String,
+    chat_id: String,
+}
+
+fn run_request(config: &zeron_proto::ChatConfig, prompt: &str, cwd: Option<String>) -> Value {
+    json!({
+        "prompt": prompt,
+        "harness": config.harness,
+        "model": config.model,
+        "reasoning": config.reasoning,
+        "modelOptions": config.model_options,
+        "cwd": cwd.unwrap_or_else(|| "~".into()),
+        "sandbox": config.sandbox,
+        "access": config.access,
+        "disabledTools": config.disabled_tools,
+    })
+}
+
+fn request_target(args: &Value) -> Value {
+    let mut target = if args["target"].is_object() {
+        args["target"].clone()
+    } else {
+        json!({})
+    };
+    for key in ["harness", "model", "reasoning"] {
+        if args[key].as_str().is_some_and(|v| !v.trim().is_empty()) {
+            target[key] = args[key].clone();
+        }
+    }
+    target
+}
+
+fn started_view(mut view: Value) -> Value {
+    if view["chatId"].is_null() {
+        view["chatId"] = view["childThreadId"].clone();
+    }
+    if let Some(id) = view["delegatedTaskId"].as_str() {
+        view["taskId"] = json!(id);
+    }
+    if let Some(fields) = view.as_object_mut() {
+        fields.remove("childThreadId");
+        fields.remove("delegatedTaskId");
+    }
+    view
+}
+
+fn wait_timeout_ms(args: &Value) -> Duration {
+    Duration::from_millis(
+        args["timeoutMs"]
+            .as_u64()
+            .unwrap_or(DEFAULT_WAIT_SECS * 1000)
+            .clamp(1, MAX_WAIT_SECS * 1000),
+    )
 }
 
 fn chosen_fields(args: &Value, target: &Value) -> Vec<&'static str> {
@@ -3730,7 +4402,7 @@ fn applied_profile(
     Ok(config)
 }
 
-const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. Search, reading and summarising under a few minutes: a native sub-agent on a small model; writing code, long steps and work that needs review: delegate_task. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
+const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. Search, reading and summarising under a few minutes: a native sub-agent on a small model; writing code, long steps and work that needs review: create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
 
 fn listed_models<'a>(models: &'a [Value], pinned: &[&str], terms: &[String]) -> Vec<&'a Value> {
     if !terms.is_empty() {
@@ -3941,12 +4613,17 @@ fn stamp(at: DateTime<Utc>) -> String {
 
 /// One transcript entry as the agent reads it: prose kept, thinking dropped
 /// unless `reasoning` asks for it (as its own field), every other part named,
-/// tool lines only with `tools`. Tool inputs stay render-only in the doc, so
-/// they never reach a peer through here either.
-fn render_entry(entry: &Value, reasoning: bool, tools: bool) -> Value {
+/// tool lines only with `tools`, each call as the doc keeps it with `detail`:
+/// the doc holds only sanitized inputs and kept outputs, so nothing more
+/// reaches a peer through here.
+fn render_entry(entry: &Value, reasoning: bool, tools: bool, detail: bool) -> Value {
     let mut lines: Vec<(String, usize)> = Vec::new();
     let mut thinking: Vec<&str> = Vec::new();
+    let mut calls: Vec<Value> = Vec::new();
     for part in entry["parts"].as_array().into_iter().flatten() {
+        if detail && part["kind"] == "tool" {
+            calls.push(tool_detail(part));
+        }
         let line = match part["kind"].as_str().unwrap_or("") {
             "text" => match part["text"].as_str() {
                 Some(text) => text.to_string(),
@@ -3991,11 +4668,33 @@ fn render_entry(entry: &Value, reasoning: bool, tools: bool) -> Value {
     if !thinking.is_empty() {
         out["reasoning"] = json!(thinking.join("\n\n"));
     }
+    if !calls.is_empty() {
+        out["tools"] = json!(calls);
+    }
     if entry["fromChatId"].is_string() {
         out["fromChatId"] = entry["fromChatId"].clone();
     }
     if entry["status"].is_string() && entry["status"] != "complete" {
         out["status"] = entry["status"].clone();
+    }
+    out
+}
+
+fn tool_detail(part: &Value) -> Value {
+    let mut out = json!({
+        "id": part["id"],
+        "call": match &part["call"] {
+            Value::Null => json!({ "name": part["name"] }),
+            call => call.clone(),
+        },
+    });
+    for key in ["isError", "output", "outputTruncated", "outputLines", "diffStats"] {
+        if !matches!(part[key], Value::Null | Value::Bool(false)) {
+            out[key] = part[key].clone();
+        }
+    }
+    if part["resolved"] == false {
+        out["resolved"] = json!(false);
     }
     out
 }
@@ -4371,11 +5070,12 @@ mod tests {
         "device",
         "list_projects",
         "orchestrator_capabilities",
-        "delegate_task",
+        "create_chat",
+        "create_chats",
         "review_changes",
         "resolve_findings",
         "task_status",
-        "task_cancel",
+        "cancel_task",
         "create_plugin",
         "list_plugins",
         "plugin_status",
@@ -4589,10 +5289,30 @@ mod tests {
                         _ => json!({}),
                     }))
                 }
+                methods::WATCH_DEVICES => Ok(RpcReply::Stream(
+                    futures::stream::iter(vec![json!([
+                        { "id": "dev-a", "name": "Laptop", "platform": "macos", "lastSeenAt": null },
+                        { "id": "dev-b", "name": "Studio", "platform": "macos", "lastSeenAt": null }
+                    ])])
+                    .boxed(),
+                )),
+                methods::LIST_DELEGATED_TASKS
+                | methods::UPDATE_DELEGATED_TASK
+                | methods::REGISTER_DELEGATED_TASK
+                | methods::NOTE_HANDED => {
+                    self.calls
+                        .lock()
+                        .unwrap()
+                        .push((method.to_string(), params.clone()));
+                    Ok(RpcReply::Value(match method {
+                        methods::LIST_DELEGATED_TASKS => json!([]),
+                        methods::REGISTER_DELEGATED_TASK => json!({ "taskId": "rt-1" }),
+                        _ => json!({ "ok": true }),
+                    }))
+                }
                 methods::DELEGATE_TASK
                 | methods::TASK_STATUS
                 | methods::TASK_CANCEL
-                | methods::TASK_WAKE_ALWAYS
                 | methods::GET_DELEGATION_SETTINGS => {
                     let reads = self
                         .calls
@@ -4625,13 +5345,13 @@ mod tests {
                         methods::TASK_CANCEL => {
                             json!({ "taskId": task_id, "status": "cancel_requested" })
                         }
-                        methods::TASK_WAKE_ALWAYS => json!({}),
                         methods::GET_DELEGATION_SETTINGS => {
                             json!({ "maxDepth": 2, "maxRunningChildren": 8 })
                         }
                         _ => json!({
                             "taskId": task_id,
                             "childThreadId": task_id,
+                            "delegatedTaskId": format!("task-{task_id}"),
                             "status": status,
                             "workState": if done { "result_available" } else { "working" },
                             "summary": done.then_some("all 4 tests pass"),
@@ -4959,7 +5679,7 @@ mod tests {
                 .iter()
                 .filter(|n| n.contains("cancel"))
                 .collect::<Vec<_>>(),
-            [&"task_cancel"]
+            [&"cancel_task"]
         );
         assert!(names.contains(&"interrupt_thread") && names.contains(&"respond_to_input"));
         for tool in list.as_array().unwrap() {
@@ -5268,12 +5988,12 @@ mod tests {
         let rig = rig(fake);
         let theirs = rig
             .tools
-            .task_status(&json!({ "taskId": "theirs" }))
+            .task_status(&json!({ "task": "theirs" }))
             .await
             .unwrap();
-        assert_eq!(theirs["ownerChatId"], "c");
+        assert_eq!(theirs["tasks"][0]["ownerChatId"], "c");
         rig.tools
-            .task_status(&json!({ "taskId": "kid" }))
+            .task_status(&json!({ "task": "kid" }))
             .await
             .unwrap();
         let reads = logged(&rig.calls, methods::TASK_STATUS);
@@ -6254,8 +6974,8 @@ mod tests {
 
         rig.tools
             .call(
-                "delegate_task",
-                &json!({ "task": "build the API", "stepId": "s3", "projectId": "s2", "cwd": "/tmp" }),
+                "create_chat",
+                &json!({ "prompt": "build the API", "stepId": "s3", "project": "s2", "cwd": "/tmp" }),
             )
             .await
             .unwrap();
@@ -6725,20 +7445,43 @@ mod tests {
         let out = rig
             .tools
             .call(
-                "delegate_task",
-                &json!({ "task": "fix the flaky test", "role": "test", "clientRequestId": "k1" }),
+                "create_chat",
+                &json!({ "prompt": "fix the flaky test", "role": "test", "clientRequestId": "k1", "wake": "all" }),
             )
             .await
             .unwrap();
-        assert_eq!(out["taskId"], "t-1");
-        assert_eq!(out["waitTimedOut"], false);
+        assert_eq!(out["taskId"], "task-t-1");
+        assert_eq!(out["chatId"], "t-1");
+        assert!(out["note"].as_str().unwrap().contains("background"));
         let sent = logged(&rig.calls, methods::DELEGATE_TASK);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["ownerChatId"], "a");
+        assert_eq!(sent[0]["task"], "fix the flaky test");
         assert_eq!(sent[0]["wait"], false);
+        assert_eq!(sent[0]["completionWake"], "settledOnly");
         assert_eq!(sent[0]["role"], "test");
         assert_eq!(sent[0]["clientRequestId"], "k1");
         assert!(logged(&rig.calls, methods::TASK_STATUS).is_empty());
+        let handed = logged(&rig.calls, methods::NOTE_HANDED);
+        assert_eq!(
+            (&handed[0]["handedChatId"], &handed[0]["index"]),
+            (&json!("t-1"), &json!(0))
+        );
+        let batch = rig
+            .tools
+            .call(
+                "create_chats",
+                &json!({ "requests": [{ "prompt": "one" }, { "prompt": "two", "mode": "later" }] }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(batch["results"][0]["result"]["chatId"], "t-1");
+        assert!(
+            batch["results"][1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("mode")
+        );
     }
 
     #[tokio::test]
@@ -6746,18 +7489,30 @@ mod tests {
         let rig = rig(fixture());
         let out = rig
             .tools
-            .delegate_task(&json!({ "task": "review", "mode": "wait", "timeoutMs": 60_000 }))
+            .create_chat(
+                &json!({ "prompt": "review", "mode": "wait", "timeoutMs": 60_000 }),
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(out["workState"], "result_available");
         assert_eq!(out["summary"], "all 4 tests pass");
         assert_eq!(out["waitTimedOut"], false);
-        assert!(
-            logged(&rig.calls, methods::TASK_STATUS)
-                .iter()
-                .all(|params| params["acknowledge"] == true)
+        assert_eq!(out["taskId"], "task-t-1");
+        let updates = logged(&rig.calls, methods::UPDATE_DELEGATED_TASK);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            (
+                &updates[0]["taskId"],
+                &updates[0]["action"],
+                &updates[0]["status"]
+            ),
+            (
+                &json!("task-t-1"),
+                &json!("acknowledge"),
+                &json!("completed")
+            )
         );
-        assert!(logged(&rig.calls, methods::TASK_WAKE_ALWAYS).is_empty());
     }
 
     #[tokio::test]
@@ -6765,12 +7520,16 @@ mod tests {
         let rig = rig(fixture());
         let out = rig
             .tools
-            .delegate_task(&json!({ "task": "slow", "mode": "wait", "timeoutMs": 50 }))
+            .create_chat(
+                &json!({ "prompt": "slow", "mode": "wait", "timeoutMs": 50 }),
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(out["waitTimedOut"], true);
         assert_eq!(out["workState"], "working");
-        assert_eq!(logged(&rig.calls, methods::TASK_WAKE_ALWAYS).len(), 1);
+        let updates = logged(&rig.calls, methods::UPDATE_DELEGATED_TASK);
+        assert_eq!((updates.len(), &updates[0]["action"]), (1, &json!("async")));
         assert!(logged(&rig.calls, methods::TASK_CANCEL).is_empty());
     }
 
@@ -6779,13 +7538,19 @@ mod tests {
         let rig = rig(fixture());
         let out = rig
             .tools
-            .delegate_task(&json!({ "task": "asks", "mode": "wait", "timeoutMs": 60_000 }))
+            .create_chat(
+                &json!({ "prompt": "asks", "mode": "wait", "timeoutMs": 60_000 }),
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(out["status"], "waiting");
         assert_eq!(out["waitTimedOut"], false);
         assert!(out["note"].as_str().unwrap().contains("blocked on input"));
-        assert_eq!(logged(&rig.calls, methods::TASK_WAKE_ALWAYS).len(), 1);
+        assert_eq!(
+            logged(&rig.calls, methods::UPDATE_DELEGATED_TASK)[0]["action"],
+            "async"
+        );
     }
 
     #[tokio::test]
@@ -6793,8 +7558,9 @@ mod tests {
         let rig = rig(fixture());
         let err = rig
             .tools
-            .delegate_task(
-                &json!({ "task": "x", "target": { "harness": "codex", "model": "nope" } }),
+            .create_chat(
+                &json!({ "prompt": "x", "harness": "codex", "model": "nope" }),
+                0,
             )
             .await
             .unwrap_err();
@@ -6802,7 +7568,64 @@ mod tests {
         assert!(logged(&rig.calls, methods::DELEGATE_TASK).is_empty());
         assert!(
             rig.tools
-                .delegate_task(&json!({ "task": "x", "mode": "later" }))
+                .create_chat(&json!({ "prompt": "x", "mode": "later" }), 0)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_child_on_another_device_is_made_there_recorded_then_sent() {
+        let mut fake = fixture();
+        fake.chats[0]["config"] = json!({
+            "harness": "codex", "model": "gpt-5", "sandbox": "workspace-write", "access": "auto-accept-edits"
+        });
+        let rig = rig(fake);
+        let out = rig
+            .tools
+            .create_chat(&json!({ "prompt": "build it", "device": "Studio", "project": "Far", "title": "Build" }), 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            (&out["taskId"], &out["deviceId"]),
+            (&json!("rt-1"), &json!("dev-b"))
+        );
+        let calls: Vec<String> = rig
+            .calls
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(m, _)| m.clone())
+            .collect();
+        let at = |method: &str| calls.iter().position(|m| m == method).unwrap();
+        assert!(at(methods::MUTATE) < at(methods::REGISTER_DELEGATED_TASK));
+        assert!(at(methods::REGISTER_DELEGATED_TASK) < at(methods::QUEUE_COMMAND));
+        let created = &logged(&rig.calls, methods::MUTATE)[0];
+        assert_eq!(created["op"], "createChat");
+        assert_eq!(
+            (&created["deviceId"], &created["spaceId"]),
+            (&json!("dev-b"), &json!("s3"))
+        );
+        assert_eq!(
+            (&created["createdByChatId"], &created["childKind"]),
+            (&json!("a"), &json!("subagent"))
+        );
+        let run = &queued_commands(&rig.calls)[0];
+        assert_eq!(run["chatId"], out["chatId"]);
+        assert_eq!(
+            run["command"]["messageId"],
+            logged(&rig.calls, methods::REGISTER_DELEGATED_TASK)[0]["messageId"]
+        );
+        assert_eq!(run["command"]["request"]["cwd"], "/Users/r/far");
+        assert_eq!(logged(&rig.calls, methods::NOTE_HANDED)[0]["index"], 2);
+        assert!(logged(&rig.calls, methods::DELEGATE_TASK).is_empty());
+        assert!(
+            rig.tools
+                .create_chat(
+                    &json!({ "prompt": "x", "device": "dev-b", "stepId": "s3" }),
+                    0
+                )
                 .await
                 .is_err()
         );
@@ -6999,7 +7822,7 @@ mod tests {
         upsert(
             json!({ "name": "Long", "harness": "claude-code", "model": "claude-opus-5-5",
             "modelOptions": { "contextWindow": "1m", "autoCompact": "300k" },
-            "disabledTools": ["WebFetch", "mcp__xcode", "mcp__zeron__delegate_task"] }),
+            "disabledTools": ["WebFetch", "mcp__xcode", "mcp__zeron__create_chat"] }),
         )
         .await
         .unwrap();
@@ -7013,7 +7836,7 @@ mod tests {
         );
         assert_eq!(
             sent[0]["profile"]["disabledTools"],
-            json!(["WebFetch", "mcp__xcode", "mcp__zeron__delegate_task"])
+            json!(["WebFetch", "mcp__xcode", "mcp__zeron__create_chat"])
         );
         assert_eq!(sent[1]["profile"]["modelOptions"], json!({}));
     }
@@ -7064,21 +7887,25 @@ mod tests {
     async fn a_profile_fills_the_target_and_explicit_fields_override_it() {
         let rig = rig(fixture());
         rig.tools
-            .delegate_task(&json!({ "task": "x", "profile": "reviewer" }))
+            .create_chat(&json!({ "prompt": "x", "profile": "reviewer" }), 0)
             .await
             .unwrap();
         rig.tools
-            .delegate_task(
-                &json!({ "task": "x", "profile": "reviewer", "target": { "model": "gpt-5" } }),
+            .create_chat(
+                &json!({ "prompt": "x", "profile": "reviewer", "target": { "model": "gpt-5" } }),
+                0,
             )
             .await
             .unwrap();
         rig.tools
-            .delegate_task(&json!({ "task": "x", "profile": "reviewer", "target": { "harness": "claude-code" } }))
+            .create_chat(
+                &json!({ "prompt": "x", "profile": "reviewer", "harness": "claude-code" }),
+                0,
+            )
             .await
             .unwrap();
         rig.tools
-            .delegate_task(&json!({ "task": "x", "profile": "builder" }))
+            .create_chat(&json!({ "prompt": "x", "profile": "builder" }), 0)
             .await
             .unwrap();
         let sent = logged(&rig.calls, methods::DELEGATE_TASK);
@@ -7100,7 +7927,7 @@ mod tests {
 
         let err = rig
             .tools
-            .delegate_task(&json!({ "task": "x", "profile": "nope" }))
+            .create_chat(&json!({ "prompt": "x", "profile": "nope" }), 0)
             .await
             .unwrap_err();
         assert!(err.starts_with("profile_unavailable"), "{err}");
@@ -7166,19 +7993,25 @@ mod tests {
     #[tokio::test]
     async fn task_status_and_cancel_name_the_caller_as_owner() {
         let rig = rig(fixture());
-        rig.tools
-            .task_status(&json!({ "taskId": "t-1" }))
+        let one = rig
+            .tools
+            .task_status(&json!({ "task": "t-1" }))
             .await
             .unwrap();
+        assert_eq!(one["tasks"][0]["taskId"], "task-t-1");
         let cancelled = rig
             .tools
-            .task_cancel(&json!({ "taskId": "t-1", "reason": "no longer needed" }))
+            .cancel_task(&json!({ "task": "t-1" }))
             .await
             .unwrap();
         assert_eq!(cancelled["status"], "cancel_requested");
         assert_eq!(logged(&rig.calls, methods::TASK_STATUS)[0]["chatId"], "a");
         assert_eq!(logged(&rig.calls, methods::TASK_CANCEL)[0]["chatId"], "a");
-        assert!(rig.tools.task_status(&json!({})).await.is_err());
+        assert_eq!(
+            rig.tools.task_status(&json!({})).await.unwrap(),
+            json!({ "tasks": [] })
+        );
+        assert!(rig.tools.cancel_task(&json!({})).await.is_err());
     }
 
     fn logged(fake: &Fake, method: &str) -> Vec<Value> {
@@ -7961,13 +8794,23 @@ mod tests {
             vec![
                 input_part("req-1", false, None),
                 input_part("req-0", true, None),
+                json!({ "kind": "tool", "id": "x", "resolved": true, "isError": true, "output": "exit 1", "outputTruncated": false,
+                        "call": { "kind": "exec", "command": "cargo test" } }),
             ],
         ));
         let page = self::tests::rig(fake)
             .tools
-            .read_thread(&json!({ "threadId": "b" }))
+            .read_thread(&json!({ "threadId": "b", "includeToolDetail": true }))
             .await
             .unwrap();
+        assert_eq!(
+            page["entries"][5]["tools"],
+            json!([{ "id": "x", "call": { "kind": "exec", "command": "cargo test" }, "isError": true, "output": "exit 1" }])
+        );
+        assert_eq!(
+            page["entries"][4]["tools"][0],
+            json!({ "id": "k", "call": { "name": "Bash" } })
+        );
         assert_eq!(page["pendingInput"]["requestId"], "req-1");
         assert_eq!(page["pendingInput"]["questions"][0]["id"], "q1");
         assert!(page["entries"][5].get("reasoning").is_none());
@@ -8013,6 +8856,37 @@ mod tests {
             "no thread far on this device"
         );
         assert_eq!(queued_commands(&rig.calls).len(), 1);
+        let parent = ThreadTools::new(memory_client(rig.calls.clone()), "a")
+            .with_run_secret(None)
+            .with_delegation(Delegation::Parent);
+        parent
+            .interrupt_thread(&json!({ "threadId": "b" }))
+            .await
+            .unwrap();
+        let refused = parent
+            .interrupt_thread(&json!({ "threadId": "c" }))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("isn't your child chat"), "{refused}");
+        assert!(
+            parent
+                .send_message_to_thread(&json!({ "threadId": "c", "text": "hi" }))
+                .await
+                .is_err()
+        );
+        parent
+            .interrupt_thread(&json!({ "threadId": "c", "peer": true }))
+            .await
+            .unwrap();
+        let child = ThreadTools::new(memory_client(rig.calls.clone()), "b")
+            .with_run_secret(None)
+            .with_delegation(Delegation::Child);
+        let back = child
+            .send_message_to_thread(&json!({ "threadId": "a", "text": "done" }))
+            .await
+            .unwrap_err();
+        assert!(back.contains("goes back to it by itself"), "{back}");
+        assert_eq!(queued_commands(&rig.calls).len(), 3);
     }
 
     #[tokio::test]

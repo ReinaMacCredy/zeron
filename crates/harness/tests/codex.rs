@@ -2327,7 +2327,7 @@ async fn native_commands_use_rpc_operations_and_render_results() {
     }
     .link();
     for (prompt, resume, expected) in [
-        ("/compact", true, "Context compacted."),
+        ("/compact", true, ""),
         ("/review", true, "Review fixture result"),
         (
             "/review check error handling",
@@ -2347,9 +2347,11 @@ async fn native_commands_use_rpc_operations_and_render_results() {
         let events = run_to_end(&harness(), req, controls).await;
         let mut text = String::new();
         let mut completions = 0;
+        let mut compactions = 0;
         for event in events {
             match event {
                 AgentEvent::TextDelta { text: delta } => text.push_str(&delta),
+                AgentEvent::Compacted { .. } => compactions += 1,
                 AgentEvent::Done { status, error, .. } => {
                     assert_eq!(status, DoneStatus::Completed, "{prompt}: {error:?}");
                     completions += 1;
@@ -2359,6 +2361,7 @@ async fn native_commands_use_rpc_operations_and_render_results() {
         }
         assert_eq!(completions, 1, "{prompt}");
         assert_eq!(text, expected, "{prompt}");
+        assert_eq!(compactions, usize::from(prompt == "/compact"), "{prompt}");
     }
 }
 

@@ -551,11 +551,11 @@ test("pages: what a page posts without its pick nonce, from a frame, or asking t
 	-- A `ready` that isn't a list, as a page's own toJSON could make it, is no error.
 	post(app, FRAME, { ready = { pick = { group = "A", code = "A1" } } })
 	expect(picked_any(app)).to_be(false)
-	-- A signed pick only places it.
+	-- A signed pick places it and gives the composer the keys, sending nothing.
 	pick(app, "A2")
 	expect(picked_any(app)).to_be(true)
 	expect(string.find(app:state("calls"), "send:", 1, true)).to_be(nil)
-	expect(app:tree('role:textbox "Message"')).never.to_contain(" focused")
+	expect(app:tree('role:textbox "Message"')).to_contain(" focused")
 end)
 
 test("pages: a page with a script before its bootstrap gets no pick nonce, and its picks place nothing", function()

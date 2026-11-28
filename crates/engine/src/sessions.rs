@@ -99,6 +99,13 @@ pub enum SteerOutcome {
     DeferredByUpdate,
     /// No live steerable run — the caller should dispatch the prompt as a new turn.
     NotSteerable,
+    WaitsForTurnEnd,
+}
+
+enum TurnStop {
+    Stopped,
+    Unsettled,
+    NotStopped,
 }
 
 struct PendingInput {
@@ -454,7 +461,6 @@ struct RunHandle {
     stop_tx: mpsc::UnboundedSender<String>,
     /// The MCP call never carries the harness tool id, so the part is matched by task text.
     delegate_binds: Arc<Mutex<Vec<(String, String)>>>,
-    native_binds: Arc<Mutex<Vec<(String, zeron_proto::ChildRoute)>>>,
     /// Published pages awaiting their tool part, keyed by the agent's html.
     html_binds: Arc<Mutex<Vec<(String, zeron_proto::html_render::HtmlRenderRef)>>>,
     /// The user stopped this runtime: it is being torn down and takes no
@@ -873,7 +879,6 @@ impl RunSetup {
                 computer: RunComputer::new(),
                 stop_tx,
                 delegate_binds: Arc::new(Mutex::new(Vec::new())),
-                native_binds: Arc::new(Mutex::new(Vec::new())),
                 html_binds: Arc::new(Mutex::new(Vec::new())),
                 retiring: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 compaction: Arc::new(Mutex::new(None)),
@@ -1005,6 +1010,7 @@ struct Inner {
     /// Skips one reminder so a summary still over the floor cannot re-compact on its own continuation.
     agent_compacted: Mutex<std::collections::HashSet<String>>,
     compact_owed: Mutex<HashMap<String, String>>,
+    compacted_owed: Mutex<HashMap<String, String>>,
     work_tree_owed: Mutex<HashMap<String, String>>,
     restart_owed: Mutex<HashMap<String, String>>,
     /// The last ask stop each chat reached (`reach_ask_stop`).
@@ -1186,7 +1192,7 @@ fn spawned_text(call: &ToolCall) -> Option<&str> {
         {
             input.as_ref()?.get("prompt")?.as_str().map(str::trim)
         }
-        _ => call.delegate_task_text(),
+        _ => None,
     }
 }
 #[path = "warm_start.rs"]
@@ -1249,6 +1255,7 @@ impl Inner {
         #[cfg(not(target_os = "macos"))]
         let computer_guidance =
             computer_control.then(crate::computer::tools::guidance::computer_tool_instructions);
+        let delegation = self.delegation(chat_id);
         let delegation_guidance = Some(crate::routing::guidance::guidance(
             &self.registry.routing_settings(),
             crate::routing::guidance::own_model(config.as_ref()),
@@ -1261,6 +1268,9 @@ impl Inner {
             delegation_guidance
                 .as_deref()
                 .filter(|_| live(ToolGroup::Delegation)),
+            delegation
+                .instructions()
+                .filter(|_| !disabled.contains("create_chat")),
             live(ToolGroup::Pages).then_some(zeron_proto::html_render::GUIDANCE),
             live(ToolGroup::Devices).then_some(crate::device_hub::DEVICE_TOOL_INSTRUCTIONS),
         ]
@@ -1269,6 +1279,12 @@ impl Inner {
         .collect();
         let guidance = (!blocks.is_empty()).then(|| blocks.join("\n\n"));
         let mut env = vec![(zeron_rpc::COMPUTER_RUN_SECRET_ENV.into(), secret.into())];
+        if let Some(value) = delegation.env_value() {
+            env.push((
+                zeron_proto::McpServer::ASYNC_DELEGATION_ENV.into(),
+                value.into(),
+            ));
+        }
         if side_chats_only {
             env.push((
                 zeron_proto::McpServer::SIDE_CHATS_ONLY_ENV.into(),
@@ -1376,36 +1392,13 @@ impl Inner {
     }
 
     fn bind_delegates(&self, chat_id: &str, run_id: &str, parts: &mut [MessagePart]) {
-        let Some((binds, natives)) = lock(&self.runs)
+        let Some(binds) = lock(&self.runs)
             .get(chat_id)
             .filter(|run| run.run_id == run_id)
-            .map(|run| (run.delegate_binds.clone(), run.native_binds.clone()))
+            .map(|run| run.delegate_binds.clone())
         else {
             return;
         };
-        lock(&natives).retain(|(task, route)| {
-            let slot = parts.iter_mut().find_map(|part| match part {
-                MessagePart::Tool {
-                    call,
-                    subagent_ref: None,
-                    delegate_route,
-                    ..
-                } if delegate_route.is_none()
-                    && call.is_delegate_task()
-                    && spawned_text(call) == Some(task.as_str()) =>
-                {
-                    Some(delegate_route)
-                }
-                _ => None,
-            });
-            match slot {
-                Some(slot) => {
-                    *slot = Some(route.clone());
-                    false
-                }
-                None => true,
-            }
-        });
         lock(&binds).retain(|(task, child)| {
             let slot = parts.iter_mut().find_map(|part| match part {
                 MessagePart::Tool {
@@ -1523,6 +1516,7 @@ impl SessionsEngine {
                 mission_turns: Mutex::new(mission_turns),
                 agent_compacted: Mutex::new(std::collections::HashSet::new()),
                 compact_owed: Mutex::new(HashMap::new()),
+                compacted_owed: Mutex::new(HashMap::new()),
                 work_tree_owed: Mutex::new(HashMap::new()),
                 restart_owed: Mutex::new(HashMap::new()),
                 ask_stops: Mutex::new(HashMap::new()),
@@ -1891,12 +1885,6 @@ impl SessionsEngine {
         }
     }
 
-    pub fn bind_native_fallback(&self, chat_id: &str, task: &str, route: zeron_proto::ChildRoute) {
-        if let Some(run) = lock(&self.inner.runs).get(chat_id) {
-            lock(&run.native_binds).push((task.trim().to_string(), route));
-        }
-    }
-
     pub fn bind_delegate(&self, chat_id: &str, task: &str, child_chat_id: &str) {
         if let Some(run) = lock(&self.inner.runs).get(chat_id) {
             lock(&run.delegate_binds).push((task.trim().to_string(), child_chat_id.to_string()));
@@ -1968,34 +1956,15 @@ impl SessionsEngine {
     /// background shells) — parked or not: what its driver reports, or the
     /// subagents its session is parked on.
     pub fn holds_background_work(&self, chat_id: &str) -> bool {
-        self.driver_reports_background(chat_id)
+        self.inner.driver_reports_background(chat_id)
             || self
                 .session_status(chat_id)
                 .is_some_and(|s| s.held_by_subagents)
     }
 
-    fn driver_reports_background(&self, chat_id: &str) -> bool {
-        lock(&self.inner.runs)
-            .get(chat_id)
-            .is_some_and(|h| h.turn.background_live())
-    }
-
-    fn background_work(&self, chat_id: &str) -> (usize, u32) {
-        let (tasks, subagents) = self.session_status(chat_id).map_or((0, 0), |s| {
-            (
-                s.background_tasks.len(),
-                s.running_subagents.max(u32::from(s.held_by_subagents)),
-            )
-        });
-        (
-            tasks.max(usize::from(self.driver_reports_background(chat_id))),
-            subagents,
-        )
-    }
-
     /// The run's exit only stamps this work stopped: nothing else tells the chat or the agent.
     fn note_restart_ends_work(&self, chat_id: &str) {
-        let (tasks, subagents) = self.background_work(chat_id);
+        let (tasks, subagents) = self.inner.background_work(chat_id);
         if tasks + subagents as usize == 0 {
             return;
         }
@@ -2049,7 +2018,7 @@ impl SessionsEngine {
     }
 
     fn restart_ends_work(&self, chat_id: &str, in_place: bool) -> bool {
-        let (tasks, subagents) = self.background_work(chat_id);
+        let (tasks, subagents) = self.inner.background_work(chat_id);
         !in_place && tasks + subagents as usize > 0
     }
 
@@ -3530,14 +3499,21 @@ impl SessionsEngine {
         })
     }
 
+    pub(crate) fn steer_stops_turn(&self, chat_id: &str, prompt: &str) -> bool {
+        zeron_proto::agent_messages::agent_message_sender(prompt).is_none()
+            && self.steer_stops_tool(chat_id)
+    }
+
     /// An explicit steer, read by the agent at once. While a tool call is
     /// open ([`Self::steer_stops_tool`]) the turn is stopped in place first:
     /// the foreground call ends, the runtime and its background work (shells,
     /// terminals, agents) stay, and the prompt starts the next turn in that
     /// same runtime. Steers sent earlier that the stop cancelled go first,
-    /// under their own ids. Otherwise, or when the stop doesn't settle, it
-    /// is an ordinary steer ([`Self::steer_at`]), read at the next step
-    /// boundary. Nothing here tears a runtime down.
+    /// under their own ids. When the stop doesn't settle the turn may never
+    /// read its mailbox, so the steer waits for the turn to end
+    /// ([`SteerOutcome::WaitsForTurnEnd`]). Otherwise it is an ordinary steer
+    /// ([`Self::steer_at`]), read at the next step boundary. Nothing here
+    /// tears a runtime down.
     ///
     /// A message from another chat never stops the turn: Claude Code words
     /// every interrupt as the person rejecting the tool call and telling the
@@ -3552,28 +3528,30 @@ impl SessionsEngine {
         computer_control: Option<bool>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
-        let from_another_chat = zeron_proto::agent_messages::agent_message_sender(prompt).is_some();
-        if !from_another_chat
-            && self.steer_stops_tool(chat_id)
-            && self.stop_turn_keeping_runtime(chat_id).await
-        {
-            let earlier = lock(&self.inner.runs)
-                .get(chat_id)
-                .map(|h| std::mem::take(&mut *lock(&h.redeliver)))
-                .unwrap_or_default();
-            for steer in earlier {
-                let outcome = self
-                    .steer_at(
-                        chat_id,
-                        &steer.prompt,
-                        &steer.attachments,
-                        Some(steer.message_id),
-                        None,
-                        now_ms(),
-                    )
-                    .await?;
-                if outcome != SteerOutcome::Accepted {
-                    tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
+        if self.steer_stops_turn(chat_id, prompt) {
+            match self.stop_turn_keeping_runtime(chat_id).await {
+                TurnStop::Unsettled => return Ok(SteerOutcome::WaitsForTurnEnd),
+                TurnStop::NotStopped => {}
+                TurnStop::Stopped => {
+                    let earlier = lock(&self.inner.runs)
+                        .get(chat_id)
+                        .map(|h| std::mem::take(&mut *lock(&h.redeliver)))
+                        .unwrap_or_default();
+                    for steer in earlier {
+                        let outcome = self
+                            .steer_at(
+                                chat_id,
+                                &steer.prompt,
+                                &steer.attachments,
+                                Some(steer.message_id),
+                                None,
+                                now_ms(),
+                            )
+                            .await?;
+                        if outcome != SteerOutcome::Accepted {
+                            tracing::warn!(chat = %chat_id, ?outcome, "an earlier steer didn't go again after the stop");
+                        }
+                    }
                 }
             }
         }
@@ -3590,9 +3568,8 @@ impl SessionsEngine {
 
     /// End the in-flight turn in place for a steer, keeping the runtime and
     /// its background work. Unlike [`Self::stop_turn`] it never falls back
-    /// to tearing the runtime down: false when the run can't stop in place
-    /// or the stop doesn't settle, and the steer then waits its turn.
-    async fn stop_turn_keeping_runtime(&self, chat_id: &str) -> bool {
+    /// to tearing the runtime down.
+    async fn stop_turn_keeping_runtime(&self, chat_id: &str) -> TurnStop {
         use std::sync::atomic::Ordering::{AcqRel, Acquire, Release};
         const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
         let target = lock(&self.inner.runs)
@@ -3608,10 +3585,10 @@ impl SessionsEngine {
                 )
             });
         let Some((run_id, turn, redeliver_on_stop)) = target else {
-            return false;
+            return TurnStop::NotStopped;
         };
         if !self.turn_in_flight(chat_id) {
-            return false;
+            return TurnStop::NotStopped;
         }
         // The stopped turn is replaced, not crashed: never revived.
         self.note_user_stop(chat_id);
@@ -3620,17 +3597,17 @@ impl SessionsEngine {
         let deadline = tokio::time::Instant::now() + STOP_SETTLE;
         while tokio::time::Instant::now() < deadline {
             if !self.is_live(chat_id, &run_id) {
-                return false;
+                return TurnStop::NotStopped;
             }
             if !self.turn_in_flight(chat_id) {
-                return true;
+                return TurnStop::Stopped;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         // Not settled: a late stop clears its steers as any stop does.
         redeliver_on_stop.swap(false, AcqRel);
         tracing::warn!(chat = %chat_id, "a steer's turn stop did not settle; it waits for the turn");
-        false
+        TurnStop::Unsettled
     }
 
     /// A Stop acting now cancels these messages, sent before it but still
@@ -3644,6 +3621,12 @@ impl SessionsEngine {
             .entry(chat_id.to_string())
             .or_default()
             .extend(message_ids);
+    }
+
+    pub fn uncancel_sent_message(&self, chat_id: &str, message_id: &str) {
+        if let Some(ids) = lock(&self.inner.cancelled_sends).get_mut(chat_id) {
+            ids.remove(message_id);
+        }
     }
 
     pub fn working_chats(&self, harnesses: Option<&[HarnessId]>) -> Vec<String> {
@@ -3854,37 +3837,7 @@ impl SessionsEngine {
         if let Some(text) = self.inner.last_user_text(chat_id) {
             lines.push(format!("- The person's last message, word for word: {text}"));
         }
-        if let Some((_, left)) = self.inner.plan_split(chat_id)
-            && !left.is_empty()
-        {
-            lines.push(format!("- Plan steps not run yet: {}", left.join("; ")));
-        }
-        if let Some(chat) = self
-            .inner
-            .workspace()
-            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
-        {
-            let (path, branch, dirty) = match &chat.work_tree {
-                Some(tree) => (Some(tree.path.clone()), tree.branch.clone(), tree.dirty_files),
-                None => (chat.cwd.clone(), chat.branch.clone(), 0),
-            };
-            if let Some(path) = path {
-                let mut line = format!("- Working in {path}");
-                if let Some(branch) = branch {
-                    line.push_str(&format!(" on branch {branch}"));
-                }
-                if dirty > 0 {
-                    line.push_str(&format!(", {dirty} files changed and not committed"));
-                }
-                lines.push(line);
-            }
-        }
-        let (tasks, subagents) = self.background_work(chat_id);
-        if tasks + subagents as usize > 0 {
-            lines.push(format!(
-                "- Still running, and will report back: {tasks} background tasks and {subagents} sub-agents"
-            ));
-        }
+        lines.extend(self.inner.kept_state(chat_id));
         (!lines.is_empty()).then(|| format!("Keep in the summary:\n{}", lines.join("\n")))
     }
 
@@ -3902,7 +3855,7 @@ impl SessionsEngine {
                 harness.display_name()
             )));
         }
-        let (background_tasks, running_subagents) = self.background_work(chat_id);
+        let (background_tasks, running_subagents) = self.inner.background_work(chat_id);
         if !harness.compacts_in_place() && background_tasks + running_subagents as usize > 0 {
             return Err(EngineError::Other(BACKGROUND_WORK_REFUSAL.into()));
         }
@@ -4331,6 +4284,8 @@ impl SessionsEngine {
                 post_tokens,
             )?;
             attach_compaction_summary(&self.inner, harness, handle.chat_id(), written);
+            self.inner
+                .owe_compacted_note(handle.chat_id(), harness.id(), note.focus.as_deref());
         }
         self.compaction_outcome(handle.chat_id(), drain)
     }
@@ -5754,6 +5709,7 @@ struct HarnessPrompt {
 #[derive(Default)]
 struct Owed {
     note: Option<String>,
+    compacted: Option<String>,
     work_tree: Option<String>,
     restart: Option<String>,
     agent_compacted: bool,
@@ -5793,6 +5749,10 @@ impl Inner {
         let wrapped = self.wrapped_prompt(chat_id, typed, user_entry_id, computer);
         let owed = Owed {
             note: self.take_compact_note(chat_id, typed),
+            compacted: zeron_proto::invocation::leading_command(typed)
+                .is_none()
+                .then(|| lock(&self.compacted_owed).remove(chat_id))
+                .flatten(),
             work_tree: zeron_proto::invocation::leading_command(typed)
                 .is_none()
                 .then(|| lock(&self.work_tree_owed).remove(chat_id))
@@ -5820,6 +5780,11 @@ impl Inner {
     fn restore_owed(&self, chat_id: &str, owed: Owed) {
         if let Some(note) = owed.note {
             lock(&self.compact_owed)
+                .entry(chat_id.to_string())
+                .or_insert(note);
+        }
+        if let Some(note) = owed.compacted {
+            lock(&self.compacted_owed)
                 .entry(chat_id.to_string())
                 .or_insert(note);
         }
@@ -5975,6 +5940,133 @@ impl Inner {
         ))
     }
 
+    fn driver_reports_background(&self, chat_id: &str) -> bool {
+        lock(&self.runs)
+            .get(chat_id)
+            .is_some_and(|h| h.turn.background_live())
+    }
+
+    fn background_work(&self, chat_id: &str) -> (usize, u32) {
+        let (tasks, subagents) = lock(&self.statuses).get(chat_id).map_or((0, 0), |s| {
+            (
+                s.background_tasks.len(),
+                s.running_subagents.max(u32::from(s.held_by_subagents)),
+            )
+        });
+        (
+            tasks.max(usize::from(self.driver_reports_background(chat_id))),
+            subagents,
+        )
+    }
+
+    fn kept_state(&self, chat_id: &str) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some((_, left)) = self.plan_split(chat_id)
+            && !left.is_empty()
+        {
+            lines.push(format!("- Plan steps not run yet: {}", left.join("; ")));
+        }
+        if let Some(chat) = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+        {
+            let (path, branch, dirty) = match &chat.work_tree {
+                Some(tree) => (Some(tree.path.clone()), tree.branch.clone(), tree.dirty_files),
+                None => (chat.cwd.clone(), chat.branch.clone(), 0),
+            };
+            if let Some(path) = path {
+                let mut line = format!("- Working in {path}");
+                if let Some(branch) = branch {
+                    line.push_str(&format!(" on branch {branch}"));
+                }
+                if dirty > 0 {
+                    line.push_str(&format!(", {dirty} files changed and not committed"));
+                }
+                lines.push(line);
+            }
+        }
+        let (tasks, subagents) = self.background_work(chat_id);
+        if tasks + subagents as usize > 0 {
+            lines.push(format!(
+                "- Still running, and will report back: {tasks} background tasks and {subagents} sub-agents"
+            ));
+        }
+        lines
+    }
+
+    /// Claude Code gets these facts before it compacts, through the PreCompact hook.
+    fn owe_compacted_note(&self, chat_id: &str, harness_id: HarnessId, focus: Option<&str>) {
+        if harness_id == HarnessId::ClaudeCode {
+            return;
+        }
+        let mut lines = Vec::new();
+        if let Some(focus) = focus {
+            lines.push(format!("- The compaction was asked to keep: {focus}"));
+        }
+        lines.extend(self.kept_state(chat_id));
+        let messages = self.person_messages(chat_id);
+        if !messages.is_empty() {
+            lines.push(format!(
+                "- The person's messages in this chat, oldest first, word for word up to each cut:\n{}",
+                messages.join("\n")
+            ));
+        }
+        if lines.is_empty() {
+            return;
+        }
+        let config = self
+            .workspace()
+            .and_then(|workspace| workspace.chat_config(chat_id));
+        if !self.tool_disabled(config.as_ref(), "read_thread") {
+            lines.push(format!(
+                "- Earlier turns in full: read_thread with threadId {chat_id}"
+            ));
+        }
+        lock(&self.compacted_owed).insert(
+            chat_id.to_string(),
+            format!(
+                "This chat's context was just compacted, and its summary may have lost details. What Zeron kept from before it:\n{}",
+                lines.join("\n")
+            ),
+        );
+    }
+
+    fn person_messages(&self, chat_id: &str) -> Vec<String> {
+        let Some(entries) = self
+            .doc_host()
+            .and_then(|host| host.open(chat_id).ok())
+            .and_then(|handle| handle.doc().read_entries().ok())
+        else {
+            return Vec::new();
+        };
+        let texts: Vec<String> = entries
+            .iter()
+            .filter(|entry| entry.role == MessageRole::User && entry.from_chat_id.is_none())
+            .map(entry_text)
+            .filter(|text| !text.is_empty())
+            .collect();
+        let mut kept = Vec::new();
+        let mut used = 0;
+        for (index, text) in texts.iter().enumerate().rev() {
+            let max = if index + 1 == texts.len() { 4_000 } else { 500 };
+            let line = format!(
+                "  - {}",
+                clip_chars(&zeron_proto::view::single_line(text), max)
+            );
+            if used + line.len() > 12_000 {
+                break;
+            }
+            used += line.len();
+            kept.push(line);
+        }
+        let left_out = texts.len() - kept.len();
+        kept.reverse();
+        if left_out > 0 {
+            kept.insert(0, format!("  - ({left_out} earlier messages left out)"));
+        }
+        kept
+    }
+
     fn last_user_text(&self, chat_id: &str) -> Option<String> {
         let handle = self.doc_host()?.open(chat_id).ok()?;
         let entries = handle.doc().read_entries().ok()?;
@@ -5992,7 +6084,7 @@ impl Inner {
         let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
         let off = |tool| self.tool_disabled(chat.config.as_ref(), tool);
         chat.mission()
-            .filter(|_| !off("plan") && !off("delegate_task"))
+            .filter(|_| !off("plan") && !off("create_chat"))
     }
 
     fn context_nudge(
@@ -6016,7 +6108,7 @@ impl Inner {
             let config = chat.as_ref().and_then(|chat| chat.config.as_ref());
             // A delegated child has nobody steering it to hand work to.
             let can_hand_off = chat.as_ref().is_some_and(|chat| chat.delegation.is_none())
-                && !self.tool_disabled(config, "delegate_task")
+                && !self.tool_disabled(config, "create_chat")
                 && !self.tool_disabled(config, "create_thread");
             let reading = self.reminder_reading(chat_id, harness_id);
             // The message itself asks, so a stop it arrives past is marked without a reminder.
@@ -6027,7 +6119,7 @@ impl Inner {
                 .filter(|reading| reading.past_floor(nudge))
                 .map(|_| {
                     if can_hand_off {
-                        "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call delegate_task and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went."
+                        "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call create_chat and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went."
                     } else {
                         "This chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. New task or topic: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. Continuing, including any follow-up question: do not compact."
                     }
@@ -6036,6 +6128,7 @@ impl Inner {
         };
         let findings = self.findings_reminder(chat_id);
         let lines: Vec<&str> = [
+            owed.compacted.as_deref(),
             owed.note.as_deref(),
             owed.work_tree.as_deref(),
             owed.restart.as_deref(),
@@ -7028,19 +7121,24 @@ impl Inner {
         self.registry.zeron_mcp_only(harness_id)
     }
 
-    /// How a run of `chat_id` is told to delegate (Settings → General).
+    /// How a run of `chat_id` is told to delegate: always in the background
+    /// here, whatever Settings → General says.
     pub(super) fn delegation(&self, chat_id: &str) -> zeron_mcp::Delegation {
-        if !self.async_delegation.get().is_some_and(|setting| setting.enabled())
-            || zeron_proto::voice::is_orchestrator_chat(chat_id)
-        {
+        if zeron_proto::voice::is_orchestrator_chat(chat_id) {
             return zeron_mcp::Delegation::Off;
         }
-        match self.workspace().and_then(|ws| ws.chat(chat_id).ok().flatten()) {
-            Some(chat) if chat.child_kind == Some(zeron_proto::ChildKind::Subagent) => {
+        match self
+            .workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+        {
+            Some(chat)
+                if chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                    || chat.delegation.is_some() =>
+            {
                 zeron_mcp::Delegation::Child
             }
             // A side chat is the person's conversation, and delegates to no one.
-            Some(chat) if chat.child_kind.is_some() || chat.delegation.is_some() => zeron_mcp::Delegation::Off,
+            Some(chat) if chat.child_kind.is_some() => zeron_mcp::Delegation::Off,
             _ => zeron_mcp::Delegation::Parent,
         }
     }
@@ -10640,6 +10738,7 @@ async fn drive_run(
                     focus: None,
                 });
             compacting_since = None;
+            inner.owe_compacted_note(&chat_id, harness.id(), note.focus.as_deref());
             match record_compaction(doc_ref, &device_id, &note, *pre_tokens, *post_tokens) {
                 Ok(written) => attach_compaction_summary(&inner, &harness, &chat_id, written),
                 Err(err) => {
@@ -12110,7 +12209,7 @@ mod tests {
                 .and_then(|server| server.guidance)
         };
         let mut settings = zeron_proto::tools::ToolSettings::default();
-        settings.set_tool("delegate_task", false);
+        settings.set_tool("create_chat", false);
         registry.set_tool_settings(settings.clone());
         assert_eq!(
             guidance(false),

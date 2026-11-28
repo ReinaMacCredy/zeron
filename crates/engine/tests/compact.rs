@@ -524,7 +524,7 @@ async fn a_limit_resume_compacts_a_large_chat_first_unless_turned_off() {
                 .collect()
         };
         wait_for(
-            || prompts().iter().any(|p| p == zeron_proto::RESUME_PROMPT),
+            || prompts().iter().any(|p| p.starts_with(zeron_proto::RESUME_PROMPT)),
             "the resume turn",
         )
         .await;
@@ -538,7 +538,7 @@ async fn a_limit_resume_compacts_a_large_chat_first_unless_turned_off() {
         compacted[0].starts_with("/compact ") && compacted[0].contains("usage limit"),
         "{compacted:?}"
     );
-    assert_eq!(compacted[1], zeron_proto::RESUME_PROMPT);
+    assert!(compacted[1].starts_with(zeron_proto::RESUME_PROMPT), "{compacted:?}");
     let boundary = entries(&core)
         .into_iter()
         .find(|e| e.role == MessageRole::System)
@@ -584,11 +584,18 @@ async fn an_agent_compaction_waits_for_its_turn_then_continues() {
     assert!(!prompts().iter().any(|p| p.starts_with("/compact")), "never under the asking turn");
 
     let _ = release.send(());
-    wait_for(|| prompts().iter().any(|p| p == "go on"), "the agent's follow-up").await;
-    assert_eq!(
-        prompts()[prompts().len() - 2..],
-        ["/compact keep the plan".to_string(), "go on".to_string()]
-    );
+    wait_for(|| prompts().iter().any(|p| p.starts_with("go on")), "the agent's follow-up").await;
+    let sent = prompts();
+    assert_eq!(sent[sent.len() - 2], "/compact keep the plan");
+    let follow = &sent[sent.len() - 1];
+    assert!(follow.starts_with("go on\n\n<system-reminder>\nThis chat's context was just compacted"), "{follow}");
+    for kept in [
+        "- The compaction was asked to keep: keep the plan",
+        "- The person's messages in this chat, oldest first, word for word up to each cut:\n  - hello",
+        "- Earlier turns in full: read_thread with threadId chat-compact",
+    ] {
+        assert!(follow.contains(kept), "{kept} in {follow}");
+    }
     let entries = entries(&core);
     let boundary = entries
         .iter()
@@ -620,7 +627,8 @@ async fn an_in_place_agent_compaction_runs_on_one_worker() {
         .expect("request compact");
     let mailbox = || harness.mailbox.lock().unwrap().clone();
     wait_for(|| mailbox().len() == 2, "the compaction and its follow-up").await;
-    assert_eq!(mailbox(), ["/compact keep the plan", "go on"]);
+    assert_eq!(mailbox()[0], "/compact keep the plan");
+    assert!(mailbox()[1].starts_with("go on\n\n<system-reminder>"), "{:?}", mailbox());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -693,13 +701,11 @@ async fn a_message_during_the_agent_compaction_drops_its_continue_with() {
     wait_for(|| prompts().iter().any(|p| p.starts_with("a new question")), "the person's message").await;
     wait_for(|| !core.sessions.turn_in_flight(CHAT), "its turn settles").await;
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(
-        prompts()[1..],
-        [
-            "/compact",
-            "a new question\n\n<system-reminder>\nYour compaction's continueWith was not sent because this message reached you first. It was: go on\n</system-reminder>",
-        ]
-    );
+    let sent = prompts();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[1], "/compact");
+    assert!(sent[2].starts_with("a new question\n\n<system-reminder>\nThis chat's context was just compacted"), "{sent:?}");
+    assert!(sent[2].ends_with("\nYour compaction's continueWith was not sent because this message reached you first. It was: go on\n</system-reminder>"), "{sent:?}");
     assert!(
         entries(&core)
             .iter()
@@ -750,12 +756,13 @@ async fn an_agent_compaction_queues_into_the_parked_run() {
         || {
             entries(&core)
                 .iter()
-                .any(|e| e.role == MessageRole::Assistant && entry_text(e) == "ack: go on")
+                .any(|e| e.role == MessageRole::Assistant && entry_text(e).starts_with("ack: go on"))
         },
         "the follow-up's reply",
     )
     .await;
-    assert_eq!(mailbox(), ["/compact keep the plan", "go on"]);
+    assert_eq!(mailbox()[0], "/compact keep the plan");
+    assert!(mailbox()[1].starts_with("go on\n\n<system-reminder>"), "{:?}", mailbox());
     let entries = entries(&core);
     assert_eq!(entries.len(), 5, "{entries:#?}");
     let boundaries: Vec<String> = entries
@@ -1019,7 +1026,7 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
         wait_for(|| !core.sessions.turn_in_flight(CHAT), "run settles").await;
         requests.lock().unwrap().last().unwrap().prompt.clone()
     };
-    let nudged = "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call delegate_task and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went.\n</system-reminder>";
+    let nudged = "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call create_chat and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went.\n</system-reminder>";
     assert_eq!(
         send("msg-2").await,
         nudged,

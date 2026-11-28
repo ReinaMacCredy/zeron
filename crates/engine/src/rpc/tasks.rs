@@ -117,7 +117,7 @@ fn lead_brief(task_id: Option<&str>, lead: Lead, reads: bool) -> String {
     }
     if lead.attach {
         lines.push(
-            "When a thread you already started with delegate_task does a step's work, set that step's threadId to the thread's id so the thread runs the step.",
+            "When a thread you already started with create_chat does a step's work, set that step's threadId to the thread's id so the thread runs the step.",
         );
     }
     if lead.approve_plan {
@@ -126,17 +126,17 @@ fn lead_brief(task_id: Option<&str>, lead: Lead, reads: bool) -> String {
         );
     }
     lines.push(if lead.attach {
-        "Do a step yourself, or with your own sub-agents, then mark it done with the plan tool, action \"step\". Run a step on its own thread with delegate_task only when it needs one: task set to what the step must do, stepId set to the step's id."
+        "Do a step yourself, or with your own sub-agents, then mark it done with the plan tool, action \"step\". Run a step on its own thread with create_chat only when it needs one: prompt set to what the step must do, stepId set to the step's id."
     } else {
-        "Run each step on its own thread with delegate_task: task set to what the step must do, stepId set to the step's id. Steps that do not depend on each other can run at the same time."
+        "Run each step on its own thread with create_chat: prompt set to what the step must do, stepId set to the step's id. Steps that do not depend on each other can run at the same time."
     });
     lines.push(if lead.same_agents {
-        "Run every step on your own harness and model: do not pass target or profile to delegate_task."
+        "Run every step on your own harness and model: do not pass target or profile to create_chat."
     } else {
         "Give each step a role (worker, validator, research, design or general). Choose each step's model and effort from the notes in orchestrator_capabilities, the cheapest that is enough, and write it as the step's target in the plan, with a one-line reason in its notes; a step with no target runs on its role's route in Settings > Routing."
     });
     lines.push(
-        "Zeron messages you when a step's thread finishes a turn or fails. Read the thread with read_thread, then mark the step done or skipped with the plan tool, action \"step\", send the thread a fix with send_message_to_thread, or start the step over with delegate_task and the same stepId. When a step fails, first make sure it can verify its own work, then raise its effort one level, then move it to the next model up at a lower effort.",
+        "Zeron messages you when a step's thread finishes a turn or fails. Read the thread with read_thread, then mark the step done or skipped with the plan tool, action \"step\", send the thread a fix with send_message_to_thread, or start the step over with create_chat and the same stepId. When a step fails, first make sure it can verify its own work, then raise its effort one level, then move it to the next model up at a lower effort.",
     );
     lines.push(if task_id.is_some() {
         "When every step is done, check the whole result, tell the person what was built, and mark the task completed with the tasks tool, action \"update\", completed true."
