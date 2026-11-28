@@ -2457,11 +2457,19 @@ impl ThreadTools {
         Ok(json!({ "taskId": task.task.task_id, "chatId": child, "status": "cancelled" }))
     }
 
+    async fn manages(&self, thread_id: &str) -> Result<bool, String> {
+        let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
+        Ok(takeover["holder"] == self.chat_id && listed(&takeover, "managed", thread_id))
+    }
+
     async fn ensure_within_reach(&self, chat: &Chat, args: &Value) -> Result<(), String> {
         if args["peer"] == true || self.delegation == Delegation::Off {
             return Ok(());
         }
-        if chat.id == self.chat_id || chat.is_child_of(&self.chat_id) {
+        if chat.id == self.chat_id
+            || chat.is_child_of(&self.chat_id)
+            || self.manages(&chat.id).await?
+        {
             return Ok(());
         }
         if self.delegation == Delegation::Child {
@@ -2534,8 +2542,7 @@ impl ThreadTools {
             .config
             .as_ref()
             .map_or(AccessMode::Supervised, |config| config.access);
-        let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
-        let managing = takeover["holder"] == self.chat_id && listed(&takeover, "managed", thread_id);
+        let managing = self.manages(thread_id).await?;
         if managing && for_run {
             return Err(
                 "under a takeover an approval covers one action; scope run is the person's to give"
@@ -8887,6 +8894,20 @@ mod tests {
             .unwrap_err();
         assert!(back.contains("goes back to it by itself"), "{back}");
         assert_eq!(queued_commands(&rig.calls).len(), 3);
+        let mut held = fixture();
+        held.takeover = json!({ "holder": "a", "managed": ["c"], "person": ["e"], "tabs": null, "closeTabs": [] });
+        let holder = ThreadTools::new(memory_client(Arc::new(held)), "a")
+            .with_run_secret(None)
+            .with_delegation(Delegation::Parent);
+        holder
+            .interrupt_thread(&json!({ "threadId": "c" }))
+            .await
+            .unwrap();
+        let theirs = holder
+            .interrupt_thread(&json!({ "threadId": "e" }))
+            .await
+            .unwrap_err();
+        assert!(theirs.contains("isn't your child chat"), "{theirs}");
     }
 
     #[tokio::test]
