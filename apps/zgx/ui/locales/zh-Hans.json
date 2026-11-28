@@ -898,7 +898,8 @@
       "attached_image": "已附加图片",
       "attached_file": "已附加文件",
       "attached_images": "已附加 {n} 张图片",
-      "attached_files": "已附加 {n} 个文件"
+      "attached_files": "已附加 {n} 个文件",
+      "count": "{n} 条提示"
     },
     "transcript": {
       "copy_message": "拷贝消息",

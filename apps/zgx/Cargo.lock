@@ -7715,6 +7715,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "block",
+ "block2 0.6.2",
  "chrono",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
@@ -7736,6 +7737,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-video-toolbox",
+ "objc2-web-kit",
  "open",
  "png 0.18.1",
  "resvg",
