@@ -5,7 +5,8 @@
 -- device paths are refused: those stay what the reply wrote (their alt
 -- text). The engine reads each from strictly inside the chat's folder,
 -- never through a link (`files.chat_image`), and it is kept here as a file
--- named by its bytes.
+-- named by its bytes. A whole path outside that folder, in a chat on this
+-- Mac, is drawn from the disk as it is, as a sent picture is.
 --
 -- What each picture is (coming, shown, couldn't be read) is kept by chat
 -- and path in state that outlives the view: a reload, a chat opened again,
@@ -121,8 +122,8 @@ export type Read = (target: { chat: string, device: string? }, path: string) -> 
 
 -- Pictures of the chat `session()` says is open: `path_of` says where on
 -- its device a `src` is (nil: not one to draw), `read` reads one, and
--- `here_ok` says a chat on this device needs no read (the path is here).
-local function provider(session: () -> Session?, read: Read, path_of: (src: string, s: Session) -> string?, here_ok: boolean): Pictures
+-- `here_ok` says a path of a chat on this device needs no read (the path is here).
+local function provider(session: () -> Session?, read: Read, path_of: (src: string, s: Session) -> string?, here_ok: (path: string, s: Session) -> boolean): Pictures
 	local function find(src: string): (Session?, string?)
 		local s = session()
 		if not s or not s.id then
@@ -130,15 +131,14 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 		end
 		return s, path_of(src, s)
 	end
-	-- (On this device: the path is the picture.)
-	local function local_to(s: Session): boolean
-		local here = (s :: any).here
-		return here_ok and (s.device == nil or s.device == "" or s.device == here)
-	end
 	-- (On this Mac, the chat: its paths are files here.)
 	local function on_this_mac(s: Session): boolean
-		local here = (s :: any).here
+		local here = (s :: any).here or (require :: any)("@account/sessions").here:peek()
 		return s.device == nil or s.device == "" or s.device == here
+	end
+	-- (On this device: the path is the picture.)
+	local function local_to(s: Session, path: string): boolean
+		return here_ok(path, s) and on_this_mac(s)
 	end
 	return {
 		resolve = function(src: string): Picture?
@@ -147,7 +147,7 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 				return nil
 			end
 			local here = on_this_mac(s)
-			if local_to(s) then
+			if local_to(s, path) then
 				return { state = "ready", src = path, path = path, here = true }
 			end
 			local p = PICTURES:get()[key_of(s, path)]
@@ -161,7 +161,7 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 		end,
 		fetch = function(src: string)
 			local s, path = find(src)
-			if not s or not path or local_to(s) then
+			if not s or not path or local_to(s, path) then
 				return
 			end
 			local key = key_of(s, path)
@@ -219,7 +219,11 @@ end
 function M.for_session(session: () -> Session?, read: Read?): Pictures
 	return provider(session, read or M.read, function(src: string, s: Session): string?
 		return M.path(src, s.cwd)
-	end, false)
+	end, function(path: string, s: Session): boolean
+		local folder = if s.cwd then (string.gsub(s.cwd, "[\\/]+$", "")) else nil
+		local inside = folder ~= nil and string.sub(path, 1, #folder) == folder and string.find(string.sub(path, #folder + 1, #folder + 1), "[\\/]") ~= nil
+		return M.whole(path) and not inside
+	end)
 end
 
 -- How a sent picture is read from the chat's device: the host's action.
@@ -236,7 +240,9 @@ function M.for_attachments(session: () -> Session?, read: Read?): Pictures
 	-- a path of its own there.)
 	return provider(session, read or M.read_attachment, function(src: string, _s: Session): string?
 		return if src ~= "" then src else nil
-	end, true)
+	end, function(): boolean
+		return true
+	end)
 end
 
 -- Forgets every picture (a test's fresh start).
