@@ -1118,6 +1118,11 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+            // Who looks after this device's threads is its person's to say, here.
+            | methods::SET_TAKEOVER
+            | methods::CLOSE_TAKEOVER_TABS
+            | methods::REPORT_TABS
+            | methods::REPORT_PERSON_TYPING
     )
 }
 
