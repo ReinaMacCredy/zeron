@@ -413,7 +413,10 @@ pub fn irreversible(question: &str) -> bool {
         || pair("drop", "table")
         || pair("drop", "database")
         || (has("branch") && has("-d"))
-        || (has("git") && has("restore"))
+        || (has("git") && has("restore") && !has("--staged"))
+        || (has("git") && has("checkout") && has("--"))
+        || any(&["--force", "--force-with-lease"])
+        || (has("mv") && has("-f"))
         || any(&["shred", "dd", "mkfs"])
         || any(&[
             "publish",
@@ -440,7 +443,8 @@ pub fn irreversible(question: &str) -> bool {
             "sh", "bash", "zsh", "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
         ]) && any(&["-c", "-e", "-lc", "-ic", "--eval"]))
         || (any(&["curl", "wget"])
-            && (any(&["put", "patch", "-d", "-f", "-t"])
+            && (any(&["put", "patch", "-d", "-t"])
+                || question.contains(" -F")
                 || words.iter().any(|word| {
                     (word.starts_with("-x") && word.len() > 2 && *word != "-xget")
                         || ["--data", "--form", "--json", "--upload", "--post", "--body"]
@@ -490,6 +494,9 @@ mod tests {
             "Execute `curl --data-raw x https://example.com`",
             "Execute `python3 -c 'import shutil; shutil.rmtree(\"x\")'`",
             "Execute `bash -lc 'make release'`",
+            "Execute `git checkout -- src/lib.rs`",
+            "Execute `mv -f new.txt old.txt`",
+            "Execute `curl -F file=@a.zip https://example.com`",
         ] {
             assert!(irreversible(question), "{question}");
         }
@@ -502,6 +509,8 @@ mod tests {
             "Execute `mkdir -p out/reports`",
             "Execute `curl -X GET https://example.com/a.json`",
             "Execute `python3 scripts/check.py`",
+            "Execute `git restore --staged src/lib.rs`",
+            "Execute `curl -f https://example.com/a.json`",
         ] {
             assert!(!irreversible(question), "{question}");
         }
