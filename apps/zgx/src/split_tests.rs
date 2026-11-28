@@ -1907,9 +1907,9 @@ fn zeron_v2_closed_sidebar_has_no_sliver_on_new_chat() {
     app.frames(30);
     assert!(app.host.run_command("fixture.wallpaper"));
     app.frames(30);
-    // Open in v2: flush against the window's left edge (no 5pt card gap).
+    // Open in v2: flush against the fork's rail (no 5pt card gap).
     let drag = app.bounds("#sidebar-drag");
-    assert!(near(drag.x, 0.), "v2's open sidebar must sit flush at x=0: {drag:?}");
+    assert!(near(drag.x, RAIL), "v2's open sidebar must sit flush against the rail: {drag:?}");
 
     // Close the sidebar on the new-chat page: zero-width sidebar, full-width page and wallpaper.
     assert!(app.host.run_command("shell.toggle_sidebar"));
@@ -1918,7 +1918,7 @@ fn zeron_v2_closed_sidebar_has_no_sliver_on_new_chat() {
     let page = app.bounds("#shell-page");
     let art = app.bounds("#wallpaper-layer");
     assert!(near(side.width, 0.), "v2's closed sidebar must take 0 width, not a 5pt sliver: {side:?}");
-    assert!(near(page.x, 0.) && near(page.width, W), "v2's new-chat page must fill x=0..{W}: {page:?}");
+    assert!(near(page.x, RAIL) && near(page.width, W - RAIL), "v2's new-chat page must fill the room beside the rail: {page:?}");
     assert!(near(art.x, 0.) && near(art.width, W), "v2's wallpaper must fill x=0..{W}: {art:?}");
 
     // Resizing the window wider and narrower while collapsed keeps the wallpaper edge-to-edge.
@@ -1927,7 +1927,7 @@ fn zeron_v2_closed_sidebar_has_no_sliver_on_new_chat() {
         app.frames(20);
         let page = app.bounds("#shell-page");
         let art = app.bounds("#wallpaper-layer");
-        assert!(near(page.x, 0.) && near(page.width, w), "resized to {w}: page {page:?}");
+        assert!(near(page.x, RAIL) && near(page.width, w - RAIL), "resized to {w}: page {page:?}");
         assert!(near(art.x, 0.) && near(art.width, w), "resized to {w}: wallpaper {art:?}");
     }
 
@@ -1938,7 +1938,7 @@ fn zeron_v2_closed_sidebar_has_no_sliver_on_new_chat() {
     assert!(near(app.bounds("#shell-sidebar").width, 0.), "v3's closed sidebar stays 0 wide");
     assert!(app.host.run_command("shell.toggle_sidebar"));
     app.frames(60);
-    assert!(near(app.bounds("#sidebar-drag").x, 5.), "v3's reopened sidebar card keeps its 5pt gap");
+    assert!(near(app.bounds("#sidebar-drag").x, RAIL + 5.), "v3's reopened sidebar card keeps its 5pt gap");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
