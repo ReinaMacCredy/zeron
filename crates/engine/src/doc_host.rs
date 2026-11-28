@@ -50,6 +50,9 @@ use crate::{EngineError, Terminals, new_id, now_ms};
 mod delegation;
 #[path = "doc_host_steps.rs"]
 mod steps;
+#[path = "doc_host_takeover.rs"]
+mod takeover_host;
+pub use takeover_host::SettleDays;
 pub use delegation::{DelegateTaskParams, ProfileParams, ResolveFindingsParams, TaskView};
 
 /// Debounce window for local snapshot saves after a doc change.
@@ -319,6 +322,7 @@ struct DocHostInner {
     repos: OnceLock<crate::repos::Repos>,
     project_action_runtime: OnceLock<(ProjectActionsStore, Terminals)>,
     thread_watches: OnceLock<crate::thread_watches::ThreadWatches>,
+    takeover: OnceLock<(crate::takeover::Takeover, SettleDays)>,
     /// Cancels every worker spawned through `spawn_worker` — the loops'
     /// own exit conditions (weak handle death, closed channels) don't cover
     /// runtime replacement, where Edge-capable tasks must stop doing
@@ -1604,6 +1608,7 @@ impl DocHost {
                 repos: OnceLock::new(),
                 project_action_runtime: OnceLock::new(),
                 thread_watches: OnceLock::new(),
+                takeover: OnceLock::new(),
                 shutdown: CancellationToken::new(),
                 edge_disconnected: AtomicBool::new(false),
                 sync_kick: Arc::new(tokio::sync::Notify::new()),

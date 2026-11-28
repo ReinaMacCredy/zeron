@@ -4816,9 +4816,20 @@ impl SessionsEngine {
         questions: Vec<UserInputQuestion>,
         wait: std::time::Duration,
     ) -> Result<Option<Vec<UserInputAnswer>>, String> {
+        self.ask_user_as(chat_id, run_secret, new_id(), questions, wait)
+            .await
+    }
+
+    pub async fn ask_user_as(
+        &self,
+        chat_id: &str,
+        run_secret: &str,
+        request_id: String,
+        questions: Vec<UserInputQuestion>,
+        wait: std::time::Duration,
+    ) -> Result<Option<Vec<UserInputAnswer>>, String> {
         self.computer_run(chat_id, run_secret)
             .ok_or_else(|| "This chat has no live run to ask in.".to_owned())?;
-        let request_id = new_id();
         let answers = self.raise_input(chat_id, &request_id, questions)?;
         match tokio::time::timeout(wait, answers).await {
             Ok(answers) => Ok(Some(answers.unwrap_or_default())),

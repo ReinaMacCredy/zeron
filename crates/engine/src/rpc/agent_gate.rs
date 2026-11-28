@@ -72,6 +72,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::CREATE_THREAD => "create_thread",
         methods::SEND_THREAD_MESSAGE | methods::QUEUE_MESSAGE => "send_message_to_thread",
         methods::SET_THREAD_WATCHES => "watch_threads",
+        methods::SET_TAKEOVER | methods::CLOSE_TAKEOVER_TABS => "takeover",
         methods::GET_THREAD_SUMMARY | methods::READ_TOOL_OUTPUT => "read_thread",
         methods::DELEGATE_TASK => "create_chat",
         methods::TASK_STATUS => "task_status",
@@ -417,7 +418,30 @@ impl EngineRpc {
                                 .any(|l| l.as_str().is_some_and(|l| l.trim().eq_ignore_ascii_case("yes")))
                         });
                         let full = ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess);
-                        if (approves || for_run) && !full {
+                        let managing = calling
+                            .as_ref()
+                            .is_some_and(|c| self.doc_host.managed_by(&target_id).as_deref() == Some(c.id.as_str()));
+                        if managing {
+                            if for_run {
+                                return Err(refused(
+                                    "Under a takeover an approval covers one action: letting a run do the same kind without asking is the person's to give",
+                                ));
+                            }
+                            let undoable = !approves
+                                || command["requestId"].as_str().is_some_and(|request| {
+                                    self.doc_host
+                                        .pending_questions(&target_id, request)
+                                        .unwrap_or_default()
+                                        .iter()
+                                        .filter(|q| q.approval)
+                                        .all(|q| !crate::takeover::irreversible(&q.question))
+                                });
+                            if !undoable {
+                                return Err(refused(
+                                    "That approval pushes, merges, deletes or sends something out, which cannot be undone: it is the person's to give. Put it to them with ask_user and forThread (threadId, requestId); their answer goes to the thread itself",
+                                ));
+                            }
+                        } else if (approves || for_run) && !full {
                             return Err(refused(
                                 "This chat isn't in full access, so it can't approve what another chat asks: tell the person, who answers it in that chat",
                             ));

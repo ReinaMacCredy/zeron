@@ -4720,6 +4720,11 @@
       "pin": "Pin tab",
       "unpin": "Unpin tab",
       "new_session": "New session",
+      "takeover": {
+        "count": "{n, plural, one {# managed thread} other {# managed threads}}",
+        "heading": "Managed threads",
+        "release": "Hand back"
+      },
       "tree": {
         "ahead": "{n, plural, one {# commit not in {base}} other {# commits not in {base}}}",
         "merged": "{dirty, plural, =0 {In {base}} one {In {base}, # uncommitted file} other {In {base}, # uncommitted files}}",

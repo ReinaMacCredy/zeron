@@ -189,6 +189,7 @@ export type Name =
 	| "lucide-eye"
 	| "lucide-eye-off"
 	| "branch-chat"
+	| "zeron-logo"
 
 -- `name` may be a function: the icon follows it (a checkout's folder or
 -- worktree).

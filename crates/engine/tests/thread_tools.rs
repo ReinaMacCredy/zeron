@@ -4243,6 +4243,112 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
 }
 
 #[tokio::test]
+async fn a_takeover_wakes_its_holder_for_its_threads_and_leaves_the_persons_alone() {
+    let rig = asking_rig(false);
+    for peer in ["managed", "kept"] {
+        rig.core
+            .workspace
+            .create_chat(peer, Some("space-tt"), None, None, None)
+            .expect("peer chat");
+    }
+    let host = &rig.core.doc_host;
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    let view = host.start_takeover("lead").expect("takeover");
+    assert_eq!(view.holder.as_deref(), Some("lead"));
+    assert_eq!(sorted(view.managed), ["kept", "managed"]);
+    let err = host
+        .start_takeover("managed")
+        .expect_err("one holder a device");
+    assert!(err.to_string().contains("thread lead"), "{err}");
+
+    queue_run(
+        &rig.core,
+        "kept",
+        "cmd-k",
+        "msg-k",
+        "please ask about the plan",
+    );
+    wait_for(
+        || pending_request(&rig.core, "kept").is_some(),
+        "the person's own question",
+    )
+    .await;
+    let view = host.takeover_view();
+    assert_eq!(view.person, ["kept"]);
+    assert_eq!(view.managed, ["managed"]);
+
+    host.queue_thread_message("managed", Some("lead"), "carry on")
+        .await
+        .unwrap();
+    wait_for(
+        || !prompts_with(&rig, "carry on").is_empty() && idle(&rig.core, "managed"),
+        "the nudged turn",
+    )
+    .await;
+    assert_eq!(host.takeover_view().managed, ["managed"]);
+
+    host.queue_thread_message("managed", None, "please ask about the plan")
+        .await
+        .unwrap();
+    wait_for(
+        || !prompts_with(&rig, "is waiting for input").is_empty(),
+        "the holder's wake",
+    )
+    .await;
+    let wakes = prompts_with(&rig, "is waiting for input");
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert!(
+        wakes[0].starts_with("Managed thread managed ("),
+        "{}",
+        wakes[0]
+    );
+    assert!(wakes[0].contains("forThread"), "{}", wakes[0]);
+
+    let client = Arc::new(zeron_rpc::memory_client(rig.core.rpc_service()));
+    let tabs = |open: &[&str]| serde_json::json!({ "open": open, "pinned": ["kept"], "viewing": [] });
+    client
+        .call(zeron_rpc::methods::REPORT_TABS, tabs(&["managed", "kept"]))
+        .await
+        .unwrap();
+    let mut views = client
+        .subscribe(zeron_rpc::methods::WATCH_TAKEOVER, serde_json::json!({}))
+        .await
+        .unwrap();
+    let app = tokio::spawn({
+        let client = client.clone();
+        async move {
+            while let Some(view) = views.recv().await {
+                if view["closeTabs"] == serde_json::json!(["managed"]) {
+                    client
+                        .call(zeron_rpc::methods::REPORT_TABS, tabs(&["kept"]))
+                        .await
+                        .unwrap();
+                    return;
+                }
+            }
+        }
+    });
+    let ids = ["managed", "kept", "ghost"].map(String::from);
+    let (closed, kept) = host.close_takeover_tabs("lead", &ids).await.unwrap();
+    app.await.unwrap();
+    assert_eq!(closed, ["managed"]);
+    assert_eq!(
+        kept,
+        [
+            ("kept".to_string(), "the person is working in it"),
+            ("ghost".to_string(), "it is not a thread you look after"),
+        ]
+    );
+
+    assert!(host.release_takeover(Some("managed")).is_err());
+    assert_eq!(host.release_takeover(None).unwrap().holder, None);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_input_wake_answered_before_the_owner_reads_it_is_dropped() {
     let rig = asking_rig(true);
     queue_run(

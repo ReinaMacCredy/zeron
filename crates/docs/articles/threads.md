@@ -47,6 +47,19 @@ In the transcript, the message is not one of your bubbles. It starts with a row 
 
 `respond_to_input` answers the question or permission request another chat is stopped on. It grants a tool approval only when the answering chat runs at **Full access**; otherwise the agent asks you or leaves it to you. Computer use consent is always yours to give, and an agent never answers its own chat's question. You see the same question in the asking chat, and if you answer first, the agent finds nothing left to answer. See [When an agent asks](zeron://docs/agent-questions).
 
+## Hand all your threads to one chat
+
+Tell a chat to take over your threads ("take over all my threads") and its agent calls `takeover`. That chat then looks after every other chat on this Mac, in every project, ones you open later included. It leaves alone the tasks another chat delegated, and any chat you are working in: a chat is yours from the first character you type there until 10 minutes after you last typed or sent, and a tab with an unsent draft never folds.
+
+While it holds the takeover, Zeron wakes that chat at once when a thread asks a question or needs an approval, and with one message for the rest (a turn ended, a thread failed, a thread came into its care). It then:
+
+- answers what follows from the thread's own task, and puts everything else to you in its own chat, quoting the thread's question word for word with its options. Your answer there goes to the thread that asked.
+- approves, one action at a time, what can be undone. An approval that pushes, merges, deletes or sends something out is always yours, whatever access the chat runs at.
+- sends a thread that stopped short back to its own goal, never to new work, and tells you after three nudges without progress.
+- settles a thread that is truly done and closes its tab. It never archives a chat, and never closes a pinned tab or the one you are looking at.
+
+On the tab bar, the tabs it manages fold into small tiles inside one thin outline, and the Zeron logo at the end of the bar shows how many threads it manages. Click the logo for the list and **Hand back**. One chat holds the takeover at a time. It lasts across restarts, and ends when you say to hand the threads back, press **Hand back**, or archive that chat. Stop in that chat only stops its running turn.
+
 ## Stop, rename, archive and settle
 
 - `interrupt_thread` stops another chat's running turn, as its stop button does. An agent never stops its own chat this way.

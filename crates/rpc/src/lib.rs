@@ -173,6 +173,12 @@ pub mod methods {
     /// Change the threads `chatId`'s agent is woken for when they block on
     /// input. `{chatId, add?, remove?}` → `{watching: [chatId]}`.
     pub const SET_THREAD_WATCHES: &str = "SetThreadWatches";
+    pub const SET_TAKEOVER: &str = "SetTakeover";
+    pub const GET_TAKEOVER: &str = "GetTakeover";
+    pub const WATCH_TAKEOVER: &str = "WatchTakeover";
+    pub const CLOSE_TAKEOVER_TABS: &str = "CloseTakeoverTabs";
+    pub const REPORT_TABS: &str = "ReportTabs";
+    pub const REPORT_PERSON_TYPING: &str = "ReportPersonTyping";
     // Delegated child tasks (d67-d70), IPC-only like the thread tools.
     /// `DelegateTaskParams` → `TaskView`. Failures read `"<code>: <message>"`.
     pub const DELEGATE_TASK: &str = "DelegateTask";
@@ -1248,6 +1254,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
         methods::ASK_USER
             | methods::BIND_RUN
             | methods::CANCEL_COMPUTER_ACTION
+            | methods::CLOSE_TAKEOVER_TABS
             | methods::COMPUTER_ACTION
             | methods::CREATE_THREAD
             | methods::DELEGATE_TASK
@@ -1260,6 +1267,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::GET_COMPUTER_CATALOG
             | methods::GET_DELEGATION_SETTINGS
             | methods::GET_SIDEBAR_SETTINGS
+            | methods::GET_TAKEOVER
             | methods::GET_THREAD_SUMMARY
             | methods::GET_TOOL_SETTINGS
             | methods::HTML_PREVIEW
@@ -1279,6 +1287,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::RESOLVE_REVIEW_FINDINGS
             | methods::SEND_TERMINAL_INPUT
             | methods::SEND_THREAD_MESSAGE
+            | methods::SET_TAKEOVER
             | methods::SET_THREAD_WATCHES
             | methods::START_REVIEW
             | methods::TAKE_THREAD_MESSAGES

@@ -19,6 +19,8 @@ local chat_shared = require("@app/screens/chat/shared")
 local AgentFan = require("@ds/agent_fan")
 local bots = require("@app/screens/bots/store")
 local Pills = require("@app/screens/chat/pills")
+local Menu = require("@ds/menu")
+local takeover = require("@app/screens/shell/takeover")
 require("@app/screens/shell/tab_rules")
 
 local M = {}
@@ -223,8 +225,51 @@ end
 local function parts_of(key: string): number
 	return if new_in(key) then #splits.panes(key) else 1
 end
+local function managed(key: string): boolean
+	if takeover.holder:get() == nil then
+		return false
+	end
+	local set = takeover.managed:get()
+	local panes = splits.panes(key)
+	for _, id in panes do
+		if not set[id] then
+			return false
+		end
+	end
+	return #panes > 0
+end
+local function folded(key: string): boolean
+	if not managed(key) or splits.is_pinned(key) or key == splits.current_key() then
+		return false
+	end
+	for _, id in splits.panes(key) do
+		if takeover.has_draft(id) then
+			return false
+		end
+	end
+	return true
+end
 local function width_of(key: string): number
-	return if splits.is_pinned(key) then PIN_W else tab_w:get() * parts_of(key)
+	return if splits.is_pinned(key) or folded(key) then PIN_W else tab_w:get() * parts_of(key)
+end
+local function joined(key: string, step: number): boolean
+	local list = shown:get()
+	local at = table.find(list, key)
+	local next_key = if at then list[at + step] else nil
+	return next_key ~= nil and folded(key) and folded(next_key)
+end
+local function outline_box(props: { [any]: any }): Node
+	props.absolute = true
+	props.top = 0
+	props.h = TAB_H
+	props.left = props.left or 0
+	props.right = props.right or 0
+	props.pointer_events = "none"
+	props.border = 1
+	props.border_color = function(): string
+		return frame.row_token("outline")
+	end
+	return ui.div(props)
 end
 
 -- A tab's panes, as many as show (`STACK`), the one focused last first: the ones
@@ -653,6 +698,13 @@ local function lead(id: string, hovered: any): Node
 		if #stack_of(id) >= 2 then
 			return "stack"
 		end
+		local c = chat()
+		if takeover.holder:get() == face(id) then
+			if c and (c.status == "working" or c.status == "connecting") then
+				return c.status
+			end
+			return if hovered:get() then "grip" else "holder"
+		end
 		if #agents_of(id) > 0 then
 			if not own_of(id) then
 				return "agents"
@@ -661,7 +713,6 @@ local function lead(id: string, hovered: any): Node
 			end
 			return if hovered:get() then "grip" else "own"
 		end
-		local c = chat()
 		if c and (c.status == "working" or c.status == "connecting") then
 			return c.status
 		end
@@ -677,6 +728,8 @@ local function lead(id: string, hovered: any): Node
 			return ui.div { color = "$text.secondary", ds.Icon { name = "drag-handle", size = 14 } }
 		elseif which == "mark" then
 			return own_mark(id)
+		elseif which == "holder" then
+			return ui.div { id = `session-tab-{id}-holder`, ds.Icon { name = "zeron-logo", size = MARK } }
 		end
 		return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
 	end, {
@@ -687,7 +740,7 @@ local function lead(id: string, hovered: any): Node
 			if n >= 2 then
 				return TILE + FAN[math.clamp(n, 1, STACK)].x
 			end
-			if #agents_of(id) == 0 then
+			if #agents_of(id) == 0 or takeover.holder:get() == face(id) then
 				return 16
 			end
 			local own = own_of(id)
@@ -1130,7 +1183,21 @@ local function unpin_button(id: string): Node
 	}
 end
 
-local function tile_face(id: string, hovered: any): Node
+local function tile_marks(id: string): Node
+	if #splits.panes(id) < 2 then
+		return own_mark(id, PIN_MARK)
+	end
+	local marks: { [any]: any } = { gap = ui.raw(2, "a folded split's marks"), items = "center" }
+	for at = 1, 2 do
+		table.insert(marks, chat_mark(function(): any
+			local pane = stack_of(id)[at]
+			return if pane then own(chat_of(pane)) else nil
+		end, MARK))
+	end
+	return ui.row(marks)
+end
+
+local function tile_face(id: string, hovered: any, unpins: () -> boolean): Node
 	return ui.row {
 		id = `session-tab-{id}-tile`,
 		absolute = true,
@@ -1142,9 +1209,21 @@ local function tile_face(id: string, hovered: any): Node
 		justify = "center",
 		ui.presence(function(): string
 			local state = tab_state(id)
-			return if state == "waiting" then "working" else state or ""
-		end, function(which: string): Node
+			local which = if state == "waiting" then "working" else state or ""
+			if which ~= "" and which ~= "working" and which ~= "connecting" and not unpins() and #splits.panes(id) < 2 then
+				return `{which}|mark`
+			end
+			return which
+		end, function(key: string): Node
+			local which = string.match(key, "^[^|]*") or ""
 			local kind = which :: status.Kind
+			local beside = which ~= key
+			local shown = if which == "" then tile_marks(id)
+				elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = if beside then ui.raw(12, "a status beside a folded tile's mark") else PIN_MARK }
+				else status.StatusDot { kind = kind, size = 6 }
+			if beside then
+				shown = ui.row { gap = ui.raw(2, "a folded split's marks"), items = "center", own_mark(id, MARK), shown }
+			end
 			return ui.row {
 				id = if which == "" then nil else `session-tab-{id}-state`,
 				label = if which == "" then nil else function(): string
@@ -1157,9 +1236,7 @@ local function tile_face(id: string, hovered: any): Node
 				bottom = 0,
 				items = "center",
 				justify = "center",
-				if which == "" then own_mark(id, PIN_MARK)
-				elseif status.KINDS[kind].glyph then status.StatusIcon { kind = kind, size = PIN_MARK }
-				else status.StatusDot { kind = kind, size = 6 },
+				shown,
 			}
 		end, {
 			absolute = true,
@@ -1171,7 +1248,7 @@ local function tile_face(id: string, hovered: any): Node
 			exit = motion.transition { opacity = 0, scale = 0.6, duration = 200 },
 		}),
 		ui.show(function(): boolean
-			return hovered:get()
+			return hovered:get() and unpins()
 		end, ui.div { absolute = true, right = ui.raw(-4, "past the tile's corner"), top = ui.raw(-4, "past the tile's corner"), unpin_button(id) }),
 	}
 end
@@ -1323,18 +1400,22 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 	local function pinned(): boolean
 		return splits.is_pinned(id)
 	end
-	local pin_t = ui.use_state(fold_at[id] or (if table.find(splits.pinned:peek(), id) then 1 else 0))
+	local pin_t = ui.use_state(fold_at[id] or (if table.find(splits.pinned:peek(), id) or folded(id) then 1 else 0))
 	ui.effect(function()
 		fold_at[id] = pin_t:get()
 	end)
-	local folding: any, folded = nil, pin_t:peek() == 1
+	local as_pin = ui.use_state(table.find(splits.pinned:peek(), id) ~= nil)
+	local folding: any, tiled = nil, pin_t:peek() == 1
 	local wide = tab_w:peek() * parts_of(id)
 	ui.effect(function()
-		local on = pinned()
-		if on == folded then
+		local on = pinned() or folded(id)
+		if on and as_pin:peek() ~= pinned() then
+			as_pin:set(pinned())
+		end
+		if on == tiled then
 			return
 		end
-		folded = on
+		tiled = on
 		wide = tab_w:peek() * parts_of(id)
 		if folding then
 			folding:cancel()
@@ -1356,7 +1437,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			if riding() then
 				return slot_w:get()
 			end
-			return fold(if pinned() then wide else tab_w:get() * parts_of(id), PIN_W)
+			return fold(if pinned() or folded(id) then wide else tab_w:get() * parts_of(id), PIN_W)
 		end,
 		opacity = function(): number
 			return if riding() then 0 else 1
@@ -1379,7 +1460,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		end,
 		on_drag = function(): any
 			local on = table.find(splits.pinned:peek(), id) ~= nil
-			local w = if on then PIN_W else tab_w:peek() * parts_of(id)
+			local w = width_of(id)
 			local list = shown:peek()
 			local el = own:peek()
 			local r = if el then ui.window_rect(el) else nil
@@ -1454,7 +1535,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 	}, active, function(): boolean
 		return hovered:get() or held:get()
 	end, function(): number
-		return pin_t:get()
+		return if as_pin:get() then pin_t:get() else 0
 	end)
 	-- (Its slot closes to nothing: no padding left holding it open.)
 	row.pl = function(): any
@@ -1494,7 +1575,9 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		opacity = function(): number
 			return math.clamp(pin_t:get() * 2 - 1, 0, 1)
 		end,
-		tile_face(id, hovered),
+		tile_face(id, hovered, function(): boolean
+			return as_pin:get()
+		end),
 	}))
 	return ContextMenu {
 		label = ui.t("panel.tab.actions"),
@@ -1506,6 +1589,32 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		ui.row(props.motion.apply(row, id, function(): number
 			return width_of(id)
 		end)),
+		ui.show(function(): boolean
+			return managed(id) and (folded(id) or splits.is_pinned(id)) and drag:get() == nil and selected_key() ~= id
+		end, outline_box {
+			id = `session-tab-{id}-outline`,
+			left = function(): number
+				return if joined(id, -1) then -TAB_GAP / 2 else 0
+			end,
+			right = function(): number
+				return if joined(id, 1) then -TAB_GAP / 2 else 0
+			end,
+			border_sides = function(): { number }
+				return { 1, if joined(id, 1) then 0 else 1, 1, if joined(id, -1) then 0 else 1 }
+			end,
+			rounded_tl = function(): number
+				return if joined(id, -1) then 0 else TAB_RADIUS
+			end,
+			rounded_bl = function(): number
+				return if joined(id, -1) then 0 else TAB_RADIUS
+			end,
+			rounded_tr = function(): number
+				return if joined(id, 1) then 0 else TAB_RADIUS
+			end,
+			rounded_br = function(): number
+				return if joined(id, 1) then 0 else TAB_RADIUS
+			end,
+		}),
 	}
 end)
 
@@ -1627,12 +1736,145 @@ local DraftTab = ui.component(function(props: { key: string }): Node
 	}
 end)
 
+local MANAGED_ROWS = 10
+
+local function asks(status: string?): boolean
+	return status == "input" or status == "approval"
+end
+
+local function managed_row(id: string, done: () -> ()): Node
+	local chat = splits.chat(id)
+	return Menu.Row {
+		id = `session-tabs-managed-{id}`,
+		lead = ui.presence(function(): string
+			local c = chat_of(id)
+			return if c and c.status then c.status else ""
+		end, function(which: string): Node
+			if which == "" then
+				return chat_mark(function(): any
+					return own(chat_of(id))
+				end)
+			end
+			return SessionRow.state(which :: any)
+		end, { shrink = 0, w = 16, h = 16, items = "center", justify = "center" }),
+		label = function(): string
+			local t = chat:get().title
+			return if t ~= "" then t else id
+		end,
+		on_click = function()
+			done()
+			route.open_session(id)
+		end,
+	}
+end
+
+local Managed = ui.component(function(): Node
+	local open = ui.use_state(false)
+	local hovered = ui.use_state(false)
+	local count = ui.computed(function(): number
+		return #(takeover.state:get().managed or {})
+	end)
+	local listed = ui.computed(function(): { string }
+		local list: { string } = table.clone(takeover.state:get().managed or {})
+		local live = rows:get()
+		local order: { [string]: number } = {}
+		for i, id in list do
+			order[id] = i
+		end
+		table.sort(list, function(a: string, b: string): boolean
+			local x, y = asks((live[a] or {}).status), asks((live[b] or {}).status)
+			if x ~= y then
+				return x
+			end
+			return order[a] < order[b]
+		end)
+		return list
+	end)
+	local function done()
+		open:set(false)
+	end
+	return ui.popover(Menu.panel {
+		open = open,
+		anchor = ui.row {
+			id = "session-tabs-takeover",
+			role = "button",
+			label = function(): string
+				return ui.t("shell.tabs.takeover.count", { n = count:get() }):get()
+			end,
+			expanded = function(): boolean
+				return open:get()
+			end,
+			h = TAB_H,
+			px = ui.raw(8, "a tab's start"),
+			gap = ui.raw(6, "Zeron's tab's gaps"),
+			items = "center",
+			rounded = TAB_RADIUS,
+			cursor = "pointer",
+			color = function(): string
+				return if open:get() then "$text.primary" else frame.strip_token("ink")
+			end,
+			bg = function(): string
+				return if hovered:get() or open:get() then frame.row_token("hover") else "#00000000"
+			end,
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_click = ui.toggle(open),
+			ds.Icon { name = "zeron-logo", size = MARK },
+			ui.text {
+				function(): string
+					return tostring(count:get())
+				end,
+				literal = true,
+				tabular = true,
+				text_size = TITLE_SIZE,
+			},
+		},
+		label = ui.t("shell.tabs.takeover.heading"),
+		placement = { side = "bottom", align = "end", offset = 6 },
+		w = "$zeron.menu.width",
+		Menu.List {
+			before = { Menu.Heading { ui.t("shell.tabs.takeover.heading"), first = true } },
+			h = function(): number
+				local lines: { string } = {}
+				for _ in listed:get() do
+					table.insert(lines, "row")
+				end
+				return Menu.list_height(lines, MANAGED_ROWS, (ui.theme.get("zeron.menu.row") :: number?) or 28)
+			end,
+			lines = ui.each(listed, function(id: string): Node
+				return managed_row(id, done)
+			end, {
+				key = function(id: string): string
+					return id
+				end,
+				direction = "column",
+				gap = "$zeron.list.gap",
+			}),
+		},
+		Menu.Rule(),
+		Menu.Group {
+			Menu.Row {
+				id = "session-tabs-hand-back",
+				label = ui.t("shell.tabs.takeover.release"),
+				on_click = function()
+					done()
+					takeover.release()
+				end,
+			},
+		},
+	})
+end)
+
 function M.Strip(props: { window_x: () -> number, start: () -> number, right: () -> number, card_right: () -> number, hidden: (() -> boolean)? }): Node
 	-- Each edge fades in full as soon as tabs run a little past it: a band only
 	-- as wide as the overflow (`fade_overflow`) is a hard edge while that's a
 	-- few points. Over the last few, as the end comes to rest, it goes.
 	local offset = ui.state("shell_session_tabs_offset", 0)
-	local view, content, pin_row = ui.ref(), ui.ref(), ui.ref()
+	local view, content, pin_row, ending = ui.ref(), ui.ref(), ui.ref(), ui.ref()
+	local function end_room(): number
+		return if takeover.holder:get() ~= nil then ending.width or 0 else 0
+	end
 	local function bands(): { number }
 		local at = offset:get()
 		local past = (content.width or 0) - (view.width or 0) - at
@@ -1654,15 +1896,19 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	ui.effect(function()
 		local room = view.width or 0
 		local list = rest:get()
-		local count = 0
+		local count, tiles = 0, 0
 		for _, key in list do
-			count += parts_of(key)
+			if folded(key) then
+				tiles += PIN_W
+			else
+				count += parts_of(key)
+			end
 		end
 		count = math.max(count, 1)
 		if drag:get() or room <= 0 then
 			return
 		end
-		local w = math.clamp((room - PAD * 2 - TAB_GAP * math.max(#list - 1, 0)) / count, TAB_MIN, TAB_MAX)
+		local w = math.clamp((room - PAD * 2 - tiles - TAB_GAP * math.max(#list - 1, 0)) / count, TAB_MIN, TAB_MAX)
 		if tab_w:peek() ~= w then
 			tab_w:set(w)
 		end
@@ -1706,7 +1952,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	ui.effect(function()
 		local key = carved:get()
 		local at = if key then table.find(rest:get(), key) else nil
-		local last = at ~= nil and at == slots()
+		local last = at ~= nil and at == slots() and takeover.holder:get() == nil
 		local l, r
 		if at then
 			-- (The first one's left edge reaches back past the notch's wall, the last one's right edge on past the other, which comes in to meet it: the card's raised corner and the tab are one.)
@@ -1733,7 +1979,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		local room = view.width or 0
 		local hidden = props.hidden ~= nil and props.hidden()
 		local a = wall()
-		local b = a + room
+		local b = a + room + end_room()
 		local n = slots()
 		if n > 0 then
 			b -= hug:get() * math.max(b - (a + slot_left(n) + slot_w_at(n) + PAD - offset:get()), 0)
@@ -1834,13 +2080,14 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 				return ui.div {}
 			end
 			local pinned = table.find(splits.pinned:peek(), id) ~= nil
+			local tiled = pinned or folded(id)
 			local rider: { [any]: any } = tab_box({
 				w = function(): number
 					local d = drag:get()
 					return if d then d.w else width_of(id)
 				end,
-				pl = if pinned then 0 else nil,
-				pr = if pinned then 0 else nil,
+				pl = if tiled then 0 else nil,
+				pr = if tiled then 0 else nil,
 				overflow = "visible",
 			}, always, function(): boolean
 				return false
@@ -1849,8 +2096,10 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 					return 1
 				end
 				else nil)
-			if pinned then
-				table.insert(rider, tile_face(id, rider_hover))
+			if tiled then
+				table.insert(rider, tile_face(id, rider_hover, function(): boolean
+					return pinned
+				end))
 			else
 				for _, part in face_row(id, rider_hover, always) do
 					table.insert(rider, part)
@@ -1978,6 +2227,16 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 					rider(false),
 				},
 			},
+			ui.show(function(): boolean
+				return takeover.holder:get() ~= nil
+			end, ui.row {
+				ref = ending,
+				shrink = 0,
+				h_full = true,
+				pt = ui.raw(DROP, "a tab stands on the bar's line"),
+				pr = ui.raw(PAD, "the notch's room round its tabs"),
+				Managed {},
+			}),
 		},
 		ui.show(function(): boolean
 			return drag:get() ~= nil

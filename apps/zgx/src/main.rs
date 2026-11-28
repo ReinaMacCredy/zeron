@@ -82,6 +82,7 @@ mod quit_prompt;
 mod relaunch;
 mod session_home;
 mod sessions;
+mod takeover;
 mod tasks;
 mod bots;
 mod threads;
@@ -917,6 +918,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         claude_panel::install(&host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
+        takeover::install(cx, &host);
         // What there is to update, on every device (src/updates.rs).
         updates::install(&host);
         // Adding a project, removing one (src/projects.rs).

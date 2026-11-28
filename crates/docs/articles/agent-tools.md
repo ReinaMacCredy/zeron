@@ -24,6 +24,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `wait_threads`, `watch_threads` | Wait until chats stop working, or be woken when they ask a question or need an approval. |
 | | `set_thread` (switches `set_thread_title`, `set_thread_archived`, `set_thread_settled`) | Rename, archive, or settle chats. |
 | | `interrupt_thread`, `respond_to_input` | Stop another chat's turn, and answer the question it is waiting on. |
+| | `takeover` | Look after all your threads from one chat, and hand them back. See [Agents and other threads](zeron://docs/threads). |
 | **Questions, terminal, actions and tasks** | `ask_user` | Ask you one to four questions and wait for the answers. See [When an agent asks](zeron://docs/agent-questions). |
 | | `request_secret` | Ask you for a secret in a private card. The agent gets a private file to read in its commands, never the value. See [When an agent asks](zeron://docs/agent-questions). |
 | | `terminal` | Use this chat's terminals. See [Terminal](zeron://docs/terminal). |

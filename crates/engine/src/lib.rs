@@ -107,6 +107,7 @@ pub mod sign_in_catalog;
 pub mod sessions;
 pub mod source_control;
 pub mod spaces;
+pub mod takeover;
 pub mod terminals;
 pub mod thread_watches;
 pub mod titles;
@@ -549,6 +550,12 @@ impl EngineCore {
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         doc_host.set_thread_watches(thread_watches::ThreadWatches::open(profile.store_root())?);
+        let settle_registry = registry.clone();
+        doc_host.set_takeover(
+            takeover::Takeover::open(profile.store_root())?,
+            Arc::new(move || settle_registry.sidebar_settings().settle_after_days),
+        );
+        doc_host.spawn_takeover(workspace.watch_chats(), sessions.watch_sessions());
         let agent_profiles = AgentProfilesStore::open(profile.store_root())?;
         let provider_instances = ProviderInstancesStore::open(data_dir)?;
         sessions.set_provider_instances(provider_instances.clone());
@@ -1118,6 +1125,12 @@ fn relay_refused(method: &str) -> bool {
             | methods::COMPUTER_ACTION
             | methods::COMPUTER_EMERGENCY_STOP
             | methods::WATCH_COMPUTER_EVENTS
+            | methods::SET_TAKEOVER
+            | methods::GET_TAKEOVER
+            | methods::WATCH_TAKEOVER
+            | methods::CLOSE_TAKEOVER_TABS
+            | methods::REPORT_TABS
+            | methods::REPORT_PERSON_TYPING
             | methods::WATCH_DEVICE_HUB
             | methods::CONFIGURE_DEVICE_HUB
             | methods::LIST_HUB_DEVICES
