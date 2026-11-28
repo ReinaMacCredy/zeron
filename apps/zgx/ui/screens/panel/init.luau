@@ -652,6 +652,9 @@ function M.run_in_terminal(session: any, text: string): boolean
 	return true
 end
 
+local flashing = ui.state("panel_tab_flash", nil :: string?)
+local FLASH_MS = 600
+
 function M.show_tab(session: string, id: string): boolean
 	local k = state.key(session)
 	if not k or not state.find(k, id) then
@@ -659,6 +662,12 @@ function M.show_tab(session: string, id: string): boolean
 	end
 	state.activate(k, id)
 	set_panel(true)
+	flashing:set(id)
+	ui.after(FLASH_MS, function()
+		if flashing:peek() == id then
+			flashing:set(nil)
+		end
+	end)
 	return true
 end
 
@@ -1397,6 +1406,11 @@ M.Panel = ui.component(function(props: Props): Node
 						end),
 					}
 					else { panel = id },
+				outline = function(): any
+					return if flashing:get() == id then "$zeron.focus.width" else 0
+				end,
+				outline_offset = "$zeron.focus.offset",
+				outline_color = "$zeron.focus.ring",
 				role = "tab",
 				label = title,
 				selected = is_active,

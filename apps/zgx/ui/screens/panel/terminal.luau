@@ -149,6 +149,12 @@ local function watch_run(id: string, terminal: string, device: string?, after: s
 	end)
 end
 
+function M.watch(tab: Tab)
+	if tab.terminal and state.runs:peek()[tab.id] then
+		watch_run(tab.id, tab.terminal, tab.device)
+	end
+end
+
 export type Props = { key: string, tab: string, project: any?, session: any?, [any]: any }
 
 M.Terminal = ui.component(function(props: Props): Node

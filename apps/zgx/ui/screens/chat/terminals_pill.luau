@@ -55,7 +55,9 @@ function M.status(e: Entry): (string, number?)
 		if run and run.code ~= nil then
 			return if run.code == 0 then "ok" else "failed", run.code
 		end
-		return if g and not g.busy then "idle" else "working", nil
+		if run and not run.unknown and not (g and g.exited) then
+			return "working", nil
+		end
 	end
 	if g and g.exited then
 		return if (g.code or 0) == 0 then "ok" else "failed", g.code
@@ -87,6 +89,9 @@ local function poll(list: { Entry })
 	for _, e in list do
 		local t = e.tab
 		live[t.id] = true
+		if t.run and t.terminal then
+			Terminal.watch(t)
+		end
 		if t.terminal then
 			local ok, call = pcall(api.glance, t.terminal, t.device, e.chat)
 			if ok and call then
@@ -95,7 +100,11 @@ local function poll(list: { Entry })
 					if not same(glances:peek()[t.id], g) then
 						glances:set_key(t.id, g)
 					end
-				end, function() end)
+				end, function()
+					if glances:peek()[t.id] then
+						glances:set_key(t.id, nil)
+					end
+				end)
 			end
 		end
 	end
