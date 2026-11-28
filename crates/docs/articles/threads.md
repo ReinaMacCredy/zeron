@@ -54,7 +54,7 @@ Tell a chat to take over your threads ("take over all my threads") and its agent
 While it holds the takeover, Zeron wakes that chat at once when a thread asks a question or needs an approval, and with one message for the rest (a turn ended, a thread failed, a thread came into its care). It then:
 
 - answers what follows from the thread's own task, and puts everything else to you in its own chat, quoting the thread's question word for word with its options. Your answer there goes to the thread that asked.
-- approves, one action at a time, what can be undone. An approval that pushes, merges, deletes or sends something out is always yours, whatever access the chat runs at.
+- approves, one action at a time, what can be undone. An approval that reads as a push, a merge, a delete or something sent out is yours, whatever access the chat runs at: Zeron refuses the chat's Yes when the request's wording shows one, and sends you what it cannot read, such as code a shell runs inline. The check reads the request's words, so a script that hides what it does can pass it.
 - sends a thread that stopped short back to its own goal, never to new work, and tells you after three nudges without progress.
 - settles a thread that is truly done and closes its tab. It never archives a chat, and never closes a pinned tab or the one you are looking at.
 
