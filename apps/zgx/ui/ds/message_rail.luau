@@ -1,14 +1,13 @@
-local Mark = require("@self/mark")
-local Icon = require("@self/icon")
 local glass = require("@self/glass")
 local locale = require("@self/locale")
 local look = require("@self/look")
+local motion = require("@self/motion")
 
 local MIN_WIDTH = 768
 -- gpui gates on the conversation column less 10 (shell.rs `main_width`).
 local GUTTER = 10
-local PROMPT_LINES, REPLY_LINES = 3, 4
 local SOURCE_BYTES = 2048
+local ROW_BYTES = 400
 local SPACING, SLOT = 8, 10
 local HEIGHT_SHARE, MAX_HEIGHT = 0.7, 640
 local EDGE_FADE = 24
@@ -16,8 +15,11 @@ local HIT_WIDTH = 32
 local LEFT = 16
 -- gpui's band starts at OWN_SEND_TOP_INSET_PX, 10 under a title bar that zgx's list starts below.
 local BAND_TOP = 10
-local CARD_W = 280
 local CARD_MARGIN = 8
+local PANEL_W, PANEL_PAD = 300, 6
+local HEAD_H, ROW_H = 24, 44
+local MAX_PANEL_H = 400
+local CLOSE_MS = 120
 
 local M = {}
 
@@ -132,8 +134,8 @@ local function first_code_line(block: any): string?
 	return nil
 end
 
-function M.preview(source: string): { Run }
-	local stop = math.min(#source, SOURCE_BYTES)
+function M.preview(source: string, bytes: number?): { Run }
+	local stop = math.min(#source, bytes or SOURCE_BYTES)
 	while stop > 0 and stop < #source do
 		local byte = string.byte(source, stop + 1)
 		if byte < 0x80 or byte >= 0xC0 then
@@ -190,8 +192,8 @@ function M.preview(source: string): { Run }
 	return out
 end
 
-local function preview_text(source: string, size: string, color: string, lines: number): Node?
-	local runs = M.preview(source)
+local function preview_text(source: string, size: string, color: any, lines: number, bytes: number?): Node?
+	local runs = M.preview(source, bytes)
 	if #runs == 0 then
 		return nil
 	end
@@ -284,7 +286,8 @@ local function MessageRail(props: Props): Node
 	local box_h = ui.use_state(0)
 	local hover = ui.use_state(0)
 	local scroll = ui.use_state(0)
-	local card_h = ui.use_state(0)
+	local open = ui.use_state(false)
+	local list_scroll = ui.use_state(0)
 	local lit = ui.state(`message_rail.lit{kept}`, { first = 0, last = 0 })
 	local prompts = ui.sorted(messages, { filter = { role = "user" } })
 	local ticks = ui.computed(function(): { ids: { string }, rows: { number }, at: { [string]: number } }
@@ -391,6 +394,54 @@ local function MessageRail(props: Props): Node
 		end
 	end
 
+	local over_rail, over_panel = false, false
+	local cancel_close: (() -> ())? = nil
+	local function settle_open()
+		if cancel_close then
+			cancel_close()
+			cancel_close = nil
+		end
+		if over_rail or over_panel then
+			if not open:peek() then
+				open:set(true)
+			end
+			return
+		end
+		cancel_close = ui.after(CLOSE_MS, function()
+			cancel_close = nil
+			if not over_rail and not over_panel then
+				open:set(false)
+				hover:set(0)
+			end
+		end)
+	end
+	local function fit(count: number, room: number): number
+		return math.min(HEAD_H + count * ROW_H + PANEL_PAD * 2, MAX_PANEL_H, math.max(0, room - CARD_MARGIN * 2))
+	end
+	local function panel_h(): number
+		return fit(n:get(), box_h:get())
+	end
+	local function list_h(): number
+		return math.max(0, panel_h() - HEAD_H - PANEL_PAD * 2)
+	end
+	local function reveal(ix: number, center: boolean)
+		local count = n:peek()
+		local view = math.max(0, fit(count, box_h:peek()) - HEAD_H - PANEL_PAD * 2)
+		local top = (ix - 1) * ROW_H
+		local at = list_scroll:peek()
+		if center then
+			at = top - (view - ROW_H) / 2
+		elseif top < at then
+			at = top
+		elseif top + ROW_H > at + view then
+			at = top + ROW_H - view
+		end
+		at = math.clamp(at, 0, math.max(0, count * ROW_H - view))
+		if math.abs(at - list_scroll:peek()) >= 0.5 then
+			list_scroll:set(at)
+		end
+	end
+
 	local function tick(id: string): Node
 		local function distance(): number?
 			local h = hover:get()
@@ -436,11 +487,15 @@ local function MessageRail(props: Props): Node
 				if hover:peek() ~= ix then
 					hover:set(ix)
 				end
+				if ix > 0 and open:peek() then
+					reveal(ix, false)
+				end
+				over_rail = true
+				settle_open()
 			end,
 			on_hover = function(inside: boolean)
-				if not inside and hover:peek() ~= 0 then
-					hover:set(0)
-				end
+				over_rail = inside
+				settle_open()
 			end,
 			on_press = function(e: any)
 				pressed = at_pointer(e.local_y)
@@ -458,76 +513,122 @@ local function MessageRail(props: Props): Node
 		}
 	end
 
-	local function sender_line(m: any): Node?
-		local from = m.sender
-		if not from then
-			return nil
+	local function row(id: string): Node
+		local function ix(): number
+			return ticks:get().at[id] or 0
 		end
-		local c = if t.chat_of then t.chat_of(from.chat) else nil
-		local mark = if c then c.mark else nil
+		local function ink(): string
+			local p = ix()
+			local l = lit:get()
+			return if hover:get() == p or (p >= l.first and p <= l.last) then "$text.primary" else "$text.secondary"
+		end
+		local tk = ticks:peek()
+		local at = tk.at[id]
+		local r = if at then tk.rows[at] else nil
+		local m: any = if r then messages:at(r) else nil
+		local reply = if r then reply_source(t, r) else nil
+		local prompt = if m then preview_text(prompt_source(m), "$font.size.sm", ink, 1, ROW_BYTES) else nil
+		local said = if reply then preview_text(reply, "$font.size.xs", "$text.tertiary", 1, ROW_BYTES) else nil
 		return ui.row {
-			gap = ui.raw(5, "rail.rs sender line"),
-			items = "center",
-			min_w = 0,
-			text_size = "$font.size.xs",
-			color = "$text.secondary",
-			ui.text { locale.t("ds.transcript.message_from"), shrink = 0 },
-			ui.row {
-				gap = ui.raw(5, "transcript.rs caption_label"),
-				items = "center",
+			id = `message-rail-row-{id}`,
+			w_full = true,
+			h = ROW_H,
+			px = "$space.2",
+			gap = "$space.2",
+			items = "start",
+			pt = ui.raw(5, "the mockup's row inset"),
+			rounded = ui.raw(8, "the mockup's row corner"),
+			cursor = "pointer",
+			bg = function(): string
+				return if hover:get() == ix() then "$hover" else "#00000000"
+			end,
+			on_hover = function(inside: boolean)
+				if inside and hover:peek() ~= ix() then
+					hover:set(ix())
+				end
+			end,
+			on_click = function()
+				go(ix())
+			end,
+			ui.text {
+				function(): string
+					return tostring(ix())
+				end,
+				w = ui.raw(18, "room for three digits"),
+				shrink = 0,
+				tabular = true,
+				align = "right",
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+			ui.column {
+				grow = 1,
 				min_w = 0,
-				if mark then Mark { name = mark, size = 14, bare = true } else Icon { name = "chat-round-line", size = 14 },
-				ui.text { if c then c.title else from.title, literal = true, truncate = true, weight = "$font.weight.medium" },
+				gap = ui.raw(1, "prompt over reply"),
+				prompt or ui.div {},
+				said,
 			},
 		}
 	end
 
-	local function card(ix: number): Node
-		local tk = ticks:peek()
-		local id = tk.ids[ix]
-		local row = tk.rows[ix]
-		local m: any = if row then messages:at(row) else nil
-		if not id or not m then
-			return ui.div {}
-		end
-		local reply = reply_source(t, row)
+	local function panel(): Node
 		local shell = glass.style({
-			id = "message-rail-card",
-			w = CARD_W,
-			p = "$space.2",
-			gap = ui.raw(6, "rail.rs preview card"),
+			id = "message-rail-list",
+			w = PANEL_W,
+			h = panel_h,
+			p = ui.raw(PANEL_PAD, "the mockup's panel inset"),
 			rounded = "$radius.xl",
-			on_resize = function(size: { w: number, h: number })
-				if math.abs(card_h:peek() - size.h) >= 0.5 then
-					card_h:set(size.h)
-				end
+			pointer_events = "auto",
+			on_hover = function(inside: boolean)
+				over_panel = inside
+				settle_open()
 			end,
 		}, "menu")
-		local sender = sender_line(m)
-		local prompt = preview_text(prompt_source(m), "$font.size.sm", "$text.primary", PROMPT_LINES)
-		local said = if reply then preview_text(reply, "$font.size.xs", "$text.secondary", REPLY_LINES) else nil
-		if sender then
-			table.insert(shell, sender)
-		end
-		if prompt then
-			table.insert(shell, prompt)
-		end
-		if said then
-			table.insert(shell, said)
-		end
+		table.insert(shell, ui.row {
+			h = HEAD_H,
+			px = "$space.2",
+			items = "center",
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+			ui.text { function(): string
+				return locale.s("ds.message_rail.count", { n = tostring(n:get()) })
+			end },
+		})
+		local placed = false
+		table.insert(shell, ui.scroll {
+			id = "message-rail-list-scroll",
+			on_resize = function()
+				if not placed then
+					placed = true
+					local ix = hover:peek()
+					reveal(if ix > 0 then ix else lit:peek().first, true)
+				end
+			end,
+			w_full = true,
+			h = list_h,
+			offset = list_scroll,
+			overscroll = "contain",
+			fade = function(): { number }
+				local at = list_scroll:get()
+				return { if at > 0.5 then EDGE_FADE / 2 else 0, if at < n:get() * ROW_H - list_h() - 0.5 then EDGE_FADE / 2 else 0 }
+			end,
+			ui.column {
+				w_full = true,
+				ui.each(ids, row, {
+					key = function(id: string): string
+						return id
+					end,
+				}),
+			},
+		})
 		return ui.column(shell)
 	end
 
-	local function card_top(): number
-		local ix = hover:get()
-		local count = n:get()
-		local h = M.height(count)
-		local win = window()
-		local rail_top = BAND_TOP + (band() - win) / 2
-		local within = if scrolls:get() then scroll:get() else 0
-		local centre = rail_top + M.offset(ix, count, h) - within + SLOT / 2
-		local ch = card_h:get()
-		return math.clamp(centre - ch / 2, CARD_MARGIN, math.max(CARD_MARGIN, box_h:get() - CARD_MARGIN - ch))
+	local function panel_top(): number
+		local h = panel_h()
+		local centre = BAND_TOP + band() / 2
+		return math.clamp(centre - h / 2, CARD_MARGIN, math.max(CARD_MARGIN, box_h:get() - CARD_MARGIN - h))
 	end
 
 	return ui.div {
@@ -579,18 +680,20 @@ local function MessageRail(props: Props): Node
 				end, { w_full = true }),
 			}
 		),
-		ui.presence(function(): number?
-			local ix = hover:get()
-			return if shown:get() and ix > 0 then ix else nil
-		end, function(ix: number): Node
+		ui.presence(function(): boolean?
+			return if shown:get() and open:get() then true else nil
+		end, function(): Node
 			return ui.div {
 				absolute = true,
 				left = ui.raw(LEFT + HIT_WIDTH + 4, "rail.rs: the card 4 past the hit strip"),
-				top = card_top,
+				top = panel_top,
 				pointer_events = "none",
-				card(ix),
+				panel(),
 			}
-		end),
+		end, {
+			enter = motion.transition { opacity = { 0, 1 }, x = { -6, 0 }, duration = 140, ease = "out(3)" },
+			exit = motion.transition { opacity = 0, x = -6, duration = 100, ease = "inQuad" },
+		}),
 	}
 end
 
