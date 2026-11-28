@@ -7985,6 +7985,7 @@ fn delegating_part(part: &Json) -> Option<(zeron_proto::delegation::DelegatingKi
         return None;
     }
     zeron_proto::delegation::delegating(&zeron_proto::ToolCall::deserialize(call).ok()?)
+        .filter(|(kind, _)| *kind != zeron_proto::delegation::DelegatingKind::Message)
 }
 
 /// Consecutive calls handing work over the same way, as one block: whom to,
