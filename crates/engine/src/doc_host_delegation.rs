@@ -1800,10 +1800,13 @@ impl DocHost {
             .filter(|d| d.is_running() && d.wake != DelegationWake::Never)
             .map(|d| d.delegated_by_chat_id.clone());
         let mut targets: Vec<String> = owner.iter().cloned().collect();
+        let manager = self.managed_by(chat_id);
         for watcher in self
             .thread_watches()
             .map(|watches| watches.watchers_of(chat_id))
             .unwrap_or_default()
+            .into_iter()
+            .chain(manager.clone())
         {
             if !targets.contains(&watcher) {
                 targets.push(watcher);
@@ -1826,9 +1829,13 @@ impl DocHost {
                     continue;
                 }
                 let task = owner.as_deref() == Some(target.as_str());
-                let text = input_wake_text(&asker, task, &request_id, &questions);
+                let text = if manager.as_deref() == Some(target.as_str()) {
+                    super::takeover_host::managed_input_text(&asker, &request_id, &questions)
+                } else {
+                    input_wake_text(&asker, task, &request_id, &questions)
+                };
                 if let Err(err) = host
-                    .queue_wake_note(&target, &asker.id, Some(&request_id), text)
+                    .queue_wake_note(&target, Some(&asker.id), Some(&request_id), text)
                     .await {
                     tracing::warn!(chat = %target, from = %asker.id, error = %err, "input wake failed");
                 }
@@ -1855,6 +1862,7 @@ impl DocHost {
         {
             return;
         }
+        self.note_person_typed(chat_id);
         let owner = child
             .delegation
             .as_ref()
@@ -1878,17 +1886,17 @@ impl DocHost {
                 }
                 let task = owner.as_deref() == Some(target.as_str());
                 let text = person_message_text(&child, task, &message);
-                if let Err(err) = host.queue_wake_note(&target, &child.id, None, text).await {
+                if let Err(err) = host.queue_wake_note(&target, Some(&child.id), None, text).await {
                     tracing::warn!(chat = %target, from = %child.id, error = %err, "person-message note failed");
                 }
             }
         });
     }
 
-    async fn queue_wake_note(
+    pub(super) async fn queue_wake_note(
         &self,
         target: &str,
-        from: &str,
+        from: Option<&str>,
         request_id: Option<&str>,
         text: String,
     ) -> Result<(), EngineError> {
@@ -1898,7 +1906,8 @@ impl DocHost {
             let row = QueuedMessage {
                 issued_at: now_ms(),
                 computer_generation: Some(handle.doc.computer_generation()),
-                from_chat_id: Some(from.to_string()),
+                from_chat_id: from.map(str::to_owned),
+                engine_sent: from.is_none(),
                 input_request: request_id.map(str::to_owned),
                 ..QueuedMessage::new(new_id(), text, self.inner.config.device_id.clone())
             };
@@ -2179,7 +2188,7 @@ impl DocHost {
         let text = quiet_text(child, step, minutes);
         let (host, from) = (self.clone(), child.id.clone());
         self.spawn_worker(async move {
-            if let Err(err) = host.queue_wake_note(&owner, &from, None, text).await {
+            if let Err(err) = host.queue_wake_note(&owner, Some(&from), None, text).await {
                 tracing::warn!(chat = %owner, from = %from, error = %err, "quiet notice failed");
             }
         });

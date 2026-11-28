@@ -225,6 +225,8 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         methods::SIGN_PLUGIN,
         methods::ACCESS_TOKEN,
         methods::SET_TOOL_SETTINGS,
+        methods::REPORT_TABS,
+        methods::REPORT_PERSON_TYPING,
     ] {
         let refused = agent.call(method, json!({})).await.unwrap_err().to_string();
         assert!(refused.contains("isn't open to agents"), "{method}: {refused}");
@@ -280,6 +282,49 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .await
         .expect("delete_theme");
     assert!(!listed_theme_ids().await.iter().any(|id| id == theme_id));
+
+    let held = tools
+        .call("takeover", &json!({ "action": "start" }))
+        .await
+        .expect("takeover start");
+    assert_eq!(held["holding"], true, "{held}");
+    assert!(held["rules"].as_str().is_some_and(|rules| !rules.is_empty()));
+    let cared_for = |rows: &serde_json::Value| {
+        rows.as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == peer.id.as_str())
+            .cloned()
+    };
+    assert!(cared_for(&held["managed"]).is_some(), "{held}");
+    assert!(
+        held["managed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != child.id.as_str()),
+        "a delegated task stays its parent's: {held}"
+    );
+    let threads = tools
+        .call("list_threads", &json!({}))
+        .await
+        .expect("list_threads");
+    let row = cared_for(&threads["threads"]).expect("the peer is listed");
+    assert_eq!(row["takeover"], "managed", "{row}");
+    let status = tools
+        .call("takeover", &json!({ "action": "status" }))
+        .await
+        .expect("takeover status");
+    assert_eq!(status["holding"], true, "{status}");
+    tools
+        .call("takeover", &json!({ "action": "release" }))
+        .await
+        .expect("takeover release");
+    let status = tools
+        .call("takeover", &json!({ "action": "status" }))
+        .await
+        .expect("takeover status");
+    assert_eq!(status["holding"], false, "{status}");
 
     server.abort();
     core.shutdown().await;

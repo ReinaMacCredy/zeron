@@ -101,7 +101,7 @@ fn top_order_key(tasks: &Json, nonce: &str) -> Option<String> {
     zeron_proto::pin_order_key_between(None, first, nonce).ok()
 }
 
-fn strings(v: Option<&Value>) -> Vec<String> {
+pub(crate) fn strings(v: Option<&Value>) -> Vec<String> {
     v.map(Value::list).unwrap_or_default().iter().map(text).filter(|s| !s.is_empty()).collect()
 }
 

@@ -53,6 +53,8 @@ async fn play(prompt: &str, request_input: &Ask, answers: &Answers) {
         ask("second", approval::command("Mock", "pwd")).await;
         ask("tool", approval::tool("Mock", "fetch", None)).await;
         ask("edit", approval::edit("Mock", &["a.rs"])).await;
+    } else if prompt.contains("push it") {
+        ask("push", approval::command("Mock", "git push origin main")).await;
     } else if prompt.contains("two commands") {
         ask("first", approval::command("Mock", "ls")).await;
         ask("second", approval::command("Mock", "pwd")).await;
@@ -273,8 +275,12 @@ async fn wait_for<F: FnMut() -> bool>(mut predicate: F, what: &str) {
 }
 
 fn inputs(core: &EngineCore) -> Vec<(String, Vec<UserInputQuestion>, bool)> {
+    inputs_of(core, "child")
+}
+
+fn inputs_of(core: &EngineCore, chat: &str) -> Vec<(String, Vec<UserInputQuestion>, bool)> {
     core.doc_host
-        .open("child")
+        .open(chat)
         .unwrap()
         .doc()
         .read_entries()
@@ -349,7 +355,11 @@ async fn raise_child(rig: &Rig, access: &str) -> Result<(), String> {
 }
 
 fn respond(request_id: &str, question_id: &str, label: &str, scope: &str) -> Value {
-    json!({"chatId":"child", "fromChatId":"lead", "scope":scope,
+    respond_in("child", request_id, question_id, label, scope)
+}
+
+fn respond_in(chat: &str, request_id: &str, question_id: &str, label: &str, scope: &str) -> Value {
+    json!({"chatId":chat, "fromChatId":"lead", "scope":scope,
         "command":{"kind":"respondInput", "requestId":request_id,
             "answers":[{"questionId":question_id, "labels":[label]}]}})
 }
@@ -744,5 +754,93 @@ async fn a_refusal_with_a_change_reaches_a_driver_that_cannot_carry_it_as_the_ne
     };
     wait_for(said, "the change to follow as the person's message").await;
     assert_eq!(answered(&rig), [("next turn".into(), false)], "a change request never allows");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_takeover_holder_approves_one_undoable_action_at_a_time_and_never_a_push() {
+    let rig = rig("supervised").await;
+    rig.core
+        .rpc_service()
+        .handle(
+            methods::MUTATE,
+            json!({"op":"createChat", "chatId":"peer", "spaceId":"space",
+                "config":{"harness":"mock","sandbox":"workspace-write","access":"supervised"}}),
+        )
+        .await
+        .unwrap();
+    let host = &rig.core.doc_host;
+    host.start_takeover("lead").unwrap();
+    let open = || -> Vec<(String, Vec<UserInputQuestion>)> {
+        inputs_of(&rig.core, "peer")
+            .into_iter()
+            .filter(|(_, _, resolved)| !resolved)
+            .map(|(id, questions, _)| (id, questions))
+            .collect()
+    };
+    let answer = |label: &'static str, scope: &'static str| {
+        let (request_id, questions) = open().remove(0);
+        as_lead(
+            &rig,
+            methods::QUEUE_COMMAND,
+            respond_in("peer", &request_id, &questions[0].id, label, scope),
+        )
+    };
+
+    host.queue_thread_message("peer", Some("lead"), "two commands")
+        .await
+        .unwrap();
+    wait_for(|| open().len() == 1, "the first command card").await;
+    let refused = answer("Yes", "run").await.unwrap_err();
+    assert!(refused.contains("Under a takeover"), "{refused}");
+    let first = open().remove(0).0;
+    answer("Yes", "once").await.unwrap();
+    wait_for(
+        || open().first().is_some_and(|(id, _)| *id != first),
+        "the second command card",
+    )
+    .await;
+    answer("Yes", "once").await.unwrap();
+    wait_for(
+        || answered(&rig) == [("first".into(), true), ("second".into(), true)],
+        "both commands approved",
+    )
+    .await;
+
+    host.queue_thread_message("peer", Some("lead"), "push it")
+        .await
+        .unwrap();
+    wait_for(|| open().len() == 1, "the push card").await;
+    let refused = answer("Yes", "once").await.unwrap_err();
+    assert!(refused.contains("the person's to give"), "{refused}");
+
+    let (request_id, questions) = open().remove(0);
+    let asked = host.relayed_questions("lead", "peer", &request_id).unwrap();
+    assert!(asked[0].question.ends_with(&questions[0].question));
+    assert!(!asked[0].approval && asked[0].options == questions[0].options);
+    host.register_relay("lead", "ask-1", "peer", &request_id);
+    let in_lead = |from: Option<&str>| {
+        json!({"chatId":"lead", "fromChatId":from,
+            "command":{"kind":"respondInput", "requestId":"ask-1",
+                "answers":[{"questionId":questions[0].id, "labels":["Yes"]}]}})
+    };
+    let rpc = rig.core.rpc_service();
+    let _ = with_caller(
+        Caller::Agent {
+            chat: Some("lead".into()),
+        },
+        rpc.handle(methods::QUEUE_COMMAND, in_lead(Some("lead"))),
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(open().len(), 1, "an agent's answer is not the person's");
+    rpc.handle(methods::QUEUE_COMMAND, in_lead(None))
+        .await
+        .unwrap();
+    wait_for(
+        || answered(&rig).contains(&("push".into(), true)),
+        "the person's yes reaching the thread",
+    )
+    .await;
     rig.core.shutdown().await;
 }

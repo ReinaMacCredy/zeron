@@ -78,6 +78,18 @@ pub fn effective_indicator(session: Option<&Session>, now: DateTime<Utc>) -> Ind
     indicator_for_status(session, now, true)
 }
 
+pub fn thread_status(session: Option<&Session>, now: DateTime<Utc>) -> &'static str {
+    if waiting(session, now).is_some() {
+        return "working";
+    }
+    match effective_indicator(session, now) {
+        Indicator::None => "idle",
+        Indicator::Working => "working",
+        Indicator::AwaitingInput => "awaiting_input",
+        Indicator::Errored => "errored",
+    }
+}
+
 /// Native execution controls must not offer Stop/steer for a terminal report.
 pub fn native_indicator(session: Option<&Session>, now: DateTime<Utc>) -> Indicator {
     indicator_for_status(session, now, false)

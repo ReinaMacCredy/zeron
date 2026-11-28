@@ -45,6 +45,7 @@ local PanelState = require("@app/screens/panel/state")
 local look = require("@app/screens/shell/project_look")
 local DropOverlay = require("@ds/drop_overlay")
 local MessageRail = require("@ds/message_rail")
+local takeover = require("@app/screens/shell/takeover")
 
 -- Two places in a transcript (ds/transcript's `keep`), the same.
 local function same(a: any, b: any): boolean
@@ -415,6 +416,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		pushed = size
 		Shared.set_draft_of(chat, "text", text)
+		takeover.typed(chat)
 	end)
 	ui.effect(function()
 		local picked = chosen:get()

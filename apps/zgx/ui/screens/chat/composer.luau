@@ -55,6 +55,7 @@ local ConfigPanel = require("@app/screens/chat/config_panel")
 local Outgoing = require("@app/screens/chat/outgoing")
 local Pages = require("@app/screens/chat/pages")
 local Branch = require("@app/screens/chat/branch")
+local takeover = require("@app/screens/shell/takeover")
 
 -- gpui's hero headline: its line, and its gap over the 28 of chips above the pill.
 local HEADLINE_LINE, HEADLINE_GAP = 38, 18
@@ -995,6 +996,16 @@ local function Composer(): Node
 				TRAY:set("queue")
 			end
 		end)
+	end)
+
+	local typed_in, typed_text = shared.showing(), shared.text:peek()
+	ui.effect(function()
+		local key, text = shared.owner(), shared.text:get()
+		local edited = key == typed_in and text ~= typed_text
+		typed_in, typed_text = key, text
+		if edited and key == session_id:peek() then
+			takeover.typed(key)
+		end
 	end)
 
 	-- Arriving on a chat (another session or a new chat shown: a sidebar or

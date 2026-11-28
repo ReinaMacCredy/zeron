@@ -26,7 +26,6 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES;
 use zeron_proto::html_render;
 use zeron_proto::tools::ToolSettingsState;
-use zeron_proto::view::{Indicator, effective_indicator};
 use zeron_proto::{
     AccessMode, AgentProfile, AgentProfileDraft, AgentProfilesSnapshot, Chat, HarnessId,
     ReasoningLevel, Session, Space, Task, TaskStep, ThreadState, UserInputAnswer,
@@ -52,6 +51,8 @@ const MAX_TAIL: usize = 200;
 const DEFAULT_WAIT_SECS: u64 = 600;
 const MAX_WAIT_SECS: u64 = 1800;
 const MAX_QUESTIONS: usize = 4;
+
+const TAKEOVER_RULES: &str = "You now look after the person's threads on this device as their chief of staff. These are the rules they set.\n\nScope. Every thread here is yours to look after, in every project, ones opened later included. Not yours: a task another chat delegated (that chat looks after it) and a thread the person is working in. A thread becomes theirs when they type in it, and comes back to you 10 minutes after they last typed or sent there. list_threads marks each row `takeover`: \"managed\" is yours, \"person\" is theirs for now. Leave a \"person\" thread alone.\n\nWaking. Zeron wakes you at once when a managed thread asks a question or needs an approval, and with one folded message when turns end, a thread fails, or a thread comes into your care. Do not poll or wait in a loop: when nothing needs you, end your turn.\n\nQuestions. Answer with respond_to_input what follows from the thread's own task or from something the person already decided. What only the person can decide goes to them here, in this chat: ask_user with forThread (threadId, requestId) shows them the thread's question word for word with its options, and Zeron delivers their answer to the thread itself. Never rephrase a thread's question to them, and never answer it from a guess.\n\nApprovals. You may approve, one action at a time, what can be undone. An action that pushes, merges, deletes or sends something outside is the person's to approve: forward it with ask_user and forThread. Zeron refuses your approval of those, and refuses scope run.\n\nA thread that stopped without asking. Read it with read_thread. If the goal it stated is not met, send it on with send_message_to_thread, towards that goal only and never with new scope. After 3 nudges in a row without progress, stop nudging it and tell the person.\n\nFinished threads. When a thread is truly done, settle it with set_thread settled: true, which also closes its tab. Never archive one. \"Truly done\" is yours to judge. As a guide: its turn has ended and nothing runs there (no subagents or commands in its `background`, no pending question); its last result meets what was first asked of it; nothing is left half-done in git; it has been quiet for about 10 minutes. Whether work that is committed but not pushed or merged counts as done is yours to weigh. Zeron keeps a pinned tab and the tab the person is looking at open, and tells you which tabs it closed.\n\nReporting. No periodic reports. Report when the person asks, when every thread has gone quiet, and with one line each time you decided something in their place (an answer, an approval, a nudge, a settle), naming the thread and any tab closed.\n\nThe takeover survives a restart. It ends when the person says to hand the threads back (takeover with action release), when they release it from the tab bar, or when this chat is archived. Stop on this chat stops only the turn that is running.";
 const DEFAULT_TERMINAL_LINES: usize = 80;
 const MAX_TERMINAL_LINES: usize = 400;
 const DEFAULT_TERMINAL_WAIT_MS: u64 = 500;
@@ -231,7 +232,7 @@ fn thread_tool_list() -> Value {
     json!([
         {
             "name": "list_threads",
-            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegate_task children, and `settled`. Archived threads only with `includeArchived`.",
+            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegate_task children, `settled`, and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -324,7 +325,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "set_thread",
-            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
+            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -335,6 +336,16 @@ fn thread_tool_list() -> Value {
                     "settled": { "type": "boolean" },
                     "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto-review", "full-access"] }
                 },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "takeover",
+            "description": "Look after the person's threads as their chief of staff: call it with `start` when they ask this chat to take over or manage all their threads, and with `release` when they say to hand them back. `start` puts every thread on this device in this chat's care, ones opened later included, except delegate_task children and a thread the person is typing in; it returns the rules to work by and the threads now managed. From then on Zeron wakes this chat when a managed thread asks something, at once, and with its other changes folded into one message. `status` repeats the rules and the list. One chat a device holds it; it survives a restart and ends when this chat is archived.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "action": { "type": "string", "enum": ["start", "status", "release"] } },
+                "required": ["action"],
                 "additionalProperties": false
             }
         },
@@ -350,7 +361,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "respond_to_input",
-            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged.",
+            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -416,9 +427,18 @@ fn thread_tool_list() -> Value {
                             "required": ["question"],
                             "additionalProperties": false
                         }
+                    },
+                    "forThread": {
+                        "type": "object",
+                        "description": "Instead of `questions`, for the chat holding a takeover: put a managed thread's pending question to the person here, word for word with its options. Zeron delivers their answer to that thread itself.",
+                        "properties": {
+                            "threadId": { "type": "string" },
+                            "requestId": { "type": "string", "description": "Default: the thread's current pending request." }
+                        },
+                        "required": ["threadId"],
+                        "additionalProperties": false
                     }
                 },
-                "required": ["questions"],
                 "additionalProperties": false
             }
         },
@@ -962,6 +982,7 @@ impl ThreadTools {
             "set_thread" => self.set_thread(args).await,
             "interrupt_thread" => self.interrupt_thread(args).await,
             "respond_to_input" => self.respond_to_input(args).await,
+            "takeover" => self.takeover(args).await,
             "ask_user" => self.ask_user(args).await,
             "request_secret" => self.request_secret(args).await,
             "terminal" => self.terminal(args).await,
@@ -1167,10 +1188,11 @@ impl ThreadTools {
             .call_as(methods::GET_SIDEBAR_SETTINGS, json!({}))
             .await
             .map_err(|e| format!("GetSidebarSettings: {e}"))?;
+        let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
         let mut threads = Vec::new();
         for chat in page.into_iter().take(limit) {
             threads.push(
-                self.row_of(chat, &sessions, now, settings.settle_after_days)
+                self.row_of(chat, &sessions, now, settings.settle_after_days, &takeover)
                     .await?,
             );
         }
@@ -1184,6 +1206,7 @@ impl ThreadTools {
         sessions: &[Session],
         now: DateTime<Utc>,
         settle_after_days: u32,
+        takeover: &Value,
     ) -> Result<Value, String> {
         let summary = self
             .call_engine(methods::GET_THREAD_SUMMARY, json!({"chatId": chat.id}))
@@ -1193,6 +1216,7 @@ impl ThreadTools {
             "awaiting_input" => pending_input(&self.entries_of(&chat.id).await?, None),
             _ => None,
         };
+        let session = sessions.iter().find(|session| session.chat_id == chat.id);
         Ok(json!({
             "id": chat.id,
             "title": chat.title,
@@ -1213,6 +1237,9 @@ impl ThreadTools {
             "lastRole": summary["lastRole"],
             "lastText": summary["lastText"],
             "pendingInput": pending,
+            "background": background_of(session, now),
+            "tab": tab_of(takeover, &chat.id),
+            "takeover": role_in(takeover, &chat.id),
         }))
     }
 
@@ -1363,6 +1390,7 @@ impl ThreadTools {
                 &sessions,
                 Utc::now(),
                 zeron_proto::SETTLE_AFTER_DAYS_DEFAULT,
+                &Value::Null,
             )
             .await?;
         row["threadId"] = json!(thread_id);
@@ -1899,7 +1927,17 @@ impl ThreadTools {
             .config
             .as_ref()
             .map_or(AccessMode::Supervised, |config| config.access);
-        if questions.iter().any(|q| q["approval"] == true) && caller_mode != AccessMode::FullAccess
+        let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
+        let managing = takeover["holder"] == self.chat_id && listed(&takeover, "managed", thread_id);
+        if managing && for_run {
+            return Err(
+                "under a takeover an approval covers one action; scope run is the person's to give"
+                    .into(),
+            );
+        }
+        if questions.iter().any(|q| q["approval"] == true)
+            && caller_mode != AccessMode::FullAccess
+            && !managing
         {
             return Err(
                 "that is a tool approval and this chat does not run at Full access, so it cannot grant it; ask the person instead (ask_user), or leave it to them"
@@ -2174,6 +2212,9 @@ impl ThreadTools {
             .run_secret
             .as_deref()
             .ok_or("ask_user needs a live Zeron run")?;
+        if !args["forThread"].is_null() {
+            return self.ask_for_thread(secret, &args["forThread"]).await;
+        }
         let raw = args["questions"]
             .as_array()
             .filter(|questions| (1..=MAX_QUESTIONS).contains(&questions.len()))
@@ -2237,17 +2278,104 @@ impl ThreadTools {
                 json!({ "chatId": self.chat_id, "runSecret": secret, "questions": questions }),
             )
             .await?;
+        Ok(asked(&reply, &questions))
+    }
+
+    async fn ask_for_thread(&self, secret: &str, origin: &Value) -> Result<Value, String> {
+        let thread_id = Self::thread_id(origin)?;
+        self.open_peer(thread_id).await?;
+        let request_id = match origin["requestId"].as_str() {
+            Some(id) => json!(id),
+            None => pending_input(&self.entries_of(thread_id).await?, None)
+                .map(|pending| pending["requestId"].clone())
+                .ok_or_else(|| format!("thread {thread_id} has no pending question"))?,
+        };
+        let reply = self
+            .call_engine(
+                methods::ASK_USER,
+                json!({
+                    "chatId": self.chat_id,
+                    "runSecret": secret,
+                    "forThread": { "threadId": thread_id, "requestId": request_id },
+                }),
+            )
+            .await?;
+        let questions = reply["questions"].as_array().cloned().unwrap_or_default();
+        let mut out = asked(&reply, &questions);
+        out["forThread"] = json!(thread_id);
+        out["message"] = json!(if out["answered"] == true {
+            "Zeron delivered the person's answer to that thread; do not answer it again."
+        } else if out["waiting"] == true {
+            "The person has not answered yet. Their answer, when it comes, goes to that thread by itself and reaches this chat as a later message. End your turn now; do not answer for them."
+        } else {
+            "The person closed the question without answering; that thread still waits."
+        });
+        Ok(out)
+    }
+
+    pub async fn takeover(&self, args: &Value) -> Result<Value, String> {
+        let view = match args["action"].as_str() {
+            Some("start") => {
+                self.call_engine(
+                    methods::SET_TAKEOVER,
+                    json!({ "chatId": self.chat_id, "on": true }),
+                )
+                .await?
+            }
+            Some("release") => {
+                self.call_engine(
+                    methods::SET_TAKEOVER,
+                    json!({ "chatId": self.chat_id, "on": false }),
+                )
+                .await?;
+                return Ok(json!({
+                    "holding": false,
+                    "message": "The threads are the person's again; Zeron no longer wakes this chat for them.",
+                }));
+            }
+            Some("status") => self.call_engine(methods::GET_TAKEOVER, json!({})).await?,
+            _ => return Err("action is start, status or release".into()),
+        };
+        if view["holder"] != self.chat_id {
+            return Ok(json!({ "holding": false, "holder": view["holder"] }));
+        }
+        let (_, peers) = self.peers().await?;
+        let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
+        let now = Utc::now();
+        let mut managed = Vec::new();
+        for chat in peers.iter().filter(|chat| listed(&view, "managed", &chat.id)) {
+            let status = status_of(&sessions, &chat.id, now);
+            let session = sessions.iter().find(|session| session.chat_id == chat.id);
+            managed.push(json!({
+                "id": chat.id,
+                "title": chat.title,
+                "status": status,
+                "background": background_of(session, now),
+                "tab": tab_of(&view, &chat.id),
+            }));
+        }
+        Ok(json!({
+            "holding": true,
+            "rules": TAKEOVER_RULES,
+            "managed": managed,
+            "withPerson": view["person"],
+        }))
+    }
+}
+
+fn asked(reply: &Value, questions: &[Value]) -> Value {
+    {
         let answers: Vec<UserInputAnswer> =
             serde_json::from_value(reply["answers"].clone()).unwrap_or_default();
         if reply["waiting"].as_bool() == Some(true) {
-            return Ok(json!({
+            return json!({
                 "answered": false,
                 "waiting": true,
                 "message": "The person has not answered yet. The question stays open while this chat is idle, and their answer then arrives as a later message. If other work restarts this chat first, the question closes unanswered: ask it again if you still need it. End your turn now; do not guess the answer.",
-            }));
+            });
         }
         if answers.iter().all(|answer| answer.labels.is_empty()) {
-            return Ok(json!({ "answered": false }));
+            return json!({ "answered": false });
         }
         let answers: Vec<Value> = questions
             .iter()
@@ -2272,9 +2400,11 @@ impl ThreadTools {
                 row
             })
             .collect();
-        Ok(json!({ "answered": true, "answers": answers }))
+        json!({ "answered": true, "answers": answers })
     }
+}
 
+impl ThreadTools {
     pub async fn request_secret(&self, args: &Value) -> Result<Value, String> {
         let secret = self
             .run_secret
@@ -3184,7 +3314,20 @@ impl ThreadTools {
             )
             .await?;
         }
-        Ok(json!({ "threadIds": ids, "settled": settled }))
+        let mut out = json!({ "threadIds": ids, "settled": settled });
+        if settled
+            && self.call_engine(methods::GET_TAKEOVER, json!({})).await?["holder"] == self.chat_id
+        {
+            let tabs = self
+                .call_engine(
+                    methods::CLOSE_TAKEOVER_TABS,
+                    json!({ "chatId": self.chat_id, "threadIds": ids }),
+                )
+                .await?;
+            out["closedTabs"] = tabs["closed"].clone();
+            out["keptTabs"] = tabs["kept"].clone();
+        }
+        Ok(out)
     }
 
     /// The inter-thread rows waiting on this chat, moved into its transcript.
@@ -3720,17 +3863,68 @@ fn turn_of(status: &str, timed_out: bool, entries: &[Value], replies: &[&Value])
     })
 }
 
+fn listed(view: &Value, key: &str, id: &str) -> bool {
+    view[key]
+        .as_array()
+        .is_some_and(|ids| ids.iter().any(|listed| listed == id))
+}
+
+fn tab_of(takeover: &Value, id: &str) -> Value {
+    let tabs = &takeover["tabs"];
+    if tabs.is_null() {
+        return Value::Null;
+    }
+    json!({
+        "open": listed(tabs, "open", id),
+        "pinned": listed(tabs, "pinned", id),
+        "viewing": listed(tabs, "viewing", id),
+    })
+}
+
+fn role_in(takeover: &Value, id: &str) -> Option<&'static str> {
+    if takeover["holder"] == id {
+        Some("holder")
+    } else if listed(takeover, "managed", id) {
+        Some("managed")
+    } else if listed(takeover, "person", id) {
+        Some("person")
+    } else {
+        None
+    }
+}
+
+fn background_of(session: Option<&Session>, now: DateTime<Utc>) -> Value {
+    let subagents = zeron_proto::view::running_subagents(session, now);
+    let tasks = zeron_proto::view::background_tasks(session, now);
+    let compacting = session.is_some_and(|session| {
+        session.compacting
+            && now
+                .signed_duration_since(session.updated_at)
+                .num_milliseconds()
+                <= zeron_proto::view::SESSION_STALE_MS
+    });
+    if subagents == 0 && tasks.is_empty() && !compacting {
+        return Value::Null;
+    }
+    json!({
+        "subagents": subagents,
+        "subagentModels": zeron_proto::view::running_subagent_models(session, now),
+        "commands": tasks
+            .iter()
+            .map(|task| json!({
+                "command": task.command,
+                "description": task.description,
+                "kind": task.kind,
+                "startedAt": stamp(task.started_at),
+            }))
+            .collect::<Vec<_>>(),
+        "compacting": compacting,
+    })
+}
+
 fn status_of(sessions: &[Session], chat_id: &str, now: DateTime<Utc>) -> &'static str {
     let session = sessions.iter().find(|session| session.chat_id == chat_id);
-    if zeron_proto::view::waiting(session, now).is_some() {
-        return "working";
-    }
-    match effective_indicator(session, now) {
-        Indicator::None => "idle",
-        Indicator::Working => "working",
-        Indicator::AwaitingInput => "awaiting_input",
-        Indicator::Errored => "errored",
-    }
+    zeron_proto::view::thread_status(session, now)
 }
 
 fn updated_at(chat: &Chat) -> DateTime<Utc> {
@@ -4147,7 +4341,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 59] = [
+    const THREAD_TOOLS: [&str; 60] = [
         "list_threads",
         "read_thread",
         "create_thread",
@@ -4155,6 +4349,7 @@ mod tests {
         "wait_threads",
         "watch_threads",
         "set_thread",
+        "takeover",
         "interrupt_thread",
         "respond_to_input",
         "ask_user",
@@ -4237,6 +4432,7 @@ mod tests {
         doc_frames: Vec<Value>,
         reads: Mutex<Vec<String>>,
         calls: Mutex<Vec<(String, Value)>>,
+        takeover: Value,
         catalog: Vec<Value>,
         actions: Vec<(&'static str, Value)>,
         release: tokio::sync::Notify,
@@ -4318,6 +4514,19 @@ mod tests {
                         .map(Value::Array)
                         .collect(),
                 )),
+                methods::GET_TAKEOVER | methods::SET_TAKEOVER => {
+                    Ok(RpcReply::Value(self.takeover.clone()))
+                }
+                methods::CLOSE_TAKEOVER_TABS => {
+                    self.calls
+                        .lock()
+                        .unwrap()
+                        .push((method.to_string(), params.clone()));
+                    Ok(RpcReply::Value(json!({
+                        "closed": [params["threadIds"][0]],
+                        "kept": [],
+                    })))
+                }
                 methods::WATCH_QUEUE => Ok(timed(
                     self.queue_snapshots
                         .iter()
@@ -4713,6 +4922,7 @@ mod tests {
             doc_frames: vec![],
             reads: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
+            takeover: json!({ "holder": null, "managed": [], "person": [], "tabs": null, "closeTabs": [] }),
             catalog: vec![],
             actions: vec![],
             release: tokio::sync::Notify::new(),
@@ -4872,7 +5082,48 @@ mod tests {
                 _ => {}
             }
         }
+        let running = json!([{ "id": "bg1", "command": "cargo test", "startedAt": "2026-09-18T10:00:00Z" }]);
+        for row in &mut fake.session_snapshots[0][..2] {
+            row["runningSubagents"] = json!(2);
+            row["runningSubagentModels"] = json!(["opus"]);
+            row["backgroundTasks"] = running.clone();
+        }
+        fake.takeover = json!({
+            "holder": "a", "managed": ["b"], "person": ["c"],
+            "tabs": { "open": ["b", "c"], "pinned": ["c"], "viewing": ["b"] },
+        });
         let out = rig(fake).tools.list_threads(&json!({})).await.unwrap();
+        let roles: Vec<&Value> = out["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| &row["takeover"])
+            .collect();
+        assert_eq!(roles, [&json!("holder"), &json!("managed"), &json!("person"), &Value::Null, &Value::Null]);
+        assert_eq!(
+            out["threads"][1]["tab"],
+            json!({ "open": true, "pinned": false, "viewing": true })
+        );
+        assert_eq!(
+            out["threads"][3]["tab"],
+            json!({ "open": false, "pinned": false, "viewing": false })
+        );
+        assert_eq!(
+            out["threads"][1]["background"],
+            json!({
+                "subagents": 2,
+                "subagentModels": ["opus"],
+                "commands": [{
+                    "command": "cargo test",
+                    "description": null,
+                    "kind": "shell",
+                    "startedAt": "2026-09-18T10:00:00Z",
+                }],
+                "compacting": false,
+            })
+        );
+        assert!(out["threads"][3]["background"].is_null());
+        assert!(out["threads"][0]["background"].is_null());
         let rows: Vec<(String, String, bool)> = out["threads"]
             .as_array()
             .unwrap()

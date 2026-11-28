@@ -4716,6 +4716,11 @@
       "pin": "固定标签页",
       "unpin": "取消固定标签页",
       "new_session": "新建会话",
+      "takeover": {
+        "count": "{n, plural, other {# 个托管的会话}}",
+        "heading": "托管的会话",
+        "release": "交还"
+      },
       "tree": {
         "ahead": "{n, plural, other {有 # 个提交不在 {base} 中}}",
         "merged": "{dirty, plural, =0 {已在 {base} 中} other {已在 {base} 中,# 个文件未提交}}",

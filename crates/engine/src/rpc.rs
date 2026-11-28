@@ -279,7 +279,38 @@ struct SetThreadWatchesParams {
 struct AskUserParams {
     chat_id: String,
     run_secret: String,
+    #[serde(default)]
     questions: Vec<zeron_proto::UserInputQuestion>,
+    #[serde(default)]
+    for_thread: Option<ForThreadParams>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForThreadParams {
+    thread_id: String,
+    request_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetTakeoverParams {
+    #[serde(default)]
+    chat_id: Option<String>,
+    on: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CloseTakeoverTabsParams {
+    chat_id: String,
+    thread_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportPersonTypingParams {
+    chat_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -6202,18 +6233,95 @@ impl RpcService for EngineRpc {
             }
             methods::ASK_USER => {
                 let mut p: AskUserParams = parse_params(params)?;
+                let request_id = crate::new_id();
+                if let Some(origin) = &p.for_thread {
+                    p.questions = self
+                        .doc_host
+                        .relayed_questions(&p.chat_id, &origin.thread_id, &origin.request_id)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    self.doc_host.register_relay(
+                        &p.chat_id,
+                        &request_id,
+                        &origin.thread_id,
+                        &origin.request_id,
+                    );
+                }
                 for question in &mut p.questions {
                     question.kind = None;
                 }
+                let questions = p.for_thread.is_some().then(|| p.questions.clone());
                 let answers = self
                     .sessions
-                    .ask_user(&p.chat_id, &p.run_secret, p.questions, ASK_USER_WAIT)
+                    .ask_user_as(&p.chat_id, &p.run_secret, request_id.clone(), p.questions, ASK_USER_WAIT)
                     .await
-                    .map_err(RpcError::Failed)?;
-                RpcReply::value(&match answers {
+                    .map_err(|error| {
+                        self.doc_host.take_relay(&p.chat_id, &request_id);
+                        RpcError::Failed(error)
+                    })?;
+                let mut reply = match answers {
                     Some(answers) => serde_json::json!({ "answers": answers }),
                     None => serde_json::json!({ "answers": [], "waiting": true }),
-                })
+                };
+                if let Some(questions) = questions {
+                    reply["questions"] = serde_json::json!(questions);
+                }
+                RpcReply::value(&reply)
+            }
+            methods::SET_TAKEOVER => {
+                let p: SetTakeoverParams = parse_params(params)?;
+                let agent = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Agent { chat } => Some(chat.ok_or_else(|| {
+                        RpcError::Failed("Only an agent running in a Zeron chat takes over threads".into())
+                    })?),
+                    _ => None,
+                };
+                let view = if p.on {
+                    let chat_id = agent
+                        .or(p.chat_id)
+                        .ok_or_else(|| RpcError::BadParams("a takeover names its chat".into()))?;
+                    self.doc_host.start_takeover(&chat_id)
+                } else {
+                    self.doc_host.release_takeover(agent.as_deref())
+                };
+                RpcReply::value(&view.map_err(|e| RpcError::Failed(e.to_string()))?)
+            }
+            methods::GET_TAKEOVER => RpcReply::value(&self.doc_host.takeover_view()),
+            methods::WATCH_TAKEOVER => {
+                let takeover = self
+                    .doc_host
+                    .takeover()
+                    .ok_or_else(|| RpcError::Failed("takeover not wired".into()))?;
+                self.doc_host.takeover_view();
+                Ok(RpcReply::Stream(watch_stream(takeover.watch())))
+            }
+            methods::CLOSE_TAKEOVER_TABS => {
+                let p: CloseTakeoverTabsParams = parse_params(params)?;
+                let holder = match zeron_rpc::caller() {
+                    zeron_rpc::Caller::Agent { chat } => chat.unwrap_or_default(),
+                    _ => p.chat_id,
+                };
+                let (closed, kept) = self
+                    .doc_host
+                    .close_takeover_tabs(&holder, &p.thread_ids)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let kept: Vec<_> = kept
+                    .into_iter()
+                    .map(|(id, reason)| serde_json::json!({ "id": id, "reason": reason }))
+                    .collect();
+                RpcReply::value(&serde_json::json!({ "closed": closed, "kept": kept }))
+            }
+            methods::REPORT_TABS => {
+                let tabs: crate::takeover::Tabs = parse_params(params)?;
+                if let Some(takeover) = self.doc_host.takeover() {
+                    takeover.set_tabs(tabs);
+                }
+                RpcReply::value(&serde_json::json!({ "ok": true }))
+            }
+            methods::REPORT_PERSON_TYPING => {
+                let p: ReportPersonTypingParams = parse_params(params)?;
+                self.doc_host.note_person_typed(&p.chat_id);
+                RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::REQUEST_SECRET => {
                 let p = parse_params(params)?;
@@ -6254,10 +6362,34 @@ impl RpcService for EngineRpc {
                         return Err(RpcError::BadParams("scope run answers a respondInput only".into()));
                     }
                 };
+                let relayed = match &p.command {
+                    SessionCommandPayload::RespondInput { request_id, answers }
+                        if p.from_chat_id.is_none()
+                            && !matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) =>
+                    {
+                        self.doc_host
+                            .take_relay(&p.chat_id, request_id)
+                            .filter(|_| answers.iter().any(|answer| !answer.labels.is_empty()))
+                            .map(|relay| (relay, answers.clone()))
+                    }
+                    _ => None,
+                };
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if let Some((relay, answers)) = relayed
+                    && let Err(err) = self.doc_host.queue_command_with_transfers(
+                        &relay.thread,
+                        SessionCommandPayload::RespondInput {
+                            request_id: relay.request,
+                            answers,
+                        },
+                        Vec::new(),
+                    )
+                {
+                    tracing::warn!(thread = %relay.thread, error = %err, "relaying the person's answer failed");
+                }
                 if let Some((request_id, actions)) = for_run {
                     self.sessions.allow_for_run(&p.chat_id, actions, &request_id);
                 }
