@@ -3916,7 +3916,18 @@ impl ThreadTools {
     async fn set_thread_settled(&self, args: &Value) -> Result<Value, String> {
         let settled = args["settled"].as_bool().ok_or("settled is required")?;
         let ids = self.peer_ids(args).await?;
+        let mut holding = false;
         if settled {
+            let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
+            holding = takeover["holder"] == self.chat_id;
+            if let Some(id) = ids
+                .iter()
+                .find(|id| holding && listed(&takeover, "person", id))
+            {
+                return Err(format!(
+                    "thread {id} is the person's for now: they typed in it within the last 10 minutes. Leave it until it comes back to you"
+                ));
+            }
             let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
             let now = Utc::now();
             if let Some((id, status)) = ids
@@ -3937,9 +3948,7 @@ impl ThreadTools {
             .await?;
         }
         let mut out = json!({ "threadIds": ids, "settled": settled });
-        if settled
-            && self.call_engine(methods::GET_TAKEOVER, json!({})).await?["holder"] == self.chat_id
-        {
+        if holding {
             let tabs = self
                 .call_engine(
                     methods::CLOSE_TAKEOVER_TABS,
@@ -8917,6 +8926,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(archive.contains("isn't your child chat"), "{archive}");
+        let settle = holder
+            .set_thread(&json!({ "threadId": "e", "settled": true }))
+            .await
+            .unwrap_err();
+        assert!(settle.contains("is the person's for now"), "{settle}");
     }
 
     #[tokio::test]
