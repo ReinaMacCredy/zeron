@@ -762,8 +762,13 @@
         "next_chip": "{chip} ·",
         "compact_now": "立即压缩",
         "mark_floor": "从 {n}K 起提醒新任务",
-        "mark_warn": "在 {n}K 时提醒智能体",
-        "mark_auto": "在 {n}K 时自行压缩"
+        "mark_warn": "在 {n}K 时询问智能体",
+        "mark_auto": "在 {n}K 时自行压缩",
+        "mark_went_on": "智能体在 {n}K 继续 · {time}",
+        "mark_asked": "已在 {n}K 询问智能体 · {time}",
+        "extended": "智能体已在 {time} 越过 ~{n}K 继续",
+        "asked": "已在 {time} 于 ~{n}K 询问智能体 · 本轮结束后压缩",
+        "not_extended": "尚未延长 · 在 ~{n}K 时询问智能体"
       },
       "terminal": "终端",
       "resume": "继续",
@@ -1183,10 +1188,13 @@
       "extend_off": "Off",
       "applies_now": "Applies now, no restart.",
       "applies_restart": "Applies from the next message: this chat restarts and its background tasks stop.",
-      "extended": "The Agent went on past ~{at} · asks again at ~{next}",
-      "extended_last": "The Agent went on past ~{at} · compacts at ~{limit}",
+      "extended": "智能体已在 {time} 越过 ~{at} 继续 · 在 ~{next} 再次询问",
+      "extended_last": "智能体已在 {time} 越过 ~{at} 继续 · 在 ~{limit} 压缩",
       "tag_yours": "Yours",
-      "tag_agent": "Agent"
+      "tag_agent": "Agent",
+      "asked_compacts": "已在 {time} 于 ~{at} 询问智能体，本轮结束后压缩",
+      "not_extended": "智能体尚未延长",
+      "tag_limit": "上限"
     },
     "effort_slider": {
       "reasoning": "推理强度"

@@ -28,6 +28,8 @@ pub struct TranscriptUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_baseline: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_asks: Option<Vec<zeron_proto::ContextAsk>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_stats: Option<zeron_proto::SessionStats>,
     /// Historical content included in this update, independent of reset/delta
     /// encoding. Omitted on ordinary live updates and by older engines.
@@ -1100,6 +1102,7 @@ mod context_update_tests {
                 window: Some(200000),
             }),
             context_baseline: None,
+            context_asks: None,
             session_stats: Some(zeron_proto::SessionStats {
                 turns: 2,
                 ..Default::default()

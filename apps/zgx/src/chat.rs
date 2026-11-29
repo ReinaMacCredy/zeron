@@ -763,6 +763,7 @@ struct LetGo {
     built_model: Option<Option<String>>,
     context_usage: (Option<f64>, Option<f64>),
     context_baseline: Option<u64>,
+    context_asks: Vec<zeron_proto::ContextAsk>,
     stats: Option<zeron_proto::SessionStats>,
 }
 
@@ -1232,6 +1233,7 @@ struct Open {
     /// and the window's size (either may be missing), for the ring's card.
     context_usage: (Option<f64>, Option<f64>),
     context_baseline: Option<u64>,
+    context_asks: Vec<zeron_proto::ContextAsk>,
     stats: Option<zeron_proto::SessionStats>,
     /// The last stats a frame carried, through frames that carry none.
     stats_seen: Option<zeron_proto::SessionStats>,
@@ -2048,14 +2050,14 @@ impl Chats {
         if !old.heard || old.stepping {
             return;
         }
-        let Open { id, entries, older_todo, built, built_model, context_usage, context_baseline, stats, .. } = old;
+        let Open { id, entries, older_todo, built, built_model, context_usage, context_baseline, context_asks, stats, .. } = old;
         let bytes = let_go_weight(&entries, &built);
         kept.retain(|held| held.id != id);
         // (Too big on its own to keep: not kept, and what is kept stays.)
         if keeping_chats() && bytes > LET_GO_BYTES {
             return;
         }
-        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context_usage, context_baseline, stats });
+        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context_usage, context_baseline, context_asks, stats });
         prune_let_go(&mut kept);
         eprintln!(
             "zeron-zgx: chat: kept chats let go of: {}, {:.1} MB",
@@ -2093,6 +2095,7 @@ impl Chats {
             heard: true,
             context_usage: held.context_usage,
             context_baseline: held.context_baseline,
+            context_asks: held.context_asks,
             stats: held.stats,
             stats_seen: held.stats,
             built: held.built,
@@ -3355,6 +3358,9 @@ impl View {
             }
             if let Some(baseline) = frame.get("contextBaseline").and_then(Json::as_u64) {
                 open.context_baseline = Some(baseline);
+            }
+            if let Some(asks) = frame.get("contextAsks").and_then(|asks| serde_json::from_value(asks.clone()).ok()) {
+                open.context_asks = asks;
             }
             let stats = stats_of(&frame);
             let moved = open.stats != stats;
@@ -7623,8 +7629,9 @@ fn resume_offer(open: &Open, chat: &Json, harness: &str, blocked: &Value) -> Val
     ])
 }
 
-/// The chat's next compaction and the context meter's marks (`stats_view::NextCompaction`, `ContextMarks`).
-fn compaction_readout(chats: &Chats, open: &Open, config: &Json) -> (Value, Value) {
+/// The chat's next compaction, the context meter's marks (`stats_view::NextCompaction`, `ContextMarks`), and
+/// the ask stops it reached: each one passed went on, the last too unless the agent queued a compaction.
+fn compaction_readout(chats: &Chats, open: &Open, config: &Json) -> (Value, Value, Value) {
     use zeron_proto::stats_view::{ContextMarks, NextCompaction, NextIcon, reminder_floor};
     let session = chats.sessions.borrow().get(&open.id).cloned().and_then(|s| serde_json::from_value::<zeron_proto::Session>(s).ok());
     let config = serde_json::from_value::<zeron_proto::ChatConfig>(config.clone()).ok();
@@ -7658,7 +7665,20 @@ fn compaction_readout(chats: &Chats, open: &Open, config: &Json) -> (Value, Valu
         ])
     };
     let mark = |m: Option<u64>| m.map_or(Value::Nil, |m| Value::Num(m as f64));
-    (next, Value::record([("floor", mark(marks.floor)), ("warn", mark(marks.warn)), ("auto", mark(marks.auto))]))
+    let compacting_next = session.as_ref().is_some_and(|s| s.compact_plan == Some(zeron_proto::CompactPlan::Agent));
+    let asks: Vec<Value> = open
+        .context_asks
+        .iter()
+        .enumerate()
+        .map(|(n, ask)| {
+            Value::record([
+                ("stop", Value::Num(ask.stop as f64)),
+                ("at", Value::Num(ask.at_ms as f64 / 1000.)),
+                ("went_on", Value::Bool(n + 1 < open.context_asks.len() || !compacting_next)),
+            ])
+        })
+        .collect();
+    (next, Value::record([("floor", mark(marks.floor)), ("warn", mark(marks.warn)), ("auto", mark(marks.auto))]), Value::List(asks.into()))
 }
 
 pub(crate) fn compaction_settings(answer: &Json) {
@@ -9719,7 +9739,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
         .collect();
     let (context_tokens, reported_window) = open.context_usage;
     let context_window = chat_budget(config).or(reported_window);
-    let (next_compaction, context_marks) = compaction_readout(chats, open, config);
+    let (next_compaction, context_marks, context_asks) = compaction_readout(chats, open, config);
     let blocked = compact_blocked(chats, open, harness);
     let mut fields = vec![
         ("id", Value::from(open.id.as_str())),
@@ -9755,6 +9775,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
         ("compaction_wait", compaction_wait(chats, open)),
         ("next_compaction", next_compaction),
         ("context_marks", context_marks),
+        ("context_asks", context_asks),
         ("compact_blocked", blocked.clone()),
         ("resume", resume_offer(open, &chat, harness, &blocked)),
         ("prediction", open.prediction.as_deref().map_or(Value::Nil, Value::from)),
@@ -11853,26 +11874,37 @@ mod tests {
         let field = |m: &Value, k: &str| m.field(k).map(crate::auth::text).unwrap_or_default();
         let num = |m: &Value, k: &str| m.field(k).and_then(Value::as_f64);
 
-        let (next, marks) = compaction_readout(&chats, &open, &config);
+        let (next, marks, _) = compaction_readout(&chats, &open, &config);
         assert_eq!((field(&next, "icon").as_str(), field(&next, "title").as_str()), ("off", "Not scheduled"));
         assert_eq!(field(&next, "detail"), "Already compacted since your last message");
         assert_eq!((num(&marks, "auto"), num(&marks, "warn"), num(&marks, "floor")), (Some(967_000.), None, None), "no floor until the settings are read");
         let asks = json!({ "harness": "claude-code", "model": null, "reasoning": null, "sandbox": "workspace-write", "modelOptions": { "askAt": "600k" } });
-        let (_, marks) = compaction_readout(&chats, &open, &asks);
+        let (_, marks, _) = compaction_readout(&chats, &open, &asks);
         assert_eq!((num(&marks, "auto"), num(&marks, "warn")), (Some(967_000.), Some(567_000.)), "the agent is asked at its ask point");
         open.context_usage.0 = Some(600_000.);
-        let (_, marks) = compaction_readout(&chats, &open, &asks);
+        open.context_asks = vec![zeron_proto::ContextAsk { stop: 567_000, at_ms: 1_000 }];
+        let (_, marks, asked) = compaction_readout(&chats, &open, &asks);
         assert_eq!(num(&marks, "warn"), Some(767_000.), "gone on past it, the next stop the picker shows");
+        let went_on = |asked: &Value| match asked {
+            Value::List(list) => list.iter().map(|ask| ask.field("went_on").is_some_and(|v| matches!(v, Value::Bool(true)))).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        assert_eq!(went_on(&asked), [true]);
+        chats.sessions.borrow_mut().get_mut("c").unwrap()["compactPlan"] = json!({ "kind": "agent" });
+        let (_, _, asked) = compaction_readout(&chats, &open, &asks);
+        assert_eq!(went_on(&asked), [false], "asked, the agent queued a compaction instead");
+        chats.sessions.borrow_mut().get_mut("c").unwrap()["compactPlan"] = Json::Null;
+        open.context_asks.clear();
         open.context_usage.0 = Some(100_000.);
         chats.reminder.set(Some(150_000));
-        let (_, marks) = compaction_readout(&chats, &open, &config);
+        let (_, marks, _) = compaction_readout(&chats, &open, &config);
         assert_eq!(num(&marks, "floor"), Some(170_000.));
         open.context_usage.0 = Some(900_000.);
-        let (next, _) = compaction_readout(&chats, &open, &config);
+        let (next, _, _) = compaction_readout(&chats, &open, &config);
         assert_eq!((field(&next, "icon").as_str(), field(&next, "title").as_str()), ("warn", "Claude Code · at 967K"));
         assert_eq!(field(&next, "chip"), "auto-compacts at 967K");
         let codex = json!({ "harness": "codex", "model": null, "reasoning": null, "sandbox": "workspace-write" });
-        let (_, marks) = compaction_readout(&chats, &open, &codex);
+        let (_, marks, _) = compaction_readout(&chats, &open, &codex);
         assert!(matches!((marks.field("auto"), marks.field("warn")), (Some(Value::Nil), Some(Value::Nil))), "Codex compacts at its window: no mark");
     }
 

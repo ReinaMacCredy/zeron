@@ -1013,8 +1013,8 @@ struct Inner {
     compacted_owed: Mutex<HashMap<String, String>>,
     work_tree_owed: Mutex<HashMap<String, String>>,
     restart_owed: Mutex<HashMap<String, String>>,
-    /// The last ask stop each chat reached (`reach_ask_stop`).
-    ask_stops: Mutex<HashMap<String, u64>>,
+    /// Holds `reach_ask_stop`'s read and write of a chat doc's ask record as one step.
+    ask_stops: Mutex<()>,
     /// Chats `recover_stale` is re-dispatching: their Idle + aborted reply is not an ending.
     reviving: Mutex<std::collections::HashSet<String>>,
     /// Per chat: session ids the provider said it no longer has. Never
@@ -1519,7 +1519,7 @@ impl SessionsEngine {
                 compacted_owed: Mutex::new(HashMap::new()),
                 work_tree_owed: Mutex::new(HashMap::new()),
                 restart_owed: Mutex::new(HashMap::new()),
-                ask_stops: Mutex::new(HashMap::new()),
+                ask_stops: Mutex::new(()),
                 reviving: Mutex::new(std::collections::HashSet::new()),
                 rejected_resumes: Mutex::new(HashMap::new()),
                 fresh_start_notices: Mutex::new(std::collections::HashSet::new()),
@@ -6170,17 +6170,22 @@ impl Inner {
         })
     }
 
-    /// Whether `reading` reached an ask stop not reached before, marking it. A reading below the
-    /// last stop means the chat compacted since, which starts the stops over.
+    /// Whether `reading` reached an ask stop not reached before, recording it and when in the chat's
+    /// doc. A reading below the last stop means the chat compacted since, which starts the stops over.
     fn reach_ask_stop(&self, chat_id: &str, reading: &ContextReading) -> bool {
-        let mut reached = lock(&self.ask_stops);
-        let last = reached.entry(chat_id.to_string()).or_insert(0);
-        if reading.tokens < *last {
-            *last = 0;
+        let _held = lock(&self.ask_stops);
+        let Some(handle) = self.doc_host().and_then(|host| host.open(chat_id).ok()) else {
+            return false;
+        };
+        let doc = handle.doc();
+        let mut last = doc.context_asks().last().map_or(0, |ask| ask.stop);
+        if reading.tokens < last {
+            let _ = doc.clear_context_asks();
+            last = 0;
         }
         match reading.stop {
-            Some(stop) if stop > *last => {
-                *last = stop;
+            Some(stop) if stop > last => {
+                let _ = doc.record_context_ask(zeron_proto::ContextAsk { stop, at_ms: crate::now_ms() });
                 true
             }
             _ => false,

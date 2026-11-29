@@ -4815,9 +4815,10 @@ fn doc_messages_stream_from(
                 doc.context_usage(),
                 doc.session_stats(),
                 doc.context_baseline(),
+                doc.context_asks(),
             )
         })
-        .unwrap_or((None, None, 0));
+        .unwrap_or((None, None, 0, Vec::new()));
     futures::stream::unfold(
         (rx, prev, doc, usage, Vec::new(), baseline),
         move |(
@@ -4874,6 +4875,7 @@ fn doc_messages_stream_from(
                     doc.context_usage(),
                     doc.session_stats(),
                     doc.context_baseline(),
+                    doc.context_asks(),
                 );
                 let rejections = doc.command_rejections();
                 let rejected_anew = rejections != previous_rejections;
@@ -4884,12 +4886,13 @@ fn doc_messages_stream_from(
                 {
                     continue;
                 }
-                previous_usage = usage;
+                previous_usage = usage.clone();
                 previous_rejections = rejections.clone();
                 let mut value = serde_json::to_value(zeron_doc::TranscriptUpdate {
                     frame,
                     context_usage: usage.0,
                     context_baseline: Some(usage.2),
+                    context_asks: Some(usage.3),
                     session_stats: usage.1,
                     replay_baseline,
                 })
@@ -4950,6 +4953,7 @@ async fn windowed_doc_messages_stream(
                     doc.context_usage(),
                     doc.session_stats(),
                     doc.context_baseline(),
+                    doc.context_asks(),
                 );
                 let unchanged = frame.is_empty_delta()
                     && prev_info.as_ref() == Some(&info)
@@ -4962,6 +4966,7 @@ async fn windowed_doc_messages_stream(
                     frame,
                     context_usage: usage.0,
                     context_baseline: Some(usage.2),
+                    context_asks: Some(usage.3.clone()),
                     session_stats: usage.1.clone(),
                     replay_baseline: None,
                 })
@@ -5016,6 +5021,7 @@ async fn since_doc_messages_stream(
             frame: zeron_doc::TranscriptFrame::reset(&changed),
             context_usage: handle.doc().context_usage(),
             context_baseline: Some(handle.doc().context_baseline()),
+            context_asks: Some(handle.doc().context_asks()),
             session_stats: handle.doc().session_stats(),
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&changed)),
         })
@@ -5077,6 +5083,7 @@ fn since_stream(
             frame,
             context_usage: handle.doc().context_usage(),
             context_baseline: Some(handle.doc().context_baseline()),
+            context_asks: Some(handle.doc().context_asks()),
             session_stats: handle.doc().session_stats(),
             replay_baseline: Some(sent),
         })
@@ -5107,6 +5114,7 @@ async fn opening_doc_messages_stream(
             frame: zeron_doc::TranscriptFrame::reset(&entries),
             context_usage: handle.doc().context_usage(),
             context_baseline: Some(handle.doc().context_baseline()),
+            context_asks: Some(handle.doc().context_asks()),
             session_stats: handle.doc().session_stats(),
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&entries)),
         })

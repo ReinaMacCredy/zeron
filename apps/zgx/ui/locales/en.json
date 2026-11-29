@@ -762,8 +762,13 @@
         "next_chip": "{chip} ·",
         "compact_now": "Compact now",
         "mark_floor": "New-task reminder from {n}K",
-        "mark_warn": "Agent asked at {n}K",
-        "mark_auto": "Compacts on its own at {n}K"
+        "mark_warn": "Asks the agent at {n}K",
+        "mark_auto": "Compacts on its own at {n}K",
+        "mark_went_on": "Agent went on at {n}K · {time}",
+        "mark_asked": "Agent asked at {n}K · {time}",
+        "extended": "Extended by the agent past ~{n}K at {time}",
+        "asked": "Agent asked at ~{n}K at {time} · compacts after this turn",
+        "not_extended": "Not extended yet · asks at ~{n}K"
       },
       "terminal": "Terminal",
       "resume": "Resume",
@@ -1183,10 +1188,13 @@
       "extend_off": "Off",
       "applies_now": "Applies now, no restart.",
       "applies_restart": "Applies from the next message: this chat restarts and its background tasks stop.",
-      "extended": "The Agent went on past ~{at} · asks again at ~{next}",
-      "extended_last": "The Agent went on past ~{at} · compacts at ~{limit}",
+      "extended": "The agent went on past ~{at} at {time} · asks again at ~{next}",
+      "extended_last": "The agent went on past ~{at} at {time} · compacts at ~{limit}",
       "tag_yours": "Yours",
-      "tag_agent": "Agent"
+      "tag_agent": "Agent",
+      "asked_compacts": "The agent was asked at ~{at} at {time} and compacts after this turn",
+      "not_extended": "Not extended by the agent yet",
+      "tag_limit": "Limit"
     },
     "effort_slider": {
       "reasoning": "Reasoning"

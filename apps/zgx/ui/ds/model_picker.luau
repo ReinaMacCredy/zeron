@@ -155,6 +155,8 @@ export type Props = {
 	on_retry: (() -> ())?,
 	-- What the chat holds of its context, for the warnings on a smaller window.
 	context_tokens: (() -> number?)?,
+	-- Not given: the card says nothing of whether the agent extended the chat.
+	context_asks: (() -> { { stop: number, at: number, went_on: boolean } }?)?,
 	-- The chip's mark only while true (a profile's half carries it).
 	mark_when: (() -> boolean)?,
 	-- The full layout's Profiles tab: what it opens (the profiles card), and its
@@ -1486,6 +1488,9 @@ return ui.component(function(props: Props): Node
 			end)
 		end)
 	end
+	-- Against the picks as the panel opened, so picks put back say nothing.
+	local context_notice = ui.use_state(nil :: string?)
+	local context_opened: { [string]: any }? = nil
 	local function context_card(): Node
 		local function pair(): (Option, Option)
 			local w, a = context_pair()
@@ -1503,17 +1508,29 @@ return ui.component(function(props: Props): Node
 			end
 			return out
 		end
+		local function asks(): { { stop: number, at: number, went_on: boolean } }
+			return if props.context_asks then props.context_asks() or {} else {}
+		end
+		local function went_on(): { stop: number, at: number, went_on: boolean }?
+			local last = nil
+			for _, a in asks() do
+				if a.went_on then
+					last = a
+				end
+			end
+			return last
+		end
 		-- Past an ask stop the agent went on: the chat asks next at the stop after it, below the limit (the engine's `ask_stops`).
 		local function shown_id(auto: Option): string
 			local id = track_id(auto)
-			local n = if props.context_tokens then props.context_tokens() else nil
-			if not n or not long_on() or not ask_of(auto, if props.options then props.options:get() else {}) then
+			local past = went_on()
+			if not past or not long_on() or not ask_of(auto, if props.options then props.options:get() else {}) then
 				return id
 			end
 			local list = long_stops(auto)
 			local limit = place(auto, chosen(auto).id)
 			local at = place(auto, id)
-			while at < limit and n >= (SIZES[list[at].id] or SIZES.auto) - HEADROOM do
+			while at < limit and past.stop >= (SIZES[list[at].id] or SIZES.auto) - HEADROOM do
 				at += 1
 			end
 			return list[at].id
@@ -1527,18 +1544,21 @@ return ui.component(function(props: Props): Node
 				stop:set(v)
 			end
 		end)
-		-- What the last change does: "live" moved only the ask point, "restart" the chat's launch.
-		local notice = ui.use_state(nil :: string?)
+		local notice = context_notice
 		local function write(change: () -> ())
 			local before = if props.options then table.clone(props.options:peek()) else {}
+			context_opened = context_opened or before
+			local opened = context_opened :: { [string]: any }
 			change()
 			local after = if props.options then props.options:peek() else {}
 			local w, a = pair()
 			-- A chat that never ran has nothing to restart.
 			local ran = props.context_tokens ~= nil and props.context_tokens() ~= nil
-			if before[w.id] ~= after[w.id] or before[a.id] ~= after[a.id] then
+			if opened[w.id] ~= after[w.id] or opened[a.id] ~= after[a.id] then
 				notice:set(if ran then "restart" else nil)
-			elseif before[ASK_AT] ~= after[ASK_AT] then
+			elseif before[ASK_AT] == after[ASK_AT] then
+				notice:set(nil)
+			else
 				notice:set("live")
 				ui.after(2200, function()
 					if notice:peek() == "live" then
@@ -1592,20 +1612,28 @@ return ui.component(function(props: Props): Node
 			local _, a = context_pair()
 			return a ~= nil and asks_at() ~= nil and shown_id(a) ~= track_id(a)
 		end
-		-- Past the ask point: the stop the agent last went on past, and where the chat asks or compacts next.
-		local function extended(): string?
-			if not extending() then
+		local function extension(): string?
+			local ask = asks_at()
+			if not ask or not props.context_asks then
 				return nil
 			end
 			local _, a = context_pair()
-			local list = long_stops(a :: Option)
-			local at = SIZES[list[place(a :: Option, shown_id(a :: Option)) - 1].id] - HEADROOM
-			local next = asks_next()
-			if next then
-				return locale.s("ds.model_picker.extended", { at = context_usage.short_tokens(at), next = context_usage.short_tokens(next) })
+			local past = went_on()
+			if past and extending() then
+				local at, time = context_usage.short_tokens(past.stop), locale.clock(past.at)
+				local next = asks_next()
+				if next then
+					return locale.s("ds.model_picker.extended", { at = at, time = time, next = context_usage.short_tokens(next) })
+				end
+				local limit = (SIZES[chosen(a :: Option).id] or SIZES.auto) - HEADROOM
+				return locale.s("ds.model_picker.extended_last", { at = at, time = time, limit = context_usage.short_tokens(limit) })
 			end
-			local limit = (SIZES[chosen(a :: Option).id] or SIZES.auto) - HEADROOM
-			return locale.s("ds.model_picker.extended_last", { at = context_usage.short_tokens(at), limit = context_usage.short_tokens(limit) })
+			local list = asks()
+			local last = list[#list]
+			if last and not last.went_on then
+				return locale.s("ds.model_picker.asked_compacts", { at = context_usage.short_tokens(last.stop), time = locale.clock(last.at) })
+			end
+			return locale.s("ds.model_picker.not_extended")
 		end
 		local function threshold(): string
 			local window = if long_on() then 1000000 else 200000
@@ -1805,10 +1833,10 @@ return ui.component(function(props: Props): Node
 				relative = true,
 				overflow = "hidden",
 				h = ui.tween(ui.computed(function(): number
-					return if extending() then 12 else 0
+					return if asks_at() then 12 else 0
 				end), { duration = 180 }),
 				opacity = ui.tween(ui.computed(function(): number
-					return if extending() then 1 else 0
+					return if asks_at() then 1 else 0
 				end), { duration = 140 }),
 				text_size = ui.raw(9.5, "the mockup's stop tags"),
 				ui.row {
@@ -1823,7 +1851,7 @@ return ui.component(function(props: Props): Node
 					end,
 					ui.text { locale.t("ds.model_picker.tag_yours") },
 				},
-				ui.row {
+				ui.show(extending, ui.row {
 					absolute = true,
 					top = 0,
 					w = 40,
@@ -1834,7 +1862,23 @@ return ui.component(function(props: Props): Node
 						return if a then stop_left(shown_id(a)) else 0
 					end,
 					ui.text { locale.t("ds.model_picker.tag_agent") },
-				},
+				}),
+				ui.show(function(): boolean
+					local _, a = context_pair()
+					return a ~= nil and shown_id(a) ~= chosen(a).id
+				end, ui.row {
+					id = "model-picker-context-limit",
+					absolute = true,
+					top = 0,
+					w = 40,
+					justify = "center",
+					color = "$warning",
+					left = function(): number
+						local _, a = context_pair()
+						return if a then stop_left(chosen(a).id) else 0
+					end,
+					ui.text { locale.t("ds.model_picker.tag_limit") },
+				}),
 			},
 			-- How far the agent may carry the chat past the track: Off keeps today's one number.
 			ui.show(long_on, ui.column {
@@ -1925,25 +1969,33 @@ return ui.component(function(props: Props): Node
 				},
 			},
 			ui.show(function(): boolean
-				return notice:get() ~= nil or extended() ~= nil
+				return extension() ~= nil
 			end, ui.text {
-				id = "model-picker-context-notice",
+				id = "model-picker-context-extension",
 				function(): string
-					local n = notice:get()
-					if n == "restart" then
-						return locale.s("ds.model_picker.applies_restart")
-					elseif n == "live" then
-						return locale.s("ds.model_picker.applies_now")
-					end
-					return extended() or ""
+					return extension() or ""
 				end,
 				mt = "$space.1",
 				px = "$zeron.space.hair",
 				wrap = true,
 				text_size = "$font.size.xs",
 				color = function()
-					local n = notice:get()
-					return if n == "restart" then "$warning" elseif n == "live" then "$text.tertiary" else "$accent"
+					return if extending() then "$accent" else "$text.tertiary"
+				end,
+			}),
+			ui.show(function(): boolean
+				return notice:get() ~= nil
+			end, ui.text {
+				id = "model-picker-context-notice",
+				function(): string
+					return if notice:get() == "restart" then locale.s("ds.model_picker.applies_restart") else locale.s("ds.model_picker.applies_now")
+				end,
+				mt = "$space.1",
+				px = "$zeron.space.hair",
+				wrap = true,
+				text_size = "$font.size.xs",
+				color = function()
+					return if notice:get() == "restart" then "$warning" else "$text.tertiary"
 				end,
 			}),
 			ui.show(function(): boolean
@@ -2858,6 +2910,8 @@ return ui.component(function(props: Props): Node
 			return { title = locale.s("ds.model_picker.not_found"), hint = locale.s("ds.model_picker.not_found_hint", { where = where, q = q }) }
 		end,
 		on_open = function()
+			context_opened = nil
+			context_notice:set(nil)
 			-- A new chat with stars opens the full list on them, until a tab is picked.
 			local has_stars = next(favorites:peek()) ~= nil
 			local fresh = LAST_TAB:peek() == ""

@@ -38,8 +38,10 @@ export type Usage = { tokens: number?, window: number? }
 export type Sized = { label: string, n: number, held: boolean }
 export type Marks = { floor: number?, warn: number?, auto: number? }
 export type Next = { icon: "spin" | "agent" | "clock" | "warn" | "off", title: string, detail: string?, chip: string? }
+export type Ask = { stop: number, at: number, went_on: boolean }
 export type Compaction = {
 	marks: () -> Marks?,
+	asks: (() -> { Ask }?)?,
 	next: () -> Next?,
 	on_compact: (() -> ())?,
 	busy: (() -> boolean)?,
@@ -302,7 +304,11 @@ local MARKS: { { key: string, words: string, ink: string } } = {
 -- A mark's box: wider than its tick, so the pointer finds its words.
 local MARK_W = 9
 
-local Meter = ui.component(function(props: { usage: () -> Usage?, fraction: () -> number, marks: () -> Marks? }): Node
+local function thousands(n: number): number
+	return math.floor(n / 1000 + 0.5)
+end
+
+local Meter = ui.component(function(props: { usage: () -> Usage?, fraction: () -> number, marks: () -> Marks?, asks: () -> { Ask } }): Node
 	local track_w = ui.use_state(0)
 	local layer: { [any]: any } = {
 		relative = true,
@@ -355,8 +361,58 @@ local Meter = ui.component(function(props: { usage: () -> Usage?, fraction: () -
 			ui.div { w = 1.5, h = 10, rounded = ui.raw(1, "the mark's round ends"), bg = mark.ink },
 		}))
 	end
+	table.insert(
+		layer,
+		ui.each(ui.computed(props.asks), function(ask: Ask): Node
+			local function words(): string
+				return locale.s(if ask.went_on then "ds.composer.context.mark_went_on" else "ds.composer.context.mark_asked", { n = thousands(ask.stop), time = locale.clock(ask.at) })
+			end
+			return ui.div {
+				class = "context-mark context-mark-asked",
+				absolute = true,
+				top = 0,
+				w = MARK_W,
+				h = 10,
+				items = "center",
+				left = function(): number
+					local u = props.usage()
+					local f = math.clamp(ask.stop / (if u and u.window and u.window > 0 then u.window else 1), 0, 1)
+					return f * track_w:get() - MARK_W / 2
+				end,
+				label = words,
+				tooltip = Tooltip { words },
+				ui.div { w = 1.5, h = 10, rounded = ui.raw(1, "the mark's round ends"), bg = "$accent" },
+			}
+		end, {
+			key = function(ask: Ask): string
+				return tostring(ask.stop)
+			end,
+		})
+	)
 	return ui.column(layer)
 end)
+
+local function extension(c: Compaction): (string?, boolean)
+	local asks = if c.asks then c.asks() or {} else {}
+	local past = nil
+	for _, a in asks do
+		if a.went_on then
+			past = a
+		end
+	end
+	local last = asks[#asks]
+	if last and not last.went_on then
+		return locale.s("ds.composer.context.asked", { n = thousands(last.stop), time = locale.clock(last.at) }), false
+	end
+	if past then
+		return locale.s("ds.composer.context.extended", { n = thousands(past.stop), time = locale.clock(past.at) }), true
+	end
+	local m = c.marks()
+	if c.asks and m and m.warn then
+		return locale.s("ds.composer.context.not_extended", { n = thousands(m.warn) }), false
+	end
+	return nil, false
+end
 
 local function NextPart(c: Compaction, working: () -> boolean): Node
 	local function upcoming(): Next?
@@ -514,6 +570,9 @@ function M.Card(props: { usage: () -> Usage?, stats: (() -> SessionStats.Stats?)
 				marks = if compaction then compaction.marks else function(): Marks?
 					return nil
 				end,
+				asks = function(): { Ask }
+					return if compaction and compaction.asks then compaction.asks() or {} else {}
+				end,
 			}),
 			ui.column {
 				gap = "$zeron.space.hair",
@@ -542,6 +601,23 @@ function M.Card(props: { usage: () -> Usage?, stats: (() -> SessionStats.Stats?)
 					line_height = "$font.line.sm",
 					color = "$text.tertiary",
 				}),
+				if compaction
+					then ui.show(function(): boolean
+						return (extension(compaction)) ~= nil
+					end, ui.text {
+						function(): string
+							return (extension(compaction)) or ""
+						end,
+						id = "composer-context-extension",
+						wrap = true,
+						text_size = "$font.size.xs",
+						line_height = "$font.line.sm",
+						color = function(): string
+							local _, extended = extension(compaction)
+							return if extended then "$accent" else "$text.tertiary"
+						end,
+					})
+					else nil,
 			},
 		},
 		if compaction then NextPart(compaction, working) else nil,

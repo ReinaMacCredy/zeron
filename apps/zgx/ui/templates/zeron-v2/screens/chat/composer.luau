@@ -2021,6 +2021,10 @@ local function Composer(): Node
 					local s: any = open()
 					return if s then s.context_marks or nil else nil
 				end,
+				asks = function(): any
+					local s: any = open()
+					return if s then s.context_asks or nil else nil
+				end,
 				on_compact = function()
 					compact("")
 				end,

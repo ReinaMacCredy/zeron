@@ -445,21 +445,28 @@ test("compaction: the context card marks the bar where the agent is reminded, as
 	patch(app, { context_marks = { floor = 120000, warn = 142000, auto = 167000 } })
 	card(app)
 	local tree = app:tree("#composer-context-card")
-	for _, w in { "New-task reminder from 120K", "Agent asked at 142K", "Compacts on its own at 167K" } do
+	for _, w in { "New-task reminder from 120K", "Asks the agent at 142K", "Compacts on its own at 167K" } do
 		expect(`{w}: {tree:find(w, 1, true) ~= nil}`).to_be(`{w}: true`)
 	end
 	local bx, _, bw = box(app, "#composer-context-card", 'status "Context window')
 	expect(bx ~= nil).to_be(true)
-	for _, m in { { '"New%-task reminder from 120K"', 0.6 }, { '"Agent asked at 142K"', 0.71 }, { '"Compacts on its own at 167K"', 0.835 } } do
+	for _, m in { { '"New%-task reminder from 120K"', 0.6 }, { '"Asks the agent at 142K"', 0.71 }, { '"Compacts on its own at 167K"', 0.835 } } do
 		local x, _, w = box(app, "#composer-context-card", m[1])
 		local at = ((x :: number) + (w :: number) / 2 - (bx :: number)) / (bw :: number)
 		expect(`{m[1]} {math.abs(at - m[2]) <= 0.01}`).to_be(`{m[1]} true`)
 	end
-	told(app, { context_marks = { auto = 167000 } })
+	expect(tree:find("Not extended yet · asks at ~142K", 1, true) ~= nil).to_be(true)
+	told(app, { context_marks = { warn = 152000, auto = 167000 }, context_asks = { { stop = 142000, at = 1795000000, went_on = true } } })
+	tree = app:tree("#composer-context-card")
+	expect(tree:find("Agent went on at 142K", 1, true) ~= nil).to_be(true)
+	expect(tree:find("Extended by the agent past ~142K at", 1, true) ~= nil).to_be(true)
+	told(app, { context_asks = { { stop = 142000, at = 1795000000, went_on = false } } })
+	expect(app:tree("#composer-context-card"):find("compacts after this turn", 1, true) ~= nil).to_be(true)
+	told(app, { context_marks = { auto = 167000 }, context_asks = {} })
 	tree = app:tree("#composer-context-card")
 	expect(tree:find("Compacts on its own at 167K", 1, true) ~= nil).to_be(true)
 	expect(tree:find("New-task reminder", 1, true)).to_be(nil)
-	expect(tree:find("Agent asked", 1, true)).to_be(nil)
+	expect(tree:find("Asks the agent", 1, true)).to_be(nil)
 	told(app, { context_marks = false })
 	expect(app:tree("#composer-context-card"):find("Compacts on its own", 1, true)).to_be(nil)
 	expect(app:error()).to_be(nil)

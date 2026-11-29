@@ -15,10 +15,12 @@ The ring at the right of the session footer shows how much of the context window
 The bar in that card carries up to three marks. Hover one to read it:
 
 - where the agent starts being reminded that a new task should compact first
-- where the agent is warned that the window is nearly full, at 85% of the next mark, or, when the chat has an ask point in the model picker's **Context** card, at the next ask stop above the chat's tokens
+- where the agent is warned that the window is nearly full, at 85% of the next mark, or, when the chat has an ask point in the model picker's **Context** card, the next ask stop above the chat's tokens (**Asks the agent at** …)
 - where Claude Code compacts on its own
 
 A mark is left out when it does not apply: the reminder is **Off**, the reminder point is past the warning, or the agent has no known point where it compacts by itself.
+
+With an ask point set, the card also says whether the agent has extended the chat. Before the first ask stop it reads **Not extended yet** and where the agent is asked. Each ask stop the chat reached since it last compacted gets an accent mark on the bar, with when it was reached, and the card says **Extended by the agent past** the last one and at what time. When the agent answered an ask by queueing a compaction, the card says so instead. The record is kept with the chat, so it survives a restart of Zeron, and a compaction clears it.
 
 ![The context window popover](compaction-popover.jpg)
 
@@ -122,6 +124,6 @@ Switch off **The cache is about to expire** and **The work changed**. Zeron then
 
 ## Long context for Claude
 
-For Claude models that support it, the model picker has a **Context** card. **Long context** switches between a 1M and a 200K window. Its slider sets where the chat asks the agent whether to compact, shown as **asks at ~N**. **Agent may extend to** sets how far the agent may go on past that stop before Claude Code compacts; with **Off** the chat never asks, and the slider sets where it compacts, shown as **compacts at ~N**. When the agent goes on past a stop, the thumb moves to the stop where the chat asks next and is tagged **Agent**, with **Yours** under the stop you set, and the readout says where it went past and where the chat asks again (**The Agent went on past** … **asks again at** …). Let go of a drag on the stop the thumb shows to make it yours. After a compaction the thumb returns to your stop. Switching the window or changing where the chat compacts starts a new Claude process on your next message, and the card says so; moving only the ask stop applies at once, with no restart.
+For Claude models that support it, the model picker has a **Context** card. **Long context** switches between a 1M and a 200K window. Its slider sets where the chat asks the agent whether to compact, shown as **asks at ~N**. **Agent may extend to** sets how far the agent may go on past that stop before Claude Code compacts; with **Off** the chat never asks, and the slider sets where it compacts, shown as **compacts at ~N**. Under the track, **Yours** marks the stop you set and **Limit** the stop the chips set, where the chat compacts. A line under the readout says whether the agent extended the chat: **Not extended by the agent yet** until the first ask stop, then where it went past, when, and where the chat asks again (**The agent went on past** … **asks again at** …). When the agent goes on past a stop, the thumb moves to the stop where the chat asks next and is tagged **Agent**. Let go of a drag on the stop the thumb shows to make it yours. After a compaction the thumb returns to your stop. Switching the window or changing where the chat compacts starts a new Claude process on your next message, and the card says so; changing it back to what the chat had when you opened the picker takes the notice away. Moving only the ask stop applies at once, with no restart.
 
 With an empty composer, Shift+Up and Shift+Down step the same sizes without opening the picker: 200K, 300K, 400K, 600K, 800K and 1M. The context ring says the tokens in use and the new size for a moment, for example **592K / 1M**, in the warning color when the size is below what the chat holds. With text in the composer the keys select text as usual.

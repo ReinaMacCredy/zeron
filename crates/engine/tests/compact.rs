@@ -977,8 +977,11 @@ async fn a_running_turn_is_reminded_once_at_each_ask_stop() {
         Some(asked),
         "going on extends to the next stop, 367K"
     );
+    let asks = || core.doc_host.open(CHAT).unwrap().doc().context_asks().iter().map(|ask| ask.stop).collect::<Vec<_>>();
+    assert_eq!(asks(), [267_000, 367_000], "each stop reached is on the chat's record");
     usage(120_000);
     assert_eq!(core.sessions.mid_turn_nudge(CHAT), None);
+    assert!(asks().is_empty(), "a compaction clears the record");
     usage(270_000);
     assert_eq!(
         core.sessions.mid_turn_nudge(CHAT).as_deref(),

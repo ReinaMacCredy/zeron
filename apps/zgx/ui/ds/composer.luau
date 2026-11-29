@@ -2113,6 +2113,7 @@ return ui.component(function(props: Props): Node
 			looking = props.model_looking or props.models_loading,
 			on_retry = props.model_retry,
 			context_tokens = props.context_tokens,
+			context_asks = if props.compaction then props.compaction.asks else nil,
 			fold = function(): number
 				return model_folded:get()
 			end,

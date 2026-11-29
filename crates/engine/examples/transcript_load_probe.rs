@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame: zeron_doc::TranscriptFrame::reset(&tail),
             context_usage: doc.context_usage(),
             context_baseline: None,
+            context_asks: None,
             session_stats: None,
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&tail)),
         };
@@ -56,6 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame: zeron_doc::TranscriptFrame::reset(&entries),
             context_usage: doc.context_usage(),
             context_baseline: None,
+            context_asks: None,
             session_stats: None,
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&entries)),
         };

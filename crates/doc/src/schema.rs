@@ -539,6 +539,7 @@ fn image_part(
 }
 
 const CONTEXT_BASELINE: &str = "contextBaseline";
+const CONTEXT_ASKS: &str = "contextAsks";
 const BASELINE_PENDING: i64 = -1;
 
 /// One provider's own session in a chat that changed provider (see
@@ -905,9 +906,31 @@ impl SessionDoc {
     }
 
     pub fn reset_context_baseline(&self) -> Result<(), DocError> {
+        let meta = self.doc.get_map("meta");
+        meta.insert(CONTEXT_BASELINE, BASELINE_PENDING)?;
+        if meta.get(CONTEXT_ASKS).is_some() {
+            meta.delete(CONTEXT_ASKS)?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    pub fn context_asks(&self) -> Vec<zeron_proto::ContextAsk> {
+        self.meta_json(CONTEXT_ASKS).unwrap_or_default()
+    }
+
+    pub fn record_context_ask(&self, ask: zeron_proto::ContextAsk) -> Result<(), DocError> {
+        let mut asks = self.context_asks();
+        asks.push(ask);
         self.doc
             .get_map("meta")
-            .insert(CONTEXT_BASELINE, BASELINE_PENDING)?;
+            .insert(CONTEXT_ASKS, serde_json::to_string(&asks)?)?;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn clear_context_asks(&self) -> Result<(), DocError> {
+        self.doc.get_map("meta").delete(CONTEXT_ASKS)?;
         self.commit();
         Ok(())
     }
