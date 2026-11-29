@@ -461,7 +461,7 @@ test("compaction: the context card marks the bar where the agent is reminded, as
 	expect(tree:find("Agent went on at 142K", 1, true) ~= nil).to_be(true)
 	expect(tree:find("Extended by the agent past ~142K at", 1, true) ~= nil).to_be(true)
 	told(app, { context_asks = { { stop = 142000, at = 1795000000, went_on = false } } })
-	expect(app:tree("#composer-context-card"):find("compacts after this turn", 1, true) ~= nil).to_be(true)
+	expect(app:tree("#composer-context-card"):find("Agent asked at ~142K at", 1, true) ~= nil).to_be(true)
 	told(app, { context_marks = { auto = 167000 }, context_asks = {} })
 	tree = app:tree("#composer-context-card")
 	expect(tree:find("Compacts on its own at 167K", 1, true) ~= nil).to_be(true)

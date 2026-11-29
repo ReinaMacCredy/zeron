@@ -1158,6 +1158,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local s: any = session:get()
 			return if s then s.context_tokens else nil
 		end,
+		context_asks = function(): any
+			local s: any = session:get()
+			return if s then s.context_asks or nil else nil
+		end,
 		-- (Its own line first, else its Cloud machine's, on a chat with one.)
 		notice = ui.computed(function(): any
 			local mine = shown_notice:get()

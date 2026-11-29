@@ -308,6 +308,15 @@ local function thousands(n: number): number
 	return math.floor(n / 1000 + 0.5)
 end
 
+function M.when(at: number): string
+	local day = os.date("*t", math.floor(at)) :: any
+	local today = os.date("*t") :: any
+	if day.year == today.year and day.yday == today.yday then
+		return locale.clock(at)
+	end
+	return `{locale.month_day(at)} {locale.clock(at)}`
+end
+
 local Meter = ui.component(function(props: { usage: () -> Usage?, fraction: () -> number, marks: () -> Marks?, asks: () -> { Ask } }): Node
 	local track_w = ui.use_state(0)
 	local layer: { [any]: any } = {
@@ -365,7 +374,7 @@ local Meter = ui.component(function(props: { usage: () -> Usage?, fraction: () -
 		layer,
 		ui.each(ui.computed(props.asks), function(ask: Ask): Node
 			local function words(): string
-				return locale.s(if ask.went_on then "ds.composer.context.mark_went_on" else "ds.composer.context.mark_asked", { n = thousands(ask.stop), time = locale.clock(ask.at) })
+				return locale.s(if ask.went_on then "ds.composer.context.mark_went_on" else "ds.composer.context.mark_asked", { n = thousands(ask.stop), time = M.when(ask.at) })
 			end
 			return ui.div {
 				class = "context-mark context-mark-asked",
@@ -385,7 +394,7 @@ local Meter = ui.component(function(props: { usage: () -> Usage?, fraction: () -
 			}
 		end, {
 			key = function(ask: Ask): string
-				return tostring(ask.stop)
+				return `{ask.stop}:{ask.at}:{ask.went_on}`
 			end,
 		})
 	)
@@ -402,10 +411,10 @@ local function extension(c: Compaction): (string?, boolean)
 	end
 	local last = asks[#asks]
 	if last and not last.went_on then
-		return locale.s("ds.composer.context.asked", { n = thousands(last.stop), time = locale.clock(last.at) }), false
+		return locale.s("ds.composer.context.asked", { n = thousands(last.stop), time = M.when(last.at) }), false
 	end
 	if past then
-		return locale.s("ds.composer.context.extended", { n = thousands(past.stop), time = locale.clock(past.at) }), true
+		return locale.s("ds.composer.context.extended", { n = thousands(past.stop), time = M.when(past.at) }), true
 	end
 	local m = c.marks()
 	if c.asks and m and m.warn then

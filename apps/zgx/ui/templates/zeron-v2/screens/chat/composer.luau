@@ -1846,6 +1846,10 @@ local function Composer(): Node
 				local s = open()
 				return if s then (s :: any).context_tokens else nil
 			end,
+			context_asks = function(): any
+				local s: any = open()
+				return if s then s.context_asks or nil else nil
+			end,
 			tray = TRAY,
 			-- ("Jump to latest" of the transcript at its foot, while it
 			-- shows: the trays' pill moves aside. In a split, the focused

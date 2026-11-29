@@ -1620,7 +1620,7 @@ return ui.component(function(props: Props): Node
 			local _, a = context_pair()
 			local past = went_on()
 			if past and extending() then
-				local at, time = context_usage.short_tokens(past.stop), locale.clock(past.at)
+				local at, time = context_usage.short_tokens(past.stop), context_usage.when(past.at)
 				local next = asks_next()
 				if next then
 					return locale.s("ds.model_picker.extended", { at = at, time = time, next = context_usage.short_tokens(next) })
@@ -1631,7 +1631,7 @@ return ui.component(function(props: Props): Node
 			local list = asks()
 			local last = list[#list]
 			if last and not last.went_on then
-				return locale.s("ds.model_picker.asked_compacts", { at = context_usage.short_tokens(last.stop), time = locale.clock(last.at) })
+				return locale.s("ds.model_picker.asked_compacts", { at = context_usage.short_tokens(last.stop), time = context_usage.when(last.at) })
 			end
 			return locale.s("ds.model_picker.not_extended")
 		end

@@ -3350,6 +3350,7 @@ impl View {
             }
             self.fail_rejected();
         }
+        let mut asks_moved = false;
         let stats_moved = {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
@@ -3359,7 +3360,8 @@ impl View {
             if let Some(baseline) = frame.get("contextBaseline").and_then(Json::as_u64) {
                 open.context_baseline = Some(baseline);
             }
-            if let Some(asks) = frame.get("contextAsks").and_then(|asks| serde_json::from_value(asks.clone()).ok()) {
+            if let Some(asks) = frame.get("contextAsks").and_then(|asks| serde_json::from_value::<Vec<zeron_proto::ContextAsk>>(asks.clone()).ok()) {
+                asks_moved = open.context_asks != asks;
                 open.context_asks = asks;
             }
             let stats = stats_of(&frame);
@@ -3496,6 +3498,9 @@ impl View {
                 self.publish_session();
             }
             Err(()) => self.resubscribe(),
+        }
+        if asks_moved && !matches!(applied, Ok(Change::Rows)) {
+            self.publish_session();
         }
     }
 
@@ -7644,7 +7649,10 @@ fn compaction_readout(chats: &Chats, open: &Open, config: &Json) -> (Value, Valu
         .get()
         .zip(open.context_baseline)
         .and_then(|(nudge, baseline)| reminder_floor(nudge, tokens.map_or(baseline, |t| baseline.min(t)), window));
-    let ask = zeron_proto::model_options::chat_ask_threshold(config.as_ref(), reported, tokens.unwrap_or(0));
+    // The engine asks at a stop when it records it, so a stop the tokens passed unrecorded is still the next ask.
+    let asked = open.context_asks.last().map(|ask| ask.stop).filter(|stop| tokens.is_some_and(|t| t >= *stop)).unwrap_or(0);
+    let ask = zeron_proto::model_options::chat_ask_threshold(config.as_ref(), reported, asked);
+    let asking = config.as_ref().is_some_and(|c| c.model_options.contains_key(zeron_proto::model_options::ASK_AT));
     let marks = ContextMarks::of(window, threshold, floor, ask);
     let harness = config.map_or("", |c| c.harness.display_name());
     let next = NextCompaction::of(session.as_ref(), chats.chat_compacting(&open.id), tokens, marks.auto, harness);
@@ -7669,6 +7677,7 @@ fn compaction_readout(chats: &Chats, open: &Open, config: &Json) -> (Value, Valu
     let asks: Vec<Value> = open
         .context_asks
         .iter()
+        .filter(|_| asking)
         .enumerate()
         .map(|(n, ask)| {
             Value::record([
@@ -11894,7 +11903,11 @@ mod tests {
         let (_, _, asked) = compaction_readout(&chats, &open, &asks);
         assert_eq!(went_on(&asked), [false], "asked, the agent queued a compaction instead");
         chats.sessions.borrow_mut().get_mut("c").unwrap()["compactPlan"] = Json::Null;
+        let (_, _, asked) = compaction_readout(&chats, &open, &config);
+        assert!(went_on(&asked).is_empty(), "no ask point, nothing said of asks");
         open.context_asks.clear();
+        let (_, marks, _) = compaction_readout(&chats, &open, &asks);
+        assert_eq!(num(&marks, "warn"), Some(567_000.), "a stop passed but not yet recorded is still the next ask");
         open.context_usage.0 = Some(100_000.);
         chats.reminder.set(Some(150_000));
         let (_, marks, _) = compaction_readout(&chats, &open, &config);

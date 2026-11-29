@@ -13048,6 +13048,19 @@ mod context_usage_tests {
             reconnect.next().await.unwrap()["contextUsage"],
             update["contextUsage"]
         );
+        let version = host.doc().oplog_vv();
+        host.record_context_ask(zeron_proto::ContextAsk { stop: 367_000, at_ms: 1 })
+            .unwrap();
+        remote
+            .doc()
+            .import(&host.doc().export(loro::ExportMode::updates(&version)).unwrap())
+            .unwrap();
+        tx.send_replace(crate::doc_host::TranscriptSnapshot::default());
+        let asked = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(asked["contextAsks"][0]["stop"], 367000, "an ask alone reaches the watch");
         remote.clear_context_usage().unwrap();
         tx.send_replace(crate::doc_host::TranscriptSnapshot::default());
         assert!(stream.next().await.unwrap()["contextUsage"].is_null());

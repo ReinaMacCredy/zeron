@@ -367,6 +367,7 @@ export type Props = {
 	model_retry: (() -> ())?,
 	model_close: State<number>?,
 	context_tokens: any?,
+	context_asks: any?,
 	compaction: any?,
 	-- Whose draft it shows (a composer that moves between chats: the
 	-- chat), so a mention list put away is that draft's alone.
@@ -2113,7 +2114,7 @@ return ui.component(function(props: Props): Node
 			looking = props.model_looking or props.models_loading,
 			on_retry = props.model_retry,
 			context_tokens = props.context_tokens,
-			context_asks = if props.compaction then props.compaction.asks else nil,
+			context_asks = props.context_asks,
 			fold = function(): number
 				return model_folded:get()
 			end,
