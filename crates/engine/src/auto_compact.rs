@@ -5,13 +5,14 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use zeron_proto::{CompactHold, CompactPlan, Session, SessionStats, SessionStatus};
+use zeron_proto::{Chat, CompactHold, CompactPlan, Session, SessionStats, SessionStatus};
 
 use crate::{
     doc_host::DocHost,
     now_ms,
     registry::HarnessRegistry,
     sessions::{AgentCompactRun, SessionsEngine},
+    takeover::Tabs,
 };
 
 // Claude Code's own idle defaults (CLI 2.1.299, `tengu_sunny_locket`): only a
@@ -72,6 +73,31 @@ fn settled(session: &Session, in_place: impl FnOnce() -> bool) -> bool {
 /// The agent's turn is over: idle, or parked while background sub-agents run.
 fn turn_over(session: &Session) -> bool {
     !session.compacting && (session.status == SessionStatus::Idle || session.held_by_subagents)
+}
+
+/// Idle compaction spends quota to keep a chat warm, so only one the person keeps open: a tab on
+/// the app's tab bar, neither settled nor archived. Before the app reports its tabs, any tab counts.
+fn out_of_view(
+    sessions: &SessionsEngine,
+    registry: &HarnessRegistry,
+    host: &DocHost,
+    chat_id: &str,
+) -> Option<CompactHold> {
+    let chat = sessions.workspace()?.chat(chat_id).ok().flatten()?;
+    let tabs = host.takeover().and_then(|takeover| takeover.tabs());
+    hidden(&chat, tabs.as_ref(), registry.sidebar_settings().settle_after_days, Utc::now())
+}
+
+fn hidden(chat: &Chat, tabs: Option<&Tabs>, settle_after_days: u32, now: DateTime<Utc>) -> Option<CompactHold> {
+    if chat.archived {
+        Some(CompactHold::Archived)
+    } else if chat.settled_at(settle_after_days, now).is_some() {
+        Some(CompactHold::Settled)
+    } else if tabs.is_some_and(|tabs| !tabs.open.contains(&chat.id)) {
+        Some(CompactHold::NoTab)
+    } else {
+        None
+    }
 }
 
 fn clear_idle_plan(sessions: &SessionsEngine, chat_id: &str) {
@@ -152,7 +178,7 @@ pub(crate) fn spawn(sessions: SessionsEngine, registry: Arc<HarnessRegistry>, ho
             arm(stats, tokens, boot_min).is_ok_and(|at| !at.expired(now_ms()))
         });
         let mut statuses = sessions.watch_sessions();
-        let mut seen: HashMap<String, DateTime<Utc>> = HashMap::new();
+        let mut seen: HashMap<String, (DateTime<Utc>, Option<CompactHold>)> = HashMap::new();
         let mut armed: HashMap<String, Armed> = HashMap::new();
         let mut fired: HashMap<String, i64> = HashMap::new();
         let mut unarmed: HashMap<String, CompactHold> = HashMap::new();
@@ -219,10 +245,11 @@ pub(crate) fn spawn(sessions: SessionsEngine, registry: Arc<HarnessRegistry>, ho
                 clear_idle_plan(&sessions, &chat_id);
             }
             for session in &idle {
-                if seen.get(&session.chat_id) == Some(&session.updated_at) {
+                let hidden = out_of_view(&sessions, &registry, &host, &session.chat_id);
+                if seen.get(&session.chat_id) == Some(&(session.updated_at, hidden)) {
                     continue;
                 }
-                seen.insert(session.chat_id.clone(), session.updated_at);
+                seen.insert(session.chat_id.clone(), (session.updated_at, hidden));
                 if sessions.agent_compact_waiting(&session.chat_id) {
                     armed.remove(&session.chat_id);
                     sessions.set_compact_hold(&session.chat_id, None);
@@ -232,6 +259,8 @@ pub(crate) fn spawn(sessions: SessionsEngine, registry: Arc<HarnessRegistry>, ho
                     Err(CompactHold::Off)
                 } else if !sessions.auto_compacts(&session.chat_id) {
                     Err(CompactHold::Mission)
+                } else if let Some(hold) = hidden {
+                    Err(hold)
                 } else {
                     sessions
                         .cache_state(&session.chat_id)
@@ -297,6 +326,8 @@ pub(crate) fn spawn(sessions: SessionsEngine, registry: Arc<HarnessRegistry>, ho
                     Some(CompactHold::Off)
                 } else if !sessions.auto_compacts(&chat_id) {
                     Some(CompactHold::Mission)
+                } else if let Some(hold) = out_of_view(&sessions, &registry, &host, &chat_id) {
+                    Some(hold)
                 } else if at.expired(now) {
                     Some(CompactHold::Expired)
                 } else {
@@ -357,6 +388,27 @@ mod tests {
             cache_touched_at: touched_at,
             ..SessionStats::default()
         }
+    }
+
+    #[test]
+    fn only_a_chat_on_the_tab_bar_neither_settled_nor_archived_compacts_idle() {
+        let now = Utc::now();
+        let mut chat: Chat = serde_json::from_value(serde_json::json!({
+            "id": "c", "deviceId": "d", "title": null, "archived": false, "cwd": null, "branch": null,
+            "checkoutId": null, "config": null, "lastMessagePreview": null,
+            "lastMessageAt": (now - chrono::Duration::hours(1)).to_rfc3339(),
+            "createdAt": (now - chrono::Duration::hours(2)).to_rfc3339(), "updatedAt": now.to_rfc3339(),
+        }))
+        .unwrap();
+        let tabs = |open: &[&str]| Tabs { open: open.iter().map(|s| s.to_string()).collect(), ..Tabs::default() };
+        assert_eq!(hidden(&chat, Some(&tabs(&["c"])), 3, now), None);
+        assert_eq!(hidden(&chat, None, 3, now), None, "before the app says which tabs are open");
+        assert_eq!(hidden(&chat, Some(&tabs(&["other"])), 3, now), Some(CompactHold::NoTab));
+        chat.settle = Some(zeron_proto::SidebarSettle { settled: true, at: now });
+        assert_eq!(hidden(&chat, Some(&tabs(&["c"])), 3, now), Some(CompactHold::Settled));
+        chat.settle = None;
+        chat.archived = true;
+        assert_eq!(hidden(&chat, Some(&tabs(&["c"])), 3, now), Some(CompactHold::Archived));
     }
 
     #[test]

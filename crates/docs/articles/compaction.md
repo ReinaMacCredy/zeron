@@ -36,7 +36,7 @@ The same card has a **Next compaction** section. It always says one thing:
 | **Compacting now** | A compaction is running. |
 | **Not scheduled** and a reason | Nothing is planned, and why. |
 
-The reasons under **Not scheduled**: the agent is working; idle compaction is off in Settings; mission threads are excluded in Settings; the agent reports no prompt cache, or only the 5-minute one; the context is under the size set in Settings; the chat already compacted since your last message; the prompt cache already expired; or background work is running on an agent that would have to restart to compact. When no reason is on record, such as a chat that has not run a turn since Zeron started, it reads **Not scheduled** alone.
+The reasons under **Not scheduled**: the agent is working; idle compaction is off in Settings; mission threads are excluded in Settings; the chat is archived, settled, or has no tab open in the tab bar; the agent reports no prompt cache, or only the 5-minute one; the context is under the size set in Settings; the chat already compacted since your last message; the prompt cache already expired; or background work is running on an agent that would have to restart to compact. When no reason is on record, such as a chat that has not run a turn since Zeron started, it reads **Not scheduled** alone.
 
 When a compaction is planned, a short note sits beside the ring in the footer, such as **compacts 3:42 PM** or **compacts after this turn**, so you can tell without opening the card.
 
@@ -60,6 +60,7 @@ A chat qualifies when all of these hold:
 
 - It is a Claude Code chat whose last turn wrote to the 1-hour cache. Other agents do not report a cache lifetime, so they are never compacted while idle.
 - Its context is at least **Only chats larger than**.
+- It has a tab open in the tab bar, and it is neither settled nor archived. A chat you closed, settled or archived is left alone, so it spends no quota. Until the app has said which tabs are open, such as right after the engine starts on its own, any chat counts.
 - No turn is running. Background shells and subagents do not hold a Claude Code chat back, because Claude Code compacts in place and they keep running.
 
 The summary is the agent's own `/compact` with no focus. Sending a message first cancels it. If the Mac was asleep at the planned moment, Zeron still compacts when it wakes, as long as the cache has a minute or more left. After the engine restarts, idle chats used in the last hour are scheduled again. Each cache use gets at most one idle compaction.

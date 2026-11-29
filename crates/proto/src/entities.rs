@@ -1758,6 +1758,9 @@ pub enum CompactHold {
     Ran,
     Expired,
     Busy,
+    Archived,
+    Settled,
+    NoTab,
     #[serde(other)]
     Other,
 }
@@ -1776,6 +1779,9 @@ impl CompactHold {
             Self::Ran => "Already compacted since your last message".into(),
             Self::Expired => "The prompt cache already expired".into(),
             Self::Busy => "Background work is running, and compacting would restart it".into(),
+            Self::Archived => "The chat is archived".into(),
+            Self::Settled => "The chat is settled".into(),
+            Self::NoTab => "The chat has no tab open".into(),
             Self::Other => return None,
         })
     }
