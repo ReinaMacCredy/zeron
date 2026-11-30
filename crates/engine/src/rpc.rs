@@ -1391,7 +1391,6 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     CreateBot {
         bot_id: String,
-        chat_id: String,
         name: String,
         config: ChatConfig,
         #[serde(default)]
@@ -1401,9 +1400,13 @@ enum MutateParams {
         #[serde(default)]
         space_id: Option<String>,
         #[serde(default)]
-        device_id: Option<String>,
-        #[serde(default)]
         pinned: bool,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        schedules: bool,
+        #[serde(default)]
+        memory: bool,
     },
     #[serde(rename_all = "camelCase")]
     UpdateBot {
@@ -4013,15 +4016,16 @@ impl EngineRpc {
             }
             MutateParams::CreateBot {
                 bot_id,
-                chat_id,
                 name,
                 config,
                 avatar,
                 template,
                 space_id,
-                device_id,
                 pinned,
-            } => self.create_bot(bot_id, chat_id, name, config, avatar, template, space_id, device_id, pinned),
+                draft,
+                schedules,
+                memory,
+            } => self.create_bot(bot_id, name, config, avatar, template, space_id, pinned, draft, schedules, memory),
             MutateParams::UpdateBot { bot_id, patch } => self.update_bot(&bot_id, patch),
             MutateParams::DeleteBot { bot_id } => self.delete_bot(&bot_id),
             MutateParams::CreateTask {
@@ -5562,6 +5566,9 @@ impl RpcService for EngineRpc {
         // Cloud device + credential vault: IPC-only (never in `forwardable`),
         // acting for this runtime's signed-in user against the edge. Boxed so
         // its state stays out of this dispatcher's already-large frame.
+        if crate::plugins::bots::handles(method) {
+            return Box::pin(self.bot_files(method, params)).await;
+        }
         if crate::plugins::handles(method) {
             let Some(plugins) = self.plugins.clone() else {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));

@@ -78,8 +78,6 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::TASK_STATUS => "task_status",
         methods::TASK_CANCEL => "cancel_task",
         methods::BOT_MEMORY => "bot_memory",
-        methods::BOT_INBOX => "bot_inbox",
-        methods::BOT_BOARD => "bot_board",
         methods::BOT_SCHEDULE => "bot_schedule",
         methods::START_REVIEW => "review_changes",
         methods::RESOLVE_REVIEW_FINDINGS => "resolve_findings",

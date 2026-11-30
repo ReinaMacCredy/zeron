@@ -25,14 +25,19 @@ thread_local! {
 }
 
 fn shaped(bot: &Json) -> Json {
+    let saved = zeron_proto::BotAvatar {
+        frame: bot["avatar"]["frame"].as_str().unwrap_or_default().to_owned(),
+        color: bot["avatar"]["color"].as_str().unwrap_or_default().to_owned(),
+        ..Default::default()
+    };
+    let (shape, color, _) = saved.blob(bot["id"].as_str().unwrap_or_default());
     json!({
         "id": bot["id"],
         "name": bot["name"],
         "chat": bot["chatId"],
         "avatar": {
-            "glyph": bot["avatar"]["glyph"],
-            "frame": bot["avatar"]["frame"],
-            "color": bot["avatar"]["color"],
+            "frame": shape,
+            "color": color,
             "image": bot["avatar"]["image"],
         },
         "pinned": bot["pinned"].as_bool().unwrap_or(false),
@@ -44,6 +49,10 @@ fn shaped(bot: &Json) -> Json {
         "reasoning": bot["reasoning"],
         "access": bot["access"],
         "instructions": bot["instructions"],
+        "draft": bot["draft"].as_bool().unwrap_or(false),
+        "project": bot["spaceId"],
+        "schedules": bot["schedules"].as_bool().unwrap_or(false),
+        "memory": bot["memory"].as_bool().unwrap_or(false),
         "created": bot["createdAt"],
     })
 }
@@ -111,9 +120,13 @@ async fn mutate(params: Json) -> Result<Value, String> {
         .map(|_| Value::Nil)
 }
 
+pub(crate) fn find(id: &str) -> Option<Json> {
+    BOTS.with(|bots| bots.find(id))
+}
+
 fn marks_of(args: &Value) -> Json {
     let mut patch = json!({});
-    for key in ["pinned", "archived", "unread"] {
+    for key in ["pinned", "archived", "unread", "draft", "schedules", "memory"] {
         if let Some(v) = args.field(key).filter(|v| !matches!(v, Value::Nil)) {
             patch[key] = json!(v.truthy());
         }
@@ -227,18 +240,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         if let Some(instructions) = field("instructions") {
             config["instructions"] = json!(instructions);
         }
-        let (id, chat) = (crate::sessions::new_id(), crate::sessions::new_id());
-        let mut params = json!({ "op": "createBot", "botId": id, "chatId": chat, "name": name, "config": config });
+        let id = crate::sessions::new_id();
+        let mut params = json!({ "op": "createBot", "botId": id, "name": name, "config": config });
         if let Some(avatar) = avatar_of(&args) {
             params["avatar"] = avatar;
         }
-        for (key, wire) in [("template", "template"), ("project", "spaceId"), ("device", "deviceId")] {
-            if let Some(v) = field(key) {
-                params[wire] = json!(v);
-            }
+        if let Some(project) = field("project") {
+            params["spaceId"] = json!(project);
+        }
+        for key in ["draft", "schedules", "memory"] {
+            params[key] = json!(args.field(key).is_some_and(Value::truthy));
         }
         mutate(params).await?;
-        Ok(Value::from_json(&json!({ "id": id, "chat": chat }).to_string()).unwrap_or(Value::Nil))
+        Ok(Value::from_json(&json!({ "id": id }).to_string()).unwrap_or(Value::Nil))
     } });
     let a = t.clone();
     host.async_action("bots.update", move |args| {
@@ -250,14 +264,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             if let Some(avatar) = avatar_of(&args) {
                 patch["avatar"] = avatar;
             }
-            if let Some(name) = args
+            if let Some(project) = args.field("project").filter(|v| !matches!(v, Value::Nil)) {
+                patch["spaceId"] = json!(text(project));
+            }
+            let name = args
                 .field("name")
                 .map(text)
-                .filter(|n| !n.trim().is_empty())
-            {
+                .filter(|n| !n.trim().is_empty());
+            let instructions = args
+                .field("instructions")
+                .filter(|v| !matches!(v, Value::Nil))
+                .map(text);
+            let picks = args.field("picks").filter(|v| !matches!(v, Value::Nil));
+            if name.is_some() || instructions.is_some() || picks.is_some() {
                 let bot = a.find(&id).ok_or("missing")?;
-                patch["profile"] = json!({
-                    "name": name,
+                let mut profile = json!({
+                    "name": bot["name"],
                     "harness": bot["harness"],
                     "model": bot["model"],
                     "reasoning": bot["reasoning"],
@@ -267,6 +289,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     "instructions": bot.get("instructions").cloned().unwrap_or(json!("")),
                     "disabledTools": bot.get("disabledTools").cloned().unwrap_or(json!([])),
                 });
+                if let Some(name) = name {
+                    profile["name"] = json!(name);
+                }
+                if let Some(instructions) = instructions {
+                    profile["instructions"] = json!(instructions);
+                }
+                if let Some(picks) = picks {
+                    let config = crate::chat::draft_config(picks);
+                    if config["harness"].is_null() {
+                        return Err("no agent".to_string());
+                    }
+                    for key in ["harness", "model", "reasoning", "access", "modelOptions"] {
+                        profile[key] = config.get(key).cloned().unwrap_or(Json::Null);
+                    }
+                }
+                patch["profile"] = profile;
             }
             mutate(json!({ "op": "updateBot", "botId": id, "patch": patch })).await
         } }

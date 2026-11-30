@@ -1,54 +1,54 @@
-local ds = require("@ds")
-
 local M = {}
 
-M.FRAMES = { "squircle", "circle", "square", "arch", "bowl", "leaf" }
-local CORNERS: { [string]: { number } } = {
-	squircle = { 0.28, 0.28, 0.28, 0.28 },
-	circle = { 0.5, 0.5, 0.5, 0.5 },
-	square = { 0.1, 0.1, 0.1, 0.1 },
-	arch = { 0.4, 0.4, 0.16, 0.16 },
-	bowl = { 0.16, 0.16, 0.4, 0.4 },
-	leaf = { 0.36, 0.12, 0.36, 0.12 },
+-- Blob shapes from Bots for BB (prakashchokalingam/bb-plugin-bots, MIT, (c) 2026 Prakash Chokalingam)
+local PATHS: { [string]: string } = {
+	round = "M50 8 C76 7 92 25 92 50 C92 76 76 91 50 92 C24 93 8 75 8 50 C8 25 24 9 50 8Z",
+	flower = "M50 9 C61 -1 70 11 70 20 C82 15 91 24 86 36 C100 42 99 55 87 61 C92 74 82 83 70 79 C66 94 54 98 46 87 C35 98 23 91 25 79 C11 83 4 72 12 61 C0 53 3 41 15 36 C10 23 20 15 31 20 C33 8 42 3 50 9Z",
+	star = "M50 5 Q56 5 60 19 L64 30 L77 22 Q88 16 85 30 L81 42 L94 48 Q102 53 90 60 L79 65 L82 80 Q83 91 72 85 L61 78 L54 92 Q49 101 43 91 L37 78 L23 85 Q13 89 17 77 L21 65 L8 59 Q-1 53 10 47 L21 42 L16 28 Q13 17 25 23 L37 30 L42 16 Q45 5 50 5Z",
+	cloud = "M21 76 C3 75 2 50 19 44 C15 25 34 16 46 26 C56 9 80 16 81 34 C99 37 101 60 87 70 C84 81 70 83 62 79 C49 86 37 83 31 78 Z",
+	heart = "M50 87 C44 83 9 62 9 38 C9 13 36 8 50 28 C64 8 91 13 91 38 C91 62 56 83 50 87Z",
+	shield = "M50 8 Q68 17 85 18 Q89 19 89 26 L88 51 Q87 73 53 91 Q50 93 47 91 Q13 73 12 51 L11 26 Q11 19 15 18 Q32 17 50 8Z",
+	hexagon = "M34 10 Q38 8 42 8 L58 8 Q62 8 66 10 L85 22 Q90 25 90 31 L90 69 Q90 75 85 78 L66 90 Q62 92 58 92 L42 92 Q38 92 34 90 L15 78 Q10 75 10 69 L10 31 Q10 25 15 22Z",
+	sun = "M50 5 Q55 5 58 16 Q62 23 69 16 Q77 10 80 16 Q84 20 80 29 Q79 35 88 36 Q99 38 95 46 Q94 50 87 54 Q82 59 89 66 Q95 74 88 78 Q84 81 76 78 Q69 77 66 86 Q62 97 55 92 Q50 88 46 93 Q38 97 35 86 Q32 78 25 80 Q15 83 13 76 Q11 71 17 64 Q22 58 13 54 Q4 49 7 42 Q9 37 18 36 Q26 35 22 27 Q18 17 25 15 Q30 13 37 20 Q43 24 45 14 Q46 5 50 5Z",
 }
 
-M.COLORS = { "red", "yellow", "green", "forest", "cyan", "blue", "violet", "pink", "plum", "rust", "gray", "graphite" }
+M.SHAPES = { "round", "flower", "star", "cloud", "heart", "shield", "hexagon", "sun" }
+M.COLORS = { "violet", "blue", "red", "green", "yellow", "pink" }
 local HEX: { [string]: string } = {
-	red = "#ef4335",
-	yellow = "#e6bf2e",
-	green = "#3fbf5f",
-	forest = "#1f6b57",
-	cyan = "#55c7d6",
-	blue = "#1f6feb",
-	violet = "#8b83e6",
-	pink = "#d955d6",
-	plum = "#b0126f",
-	rust = "#a54a36",
-	gray = "#8e8e8e",
-	graphite = "#454545",
+	violet = "#a78bfa",
+	blue = "#60a5fa",
+	red = "#fb927c",
+	green = "#4ade80",
+	yellow = "#fbbf24",
+	pink = "#f472b6",
 }
 
-M.GLYPHS = {
-	"bot", "search", "pen", "tasks", "inbox", "bell", "duo-book", "checklist", "star", "laptop",
-	"refresh", "clock-circle", "tuning", "widget", "git-merge", "magic-stick", "shield-check", "file-code", "lightbulb-minimalistic", "target",
-	"fast-tier", "list", "git-branch", "usage-chart", "smartphone", "leaf", "folder", "eye", "calendar", "flag",
-	"user-rounded", "tag", "archive-minimalistic", "document", "gallery", "settings", "pull-request", "home", "terminal", "check-circle",
-}
-
-function M.corners(frame: string?, size: number): { number }
-	local c = CORNERS[frame or ""] or CORNERS.squircle
-	local out = {}
-	for i = 1, 4 do
-		out[i] = math.floor(c[i] * size + 0.5)
-	end
-	return out
-end
+export type Look = { frame: string?, color: string?, image: string? }
 
 function M.hex(color: string?): string
 	return HEX[color or ""] or HEX.violet
 end
 
-export type Look = { glyph: string?, frame: string?, color: string?, image: string? }
+function M.random(): Look
+	return { frame = M.SHAPES[math.random(1, #M.SHAPES)], color = M.COLORS[math.random(1, #M.COLORS)] }
+end
+
+local function channel(hex: string, at: number): number
+	local c = (tonumber(string.sub(hex, at, at + 1), 16) or 0) / 255
+	return if c <= 0.03928 then c / 12.92 else ((c + 0.055) / 1.055) ^ 2.4
+end
+
+local function eyes(hex: string): string
+	local l = 0.2126 * channel(hex, 2) + 0.7152 * channel(hex, 4) + 0.0722 * channel(hex, 6)
+	return if l > 0.18 then "#17131f" else "#ffffff"
+end
+
+function M.svg(look: Look): string
+	local fill = M.hex(look.color)
+	local eye = eyes(fill)
+	local path = PATHS[look.frame or ""] or PATHS.round
+	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="{path}" fill="{fill}"/><ellipse cx="40" cy="50" rx="4" ry="6" fill="{eye}"/><ellipse cx="60" cy="50" rx="4" ry="6" fill="{eye}"/></svg>`
+end
 
 -- Decoded here: an image avatar arrives as a `data:` URL, which `ui.image` would read as a file's path.
 local decoded: { [string]: any } = {}
@@ -79,35 +79,11 @@ local function bitmap(url: string, got: (any) -> ())
 	end)
 end
 
-local function rgb(hex: string): (number, number, number)
-	return tonumber(string.sub(hex, 2, 3), 16) or 0, tonumber(string.sub(hex, 4, 5), 16) or 0, tonumber(string.sub(hex, 6, 7), 16) or 0
-end
-
-local function mix(a: string, b: string, t: number): string
-	local r1, g1, b1 = rgb(a)
-	local r2, g2, b2 = rgb(b)
-	local function m(x: number, y: number): number
-		return math.floor(x + (y - x) * t + 0.5)
-	end
-	return string.format("#%02x%02x%02x", m(r1, r2), m(g1, g2), m(b1, b2))
-end
-
-local function light(hex: string): boolean
-	local r, g, b = rgb(hex)
-	return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.56
-end
-
 M.Avatar = ui.component(function(props: { look: Look | (() -> Look), size: number, id: string? }): Node
 	local size = props.size
 	local function look(): Look
 		local l = props.look
-		return if type(l) == "function" then l() else l
-	end
-	local function corner(at: number): () -> any
-		return function(): number
-			local c = CORNERS[look().frame or ""] or CORNERS.squircle
-			return ui.raw(math.floor(c[at] * size + 0.5), "the frame's corner, a share of its size")
-		end
+		return (if type(l) == "function" then l() else l) or {}
 	end
 	local shown = ui.use_state(nil :: any)
 	ui.effect(function()
@@ -127,36 +103,26 @@ M.Avatar = ui.component(function(props: { look: Look | (() -> Look), size: numbe
 		w = size,
 		h = size,
 		shrink = 0,
-		rounded_tl = corner(1),
-		rounded_tr = corner(2),
-		rounded_br = corner(3),
-		rounded_bl = corner(4),
-		overflow = "hidden",
-		gradient = function(): any
-			local c = M.hex(look().color)
-			return { angle = 180, stops = { mix(c, "#ffffff", 0.22), c, mix(c, "#000000", 0.12) } }
-		end,
-		color = function(): any
-			return ui.raw(if light(M.hex(look().color)) then "#1b1b1f" else "#ffffff", "the glyph, whichever reads on the Bot's colour")
-		end,
 		aria_hidden = true,
 		ui.presence(function(): string
 			return if shown:get() then look().image or "" else ""
 		end, function(image: string): Node
 			if image ~= "" then
-				return ui.image { src = shown:peek(), w = size, h = size, fit = "cover", aria_hidden = true }
+				return ui.div {
+					w = size,
+					h = size,
+					rounded = "$radius.full",
+					overflow = "hidden",
+					ui.image { src = shown:peek(), w = size, h = size, fit = "cover", aria_hidden = true },
+				}
 			end
-			return ui.div {
+			return ui.svg {
+				src = function(): string
+					return "code:" .. M.svg(look())
+				end,
 				w = size,
 				h = size,
-				items = "center",
-				justify = "center",
-				ds.Icon {
-					name = function(): any
-						return look().glyph or "bot"
-					end,
-					size = math.floor(size * 0.54 + 0.5),
-				},
+				aria_hidden = true,
 			}
 		end, { w = size, h = size }),
 	}

@@ -4,7 +4,7 @@
 use chrono::Utc;
 use zeron_doc::RegistryDoc;
 use zeron_proto::{
-    ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
+    AgentProfile, Bot, BotAvatar, ChangeRequestState, ChangeRequestSummary, Chat, ChatConfig, CheckoutChangeRequestStatus,
     ChildKind, ChildRoute, ConversationSourceContext, Delegation, DelegationStatus, DelegationWake, Device,
     HarnessId, LimitOffer, LimitResume, LimitResumes, OfferChoice, ReasoningLevel, RouteTarget,
     SandboxLevel, Session, SessionStatus, SessionWaiting, SidebarPinChange, SidebarSectionChange,
@@ -19,6 +19,7 @@ pub(crate) const MAC: &str = "dev-mac";
 pub(crate) const VPS: &str = "dev-vps";
 pub(crate) const STUDIO: &str = "dev-studio";
 pub(crate) const MINI: &str = "dev-mini";
+pub(crate) const BOT_REVIEWER: &str = "bot-reviewer";
 
 pub(crate) struct DemoChat {
     pub id: &'static str,
@@ -1259,6 +1260,55 @@ pub(crate) fn seed(
         },
     )];
     super::tasks::seed(doc, Utc::now())?;
+    for (id, name, shape, color, instructions) in [
+        (
+            BOT_REVIEWER,
+            "Reviewer",
+            "flower",
+            "violet",
+            "Review each change for correctness first. Read the diff, run the tests, and report what you checked.",
+        ),
+        (
+            "bot-release-notes",
+            "Release notes",
+            "star",
+            "yellow",
+            "Write release notes from the merged changes: one plain sentence per change, features first.",
+        ),
+    ] {
+        doc.create_bot(&Bot {
+            profile: AgentProfile {
+                id: id.into(),
+                name: name.into(),
+                harness: HarnessId::ClaudeCode,
+                model: None,
+                reasoning: None,
+                access: None,
+                model_options: Default::default(),
+                notes: String::new(),
+                instructions: instructions.into(),
+                disabled_tools: Vec::new(),
+                by_agent: false,
+            },
+            avatar: BotAvatar {
+                frame: shape.into(),
+                color: color.into(),
+                ..Default::default()
+            },
+            chat_id: String::new(),
+            pinned: false,
+            order_key: String::new(),
+            archived: false,
+            unread: false,
+            template: None,
+            draft: false,
+            space_id: None,
+            schedules: false,
+            memory: false,
+            created_at: ms(now - DAY),
+            updated_at: ms(now - DAY),
+        })?;
+    }
     Ok(Seeded {
         change_requests,
         limits,

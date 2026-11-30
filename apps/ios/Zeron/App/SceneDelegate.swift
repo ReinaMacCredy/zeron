@@ -97,6 +97,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if route == "git" { router.showPullRequests(git: true, history: false) }
                 if route == "git-history" { router.showPullRequests(git: true, history: true) }
                 if route.hasPrefix("pr:") { router.openPullRequest(url: String(route.dropFirst(3)), deviceId: nil) }
+                if route.hasPrefix("bots"), let tabs {
+                    tabs.showBots(String(route.dropFirst(5)))
+                }
                 if route.hasPrefix("tasks"), let tabs {
                     tabs.showTasks(String(route.dropFirst(6)))
                 }

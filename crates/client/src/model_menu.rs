@@ -129,6 +129,12 @@ impl Client {
         device_id: &str,
         mut config: ChatConfig,
     ) -> Result<Vec<ProfileRow>> {
+        // Applying a profile rewrites the profile id that ties a Bot's chat to its Bot.
+        if let Some(id) = config.profile_id.as_deref()
+            && self.bots().iter().any(|(bot, _)| bot.profile.id == id)
+        {
+            return Ok(Vec::new());
+        }
         let profiles = self.list_agent_profiles(device_id).await?;
         let harness = harness_wire(config.harness);
         let models = self.list_models(device_id, &harness).await;

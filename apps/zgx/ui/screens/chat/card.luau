@@ -15,7 +15,6 @@ local fit = require("@app/screens/shell/fit")
 local shell_view = require("@app/screens/shell/view")
 local route = require("@app/screens/shell/route")
 local BotMenu = require("@app/screens/bots/menu")
-local BotChat = require("@app/screens/bots/chat")
 local AgentMark = require("@ds/agent_mark")
 local P = require("@ds/pills")
 local Pills = require("@app/screens/chat/pills")
@@ -27,8 +26,6 @@ local M = {}
 M.W = 272
 M.SHIFT = 290
 local ROOM = 760
--- Where the card starts under its toggles; a Bot's header ends lower.
-local HEAD_CLEAR = 44
 local OPEN_MS, CLOSE_MS, SHIFT_MS = 160, 100, 200
 local EASE = "cubicBezier(.2, .8, .2, 1)"
 local WHY = "the mockup's sidecar card"
@@ -683,13 +680,6 @@ M.Corner = ui.component(function(props: { session: () -> string? }): Node
 	local at = ui.computed(function(): number
 		return if M.open:get() then 1 else 0
 	end)
-	local under_head = motion.tween(
-		ui.computed(function(): number
-			local room = M.room:get()
-			return if room > 0 and room < ROOM and BotChat.of(props.session()) ~= nil then BotChat.HEAD_H - HEAD_CLEAR else 0
-		end),
-		{ duration = SHIFT_MS, ease = EASE }
-	)
 	ui.effect(function()
 		if M.open:get() then
 			held:set(true)
@@ -760,7 +750,6 @@ M.Corner = ui.component(function(props: { session: () -> string? }): Node
 				},
 				ui.div {
 					origin = { 1, 0 },
-					mt = under_head,
 					opacity = ui.tween(at, { duration = close_ms, ease = "outQuad" }),
 					scale = ui.tween(at, { from = if reduced then 1 else 0.96, to = 1, duration = close_ms, ease = "outQuad" }),
 					ui.presence(function(): string

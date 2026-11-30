@@ -1,5 +1,7 @@
 local node = require("./shell_fixture")
 local store = require("@app/screens/bots/store")
+local sessions = require("@account/sessions")
+local chat_store = require("@app/screens/chat/store")
 
 local said: { string } = {}
 local calls = ui.state("bots_calls", "")
@@ -8,15 +10,28 @@ local function note(what: string)
 	calls:set(table.concat(said, ","))
 end
 
-local function bot(id: string, name: string, chat: string, extra: { [string]: any }?): any
+chat_store.catalog:set({
+	state = "ready",
+	harnesses = { { id = "claude-code", label = "Claude Code", mark = "claude" } },
+	models = {
+		{ value = "claude-code/opus", label = "Opus", harness = "claude-code", efforts = { { value = "medium", label = "Medium" }, { value = "high", label = "High" } } },
+	},
+} :: any)
+
+local function bot(id: string, name: string, extra: { [string]: any }?): any
 	local b: { [string]: any } = {
 		id = id,
 		name = name,
-		chat = chat,
-		avatar = { glyph = "bot", frame = "squircle", color = "blue" },
+		avatar = { frame = "round", color = "violet" },
 		pinned = false,
 		archived = false,
 		unread = false,
+		harness = "claude-code",
+		model = "opus",
+		reasoning = "high",
+		draft = false,
+		schedules = false,
+		memory = false,
 	}
 	for k, v in extra or {} do
 		b[k] = v
@@ -25,30 +40,55 @@ local function bot(id: string, name: string, chat: string, extra: { [string]: an
 end
 
 local bots: { any } = {
-	bot("k1", "Release keeper", "a1", { pinned = true }),
-	bot("k2", "Docs writer", "a2", { pinned = true, unread = true }),
-	bot("k3", "Triage desk", "b1"),
-	bot("k4", "Nightly sweep", "a3", { unread = true }),
-	bot("k5", "Old helper", "b2", { archived = true }),
+	bot("k1", "Reviewer", {
+		avatar = { frame = "shield", color = "blue" },
+		instructions = "Review the diff like a strict reviewer: behaviour bugs, missing tests and security risks. Each finding comes with file:line and how to fix it. Never approve a change you have not read in full, and say plainly when a change is fine as it is.",
+		project = "atlas",
+		access = "supervised",
+	}),
+	bot("k2", "Researcher", { avatar = { frame = "flower", color = "violet" }, instructions = "Answer from the source, with file:line for every claim.", schedules = true, memory = true }),
+	bot("k3", "Changelog writer", { avatar = { frame = "star", color = "green" }, draft = true }),
+	bot("k4", "Old helper", { avatar = { frame = "cloud", color = "red" }, archived = true }),
 }
-local pin_order: { string } = { "k1", "k2" }
+
+local owners: { [string]: string } = { a1 = "k1", a3 = "k1", b1 = "k2" }
+local made_chats: { any } = {}
+ui.effect(function()
+	local now = sessions.now:get() :: any
+	local changed = false
+	local chats = {}
+	local seen: { [string]: boolean } = {}
+	for _, c in now.chats or {} do
+		seen[c.id] = true
+	end
+	for _, c in made_chats do
+		if not seen[c.id] then
+			table.insert(chats, c)
+			changed = true
+		end
+	end
+	for _, c in now.chats or {} do
+		local want = owners[c.id]
+		if want and c.profile ~= want then
+			c = table.clone(c)
+			c.profile = want
+			changed = true
+		end
+		table.insert(chats, c)
+	end
+	if changed then
+		local next = table.clone(now)
+		next.chats = chats
+		sessions.now:set(next)
+	end
+end)
 
 local function publish()
-	local at: { [string]: number } = {}
-	for i, id in pin_order do
-		at[id] = i
-	end
-	local pinned, rest = {}, {}
+	local out = {}
 	for _, b in bots do
-		table.insert(if b.pinned then pinned else rest, table.clone(b))
+		table.insert(out, table.clone(b))
 	end
-	table.sort(pinned, function(a: any, b: any): boolean
-		return (at[a.id] or 0) < (at[b.id] or 0)
-	end)
-	for _, b in rest do
-		table.insert(pinned, b)
-	end
-	store.list:set({ state = "ready", bots = pinned })
+	store.list:set({ state = "ready", bots = out })
 end
 
 local function done(v: any): any
@@ -61,28 +101,39 @@ local function done(v: any): any
 	}
 end
 
+local KEYS = { "name", "instructions", "pinned", "archived", "unread", "draft", "schedules", "memory", "project" }
 store.host.update = function(args: any): any
 	local parts = {}
-	for _, key in { "name", "pinned", "archived", "unread" } do
+	for _, key in KEYS do
 		if args[key] ~= nil then
 			table.insert(parts, `{key}={tostring(args[key])}`)
 		end
 	end
+	if args.picks then
+		table.insert(parts, `picks={tostring(args.picks.model)}/{tostring(args.picks.effort)}/{tostring(args.picks.access)}`)
+	end
+	if args.avatar then
+		table.insert(parts, `avatar={tostring(args.avatar.frame)}/{tostring(args.avatar.color)}`)
+	end
 	note(`update:{args.id}:{table.concat(parts, "+")}`)
 	for _, b in bots do
 		if b.id == args.id then
-			for _, key in { "name", "pinned", "archived", "unread" } do
+			for _, key in KEYS do
 				if args[key] ~= nil then
 					b[key] = args[key]
 				end
 			end
-			if args.pinned == true then
-				table.insert(pin_order, b.id)
-			elseif args.pinned == false then
-				local i = table.find(pin_order, b.id)
-				if i then
-					table.remove(pin_order, i)
-				end
+			if args.project == "" then
+				b.project = nil
+			end
+			if args.avatar then
+				b.avatar = args.avatar
+			end
+			if args.picks then
+				local h, m = string.match(args.picks.model or "", "^([^/]+)/(.*)$")
+				b.harness = h or args.picks.harness
+				b.model = if m ~= "" then m else nil
+				b.reasoning = args.picks.effort
 			end
 		end
 	end
@@ -104,27 +155,71 @@ end
 local made = 0
 store.host.create = function(args: any): any
 	made += 1
-	local id, chat = `n{made}`, `c{made}`
+	local id = `n{made}`
 	local a = args.avatar or {}
-	note(`create:{args.name}:{tostring(args.template)}:{tostring(a.glyph)}/{tostring(a.frame)}/{tostring(a.color)}/{if a.image then "image" else "none"}`)
-	table.insert(bots, 1, bot(id, args.name, chat, { avatar = a }))
+	note(`create:{args.name}:draft={tostring(args.draft)}:{tostring(a.frame)}/{tostring(a.color)}`)
+	table.insert(bots, bot(id, args.name, { avatar = a, draft = args.draft == true, project = args.project }))
 	publish()
-	return done({ id = id, chat = chat })
+	return done({ id = id })
 end
+
+local schedules: { any } = {
+	{ id = "q1", kind = "cron", prompt = "Sweep new PRs\nand list the risky ones", time = "09:00", days = {}, enabled = true },
+	{ id = "q2", kind = "cron", prompt = "Weekly digest", time = "09:00", days = { "mon", "fri" }, enabled = false },
+	{ id = "q3", kind = "interval", prompt = "Check CI", everyMinutes = 30, enabled = true },
+}
+store.host.schedule = function(args: any): any
+	if args.action ~= "list" then
+		note(`schedule:{args.botId}:{args.action}:{tostring(args.id or args.prompt)}`)
+	end
+	if args.action == "create" then
+		table.insert(schedules, { id = `q{#schedules + 1}`, kind = "cron", prompt = args.prompt, time = args.time, days = args.days, enabled = true })
+	elseif args.action == "delete" then
+		for i, s in schedules do
+			if s.id == args.id then
+				table.remove(schedules, i)
+				break
+			end
+		end
+	elseif args.action == "pause" or args.action == "resume" then
+		for _, s in schedules do
+			if s.id == args.id then
+				s.enabled = args.action == "resume"
+			end
+		end
+	end
+	return done({ schedules = table.clone(schedules) })
+end
+
+local memory: { [string]: string } = { ["MEMORY.md"] = "# Memory\n\n- Reina reads replies in English.", ["people.md"] = "Reina owns the fork." }
+store.host.memory = function(args: any): any
+	if args.action == "list" then
+		return done({ notes = { "MEMORY.md", "people.md" } })
+	elseif args.action == "read" then
+		return done({ path = args.path, content = memory[args.path] or "" })
+	elseif args.action == "write" then
+		note(`memory:{args.botId}:write:{args.path}:{args.content}`)
+		memory[args.path] = args.content
+	end
+	return done(nil)
+end
+
 store.host.image = function(args: any): any
 	local name = string.match(args.path, "[^/\\]+$") or args.path
 	note(`image:{name}`)
-	if string.find(name, "big", 1, true) then
-		return {
-			after = function(_self: any, _ok: ((any) -> ())?, no: ((any) -> ())?)
-				if no then
-					no("too_large")
-				end
-			end,
-		}
-	end
-	-- (An 8 by 8 red JPEG.)
-	return done("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABQODxIPDRQSEBIXFRQYHjIhHhwcHj0sLiQySUBMS0dARkVQWnNiUFVtVkVGZIhlbXd7gYKBTmCNl4x9lnN+gXz/2wBDARUXFx4aHjshITt8U0ZTfHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHx8fHz/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCrRRRXMe2f/9k=")
+	return done("data:image/png;base64,")
+end
+
+local new_chats = 0
+sessions.create = function(req: any): any
+	new_chats += 1
+	local id = `m{new_chats}`
+	table.insert(made_chats, { id = id, title = "New chat", project = req.project, device = "mac", updated = os.time(), created = os.time(), agent = "claude" })
+	local now = table.clone(sessions.now:peek()) :: any
+	now.chats = table.clone(now.chats)
+	table.insert(now.chats, made_chats[#made_chats])
+	sessions.now:set(now)
+	return done(id)
 end
 
 ui.command { id = "fixture.bots_none", title = "Fixture: no Bots", menu = "Fixture", run = function()

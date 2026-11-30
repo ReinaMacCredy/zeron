@@ -1005,7 +1005,7 @@ mod tests {
         assert_eq!(plugin["inputSchema"]["required"], json!(["text"]));
         assert_eq!(
             listed.len(),
-            crate::tool_list().as_array().unwrap().len() + 1
+            crate::tool_list().as_array().unwrap().len() - crate::bots::tools().len() + 1
         );
     }
 
@@ -1020,7 +1020,7 @@ mod tests {
         );
         assert_eq!(
             tools.tools().await.as_array().unwrap().len(),
-            crate::tool_list().as_array().unwrap().len()
+            crate::tool_list().as_array().unwrap().len() - crate::bots::tools().len()
         );
     }
 

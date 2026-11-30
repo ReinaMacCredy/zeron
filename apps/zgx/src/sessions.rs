@@ -971,6 +971,7 @@ fn top_row(
         ("model", opt(c["config"]["model"].as_str())),
         // (Its harness's own id for it: the menu's Copy.)
         ("harness_session", opt(c["harnessSessionId"].as_str())),
+        ("profile", opt(c["config"]["profileId"].as_str())),
         ("tree", {
             let tree = &c["workTree"];
             match tree["state"]["kind"].as_str() {

@@ -518,6 +518,9 @@ pub(super) fn with_profile(chat_id: &str, mut config: ChatConfig) -> ChatConfig 
         config.profile_id = Some(REVIEWER.into());
         config.disabled_tools = reviewer_tools();
     }
+    if chat_id == "chat-old-1" {
+        config.profile_id = Some(super::fixtures::BOT_REVIEWER.into());
+    }
     config
 }
 

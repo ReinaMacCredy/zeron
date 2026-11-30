@@ -668,23 +668,37 @@ impl EngineCore {
         sessions.set_device_hub(device_hub.clone());
         device_hub.provision_agent_in_background();
         plugins.start();
-        // A Bot's schedules and promises (plugins/bots.rs), sent to its chat when due.
+        // A Bot's schedules and promises (plugins/bots.rs): each opens a new chat of its Bot when due.
         {
-            let (host, dir) = (doc_host.clone(), repos.data_dir().to_path_buf());
+            let (host, dir, bots, device) = (
+                doc_host.clone(),
+                repos.data_dir().to_path_buf(),
+                workspace.clone(),
+                device_id.clone(),
+            );
             doc_host.spawn_worker(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
                 loop {
                     tick.tick().await;
+                    let Ok(bots) = bots.read_bots() else {
+                        continue;
+                    };
+                    let awake: std::collections::HashMap<String, zeron_proto::Bot> = bots
+                        .into_iter()
+                        .filter(|bot| bot.schedules && !bot.archived && !bot.draft)
+                        .map(|bot| (bot.files_key().to_owned(), bot))
+                        .collect();
                     let now = chrono::Utc::now().timestamp_millis();
                     let due = tokio::task::spawn_blocking({
-                        let dir = dir.clone();
-                        move || crate::plugins::bots::take_due(&dir, now)
+                        let (dir, keys) = (dir.clone(), awake.keys().cloned().collect());
+                        move || crate::plugins::bots::take_due(&dir, now, &keys)
                     })
                     .await
                     .unwrap_or_default();
-                    for (bot, prompt) in due {
-                        if let Err(err) = host.queue_thread_message(&bot, None, &prompt).await {
-                            tracing::warn!(bot = %bot, error = %err, "a Bot's schedule couldn't reach its chat");
+                    for (key, prompt) in due {
+                        let Some(bot) = awake.get(&key) else { continue };
+                        if let Err(err) = host.start_bot_chat(bot, &device, &prompt).await {
+                            tracing::warn!(bot = %bot.profile.id, error = %err, "a Bot's schedule couldn't open its chat");
                         }
                     }
                 }

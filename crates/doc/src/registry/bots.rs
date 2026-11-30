@@ -31,6 +31,14 @@ struct RawBot {
     #[serde(default)]
     template: Option<String>,
     #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    space_id: Option<String>,
+    #[serde(default)]
+    schedules: Option<bool>,
+    #[serde(default)]
+    memory: Option<bool>,
+    #[serde(default)]
     created_at: i64,
     #[serde(default)]
     updated_at: i64,
@@ -46,6 +54,8 @@ struct Kept {
 
 impl From<RawBot> for Kept {
     fn from(raw: RawBot) -> Self {
+        // A Bot made with a lead chat kept notes and schedules before either had a switch.
+        let led = !raw.chat_id.is_empty();
         Kept {
             bot: Bot {
                 profile: raw.profile,
@@ -59,6 +69,10 @@ impl From<RawBot> for Kept {
                 archived: raw.archived,
                 unread: raw.unread,
                 template: raw.template,
+                draft: raw.draft,
+                space_id: raw.space_id.filter(|space| !space.is_empty()),
+                schedules: raw.schedules.unwrap_or(led),
+                memory: raw.memory.unwrap_or(led),
                 created_at: tasks::at(raw.created_at),
                 updated_at: tasks::at(raw.updated_at),
             },
@@ -148,6 +162,10 @@ pub fn check_bot_syncs(bot: &Bot) -> Result<(), DocError> {
         ("archived", json!(true)),
         ("unread", json!(true)),
         ("template", opt_str(bot.template.as_deref())),
+        ("draft", json!(true)),
+        ("spaceId", opt_str(bot.space_id.as_deref())),
+        ("schedules", json!(true)),
+        ("memory", json!(true)),
         ("createdAt", json!(9_999_999_999_999i64)),
         ("deleted", json!(false)),
     ]));
@@ -269,8 +287,15 @@ impl RegistryDoc {
         if !valid_row_id(id) {
             return Err(invalid("Invalid Bot ID"));
         }
-        if !valid_row_id(&bot.chat_id) {
+        if !bot.chat_id.is_empty() && !valid_row_id(&bot.chat_id) {
             return Err(invalid("Invalid Bot chat ID"));
+        }
+        if bot
+            .space_id
+            .as_deref()
+            .is_some_and(|space| !valid_row_id(space))
+        {
+            return Err(invalid("Invalid Bot folder"));
         }
         let name = checked_name(&bot.profile.name)?;
         let avatar = checked_avatar(&bot.avatar)?;
@@ -302,6 +327,10 @@ impl RegistryDoc {
             ("archived", json!(bot.archived)),
             ("unread", json!(bot.unread)),
             ("template", opt_str(bot.template.as_deref())),
+            ("draft", json!(bot.draft)),
+            ("spaceId", opt_str(bot.space_id.as_deref())),
+            ("schedules", json!(bot.schedules)),
+            ("memory", json!(bot.memory)),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", json!(bot.updated_at.timestamp_millis())),
             ("deleted", json!(false)),
@@ -368,6 +397,24 @@ impl RegistryDoc {
         if let Some(unread) = patch.unread.filter(|u| *u != bot.unread) {
             set.insert("unread".into(), json!(unread));
         }
+        if let Some(draft) = patch.draft.filter(|d| *d != bot.draft) {
+            set.insert("draft".into(), json!(draft));
+        }
+        if let Some(schedules) = patch.schedules.filter(|s| *s != bot.schedules) {
+            set.insert("schedules".into(), json!(schedules));
+        }
+        if let Some(memory) = patch.memory.filter(|m| *m != bot.memory) {
+            set.insert("memory".into(), json!(memory));
+        }
+        if let Some(space) = &patch.space_id {
+            let space = Some(space.as_str()).filter(|space| !space.is_empty());
+            if space.is_some_and(|space| !valid_row_id(space)) {
+                return Err(invalid("Invalid Bot folder"));
+            }
+            if space != bot.space_id.as_deref() {
+                set.insert("spaceId".into(), opt_str(space));
+            }
+        }
         self.observe_sidebar_row(KIND_BOTS, bot_id);
         let hlc = self.next_hlc();
         let pinned = patch.pinned.unwrap_or(bot.pinned);
@@ -403,15 +450,11 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// A flagged row, not a tombstone, so a retried create cannot revive it.
-    pub fn delete_bot(
-        &mut self,
-        bot_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<Option<String>, DocError> {
-        let Some(bot) = self.bot(bot_id) else {
-            return Ok(None);
-        };
+    /// A flagged row, not a tombstone, so a retried create cannot revive it. Its chats stay.
+    pub fn delete_bot(&mut self, bot_id: &str, now: DateTime<Utc>) -> Result<bool, DocError> {
+        if self.bot(bot_id).is_none() {
+            return Ok(false);
+        }
         self.observe_sidebar_row(KIND_BOTS, bot_id);
         let hlc = self.next_hlc();
         let mut ops = vec![RowOp {
@@ -427,7 +470,6 @@ impl RegistryDoc {
         }];
         ops.extend(self.bot_image_op(bot_id, None, now)?);
         self.enqueue_ops(ops);
-        self.delete_chat(&bot.chat_id)?;
-        Ok(Some(bot.chat_id))
+        Ok(true)
     }
 }

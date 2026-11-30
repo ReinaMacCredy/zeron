@@ -337,14 +337,10 @@ local function Session(id: Id?): Node
 							fade_lead = 12,
 							lead = if BotChat.of(id)
 								then function(): Node
-									return BotChat.Lead {
+									return BotChat.Persona {
 										bot = function(): any
 											return BotChat.of(id)
 										end,
-										answered = function(): boolean
-											return store.messages:len() > 0
-										end,
-										on_pick = shared.say,
 									}
 								end
 								else nil,

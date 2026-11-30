@@ -874,6 +874,8 @@ pub fn prepare_live() -> PathBuf {
     if let Some(data) = crate::engine::data_dir() {
         retired_themes::retire(&root, &data);
     }
+    // Before the active id is read: one in use that went mid-launch would run as a preview.
+    official::retire(&root);
     let ui = crate::ui_dir();
     // (Read once: the preview it runs as is the one laid.)
     let id = live::active(&root);
@@ -3472,14 +3474,13 @@ impl Bridge {
                 }
             }
         });
-        // A Bot's Inbox cards (crates/engine plugins/bots.rs): `{ botId, action, ... }`.
-        host.async_action("bots.inbox", |arg| async move {
-            let reply = call("BotInbox", value_json(&arg)).await?;
+        // A Bot's notes and schedules (crates/engine plugins/bots.rs): `{ botId, action, ... }`.
+        host.async_action("bots.memory", |arg| async move {
+            let reply = call("BotMemory", value_json(&arg)).await?;
             Ok(json_value(&reply))
         });
-        // A Bot's board: `{ botId, action: list|claim|release|status|folder|note, ... }`.
-        host.async_action("bots.board", |arg| async move {
-            let reply = call("BotBoard", value_json(&arg)).await?;
+        host.async_action("bots.schedule", |arg| async move {
+            let reply = call("BotSchedule", value_json(&arg)).await?;
             Ok(json_value(&reply))
         });
         host.async_action("plugins.new", |name| { let allowed = crate::plugins::preview::refuse("plugins.new"); async move { allowed?;

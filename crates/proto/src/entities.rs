@@ -3148,6 +3148,39 @@ impl BotAvatar {
             image,
         })
     }
+
+    pub const SHAPES: [&'static str; 8] =
+        ["round", "flower", "star", "cloud", "heart", "shield", "hexagon", "sun"];
+    pub const COLORS: [(&'static str, &'static str); 6] = [
+        ("violet", "#a78bfa"),
+        ("blue", "#60a5fa"),
+        ("red", "#fb927c"),
+        ("green", "#4ade80"),
+        ("yellow", "#fbbf24"),
+        ("pink", "#f472b6"),
+    ];
+
+    pub fn blob(&self, bot_id: &str) -> (&'static str, &'static str, &'static str) {
+        let hash = bot_id
+            .bytes()
+            .fold(0x811c_9dc5_u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+        let shape = Self::SHAPES
+            .into_iter()
+            .find(|s| *s == self.frame)
+            .unwrap_or(Self::SHAPES[hash as usize % Self::SHAPES.len()]);
+        let name = match self.color.as_str() {
+            "forest" => "green",
+            "cyan" => "blue",
+            "plum" => "pink",
+            "rust" => "red",
+            other => other,
+        };
+        let (color, hex) = Self::COLORS
+            .into_iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or(Self::COLORS[(hash / 8) as usize % Self::COLORS.len()]);
+        (shape, color, hex)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3157,6 +3190,8 @@ pub struct Bot {
     pub profile: AgentProfile,
     #[serde(default)]
     pub avatar: BotAvatar,
+    /// The lead chat of a Bot made before a Bot's chats were ordinary chats; empty on the rest.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub chat_id: String,
     #[serde(default)]
     pub pinned: bool,
@@ -3168,8 +3203,34 @@ pub struct Bot {
     pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub schedules: bool,
+    #[serde(default)]
+    pub memory: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl Bot {
+    pub fn files_key(&self) -> &str {
+        if self.chat_id.is_empty() {
+            &self.profile.id
+        } else {
+            &self.chat_id
+        }
+    }
+
+    pub fn owns(&self, chat: &Chat) -> bool {
+        chat.id == self.chat_id
+            || chat
+                .config
+                .as_ref()
+                .is_some_and(|config| config.profile_id.as_deref() == Some(&self.profile.id))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -3187,6 +3248,15 @@ pub struct BotPatch {
     pub archived: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<bool>,
+    /// Empty clears the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<bool>,
 }
 
 /// "Claude Code · Opus 5.5 · Auto-accept edits · High · 2 tools off" under a profile's name.

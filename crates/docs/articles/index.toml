@@ -142,6 +142,14 @@ blurb = "Save an agent, model, mode and instructions, and apply them in one clic
 actions = ["settings/agent-profiles"]
 
 [[article]]
+id = "bots"
+section = "agents"
+title = "Bots"
+icon = "bot"
+blurb = "Save an agent with a name, an avatar and instructions, and chat with it in chats listed under it."
+actions = []
+
+[[article]]
 id = "delegation"
 section = "agents"
 title = "Delegation and subagents"
