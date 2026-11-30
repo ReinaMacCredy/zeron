@@ -4272,7 +4272,7 @@ do
 			done(nil, "not found")
 			return
 		end
-		done({ html = `<p>{args.path}</p>`, nonce = `n:{args.path}`, picks = if early:peek() then nil else `p:{args.path}`, boot = `boot:{args.path}` }, nil)
+		done({ html = `<p>{args.path}</p>`, nonce = `n:{args.path}`, picks = if early:peek() then nil else `p:{args.path}`, boot = `boot:{args.path}`, base = "https://page.zeron.invalid/" }, nil)
 	end
 	html_api.view = function(props: any): Node
 		if props.id then

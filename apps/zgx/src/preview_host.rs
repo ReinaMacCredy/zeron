@@ -35,8 +35,6 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const STALE_AFTER: Duration = Duration::from_secs(25);
 const MAX_PNG_WIDTH: u32 = 1600;
 const FONT_SIZE: f32 = 16.;
-// With no real origin, WebKit reports every uncaught error as "Script error." with no message or stack.
-const PREVIEW_ORIGIN: &str = "https://preview.zeron.invalid/";
 
 const CONSOLE_SCRIPT: &str = r#"(function(){var out=[];window.__zeronConsole=out;function push(l,a){try{out.push({level:l,text:Array.prototype.map.call(a,function(x){try{return typeof x==="string"?x:(x instanceof Error?(String(x)+(x.stack?"\n"+x.stack:"")):JSON.stringify(x))}catch(e){return String(x)}}).join(" ").slice(0,2000)});if(out.length>200)out.shift()}catch(e){}}["log","info","warn","error"].forEach(function(k){var o=console[k];console[k]=function(){push(k==="warn"?"warning":k,arguments);return o.apply(console,arguments)}});window.addEventListener("error",function(e){push("error",[(e.message||"Error")+((e.error&&e.error.stack)?"\n"+e.error.stack:" at "+e.filename+":"+e.lineno)])});window.addEventListener("unhandledrejection",function(e){push("error",["Unhandled rejection: "+((e.reason&&e.reason.stack)||e.reason)])});})();"#;
 
@@ -334,7 +332,7 @@ define_class!(
             let allow = if self.ivars().remote && main {
                 shared::live_url(&url).is_ok()
             } else if main {
-                !self.ivars().loaded.replace(true) && url == PREVIEW_ORIGIN
+                !self.ivars().loaded.replace(true) && url == shared::PAGE_BASE_URL
             } else {
                 !url.starts_with("file:")
             };
@@ -459,7 +457,7 @@ fn load(page: RenderSource<'_>, width: u32, height: u32) -> Result<Loaded, Strin
             }
             RenderSource::Html(html) => {
                 let origin =
-                    objc2_foundation::NSURL::URLWithString(&NSString::from_str(PREVIEW_ORIGIN));
+                    objc2_foundation::NSURL::URLWithString(&NSString::from_str(shared::PAGE_BASE_URL));
                 let _ = view.loadHTMLString_baseURL(&NSString::from_str(html), origin.as_deref());
             }
         }

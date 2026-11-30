@@ -20,6 +20,8 @@ pub const MAX_PREVIEW_WIDTH: u32 = 1600;
 /// The reply column at the default chat width (`TRANSCRIPT_WIDTH_DEFAULT`).
 pub const COLUMN_WIDTH: u32 = 736;
 pub const MAX_URL_BYTES: usize = 2048;
+// A host that never resolves: relative references fail closed, yet uncaught errors keep their text and import.meta.url resolves as in a browser.
+pub const PAGE_BASE_URL: &str = "https://page.zeron.invalid/";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

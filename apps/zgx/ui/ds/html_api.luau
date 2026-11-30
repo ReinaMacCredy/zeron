@@ -68,9 +68,8 @@ function M.keep_page(web: any, on_link: (string) -> (), home: ((url: string) -> 
 	end)
 end
 
--- (No base: `about:blank`, as gpui loads a page, so relative references fail closed.)
-function M.load(web: any, html: string)
-	web:html(html)
+function M.load(web: any, html: string, base: string?)
+	web:html(html, base)
 end
 
 function M.run(web: any, js: string)
@@ -145,6 +144,9 @@ end
 
 -- A link leaving a stored page opens in the browser: an http(s) URL with a host and no user info, once a second at most.
 function M.leave(e: any, url: string)
+	if e.base and string.sub(url, 1, #e.base) == e.base then
+		return
+	end
 	local host = string.match(url, "^https?://([^/?#]*)")
 	local t = ui.now()
 	if host and host ~= "" and not string.find(host, "@", 1, true) and t - (e.opened or -1e9) >= 1000 then

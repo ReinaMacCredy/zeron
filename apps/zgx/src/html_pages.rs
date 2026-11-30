@@ -254,6 +254,7 @@ pub fn install(host: &ScriptHost) {
                 ("nonce", Value::from(nonce.as_str())),
                 ("picks", Value::from(picks.as_str())),
                 ("boot", Value::from(isolated_script(&nonce, &picks).as_str())),
+                ("base", Value::from(shared::PAGE_BASE_URL)),
             ]))
         }
     });
