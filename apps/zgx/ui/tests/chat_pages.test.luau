@@ -26,6 +26,7 @@ local function sheet_open(app: any): boolean
 end
 
 local FRAME = "p1-tc1-html"
+local BASE = "https://page.zeron.invalid/"
 local PICTURES = "p2-tc2-html"
 local ROUND1 = "r1-tc5-html"
 local ROUND2 = "r2-tc6-html"
@@ -602,11 +603,11 @@ test("pages: the sheet's page never sizes the card, and gets the ticks, locks an
 	expect(sheet_rethemed).to_be(true)
 end)
 
-test("pages: a link leaving the page opens in the browser and the card keeps its page; pages load under about:blank", function()
+test("pages: a link leaving the page opens in the browser and the card keeps its page; pages load under the page base", function()
 	local app = mount("chat_fixture.luau")
 	seeded(app)
 	local loaded = app:state("page_loaded") or {}
-	expect(loaded[1]).to_contain("|about:blank|")
+	expect(loaded[1]).to_contain(`|{BASE}|`)
 	local before = #loaded
 	local function nav(kind: string, url: string)
 		app:set_state("page_nav", { id = `html-page-{FRAME}`, kind = kind, url = url })
@@ -616,12 +617,14 @@ test("pages: a link leaving the page opens in the browser and the card keeps its
 	-- Its own document and its anchors stay.
 	nav("started", "about:blank")
 	nav("changed", "about:blank#top")
+	nav("started", BASE)
+	nav("changed", `{BASE}#top`)
 	expect(#(app:state("page_loaded") or {})).to_be(before)
 	nav("started", "https://example.com/docs")
 	expect(app:state("calls")).to_contain("open_url:https://example.com/docs")
 	loaded = app:state("page_loaded") or {}
 	expect(#loaded).to_be(before + 1)
-	expect(loaded[#loaded]).to_be(`html:{FRAME}|about:blank|<p>/u/html/s2/frame.html</p>`)
+	expect(loaded[#loaded]).to_be(`html:{FRAME}|{BASE}|<p>/u/html/s2/frame.html</p>`)
 	expect(app:has(`#html-page-{FRAME}`)).to_be(true)
 	-- Its commit after its start is the same leaving.
 	nav("committed", "https://example.com/docs")
@@ -629,6 +632,8 @@ test("pages: a link leaving the page opens in the browser and the card keeps its
 	-- Not a web address: put back, never opened.
 	nav("started", "file:///etc/hosts")
 	expect(string.find(app:state("calls"), "open_url:file", 1, true)).to_be(nil)
+	nav("started", `{BASE}other.html`)
+	expect(string.find(app:state("calls"), `open_url:{BASE}`, 1, true)).to_be(nil)
 end)
 
 test("pages: each page's web is made once it is read, with its bootstrap for the app's own world, the sheet's too", function()
@@ -673,6 +678,10 @@ test("pages: a stored page decides each navigation first: its own document goes,
 	end
 	expect(ask("other", "about:blank")).to_be(true)
 	expect(ask("link", "about:blank#top")).to_be(true)
+	expect(ask("other", BASE)).to_be(true)
+	expect(ask("link", `{BASE}#top`)).to_be(true)
+	expect(ask("link", `{BASE}other.html`)).to_be(false)
+	expect(string.find(app:state("calls"), `open_url:{BASE}`, 1, true)).to_be(nil)
 	expect(ask("link", "https://example.com/docs")).to_be(false)
 	expect(app:state("calls")).to_contain("open_url:https://example.com/docs")
 	-- A script's `location.href`: refused, and never opened.

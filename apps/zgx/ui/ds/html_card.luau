@@ -142,11 +142,20 @@ end
 
 local leave = api.leave
 
+local function at_home(e: any, url: string): boolean
+	if url == "about:blank" or string.sub(url, 1, 12) == "about:blank#" then
+		return true
+	end
+	return e.base ~= nil and (url == e.base or string.sub(url, 1, #e.base + 1) == `{e.base}#`)
+end
+
 -- (Made once the page is read: its bootstrap goes in with it.)
 local function web_of(e: any, id: string): any
 	local web = api.web(id, e.boot)
 	api.keep_page(web, function(url: string)
 		leave(e, url)
+	end, function(url: string): boolean
+		return at_home(e, url)
 	end)
 	return web
 end
@@ -468,7 +477,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 			view:set("live")
 			if not live and not e.sheet_loaded and e.html then
 				e.sheet = e.sheet or web_of(e, `html:{props.key}#sheet`)
-				api.load(e.sheet, e.html)
+				api.load(e.sheet, e.html, e.base)
 				e.sheet_loaded, e.sheet_theme, e.sheet_shown = true, e.baked, nil
 			end
 			return ui.column {
@@ -676,9 +685,9 @@ local function Page(props: any): Node
 			e.reading = false
 			if type(got) == "table" and type(got.html) == "string" then
 				e.nonce, e.picks, e.html, e.loaded, e.baked, e.theme = got.nonce, got.picks, got.html, true, baked, baked
-				e.boot = got.boot
+				e.boot, e.base = got.boot, got.base
 				e.web = web_of(e, `html:{key}`)
-				api.load(e.web, got.html)
+				api.load(e.web, got.html, e.base)
 				status:set("ready")
 			else
 				status:set("failed")
@@ -799,7 +808,7 @@ local function Page(props: any): Node
 				return
 			end
 			local url = if type(nav.url) == "string" then nav.url else ""
-			if url == "" or url == "about:blank" or string.sub(url, 1, 12) == "about:blank#" then
+			if url == "" or at_home(e, url) then
 				return
 			end
 			local web = if on_sheet then e.sheet else e.web
@@ -825,7 +834,7 @@ local function Page(props: any): Node
 				end
 				return
 			end
-			api.load(web, e.html)
+			api.load(web, e.html, e.base)
 			if on_sheet then
 				e.sheet_theme, e.sheet_shown = e.baked, nil
 			else
