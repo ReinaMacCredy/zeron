@@ -18,6 +18,8 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
     private var loadedOnce = false
     private var crashes = 0
     private var rendered: (UIUserInterfaceStyle, Float)?
+    // zeron_proto PAGE_BASE_URL: a host that never resolves, so relative references fail closed while import.meta.url resolves.
+    private static let pageBase = URL(string: "https://page.zeron.invalid/")!
 
     init(source: @escaping () async throws -> String) {
         self.source = source
@@ -151,7 +153,7 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
         if let rendered, rendered == key { return }
         rendered = key
         loadedOnce = false
-        web.loadHTMLString(htmlRenderDocument(html: html, dark: key.0 == .dark, textScale: key.1), baseURL: nil)
+        web.loadHTMLString(htmlRenderDocument(html: html, dark: key.0 == .dark, textScale: key.1), baseURL: Self.pageBase)
     }
 
     fileprivate func report(_ body: Any) {
@@ -169,9 +171,9 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
         if !frame.isMainFrame { return decisionHandler(url?.isFileURL == true ? .cancel : .allow) }
         if !loadedOnce {
             loadedOnce = true
-            return decisionHandler(address == "about:blank" ? .allow : .cancel)
+            return decisionHandler(address == Self.pageBase.absoluteString ? .allow : .cancel)
         }
-        if address.hasPrefix("about:blank#") { return decisionHandler(.allow) }
+        if address.hasPrefix(Self.pageBase.absoluteString + "#") { return decisionHandler(.allow) }
         if action.navigationType == .linkActivated, let url, Self.leavesForBrowser(url) { openURL?(url) }
         decisionHandler(.cancel)
     }
@@ -197,7 +199,7 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
     }
 
     private static func leavesForBrowser(_ url: URL) -> Bool {
-        (url.scheme == "http" || url.scheme == "https") && url.host() != nil && url.user == nil && url.password == nil
+        (url.scheme == "http" || url.scheme == "https") && url.host() != nil && url.host() != pageBase.host() && url.user == nil && url.password == nil
     }
 }
 
