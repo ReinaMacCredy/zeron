@@ -234,7 +234,7 @@ internal class PageWebView(context: Context, private val page: HtmlPageState) : 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val url = request.url
                 if (!request.isForMainFrame) return url.scheme == "file"
-                if (url.toString().startsWith("about:blank#")) return false
+                if (url.toString().startsWith("$PAGE_BASE#")) return false
                 if (request.hasGesture() && leavesForBrowser(url)) page.openUrl(url.toString())
                 return true
             }
@@ -256,7 +256,7 @@ internal class PageWebView(context: Context, private val page: HtmlPageState) : 
         rendered = key
         // html_render_document wires the height bridge to WKWebView's message handler only.
         val document = htmlRenderDocument(html, dark, scale).replace(IOS_BRIDGE, "$BRIDGE.postMessage(String(m))")
-        loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
+        loadDataWithBaseURL(PAGE_BASE, document, "text/html", "utf-8", null)
     }
 
     private inner class Bridge {
@@ -270,8 +270,10 @@ internal class PageWebView(context: Context, private val page: HtmlPageState) : 
     private companion object {
         const val BRIDGE = "zeronAndroid"
         const val IOS_BRIDGE = "window.webkit.messageHandlers.zeron.postMessage(m)"
+        // zeron_proto PAGE_BASE_URL: a host that never resolves, so relative references fail closed while import.meta.url resolves.
+        const val PAGE_BASE = "https://page.zeron.invalid/"
 
         fun leavesForBrowser(url: Uri): Boolean =
-            (url.scheme == "http" || url.scheme == "https") && !url.host.isNullOrEmpty() && url.userInfo == null
+            (url.scheme == "http" || url.scheme == "https") && !url.host.isNullOrEmpty() && url.host != Uri.parse(PAGE_BASE).host && url.userInfo == null
     }
 }
