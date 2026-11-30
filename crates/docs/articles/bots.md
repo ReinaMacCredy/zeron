@@ -28,7 +28,7 @@ To change a Bot later, click the pencil on its page, or **Edit** in its **…** 
 
 A Bot's page shows its **Instructions** (**Show more** opens the whole text), a composer, and its **Chats**, newest first. Type a message and send: Zeron starts a new chat with the Bot's agent, model, effort, access and folder, and lists it under the Bot. You can change the model, effort or access in the composer for that one chat.
 
-A Bot's chat is an ordinary chat. It opens in a tab, and a pill at the top of the transcript names the Bot whose instructions it carries.
+A Bot's chat is an ordinary chat. It opens in a tab. The bar above the transcript shows the Bot's avatar, name and agent; click it to **Edit**, **Pin to top**, **Archive** or **Delete** the Bot. A pill at the top of the transcript names the Bot whose instructions the chat carries.
 
 ## Schedules
 
