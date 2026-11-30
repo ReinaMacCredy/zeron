@@ -54,12 +54,9 @@ pub struct Official {
 /// (after the default).
 pub const OFFICIAL: &[Official] = &[
     Official { id: "zeron-v2", name: "Zeron v2", description: "The single-page layout from before Zeron v3." },
-    Official {
-        id: "zeron-bot",
-        name: "Zeron Bot",
-        description: "Bots first: your Bots, what needs you, and sessions by folder.",
-    },
 ];
+
+const RETIRED: &[&str] = &["zeron-bot"];
 
 /// The default template's name and description (its id is `live::BUILTIN`).
 pub const DEFAULT_NAME: &str = "Zeron v3";
@@ -205,6 +202,34 @@ pub fn install(ui: &Path, templates: &Path) -> Vec<String> {
         }
     }
     ids
+}
+
+pub fn retire(templates: &Path) {
+    let active = live::chosen(templates);
+    for entry in std::fs::read_dir(templates).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let dir = entry.path();
+        let Some(id) = RETIRED.iter().find(|id| {
+            name == **id || name.strip_prefix(&format!("{id}-")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        }) else {
+            continue;
+        };
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) || read_json(&dir.join(MANIFEST))[MARK].as_str() != Some(id) {
+            continue;
+        }
+        let before = read_json(&dir.join(BASE));
+        let written = contents(&dir).is_some_and(|held| held.keys().all(|rel| rel == BASE || rel == MANIFEST || before.get(rel).is_some()));
+        if !written {
+            continue;
+        }
+        if name == active && let Err(e) = live::set_active(templates, live::BUILTIN) {
+            eprintln!("zeron-zgx: the retired {name} template is still in use: {e}");
+            continue;
+        }
+        if let Err(e) = std::fs::remove_dir_all(&dir) {
+            eprintln!("zeron-zgx: the retired {name} template wasn't removed: {e}");
+        }
+    }
 }
 
 /// Whether an official template this build ships (from `ui`) has no folder
@@ -397,43 +422,21 @@ mod tests {
         assert!(ui().join("screens/shell/split.luau").is_file());
     }
 
-    const BOT: Official = OFFICIAL[1];
-
-    /// Zeron Bot's staleness guard, as v2's: the default files it lays a copy
-    /// over, hashed as they were when it was last brought in step. Record it
-    /// with `ZERON_BOT_BLESS=1 cargo test --bin zeron-zgx zeron_bot_is_in_step`.
     #[test]
-    fn zeron_bot_is_in_step_with_the_default() {
-        let src = source(&ui(), &BOT);
-        let base_path = src.join(BASE);
-        let base: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&base_path).unwrap_or_default()).unwrap_or_default();
-        let now: BTreeMap<String, String> = live::files(&src, |_| true)
-            .into_keys()
-            .map(|rel| {
-                let bytes = std::fs::read(ui().join(&rel)).unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-                (rel, live::hash(text.as_bytes()))
-            })
-            .collect();
-        if std::env::var_os("ZERON_BOT_BLESS").is_some() {
-            let mut json = serde_json::to_vec_pretty(&now).unwrap();
-            json.push(b'\n');
-            std::fs::write(&base_path, json).unwrap();
-            return;
-        }
-        assert_eq!(base, now, "The default changed under Zeron Bot's copies (ui/templates/zeron-bot/); bring it over, then ZERON_BOT_BLESS=1");
-    }
-
-    /// Zeron Bot swaps the sessions sidebar for the Bots one and keeps the rest.
-    #[test]
-    fn zeron_bot_mounts_the_bots_sidebar() {
-        let files: Vec<String> = live::files(&source(&ui(), &BOT), |_| true).into_keys().collect();
-        assert_eq!(files, ["ds/tokens.luau", "screens/shell/bots.luau", "screens/shell/init.luau", "theme.luau"], "Zeron Bot's files");
-        let shell = std::fs::read_to_string(source(&ui(), &BOT).join("screens/shell/init.luau")).unwrap();
-        assert!(shell.contains("\"@app/screens/shell/bots\""));
-        for rel in &files {
-            assert!(!live::never_templated(rel), "{rel}");
-        }
+    fn a_retired_template_zeron_wrote_goes_and_one_someone_added_to_stays() {
+        let t = dir("retired");
+        write(&t, "zeron-bot/zeron-template.json", r#"{"name":"Zeron Bot","builtin_template":"zeron-bot"}"#);
+        write(&t, "zeron-bot/.base.json", r#"{"screens/shell/init.luau":"x"}"#);
+        write(&t, "zeron-bot/screens/shell/init.luau", "-- Zeron's");
+        write(&t, "zeron-bot-2/zeron-template.json", r#"{"name":"Zeron Bot","builtin_template":"zeron-bot"}"#);
+        write(&t, "zeron-bot-2/screens/mine.luau", "-- an agent's");
+        write(&t, "zeron-bot-3/zeron-template.json", r#"{"name":"Mine"}"#);
+        live::set_active(&t, "zeron-bot").unwrap();
+        retire(&t);
+        assert!(!t.join("zeron-bot").exists());
+        assert!(t.join("zeron-bot-2/screens/mine.luau").is_file());
+        assert!(t.join("zeron-bot-3").is_dir());
+        assert_eq!(std::fs::read_to_string(t.join(live::ACTIVE)).unwrap(), live::BUILTIN);
     }
 
     #[test]
@@ -443,7 +446,7 @@ mod tests {
         write(&t, "zeron-v2/zeron-template.json", r#"{"name":"My v2","author":"you"}"#);
         write(&t, "zeron-v2/screens/shell/page.luau", "-- mine");
         let ids = install(&ui(), &t);
-        assert_eq!(ids, ["zeron-v2-2", "zeron-bot"]);
+        assert_eq!(ids, ["zeron-v2-2"]);
         assert_eq!(std::fs::read_to_string(t.join("zeron-v2/screens/shell/page.luau")).unwrap(), "-- mine", "yours, untouched");
         assert!(verified_at(&ui(), &t.join("zeron-v2")).is_none());
         let at = t.join("zeron-v2-2");
@@ -484,7 +487,7 @@ mod tests {
         assert!(!missing(&ui(), &gone));
         std::fs::remove_dir_all(gone.join("zeron-v2")).unwrap();
         assert!(missing(&ui(), &gone));
-        assert_eq!(install(&ui(), &t), ["zeron-v2-3", "zeron-bot"]);
+        assert_eq!(install(&ui(), &t), ["zeron-v2-3"]);
         assert_eq!(std::fs::read_to_string(at.join("screens/extra.luau")).unwrap(), "-- an agent's");
     }
 
@@ -525,7 +528,7 @@ mod tests {
         std::fs::remove_file(t.join("zeron-v2/.imported.json")).unwrap();
         write(&t, ".zeron/zeron-template.json", r#"{"name":"Zeron v3","author":"Zeron"}"#);
         let listed = live::installed(&t);
-        assert_eq!(listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [live::BUILTIN, "zeron-v2", "zeron-bot", "my-v2"], "the default, Zeron's, then the rest");
+        assert_eq!(listed.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), [live::BUILTIN, "zeron-v2", "my-v2"], "the default, Zeron's, then the rest");
         assert_eq!(listed[1].official, Some(V2));
     }
 }

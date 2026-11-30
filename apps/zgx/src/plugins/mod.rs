@@ -874,6 +874,8 @@ pub fn prepare_live() -> PathBuf {
     if let Some(data) = crate::engine::data_dir() {
         retired_themes::retire(&root, &data);
     }
+    // Before the active id is read: one in use that went mid-launch would run as a preview.
+    official::retire(&root);
     let ui = crate::ui_dir();
     // (Read once: the preview it runs as is the one laid.)
     let id = live::active(&root);

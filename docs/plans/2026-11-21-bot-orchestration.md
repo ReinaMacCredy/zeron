@@ -220,6 +220,8 @@ PRs 3-6 are independent after 2 and can run as parallel threads.
 
 ## Status (built on this branch)
 
+The `zeron-bot` template is retired: an installed copy Zeron wrote is removed on the next template sync (`official::retire`), and a selection of it falls back to Zeron v3. Section 3 and the rows below describe it as it was.
+
 | Piece | Where |
 | --- | --- |
 | Zeron Bot template: Bots, Needs you, Sessions by folder, theme, bubbles | `apps/zgx/ui/templates/zeron-bot/` |
