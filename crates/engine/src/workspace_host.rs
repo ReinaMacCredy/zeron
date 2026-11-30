@@ -1819,7 +1819,7 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.update_bot(bot_id, patch, Utc::now()))?)
     }
 
-    pub fn delete_bot(&self, bot_id: &str) -> Result<Option<String>, EngineError> {
+    pub fn delete_bot(&self, bot_id: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.delete_bot(bot_id, Utc::now()))?)
     }
 

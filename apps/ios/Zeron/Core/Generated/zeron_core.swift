@@ -1787,10 +1787,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func assignTask(taskId: String, chatId: String, send: Bool) async throws 
     
     /**
-     * A Bot's memory, Inbox, board or schedules (`method`: `BotMemory`,
-     * `BotInbox`, `BotBoard`, `BotSchedule`), its params and answer as JSON.
+     * A Bot's memory or schedules (`method`: `BotMemory`, `BotSchedule`),
+     * its params and answer as JSON.
      */
     func botCallJson(deviceId: String, method: String, paramsJson: String) async throws  -> String
+    
+    func bots()  -> [BotRow]
     
     func createTask(deviceId: String, draft: TaskDraft) async throws  -> String
     
@@ -3913,8 +3915,8 @@ open func assignTask(taskId: String, chatId: String, send: Bool)async throws   {
 }
     
     /**
-     * A Bot's memory, Inbox, board or schedules (`method`: `BotMemory`,
-     * `BotInbox`, `BotBoard`, `BotSchedule`), its params and answer as JSON.
+     * A Bot's memory or schedules (`method`: `BotMemory`, `BotSchedule`),
+     * its params and answer as JSON.
      */
 open func botCallJson(deviceId: String, method: String, paramsJson: String)async throws  -> String  {
     return
@@ -3930,6 +3932,15 @@ open func botCallJson(deviceId: String, method: String, paramsJson: String)async
             liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+open func bots() -> [BotRow]  {
+    return try!  FfiConverterSequenceTypeBotRow.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_bots(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
 open func createTask(deviceId: String, draft: TaskDraft)async throws  -> String  {
@@ -10756,6 +10767,100 @@ public func FfiConverterTypeBillingPlanInfo_lift(_ buf: RustBuffer) throws -> Bi
 #endif
 public func FfiConverterTypeBillingPlanInfo_lower(_ value: BillingPlanInfo) -> RustBuffer {
     return FfiConverterTypeBillingPlanInfo.lower(value)
+}
+
+
+public struct BotRow: Equatable, Hashable {
+    public var id: String
+    public var name: String
+    public var shape: String
+    public var color: String
+    public var image: String?
+    public var instructions: String
+    public var config: ChatConfig
+    public var projectId: String?
+    public var draft: Bool
+    public var pinned: Bool
+    public var archived: Bool
+    public var chatIds: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, name: String, shape: String, color: String, image: String?, instructions: String, config: ChatConfig, projectId: String?, draft: Bool, pinned: Bool, archived: Bool, chatIds: [String]) {
+        self.id = id
+        self.name = name
+        self.shape = shape
+        self.color = color
+        self.image = image
+        self.instructions = instructions
+        self.config = config
+        self.projectId = projectId
+        self.draft = draft
+        self.pinned = pinned
+        self.archived = archived
+        self.chatIds = chatIds
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BotRow: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBotRow: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BotRow {
+        return
+            try BotRow(
+                id: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                shape: FfiConverterString.read(from: &buf), 
+                color: FfiConverterString.read(from: &buf), 
+                image: FfiConverterOptionString.read(from: &buf), 
+                instructions: FfiConverterString.read(from: &buf), 
+                config: FfiConverterTypeChatConfig.read(from: &buf), 
+                projectId: FfiConverterOptionString.read(from: &buf), 
+                draft: FfiConverterBool.read(from: &buf), 
+                pinned: FfiConverterBool.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf), 
+                chatIds: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BotRow, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.shape, into: &buf)
+        FfiConverterString.write(value.color, into: &buf)
+        FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterString.write(value.instructions, into: &buf)
+        FfiConverterTypeChatConfig.write(value.config, into: &buf)
+        FfiConverterOptionString.write(value.projectId, into: &buf)
+        FfiConverterBool.write(value.draft, into: &buf)
+        FfiConverterBool.write(value.pinned, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterSequenceString.write(value.chatIds, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotRow_lift(_ buf: RustBuffer) throws -> BotRow {
+    return try FfiConverterTypeBotRow.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotRow_lower(_ value: BotRow) -> RustBuffer {
+    return FfiConverterTypeBotRow.lower(value)
 }
 
 
@@ -36154,6 +36259,31 @@ fileprivate struct FfiConverterSequenceTypeBillingPlanInfo: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeBotRow: FfiConverterRustBuffer {
+    typealias SwiftType = [BotRow]
+
+    public static func write(_ value: [BotRow], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBotRow.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BotRow] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BotRow]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBotRow.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBoxPrim: FfiConverterRustBuffer {
     typealias SwiftType = [BoxPrim]
 
@@ -40404,7 +40534,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_assign_task() != 21718) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_bot_call_json() != 4818) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_bot_call_json() != 20031) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_bots() != 4714) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_create_task() != 33272) {

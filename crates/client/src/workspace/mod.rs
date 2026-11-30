@@ -123,6 +123,25 @@ impl WorkspaceStore {
         (state, prefs)
     }
 
+    pub(crate) fn bots(&self) -> Vec<(zeron_proto::Bot, Vec<String>)> {
+        let bots = lock(&self.doc).read_bots().unwrap_or_default();
+        let (state, _) = self.state();
+        bots.into_iter()
+            .map(|bot| {
+                let mut chats: Vec<&zeron_proto::Chat> = state
+                    .chats
+                    .iter()
+                    .filter(|chat| !chat.archived && bot.owns(chat))
+                    .collect();
+                chats.sort_by_key(|chat| {
+                    std::cmp::Reverse(chat.last_message_at.unwrap_or(chat.created_at))
+                });
+                let ids = chats.into_iter().map(|chat| chat.id.clone()).collect();
+                (bot, ids)
+            })
+            .collect()
+    }
+
     pub(crate) fn chat(&self, chat_id: &str) -> Option<zeron_proto::Chat> {
         self.state()
             .0

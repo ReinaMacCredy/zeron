@@ -187,17 +187,15 @@ pub mod methods {
     pub const TASK_STATUS: &str = "TaskStatus";
     /// `{chatId, taskId}` → `{status}`: `cancel_requested` or the final status.
     pub const TASK_CANCEL: &str = "TaskCancel";
-    /// `{botId, action: list|read|write|delete, path?, content?}`: a Bot's
-    /// memory notes (`{data_dir}/bots/<botId>/memory/`).
+    /// `{botId | chat, action: list|read|write|delete, path?, content?}`: a
+    /// Bot's memory notes, for a Bot that keeps them. The owner names the
+    /// Bot (`botId`); an agent reaches the Bot its own chat belongs to.
     pub const BOT_MEMORY: &str = "BotMemory";
-    /// `{botId, action: list|create|update|close|resolve|snooze, ...}`: a
-    /// Bot's Inbox cards for its owner.
-    pub const BOT_INBOX: &str = "BotInbox";
-    /// `{botId, action: list|claim|release|status|note|folder, taskId, ...}`:
-    /// a Bot's board state for its tasks (status, claim, folder, note).
-    pub const BOT_BOARD: &str = "BotBoard";
-    /// `{botId, action: list|create|pause|resume|redate|close|delete, ...}`:
-    /// a Bot's schedules and promises, sent to its chat when due.
+    pub const NOT_A_BOT: &str = "This chat isn't one of a Bot's";
+    /// `{botId | chat, action: list|create|pause|resume|redate|close|delete, ...}`:
+    /// a Bot's schedules and promises, each opening a new chat of the Bot
+    /// when due: `at`, `everyMinutes`, or `time` ("HH:MM", local) on `days`
+    /// (mon..sun).
     pub const BOT_SCHEDULE: &str = "BotSchedule";
     /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
     /// back to the wake.

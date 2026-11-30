@@ -114,6 +114,7 @@ export type Request = {
 	-- A new chat's agent profile (its id): its instructions and tools go
 	-- with the config.
 	profile: string?,
+	bot: string?,
 	-- A chat just made (sessions.create): its first message, run in `cwd`,
 	-- in a new worktree of it when `worktree`.
 	fresh: boolean?,

@@ -4145,7 +4145,7 @@ fn bot_ids(doc: &RegistryDoc) -> Vec<String> {
 }
 
 #[test]
-fn a_bot_is_created_edited_archived_and_deleted_with_its_chat_across_devices() {
+fn a_bot_is_created_edited_archived_and_deleted_across_devices_and_its_chats_stay() {
     let mut a = RegistryDoc::new("a");
     let mut b = RegistryDoc::new("b");
     let mut server = HashMap::new();
@@ -4160,7 +4160,21 @@ fn a_bot_is_created_edited_archived_and_deleted_with_its_chat_across_devices() {
     assert_eq!(synced.avatar.glyph, "rocket");
     assert_eq!(synced.chat_id, "bot-chat");
     assert!(!synced.pinned && !synced.archived && !synced.unread);
-    assert!(b.chat("bot-chat").unwrap().is_some(), "its chat came with it");
+    assert!(!synced.memory && !synced.schedules && !synced.draft);
+
+    let mut fresh = bot("b2", "Changelog writer", "", 2_500);
+    fresh.draft = true;
+    fresh.space_id = Some("space-1".into());
+    assert!(a.create_bot(&fresh).unwrap());
+    let switch = zeron_proto::BotPatch { draft: Some(false), memory: Some(true), space_id: Some(String::new()), ..Default::default() };
+    assert!(a.update_bot("b2", &switch, ts(2_600)).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
+    let published = b.bot("b2").unwrap();
+    assert_eq!((published.chat_id.as_str(), published.files_key()), ("", "b2"));
+    assert!(published.memory && !published.schedules && !published.draft);
+    assert_eq!(published.space_id, None, "an empty folder clears it");
+    assert!(a.delete_bot("b2", ts(2_700)).unwrap());
+    server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
 
     let mut draft: zeron_proto::AgentProfileDraft =
         serde_json::from_value(json!({ "name": "Release keeper", "harness": "mock", "model": "mock-1", "instructions": "Keep the build green." })).unwrap();
@@ -4190,16 +4204,15 @@ fn a_bot_is_created_edited_archived_and_deleted_with_its_chat_across_devices() {
     let restarted = RegistryDoc::from_bytes(&a.to_bytes().unwrap(), "a").unwrap();
     assert_eq!(restarted.bot("b1"), a.bot("b1"));
 
-    assert_eq!(a.delete_bot("b1", ts(10_000)).unwrap().as_deref(), Some("bot-chat"));
+    assert!(a.delete_bot("b1", ts(10_000)).unwrap());
     assert!(a.bot("b1").is_none());
     assert!(a.read_bots().unwrap().is_empty());
-    assert!(a.chat("bot-chat").unwrap().is_none());
+    assert!(a.chat("bot-chat").unwrap().is_some(), "deleting a Bot keeps its chats");
     assert!(!a.update_bot("b1", &archive, ts(10_001)).unwrap());
     assert!(!a.create_bot(&bot("b1", "Revived", "bot-chat", 10_002)).unwrap());
-    assert_eq!(a.delete_bot("b1", ts(10_003)).unwrap(), None);
+    assert!(!a.delete_bot("b1", ts(10_003)).unwrap());
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     assert!(b.read_bots().unwrap().is_empty());
-    assert!(b.chat("bot-chat").unwrap().is_none());
 }
 
 #[test]

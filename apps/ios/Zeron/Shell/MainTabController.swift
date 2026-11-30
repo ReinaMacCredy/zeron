@@ -275,6 +275,15 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         return tab.viewController as? UINavigationController
     }
 
+    func showBots(_ id: String) {
+        selectedTab = tabs.first { $0.identifier == "bots" }
+        guard let nav = selectedTab?.viewController as? UINavigationController else { return }
+        nav.popToRootViewController(animated: false)
+        if !id.isEmpty {
+            nav.pushViewController(BotViewController(app: app, botId: id), animated: false)
+        }
+    }
+
     func showTasks(_ path: String) {
         selectedTab = tabs.first { $0.identifier == "tasks" }
         guard let nav = selectedTab?.viewController as? UINavigationController,

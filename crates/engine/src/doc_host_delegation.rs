@@ -883,6 +883,49 @@ impl DocHost {
             .ok_or_else(|| failure("orchestration_error", "workspace not wired"))
     }
 
+    pub async fn start_bot_chat(
+        &self,
+        bot: &zeron_proto::Bot,
+        device_id: &str,
+        prompt: &str,
+    ) -> Result<String, EngineError> {
+        let workspace = self
+            .workspace()
+            .ok_or_else(|| EngineError::Other("workspace not wired".into()))?;
+        let profile = &bot.profile;
+        let config = ChatConfig {
+            harness: profile.harness,
+            model: profile.model.clone(),
+            reasoning: profile.reasoning,
+            model_options: profile.model_options.clone(),
+            instructions: profile.instructions.clone(),
+            profile_id: Some(profile.id.clone()),
+            disabled_tools: profile.disabled_tools.clone(),
+            access: profile.access.unwrap_or_default(),
+            ..self.default_chat_config()
+        };
+        let space = bot
+            .space_id
+            .as_deref()
+            .filter(|space| space_on_device(workspace, space, device_id).is_ok());
+        let chat_id = new_id();
+        workspace.create_child_chat(
+            &chat_id,
+            space,
+            Some(device_id),
+            Some(config),
+            None,
+            None,
+            None,
+        )?;
+        if let Err(err) = self.queue_thread_message(&chat_id, None, prompt).await {
+            workspace.delete_chat(&chat_id).ok();
+            self.purge_chat(&chat_id);
+            return Err(err);
+        }
+        Ok(chat_id)
+    }
+
     fn default_chat_config(&self) -> ChatConfig {
         ChatConfig {
             harness: self.inner.config.default_harness,

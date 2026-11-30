@@ -86,16 +86,27 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     /// only when opened on purpose (not the launch page).
     var focusOnAppear: Bool
 
-    init(app: AppModel, prompt: String?, embedded: Bool = false, onCreated: @escaping (String, DraftHandoff?) -> Void) {
+    init(app: AppModel, prompt: String?, embedded: Bool = false, seed: NewSessionDraft? = nil, onCreated: @escaping (String, DraftHandoff?) -> Void) {
         self.app = app
         self.embedded = embedded
         self.focusOnAppear = !embedded
         self.onCreated = onCreated
-        self.draft = app.lastDraft
+        self.seeded = seed != nil
+        self.draft = seed ?? app.lastDraft
         super.init(nibName: nil, bundle: nil)
         // Pick up where the page was left (closed without sending).
-        composer.text = prompt ?? app.newSessionText
-        composer.images = app.newSessionImages
+        composer.text = prompt ?? (seeded ? "" : app.newSessionText)
+        composer.images = seeded ? [] : app.newSessionImages
+    }
+
+    private let seeded: Bool
+    fileprivate func keepPicks() {
+        if !seeded { app.lastDraft = draft }
+    }
+    fileprivate func forgetText() {
+        guard !seeded else { return }
+        app.newSessionText = ""
+        app.newSessionImages = []
     }
 
     /// A session was created from this page: nothing to keep.
@@ -107,7 +118,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     /// Closed (swipe down, ✕, or replaced in the iPad column) without
     /// sending: keep what was typed and picked for next time.
     private func rememberDraft() {
-        guard !created else { return }
+        guard !created, !seeded else { return }
         app.lastDraft = draft
         app.newSessionText = composer.text
         app.newSessionImages = composer.images
@@ -687,7 +698,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     /// False when the session couldn't be created (the prompt stays put).
     private func create(text: String, images: [StagedImage]) -> Bool {
-        app.lastDraft = draft
+        keepPicks()
         if runsOnCloud {
             createOnCloud(text: text, images: images)
             return false
@@ -698,8 +709,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         }
         created = true
         PushNotifications.shared.askAfterFirstSession()
-        app.newSessionText = ""
-        app.newSessionImages = []
+        forgetText()
         // Lift the draft out (page + composer + typed text) so the chat can
         // take over in one motion.
         onCreated(chatId, DraftHandoff.capture(from: self, composer: composer, text: text))
@@ -709,15 +719,14 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
 extension NewSessionViewController {
     fileprivate func createForCard(text: String, skills: [String]) -> Bool {
-        app.lastDraft = draft
+        keepPicks()
         guard let chatId = app.createChat(draft: draft) else {
             showCreateFailed()
             return false
         }
         created = true
         PushNotifications.shared.askAfterFirstSession()
-        app.newSessionText = ""
-        app.newSessionImages = []
+        forgetText()
         let client = app.client
         var config = draft.config
         Task { @MainActor in
@@ -755,8 +764,7 @@ extension NewSessionViewController {
                 let chatId = try await self.app.createCloudSession(draft: self.draft, text: text, images: images)
                 self.markCreated()
                 PushNotifications.shared.askAfterFirstSession()
-                self.app.newSessionText = ""
-                self.app.newSessionImages = []
+                self.forgetText()
                 let handoff = DraftHandoff.capture(from: self, composer: self.composer, text: text)
                 self.composer.text = ""
                 self.composer.images = []

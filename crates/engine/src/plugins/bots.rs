@@ -1,24 +1,21 @@
 //! A Bot's own files: its memory (markdown notes it keeps between
-//! conversations) and its Inbox (cards for what only its owner can do:
-//! approve, decide, review). A Bot is a lead chat; its files live under
-//! `{data_dir}/bots/<botId>/`, so they outlive any one of its sessions.
+//! conversations) and its schedules. They live under
+//! `{data_dir}/bots/<key>/` (`Bot::files_key`), so they outlive any one of
+//! its chats.
 
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use chrono::{Datelike, TimeZone};
 use serde_json::{Value as Json, json};
 use zeron_rpc::methods;
 
 const MEMORY_MAX_BYTES: usize = 64 * 1024;
-const INBOX_MAX: usize = 200;
-const KINDS: [&str; 5] = ["approval", "decision", "review", "fyi", "other"];
-const URGENCIES: [&str; 3] = ["blocking", "important", "low"];
+const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 pub fn handles(method: &str) -> bool {
-    matches!(
-        method,
-        methods::BOT_MEMORY | methods::BOT_INBOX | methods::BOT_BOARD
-    )
+    matches!(method, methods::BOT_MEMORY | methods::BOT_SCHEDULE)
 }
 
 fn text<'a>(params: &'a Json, key: &str) -> Option<&'a str> {
@@ -37,12 +34,12 @@ fn now_ms() -> i64 {
 }
 
 fn bot_dir(data_dir: &Path, params: &Json) -> Result<PathBuf, String> {
-    let bot = text(params, "botId").ok_or("Say which Bot: `botId` (its lead chat's id).")?;
+    let bot = text(params, "botId").ok_or("Say which Bot: `botId`.")?;
     if !bot
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err("`botId` is a chat id: letters, digits, - and _".into());
+        return Err("`botId`: letters, digits, - and _".into());
     }
     Ok(data_dir.join("bots").join(bot))
 }
@@ -117,14 +114,14 @@ fn memory(data_dir: &Path, params: &Json) -> Result<Json, String> {
     }
 }
 
-fn read_inbox(path: &Path) -> Vec<Json> {
+fn read_list(path: &Path) -> Vec<Json> {
     std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
 
-fn write_inbox(path: &Path, items: &[Json]) -> Result<(), String> {
+fn write_list(path: &Path, items: &[Json]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -145,205 +142,16 @@ fn one_of(params: &Json, key: &str, allowed: &[&str], default: &str) -> Result<S
 }
 
 /// Open first, then by priority (highest first), then the newest.
-fn ordered(mut items: Vec<Json>) -> Vec<Json> {
-    let key = |i: &Json| {
-        (
-            i["status"] != "open",
-            -(i["priority"].as_f64().unwrap_or(0.0) * 1000.0) as i64,
-            -i["createdAt"].as_i64().unwrap_or(0),
-        )
-    };
-    items.sort_by_key(key);
-    items
-}
-
-const EDITABLE: [&str; 7] = [
-    "title",
-    "summary",
-    "details",
-    "options",
-    "recommended",
-    "subject",
-    "effort",
-];
-
-fn inbox(data_dir: &Path, params: &Json) -> Result<Json, String> {
-    let path = bot_dir(data_dir, params)?.join("inbox.json");
-    let mut items = read_inbox(&path);
-    let find = |items: &mut Vec<Json>| -> Result<usize, String> {
-        let id = text(params, "id").ok_or("`id`: the card's id, from list")?;
-        items
-            .iter()
-            .position(|i| i["id"] == id)
-            .ok_or_else(|| format!("No card {id}"))
-    };
-    match text(params, "action").unwrap_or("list") {
-        "list" => {
-            let state = text(params, "state").unwrap_or("open");
-            let shown: Vec<Json> = items
-                .into_iter()
-                .filter(|i| state == "all" || i["status"] == state)
-                .collect();
-            Ok(json!({ "items": ordered(shown) }))
-        }
-        "create" => {
-            let title = text(params, "title")
-                .ok_or("`title`: the action the owner takes, never a question")?;
-            if items.iter().filter(|i| i["status"] == "open").count() >= INBOX_MAX {
-                return Err(format!("At most {INBOX_MAX} open cards"));
-            }
-            let now = now_ms();
-            let id = format!("ask-{now:x}-{}", items.len());
-            let mut card = json!({
-                "id": id,
-                "kind": one_of(params, "kind", &KINDS, "other")?,
-                "title": title,
-                "urgency": one_of(params, "urgency", &URGENCIES, "important")?,
-                "priority": params.get("priority").and_then(Json::as_f64).unwrap_or(0.0),
-                "status": "open",
-                "createdAt": now,
-                "engagedAt": now,
-            });
-            for key in EDITABLE {
-                if let Some(v) = params.get(key).filter(|v| !v.is_null()) {
-                    card[key] = v.clone();
-                }
-            }
-            items.push(card.clone());
-            write_inbox(&path, &items)?;
-            Ok(card)
-        }
-        "update" => {
-            let at = find(&mut items)?;
-            if items[at]["status"] != "open" {
-                return Err("That card is handled already".into());
-            }
-            for key in EDITABLE {
-                if let Some(v) = params.get(key) {
-                    items[at][key] = v.clone();
-                }
-            }
-            if let Some(p) = params.get("priority").and_then(Json::as_f64) {
-                items[at]["priority"] = json!(p);
-            }
-            if text(params, "urgency").is_some() {
-                items[at]["urgency"] = json!(one_of(params, "urgency", &URGENCIES, "important")?);
-            }
-            let card = items[at].clone();
-            write_inbox(&path, &items)?;
-            Ok(card)
-        }
-        verb @ ("close" | "resolve" | "snooze") => {
-            let at = find(&mut items)?;
-            let status = match verb {
-                "close" => "closed",
-                "resolve" => "resolved",
-                _ => "snoozed",
-            };
-            items[at]["status"] = json!(status);
-            items[at]["handledAt"] = json!(now_ms());
-            if let Some(v) = text(params, "resolution").or(text(params, "reason")) {
-                items[at]["resolution"] = json!(v);
-            }
-            if let Some(until) = params.get("until").filter(|v| !v.is_null()) {
-                items[at]["until"] = until.clone();
-            }
-            let card = items[at].clone();
-            write_inbox(&path, &items)?;
-            Ok(card)
-        }
-        other => Err(format!(
-            "`action` {other}: list, create, update, close, resolve or snooze"
-        )),
-    }
-}
-
-const STATUSES: [&str; 4] = ["up_next", "working", "in_review", "complete"];
-
-/// A Bot's board over its tasks: each task's status (Up next, Working, In
-/// review, Complete), the chat working it, its folder and a short note,
-/// by task id. A task with no row reads Up next.
-fn board(data_dir: &Path, params: &Json) -> Result<Json, String> {
-    let path = bot_dir(data_dir, params)?.join("board.json");
-    let mut rows: serde_json::Map<String, Json> = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let action = text(params, "action").unwrap_or("list");
-    if action == "list" {
-        let folder = text(params, "folder");
-        let tasks: Vec<Json> = rows
-            .iter()
-            .filter(|(_, r)| folder.is_none_or(|f| r["folder"] == f))
-            .map(|(id, r)| {
-                let mut r = r.clone();
-                r["taskId"] = json!(id);
-                r
-            })
-            .collect();
-        return Ok(json!({ "tasks": tasks }));
-    }
-    let task = text(params, "taskId")
-        .ok_or("`taskId`: the task's id")?
-        .to_owned();
-    let row = rows
-        .entry(task.clone())
-        .or_insert_with(|| json!({ "status": "up_next" }));
-    match action {
-        "claim" => {
-            let by = text(params, "chatId").ok_or("`chatId`: the chat taking the task")?;
-            if let Some(held) = row["claimedBy"].as_str().filter(|h| *h != by)
-                && !params
-                    .get("takeOver")
-                    .and_then(Json::as_bool)
-                    .unwrap_or(false)
-            {
-                return Err(format!(
-                    "{task} is claimed by {held}; pass takeOver to take it"
-                ));
-            }
-            row["claimedBy"] = json!(by);
-            if row["status"] == "up_next" {
-                row["status"] = json!("working");
-            }
-        }
-        "release" => {
-            if let Some(obj) = row.as_object_mut() {
-                obj.remove("claimedBy");
-            }
-        }
-        "status" => row["status"] = json!(one_of(params, "status", &STATUSES, "working")?),
-        "note" => row["note"] = json!(text(params, "note").unwrap_or("")),
-        "folder" => row["folder"] = json!(text(params, "folder").ok_or("`folder`: its name")?),
-        other => {
-            return Err(format!(
-                "`action` {other}: list, claim, release, status, note or folder"
-            ));
-        }
-    }
-    row["updatedAt"] = json!(now_ms());
-    let mut out = row.clone();
-    out["taskId"] = json!(task);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let bytes = serde_json::to_vec_pretty(&rows).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|e| e.to_string())?;
-    Ok(out)
-}
-
 const MINUTE_MS: i64 = 60_000;
 
-/// A Bot's schedules: a prompt sent to the Bot's own chat at a time
-/// (`at`, Unix ms) or every `everyMinutes`, and promises (`kind: promise`:
-/// an `outcome` owed by `dueAt`, the Bot reminded then). The engine sends
-/// what is due (see [`fire_due`]), so they run with no window open.
+/// A Bot's schedules: a prompt that opens a new chat of the Bot at a time
+/// (`at`, Unix ms), every `everyMinutes`, or at `time` (HH:MM, this
+/// device's clock) on `days`, and promises (`kind: promise`: an `outcome`
+/// owed by `dueAt`, the Bot reminded then). The engine sends what is due
+/// (see [`take_due`]), so they run with no window open.
 fn schedule(data_dir: &Path, params: &Json) -> Result<Json, String> {
     let path = bot_dir(data_dir, params)?.join("schedules.json");
-    let mut items = read_inbox(&path);
+    let mut items = read_list(&path);
     let action = text(params, "action").unwrap_or("list");
     if action == "list" {
         return Ok(json!({ "schedules": items }));
@@ -371,10 +179,24 @@ fn schedule(data_dir: &Path, params: &Json) -> Result<Json, String> {
                 .ok_or("`prompt`: what the Bot is asked when it fires")?
                 .to_owned()
         };
-        let next = match (at, every) {
-            (Some(at), _) => at,
-            (None, Some(m)) => now + m * MINUTE_MS,
-            (None, None) => return Err("Say when: `at` (Unix ms) or `everyMinutes`".into()),
+        let daily = match text(params, "time") {
+            Some(time) => {
+                let time = parse_time(time).ok_or("`time`: HH:MM, like 09:00")?;
+                Some((time, day_list(params.get("days"))?))
+            }
+            None => None,
+        };
+        let next = match (&daily, at, every) {
+            (Some((time, days)), _, _) => {
+                next_at(now, *time, days, &chrono::Local).ok_or("That time never comes")?
+            }
+            (None, Some(at), _) => at,
+            (None, None, Some(m)) => now + m * MINUTE_MS,
+            (None, None, None) => {
+                return Err(
+                    "Say when: `at` (Unix ms), `everyMinutes`, or `time` (HH:MM) on `days`".into(),
+                );
+            }
         };
         let item = json!({
             "id": format!("sch-{now:x}-{}", items.len()),
@@ -382,13 +204,15 @@ fn schedule(data_dir: &Path, params: &Json) -> Result<Json, String> {
             "prompt": prompt,
             "outcome": text(params, "outcome"),
             "replyTo": text(params, "replyTo"),
-            "everyMinutes": every,
+            "everyMinutes": every.filter(|_| daily.is_none()),
+            "time": daily.as_ref().map(|((h, m), _)| format!("{h:02}:{m:02}")),
+            "days": daily.as_ref().map(|(_, days)| days.iter().map(|d| DAYS[*d]).collect::<Vec<_>>()),
             "nextAt": next,
             "enabled": true,
             "createdAt": now,
         });
         items.push(item.clone());
-        write_inbox(&path, &items)?;
+        write_list(&path, &items)?;
         return Ok(item);
     }
     let id = text(params, "id").ok_or("`id`: the schedule's id, from list")?;
@@ -399,6 +223,13 @@ fn schedule(data_dir: &Path, params: &Json) -> Result<Json, String> {
     let out = match action {
         "pause" | "resume" => {
             items[at]["enabled"] = json!(action == "resume");
+            let now = now_ms();
+            if action == "resume"
+                && items[at]["nextAt"].as_i64().is_some_and(|next| next <= now)
+                && let Some(next) = following(&items[at], now, &chrono::Local)
+            {
+                items[at]["nextAt"] = json!(next);
+            }
             items[at].clone()
         }
         "redate" => {
@@ -418,41 +249,113 @@ fn schedule(data_dir: &Path, params: &Json) -> Result<Json, String> {
             ));
         }
     };
-    write_inbox(&path, &items)?;
+    write_list(&path, &items)?;
     Ok(out)
 }
 
-/// The prompts due by `now` across every Bot, as `(botId, prompt)`: each
-/// moved on (an `everyMinutes` one to its next time; a one-off disabled).
-pub fn take_due(data_dir: &Path, now: i64) -> Vec<(String, String)> {
+fn parse_time(time: &str) -> Option<(u32, u32)> {
+    let (h, m) = time.trim().split_once(':')?;
+    let (h, m) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+fn day_list(days: Option<&Json>) -> Result<Vec<usize>, String> {
+    let Some(days) = days.filter(|d| !d.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<usize> = days
+        .as_array()
+        .ok_or("`days`: a list like [\"mon\", \"fri\"]")?
+        .iter()
+        .map(|d| {
+            let d = d.as_str().unwrap_or("").trim().to_ascii_lowercase();
+            DAYS.iter()
+                .position(|day| d.starts_with(day))
+                .ok_or_else(|| format!("`days`: each one of {}", DAYS.join(", ")))
+        })
+        .collect::<Result<_, _>>()?;
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// A local time a clock change skips runs an hour later.
+fn next_at<Tz: TimeZone>(now: i64, time: (u32, u32), days: &[usize], tz: &Tz) -> Option<i64> {
+    let today = tz.timestamp_millis_opt(now).single()?.date_naive();
+    (0..=7).find_map(|ahead| {
+        let date = today + chrono::Days::new(ahead);
+        let weekday = date.weekday().num_days_from_monday() as usize;
+        if !days.is_empty() && !days.contains(&weekday) {
+            return None;
+        }
+        let local = date.and_hms_opt(time.0, time.1, 0)?;
+        let at = tz
+            .from_local_datetime(&local)
+            .earliest()
+            .or_else(|| {
+                tz.from_local_datetime(&(local + chrono::Duration::hours(1)))
+                    .earliest()
+            })?
+            .timestamp_millis();
+        (at > now).then_some(at)
+    })
+}
+
+fn following<Tz: TimeZone>(item: &Json, now: i64, tz: &Tz) -> Option<i64> {
+    if let Some(time) = item["time"].as_str().and_then(parse_time) {
+        let days = day_list(item.get("days")).unwrap_or_default();
+        return next_at(now, time, &days, tz);
+    }
+    let every = item["everyMinutes"].as_i64().filter(|m| *m >= 1)? * MINUTE_MS;
+    let next = item["nextAt"].as_i64().unwrap_or(now);
+    Some(next + ((now - next).max(0) / every + 1) * every)
+}
+
+/// The prompts due by `now`, as `(key, prompt)`, from the Bots in
+/// `awake` (by files key; an archived, draft or deleted Bot is not, nor one
+/// with its schedules switched off). Each is
+/// moved on: a recurring one to its next time, a one-off disabled. Another
+/// Bot's recurring schedules move on unsent; its one-offs wait.
+pub fn take_due(data_dir: &Path, now: i64, awake: &HashSet<String>) -> Vec<(String, String)> {
+    take_due_in(data_dir, now, awake, &chrono::Local)
+}
+
+fn take_due_in<Tz: TimeZone>(
+    data_dir: &Path,
+    now: i64,
+    awake: &HashSet<String>,
+    tz: &Tz,
+) -> Vec<(String, String)> {
     let mut due = Vec::new();
     let Ok(bots) = std::fs::read_dir(data_dir.join("bots")) else {
         return due;
     };
     for bot in bots.flatten() {
+        let id = bot.file_name().to_string_lossy().into_owned();
+        let up = awake.contains(&id);
         let path = bot.path().join("schedules.json");
-        let mut items = read_inbox(&path);
+        let mut items = read_list(&path);
         let mut moved = false;
         for item in items.iter_mut() {
             let next = item["nextAt"].as_i64().unwrap_or(i64::MAX);
             if item["enabled"] != true || next > now {
                 continue;
             }
-            due.push((
-                bot.file_name().to_string_lossy().into_owned(),
-                item["prompt"].as_str().unwrap_or("").to_owned(),
-            ));
-            match item["everyMinutes"].as_i64().filter(|m| *m >= 1) {
-                Some(m) => {
-                    item["nextAt"] =
-                        json!(next + ((now - next) / (m * MINUTE_MS) + 1) * m * MINUTE_MS)
-                }
+            let then = following(item, now, tz);
+            if !up && then.is_none() {
+                continue;
+            }
+            if up {
+                due.push((id.clone(), item["prompt"].as_str().unwrap_or("").to_owned()));
+            }
+            match then {
+                Some(then) => item["nextAt"] = json!(then),
                 None => item["enabled"] = json!(false),
             }
             moved = true;
         }
         if moved {
-            let _ = write_inbox(&path, &items);
+            let _ = write_list(&path, &items);
         }
     }
     due
@@ -462,8 +365,6 @@ pub fn take_due(data_dir: &Path, now: i64) -> Vec<(String, String)> {
 pub fn answer(data_dir: &Path, method: &str, params: &Json) -> Result<Json, String> {
     match method {
         methods::BOT_MEMORY => memory(data_dir, params),
-        methods::BOT_INBOX => inbox(data_dir, params),
-        methods::BOT_BOARD => board(data_dir, params),
         methods::BOT_SCHEDULE => schedule(data_dir, params),
         _ => Err(format!("{method}: not a Bot method")),
     }
@@ -513,31 +414,6 @@ mod tests {
     }
 
     #[test]
-    fn board_claims_once_and_moves_to_working() {
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        let at = |p: Json| call(d, methods::BOT_BOARD, p);
-        let row =
-            at(json!({ "botId": "b", "action": "claim", "taskId": "t1", "chatId": "c1" })).unwrap();
-        assert_eq!(
-            (row["status"].as_str(), row["claimedBy"].as_str()),
-            (Some("working"), Some("c1"))
-        );
-        assert!(
-            at(json!({ "botId": "b", "action": "claim", "taskId": "t1", "chatId": "c2" })).is_err()
-        );
-        at(json!({ "botId": "b", "action": "status", "taskId": "t1", "status": "in_review" }))
-            .unwrap();
-        at(json!({ "botId": "b", "action": "folder", "taskId": "t1", "folder": "Zeron" })).unwrap();
-        let listed = at(json!({ "botId": "b", "folder": "Zeron" })).unwrap();
-        assert_eq!(listed["tasks"][0]["status"], "in_review");
-        assert!(
-            at(json!({ "botId": "b", "action": "status", "taskId": "t1", "status": "done" }))
-                .is_err()
-        );
-    }
-
-    #[test]
     fn schedules_fire_once_or_on_their_interval() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
@@ -546,7 +422,8 @@ mod tests {
         at(json!({ "botId": "b", "action": "create", "prompt": "Weekly", "everyMinutes": 10, "at": 1_000 })).unwrap();
         at(json!({ "botId": "b", "action": "create", "kind": "promise", "outcome": "the fix PR", "dueAt": 5_000_000 })).unwrap();
         assert!(at(json!({ "botId": "b", "action": "create", "prompt": "x" })).is_err());
-        let due = take_due(d, 2_000);
+        let awake = HashSet::from(["b".to_string()]);
+        let due = take_due(d, 2_000, &awake);
         assert_eq!(
             due,
             [
@@ -554,47 +431,77 @@ mod tests {
                 ("b".to_string(), "Weekly".to_string())
             ]
         );
-        assert!(take_due(d, 2_000).is_empty());
-        let due = take_due(d, 1_000 + 10 * MINUTE_MS);
+        assert!(take_due(d, 2_000, &awake).is_empty());
+        let due = take_due(d, 1_000 + 10 * MINUTE_MS, &awake);
         assert_eq!(due.len(), 1);
         assert!(
-            take_due(d, 5_000_000)
+            take_due(d, 5_000_000, &awake)
                 .iter()
                 .any(|(_, said)| said.contains("the fix PR"))
         );
     }
 
     #[test]
-    fn inbox_orders_open_cards_and_keeps_handled_ones() {
+    fn a_sleeping_bot_sends_nothing_and_wakes_to_its_next_time() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        let low = call(d, methods::BOT_INBOX, json!({ "botId": "b", "action": "create", "title": "Merge the dead code removal", "kind": "review" })).unwrap();
-        let high = call(d, methods::BOT_INBOX, json!({ "botId": "b", "action": "create", "title": "Pick the launch tone", "kind": "decision", "options": ["A", "B"], "priority": 2 })).unwrap();
-        let open = call(d, methods::BOT_INBOX, json!({ "botId": "b" })).unwrap();
-        assert_eq!(open["items"][0]["id"], high["id"]);
-        call(
-            d,
-            methods::BOT_INBOX,
-            json!({ "botId": "b", "action": "resolve", "id": high["id"], "resolution": "A" }),
-        )
-        .unwrap();
-        let open = call(d, methods::BOT_INBOX, json!({ "botId": "b" })).unwrap();
-        assert_eq!(open["items"].as_array().unwrap().len(), 1);
-        assert_eq!(open["items"][0]["id"], low["id"]);
-        let all = call(
-            d,
-            methods::BOT_INBOX,
-            json!({ "botId": "b", "state": "all" }),
-        )
-        .unwrap();
-        assert_eq!(all["items"][1]["resolution"], "A");
-        assert!(
-            call(
-                d,
-                methods::BOT_INBOX,
-                json!({ "botId": "b", "action": "create", "title": "x", "kind": "nope" })
-            )
-            .is_err()
+        let at = |p: Json| call(d, methods::BOT_SCHEDULE, p);
+        at(json!({ "botId": "b", "action": "create", "prompt": "Ping", "at": 1_000 })).unwrap();
+        at(json!({ "botId": "b", "action": "create", "prompt": "Sweep", "everyMinutes": 10, "at": 1_000 })).unwrap();
+        let asleep = HashSet::new();
+        assert!(take_due(d, 2_000, &asleep).is_empty());
+        let later = 1_000 + 25 * MINUTE_MS;
+        assert!(take_due(d, later, &asleep).is_empty());
+        let listed = at(json!({ "botId": "b" })).unwrap();
+        let sweep = &listed["schedules"][1];
+        assert_eq!(sweep["nextAt"], 1_000 + 30 * MINUTE_MS, "moved on unsent");
+        assert_eq!(listed["schedules"][0]["enabled"], true, "a one-off waits");
+        let awake = HashSet::from(["b".to_string()]);
+        assert_eq!(
+            take_due(d, later, &awake),
+            [("b".to_string(), "Ping".to_string())]
         );
+    }
+
+    #[test]
+    fn a_time_of_day_runs_next_on_its_days() {
+        let tz = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+        let ms = |y, mo, d, h, mi| {
+            tz.with_ymd_and_hms(y, mo, d, h, mi, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let now = ms(2026, 11, 25, 10, 0);
+        assert_eq!(next_at(now, (9, 0), &[], &tz), Some(ms(2026, 11, 26, 9, 0)));
+        assert_eq!(
+            next_at(now, (15, 0), &[], &tz),
+            Some(ms(2026, 11, 25, 15, 0))
+        );
+        let mon = day_list(Some(&json!(["mon"]))).unwrap();
+        assert_eq!(
+            next_at(now, (9, 0), &mon, &tz),
+            Some(ms(2026, 11, 30, 9, 0))
+        );
+        let wed = day_list(Some(&json!(["Wednesday"]))).unwrap();
+        assert_eq!(
+            next_at(now, (10, 0), &wed, &tz),
+            Some(ms(2026, 12, 2, 10, 0))
+        );
+        assert!(day_list(Some(&json!(["someday"]))).is_err());
+        assert_eq!(
+            (parse_time("9:05"), parse_time("24:00")),
+            (Some((9, 5)), None)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let made = call(d, methods::BOT_SCHEDULE, json!({ "botId": "b", "action": "create", "prompt": "Standup", "time": "9:00", "days": ["fri", "mon"] })).unwrap();
+        assert_eq!(
+            (made["time"].as_str(), made["days"].clone()),
+            (Some("09:00"), json!(["mon", "fri"]))
+        );
+        let mut item = made.clone();
+        item["nextAt"] = json!(now);
+        assert_eq!(following(&item, now, &tz), Some(ms(2026, 11, 27, 9, 0)));
     }
 }

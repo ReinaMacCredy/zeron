@@ -17,7 +17,6 @@ local art = require("@app/screens/shell/art")
 local top_bar = require("@app/screens/shell/top_bar")
 local chat_shared = require("@app/screens/chat/shared")
 local AgentFan = require("@ds/agent_fan")
-local bots = require("@app/screens/bots/store")
 local Pills = require("@app/screens/chat/pills")
 local Menu = require("@ds/menu")
 local takeover = require("@app/screens/shell/takeover")
@@ -682,8 +681,7 @@ local function part_title(pane: string): string
 		return ui.t("shell.palette.new_chat"):get()
 	end
 	local c = chat_of(pane)
-	local bot = if c then bots.of_chat(c.id) else nil
-	return if bot then bot.name elseif c then c.title else ""
+	return if c then c.title else ""
 end
 
 local function title(id: string): string

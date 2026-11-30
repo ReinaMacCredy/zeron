@@ -647,3 +647,33 @@ imply affiliation with or endorsement by those owners.
 (`apps/zgx/ui/assets/art/clouds-*.png`, `plate-*.jpg`) and
 `apps/zgx/ui/assets/favicons/ios.png` are original Zeron artwork, not
 third-party material.
+
+## Bot avatars
+
+The blob shapes of a Bot's avatar (`apps/zgx/ui/screens/bots/avatar.luau`) are
+the SVG paths of Bots for BB
+(https://github.com/prakashchokalingam/bb-plugin-bots), revision
+`a2a440f7c2872ced33df1d96858e7fa2c34716e2`, `components/BotAvatar.tsx`, with its two-eye
+layout. Bots for BB is not a dependency.
+
+MIT License
+
+Copyright (c) 2026 Prakash Chokalingam
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

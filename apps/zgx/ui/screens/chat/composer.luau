@@ -191,6 +191,10 @@ local function Composer(): Node
 	local function new_chat(): boolean
 		return session_id:get() == nil
 	end
+	local function draft_key(): string
+		local bot = Bots.home:get()
+		return session_id:get() or (if bot then `bot:{bot.id}` else route.draft:get())
+	end
 	-- Its form (a new chat's, opened out; a session's): the place it shows
 	-- at's, changing with its place (see `place`).
 	local form_new = ui.state("chat_composer_form_new", session_id:peek() == nil)
@@ -273,8 +277,28 @@ local function Composer(): Node
 	ui.effect(function()
 		local id = session_id:get()
 		local s = open()
+		local bot = if id == nil then Bots.home:get() else nil
+		local key = if bot then `bot:{bot.id}` else id
 		ui.batch(function()
-			if id == nil then
+			if bot then
+				if was:peek() ~= key then
+					local seed = Bots.picks_of(bot)
+					local resolved = shared.resolve_model({ harness = bot.harness, model = seed.model, effort = seed.effort }, store.catalog:peek())
+					seed.model = resolved.model
+					seed.effort = resolved.effort
+					for _, k in FIELDS do
+						local v = seed[k]
+						if v == nil then
+							v = NONE[k]
+						end
+						if not equal(locals[k]:peek(), v) then
+							locals[k]:set(v)
+						end
+					end
+					project:set(bot.project or Where.NO_PROJECT)
+					draft_profile:set(nil)
+				end
+			elseif id == nil then
 				local c = carry_next
 				carry_next = nil
 				if c then
@@ -334,8 +358,8 @@ local function Composer(): Node
 				end
 			end
 		end)
-		if was:peek() ~= id then
-			was:set(id)
+		if was:peek() ~= key then
+			was:set(key)
 		end
 	end)
 	-- What a new chat starts with, as a plugin allowed "models.set" chose it
@@ -550,7 +574,7 @@ local function Composer(): Node
 		owner = shared.owner,
 		request = function(): any?
 			-- (Only a new chat's.)
-			if not new_chat() then
+			if not new_chat() or Bots.home:get() then
 				return nil
 			end
 			local req = {
@@ -646,7 +670,7 @@ local function Composer(): Node
 	-- Its own goes as the chat changes (kept: a reload isn't a change).
 	local notice_for = ui.state("chat_notice_for", "?")
 	ui.effect(function()
-		local id = session_id:get() or route.draft:get()
+		local id = draft_key()
 		if notice_for:peek() ~= id then
 			notice_for:set(id)
 			own_notice:set(nil)
@@ -979,7 +1003,7 @@ local function Composer(): Node
 	-- under way again as that chat shows.
 	-- (Only a real move: a reload, the same chat shown, keeps the edit.)
 	ui.effect(function()
-		local key = session_id:get() or route.draft:get()
+		local key = draft_key()
 		local was = shared.showing()
 		if was == key then
 			return
@@ -1332,6 +1356,11 @@ local function Composer(): Node
 			mission = if mission_offered() then mission:peek() else nil,
 			profile = composer_profiles.find(draft_profile:peek()) and draft_profile:peek(),
 		}
+		local bot = Bots.home:peek()
+		if bot then
+			req.bot = bot.id
+			req.profile = nil
+		end
 		for _, m in store.catalog:peek().models do
 			if m.value == req.model then
 				req.harness = m.harness
@@ -1360,6 +1389,9 @@ local function Composer(): Node
 			req.worktree = plan.worktree
 			T.sent_here(req.message_id :: string)
 			own_notice:set(nil)
+			if bot then
+				Bots.note_started(chat_id, bot.id)
+			end
 			store.creating(req)
 			store.open(chat_id)
 			route.open_session(chat_id, true)
@@ -1447,6 +1479,9 @@ local function Composer(): Node
 				-- fails then says so on that message, with Retry, as any
 				-- chat's does.
 				own_notice:set(nil)
+				if bot then
+					Bots.note_started(id, bot.id)
+				end
 				store.open(id)
 				route.open_session(id, true)
 				store.send(req):after(function() end, function(_e: any) end)
@@ -1826,9 +1861,9 @@ local function Composer(): Node
 	local lifted = require("@app/screens/chat/dock").lift("page")
 
 	local dictation = Dictation.bind(shared.text, function(): string
-		return `{session_id:get() or route.draft:get()}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
+		return `{draft_key()}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or (route.current:get().name == "plugin" and Bots.home:get() == nil)
 	end, "main")
 	local dock = ui.ref()
 	local function config_height(): number
@@ -1918,6 +1953,10 @@ local function Composer(): Node
 			on_pill_width = shared.pill_teller("waiting", "window"),
 			value = shared.text,
 			placeholder = ui.computed(function(): string
+				local bot = if new_chat() then Bots.home:get() else nil
+				if bot then
+					return ui.t("bots.home.placeholder", { name = bot.name }):get()
+				end
 				if new_chat() and project:get() == Where.NO_PROJECT then
 					return ui.t("chat.composer.no_project_placeholder"):get()
 				end
@@ -2311,7 +2350,7 @@ local function Composer(): Node
 			mention_empty = completions.empty,
 			mention_sections = completions.sections,
 			draft_key = function(): any
-				return session_id:get() or route.draft:get()
+				return draft_key()
 			end,
 		}
 	end
@@ -2418,6 +2457,10 @@ local function Composer(): Node
 		end
 		local rest = rest_tall:get() or tall
 		local h = page.height or 0
+		if Bots.home:get() then
+			local pg = page:peek()
+			return Bots.dock_at:get() - (if pg and pg.y then pg.y else 0) - (if h > 0 then h else page_h:get()) / 2
+		end
 		local at = Dock.hero_offset() - rest / 2 - raised_by(if h > 0 then h else page_h:get(), rest)
 		-- (Only a draft that would run off the page's foot moves it.)
 		if h > 0 then
@@ -2553,7 +2596,7 @@ local function Composer(): Node
 		-- Not seen over a plugin's page (the chat's is kept unseen under it),
 		-- nor anything placed round the composer: the page takes the pointer.
 		opacity = function(): number
-			return if route.current:get().name == "plugin" then 0 else 1
+			return if route.current:get().name == "plugin" and Bots.home:get() == nil then 0 else 1
 		end,
 		on_resize = function(size: { w: number, h: number })
 			-- (Hidden, it has no height: not somewhere to move to, nor to glide back from.)
@@ -2659,7 +2702,7 @@ local function Composer(): Node
 					},
 				}),
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
+					return not route.needs_project:get() and (route.current:get().name ~= "plugin" or Bots.home:get() ~= nil)
 				end, composer()),
 			},
 		},

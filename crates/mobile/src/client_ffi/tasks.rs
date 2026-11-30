@@ -1,6 +1,6 @@
 use zeron_client as zc;
 
-use super::{ChatConfig, CoreClient, CoreResult, ProjectRef, on_runtime};
+use super::{ChatConfig, CoreClient, CoreResult, ProjectRef, SandboxLevel, on_runtime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum TaskStatus {
@@ -312,8 +312,73 @@ impl From<&zc::TaskDetail> for TaskDetail {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BotRow {
+    pub id: String,
+    pub name: String,
+    pub shape: String,
+    pub color: String,
+    pub image: Option<String>,
+    pub instructions: String,
+    pub config: ChatConfig,
+    pub project_id: Option<String>,
+    pub draft: bool,
+    pub pinned: bool,
+    pub archived: bool,
+    pub chat_ids: Vec<String>,
+}
+
 #[uniffi::export]
 impl CoreClient {
+    pub fn bots(&self) -> Vec<BotRow> {
+        fn wire<T: serde::Serialize>(value: &T) -> Option<String> {
+            serde_json::to_value(value)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+        }
+        self.client
+            .bots()
+            .into_iter()
+            .map(|(bot, chat_ids)| {
+                let (shape, _, color) = bot.avatar.blob(&bot.profile.id);
+                let profile = bot.profile;
+                BotRow {
+                    shape: shape.to_owned(),
+                    color: color.to_owned(),
+                    image: bot.avatar.image,
+                    instructions: profile.instructions.clone(),
+                    config: ChatConfig {
+                        harness: wire(&profile.harness).unwrap_or_default(),
+                        model: profile.model,
+                        reasoning: profile.reasoning.as_ref().and_then(wire),
+                        model_options: profile
+                            .model_options
+                            .iter()
+                            .map(|(k, v)| {
+                                let value = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+                                (k.clone(), value)
+                            })
+                            .collect(),
+                        sandbox: SandboxLevel::WorkspaceWrite,
+                        profile_id: Some(profile.id.clone()),
+                        instance_id: None,
+                        access: profile.access.map(Into::into),
+                        instructions: profile.instructions,
+                        disabled_tools: profile.disabled_tools,
+                        plan: None,
+                    },
+                    id: profile.id,
+                    name: profile.name,
+                    project_id: bot.space_id,
+                    draft: bot.draft,
+                    pinned: bot.pinned,
+                    archived: bot.archived,
+                    chat_ids,
+                }
+            })
+            .collect()
+    }
+
     pub fn tasks_page(&self) -> TasksPage {
         (&self.client.workspace().tasks).into()
     }
@@ -352,8 +417,8 @@ impl CoreClient {
         on_runtime(async move { client.set_task_completed(&task_id, completed).await }).await
     }
 
-    /// A Bot's memory, Inbox, board or schedules (`method`: `BotMemory`,
-    /// `BotInbox`, `BotBoard`, `BotSchedule`), its params and answer as JSON.
+    /// A Bot's memory or schedules (`method`: `BotMemory`, `BotSchedule`),
+    /// its params and answer as JSON.
     pub async fn bot_call_json(
         &self,
         device_id: String,

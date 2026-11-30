@@ -113,6 +113,7 @@ pub struct ThreadTools {
     advertised_plugin_tools: Mutex<Option<BTreeSet<String>>>,
     waits_on_background: bool,
     mission_lead: tokio::sync::OnceCell<bool>,
+    bot_switches: tokio::sync::OnceCell<(bool, bool)>,
     delegation: Delegation,
 }
 
@@ -807,6 +808,7 @@ impl ThreadTools {
             waits_on_background: std::env::var(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
                 .is_ok_and(|value| value == "1"),
             mission_lead: tokio::sync::OnceCell::new(),
+            bot_switches: tokio::sync::OnceCell::new(),
             delegation: Delegation::from_env(),
         }
     }
@@ -956,6 +958,12 @@ impl ThreadTools {
         }
         if let Some(list) = tools.as_array_mut() {
             self.add_plugin_tools(list).await;
+            let (memory, schedules) = self.bot_switches().await;
+            list.retain(|tool| match tool["name"].as_str() {
+                Some(bots::BOT_MEMORY) => memory,
+                Some(bots::BOT_SCHEDULE) => schedules,
+                _ => true,
+            });
             list.retain(|tool| {
                 tool["name"].as_str().is_none_or(|name| {
                     match zeron_proto::tools::action_labels(name) {
@@ -1073,7 +1081,7 @@ impl ThreadTools {
             themes::UPDATE_THEME => self.theme(methods::UPDATE_THEME, args).await,
             themes::DELETE_THEME => self.theme(methods::DELETE_THEME, args).await,
             themes::USE_THEME => self.theme(methods::USE_THEME, args).await,
-            bots::BOT_MEMORY | bots::BOT_INBOX | bots::BOT_BOARD | bots::BOT_SCHEDULE => self.bot_files(name, args).await,
+            bots::BOT_MEMORY | bots::BOT_SCHEDULE => self.bot_files(name, args).await,
             mcp_servers::LIST_MCP_SERVERS | mcp_servers::REQUEST_MCP_CHANGE => {
                 self.mcp_servers(name, args.clone()).await
             }
@@ -5060,7 +5068,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 61] = [
+    const THREAD_TOOLS: [&str; 57] = [
         "list_threads",
         "read_thread",
         "create_thread",
@@ -5116,10 +5124,6 @@ mod tests {
         "update_theme",
         "delete_theme",
         "use_theme",
-        "bot_memory",
-        "bot_inbox",
-        "bot_board",
-        "bot_schedule",
         "list_mcp_servers",
         "request_mcp_change",
     ];
@@ -5596,9 +5600,8 @@ mod tests {
                         .push((method.to_string(), params.clone()));
                     Ok(RpcReply::Value(json!({ "profiles": [] })))
                 }
-                methods::BOT_MEMORY if params["botId"] == "bot" => Ok(RpcReply::Value(json!({ "content": "# Memory\n- Skip vendored code." }))),
-                methods::BOT_INBOX if params["botId"] == "bot" => Ok(RpcReply::Value(json!({ "items": [{ "id": "c1", "kind": "review", "urgency": "important", "title": "Review the dead-code PR" }] }))),
-                methods::BOT_MEMORY | methods::BOT_INBOX => Ok(RpcReply::Value(json!({}))),
+                methods::BOT_MEMORY if params["chat"] == "bot" => Ok(RpcReply::Value(json!({ "content": "# Memory\n- Skip vendored code." }))),
+                methods::BOT_MEMORY | methods::BOT_SCHEDULE => Err(RpcError::Failed(methods::NOT_A_BOT.into())),
                 other => Err(RpcError::UnknownMethod(other.into())),
             }
         }
@@ -5690,6 +5693,7 @@ mod tests {
             .unwrap()
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
+            .filter(|name| ![bots::BOT_MEMORY, bots::BOT_SCHEDULE].contains(name))
             .collect();
         assert_eq!(names, THREAD_TOOLS);
         // d49 lifts d25 for exactly interrupt and respond; only an owned
@@ -5719,14 +5723,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_bot_starts_told_its_memory_and_open_cards() {
+    async fn a_bot_s_chat_starts_told_its_memory_and_lists_only_the_tools_its_bot_switched_on() {
         let fake = Arc::new(fixture());
+        let names = |tools: Value| -> Vec<String> {
+            tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
+        };
         let bot = ThreadTools::new(memory_client(fake.clone()), "bot").with_run_secret(None);
         let said = bot.bot_instructions().await.unwrap();
         assert!(said.contains("Skip vendored code."), "{said}");
-        assert!(said.contains("c1 (review, important): Review the dead-code PR"), "{said}");
+        let listed = names(bot.tools().await);
+        assert!(listed.iter().any(|n| n == "bot_memory"), "{listed:?}");
+        assert!(!listed.iter().any(|n| n == "bot_schedule"), "its schedules are off: {listed:?}");
         let plain = ThreadTools::new(memory_client(fake), "a").with_run_secret(None);
-        assert!(plain.bot_instructions().await.is_none(), "a chat with no memory nor cards is told nothing");
+        assert!(plain.bot_instructions().await.is_none(), "a chat of no Bot is told nothing");
+        let listed = names(plain.tools().await);
+        assert!(!listed.iter().any(|n| n.starts_with("bot_")), "{listed:?}");
     }
 
     #[tokio::test]
@@ -8096,6 +8107,7 @@ mod tests {
             })
             .collect();
         let mut listed = THREAD_TOOLS.to_vec();
+        listed.extend([bots::BOT_MEMORY, bots::BOT_SCHEDULE]);
         grouped.sort_unstable();
         grouped.dedup();
         listed.sort_unstable();

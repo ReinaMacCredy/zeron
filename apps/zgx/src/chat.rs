@@ -4036,6 +4036,21 @@ impl View {
             }
             config["disabledTools"] = json!(profile.disabled_tools);
         }
+        // A new chat of a Bot: the Bot's id is the profile it runs as.
+        if fresh
+            && let Some(bot) = req.field("bot").map(text).and_then(|id| crate::bots::find(&id))
+        {
+            config["profileId"] = bot["id"].clone();
+            match bot["instructions"].as_str().filter(|text| !text.is_empty()) {
+                Some(text) => config["instructions"] = json!(text),
+                None => {
+                    if let Some(map) = config.as_object_mut() {
+                        map.remove("instructions");
+                    }
+                }
+            }
+            config["disabledTools"] = bot.get("disabledTools").cloned().unwrap_or(json!([]));
+        }
         // gpui's `effective_plan`: off on a harness without one, whatever the switch says.
         if config["harness"].as_str().is_some_and(|h| chats.offers_plan(h, target.as_deref()) == Some(false))
             && let Some(fields) = config.as_object_mut()

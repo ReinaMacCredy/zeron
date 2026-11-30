@@ -182,6 +182,68 @@ return function(props: Props): Node
 		end,
 		view,
 	})
+	-- A plugin's page ("pages.add"; screens/plugins lists them in the
+	-- sidebar): a page of its own, on the window's material as any page is;
+	-- the chat's stays as it was under it, unseen (`on_plugin`). Its plugin
+	-- fills it by selector (`.plugin-page`); until then, or with its plugin
+	-- off, a quiet word. What's around it gives the page.
+	local function plugin_page(key: string): Node
+		local plugin, page = string.match(key, "^([^/]*)/(.*)$")
+		if plugin == "zeron" and (page == "tasks" or page == "inbox" or page == "skills" or page == "bots") then
+			return boundary.screen(boundary.named(`shell.boundary.screen.{page}`), `@app/screens/{page}`, function(screen): Node
+				return screen.Page()
+			end)
+		end
+		local listed: any = nil
+		for _, p in (ui.shared("plugins.pages", {} :: { any }):peek() or {}) :: { any } do
+			if p.plugin == plugin and p.id == page then
+				listed = p
+			end
+		end
+		local title = if listed then listed.title else "Plugin"
+		return ui.column {
+			w_full = true,
+			h_full = true,
+			-- (The page, and its panel: what its plugin opens tabs in.)
+			provide = { page = { id = page, title = title }, panel = { page = { plugin = plugin, id = page } } },
+			ui.column {
+				class = `plugin-page plugin-{plugin}`,
+				w_full = true,
+				h_full = true,
+				ds.EmptyState {
+					icon = "widget",
+					size = "sm",
+					fill = true,
+					-- (Unlisted, a plugin's word for it: the plugin's own context
+					-- keeps the English.)
+					title = if listed then title else function(): string
+						return locale.s("shell.page.plugin")
+					end,
+					body = ui.t("shell.page.plugin_off") :: any,
+				},
+			},
+		}
+	end
+	table.insert(
+		pane,
+		ui.show(
+			function(): boolean
+				return route.current:get().name == "plugin"
+			end,
+			ui.column {
+				id = "plugin-page-area",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = TITLE_H,
+				bottom = 0,
+				ui.presence(function(): string
+					local c = route.current:get()
+					return `{c.plugin or ""}/{c.page or ""}`
+				end, plugin_page, { w_full = true, h_full = true }),
+			}
+		)
+	)
 	-- The one composer, over whatever shows (it hides itself on settings).
 	local chat_screen = boundary.load("@app/screens/chat")
 	if chat_screen and chat_screen.Composer then
@@ -343,68 +405,6 @@ return function(props: Props): Node
 						color = "$zeron.title",
 					},
 				},
-			}
-		)
-	)
-	-- A plugin's page ("pages.add"; screens/plugins lists them in the
-	-- sidebar): a page of its own, on the window's material as any page is;
-	-- the chat's stays as it was under it, unseen (`on_plugin`). Its plugin
-	-- fills it by selector (`.plugin-page`); until then, or with its plugin
-	-- off, a quiet word. What's around it gives the page.
-	local function plugin_page(key: string): Node
-		local plugin, page = string.match(key, "^([^/]*)/(.*)$")
-		if plugin == "zeron" and (page == "tasks" or page == "inbox" or page == "skills" or page == "bots") then
-			return boundary.screen(boundary.named(`shell.boundary.screen.{page}`), `@app/screens/{page}`, function(screen): Node
-				return screen.Page()
-			end)
-		end
-		local listed: any = nil
-		for _, p in (ui.shared("plugins.pages", {} :: { any }):peek() or {}) :: { any } do
-			if p.plugin == plugin and p.id == page then
-				listed = p
-			end
-		end
-		local title = if listed then listed.title else "Plugin"
-		return ui.column {
-			w_full = true,
-			h_full = true,
-			-- (The page, and its panel: what its plugin opens tabs in.)
-			provide = { page = { id = page, title = title }, panel = { page = { plugin = plugin, id = page } } },
-			ui.column {
-				class = `plugin-page plugin-{plugin}`,
-				w_full = true,
-				h_full = true,
-				ds.EmptyState {
-					icon = "widget",
-					size = "sm",
-					fill = true,
-					-- (Unlisted, a plugin's word for it: the plugin's own context
-					-- keeps the English.)
-					title = if listed then title else function(): string
-						return locale.s("shell.page.plugin")
-					end,
-					body = ui.t("shell.page.plugin_off") :: any,
-				},
-			},
-		}
-	end
-	table.insert(
-		pane,
-		ui.show(
-			function(): boolean
-				return route.current:get().name == "plugin"
-			end,
-			ui.column {
-				id = "plugin-page-area",
-				absolute = true,
-				left = 0,
-				right = 0,
-				top = TITLE_H,
-				bottom = 0,
-				ui.presence(function(): string
-					local c = route.current:get()
-					return `{c.plugin or ""}/{c.page or ""}`
-				end, plugin_page, { w_full = true, h_full = true }),
 			}
 		)
 	)
