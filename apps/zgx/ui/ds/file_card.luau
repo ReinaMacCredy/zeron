@@ -10,6 +10,7 @@ local ReplyPicture = require("@self/reply_picture")
 local Lightbox = require("@self/lightbox")
 local toast = require("@self/toast")
 local motion = require("@self/motion")
+local Syntax = require("@self/syntax")
 local locale = require("@self/locale")
 
 local M = {}
@@ -141,7 +142,7 @@ local function lines_in(text: string): number
 	return if text ~= "" and string.sub(text, -1) ~= "\n" then n + 1 else n
 end
 
-type Whole = { all: boolean, flip: () -> (), text: string, ext: string, truncated: boolean }
+type Whole = { all: boolean, flip: () -> (), text: string, ext: string, lang: string?, truncated: boolean }
 
 local function more_of(whole: Whole, more: number, hidden: (() -> boolean)?): Node?
 	local all = whole.all
@@ -190,19 +191,32 @@ end
 
 local function text_body(whole: Whole): Node
 	local shown, more = head(whole.text, if whole.all then WHOLE_MOST else HEAD_LINES)
+	local code: { [any]: any } = {
+		literal = true,
+		wrap = true,
+		font = "$font.mono",
+		text_size = "$zeron.prose.code.size",
+		line_height = "$zeron.prose.code.line",
+		color = "$text.primary",
+	}
+	local coloured = Syntax.highlighter(whole.lang) ~= nil
+	if coloured then
+		for i, line in Syntax.lines(shown, whole.lang) do
+			if i > 1 then
+				table.insert(code, ui.span { "\n", literal = true })
+			end
+			for _, run in line do
+				table.insert(code, ui.span { run.text, color = run.color, literal = true })
+			end
+		end
+	else
+		code[1] = shown
+	end
 	return ui.column {
 		w_full = true,
 		min_w = 0,
 		gap = "$space.1",
-		ui.text {
-			shown,
-			literal = true,
-			wrap = true,
-			font = "$font.mono",
-			text_size = "$zeron.prose.code.size",
-			line_height = "$zeron.prose.code.line",
-			color = "$text.primary",
-		},
+		if coloured then ui.rich(code) else ui.text(code),
 		more_of(whole, more),
 	}
 end
@@ -320,6 +334,7 @@ local Preview = ui.component(function(props: { row: RowProps, item: Item, file: 
 				end,
 				text = r.text,
 				ext = ext,
+				lang = Syntax.language(file.name),
 				truncated = r.truncated == true,
 			}
 			if ext == "csv" or ext == "tsv" then
