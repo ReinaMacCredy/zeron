@@ -37,6 +37,7 @@ struct TestHarness {
     /// False reports `Compaction::None`, like Pi or an ACP agent without `/compact`.
     can_compact: AtomicBool,
     in_place: AtomicBool,
+    step_boundary: AtomicBool,
     mailbox: Arc<Mutex<Vec<String>>>,
     /// Held by the next run until the test releases it.
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -57,6 +58,7 @@ impl TestHarness {
             steerable: AtomicBool::new(steerable),
             can_compact: AtomicBool::new(true),
             in_place: AtomicBool::new(false),
+            step_boundary: AtomicBool::new(false),
             mailbox: Arc::new(Mutex::new(Vec::new())),
             gate: Mutex::new(None),
             first_reading: AtomicU64::new(1_000),
@@ -81,7 +83,11 @@ impl Harness for TestHarness {
         self.steerable.load(Ordering::SeqCst)
     }
     fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::TurnBoundary
+        if self.step_boundary.load(Ordering::SeqCst) {
+            SteeringMode::StepBoundary
+        } else {
+            SteeringMode::TurnBoundary
+        }
     }
     fn reasoning_levels(&self) -> &[ReasoningLevel] {
         &[ReasoningLevel::Medium]
@@ -629,6 +635,66 @@ async fn an_in_place_agent_compaction_runs_on_one_worker() {
     wait_for(|| mailbox().len() == 2, "the compaction and its follow-up").await;
     assert_eq!(mailbox()[0], "/compact keep the plan");
     assert!(mailbox()[1].starts_with("go on\n\n<system-reminder>"), "{:?}", mailbox());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_steer_during_a_compaction_waits_for_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let requests: Arc<Mutex<Vec<RunRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let harness = Arc::new(TestHarness::new(requests.clone(), true));
+    harness.in_place.store(true, Ordering::SeqCst);
+    harness.step_boundary.store(true, Ordering::SeqCst);
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *harness.compact_gate.lock().unwrap() = Some(gate);
+    let core = engine_with_one_turn_by(tmp.path(), harness.clone()).await;
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    client
+        .call(
+            zeron_rpc::methods::REQUEST_COMPACT,
+            serde_json::json!({ "chatId": CHAT }),
+        )
+        .await
+        .expect("request compact");
+    wait_for(
+        || {
+            core.sessions
+                .session_status(CHAT)
+                .is_some_and(|s| s.compacting)
+        },
+        "the compaction runs",
+    )
+    .await;
+    client
+        .call(
+            zeron_rpc::methods::QUEUE_MESSAGE,
+            serde_json::json!({ "chatId": CHAT, "text": "one more thing", "holdForTurnEnd": true, "steerNow": true }),
+        )
+        .await
+        .expect("the person steers");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let queued = || {
+        core.doc_host
+            .open(CHAT)
+            .ok()
+            .and_then(|h| h.doc().read_queue().ok())
+            .unwrap_or_default()
+            .iter()
+            .any(|row| row.text == "one more thing")
+    };
+    let sent = || {
+        entries(&core)
+            .iter()
+            .any(|e| e.role == MessageRole::User && entry_text(e) == "one more thing")
+    };
+    assert!(queued(), "it waits in the queue");
+    assert!(!sent(), "not in the transcript while compacting");
+
+    let _ = release.send(());
+    wait_for(sent, "it goes once the compaction is over").await;
+    assert!(!queued());
+    let mailbox = harness.mailbox.lock().unwrap().clone();
+    assert!(mailbox[0].starts_with("/compact"), "{mailbox:?}");
+    assert!(mailbox[1].starts_with("one more thing"), "{mailbox:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

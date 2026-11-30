@@ -1246,7 +1246,7 @@ local function Composer(): Node
 			if running:peek() then
 				local s = open()
 				-- Steered as it goes into a turn that takes it: no row to show.
-				if not (req.steer_now and s and s.steers == true) then
+				if not (req.steer_now and s and s.steers == true and s.compacting ~= true) then
 					queued_row = asks.queue_add(text_out, if #attachments > 0 then attachments else nil)
 				else
 					steered = Pages.steer(id, text_out)

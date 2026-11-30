@@ -2237,7 +2237,8 @@ impl SessionsEngine {
     /// still streaming for the message before it. Such prompts belong in the
     /// visible queue. `request` = a Run that may differ from the live config
     /// (one the runtime adopts in place still lands in its mailbox; any other
-    /// config restarts the runtime instead, which is no hold).
+    /// config restarts the runtime instead, which is no hold). A compaction's
+    /// turn holds every prompt, so none reads as sent before it is over.
     pub fn defers_to_turn_end(
         &self,
         chat_id: &str,
@@ -2245,6 +2246,12 @@ impl SessionsEngine {
     ) -> bool {
         if !self.turn_in_flight(chat_id) {
             return false;
+        }
+        if lock(&self.inner.statuses)
+            .get(chat_id)
+            .is_some_and(|s| s.compacting)
+        {
+            return true;
         }
         let instructions = request.map(|_| self.inner.instructions_for(chat_id));
         let instance = request.and_then(|(id, _)| self.inner.chat_instance(chat_id, id));
