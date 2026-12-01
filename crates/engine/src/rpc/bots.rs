@@ -377,6 +377,16 @@ mod tests {
             .expect("the run's chat");
         assert!(bot.owns(&chat));
         assert_eq!(chat.config.unwrap().instructions, "Keep the build green.");
+        let told = core.sessions.instructions_for(&opened);
+        assert!(told.starts_with("You are "), "{told}");
+        assert!(told.contains("a Bot in Zeron"), "{told}");
+        assert!(told.contains("Your memory between chats is on"), "{told}");
+        assert!(told.contains("Scheduling your own chats is off"), "{told}");
+        assert!(told.contains("Their instructions for you follow."), "{told}");
+        assert!(told.ends_with("Keep the build green."), "{told}");
+        let bare = core.sessions.instructions_for("c1");
+        assert!(bare.ends_with("They have written no instructions for you yet."), "{bare}");
+        assert_eq!(core.sessions.instructions_for("no-such-chat"), "");
         core.sessions.shutdown().await;
     }
 

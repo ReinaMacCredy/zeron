@@ -1374,17 +1374,49 @@ impl Inner {
     }
 
     /// The host system prompt, then the chat's own instructions: what a run launches with.
+    fn bot_identity(&self, chat_id: &str, instructions: &str) -> Option<String> {
+        let workspace = self.workspace()?;
+        let chat = workspace.chat(chat_id).ok()??;
+        let bot = workspace
+            .read_bots()
+            .ok()?
+            .into_iter()
+            .find(|bot| bot.owns(&chat))?;
+        let switch = |on: bool, tool: &str, what: &str| {
+            if on {
+                format!("{what} is on: use {tool}.")
+            } else {
+                format!("{what} is off for you.")
+            }
+        };
+        let written = if instructions.trim().is_empty() {
+            "They have written no instructions for you yet."
+        } else {
+            "Their instructions for you follow."
+        };
+        Some(format!(
+            "You are {name}, a Bot in Zeron: a saved agent the person set up, and this is one of your chats. Asked who you are, answer as {name}. {memory} {schedules} {written}",
+            name = bot.profile.name,
+            memory = switch(bot.memory, "bot_memory", "Your memory between chats"),
+            schedules = switch(bot.schedules, "bot_schedule", "Scheduling your own chats"),
+        ))
+    }
+
     fn instructions_for(&self, chat_id: &str) -> String {
         let chat = self
             .workspace()
             .and_then(|workspace| workspace.chat_config(chat_id))
             .map(|config| config.instructions)
             .unwrap_or_default();
-        [self.registry.system_prompt(), chat]
-            .into_iter()
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
+        [
+            self.registry.system_prompt(),
+            self.bot_identity(chat_id, &chat).unwrap_or_default(),
+            chat,
+        ]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
     }
 
     fn computer(&self) -> Option<Arc<ComputerRuntime>> {
@@ -1696,6 +1728,11 @@ impl SessionsEngine {
 
     pub(crate) fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.inner.workspace()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn instructions_for(&self, chat_id: &str) -> String {
+        self.inner.instructions_for(chat_id)
     }
 
     pub(crate) fn auto_compacts(&self, chat_id: &str) -> bool {

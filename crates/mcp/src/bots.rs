@@ -95,8 +95,6 @@ impl ThreadTools {
         if memory.is_empty() {
             return None;
         }
-        Some(format!(
-            "You are a Bot that keeps its own memory between chats (bot_memory).\n\nYour memory (MEMORY.md):\n{memory}"
-        ))
+        Some(format!("Your memory (MEMORY.md):\n{memory}"))
     }
 }
