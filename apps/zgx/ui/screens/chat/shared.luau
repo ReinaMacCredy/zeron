@@ -1646,35 +1646,7 @@ end
 -- for one that isn't listed.
 local chat_asks = ui.shared("chat.asks", {} :: { [string]: string })
 function M.chat_of(id: string): { title: string, mark: string?, status: string?, detail: string? }?
-	local now = sessions.now:get()
-	local found: any = nil
-	for _, c in now.chats do
-		if c.id == id then
-			found = c
-			break
-		end
-	end
-	if not found then
-		for _, c in now.archived or {} do
-			if c.id == id then
-				found = c
-				break
-			end
-		end
-	end
-	if not found then
-		for _, list in now.children or {} do
-			for _, c in list do
-				if c.id == id then
-					found = c
-					break
-				end
-			end
-			if found then
-				break
-			end
-		end
-	end
+	local found = sessions.find(sessions.now:get(), id)
 	if not found then
 		return nil
 	end
