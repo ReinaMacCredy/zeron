@@ -32,6 +32,8 @@ Switch layouts with the button in the picker's header (**Switch to full picker**
 Levels depend on the model. They range from **Minimal** or **Low** up to **High**, **X-High**, and **Max**, and some models add **Ultra**, **Ultracode**, or **Ultrathink**. A new pick starts on **High** when the model offers it.
 
 > In a chat, press Cmd+- or Cmd+= (Ctrl+- or Ctrl+= on Windows and Linux) to lower or raise the level without opening the picker. On macOS, **Thinking level shortcut** in Settings > General switches the modifier to Control.
+>
+> In the picker opened from a message box, those keys change the level with the picker open, and Shift+Up and Shift+Down change the context size while the search is empty. Rest the pointer on the reasoning slider or the **Context** card to see them.
 
 ## Switching in a running chat
 

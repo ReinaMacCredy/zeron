@@ -867,6 +867,10 @@ test("the model picker opens from a shortcut", function()
 	settle(app)
 	expect(app:state("calls")).to_contain("model_picker:true")
 	expect(listed()).to_be(true)
+	expect(app:has('role:button "Medium · Sonnet · Change model"')).to_be(true)
+	app:key("cmd+-")
+	settle(app)
+	expect(app:has('role:button "Low · Sonnet · Change model"')).to_be(true)
 end)
 
 -- A composer that replaced another still takes the shortcut: a page that
