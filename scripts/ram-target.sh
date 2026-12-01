@@ -29,6 +29,8 @@ fi
 
 live=()
 while IFS= read -r worktree; do
+  # (A worktree that builds there through CARGO_TARGET_DIR, with no link, still owns its folder.)
+  live+=("$MOUNT/$(basename "$worktree")")
   for rel in target apps/zgx/target; do
     link="$worktree/$rel"
     [ -L "$link" ] || continue
