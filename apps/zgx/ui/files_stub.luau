@@ -138,6 +138,10 @@ local stub = api :: any
 local away = ui.state("test_files_away", false)
 stub.list = function(target: api.Target, dir: string): any
 	note(`list:{dir}`)
+	-- (The engine knows no chat by a subagent's doc id.)
+	if string.find(target.chat or "", "--sub--", 1, true) then
+		return settle(nil, "no such chat")
+	end
 	local base = root_of(target)
 	local prefix = base .. (if dir == "" then "" else dir .. "/")
 	local seen: { [string]: boolean } = {}

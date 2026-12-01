@@ -226,6 +226,27 @@ function M.children(id: string?): { Child }
 	return (M.now:get().children or {})[id] or {}
 end
 
+function M.find(now: Now, id: string): any
+	for _, c in now.chats do
+		if c.id == id then
+			return c
+		end
+	end
+	for _, c in now.archived do
+		if c.id == id then
+			return c
+		end
+	end
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == id then
+				return c
+			end
+		end
+	end
+	return nil
+end
+
 function M.child(id: string): Child?
 	for _, list in M.now:get().children or {} do
 		for _, c in list do
