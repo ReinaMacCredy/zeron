@@ -182,7 +182,6 @@ local COMPACT_ROWS, FULL_ROWS = 7, 6
 local EFFORT_OPTIONS = { effort = true, reasoning = true, reasoning_effort = true }
 local CONTEXT_WINDOW, AUTO_COMPACT, ASK_AT = "contextWindow", "autoCompact", "askAt"
 local CMD = string.sub(ui.shortcut_text("cmd+a"), 1, -2)
-local SHIFT = string.sub(ui.shortcut_text("shift+a"), 1, -2)
 local PEEK_MS, LIT_MS = 700, 160
 -- The CLI compacts this far below the chosen window.
 local HEADROOM = 33000
@@ -1579,7 +1578,7 @@ return ui.component(function(props: Props): Node
 	end
 	local context_hover = ui.use_state(false)
 	local function context_cap(by: number): Node
-		return key_cap("context", by, SHIFT .. (if by > 0 then "↑" else "↓"), context_hover, function(): boolean
+		return key_cap("context", by, if by > 0 then "⇧↑" else "⇧↓", context_hover, function(): boolean
 			local w, a = context_pair()
 			if not (w and a) then
 				return false
@@ -1729,7 +1728,7 @@ return ui.component(function(props: Props): Node
 			return locale.s("ds.model_picker.context_selected", { in_use = context_usage.short_tokens(n) })
 		end
 		local heading: { [any]: any } = {
-			gap = "$space.2",
+			gap = "$space.1",
 			items = "center",
 			ui.text { locale.t("ds.model_picker.context"), text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
 		}
