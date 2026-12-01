@@ -2,6 +2,21 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.22"
+date = "Dec 1"
+hero_visual = "bot-chats-hero"
+
+[[entry.features]]
+id = "bot-chats"
+title = "A Bot is a saved agent that owns its chats"
+description = "Click Bots in the rail, then + to set one up: a name, an avatar, instructions, and the agent, model, effort, access and folder its chats start with. The draft saves as you type, and Publish bot finishes it. Send a message from the Bot's page and Zeron starts an ordinary chat in a tab, listed under the Bot, with the Bot's instructions added to every turn. Schedules and Memory are switched on for each Bot in its setup, and a schedule that comes due opens a new chat of its Bot."
+details = "A Bot no longer has a lead chat, Inbox cards or a task board. A Bot made before this version keeps its first chat, listed under it, with its notes, and its Schedules and Memory stay on. An edit to a Bot applies to the chats started after it, and deleting a Bot keeps its chats. The avatar is a shape and a color, or an image you upload. Option+Shift+1 to 9 open the first nine Bots. For agents, the bot_inbox and bot_board tools are gone; bot_memory and bot_schedule stay. On iPhone, the Bots tab lists your Bots and starts a chat of one."
+visual = "bot-chats"
+
+[[entry.improvements]]
+text = "The Zeron Bot template is retired: a window that had it selected opens on Zeron v3, and Settings, Templates lists Zeron v3 and Zeron v2."
+
+[[entry]]
 version = "0.3.21"
 date = "Nov 29"
 hero = "chief-of-staff.jpg"

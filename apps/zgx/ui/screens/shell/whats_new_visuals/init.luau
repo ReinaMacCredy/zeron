@@ -7,6 +7,7 @@ export type Visual = { period: number, rest: number, build: (clock: K.Clock) -> 
 
 local answer_pill = require("@app/screens/shell/whats_new_visuals/answer_pill")
 local text_annotation = require("@app/screens/shell/whats_new_visuals/text_annotation")
+local bot_chats = require("@app/screens/shell/whats_new_visuals/bot_chats")
 
 local VISUALS: { [string]: Visual } = {
 	["answer-pill"] = answer_pill.card,
@@ -31,6 +32,8 @@ local VISUALS: { [string]: Visual } = {
 	["mission-plan"] = require("@app/screens/shell/whats_new_visuals/mission_plan"),
 	["waiting-reveal"] = require("@app/screens/shell/whats_new_visuals/waiting_reveal"),
 	["terminals-pill"] = require("@app/screens/shell/whats_new_visuals/terminals_pill"),
+	["bot-chats"] = bot_chats.card,
+	["bot-chats-hero"] = bot_chats.hero,
 }
 
 function M.has(id: string?): boolean
