@@ -2,13 +2,25 @@ A Bot is a saved agent with a name, an avatar and its own instructions. You chat
 
 ## Open Bots
 
-Click **Bots** in the rail. The panel lists your Bots, each with its avatar, its name and the first line of its instructions. Click a Bot to open its page; the Bot also unfolds in the panel to show its three newest chats and **View all**. Option+Shift+1 to 9 open the first nine Bots.
+Click **Bots** in the rail. The panel shows your pinned Bots as a grid of tiles, three to a row, and the rest as rows under it. A row shows the Bot's avatar and name, the latest line of its newest chat (or **Working** while one of its chats runs), and when that was; a blue dot marks a Bot with something unread. Click a Bot to open its page. Option+Shift+1 to 9 open the first nine Bots, pinned ones first, and a tile's tooltip shows its shortcut.
+
+Under the Bots, the panel lists the chats of the Bot you opened:
+
+- **Needs you** lists its chats that wait for your answer or approval. It shows only when there is one.
+- **Chats** lists all of its chats, newest first. Click the heading to fold the list.
 
 With no Bots yet, the panel reads **No Bots yet. Create one to get started.**
 
 ## Make a Bot
 
-Click **+** at the top of the panel. Zeron makes a draft named **New bot** and opens **Set up bot**:
+Click **+** at the top of the panel. **New Bot** has two steps:
+
+1. **What should this Bot do?** Pick **Blank Bot** or one of the templates, then **Continue**. **Browse all templates** opens the template library instead.
+2. **Customize your Bot**: pick a shape and a color, type a name, and click **Create**.
+
+Nothing is made until you click **Create**. The new Bot takes its agent, model, access and folder from your new-chat defaults; a Bot made from a template also gets the template's instructions.
+
+To change a Bot, click the pencil on its page, or **Edit** in its **…** menu. **Set up bot** opens:
 
 | Field | What it sets |
 | --- | --- |
@@ -18,17 +30,31 @@ Click **+** at the top of the panel. Zeron makes a draft named **New bot** and o
 | **Agent**, **Model**, **Effort** | What the Bot's chats run on. **Default** leaves the model or effort to the agent. |
 | **Access** | **Supervised**, **Auto-accept edits** or **Full access**, limited to the modes the agent supports. |
 | **Folder** | The project the Bot's chats work in, or **No folder**. |
-| **Schedules**, **Memory** | Two extras, off until you switch them on. See below. |
+| **Schedules**, **Memory** | Two extras. See below. |
 
-Changes save as you make them; the header reads **Saving…** and then **Saved**. A draft carries a **Draft** tag in the panel. Click **Publish bot** when it has a name and an agent, or **Delete draft** to drop it.
+Changes save as you make them; the header reads **Saving…** and then **Saved**. An edit applies to the chats you start after it. A chat that already exists keeps the setup it started with.
 
-To change a Bot later, click the pencil on its page, or **Edit** in its **…** menu. An edit applies to the chats you start after it. A chat that already exists keeps the setup it started with.
+## Templates
+
+Click **…** at the top of the panel, then **Template library**. The library lists Zeron's templates, with **Featured** first; the chips at the top filter them by kind. On a card:
+
+- **Create** opens **New Bot** with that template picked.
+- The arrow beside **Create** has **New Bot** and **Add to a current Bot**. The second adds the template's instructions to the end of a Bot you already have, and keeps what that Bot's instructions said.
+- **Learn more** opens the template's page: what it does, a message to try, what it sets up (**Instructions**, and **Schedules on** or **Memory on** when it uses them), and the instructions it adds, in full.
+
+A template is a starting point. The instructions are yours to edit once the Bot exists.
+
+## All Bots
+
+Click **…** at the top of the panel, then **View all Bots**. **Yours** shows every Bot as a card, and **Archived** the ones you archived. **Tiles** and **Graph** switch the layout: **Graph** places the same Bots on a surface you can drag or scroll to pan and pinch to zoom (or hold Command and scroll), with **Zoom in**, **Zoom out** and **Reset view** in its corner. Click a Bot to open it; a right-click has the same menu as in the panel.
 
 ## Chat with a Bot
 
-A Bot's page shows its **Instructions** (**Show more** opens the whole text), a composer, and its **Chats**, newest first. Type a message and send: Zeron starts a new chat with the Bot's agent, model, effort, access and folder, and lists it under the Bot. You can change the model, effort or access in the composer for that one chat.
+A Bot's page shows its avatar and name, the agent and model it runs on, its **Instructions** (**Show more** opens the whole text), a composer, and its **Chats**, newest first. The page sits on the same background as a chat. Type a message and send: Zeron starts a new chat with the Bot's agent, model, effort, access and folder, and lists it under the Bot. You can change the model, effort or access in the composer for that one chat.
 
-A Bot's chat is an ordinary chat. It opens in a tab. The bar above the transcript shows the Bot's avatar, name and agent; click it to **Edit**, **Pin to top**, **Archive** or **Delete** the Bot. A pill at the top of the transcript names the Bot whose instructions the chat carries.
+A Bot's chat is an ordinary chat. It opens in a tab that carries the Bot's avatar. The pill above the transcript shows the Bot's avatar and name; click it to **Pin to top**, **Edit**, **Archive** or **Delete** the Bot.
+
+Each turn, Zeron tells the Bot's chat its name, that it is a Bot, whether Memory and Schedules are on for it, and your instructions. Ask it who it is and it answers as that Bot, even when you wrote no instructions.
 
 ## Schedules
 
@@ -42,7 +68,7 @@ With **Memory** on, the Bot keeps notes that all of its chats share. The **Memor
 
 ## Pin, archive, delete
 
-The **…** menu on a Bot's page, or a right-click on its row, has **Edit**, **Pin to top**, **Archive** and **Delete**. An archived Bot moves to **Archived** at the foot of the panel; click that to unfold the list, and **Unarchive** from the Bot's menu brings it back. Deleting a Bot keeps its chats; they go back to the sidebar's list.
+The **…** menu on a Bot's page or on its row, or a right-click on the Bot, has **Pin to top**, **Edit**, **Archive** and **Delete**. Pinning moves the Bot into the grid of tiles at the top of the panel. An archived Bot leaves the panel; find it under **Archived** in **View all Bots**, where **Unarchive** in its menu brings it back. Deleting a Bot keeps its chats; they go back to the sidebar's list.
 
 ## On iPhone
 
