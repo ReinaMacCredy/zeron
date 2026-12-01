@@ -540,6 +540,7 @@ return ui.component(function(props: Props): Node
 		return ui.div {
 			id = `model-picker-key-{zone}-{if by > 0 then "up" else "down"}`,
 			shrink = 0,
+			pointer_events = "none",
 			opacity = ui.tween(ui.computed(function(): number
 				return if hovered:get() or peeked:get() == zone then 1 else 0
 			end), { duration = 140 }),
@@ -560,6 +561,26 @@ return ui.component(function(props: Props): Node
 		end)
 	end
 	local stepping = false
+	local function step_effort(by: number)
+		local ls = levels()
+		local at = 0
+		for i, l in ls do
+			if l.value == slider_value:peek() then
+				at = i
+			end
+		end
+		local to = if at > 0 then ls[math.clamp(at + by, 1, #ls)] else nil
+		if to then
+			flash("effort", by)
+		end
+		if to and to.value ~= slider_value:peek() then
+			stepping = true
+			set_level(to.value)
+			ui.after(0, function()
+				stepping = false
+			end)
+		end
+	end
 	if props.step_with then
 		local asked = props.step_with
 		local seen = asked:peek().n
@@ -571,24 +592,7 @@ return ui.component(function(props: Props): Node
 			seen = s.n
 			-- (After the effect: the slider's reads would track.)
 			ui.after(0, function()
-				local ls = levels()
-				local at = 0
-				for i, l in ls do
-					if l.value == slider_value:peek() then
-						at = i
-					end
-				end
-				local to = if at > 0 then ls[math.clamp(at + s.by, 1, #ls)] else nil
-				if to then
-					flash("effort", s.by)
-				end
-				if to and to.value ~= slider_value:peek() then
-					stepping = true
-					set_level(to.value)
-					ui.after(0, function()
-						stepping = false
-					end)
-				end
+				step_effort(s.by)
 			end)
 		end)
 	end
@@ -2271,17 +2275,18 @@ return ui.component(function(props: Props): Node
 		}
 	end
 	local function compact_effort(): Node
+		local head: { [any]: any } = { grow = 1, min_w = 0, self = "stretch", relative = true, title() }
+		if props.step_with then
+			table.insert(head, ui.show(has_levels, ui.row { absolute = true, top = 7, right = 4, gap = "$zeron.space.hair", effort_cap(-1), effort_cap(1) }))
+		end
 		local top: { [any]: any } = {
 			w_full = true,
 			h = function(): number
 				return if has_levels() then 48 else 36
 			end,
 			gap = "$space.1",
-			title(),
+			ui.row(head),
 		}
-		if props.step_with then
-			table.insert(top, ui.show(has_levels, ui.row { h = 32, shrink = 0, gap = "$zeron.space.hair", items = "center", effort_cap(-1), effort_cap(1) }))
-		end
 		if fast then
 			table.insert(top, ui.show(has_fast, bolt(32) :: Node))
 		end
@@ -2754,6 +2759,11 @@ return ui.component(function(props: Props): Node
 				return true
 			end
 			return false
+		end
+		-- An open panel's keys never reach the menu's ⌘− ⌘=: zgx would zoom the window.
+		if props.step_with and e.cmd and not e.alt and (key == "-" or key == "=" or key == "+") then
+			step_effort(if key == "-" then -1 else 1)
+			return true
 		end
 		local stepped = (key == "ArrowUp" or key == "ArrowDown") and e.shift and not (e.cmd or e.ctrl or e.alt or e.meta)
 		if stepped and props.options and query:peek() == "" and has_context() then

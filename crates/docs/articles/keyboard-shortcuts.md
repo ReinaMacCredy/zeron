@@ -56,7 +56,7 @@ These live in [Settings > General > Chat](zeron://settings/chat) and [Settings >
 - Device screen: with focus on a [Device hub](zeron://docs/device-hub) screen, Cmd+R is sent to the device instead of toggling the right sidebar.
 - File viewer: Ctrl+Cmd+C copies the file's contents and Alt+Cmd+C its path. These are fixed, not in the rebindable list.
 - Composer: while it is empty, Shift+Up and Shift+Down step the chat's context size for models with a **Context** card (see [Compaction](zeron://docs/compaction)).
-- Model picker: while its search is empty, Shift+Up and Shift+Down step the context size there too. In the picker opened from a message box, rest the pointer on the effort slider or the **Context** card to see the keys that step it.
+- Model picker: while its search is empty, Shift+Up and Shift+Down step the context size there too. In the picker opened from a message box, rest the pointer on the reasoning slider or the **Context** card to see the keys that step it.
 
 ## Text editing keys
 

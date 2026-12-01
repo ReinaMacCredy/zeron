@@ -33,7 +33,7 @@ Levels depend on the model. They range from **Minimal** or **Low** up to **High*
 
 > In a chat, press Cmd+- or Cmd+= (Ctrl+- or Ctrl+= on Windows and Linux) to lower or raise the level without opening the picker. On macOS, **Thinking level shortcut** in Settings > General switches the modifier to Control.
 >
-> In the picker opened from a message box, those keys change the level with the picker open, and Shift+Up and Shift+Down change the context size while the search is empty. Rest the pointer on the effort slider or the **Context** card to see them.
+> In the picker opened from a message box, those keys change the level with the picker open, and Shift+Up and Shift+Down change the context size while the search is empty. Rest the pointer on the reasoning slider or the **Context** card to see them.
 
 ## Switching in a running chat
 

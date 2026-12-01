@@ -17,7 +17,7 @@ visual = "bot-chats"
 text = "The Zeron Bot template is retired: a window that had it selected opens on Zeron v3, and Settings, Templates lists Zeron v3 and Zeron v2."
 
 [[entry.improvements]]
-text = "In the model picker, rest the pointer on the effort slider or the Context card to see the keys that step it. Shift+Up and Shift+Down now change the context size with the picker open too, while its search is empty."
+text = "The model picker shows the keys that step the reasoning slider and the Context card under the pointer, and Shift+Up and Shift+Down change the context size with the picker open, while its search is empty."
 
 [[entry]]
 version = "0.3.21"
