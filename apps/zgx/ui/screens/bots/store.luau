@@ -236,7 +236,7 @@ end
 
 function M.picks_of(bot: Bot): { [string]: any }
 	return {
-		model = if bot.harness then `{bot.harness}/{bot.model or ""}` else nil,
+		model = if bot.harness and bot.model then `{bot.harness}/{bot.model}` else nil,
 		effort = bot.reasoning,
 		access = M.access_of(bot),
 	}
