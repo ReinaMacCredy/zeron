@@ -34,18 +34,20 @@ local recipe = ui.variants {
 			quiet = { color = "$text.tertiary" },
 			normal = { color = "$text.secondary" },
 			disabled = { color = "$text.disabled" },
+			lit = { color = "$accent.text" },
 		},
 	},
 	-- Plain, the keys are text among text: its weight, no least width.
 	compound = {
 		{ look = "plain", min_w = 0, weight = "$font.weight.regular" },
+		{ look = "cap", tone = "lit", bg = "$accent" },
 	},
 	defaults = { look = "cap", size = "sm", tone = "normal" },
 }
 
 export type Look = "cap" | "plain"
 export type Size = "sm" | "md"
-export type Tone = "quiet" | "normal" | "disabled"
+export type Tone = "quiet" | "normal" | "disabled" | "lit"
 export type Props = {
 	keys: string?,
 	text: string?,

@@ -299,6 +299,10 @@ test("the context card: a limit chip sets where the chat compacts, then the trac
 	expect(picks.autoCompact).to_be("600k")
 	expect(app:has('#model-picker-context-readout >> ~"asks at"')).to_be(false)
 	expect(app:has('#model-picker-context-readout >> ~"compacts at ~567K"')).to_be(true)
+	app:key("shift+ArrowUp")
+	settle(app)
+	expect((app:state("test_picker_options") or {}).autoCompact).to_be("800k")
+	expect(shows(app, "#model-picker-title")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
 

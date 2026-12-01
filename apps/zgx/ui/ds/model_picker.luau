@@ -31,6 +31,7 @@ local Tooltip = require("@self/tooltip")
 local PrivateText = require("@self/private_text")
 local motion = require("@self/motion")
 local context_usage = require("@self/context_usage")
+local Kbd = require("@self/kbd")
 local locale = require("@self/locale")
 
 -- An agent: a tab of its own.
@@ -180,6 +181,9 @@ local COMPACT_ROWS, FULL_ROWS = 7, 6
 -- Option ids a model uses for an effort ladder (Cursor's carry no levels).
 local EFFORT_OPTIONS = { effort = true, reasoning = true, reasoning_effort = true }
 local CONTEXT_WINDOW, AUTO_COMPACT, ASK_AT = "contextWindow", "autoCompact", "askAt"
+local CMD = string.sub(ui.shortcut_text("cmd+a"), 1, -2)
+local SHIFT = string.sub(ui.shortcut_text("shift+a"), 1, -2)
+local PEEK_MS, LIT_MS = 700, 160
 -- The CLI compacts this far below the chosen window.
 local HEADROOM = 33000
 local SIZES = { ["300k"] = 300000, ["400k"] = 400000, ["600k"] = 600000, ["800k"] = 800000, auto = 1000000 }
@@ -511,6 +515,50 @@ return ui.component(function(props: Props): Node
 		props.effort:set(m.effort or m.efforts[1].value)
 	end
 	ui.effect(fit_effort)
+	local peeked = ui.use_state(nil :: string?)
+	local lit = ui.use_state(nil :: string?)
+	local flashes = 0
+	local function flash(zone: string, by: number)
+		flashes += 1
+		local mine = flashes
+		ui.batch(function()
+			peeked:set(zone)
+			lit:set(`{zone}{by}`)
+		end)
+		ui.after(LIT_MS, function()
+			if flashes == mine then
+				lit:set(nil)
+			end
+		end)
+		ui.after(PEEK_MS, function()
+			if flashes == mine then
+				peeked:set(nil)
+			end
+		end)
+	end
+	local function key_cap(zone: string, by: number, text: string, hovered: State<boolean>, at_end: () -> boolean): Node
+		return ui.div {
+			id = `model-picker-key-{zone}-{if by > 0 then "up" else "down"}`,
+			shrink = 0,
+			opacity = ui.tween(ui.computed(function(): number
+				return if hovered:get() or peeked:get() == zone then 1 else 0
+			end), { duration = 140 }),
+			Kbd {
+				text = text,
+				tone = function(): Kbd.Tone
+					return if lit:get() == `{zone}{by}` then "lit" elseif at_end() then "disabled" else "quiet"
+				end,
+			},
+		}
+	end
+	local effort_hover = ui.use_state(false)
+	local function effort_cap(by: number): Node
+		return key_cap("effort", by, CMD .. (if by > 0 then "+" else "−"), effort_hover, function(): boolean
+			local list = levels()
+			local edge = list[if by > 0 then #list else 1]
+			return edge ~= nil and slider_value:get() == edge.value
+		end)
+	end
 	local stepping = false
 	if props.step_with then
 		local asked = props.step_with
@@ -531,6 +579,9 @@ return ui.component(function(props: Props): Node
 					end
 				end
 				local to = if at > 0 then ls[math.clamp(at + s.by, 1, #ls)] else nil
+				if to then
+					flash("effort", s.by)
+				end
 				if to and to.value ~= slider_value:peek() then
 					stepping = true
 					set_level(to.value)
@@ -1462,6 +1513,49 @@ return ui.component(function(props: Props): Node
 	local function context_at(window: Option, auto: Option): number
 		return if chosen(window).id == "1m" then place(auto, track_id(auto)) else 0
 	end
+	-- Against the picks as the panel opened, so picks put back say nothing.
+	local context_notice = ui.use_state(nil :: string?)
+	local context_opened: { [string]: any }? = nil
+	local function write_context(change: () -> ())
+		local before = if props.options then table.clone(props.options:peek()) else {}
+		context_opened = context_opened or before
+		local opened = context_opened :: { [string]: any }
+		change()
+		local after = if props.options then props.options:peek() else {}
+		local w, a = context_pair()
+		if not (w and a) then
+			return
+		end
+		-- A chat that never ran has nothing to restart.
+		local ran = props.context_tokens ~= nil and props.context_tokens() ~= nil
+		if opened[w.id] ~= after[w.id] or opened[a.id] ~= after[a.id] then
+			context_notice:set(if ran then "restart" else nil)
+		elseif before[ASK_AT] == after[ASK_AT] then
+			context_notice:set(nil)
+		else
+			context_notice:set("live")
+			ui.after(2200, function()
+				if context_notice:peek() == "live" then
+					context_notice:set(nil)
+				end
+			end)
+		end
+	end
+	local function step_context(by: number): (string?, boolean)
+		local w, a = context_pair()
+		if not (w and a) then
+			return nil, false
+		end
+		local list = long_stops(a)
+		local at = context_at(w, a)
+		local to = math.clamp(at + by, 0, #list)
+		if to ~= at then
+			write_context(function()
+				set_context(w, a, if to == 0 then nil else list[to].id)
+			end)
+		end
+		return if to == 0 then name_of("200k") else stop_name(list[to]), to ~= at
+	end
 	if props.step_context_with then
 		local asked = props.step_context_with
 		local seen = asked:peek().n
@@ -1472,25 +1566,23 @@ return ui.component(function(props: Props): Node
 			end
 			seen = s.n
 			ui.after(0, function()
-				local w, a = context_pair()
-				if not (w and a) then
-					return
-				end
-				local list = long_stops(a)
-				local at = context_at(w, a)
-				local to = math.clamp(at + s.by, 0, #list)
-				if to ~= at then
-					set_context(w, a, if to == 0 then nil else list[to].id)
-				end
-				if props.on_context_step then
-					props.on_context_step(if to == 0 then name_of("200k") else stop_name(list[to]), to ~= at)
+				local label, moved = step_context(s.by)
+				if label and props.on_context_step then
+					props.on_context_step(label, moved)
 				end
 			end)
 		end)
 	end
-	-- Against the picks as the panel opened, so picks put back say nothing.
-	local context_notice = ui.use_state(nil :: string?)
-	local context_opened: { [string]: any }? = nil
+	local context_hover = ui.use_state(false)
+	local function context_cap(by: number): Node
+		return key_cap("context", by, SHIFT .. (if by > 0 then "↑" else "↓"), context_hover, function(): boolean
+			local w, a = context_pair()
+			if not (w and a) then
+				return false
+			end
+			return context_at(w, a) == (if by > 0 then #long_stops(a) else 0)
+		end)
+	end
 	local function context_card(): Node
 		local function pair(): (Option, Option)
 			local w, a = context_pair()
@@ -1544,29 +1636,6 @@ return ui.component(function(props: Props): Node
 				stop:set(v)
 			end
 		end)
-		local notice = context_notice
-		local function write(change: () -> ())
-			local before = if props.options then table.clone(props.options:peek()) else {}
-			context_opened = context_opened or before
-			local opened = context_opened :: { [string]: any }
-			change()
-			local after = if props.options then props.options:peek() else {}
-			local w, a = pair()
-			-- A chat that never ran has nothing to restart.
-			local ran = props.context_tokens ~= nil and props.context_tokens() ~= nil
-			if opened[w.id] ~= after[w.id] or opened[a.id] ~= after[a.id] then
-				notice:set(if ran then "restart" else nil)
-			elseif before[ASK_AT] == after[ASK_AT] then
-				notice:set(nil)
-			else
-				notice:set("live")
-				ui.after(2200, function()
-					if notice:peek() == "live" then
-						notice:set(nil)
-					end
-				end)
-			end
-		end
 		local function stop_left(value: string): number
 			local list = long_levels()
 			local at = 0
@@ -1655,8 +1724,19 @@ return ui.component(function(props: Props): Node
 			end
 			return locale.s("ds.model_picker.context_selected", { in_use = context_usage.short_tokens(n) })
 		end
+		local heading: { [any]: any } = {
+			gap = "$space.2",
+			items = "center",
+			ui.text { locale.t("ds.model_picker.context"), text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
+		}
+		if props.options then
+			table.insert(heading, ui.row { gap = "$zeron.space.hair", context_cap(-1), context_cap(1) })
+		end
 		return ui.column {
 			id = "model-picker-context",
+			on_hover = function(inside: boolean)
+				context_hover:set(inside)
+			end,
 			w_full = true,
 			px = "$space.1",
 			pt = "$zeron.space.hair",
@@ -1669,7 +1749,7 @@ return ui.component(function(props: Props): Node
 				items = "center",
 				justify = "between",
 				gap = "$space.2",
-				ui.text { locale.t("ds.model_picker.context"), text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.primary" },
+				ui.row(heading),
 				ui.button {
 					id = "model-picker-long",
 					role = "switch",
@@ -1689,7 +1769,7 @@ return ui.component(function(props: Props): Node
 					text_size = "$font.size.xs",
 					on_click = function()
 						local w, a = pair()
-						write(function()
+						write_context(function()
 							set_context(w, a, if long_on() then nil else track_id(a))
 						end)
 					end,
@@ -1745,7 +1825,7 @@ return ui.component(function(props: Props): Node
 					hover = { bg = "$hover" },
 					on_click = function()
 						local w, a = pair()
-						write(function()
+						write_context(function()
 							set_context(w, a, nil)
 						end)
 					end,
@@ -1772,7 +1852,7 @@ return ui.component(function(props: Props): Node
 						end,
 						on_change = function(v: string)
 							local w, a = pair()
-							write(function()
+							write_context(function()
 								set_context(w, a, v)
 							end)
 						end,
@@ -1815,7 +1895,7 @@ return ui.component(function(props: Props): Node
 						end,
 						on_click = function()
 							local w, a = pair()
-							write(function()
+							write_context(function()
 								set_context(w, a, l.value)
 							end)
 						end,
@@ -1923,7 +2003,7 @@ return ui.component(function(props: Props): Node
 							hover = { bg = "$hover" },
 							on_click = function()
 								local _, a = pair()
-								write(function()
+								write_context(function()
 									set_limit(a, c.id)
 								end)
 							end,
@@ -1984,18 +2064,18 @@ return ui.component(function(props: Props): Node
 				end,
 			}),
 			ui.show(function(): boolean
-				return notice:get() ~= nil
+				return context_notice:get() ~= nil
 			end, ui.text {
 				id = "model-picker-context-notice",
 				function(): string
-					return if notice:get() == "restart" then locale.s("ds.model_picker.applies_restart") else locale.s("ds.model_picker.applies_now")
+					return if context_notice:get() == "restart" then locale.s("ds.model_picker.applies_restart") else locale.s("ds.model_picker.applies_now")
 				end,
 				mt = "$space.1",
 				px = "$zeron.space.hair",
 				wrap = true,
 				text_size = "$font.size.xs",
 				color = function()
-					return if notice:get() == "restart" then "$warning" else "$text.tertiary"
+					return if context_notice:get() == "restart" then "$warning" else "$text.tertiary"
 				end,
 			}),
 			ui.show(function(): boolean
@@ -2190,20 +2270,28 @@ return ui.component(function(props: Props): Node
 			},
 		}
 	end
-	local function panel(): Node
-		return ui.column {
-			id = "model-picker-panel",
+	local function compact_effort(): Node
+		local top: { [any]: any } = {
 			w_full = true,
-			ui.row {
-				w_full = true,
-				h = function(): number
-					return if has_levels() then 48 else 36
-				end,
-				gap = "$space.1",
-				title(),
-				if fast then ui.show(has_fast, bolt(32) :: Node) else nil,
-				layout_toggle(true),
-			},
+			h = function(): number
+				return if has_levels() then 48 else 36
+			end,
+			gap = "$space.1",
+			title(),
+		}
+		if props.step_with then
+			table.insert(top, ui.show(has_levels, ui.row { h = 32, shrink = 0, gap = "$zeron.space.hair", items = "center", effort_cap(-1), effort_cap(1) }))
+		end
+		if fast then
+			table.insert(top, ui.show(has_fast, bolt(32) :: Node))
+		end
+		table.insert(top, layout_toggle(true))
+		return ui.column {
+			w_full = true,
+			on_hover = function(inside: boolean)
+				effort_hover:set(inside)
+			end,
+			ui.row(top),
 			ui.show(has_levels, ui.div {
 				w_full = true,
 				px = "$space.2",
@@ -2211,6 +2299,13 @@ return ui.component(function(props: Props): Node
 				pb = "$space.1",
 				slider(),
 			}),
+		}
+	end
+	local function panel(): Node
+		return ui.column {
+			id = "model-picker-panel",
+			w_full = true,
+			compact_effort(),
 			ui.show(function(): boolean
 				return has_account_row() or #owned:get() > 0 or has_context()
 			end, ui.column {
@@ -2344,8 +2439,34 @@ return ui.component(function(props: Props): Node
 		return fast_off and (not m.efforts or #m.efforts == 0 or props.effort:get() == m.effort)
 	end
 	local function effort_card(): Node
+		local level: { [any]: any } = {
+			grow = 1,
+			min_w = 0,
+			gap = "$space.2",
+			items = "center",
+			justify = "center",
+			ui.div {
+				min_w = 66,
+				items = "center",
+				RollText {
+					function(): string
+						return level_label() or ""
+					end,
+					text_size = "$font.size.md",
+					weight = "$font.weight.medium",
+					color = "$accent",
+				},
+			},
+		}
+		if props.step_with then
+			table.insert(level, 1, effort_cap(-1))
+			table.insert(level, effort_cap(1))
+		end
 		return ui.column {
 			id = "model-picker-effort",
+			on_hover = function(inside: boolean)
+				effort_hover:set(inside)
+			end,
 			w_full = true,
 			px = "$space.1",
 			pt = "$zeron.space.hair",
@@ -2359,19 +2480,7 @@ return ui.component(function(props: Props): Node
 					shrink = 0,
 					if fast then ui.show(has_fast, bolt(24) :: Node) else nil,
 				},
-				ui.div {
-					grow = 1,
-					min_w = 0,
-					items = "center",
-					RollText {
-						function(): string
-							return level_label() or ""
-						end,
-						text_size = "$font.size.md",
-						weight = "$font.weight.medium",
-						color = "$accent",
-					},
-				},
+				ui.row(level),
 				IconButton {
 					label = locale.t("ds.model_picker.reset_effort"),
 					tooltip = locale.s("ds.model_picker.reset_effort"),
@@ -2495,6 +2604,8 @@ return ui.component(function(props: Props): Node
 				tab:set(nil)
 				tray_at:set(nil)
 				query:set("")
+				effort_hover:set(false)
+				context_hover:set(false)
 			end)
 		end
 		morph_n += 1
@@ -2644,6 +2755,13 @@ return ui.component(function(props: Props): Node
 			end
 			return false
 		end
+		local stepped = (key == "ArrowUp" or key == "ArrowDown") and e.shift and not (e.cmd or e.ctrl or e.alt or e.meta)
+		if stepped and props.options and query:peek() == "" and has_context() then
+			local by = if key == "ArrowUp" then 1 else -1
+			step_context(by)
+			flash("context", by)
+			return true
+		end
 		if not on_list() then
 			return panel_key(e)
 		end
@@ -2718,12 +2836,7 @@ return ui.component(function(props: Props): Node
 					local ask = ask_of(`{option.model.value}/{option.option.id}`)
 					ask:set(ask:peek() + 1)
 				elseif not option and has_context() then
-					local w, a = context_pair()
-					if w and a then
-						local list = long_stops(a)
-						local i = math.clamp(context_at(w, a) + (if key == "ArrowLeft" then -1 else 1), 0, #list)
-						set_context(w, a, if i == 0 then nil else list[i].id)
-					end
+					step_context(if key == "ArrowLeft" then -1 else 1)
 				end
 				return true
 			elseif key == "Enter" then
@@ -2733,7 +2846,9 @@ return ui.component(function(props: Props): Node
 				elseif not on_slider and has_context() then
 					local w, a = context_pair()
 					if w and a then
-						set_context(w, a, if chosen(w).id == "1m" then nil else chosen(a).id)
+						write_context(function()
+							set_context(w, a, if chosen(w).id == "1m" then nil else chosen(a).id)
+						end)
 					end
 				end
 				return true
@@ -2912,6 +3027,10 @@ return ui.component(function(props: Props): Node
 		on_open = function()
 			context_opened = nil
 			context_notice:set(nil)
+			peeked:set(nil)
+			lit:set(nil)
+			effort_hover:set(false)
+			context_hover:set(false)
 			-- A new chat with stars opens the full list on them, until a tab is picked.
 			local has_stars = next(favorites:peek()) ~= nil
 			local fresh = LAST_TAB:peek() == ""
