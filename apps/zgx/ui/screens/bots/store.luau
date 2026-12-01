@@ -75,6 +75,35 @@ function M.active(): { Bot }
 	return pinned
 end
 
+function M.pinned(): { Bot }
+	local out: { Bot } = {}
+	for _, b in M.active() do
+		if b.pinned then
+			table.insert(out, b)
+		end
+	end
+	return out
+end
+
+function M.loose(): { Bot }
+	local out: { Bot } = {}
+	for _, b in M.active() do
+		if not b.pinned then
+			table.insert(out, b)
+		end
+	end
+	return out
+end
+
+function M.slot(id: string): number?
+	for i, b in M.active() do
+		if b.id == id then
+			return i
+		end
+	end
+	return nil
+end
+
 function M.archived(): { Bot }
 	local out: { Bot } = {}
 	for _, b in all() do
@@ -141,6 +170,46 @@ function M.chats_of(bot: Bot): { sessions.Chat }
 	return out
 end
 
+local NEEDS: { [string]: boolean } = { input = true, approval = true }
+
+function M.needs_of(bot: Bot): { sessions.Chat }
+	local out: { sessions.Chat } = {}
+	for _, c in M.chats_of(bot) do
+		if NEEDS[c.status or ""] then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
+function M.unread_of(bot: Bot): boolean
+	if bot.unread then
+		return true
+	end
+	for _, c in M.chats_of(bot) do
+		if c.status == "done" then
+			return true
+		end
+	end
+	return false
+end
+
+function M.latest(bot: Bot): { text: string?, working: boolean, at: number? }
+	local chats = M.chats_of(bot)
+	for _, c in chats do
+		if c.status == "working" then
+			return { text = nil, working = true, at = nil }
+		end
+	end
+	local c = chats[1]
+	if not c then
+		return { text = string.match(bot.instructions or "", "^%s*([^\n]*)"), working = false, at = nil }
+	end
+	local said = string.match(c.preview or "", "^[%s#>*%-]*([^\n]*)") or ""
+	said = string.gsub(said, "[*`]", "")
+	return { text = if said ~= "" then said else c.title, working = false, at = c.updated }
+end
+
 function M.note_started(chat: string, bot: string)
 	local now = table.clone(M.started:peek())
 	now[chat] = bot
@@ -168,6 +237,8 @@ end
 M.selected = ui.state("bots_selected", nil :: string?)
 M.editing = ui.state("bots_editing", false)
 M.dock_at = ui.state("bots_dock_at", 0)
+M.view = ui.state("bots_view", "home")
+M.creating = ui.state("bots_creating", nil :: { template: string? }?)
 
 M.open = ui.computed(function(): Bot?
 	local c = route.current:get()
@@ -189,13 +260,13 @@ end)
 
 M.home = ui.computed(function(): Bot?
 	local b = M.shown:get()
-	return if b and M.on_page:get() and not M.editing:get() then b else nil
+	return if b and M.on_page:get() and not M.editing:get() and M.view:get() == "home" then b else nil
 end)
 
 M.unfolded = ui.computed(function(): string?
 	if M.on_page:get() then
 		local b = M.shown:get()
-		return if b then b.id else nil
+		return if b and M.view:get() == "home" then b.id else nil
 	end
 	local b = M.open:get()
 	return if b then b.id else nil
@@ -205,6 +276,7 @@ local function show(bot: Bot, edit: boolean)
 	ui.batch(function()
 		M.selected:set(bot.id)
 		M.editing:set(edit)
+		M.view:set("home")
 	end)
 	if bot.unread then
 		M.host.update { id = bot.id, unread = false }
@@ -222,6 +294,21 @@ end
 
 function M.page()
 	route.plugin_page("zeron", "bots")
+end
+
+function M.show(view: string)
+	ui.batch(function()
+		M.view:set(view)
+		M.editing:set(false)
+	end)
+	M.page()
+end
+
+function M.new(template: string?)
+	M.creating:set({ template = template })
+	if not M.on_page:peek() then
+		M.page()
+	end
 end
 
 function M.image(path: string): any
@@ -300,7 +387,7 @@ function M.identity(bot: Bot): string
 	return table.concat(parts, " · ")
 end
 
-function M.new_draft(): any
+function M.create(spec: { name: string, avatar: Avatar, instructions: string?, schedules: boolean?, memory: boolean? }): any
 	local defaults = chat_store.new_defaults:peek()
 	local model = defaults.model
 	if model == nil then
@@ -309,24 +396,38 @@ function M.new_draft(): any
 	end
 	local project = defaults.project
 	local p = M.host.create {
-		name = locale.s("bots.new_name"),
-		avatar = avatar.random(),
+		name = spec.name,
+		avatar = spec.avatar,
+		instructions = spec.instructions,
+		schedules = spec.schedules,
+		memory = spec.memory,
 		picks = { model = model, effort = defaults.effort, access = defaults.access, fast = defaults.fast },
 		project = if project ~= nil and project ~= "none" then project else nil,
-		draft = true,
 	}
 	if p then
 		p:after(function(made: any)
 			if type(made) == "table" and type(made.id) == "string" then
 				ui.batch(function()
 					M.selected:set(made.id)
-					M.editing:set(true)
+					M.editing:set(false)
+					M.view:set("home")
 				end)
 				M.page()
 			end
 		end, function() end)
 	end
 	return p
+end
+
+M.INSTRUCTIONS_MAX = 3500
+
+function M.append(bot: Bot, text: string): (any, string?)
+	local had = bot.instructions or ""
+	local whole = if had == "" then text else `{had}\n\n{text}`
+	if #whole > M.INSTRUCTIONS_MAX then
+		return nil, locale.s("bots.templates.too_long", { name = bot.name, max = M.INSTRUCTIONS_MAX })
+	end
+	return M.host.update { id = bot.id, instructions = whole }, nil
 end
 
 function M.update(id: string, patch: { [string]: any }): any

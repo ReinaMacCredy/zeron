@@ -2,7 +2,6 @@ local Menu = require("@app/screens/bots/menu")
 local panel = require("@app/screens/bots/panel")
 local store = require("@app/screens/bots/store")
 local avatar = require("@app/screens/bots/avatar")
-local editor = require("@app/screens/bots/editor")
 
 local M = {}
 
@@ -15,11 +14,15 @@ M.Header = ui.component(function(props: { bot: () -> store.Bot? }): Node
 	local function bot(): store.Bot
 		return props.bot() or ({ id = "", name = "", avatar = {}, pinned = false, archived = false, unread = false } :: any)
 	end
-	return editor.Head {
+	return ui.row {
 		id = "bot-chat-head",
+		w_full = true,
 		h = ui.raw(48, "centred on the chat's toggles"),
-		pr = ui.raw(112, "clear of the chat's toggles"),
-		left = Menu.Popup {
+		shrink = 0,
+		px = ui.raw(112, "clear of the chat's toggles"),
+		items = "center",
+		justify = "center",
+		Menu.Popup {
 			open = open,
 			label = ui.t("bots.menu.label"),
 			items = function(): { Menu.Entry }
@@ -32,17 +35,36 @@ M.Header = ui.component(function(props: { bot: () -> store.Bot? }): Node
 					return bot().name
 				end,
 				min_w = 0,
-				ml = ui.raw(-6, "the blob stays on the page head's inset"),
-				pl = ui.raw(6, "the blob stays on the page head's inset"),
-				pr = "$space.2",
-				py = ui.raw(2, "inside the head's height"),
+				gap = "$space.2",
+				pl = ui.raw(4, "the mockup's name pill"),
+				pr = ui.raw(12, "the mockup's name pill"),
+				py = ui.raw(3, "the mockup's name pill"),
 				items = "center",
-				rounded = "$radius.lg",
-				bg = "#00000000",
+				rounded = "$radius.full",
+				bg = "$zeron.secondary.bg",
 				hover = { bg = "$hover" },
 				active = { bg = "$pressed" },
+				cursor = "pointer",
 				on_click = ui.toggle(open),
-				editor.Ident { id = "bot-chat", bot = bot },
+				avatar.Avatar {
+					id = "bot-chat-avatar",
+					size = 24,
+					blinks = avatar.phase(bot().name),
+					look = function(): avatar.Look
+						return bot().avatar
+					end,
+				},
+				ui.text {
+					function(): string
+						return bot().name
+					end,
+					id = "bot-chat-name",
+					literal = true,
+					truncate = true,
+					text_size = "$font.size.md",
+					weight = "$font.weight.semibold",
+					color = "$text.primary",
+				},
 			},
 		},
 	}

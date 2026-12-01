@@ -12,7 +12,7 @@ end
 test("a Bot's chat says whose it is: its blob, name and agent in the head over the transcript, and the persona pill at its top", function()
 	local app = open("go_empty")
 	expect(app:tree("#bot-chat-head")).to_contain('#bot-chat-ident button "Flake hunter"')
-	expect(app:text("#bot-chat-persona")).to_contain("Flake hunter · the Bot's instructions are added to every turn")
+	expect(app:text("#bot-chat-persona")).to_contain("Flake hunter is told its name, instructions, memory and schedules")
 	app:type('role:textbox "Message"', "Look at the upload test")
 	app:key("Enter")
 	settle(app)

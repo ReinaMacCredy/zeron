@@ -153,7 +153,22 @@ store.host.delete = function(args: any): any
 end
 
 local made = 0
+local created = ui.state("bots_created", {} :: { [string]: any })
+local refuse: string? = nil
 store.host.create = function(args: any): any
+	created:set({ name = args.name, instructions = args.instructions, schedules = args.schedules, memory = args.memory })
+	if refuse then
+		local why = refuse
+		refuse = nil
+		note(`create-refused:{args.name}`)
+		return {
+			after = function(_self: any, _ok: any, bad: ((any) -> ())?)
+				if bad then
+					bad({ message = why })
+				end
+			end,
+		}
+	end
 	made += 1
 	local id = `n{made}`
 	local a = args.avatar or {}
@@ -221,6 +236,10 @@ sessions.create = function(req: any): any
 	sessions.now:set(now)
 	return done(id)
 end
+
+ui.command { id = "fixture.bots_refuse_create", title = "Fixture: the next create fails", menu = "Fixture", run = function()
+	refuse = "The engine is busy"
+end }
 
 ui.command { id = "fixture.bots_none", title = "Fixture: no Bots", menu = "Fixture", run = function()
 	bots = {}

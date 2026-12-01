@@ -10,6 +10,10 @@ local store = require("@app/screens/bots/store")
 local panel = require("@app/screens/bots/panel")
 local editor = require("@app/screens/bots/editor")
 local extras = require("@app/screens/bots/extras")
+local avatar = require("@app/screens/bots/avatar")
+local gallery = require("@app/screens/bots/gallery")
+local library = require("@app/screens/bots/library")
+local create = require("@app/screens/bots/create")
 
 local M = {}
 
@@ -133,9 +137,15 @@ local Home = ui.component(function(props: { bot: () -> store.Bot }): Node
 		id = "bot-home",
 		w_full = true,
 		h_full = true,
-		editor.Head {
-			left = editor.Ident { id = "bot-home", bot = bot },
-			right = ui.row {
+		ui.row {
+			id = "bot-page-head",
+			w_full = true,
+			h = ui.raw(44, "the mockup's page head"),
+			shrink = 0,
+			px = ui.raw(14, "the mockup's page head"),
+			items = "center",
+			justify = "end",
+			ui.row {
 				gap = "$space.1",
 				items = "center",
 				ds.IconButton {
@@ -177,8 +187,50 @@ local Home = ui.component(function(props: { bot: () -> store.Bot }): Node
 				max_w = function(): number
 					return prefs.conversation_width:get()
 				end,
-				pt = ui.raw(18, "the mockup's column"),
-				ui.column { ref = top, w_full = true, shrink = 0, Instructions { bot = bot } },
+				pt = ui.raw(4, "the mockup's column"),
+				ui.column {
+					ref = top,
+					w_full = true,
+					shrink = 0,
+					items = "center",
+					gap = ui.raw(10, "the mockup's hero"),
+					avatar.Avatar {
+						id = "bot-home-avatar",
+						size = 56,
+						blinks = avatar.phase(bot().name),
+						look = function(): avatar.Look
+							return bot().avatar
+						end,
+					},
+					ui.text {
+						function(): string
+							return bot().name
+						end,
+						id = "bot-home-name",
+						role = "heading",
+						literal = true,
+						truncate = true,
+						max_w = 320,
+						px = ui.raw(12, "the mockup's name pill"),
+						py = ui.raw(4, "the mockup's name pill"),
+						rounded = "$radius.full",
+						bg = "$zeron.secondary.bg",
+						text_size = "$font.size.md",
+						weight = "$font.weight.semibold",
+						color = "$text.primary",
+					},
+					ui.text {
+						function(): string
+							return store.identity(bot())
+						end,
+						id = "bot-home-identity",
+						literal = true,
+						truncate = true,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+					ui.div { w_full = true, pt = ui.raw(6, "the mockup's hero"), Instructions { bot = bot } },
+				},
 				ui.div {
 					w_full = true,
 					shrink = 0,
@@ -255,21 +307,49 @@ local function Empty(): Node
 			icon = "bot",
 			title = ui.t("bots.empty.title") :: any,
 			body = ui.t("bots.empty.body") :: any,
-			action = { label = ui.t("bots.new") :: any, icon = "plus", on_click = store.new_draft },
+			action = {
+				label = ui.t("bots.new") :: any,
+				icon = "plus",
+				on_click = function()
+					store.new(nil)
+				end,
+			},
 			fill = true,
 		},
 	}
 end
 
 M.Page = ui.component(function(): Node
+	return ui.div {
+		w_full = true,
+		h_full = true,
+		relative = true,
+		M.Views(),
+		create.Dialog {},
+	}
+end)
+
+function M.Views(): Node
 	return ui.presence(function(): string
+		local view = store.view:get()
+		if view ~= "home" then
+			return view
+		end
 		local b = store.shown:get()
 		if not b then
 			return "empty"
 		end
 		return `{if store.editing:get() then "edit" else "home"}:{b.id}`
 	end, function(key: string): Node
+		if key == "all" then
+			return gallery.Page {}
+		elseif key == "templates" then
+			return library.Page {}
+		end
 		local kind, id = string.match(key, "^(%a+):(.+)$")
+		if kind == "template" then
+			return library.Template { id = id }
+		end
 		if not id then
 			return Empty()
 		end
@@ -283,6 +363,6 @@ M.Page = ui.component(function(): Node
 		end
 		return Home { bot = bot }
 	end, { w_full = true, h_full = true })
-end)
+end
 
 return M

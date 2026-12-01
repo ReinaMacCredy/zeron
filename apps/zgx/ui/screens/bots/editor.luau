@@ -11,7 +11,7 @@ local avatar = require("@app/screens/bots/avatar")
 local M = {}
 
 M.NAME_MAX = 80
-M.INSTRUCTIONS_MAX = 3500
+M.INSTRUCTIONS_MAX = store.INSTRUCTIONS_MAX
 local SAVE_MS = 600
 
 function M.Head(props: { left: Node, right: Node?, id: string?, h: number?, pr: number? }): Node

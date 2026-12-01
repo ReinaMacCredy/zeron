@@ -1,4 +1,27 @@
+local motion = require("@ds/motion")
+
 local M = {}
+
+local BLINK_EVERY, BLINK_MS, PHASES = 900, 130, 6
+M.blinking = ui.state("bots_blinking", -1)
+
+function M.blink()
+	if motion.reduced_now() then
+		return
+	end
+	local phase = 0
+	ui.every(BLINK_EVERY, function()
+		phase = (phase + 1) % PHASES
+		M.blinking:set(phase)
+		ui.after(BLINK_MS, function()
+			M.blinking:set(-1)
+		end)
+	end)
+end
+
+function M.phase(name: string?): number
+	return #(name or "") % PHASES
+end
 
 -- Blob shapes from Bots for BB (prakashchokalingam/bb-plugin-bots, MIT, (c) 2026 Prakash Chokalingam)
 local PATHS: { [string]: string } = {
@@ -43,11 +66,44 @@ local function eyes(hex: string): string
 	return if l > 0.18 then "#17131f" else "#ffffff"
 end
 
-function M.svg(look: Look): string
+function M.svg(look: Look, blind: boolean?): string
 	local fill = M.hex(look.color)
 	local eye = eyes(fill)
 	local path = PATHS[look.frame or ""] or PATHS.round
-	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="{path}" fill="{fill}"/><ellipse cx="40" cy="50" rx="4" ry="6" fill="{eye}"/><ellipse cx="60" cy="50" rx="4" ry="6" fill="{eye}"/></svg>`
+	local pair = if blind then "" else `<ellipse cx="40" cy="50" rx="4" ry="6" fill="{eye}"/><ellipse cx="60" cy="50" rx="4" ry="6" fill="{eye}"/>`
+	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="{path}" fill="{fill}"/>{pair}</svg>`
+end
+
+local function Eyes(size: number, look: () -> Look, phase: number): Node
+	local function eye(cx: number): Node
+		return ui.div {
+			absolute = true,
+			left = (cx - 4) / 100 * size,
+			top = 0.44 * size,
+			w = 0.08 * size,
+			h = 0.12 * size,
+			rounded = "$radius.full",
+			bg = function(): any
+				return ui.raw(eyes(M.hex(look().color)), "the blob's eyes")
+			end,
+		}
+	end
+	return ui.div {
+		absolute = true,
+		left = 0,
+		top = 0,
+		w = size,
+		h = size,
+		pointer_events = "none",
+		scale_y = ui.tween(
+			ui.computed(function(): number
+				return if M.blinking:get() == phase then 0.12 else 1
+			end),
+			{ duration = 90, ease = "outQuad" }
+		),
+		eye(40),
+		eye(60),
+	}
 end
 
 -- Decoded here: an image avatar arrives as a `data:` URL, which `ui.image` would read as a file's path.
@@ -79,7 +135,7 @@ local function bitmap(url: string, got: (any) -> ())
 	end)
 end
 
-M.Avatar = ui.component(function(props: { look: Look | (() -> Look), size: number, id: string? }): Node
+M.Avatar = ui.component(function(props: { look: Look | (() -> Look), size: number, id: string?, blinks: number? }): Node
 	local size = props.size
 	local function look(): Look
 		local l = props.look
@@ -116,14 +172,18 @@ M.Avatar = ui.component(function(props: { look: Look | (() -> Look), size: numbe
 					ui.image { src = shown:peek(), w = size, h = size, fit = "cover", aria_hidden = true },
 				}
 			end
-			return ui.svg {
+			local blob = ui.svg {
 				src = function(): string
-					return "code:" .. M.svg(look())
+					return "code:" .. M.svg(look(), props.blinks ~= nil)
 				end,
 				w = size,
 				h = size,
 				aria_hidden = true,
 			}
+			if props.blinks == nil then
+				return blob
+			end
+			return ui.div { relative = true, w = size, h = size, blob, Eyes(size, look, props.blinks) }
 		end, { w = size, h = size }),
 	}
 end)

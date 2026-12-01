@@ -20,6 +20,8 @@ local AgentFan = require("@ds/agent_fan")
 local Pills = require("@app/screens/chat/pills")
 local Menu = require("@ds/menu")
 local takeover = require("@app/screens/shell/takeover")
+local bots = require("@app/screens/bots/store")
+local bot_avatar = require("@app/screens/bots/avatar")
 require("@app/screens/shell/tab_rules")
 
 local M = {}
@@ -623,9 +625,28 @@ local function chat_mark(get: () -> any, size: number?): Node
 end
 
 local function own_mark(id: string, size: number?): Node
-	return chat_mark(function(): any
-		return own_of(id)
-	end, size)
+	local function bot(): any
+		local c = chat_of(face(id))
+		return if c then bots.of_chat(c.id) else nil
+	end
+	local px = size or 14
+	return ui.presence(function(): string
+		local b = bot()
+		return if b then b.id else ""
+	end, function(owner: string): Node
+		if owner == "" then
+			return chat_mark(function(): any
+				return own_of(id)
+			end, size)
+		end
+		return bot_avatar.Avatar {
+			size = px,
+			look = function(): any
+				local b = bot()
+				return if b then b.avatar else {}
+			end,
+		}
+	end, { shrink = 0 })
 end
 
 local function foreign_of(id: string): { any }

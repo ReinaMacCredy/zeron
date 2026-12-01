@@ -167,14 +167,16 @@ function M.row_token(name: string): string
 end
 
 M.page_art = ui.computed(function(): string?
-	local name = route.chat:get().name
-	if name == "plugin" or appearance.showing:get() ~= "image" then
+	local at = route.chat:get() :: any
+	local name = at.name
+	local bots = name == "plugin" and at.plugin == "zeron" and at.page == "bots"
+	if (name == "plugin" and not bots) or appearance.showing:get() ~= "image" then
 		return nil
 	end
 	if name == "home" then
 		return "hero"
 	end
-	return if name == "session" and appearance.chat_shown() then "chat" else nil
+	return if (name == "session" or bots) and appearance.chat_shown() then "chat" else nil
 end)
 
 local drawn = ui.state("shell_frame_drawn", false)
