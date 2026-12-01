@@ -10,6 +10,10 @@ local T = require("@ds/transcript")
 local Button = require("@ds/button")
 local SelectionMenu = require("@ds/selection_menu")
 local RowProps = require("@app/screens/chat/row_props")
+local FileLinks = require("@app/screens/chat/file_links")
+local LinkMenu = require("@app/screens/chat/link_menu")
+local LinkChips = require("@app/screens/chat/link_chips")
+local boundary = require("@app/screens/shell/boundary")
 local sessions = require("@account/sessions")
 local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
@@ -597,6 +601,25 @@ local Detail = ui.component(function(props: { runs: any, run_id: string, clock: 
 	end
 	local offset = ui.use_state(T.PAST_END)
 	local keep = ui.use_state(nil :: any)
+	local function folder(): any
+		return RowProps.folder(first.doc, view.session:peek())
+	end
+	local function open_link(target: string)
+		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
+		if other then
+			on_done()
+			route.open_session(other)
+			return
+		end
+		local s = folder()
+		local r = FileLinks.resolve(target, if s then s.cwd else nil, FileLinks.home(s))
+		local panel: any = boundary.load("@app/screens/panel")
+		local home = route.session:peek()
+		if r and panel and panel.open_file and home then
+			(panel.open_file :: any)(home.id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			on_done()
+		end
+	end
 	return ui.column {
 		id = "pills-detail",
 		w_full = true,
@@ -679,6 +702,9 @@ local Detail = ui.component(function(props: { runs: any, run_id: string, clock: 
 				draft = view.draft,
 				offset = offset,
 				keep = keep,
+				open_link = open_link,
+				link_menu = LinkMenu(open_link, folder),
+				link_chip = LinkChips(folder),
 			}, function(): string?
 				return first.doc
 			end, function(): any

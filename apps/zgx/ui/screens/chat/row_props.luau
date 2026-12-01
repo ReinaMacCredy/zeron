@@ -13,10 +13,10 @@ local sessions = require("@account/sessions")
 
 local M = {}
 
--- (A subagent's doc, `{chat}--sub--{id}`, is no chat: its files are its root chat's, in that chat's folder.)
-local function folder_of(id: string?): any
-	local root = if id then string.match(id, "^(.-)%-%-sub%-%-") else nil
-	return if root then sessions.find(sessions.now:peek(), root) else nil
+-- Where `chat`'s files, links and pictures are: `s`, its session, unless it's a subagent's doc (`{chat}--sub--{id}`), which is no chat, so has no folder or device: then its root chat's.
+function M.folder(chat: string?, s: any): any
+	local root = if chat then string.match(chat, "^(.-)%-%-sub%-%-") else nil
+	return if root then sessions.find(sessions.now:peek(), root) or s else s
 end
 
 local panel: any = nil
@@ -105,12 +105,12 @@ function M.add(props: { [string]: any }, chat: () -> string?, session: () -> any
 	end
 	if props.open_link then
 		props.file_link = function(target: string): boolean
-			local s = peek()
+			local s = M.folder(chat(), peek())
 			local r = FileLinks.resolve(target, if s then s.cwd else nil, FileLinks.home(s))
 			return r ~= nil
 		end
 		props.file_cards = FileCards(function(): any
-			return folder_of(chat()) or peek()
+			return M.folder(chat(), peek())
 		end, M.shows_file)
 	end
 	return props

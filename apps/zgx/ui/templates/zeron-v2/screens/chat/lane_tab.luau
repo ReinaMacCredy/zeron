@@ -1252,21 +1252,13 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		local s = view.session:get()
 		return if s and s.state ~= "missing" then s else nil
 	end
-	local pictures = ReplyImages.for_session(lane_session)
+	local function folder(): any
+		return RowProps.folder(chat, lane_session())
+	end
+	local pictures = ReplyImages.for_session(folder)
 	local sent_pictures = ReplyImages.for_attachments(function(): any
-		local s = lane_session()
-		if s then
-			return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
-		end
-		-- A subagent's lane has no chat of its own (its doc is its parent's
-		-- child): the pictures its tools kept are files on its parent's
-		-- host, read as the parent's are.
-		local parent = data.parent
-		local open = store.session:get()
-		if not parent or not open or open.id ~= parent or open.state == "missing" then
-			return nil
-		end
-		return { id = open.id, device = open.device, cwd = open.cwd, here = sessions.here:get() }
+		local s = folder()
+		return if s then { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() } else nil
 	end)
 	-- The session whose panel it's in (the page's): where a file it links
 	-- opens, and a subagent it spawned.
@@ -1280,7 +1272,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 			route.open_session(other)
 			return
 		end
-		local s = view.session:peek()
+		local s = RowProps.folder(chat, view.session:peek())
 		local r = FileLinks.resolve(target, if s then s.cwd else nil, FileLinks.home(s))
 		local panel: any = boundary.load("@app/screens/panel")
 		local home = home_session()
@@ -1396,11 +1388,11 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 			end
 		end,
 		link_menu = LinkMenu(open_link, function(): any
-			return view.session:peek()
+			return RowProps.folder(chat, view.session:peek())
 		end),
 		-- (A reply's link to one of its files or its agent's skills: a chip.)
 		link_chip = LinkChips(function(): any
-			return view.session:peek()
+			return RowProps.folder(chat, view.session:peek())
 		end),
 		working = {
 			rate = function(): number?
