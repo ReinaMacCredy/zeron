@@ -165,7 +165,20 @@ fn random_id() -> String {
     format!("{:016x}{:016x}", half(1), half(2))
 }
 
+#[derive(Clone)]
+struct Guard {
+    chat: String,
+    epoch: u64,
+    control: Option<(usize, String, Option<String>)>,
+}
+
+const OFF_LOOPBACK: &str = "This tab is not on a localhost or loopback page; until per-site consent lands the agent may act only there.";
+
+const STOPPED: &str =
+    "The turn ended or was stopped before this browser call ran; nothing was sent.";
+
 struct Asked {
+    guard: Option<Guard>,
     windows: Vec<usize>,
     taken: Vec<usize>,
     answers: Vec<(usize, Json)>,
@@ -178,7 +191,8 @@ struct Pane {
     windows: RefCell<Vec<Shared>>,
     ready: RefCell<Vec<usize>>,
     controls: RefCell<Vec<Control>>,
-    queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest)>>,
+    queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
+    epochs: RefCell<HashMap<String, u64>>,
     busy: Cell<bool>,
     seq: Cell<u64>,
     asked: RefCell<HashMap<u64, Asked>>,
@@ -225,11 +239,7 @@ pub fn install(host: &ScriptHost) {
     let me = pane.clone();
     host.action("browser_control.person", move |arg| {
         let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
-        for control in me.controls.borrow_mut().iter_mut() {
-            if control.window == window && control.tab == tab && control.used {
-                control.revoke();
-            }
-        }
+        me.person(window, &tab);
     });
     let me = pane.clone();
     host.action("browser_control.resume", move |arg| {
@@ -272,14 +282,15 @@ fn watch(rpc: &Rpc, backoff: Duration) {
 impl Pane {
     fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest) {
         match request.kind {
-            ZeronBrowserHostKind::Revoke => self.each_of(&request.chat_id, |c| {
+            ZeronBrowserHostKind::Revoke => self.stop(&request.chat_id, |c| {
                 if c.used {
                     c.revoke();
                 }
             }),
-            ZeronBrowserHostKind::Release => self.each_of(&request.chat_id, Control::release),
+            ZeronBrowserHostKind::Release => self.stop(&request.chat_id, Control::release),
             ZeronBrowserHostKind::Call => {
-                self.queue.borrow_mut().push_back((rpc, request));
+                let epoch = self.epoch(&request.chat_id);
+                self.queue.borrow_mut().push_back((rpc, request, epoch));
                 if self.busy.replace(true) {
                     return;
                 }
@@ -287,10 +298,10 @@ impl Pane {
                 engine::get().spawn(async move {
                     loop {
                         let next = me.queue.borrow_mut().pop_front();
-                        let Some((rpc, request)) = next else {
+                        let Some((rpc, request, epoch)) = next else {
                             break;
                         };
-                        let result = me.serve(&request).await;
+                        let result = me.serve(&request, epoch).await;
                         drop(rpc.call(
                             "RespondZeronBrowser",
                             json!({ "id": request.id, "result": result }),
@@ -302,12 +313,43 @@ impl Pane {
         }
     }
 
-    fn each_of(&self, chat: &str, mut change: impl FnMut(&mut Control)) {
+    fn person(&self, window: usize, tab: &str) {
+        for control in self.controls.borrow_mut().iter_mut() {
+            if control.window == window && control.tab == tab {
+                control.revoke();
+            }
+        }
+    }
+
+    fn epoch(&self, chat: &str) -> u64 {
+        self.epochs.borrow().get(chat).copied().unwrap_or_default()
+    }
+
+    fn stop(&self, chat: &str, mut change: impl FnMut(&mut Control)) {
+        *self.epochs.borrow_mut().entry(chat.to_owned()).or_default() += 1;
         for control in self.controls.borrow_mut().iter_mut() {
             if control.chat == chat {
                 change(control);
             }
         }
+    }
+
+    fn current(&self, chat: &str, epoch: u64) -> Result<(), String> {
+        if self.epoch(chat) == epoch {
+            Ok(())
+        } else {
+            Err(STOPPED.into())
+        }
+    }
+
+    fn refusal(&self, guard: &Guard) -> Option<String> {
+        if let Err(error) = self.current(&guard.chat, guard.epoch) {
+            return Some(error);
+        }
+        let (window, tab, token) = guard.control.as_ref()?;
+        let tab = Json::String(tab.clone());
+        self.with_control(*window, &tab, |control| control.check(token.as_deref()))
+            .err()
     }
 
     fn take(&self, window: usize, seq: u64) -> bool {
@@ -316,6 +358,17 @@ impl Pane {
             return false;
         };
         if asked.expired || !asked.windows.contains(&window) || asked.taken.contains(&window) {
+            return false;
+        }
+        if asked
+            .guard
+            .as_ref()
+            .is_some_and(|guard| self.refusal(guard).is_some())
+        {
+            asked.expired = true;
+            if let Some(waker) = asked.waker.take() {
+                waker.wake();
+            }
             return false;
         }
         asked.taken.push(window);
@@ -343,12 +396,14 @@ impl Pane {
         windows: Vec<usize>,
         message: Json,
         wait: Duration,
+        guard: Option<Guard>,
     ) -> Vec<(usize, Json)> {
         let seq = self.seq.get() + 1;
         self.seq.set(seq);
         self.asked.borrow_mut().insert(
             seq,
             Asked {
+                guard,
                 windows: windows.clone(),
                 taken: Vec::new(),
                 answers: Vec::new(),
@@ -396,14 +451,18 @@ impl Pane {
         .await
     }
 
-    async fn serve(self: &Rc<Self>, call: &ZeronBrowserHostRequest) -> CuaToolResult {
-        match self.dispatch(call).await {
+    async fn serve(self: &Rc<Self>, call: &ZeronBrowserHostRequest, epoch: u64) -> CuaToolResult {
+        match self.dispatch(call, epoch).await {
             Ok(value) => success(value),
             Err(error) => failure(&error),
         }
     }
 
-    async fn dispatch(self: &Rc<Self>, call: &ZeronBrowserHostRequest) -> Result<Json, String> {
+    async fn dispatch(
+        self: &Rc<Self>,
+        call: &ZeronBrowserHostRequest,
+        epoch: u64,
+    ) -> Result<Json, String> {
         let request: Request = serde_json::from_value(call.args.clone())
             .map_err(|error| format!("Invalid browser request: {error}"))?;
         request.validate()?;
@@ -411,6 +470,7 @@ impl Pane {
         if chat.is_empty() {
             return Err("A live task identity is required.".into());
         }
+        self.current(chat, epoch)?;
         if matches!(
             request.action,
             Action::Screenshot | Action::Evaluate | Action::Diagnostics
@@ -422,8 +482,14 @@ impl Pane {
         }
         let all = self.ready.borrow().clone();
         let seen = self
-            .ask(all, json!({ "op": "probe", "chat": chat }), PROBE_WAIT)
+            .ask(
+                all,
+                json!({ "op": "probe", "chat": chat }),
+                PROBE_WAIT,
+                None,
+            )
             .await;
+        self.current(chat, epoch)?;
         self.forget_closed(chat, &seen);
         match request.action {
             Action::List => {
@@ -449,8 +515,17 @@ impl Pane {
                 let [window] = shown[..] else {
                     return Err("Open the task in exactly one Zeron window before creating its browser tab.".into());
                 };
+                let guard = Guard {
+                    chat: chat.to_owned(),
+                    epoch,
+                    control: None,
+                };
                 let opened = self
-                    .exec(window, json!({ "op": "open", "chat": chat, "url": url }))
+                    .exec(
+                        window,
+                        json!({ "op": "open", "chat": chat, "url": url }),
+                        guard,
+                    )
                     .await?;
                 let tab = opened["tab"].clone();
                 Ok(self.describe(chat, window, &tab))
@@ -463,6 +538,9 @@ impl Pane {
                 self.with_control(window, &tab["tab"], |control| {
                     control.check(request.control_token.as_deref())
                 })?;
+                if !tab["url"].as_str().is_some_and(loopback_url) {
+                    return Err(OFF_LOOPBACK.into());
+                }
                 if tab["loading"].as_bool() == Some(true) && request.action != Action::State {
                     return Err(
                         "Navigation is still loading; observe the new page before acting.".into(),
@@ -473,8 +551,8 @@ impl Pane {
                         let url = request
                             .url
                             .as_deref()
-                            .filter(|url| web_url(url))
-                            .ok_or("navigate requires an http(s) URL.")?;
+                            .filter(|url| loopback_url(url))
+                            .ok_or("navigate requires an http(s) localhost or loopback URL until per-site consent lands.")?;
                         json!({ "op": "navigate", "chat": chat, "tab": tab["tab"], "url": url })
                     }
                     action => {
@@ -508,7 +586,16 @@ impl Pane {
                     control.used = true;
                     Ok(())
                 })?;
-                let done = self.exec(window, message).await?;
+                let guard = Guard {
+                    chat: chat.to_owned(),
+                    epoch,
+                    control: Some((
+                        window,
+                        tab["tab"].as_str().unwrap_or_default().to_owned(),
+                        request.control_token.clone(),
+                    )),
+                };
+                let done = self.exec(window, message, guard).await?;
                 let mut value: Json = match done["value"].as_str() {
                     Some(text) => serde_json::from_str(text).map_err(
                         |_| "The page returned no readable result; inspect before retrying.",
@@ -532,9 +619,19 @@ impl Pane {
         }
     }
 
-    async fn exec(self: &Rc<Self>, window: usize, message: Json) -> Result<Json, String> {
-        let answers = self.ask(vec![window], message, EXEC_WAIT).await;
+    async fn exec(
+        self: &Rc<Self>,
+        window: usize,
+        message: Json,
+        guard: Guard,
+    ) -> Result<Json, String> {
+        let answers = self
+            .ask(vec![window], message, EXEC_WAIT, Some(guard.clone()))
+            .await;
         let Some((_, answer)) = answers.into_iter().next() else {
+            if let Some(refusal) = self.refusal(&guard) {
+                return Err(refusal);
+            }
             return Err("Browser response unavailable; an action may have been dispatched. Inspect before retrying.".into());
         };
         match answer["error"].as_str() {
@@ -611,10 +708,6 @@ impl Pane {
     }
 }
 
-fn web_url(url: &str) -> bool {
-    host_of(url).is_some()
-}
-
 fn loopback_url(url: &str) -> bool {
     host_of(url).is_some_and(|host| {
         host == "localhost"
@@ -684,6 +777,71 @@ mod tests {
         let kept = control.token.clone();
         control.release();
         assert!(control.check(Some(&kept)).is_err());
+    }
+
+    #[test]
+    fn stop_drops_calls_queued_or_waiting_for_their_window() {
+        let pane = Pane::default();
+        pane.controls
+            .borrow_mut()
+            .push(Control::new("chat", 0, "tab1"));
+        let token = pane.controls.borrow()[0].token.clone();
+        let epoch = pane.epoch("chat");
+        let guard = Guard {
+            chat: "chat".into(),
+            epoch,
+            control: Some((0, "tab1".into(), Some(token))),
+        };
+        let asked = |pane: &Pane, seq: u64, guard: Guard| {
+            pane.asked.borrow_mut().insert(
+                seq,
+                Asked {
+                    guard: Some(guard),
+                    windows: vec![0],
+                    taken: Vec::new(),
+                    answers: Vec::new(),
+                    expired: false,
+                    waker: None,
+                },
+            );
+        };
+        asked(&pane, 1, guard.clone());
+        assert!(pane.take(0, 1));
+        asked(&pane, 2, guard.clone());
+        pane.stop("other", Control::release);
+        assert!(pane.take(0, 2));
+        asked(
+            &pane,
+            3,
+            Guard {
+                control: None,
+                ..guard.clone()
+            },
+        );
+        pane.stop("chat", Control::release);
+        assert!(!pane.take(0, 3));
+        assert!(pane.asked.borrow()[&3].expired);
+        assert_eq!(pane.current("chat", epoch), Err(STOPPED.to_owned()));
+        assert!(pane.current("chat", pane.epoch("chat")).is_ok());
+    }
+
+    #[test]
+    fn the_persons_takeover_refuses_a_token_the_agent_has_not_used_yet() {
+        let pane = Pane::default();
+        pane.controls
+            .borrow_mut()
+            .push(Control::new("chat", 0, "tab1"));
+        let token = pane.controls.borrow()[0].token.clone();
+        assert!(!pane.controls.borrow()[0].used);
+        let guard = Guard {
+            chat: "chat".into(),
+            epoch: pane.epoch("chat"),
+            control: Some((0, "tab1".into(), Some(token))),
+        };
+        assert!(pane.refusal(&guard).is_none());
+        pane.person(0, "tab1");
+        let refusal = pane.refusal(&guard).unwrap();
+        assert!(refusal.contains("took over"), "{refusal}");
     }
 
     #[test]

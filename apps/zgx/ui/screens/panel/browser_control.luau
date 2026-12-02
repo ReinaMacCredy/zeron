@@ -95,11 +95,10 @@ ui.effect(function()
 	if type(m) ~= "table" or type(m.seq) ~= "number" or type(m.chat) ~= "string" then
 		return
 	end
-	if ui.call_sync("browser_control.take", m.seq) ~= true then
-		return
-	end
 	ui.after(0, function()
-		handle(m)
+		if ui.call_sync("browser_control.take", m.seq) == true then
+			handle(m)
+		end
 	end)
 end)
 

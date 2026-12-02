@@ -18,6 +18,8 @@ use super::tools::native_browser::PaneTransport;
 const NO_PANE_HOST: &str =
     "The Zeron browser needs the Zeron desktop app open on this Mac; no browser pane is connected.";
 const PANE_HOST_LOST: &str = "The Zeron app closed before the browser answered; an action may have been dispatched. Inspect before retrying.";
+const PANE_CANCELLED: &str =
+    "The browser call was cancelled; an action may have been dispatched. Inspect before retrying.";
 const PANE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Reply = Result<CuaToolResult, String>;
@@ -139,6 +141,9 @@ impl PaneTransport for PaneHost {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut live = self.live();
+            if signal.is_cancelled() {
+                return Err(ComputerError::Other(PANE_CANCELLED.into()));
+            }
             let live = live
                 .as_mut()
                 .ok_or_else(|| ComputerError::Other(NO_PANE_HOST.into()))?;
@@ -158,9 +163,7 @@ impl PaneTransport for PaneHost {
             answer = tokio::time::timeout(PANE_TIMEOUT, rx) => answer,
             () = signal.cancelled() => {
                 self.forget(&id);
-                return Err(ComputerError::Other(
-                    "The browser call was cancelled; an action may have been dispatched. Inspect before retrying.".into(),
-                ));
+                return Err(ComputerError::Other(PANE_CANCELLED.into()));
             }
         };
         match answer {
@@ -206,6 +209,19 @@ mod tests {
         });
         let error = call.await.unwrap().unwrap_err().to_string();
         assert!(error.contains("took over"), "{error}");
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        let refused = host
+            .call("chat", None, serde_json::Map::new(), stopped)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("cancelled"), "{refused}");
+        host.notify(ZeronBrowserHostKind::Revoke, "chat");
+        assert_eq!(
+            stream.next().await.unwrap().kind,
+            ZeronBrowserHostKind::Revoke
+        );
         drop(stream);
         let lost = host
             .call(

@@ -543,7 +543,6 @@ impl ReceivedCount {
 impl ToolGroupInfo {
     pub fn received(&self, disabled: &BTreeSet<&str>) -> ReceivedCount {
         let tools = match self.group {
-            // The engine advertises the JS `computer` tool and the browser pane's tool on macOS, the full catalog elsewhere.
             ToolGroup::Computer if cfg!(target_os = "macos") => {
                 vec![tool("computer", ""), tool("computer_zeron_browser", "")]
             }

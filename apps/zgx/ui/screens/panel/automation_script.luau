@@ -2,6 +2,10 @@ return [==[
 (() => {
   try {
     const request = __REQUEST__;
+    const host = location.hostname;
+    if (!/^https?:$/.test(location.protocol) || !(host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host))) {
+      throw new Error('This tab is not on a localhost or loopback page; until per-site consent lands the agent may act only there.');
+    }
     const previous = globalThis.__zeronAutomation;
     if (request.action === 'state') {
       const token = request.snapshot_id;
