@@ -163,7 +163,7 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTBase", "VTDecompressionSession", "VTErrors", "VTSession", "objc2-core-media", "objc2-core-video"] }
 # A detent's trackpad tap (src/haptics.rs), as the shipping app's.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback", "NSImage", "NSResponder", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSHapticFeedback", "NSImage", "NSResponder", "NSRunningApplication", "NSView", "libc"] }
 # html_preview's windowless page (src/preview_host.rs), as the shipping app's.
 block2 = "0.6"
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKPreferences", "WKSecurityOrigin", "WKSnapshotConfiguration", "WKUIDelegate", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore"] }
@@ -181,6 +181,8 @@ foreign-types = "0.5"
 zgx-desktop = { git = "https://github.com/ReinaMacCredy/zgx", rev = "e235fff63dc33e15553445cb843ee2f528602639", features = ["ghostty"] }
 # Computer use's desktop host, shared with the gpui app (crates/computer-host).
 zeron-computer-host = { path = "../../crates/computer-host" }
+zeron-rpc = { path = "../../crates/rpc" }
+dispatch2 = "0.3"
 
 # Windows' Transparency effects (src/transparency.rs), read and watched in
 # the registry, until zgx reports them (zgx-asks/windows-transparency); a
