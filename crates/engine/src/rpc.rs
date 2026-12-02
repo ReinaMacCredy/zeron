@@ -5711,6 +5711,9 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.registry.routing_settings())
             }
             methods::GET_SIDEBAR_SETTINGS => RpcReply::value(&self.registry.sidebar_settings()),
+            methods::GET_PRIVACY_SETTINGS => {
+                RpcReply::value(&crate::privacy::load(self.repos.data_dir()))
+            }
             methods::SET_REVIEW_SETTINGS => {
                 let p: crate::review::ReviewSettings = parse_params(params)?;
                 self.registry

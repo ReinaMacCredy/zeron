@@ -1051,7 +1051,6 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
-            | methods::GET_PRIVACY_SETTINGS
             | methods::SET_PRIVACY_SETTINGS
             | methods::QUIT_CHECK
             | methods::APP_QUITTING

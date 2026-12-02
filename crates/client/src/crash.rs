@@ -8,12 +8,14 @@
 //!   immediately with **zero tasks, zero HTTP clients, and zero idle memory**
 //!   when no crashes are pending.
 //!
-//! Opt out with the `errorReports` switch in `<data_dir>/privacy.json` or
-//! `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
+//! Follows the `errorReports` switch of each host it connects to, cached in
+//! `<data_dir>/error-reports.json`: uploads only once every known host says on.
+//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
 
 use std::{
     backtrace::Backtrace,
     cell::Cell,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -109,8 +111,7 @@ pub(crate) fn maybe_spawn_startup_upload(
     if reporting_disabled() {
         return;
     }
-    if !zeron_proto::error_reports::on(&data_dir) {
-        zeron_proto::error_reports::clear_spool(&data_dir);
+    if !uploads_allowed(&data_dir) {
         return;
     }
     let crash_dir = data_dir.join("crash-reports");
@@ -121,6 +122,53 @@ pub(crate) fn maybe_spawn_startup_upload(
         tokio::time::sleep(Duration::from_secs(2)).await;
         drain_spool_async(&crash_dir, &edge_base, bearer.as_deref()).await;
     });
+}
+
+fn cache_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("error-reports.json")
+}
+
+fn host_settings(data_dir: &Path) -> HashMap<String, bool> {
+    std::fs::read(cache_path(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn cached_setting(data_dir: &Path) -> Option<bool> {
+    let hosts = host_settings(data_dir);
+    (!hosts.is_empty()).then(|| hosts.values().all(|on| *on))
+}
+
+fn uploads_allowed(data_dir: &Path) -> bool {
+    match cached_setting(data_dir) {
+        Some(on) => {
+            if !on {
+                zeron_proto::error_reports::clear_spool(data_dir);
+            }
+            on
+        }
+        None => false,
+    }
+}
+
+pub(crate) fn learn_host(data_dir: &Path, device_id: &str, on: bool) {
+    let mut hosts = host_settings(data_dir);
+    if hosts.get(device_id) == Some(&on) {
+        return;
+    }
+    hosts.insert(device_id.to_owned(), on);
+    let Ok(bytes) = serde_json::to_vec(&hosts) else {
+        return;
+    };
+    let tmp = data_dir.join(format!(".error-reports.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, cache_path(data_dir)).is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    if cached_setting(data_dir) == Some(false) {
+        zeron_proto::error_reports::clear_spool(data_dir);
+    }
 }
 
 fn has_spooled_json(crash_dir: &Path) -> bool {
@@ -136,8 +184,7 @@ async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&st
     let Some(data_dir) = crash_dir.parent() else {
         return;
     };
-    if !zeron_proto::error_reports::on(data_dir) {
-        zeron_proto::error_reports::clear_spool(data_dir);
+    if !uploads_allowed(data_dir) {
         return;
     }
     let Ok(entries) = std::fs::read_dir(crash_dir) else {
@@ -269,9 +316,9 @@ fn build_mobile_panic_event(
 }
 
 fn spool_event(crash_dir: &Path, event: &Json) -> Option<PathBuf> {
-    if !crash_dir
+    if crash_dir
         .parent()
-        .is_some_and(zeron_proto::error_reports::on)
+        .is_none_or(|data_dir| cached_setting(data_dir) == Some(false))
     {
         return None;
     }
@@ -434,20 +481,19 @@ mod tests {
             }
         });
         let crash_dir = dir.path().join("crash-reports");
-        spool_event(&crash_dir, &ev).expect("should spool");
-        assert!(has_spooled_json(&crash_dir));
-
-        std::fs::write(
-            dir.path().join("privacy.json"),
-            br#"{"errorReports":false}"#,
-        )
-        .unwrap();
-        assert!(spool_event(&crash_dir, &ev).is_none());
+        spool_event(&crash_dir, &ev).expect("unknown still spools");
         drain_spool_async(&crash_dir, &edge_base, None).await;
-        assert!(!has_spooled_json(&crash_dir));
+        assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
-        std::fs::remove_file(dir.path().join("privacy.json")).unwrap();
+        learn_host(dir.path(), "mac", true);
+        learn_host(dir.path(), "mini", false);
+        assert!(!has_spooled_json(&crash_dir));
+        assert!(spool_event(&crash_dir, &ev).is_none());
+        drain_spool_async(&crash_dir, &edge_base, None).await;
+        assert_eq!(posts.load(Ordering::SeqCst), 0);
+
+        learn_host(dir.path(), "mini", true);
         spool_event(&crash_dir, &ev).expect("should spool");
         drain_spool_async(&crash_dir, &edge_base, None).await;
         assert!(!has_spooled_json(&crash_dir));
