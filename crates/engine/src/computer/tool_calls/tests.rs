@@ -337,9 +337,14 @@ async fn every_computer_rpc_refuses_a_missing_wrong_or_revoked_secret() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_catalog_follows_the_turn_flag_and_lists_the_advertised_desktop_tools() {
+    let pane: &[&str] = if cfg!(target_os = "macos") {
+        &["computer_zeron_browser"]
+    } else {
+        &[]
+    };
     let rig = Rig::new(Some(fake())).await;
     let plain = rig.run("c1", "plain").await;
-    assert!(rig.catalog(&plain).await.unwrap().is_empty());
+    assert_eq!(rig.catalog(&plain).await.unwrap(), pane);
     let denied = rig
         .action(&plain, "computer_list_windows", json!({}), 1)
         .await
@@ -365,7 +370,7 @@ async fn the_catalog_follows_the_turn_flag_and_lists_the_advertised_desktop_tool
     let slash = rig.run("c2", "/computer-use open Calculator").await;
     let listed = rig.catalog(&slash).await.unwrap();
     if cfg!(target_os = "macos") {
-        assert_eq!(listed, ["computer"], "{listed:?}");
+        assert_eq!(listed, ["computer", "computer_zeron_browser"], "{listed:?}");
     } else {
         assert_eq!(listed.len(), 18, "{listed:?}");
         assert!(listed.contains(&"computer_run".to_owned()));
@@ -524,11 +529,30 @@ async fn stop_using_an_app_refuses_only_that_app_for_the_rest_of_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unsupported_service_lists_nothing_and_refuses_every_call() {
+async fn an_unsupported_service_lists_only_the_pane_and_refuses_every_computer_call() {
     let rig = Rig::new(None).await;
     rig.settings(true);
     let secret = rig.run("c1", "hello").await;
-    assert!(rig.catalog(&secret).await.unwrap().is_empty());
+    let pane: &[&str] = if cfg!(target_os = "macos") {
+        &["computer_zeron_browser"]
+    } else {
+        &[]
+    };
+    assert_eq!(rig.catalog(&secret).await.unwrap(), pane);
+    if cfg!(target_os = "macos") {
+        let listed = rig
+            .action(
+                &secret,
+                "computer_zeron_browser",
+                json!({ "action": "list" }),
+                9,
+            )
+            .await
+            .unwrap();
+        assert!(listed.is_error);
+        let text = format!("{:?}", listed.content);
+        assert!(text.contains("no browser pane is connected"), "{text}");
+    }
     let refused = rig
         .action(&secret, "computer_list_windows", json!({}), 1)
         .await
@@ -782,7 +806,7 @@ async fn run_seams_bound_browser_files_to_the_run_cwd_and_read_space_designation
     let secret = rig.run("c1", "Use Space ID 2 for this task.").await;
     assert_eq!(
         rig.catalog(&secret).await.unwrap().len(),
-        if cfg!(target_os = "macos") { 1 } else { 28 }
+        if cfg!(target_os = "macos") { 2 } else { 28 }
     );
     let outside = tempfile::tempdir_in(std::env::current_exe().unwrap().parent().unwrap()).unwrap();
     let stray = outside.path().join("stray.txt");

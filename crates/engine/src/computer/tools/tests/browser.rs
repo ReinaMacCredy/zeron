@@ -1323,42 +1323,72 @@ async fn labels_the_bind_key_on_a_prepare_result_and_leaves_tab_id_optional_on_t
     h.dispose().await;
 }
 
-#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct FakePane(Mutex<Vec<(String, Option<String>, ToolArgs)>>);
+
+#[async_trait::async_trait]
+impl crate::computer::tools::native_browser::PaneTransport for FakePane {
+    async fn call(
+        &self,
+        chat_id: &str,
+        turn_id: Option<&str>,
+        args: ToolArgs,
+        _signal: tokio_util::sync::CancellationToken,
+    ) -> Result<ComputerBrowserCallResult, crate::computer::backend::ComputerError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((chat_id.to_owned(), turn_id.map(str::to_owned), args));
+        Ok(ComputerBrowserCallResult {
+            is_error: Some(true),
+            ..with_text(json!({"status":"refused"}), "The user took over this tab.")
+        })
+    }
+}
+
 #[tokio::test]
 async fn native_browser_uses_live_task_identity_and_preserves_host_errors() {
-    let (browser, calls) = seeing(|_| ComputerBrowserCallResult {
-        is_error: Some(true),
-        ..with_text(json!({"status":"refused"}), "The user took over this tab.")
-    });
-    let result = browser
-        .h
-        .call(
-            "computer_zeron_browser",
-            json!({"action":"state", "tab_id":"native-tab", "control_token":"token"}),
-        )
-        .await;
+    use crate::computer::tools::native_browser;
+    let browser = built_in();
+    assert!(browser.h.tools.entry(native_browser::NAME).is_none());
+    let pane = FakePane::default();
+    let context = browser.h.context();
+    let result = native_browser::call(
+        &browser.h.tools,
+        &pane,
+        args(json!({"action":"state", "tab_id":"native-tab", "control_token":"token"})),
+        &context,
+    )
+    .await;
     assert!(result.is_error);
     assert!(text_of(&result).contains("took over"));
-    let seen = recorded(&calls);
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].name, "zeron_browser");
-    assert_eq!(seen[0].task.thread_id, THREAD);
-    assert_eq!(seen[0].args["tab_id"], "native-tab");
+    {
+        let seen = pane.0.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, THREAD);
+        assert_eq!(seen[0].1.as_deref(), Some(TURN));
+        assert_eq!(seen[0].2["tab_id"], "native-tab");
+    }
     browser.h.seams.turn_inactive.store(true, Ordering::SeqCst);
-    let stale = browser
-        .h
-        .call(
-            "computer_zeron_browser",
-            json!({"action":"open", "url":"http://localhost:3000"}),
-        )
-        .await;
+    let stale = native_browser::call(
+        &browser.h.tools,
+        &pane,
+        args(json!({"action":"open", "url":"http://localhost:3000"})),
+        &context,
+    )
+    .await;
     assert!(stale.is_error);
     assert_eq!(
-        recorded(&calls).len(),
+        pane.0.lock().unwrap().len(),
         1,
         "ended turn must not reach native host"
     );
-    browser.h.dispose().await;
+    let rows = browser.audit_rows().await;
+    assert!(
+        rows.iter()
+            .any(|row| row.to_string().contains(native_browser::NAME)),
+        "{rows:?}"
+    );
 }
 
 const CHROME_PID: u32 = 4242;

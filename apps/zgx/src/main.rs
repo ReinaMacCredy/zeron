@@ -36,6 +36,8 @@ mod agents;
 mod app_api;
 mod appshots;
 mod auth;
+#[cfg(target_os = "macos")]
+mod browser_control;
 mod carried_settings;
 mod chat;
 mod claude_panel;
@@ -973,6 +975,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         preview_host::install(cx);
         #[cfg(target_os = "macos")]
         computer_host::install();
+        #[cfg(target_os = "macos")]
+        browser_control::install(&host);
         #[cfg(target_os = "macos")]
         python_run::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).

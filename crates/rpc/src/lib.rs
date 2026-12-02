@@ -666,6 +666,8 @@ pub mod methods {
     /// The host's answer to one streamed request; unknown or cancelled ids are
     /// a no-op. `{hostToken, correlationId, result: CuaReply}` → `{}`.
     pub const RESPOND_COMPUTER_HOST_REQUEST: &str = "RespondComputerHostRequest";
+    pub const WATCH_ZERON_BROWSER_HOST: &str = "WatchZeronBrowserHost";
+    pub const RESPOND_ZERON_BROWSER: &str = "RespondZeronBrowser";
     /// `zeron mcp` relays `notifications/cancelled` for one in-flight action.
     /// `{chatId, runSecret, requestId}` → `{cancelled}`.
     pub const CANCEL_COMPUTER_ACTION: &str = "CancelComputerAction";

@@ -21,6 +21,7 @@ pub mod host_wire;
 pub mod js_tool;
 pub mod manager;
 pub mod model_desktop_observation;
+pub mod pane_host;
 pub mod runtime;
 pub mod screenshot_frames;
 pub mod scroll_calibration;

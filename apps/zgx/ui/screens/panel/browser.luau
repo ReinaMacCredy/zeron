@@ -38,6 +38,7 @@ local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local Builtins = require("@app/screens/plugins/builtins")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
+local PERSON_SCRIPT = require("@app/screens/panel/person_script")
 local boundary = require("@app/screens/shell/boundary")
 -- The composer's cargo (screens/chat/shared), if the chat page is here (a
 -- fixture mounts the panel alone).
@@ -279,6 +280,10 @@ local function has_page(web: any): boolean
 	return type(u) == "string" and u ~= "" and u ~= "about:blank"
 end
 
+function M.page(id: string): any?
+	return webs[id]
+end
+
 function M.title(tab: Tab): string?
 	local t = titles:get()[tab.id]
 	if t and t ~= "" then
@@ -401,6 +406,7 @@ local function page_for(id: string, profile: string): any
 			messages = true,
 			new_windows = true,
 			inspectable = data.inspectable:peek(),
+			isolated = { PERSON_SCRIPT },
 		})
 		webs[id] = web
 	end
@@ -1591,6 +1597,10 @@ Page = ui.component(function(props: Props): Node
 			min_h = 0,
 			on_message = function(value: any, _origin: string, main_frame: boolean)
 				heard:set({ value = value, main_frame = main_frame })
+				if main_frame and type(value) == "table" and value.kind == "zeron.person" then
+					pcall(ui.invoke, "browser_control.person", { tab = id })
+					return
+				end
 				if not main_frame or type(value) ~= "table" or value.kind ~= "zeron.annotation" then
 					return
 				end

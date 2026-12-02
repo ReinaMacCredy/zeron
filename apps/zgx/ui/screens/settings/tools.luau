@@ -311,12 +311,15 @@ local CHEVRON, TILE = 14, 28
 local WORDS = ui.raw(16 + CHEVRON + 12 + TILE + 12, "where a group's words start: its inset, chevron and tile and their gaps")
 local COUNT = 168
 
+local APART = { computer_zeron_browser = true }
+
 local function tool_row(g: any, tool: any): Node
+	local apart = APART[tool.name] == true
 	local function editable(): boolean
-		return group_on(g) and not OWN[g.group] and (tool.needs == nil or live(tool.needs))
+		return apart or (group_on(g) and not OWN[g.group] and (tool.needs == nil or live(tool.needs)))
 	end
 	local function dim(): any
-		return if group_on(g) and (tool.needs == nil or live(tool.needs)) then nil else "$zeron.disabled"
+		return if apart or (group_on(g) and (tool.needs == nil or live(tool.needs))) then nil else "$zeron.disabled"
 	end
 	return ui.column {
 		w_full = true,
