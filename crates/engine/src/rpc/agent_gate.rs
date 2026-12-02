@@ -915,6 +915,17 @@ mod tests {
         core.registry.set_tool_settings(settings);
         assert!(gate(agent("careful"), methods::CALL_PLUGIN_TOOL, json!({})).await.is_err());
 
+        let pane = json!({"tool": crate::computer::tools::native_browser::NAME});
+        let mut settings = core.registry.tool_settings();
+        settings.set_tool("computer", false);
+        core.registry.set_tool_settings(settings);
+        assert!(gate(agent("bold"), methods::COMPUTER_ACTION, pane.clone()).await.is_ok());
+        assert!(gate(agent("careful"), methods::COMPUTER_ACTION, pane.clone()).await.is_err());
+        let mut settings = core.registry.tool_settings();
+        settings.set_tool(crate::computer::tools::native_browser::NAME, false);
+        core.registry.set_tool_settings(settings);
+        assert!(gate(agent("bold"), methods::COMPUTER_ACTION, pane).await.is_err());
+
         // No proven chat: capped at the least, and it approves nothing.
         let unbound = || Caller::Agent { chat: None };
         let made = gate(unbound(), methods::MUTATE,
