@@ -945,7 +945,7 @@ impl ThreadTools {
             .await
     }
 
-    // Nothing pre-approves the tool on OpenCode, Pi or Muse: below full access an ask would block the child on its own report.
+    // Muse's ask for an MCP tool has not been seen live: below full access one would block the child on its own report.
     async fn reports(&self) -> bool {
         self.delegation == Delegation::Child
             && *self
@@ -957,10 +957,7 @@ impl ThreadTools {
                         .and_then(|(caller, _)| caller.config)
                         .is_none_or(|config| {
                             config.access == zeron_proto::AccessMode::FullAccess
-                                || !matches!(
-                                    config.harness,
-                                    HarnessId::Opencode | HarnessId::Pi | HarnessId::Muse
-                                )
+                                || config.harness != HarnessId::Muse
                         })
                 })
                 .await
@@ -6672,7 +6669,7 @@ mod tests {
         assert_eq!(list["id"], 2);
         assert_eq!(
             list["result"]["tools"].as_array().unwrap().len(),
-            THREAD_TOOLS.len()
+            listed_tools().len()
         );
         assert_eq!(call["id"], 3);
         assert_eq!(call["result"]["isError"], false);
@@ -8128,6 +8125,15 @@ mod tests {
             .collect()
     }
 
+    /// What a chat that nobody delegated to lists.
+    fn listed_tools() -> Vec<&'static str> {
+        THREAD_TOOLS
+            .iter()
+            .copied()
+            .filter(|name| *name != REPORT_PROGRESS)
+            .collect()
+    }
+
     fn names(tools: &[Value]) -> Vec<&str> {
         tools
             .iter()
@@ -8139,14 +8145,14 @@ mod tests {
     async fn computer_tools_are_listed_only_with_a_live_run_secret() {
         let rig = computer_rig(None);
         let tools = Pipe::open(rig.tools).list().await;
-        assert_eq!(names(&tools), THREAD_TOOLS);
+        assert_eq!(names(&tools), listed_tools());
         assert!(logged(&rig.calls, methods::GET_COMPUTER_CATALOG).is_empty());
 
         let rig = computer_rig(Some("live"));
         let tools = Pipe::open(rig.tools).list().await;
-        assert_eq!(names(&tools[..THREAD_TOOLS.len()]), THREAD_TOOLS);
+        assert_eq!(names(&tools[..listed_tools().len()]), listed_tools());
         assert_eq!(
-            tools[THREAD_TOOLS.len()..],
+            tools[listed_tools().len()..],
             [
                 catalog_tool("computer_screenshot"),
                 catalog_tool("computer_browser_click")
@@ -8161,7 +8167,7 @@ mod tests {
         let tools = Pipe::open(rig.tools).list().await;
         assert_eq!(
             names(&tools),
-            THREAD_TOOLS,
+            listed_tools(),
             "a refused catalog lists thread tools only"
         );
     }

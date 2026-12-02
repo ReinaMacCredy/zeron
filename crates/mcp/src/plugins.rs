@@ -976,6 +976,20 @@ mod tests {
         ThreadTools::new(memory_client(engine), chat.unwrap_or("chat-0"))
     }
 
+    /// What a chat that nobody delegated to, and that is no Bot's, lists.
+    fn listed_without_plugins() -> usize {
+        let bots = [crate::bots::BOT_MEMORY, crate::bots::BOT_SCHEDULE];
+        crate::tool_list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|tool| {
+                let name = tool["name"].as_str().unwrap();
+                name != crate::REPORT_PROGRESS && !bots.contains(&name)
+            })
+            .count()
+    }
+
     #[test]
     fn plugin_tool_names_are_told_apart_from_static_ones() {
         assert!(is_plugin_tool_name("word_count__count_words"));
@@ -1005,7 +1019,7 @@ mod tests {
         assert_eq!(plugin["inputSchema"]["required"], json!(["text"]));
         assert_eq!(
             listed.len(),
-            crate::tool_list().as_array().unwrap().len() - crate::bots::tools().len() + 1
+            listed_without_plugins() + 1
         );
     }
 
@@ -1020,7 +1034,7 @@ mod tests {
         );
         assert_eq!(
             tools.tools().await.as_array().unwrap().len(),
-            crate::tool_list().as_array().unwrap().len() - crate::bots::tools().len()
+            listed_without_plugins()
         );
     }
 

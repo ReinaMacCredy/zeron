@@ -4390,7 +4390,8 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
             } else {
                 crate::approval::Action::Other
             };
-            let auto_allowed = crate::approval::allowed_without_asking(access, action);
+            let auto_allowed = crate::approval::allowed_without_asking(access, action)
+                || kind.is_some_and(crate::is_zeron_report_tool);
             let reply_key = if protocol == Protocol::V2
                 && server
                     .version
