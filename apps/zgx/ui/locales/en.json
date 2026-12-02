@@ -1716,6 +1716,7 @@
         "one": "Delegated task “{title}” {outcome}",
         "many": "{n} delegated tasks {outcome}: {titles}"
       },
+      "report": "“{title}” reported: {note}",
       "open_subagent": "Open subagent",
       "from": "From",
       "from_label": "Open {title}",
@@ -1747,6 +1748,8 @@
         "turn": "{time} · {tools, plural, one {# tool call} other {# tool calls}} · {failed} failed",
         "background": "Its turn ended; still running: {what}",
         "note": "Reported: {note}",
+        "tip_note": "Reported {age} ago: {note}",
+        "tip_now": "Now: {activity}",
         "quiet": "Only reasoning: no tool call and no text for {n, plural, one {# minute} other {# minutes}}"
       },
       "started": {

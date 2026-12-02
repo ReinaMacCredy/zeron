@@ -133,6 +133,8 @@ export type Message = {
 	from_chat: string?,
 	wake: { string }?,
 	steps: { string }?,
+	-- A working child's own notes to this chat (report_progress), as they woke it.
+	reports: { { chat: string, note: string } }?,
 	clock: string?,
 	continued_on: string?,
 }
@@ -714,7 +716,7 @@ local function sender_line(m: Message, props: Props): Node
 	end, { w_full = true, pb = ui.raw(6, "Zeron's USER_CAPTION_GAP") })
 end
 
--- Zeron's user row: "self", "wake", "peer", or nil for the person's own.
+-- Zeron's user row: "self", "wake", "report", "peer", or nil for the person's own.
 local function voice_of(m: Message, props: Props): string?
 	local from = m.from_chat
 	if not from then
@@ -729,6 +731,15 @@ local function voice_of(m: Message, props: Props): string?
 		if c and (c :: any).delegated_by == here then
 			return "wake"
 		end
+	end
+	if m.reports and #m.reports > 0 and props.threads then
+		for _, r in m.reports do
+			local c = props.threads.child(r.chat)
+			if not c or (c :: any).delegated_by ~= here then
+				return "peer"
+			end
+		end
+		return "report"
 	end
 	return "peer"
 end
@@ -4010,6 +4021,7 @@ local function Transcript(props: Props): Node
 						return Threads.Wake { id = `wake-{m.id}`, ids = m.wake :: { string }, threads = props.threads }
 					end, { w_full = true }))
 					elseif voice == "wake" then landed(Threads.Wake { id = `wake-{m.id}`, ids = m.wake :: { string }, threads = props.threads })
+					elseif voice == "report" then landed(Threads.Reports { id = `report-{m.id}`, reports = m.reports :: { any }, threads = props.threads })
 					elseif grouped and shape then landed(ui.presence(function(): string?
 						local sh = (shape :: () -> string)()
 						return if sh ~= "gone" and sh ~= "hidden" then "card" else nil

@@ -840,7 +840,9 @@ local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
 			local l = line_of(now())
 			return if l ~= "" then l else nil
 		end, function(l: string): Node
-			return ui.text { l, literal = true, wrap = true, lines = 2, text_size = ui.raw(12, "the mockup's row"), color = "$text.secondary" }
+			return Transcript.LineTip(now, function(): Node
+				return ui.text { l, literal = true, wrap = true, lines = 2, text_size = ui.raw(12, "the mockup's row"), color = "$text.secondary" }
+			end)
 		end, { w_full = true, min_w = 0, enter = fade_in, exit = fade_out }),
 		ui.presence(function(): string?
 			return tag_of(now())

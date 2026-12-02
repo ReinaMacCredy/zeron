@@ -1,6 +1,7 @@
 local Icon = require("@self/icon")
 local AgentMark = require("@self/agent_mark")
 local FadeText = require("@self/fade_text")
+local Tooltip = require("@self/tooltip")
 local status = require("@self/status")
 local locale = require("@self/locale")
 local Button = require("@self/button")
@@ -966,7 +967,56 @@ function M.Sent(props: { id: string, now: () -> any, threads: Threads? }): Node
 	}
 end
 
--- Zeron's `render_wake_row`.
+-- Zeron's `render_wake_row`: a line of Zeron's about a delegated task, never a bubble.
+local function notice_row(p: { id: string, mark: string?, text: (() -> string) | string, failed: (() -> boolean)?, open: (() -> ())?, tooltip: string? }): Node
+	local row: { [any]: any } = {
+		id = p.id,
+		class = "delegate-wake",
+		w_full = true,
+		min_w = 0,
+		gap = ui.raw(6, "transcript.rs render_wake_row"),
+		items = "center",
+		pb = ui.raw(8, "transcript.rs render_wake_row"),
+		text_size = ui.raw(11, "transcript.rs render_wake_row"),
+		color = function(): string
+			return if p.failed and p.failed() then "$danger" else "$text.secondary"
+		end,
+		selectable = false,
+		tooltip = p.tooltip,
+	}
+	for i, n in nodes(
+		ui.div {
+			shrink = 0,
+			color = "$text.tertiary",
+			aria_hidden = true,
+			if p.mark then AgentMark.Mark { label = p.mark, mark = p.mark, size = 12, bare = true } else Icon { name = "bot", size = 12 },
+		},
+		FadeText { p.text, literal = true, shrink = 1, min_w = 0, weight = "$font.weight.medium" },
+		if p.open
+			then ui.button {
+				id = `{p.id}-open`,
+				class = "delegate-wake-open",
+				label = locale.t("ds.threads.open_subagent"),
+				h = "auto" :: any,
+				px = ui.raw(6, "transcript.rs render_wake_row"),
+				py = 0,
+				rounded = ui.raw(5, "transcript.rs render_wake_row"),
+				bg = "$hover",
+				hover = { color = "$text.primary" },
+				color = "$text.primary",
+				cursor = "pointer",
+				shrink = 0,
+				on_click = p.open,
+				ui.text { locale.t("ds.threads.open_subagent"), wrap = false },
+			}
+			else nil,
+		ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$border.subtle", aria_hidden = true }
+	) do
+		row[i] = n
+	end
+	return ui.row(row)
+end
+
 function M.Wake(props: { id: string, ids: { string }, threads: Threads? }): Node
 	local threads = props.threads
 	local function kids(): { Child }
@@ -1013,55 +1063,44 @@ function M.Wake(props: { id: string, ids: { string }, threads: Threads? }): Node
 			mark = nil
 		end
 	end
-	local row: { [any]: any } = {
+	return notice_row {
 		id = props.id,
-		class = "delegate-wake",
-		w_full = true,
-		min_w = 0,
-		gap = ui.raw(6, "transcript.rs render_wake_row"),
-		items = "center",
-		pb = ui.raw(8, "transcript.rs render_wake_row"),
-		text_size = ui.raw(11, "transcript.rs render_wake_row"),
-		color = function(): string
-			return if failed() then "$danger" else "$text.secondary"
-		end,
-		selectable = false,
-	}
-	for i, n in nodes(
-		ui.div {
-			shrink = 0,
-			color = "$text.tertiary",
-			aria_hidden = true,
-			if mark then AgentMark.Mark { label = mark, mark = mark, size = 12, bare = true } else Icon { name = "bot", size = 12 },
-		},
-		FadeText { summary, literal = true, shrink = 1, min_w = 0, weight = "$font.weight.medium" },
-		if #props.ids == 1
-			then ui.button {
-				id = `{props.id}-open`,
-				class = "delegate-wake-open",
-				label = locale.t("ds.threads.open_subagent"),
-				h = "auto" :: any,
-				px = ui.raw(6, "transcript.rs render_wake_row"),
-				py = 0,
-				rounded = ui.raw(5, "transcript.rs render_wake_row"),
-				bg = "$hover",
-				hover = { color = "$text.primary" },
-				color = "$text.primary",
-				cursor = "pointer",
-				shrink = 0,
-				on_click = function()
-					if threads and threads.open_child then
-						threads.open_child(props.ids[1])
-					end
-				end,
-				ui.text { locale.t("ds.threads.open_subagent"), wrap = false },
-			}
+		mark = mark,
+		text = summary,
+		failed = failed,
+		open = if #props.ids == 1
+			then function()
+				if threads and threads.open_child then
+					threads.open_child(props.ids[1])
+				end
+			end
 			else nil,
-		ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$border.subtle", aria_hidden = true }
-	) do
-		row[i] = n
+	}
+end
+
+-- A working child's own notes, as they woke this chat: a line each.
+function M.Reports(props: { id: string, reports: { { chat: string, note: string } }, threads: Threads? }): Node
+	local threads = props.threads
+	local rows: { [any]: any } = { w_full = true, min_w = 0 }
+	for i, r in props.reports do
+		local c = if threads then threads.child(r.chat) else nil
+		local note = string.gsub(r.note, "%s+", " ")
+		table.insert(rows, notice_row {
+			id = if i == 1 then props.id else `{props.id}-{i}`,
+			mark = if c then c.mark or c.agent else nil,
+			text = function(): string
+				local now = if threads then threads.child(r.chat) else nil
+				return locale.s("ds.threads.report", { title = (if now then now.title else nil) or locale.s("ds.threads.delegated_task"), note = note })
+			end,
+			open = function()
+				if threads and threads.open_child then
+					threads.open_child(r.chat)
+				end
+			end,
+			tooltip = r.note,
+		})
 	end
-	return ui.row(row)
+	return ui.column(rows)
 end
 
 function M.From(props: { id: string, senders: { string }, clock: string?, threads: Threads? }): Node
@@ -1863,6 +1902,38 @@ function M.Chips(props: { chips: () -> { { k: string, text: string } } }): Node
 	})
 end
 
+function M.line_tip(s: any): string?
+	if s.state ~= "working" or type(s.note) ~= "string" or s.note == "" or type(s.note_at) ~= "number" then
+		return nil
+	end
+	local tip = locale.s("ds.threads.line.tip_note", { age = M.elapsed(status.since(s.note_at)), note = s.note })
+	if type(s.activity) == "string" and s.activity ~= "" then
+		tip ..= "\n" .. locale.s("ds.threads.line.tip_now", { activity = s.activity })
+	end
+	return tip
+end
+
+-- A working row's line: under the pointer, its last note and what it does now, whichever of the two the line shows.
+function M.LineTip(s: () -> any, line: () -> Node): Node
+	return ui.presence(function(): string
+		return if M.line_tip(s()) then "tip" else "plain"
+	end, function(kind: string): Node
+		if kind == "plain" then
+			return line()
+		end
+		return ui.div {
+			w_full = true,
+			min_w = 0,
+			tooltip = Tooltip {
+				function(): string
+					return M.line_tip(s()) or ""
+				end,
+			},
+			line(),
+		}
+	end, { w_full = true, min_w = 0 })
+end
+
 function M.facts(turn: any): string?
 	if type(turn) ~= "table" or type(turn.ms) ~= "number" then
 		return nil
@@ -2371,17 +2442,19 @@ local StepRow = ui.component(function(props: { plan: PlanProps, row: State<any>,
 			children,
 			ui.show(function(): boolean
 				return M.working_line(s()) ~= nil or M.facts(s().turn) ~= nil
-			end, ui.text {
-				function(): string
-					local x = s()
-					return M.working_line(x) or M.facts(x.turn) or ""
-				end,
-				id = `{base}-line`,
-				literal = true,
-				wrap = true,
-				text_size = ui.raw(12.5, "the mockup's result line"),
-				color = "$text.secondary",
-			})
+			end, M.LineTip(s, function(): Node
+				return ui.text {
+					function(): string
+						local x = s()
+						return M.working_line(x) or M.facts(x.turn) or ""
+					end,
+					id = `{base}-line`,
+					literal = true,
+					wrap = true,
+					text_size = ui.raw(12.5, "the mockup's result line"),
+					color = "$text.secondary",
+				}
+			end))
 		)
 		table.insert(
 			children,

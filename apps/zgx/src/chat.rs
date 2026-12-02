@@ -7302,6 +7302,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ]));
             }
             // The shipping app's `wake_task_ids`, `step_handback_threads`.
+            let reports = zeron_proto::transcript::progress_reports(&text);
             let wake = zeron_proto::transcript::wake_task_ids(&text);
             let steps = zeron_proto::transcript::step_handback_threads(&text);
             let text = handback_quotes(&text).unwrap_or(text);
@@ -7342,6 +7343,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("from_chat", entry["fromChatId"].as_str().filter(|f| !f.is_empty()).map_or(Value::Nil, Value::from)),
                 ("wake", wake.map_or(Value::Nil, |ids| Value::List(ids.iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>().into()))),
                 ("steps", if steps.is_empty() { Value::Nil } else { Value::List(steps.iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>().into()) }),
+                ("reports", if reports.is_empty() { Value::Nil } else { Value::List(reports.iter().map(|(chat, note)| Value::record([("chat", Value::from(chat.as_str())), ("note", Value::from(note.as_str()))])).collect::<Vec<_>>().into()) }),
                 ("clock", clock),
             ]))
         }

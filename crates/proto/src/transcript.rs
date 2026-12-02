@@ -97,6 +97,10 @@ fn handback_status_lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 pub fn wake_task_ids(text: &str) -> Option<Vec<String>> {
+    // A working child's note is its own words: none of them says a task ended.
+    if !progress_reports(text).is_empty() {
+        return None;
+    }
     let ids: Vec<String> = handback_status_lines(text)
         .filter_map(|line| {
             let (id, rest) = line.strip_prefix("Delegated task ")?.split_once(" (\"")?;
@@ -123,6 +127,35 @@ pub fn wake_task_ids(text: &str) -> Option<Vec<String>> {
     let rest = text.strip_prefix("Delegated tasks ")?;
     let (ids, _) = rest.split_once(" reached terminal states.")?;
     Some(ids.split(", ").map(str::to_string).collect())
+}
+
+const REPORTS: &str = "\") reports, and is still working. Its own note, quoted:";
+
+pub fn progress_report_head(child: &str, title: &str) -> String {
+    format!("Delegated task {child} (\"{title}{REPORTS}")
+}
+
+pub fn progress_reports(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let child = line
+            .strip_prefix("Delegated task ")
+            .filter(|line| line.ends_with(REPORTS))
+            .and_then(|line| line.split_once(" (\""));
+        let Some((child, _)) = child else {
+            break;
+        };
+        if lines.next() != Some("<agent-response>") {
+            break;
+        }
+        let note: Vec<&str> = lines
+            .by_ref()
+            .take_while(|line| *line != "</agent-response>")
+            .collect();
+        out.push((child.to_string(), note.join("\n")));
+    }
+    out
 }
 
 pub fn step_handback_threads(text: &str) -> Vec<String> {

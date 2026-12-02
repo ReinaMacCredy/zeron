@@ -446,14 +446,27 @@ pub struct ProgressReport {
     pub detail: String,
 }
 
-fn progress_text(child: &Chat, note: &str) -> String {
-    let title = one_line(child.title.as_deref().unwrap_or("Untitled"), TITLE_CHARS);
-    format!(
-        "Delegated task {} (\"{title}\") reports, and is still working. Its own note, quoted:\n{}\nNo reply is needed; task_status with taskId {} shows where it stands, send_message_to_thread redirects it, cancel_task stops it.",
-        child.id,
-        fence(note, PROGRESS_CHARS, None),
-        child.id
-    )
+fn progress_text(reports: &[(&Chat, &str)]) -> String {
+    let mut text = String::new();
+    for (child, note) in reports {
+        let title = one_line(child.title.as_deref().unwrap_or("Untitled"), TITLE_CHARS);
+        text.push_str(&zeron_proto::transcript::progress_report_head(
+            &child.id, &title,
+        ));
+        text.push('\n');
+        text.push_str(&fence(note, PROGRESS_CHARS, None));
+        text.push('\n');
+    }
+    match reports {
+        [(child, _)] => text.push_str(&format!(
+            "No reply is needed; task_status with taskId {} shows where it stands, send_message_to_thread redirects it, cancel_task stops it.",
+            child.id
+        )),
+        _ => text.push_str(
+            "No reply is needed; task_status with a taskId shows where one stands, send_message_to_thread redirects it, cancel_task stops it.",
+        ),
+    }
+    text
 }
 
 fn person_message_text(child: &Chat, task: bool, message: &str) -> String {
@@ -2081,6 +2094,11 @@ impl DocHost {
             self.save_snapshot(&handle);
             row.id
         };
+        self.deliver_settled(handle, row_id);
+        Ok(())
+    }
+
+    fn deliver_settled(&self, handle: Arc<ChatDocHandle>, row_id: String) {
         let host = self.clone();
         self.spawn_worker(async move {
             tokio::time::sleep(handback_settle()).await;
@@ -2088,6 +2106,60 @@ impl DocHost {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "delivering a wake failed");
             }
         });
+    }
+
+    async fn offer_report(&self, owner: &str, child: &Chat) -> Result<(), EngineError> {
+        let handle = self.open(owner)?;
+        let chats = self.workspace_or_fail()?.read_chats()?;
+        let text = |ids: &[String]| {
+            let reports: Vec<(&Chat, &str)> = ids
+                .iter()
+                .filter_map(|id| {
+                    let chat = chats.iter().find(|chat| &chat.id == id)?;
+                    let progress = chat.delegation.as_ref()?.progress.as_ref()?;
+                    Some((chat, progress.note.as_str()))
+                })
+                .collect();
+            progress_text(&reports)
+        };
+        let row_id = {
+            let _drain = handle.drain_lock.lock().await;
+            let queue = handle.doc.read_queue()?;
+            let waiting = queue.iter().enumerate().find_map(|(index, row)| {
+                let reports = zeron_proto::transcript::progress_reports(&row.text);
+                (row.from_chat_id.is_some() && !reports.is_empty() && handle.handback_held(&row.id))
+                    .then_some((index, row, reports))
+            });
+            if let Some((index, row, reports)) = waiting {
+                let mut ids: Vec<String> = reports.into_iter().map(|(id, _)| id).collect();
+                ids.retain(|id| id != &child.id);
+                ids.push(child.id.clone());
+                let mut row = row.clone();
+                row.text = text(&ids);
+                handle.doc.take_queued(&row.id)?;
+                handle.doc.insert_queued(index, &row)?;
+                handle.publish_queue();
+                self.save_snapshot(&handle);
+                return Ok(());
+            }
+            let row = QueuedMessage {
+                issued_at: now_ms(),
+                computer_generation: Some(handle.doc.computer_generation()),
+                from_chat_id: Some(child.id.clone()),
+                ..QueuedMessage::new(
+                    new_id(),
+                    text(std::slice::from_ref(&child.id)),
+                    self.inner.config.device_id.clone(),
+                )
+            };
+            let slot = handle.steer_slot(&row.id)?;
+            handle.hold_handback(&row.id);
+            handle.doc.insert_queued(slot, &row)?;
+            handle.publish_queue();
+            self.save_snapshot(&handle);
+            row.id
+        };
+        self.deliver_settled(handle, row_id);
         Ok(())
     }
 
@@ -2306,14 +2378,8 @@ impl DocHost {
             ));
         }
         if told {
-            let text = progress_text(&child, &note);
-            self.queue_wake_note(
-                &delegation.delegated_by_chat_id,
-                Some(&child.id),
-                None,
-                text,
-            )
-            .await?;
+            self.offer_report(&delegation.delegated_by_chat_id, &child)
+                .await?;
             return Ok(ProgressReport {
                 lead: "told",
                 detail: "The chat that delegated this was told. Carry on.".into(),

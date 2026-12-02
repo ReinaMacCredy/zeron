@@ -15,10 +15,10 @@ use zeron_proto::{
     AgentEvent, Compaction, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
 };
 
-/// The first run streams what the test feeds it; every later run (the
-/// owner's) answers at once.
+/// A child's run streams what the test feeds it, in the order the children
+/// start; the owner's runs answer at once.
 struct FedHarness {
-    feed: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
+    feeds: Mutex<Vec<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
 }
 
 fn done() -> AgentEvent {
@@ -55,7 +55,7 @@ impl Harness for FedHarness {
     }
     async fn run(
         &self,
-        _request: RunRequest,
+        request: RunRequest,
         _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let started = AgentEvent::SessionStarted {
@@ -66,7 +66,11 @@ impl Harness for FedHarness {
             session_id: "hs-fed".into(),
             assistant_message_id: "a-fed".into(),
         };
-        let fed = self.feed.lock().unwrap().take();
+        let fed = (!request.prompt.contains("Delegated task ")).then(|| {
+            let mut feeds = self.feeds.lock().unwrap();
+            (!feeds.is_empty()).then(|| feeds.remove(0))
+        });
+        let fed = fed.flatten();
         let head = futures::stream::iter([Ok(started)]);
         Ok(match fed {
             Some(rx) => head
@@ -129,11 +133,12 @@ async fn a_quiet_working_child_wakes_its_owner_once_per_quiet_spell_and_activity
     // SAFETY: this binary's only test reads it.
     unsafe { std::env::set_var("ZERON_QUIET_NOTICE_MS", "400") };
     let (feed, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_second_feed, second_rx) = tokio::sync::mpsc::unbounded_channel();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("device-id"), "dev-a").unwrap();
     let registry = HarnessRegistry::new();
     registry.register(Arc::new(FedHarness {
-        feed: Mutex::new(Some(rx)),
+        feeds: Mutex::new(vec![rx, second_rx]),
     }));
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
@@ -233,17 +238,42 @@ async fn a_quiet_working_child_wakes_its_owner_once_per_quiet_spell_and_activity
         "a note this soon after the last is not kept"
     );
     assert!(reports(&core).is_empty(), "a kept note wakes nobody");
-    let told = core
+    let params: zeron_engine::doc_host::DelegateTaskParams =
+        serde_json::from_value(serde_json::json!({ "ownerChatId": "lead", "task": "think too" }))
+            .unwrap();
+    let second = core
         .doc_host
-        .report_progress(&child, "found the cause", true)
+        .delegate_task(params, Default::default())
         .await
-        .unwrap();
-    assert_eq!(told.lead, "told");
+        .expect("delegate")
+        .task_id;
+    for (from, note) in [
+        (&child, "found the cause"),
+        (&second, "the old owner reached a terminal state."),
+    ] {
+        let told = core
+            .doc_host
+            .report_progress(from, note, true)
+            .await
+            .unwrap();
+        assert_eq!(told.lead, "told");
+    }
     wait_for(|| reports(&core).len() == 1, "the report to reach the lead").await;
+    assert_eq!(
+        zeron_proto::transcript::progress_reports(&reports(&core)[0]),
+        [
+            (child.clone(), "found the cause".to_string()),
+            (
+                second.clone(),
+                "the old owner reached a terminal state.".to_string()
+            )
+        ],
+        "reports that land together reach the lead as one message"
+    );
+    assert!(said(&core, &second, "reports, and is still working").is_empty());
     assert!(
-        reports(&core)[0].contains("found the cause"),
-        "{:?}",
-        reports(&core)
+        zeron_proto::transcript::wake_task_ids(&reports(&core)[0]).is_none(),
+        "a note's own words are no finished task"
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(

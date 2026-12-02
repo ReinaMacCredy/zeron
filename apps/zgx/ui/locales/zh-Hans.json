@@ -1716,6 +1716,7 @@
         "one": "委派的任务“{title}”{outcome}",
         "many": "{n} 个委派的任务{outcome}：{titles}"
       },
+      "report": "“{title}”报告：{note}",
       "open_subagent": "打开子智能体",
       "from": "来自",
       "from_label": "打开 {title}",
@@ -1747,6 +1748,8 @@
         "turn": "{time} · {tools, plural, one {# tool call} other {# tool calls}} · {failed} failed",
         "background": "Its turn ended; still running: {what}",
         "note": "Reported: {note}",
+        "tip_note": "Reported {age} ago: {note}",
+        "tip_now": "Now: {activity}",
         "quiet": "Only reasoning: no tool call and no text for {n, plural, one {# minute} other {# minutes}}"
       },
       "started": {
