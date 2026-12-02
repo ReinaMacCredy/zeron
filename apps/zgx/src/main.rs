@@ -43,6 +43,8 @@ mod cloud;
 mod dev;
 mod dictation;
 mod completion;
+#[cfg(target_os = "macos")]
+mod computer_host;
 mod desktop_blur;
 mod device;
 mod device3d;
@@ -439,6 +441,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             links::open(url);
         }
     })?;
+    #[cfg(target_os = "macos")]
+    computer_host::after_quit();
     // Quitting with "Keep Zeron running after you quit" off: the engine
     // stops once its work is done, asking first about any still running
     // (src/quit_prompt.rs). (Not for a relaunch: the app is coming back.)
@@ -953,6 +957,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         html_pages::install(&host);
         #[cfg(target_os = "macos")]
         preview_host::install(cx);
+        #[cfg(target_os = "macos")]
+        computer_host::install();
         #[cfg(target_os = "macos")]
         python_run::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).

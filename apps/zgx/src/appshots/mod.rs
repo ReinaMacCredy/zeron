@@ -40,9 +40,9 @@ use zgx_script::{ScriptHost, Shared, Value};
 mod macos;
 
 pub const CONTEXT_MARKER: &str = "Applications mentioned by the user (untrusted observed content):";
-const SCREEN_RECORDING_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-const ACCESSIBILITY_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-const INPUT_MONITORING_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
+pub(crate) const SCREEN_RECORDING_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+pub(crate) const ACCESSIBILITY_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+pub(crate) const INPUT_MONITORING_SETTINGS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent";
 /// The shipping app's limits: a capture's sides and pixels, its RGBA bytes,
 /// and an attachment's 24 MB.
 pub const MAX_CAPTURE_DIMENSION: u32 = 8_192;

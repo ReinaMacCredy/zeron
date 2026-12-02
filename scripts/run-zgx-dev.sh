@@ -33,6 +33,7 @@ BUILD=(cargo build)
 (cd "$ROOT/apps/zgx" && env -u CARGO_TARGET_DIR "${CLEAN_ENV[@]}" ZIG="$ZIG_BIN" "${BUILD[@]}")
 
 mkdir -p "$DEV_ROOT/data" "$DEV_ROOT/home"
+(cd "$ROOT" && scripts/build-cua-driver.sh "$DEV_ROOT/cua-driver/cua-driver" >/dev/null)
 cp -c "$TARGET/debug/zeron-engine" "$DEV_ROOT/zeron-engine"
 
 MOCK=()
@@ -50,6 +51,7 @@ exec env "${CLEAN_ENV[@]}" \
   ZERON_ZGX_ENGINE_DATA="$DEV_ROOT/data" \
   ZERON_ZGX_ENGINE_HOME="$DEV_ROOT/home" \
   ZERON_ZGX_ENGINE_BIN="$DEV_ROOT/zeron-engine" \
+  ZERON_ZGX_CUA_DRIVER="$DEV_ROOT/cua-driver/cua-driver" \
   ZERON_ZGX_EDGE=http://127.0.0.1:9 \
   ZERON_ZGX_NO_BROWSER=1 \
   ${MOCK[@]+"${MOCK[@]}"} \
