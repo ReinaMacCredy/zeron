@@ -976,7 +976,6 @@ mod tests {
         ThreadTools::new(memory_client(engine), chat.unwrap_or("chat-0"))
     }
 
-    /// What a chat that nobody delegated to, and that is no Bot's, lists.
     fn listed_without_plugins() -> usize {
         let bots = [crate::bots::BOT_MEMORY, crate::bots::BOT_SCHEDULE];
         crate::tool_list()

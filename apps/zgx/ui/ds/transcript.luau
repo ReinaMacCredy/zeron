@@ -133,7 +133,6 @@ export type Message = {
 	from_chat: string?,
 	wake: { string }?,
 	steps: { string }?,
-	-- A working child's own notes to this chat (report_progress), as they woke it.
 	reports: { { chat: string, note: string } }?,
 	clock: string?,
 	continued_on: string?,

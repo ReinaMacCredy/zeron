@@ -8125,7 +8125,6 @@ mod tests {
             .collect()
     }
 
-    /// What a chat that nobody delegated to lists.
     fn listed_tools() -> Vec<&'static str> {
         THREAD_TOOLS
             .iter()

@@ -967,7 +967,7 @@ function M.Sent(props: { id: string, now: () -> any, threads: Threads? }): Node
 	}
 end
 
--- Zeron's `render_wake_row`: a line of Zeron's about a delegated task, never a bubble.
+-- Zeron's `render_wake_row`.
 local function notice_row(p: { id: string, mark: string?, text: (() -> string) | string, failed: (() -> boolean)?, open: (() -> ())?, tooltip: string? }): Node
 	local row: { [any]: any } = {
 		id = p.id,
@@ -1078,7 +1078,6 @@ function M.Wake(props: { id: string, ids: { string }, threads: Threads? }): Node
 	}
 end
 
--- A working child's own notes, as they woke this chat: a line each.
 function M.Reports(props: { id: string, reports: { { chat: string, note: string } }, threads: Threads? }): Node
 	local threads = props.threads
 	local rows: { [any]: any } = { w_full = true, min_w = 0 }
@@ -1913,7 +1912,6 @@ function M.line_tip(s: any): string?
 	return tip
 end
 
--- A working row's line: under the pointer, its last note and what it does now, whichever of the two the line shows.
 function M.LineTip(s: () -> any, line: () -> Node): Node
 	return ui.presence(function(): string
 		return if M.line_tip(s()) then "tip" else "plain"
