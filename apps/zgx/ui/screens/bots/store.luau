@@ -213,11 +213,20 @@ function M.tree_of(bot: Bot): { any }
 end
 
 local NEEDS: { [string]: boolean } = { input = true, approval = true }
+local AT_REST: { [string]: boolean } = { [""] = true, done = true, waiting = true }
 
 function M.needs_of(bot: Bot): { sessions.Chat }
+	local rows = M.tree_of(bot)
+	local status: { [string]: string } = {}
+	for _, c in rows do
+		status[c.id] = c.status or ""
+	end
 	local out: { sessions.Chat } = {}
-	for _, c in M.chats_of(bot) do
-		if NEEDS[c.status or ""] then
+	for _, c in rows do
+		local st = c.status or ""
+		-- A child's question goes to its parent first while that parent is at work (the sidebar's asked_under).
+		local need = if (c.depth or 0) == 0 then NEEDS[st] else st == "approval" or (st == "input" and AT_REST[status[c.parent] or ""])
+		if need then
 			table.insert(out, c)
 		end
 	end
@@ -237,12 +246,12 @@ function M.unread_of(bot: Bot): boolean
 end
 
 function M.latest(bot: Bot): { text: string?, working: boolean, at: number? }
-	local chats = M.chats_of(bot)
-	for _, c in chats do
+	for _, c in M.tree_of(bot) do
 		if c.status == "working" then
 			return { text = nil, working = true, at = nil }
 		end
 	end
+	local chats = M.chats_of(bot)
 	local c = chats[1]
 	if not c then
 		return { text = string.match(bot.instructions or "", "^%s*([^\n]*)"), working = false, at = nil }

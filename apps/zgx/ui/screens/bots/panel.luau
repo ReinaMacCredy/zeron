@@ -424,7 +424,7 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 			color = "$text.tertiary",
 		},
 	}
-	local depth = (first :: any).depth or 0
+	local depth = if need then 0 else (first :: any).depth or 0
 	if depth == 0 then
 		return row
 	end

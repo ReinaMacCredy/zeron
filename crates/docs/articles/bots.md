@@ -2,11 +2,11 @@ A Bot is a saved agent with a name, an avatar and its own instructions. You chat
 
 ## Open Bots
 
-Click **Bots** in the rail. The panel shows your pinned Bots as a grid of tiles, three to a row, and the rest as rows under it. A row shows the Bot's avatar and name, the latest line of its newest chat (or **Working** while one of its chats runs), and when that was; a blue dot marks a Bot with something unread. Click a Bot to open its page. Option+Shift+1 to 9 open the first nine Bots, pinned ones first, and a tile's tooltip shows its shortcut.
+Click **Bots** in the rail. The panel shows your pinned Bots as a grid of tiles, three to a row, and the rest as rows under it. A row shows the Bot's avatar and name, the latest line of its newest chat (or **Working** while one of its chats, or a chat one of them started, runs), and when that was; a blue dot marks a Bot with something unread. Click a Bot to open its page. Option+Shift+1 to 9 open the first nine Bots, pinned ones first, and a tile's tooltip shows its shortcut.
 
 Under the Bots, the panel lists the chats of the Bot you opened:
 
-- **Needs you** lists its chats that wait for your answer or approval. It shows only when there is one.
+- **Needs you** lists its chats that wait for your answer or approval. A chat one of them started shows there when it asks for an approval, or asks a question while the chat that started it is not at work, since that chat answers what it can first. It shows only when there is one.
 - **Chats** lists all of its chats, newest first. Under each chat sit the chats it started, such as the ones it handed work to, oldest first, with theirs under them; click one to open it. Click the heading to fold the list.
 
 With no Bots yet, the panel reads **No Bots yet. Create one to get started.**
