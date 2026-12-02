@@ -6108,7 +6108,13 @@ impl RpcService for EngineRpc {
                     if p.title.as_deref().is_none_or(|title| title.trim().is_empty()) {
                         p.title = said.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
                     }
-                    p.task = zeron_proto::agent_messages::forwarded_message(&said, &p.task);
+                    let owner = self.workspace.chat(&p.owner_chat_id).ok().flatten();
+                    p.task = zeron_proto::agent_messages::forwarded_message(
+                        &agent_gate::label(owner.as_ref(), &p.owner_chat_id),
+                        &p.owner_chat_id,
+                        &said,
+                        &p.task,
+                    );
                 }
                 if p
                     .client_request_id

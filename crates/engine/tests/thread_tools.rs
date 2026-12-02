@@ -2035,28 +2035,46 @@ async fn a_delegated_child_is_owned_hidden_and_starts_from_the_task_alone() {
 async fn a_forwarded_task_is_the_persons_last_message_under_the_owners_note() {
     let rig = rig(Duration::from_millis(5));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
-    let forward = serde_json::json!({ "ownerChatId": "lead", "task": "Use the checklist.", "forward": true });
+    let forward = serde_json::json!({
+        "ownerChatId": "lead", "task": "Use the checklist.", "forward": true, "role": "review"
+    });
     let refused = client
         .call(zeron_rpc::methods::DELEGATE_TASK, forward.clone())
         .await
         .expect_err("nothing to forward yet");
     assert!(refused.to_string().contains("no message from the person"), "{refused}");
-    let said = "Audit the login flow\n\nAttached images (local files — open them to view):\n- /tmp/spec.txt";
-    rig.core
-        .doc_host
-        .open("lead")
-        .expect("open lead")
-        .write_user_message("said-1", said, 1)
-        .unwrap();
+    client
+        .call(
+            zeron_rpc::methods::QUEUE_MESSAGE,
+            serde_json::json!({ "chatId": "lead", "text": "Audit the login flow", "attachments": ["/tmp/spec.txt"] }),
+        )
+        .await
+        .expect("the person's message");
+    wait_for(
+        || !rig.prompts.lock().unwrap().is_empty(),
+        "the lead's turn",
+    )
+    .await;
     let row = delegate_rpc(&rig, forward).await;
     assert_eq!(row.title.as_deref(), Some("Audit the login flow"));
     wait_for(
-        || !rig.prompts.lock().unwrap().is_empty(),
+        || rig.prompts.lock().unwrap().len() > 1,
         "the child's first turn",
     )
     .await;
-    let sent = zeron_proto::agent_messages::forwarded_message(said, "Use the checklist.");
-    assert!(rig.prompts.lock().unwrap()[0].ends_with(&sent), "{:?}", rig.prompts.lock().unwrap()[0]);
+    let entries = rig.core.doc_host.open(&row.id).unwrap().doc().read_entries().unwrap();
+    let zeron_doc::MessagePart::Text { text, .. } = &entries[0].parts[0] else {
+        panic!("the child's task is text")
+    };
+    let split = zeron_proto::agent_messages::forwarded(text).expect("a forwarded message");
+    assert_eq!(split.by.chat_id, "lead");
+    assert_eq!(
+        split.note,
+        Some("Act as the validator sub-agent for this task.\n\nUse the checklist.")
+    );
+    assert!(split.message.starts_with("Audit the login flow\n\n"), "{}", split.message);
+    assert!(split.message.ends_with("- /tmp/spec.txt"), "{}", split.message);
+    assert!(rig.prompts.lock().unwrap()[1].contains(text.as_str()));
     rig.core.shutdown().await;
 }
 

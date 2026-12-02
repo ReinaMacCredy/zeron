@@ -20,7 +20,7 @@ The child starts with only the task the agent writes for it, not this chat's his
 
 When your message is itself the task, the agent can forward it instead of writing its own version: `create_chat` with `forward: true`. The child gets your last message in this chat word for word, with the files you attached. In the child's transcript it shows as your own bubble under **Forwarded by** and the name of the chat that forwarded it; a click on the name opens that chat. Anything the agent adds shows as a note between that line and your bubble, so you can tell its words from yours.
 
-A message is forwarded only to a child on this device, since attached files stay here. An answer you gave to an agent's question is not forwarded; the message before it is.
+A message is forwarded only to a child on this device, since attached files stay here. An answer you gave to an agent's question is not forwarded; the message before it is. In a chat a schedule opened, the last message may be the schedule's prompt, and that is what gets forwarded. On iPhone the forwarded bubble shows **Forwarded by** and the chat's name, without the note.
 
 ## Pick a profile
 
