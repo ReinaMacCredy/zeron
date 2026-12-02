@@ -18,6 +18,8 @@ pub struct DelegateTaskParams {
     pub owner_chat_id: String,
     pub task: String,
     #[serde(default)]
+    pub forward: bool,
+    #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub role: Option<String>,

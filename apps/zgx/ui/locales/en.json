@@ -911,6 +911,7 @@
       "message_actions": "Message actions",
       "switched": "Switched from {from} to {to}",
       "message_from": "Message from",
+      "forwarded_by": "Forwarded by",
       "not_delivered": "Not delivered — send again",
       "reply": "Reply",
       "conversation": "Conversation",

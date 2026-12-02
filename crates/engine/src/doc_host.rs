@@ -5081,6 +5081,22 @@ impl DocHost {
         }
     }
 
+    pub fn last_person_message(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
+        Ok(self
+            .open(chat_id)?
+            .doc
+            .read_entries()?
+            .into_iter()
+            .rev()
+            .find(|entry| {
+                entry.role == MessageRole::User
+                    && entry.from_chat_id.is_none()
+                    && entry.answers_request_id.is_none()
+                    && !entry.fork_import
+            })
+            .map(|entry| crate::sessions::entry_text(&entry)))
+    }
+
     pub fn last_user_entry(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         Ok(self
             .open(chat_id)?

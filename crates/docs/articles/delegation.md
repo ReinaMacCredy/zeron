@@ -16,6 +16,12 @@ For work on its own agent and model, an agent such as Claude Code may still use 
 
 The child starts with only the task the agent writes for it, not this chat's history, and works in this chat's project and folder. It runs at this chat's access mode or a lower one, never higher, and keeps off every tool this chat has off.
 
+## Forward your message
+
+When your message is itself the task, the agent can forward it instead of writing its own version: `create_chat` with `forward: true`. The child gets your last message in this chat word for word, with the files you attached. In the child's transcript it shows as your own bubble under **Forwarded by** and the name of the chat that forwarded it; a click on the name opens that chat. Anything the agent adds shows as a note between that line and your bubble, so you can tell its words from yours.
+
+A message is forwarded only to a child on this device, since attached files stay here. An answer you gave to an agent's question is not forwarded; the message before it is.
+
 ## Pick a profile
 
 When you have [agent profiles](zeron://docs/agent-profiles), the agent reads each one's **When to use** note and can start the child on the profile that fits. The child then runs on that profile's agent, model, reasoning, model options and instructions, with the profile's tools turned off as well. The profile's mode applies only when it is no higher than this chat's. Without a profile, the child never gets this chat's instructions.

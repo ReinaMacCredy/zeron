@@ -6092,7 +6092,24 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&serde_json::json!({ "watching": watching }))
             }
             methods::DELEGATE_TASK => {
-                let p: crate::doc_host::DelegateTaskParams = parse_params(params)?;
+                let mut p: crate::doc_host::DelegateTaskParams = parse_params(params)?;
+                p.task = zeron_proto::agent_messages::quote_forwards(&p.task);
+                if p.forward {
+                    let said = self
+                        .doc_host
+                        .last_person_message(&p.owner_chat_id)
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                        .filter(|said| !said.is_empty())
+                        .ok_or_else(|| {
+                            RpcError::Failed(
+                                "invalid_request: this chat has no message from the person to forward; write the task in prompt".into(),
+                            )
+                        })?;
+                    if p.title.as_deref().is_none_or(|title| title.trim().is_empty()) {
+                        p.title = said.lines().find(|line| !line.trim().is_empty()).map(str::to_owned);
+                    }
+                    p.task = zeron_proto::agent_messages::forwarded_message(&said, &p.task);
+                }
                 if p
                     .client_request_id
                     .as_deref()

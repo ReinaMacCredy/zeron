@@ -130,6 +130,8 @@ export type Message = {
 	hint: string?,
 	-- A person's that another chat sent: which, and its title when it was sent.
 	sender: { chat: string, title: string }?,
+	forwarded: boolean?,
+	note: string?,
 	from_chat: string?,
 	wake: { string }?,
 	steps: { string }?,
@@ -670,7 +672,7 @@ local function sender_line(m: Message, props: Props): Node
 			text_size = "$font.size.md",
 			color = "$text.secondary",
 			selectable = false,
-			ui.text { locale.t("ds.transcript.message_from"), shrink = 0 },
+			ui.text { locale.t(if m.forwarded then "ds.transcript.forwarded_by" else "ds.transcript.message_from"), shrink = 0 },
 			ui.row {
 				gap = ui.raw(5, "Zeron's caption mark-to-name gap"),
 				items = "center",
@@ -693,7 +695,7 @@ local function sender_line(m: Message, props: Props): Node
 		if known then
 			line.label = function(): string
 				local live = now()
-				return `{locale.s("ds.transcript.message_from")} {if live then live.title else from.title}`
+				return `{locale.s(if m.forwarded then "ds.transcript.forwarded_by" else "ds.transcript.message_from")} {if live then live.title else from.title}`
 			end
 			line.cursor = "pointer"
 			-- (A line of text that opens, not a control: no box of its own.)
@@ -4045,6 +4047,12 @@ local function Transcript(props: Props): Node
 						provide = { message = m.id },
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
+						if m.note then ui.row {
+							w_full = true,
+							justify = "end",
+							pb = ui.raw(6, "Zeron's USER_CAPTION_GAP"),
+							ui.text { m.note, literal = true, max_w = "80%", text_size = "$font.size.md", color = "$text.secondary" },
+						} else nil,
 						if voice_of(m, props) == "self" then Threads.AutoContinue() else nil,
 						UserMessage {
 							id = m.id,

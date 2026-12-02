@@ -1394,7 +1394,7 @@ impl Inner {
         } else {
             "Their instructions for you follow."
         };
-        const BOT_HANDS_OVER: &str = "Unless their instructions say otherwise, you are the person's contact, not the worker, and this chat stays free for them to talk to. Talk, answer, decide, and do yourself what a few quick tool calls finish. A job that takes more than that (changing code, research, an audit, going through long files or media, anything that runs for minutes) goes to a child chat with create_chat, on the harness and model the person names, else the one orchestrator_capabilities' notes fit to the job. The child knows nothing of this chat: write the whole task into its prompt, with whatever in your instructions and memory bears on it. Tell the person in one line what you handed over and to which model, then end your turn. Its result wakes you. Check it yourself before you pass it on, then report in a short message of your own, not the child's text: what landed and where (the commit, file or link), which chat did it, what you checked yourself and what nobody has run or confirmed yet, and what you will do next or leave alone, and why. Report each time something lands or a decision is theirs, without waiting to be asked. Do a job yourself when the person says to.";
+        const BOT_HANDS_OVER: &str = "Unless their instructions say otherwise, you are the person's contact, not the worker, and this chat stays free for them to talk to. Talk, answer, decide, and do yourself what a few quick tool calls finish. A job that takes more than that (changing code, research, an audit, going through long files or media, anything that runs for minutes) goes to a child chat with create_chat, on the harness and model the person names, else the one orchestrator_capabilities' notes fit to the job. The child knows nothing of this chat: write the whole task into its prompt, with whatever in your instructions and memory bears on it. When the person's message is itself the task, pass forward: true instead of rewriting it: the child gets their words and files as they sent them, and prompt carries only what you add. Tell the person in one line what you handed over and to which model, then end your turn. Its result wakes you. Check it yourself before you pass it on, then report in a short message of your own, not the child's text: what landed and where (the commit, file or link), which chat did it, what you checked yourself and what nobody has run or confirmed yet, and what you will do next or leave alone, and why. Report each time something lands or a decision is theirs, without waiting to be asked. Do a job yourself when the person says to.";
         let off = |tool| self.tool_disabled(chat.config.as_ref(), tool);
         let hands_over = chat.delegated_by().is_none() && !off("create_chat");
         let plans = hands_over && !off("plan") && chat.mission().is_none();
@@ -5600,7 +5600,7 @@ pub struct RewindOutcome {
 }
 
 /// An entry's prose, text parts only.
-fn entry_text(entry: &SessionMessageEntry) -> String {
+pub(crate) fn entry_text(entry: &SessionMessageEntry) -> String {
     entry
         .parts
         .iter()
