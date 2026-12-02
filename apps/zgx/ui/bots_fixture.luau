@@ -52,6 +52,10 @@ local bots: { any } = {
 }
 
 local owners: { [string]: string } = { a1 = "k1", a3 = "k1", b1 = "k2" }
+local a1_kids: { any } = {
+	{ id = "a1-s0", parent = "a1", title = "Probe the pane tool", device = "mac", status = "working", updated = os.time(), created = os.time() - 120, kind = "agent", child_kind = "subagent", agent = "claude" },
+	{ id = "a1-s3", parent = "a1", title = "Presence mockup", device = "mac", updated = os.time(), created = os.time() - 60, kind = "agent", child_kind = "subagent", agent = "claude" },
+}
 local made_chats: { any } = {}
 ui.effect(function()
 	local now = sessions.now:get() :: any
@@ -76,9 +80,16 @@ ui.effect(function()
 		end
 		table.insert(chats, c)
 	end
+	local children = now.children
+	if not (children and children.a1) then
+		children = table.clone(children or {})
+		children.a1 = a1_kids
+		changed = true
+	end
 	if changed then
 		local next = table.clone(now)
 		next.chats = chats
+		next.children = children
 		sessions.now:set(next)
 	end
 end)

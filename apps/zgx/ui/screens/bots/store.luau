@@ -170,6 +170,48 @@ function M.chats_of(bot: Bot): { sessions.Chat }
 	return out
 end
 
+function M.tree_of(bot: Bot): { any }
+	local kids = sessions.now:get().children or {}
+	local out: { any } = {}
+	local seen: { [string]: boolean } = {}
+	local function walk(parent: string, depth: number, through: { number })
+		local list: { any } = {}
+		for _, k in kids[parent] or {} do
+			if not seen[k.id] then
+				seen[k.id] = true
+				table.insert(list, k)
+			end
+		end
+		table.sort(list, function(a: any, b: any): boolean
+			if a.created ~= b.created then
+				return (a.created or 0) < (b.created or 0)
+			end
+			return a.id < b.id
+		end)
+		for i, k in list do
+			local row = table.clone(k) :: any
+			row.depth = depth
+			row.last = i == #list
+			row.through = through
+			table.insert(out, row)
+			local under = through
+			if not row.last then
+				under = table.clone(through)
+				table.insert(under, depth)
+			end
+			walk(k.id, depth + 1, under)
+		end
+	end
+	for _, c in M.chats_of(bot) do
+		if not seen[c.id] then
+			seen[c.id] = true
+			table.insert(out, c)
+			walk(c.id, 1, {})
+		end
+	end
+	return out
+end
+
 local NEEDS: { [string]: boolean } = { input = true, approval = true }
 
 function M.needs_of(bot: Bot): { sessions.Chat }

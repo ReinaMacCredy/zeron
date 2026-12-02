@@ -6,6 +6,7 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/bots/store")
 local avatar = require("@app/screens/bots/avatar")
+local SessionRow = require("@ds/session_row")
 
 local M = {}
 
@@ -342,6 +343,16 @@ local Row = ui.component(function(props: { bot: store.Bot }): Node
 end)
 
 local MARK: { [string]: string } = { working = "$info", input = "$warning", approval = "$warning", failed = "$danger" }
+local ROW_PX, MARK_SLOT, DOT = 8, 14, 5
+local NEST = SessionRow.BEND + SessionRow.REACH + ROW_PX + MARK_SLOT / 2
+
+local function trunk_at(depth: number): number
+	return ROW_PX + MARK_SLOT / 2 + (depth - 1) * NEST
+end
+
+local function dot_lead(): number
+	return ROW_PX + (MARK_SLOT - DOT) / 2
+end
 
 function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 	local c = first
@@ -354,7 +365,7 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 		end
 		return first
 	end
-	return ui.button {
+	local row = ui.button {
 		id = `bot-{if need then "need" else "chat"}-{c.id}`,
 		class = "bot-chat",
 		label = function(): string
@@ -362,7 +373,7 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 		end,
 		w_full = true,
 		h = ui.raw(28, "the mockup's chat row"),
-		px = ui.raw(8, "the mockup's chat row"),
+		px = ui.raw(ROW_PX, "the mockup's chat row"),
 		gap = "$space.2",
 		items = "center",
 		justify = "start",
@@ -378,14 +389,14 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 			route.open_session(c.id)
 		end,
 		ui.div {
-			w = 14,
-			h = 14,
+			w = MARK_SLOT,
+			h = MARK_SLOT,
 			shrink = 0,
 			items = "center",
 			justify = "center",
 			ui.div {
-				w = if need then 7 else 5,
-				h = if need then 7 else 5,
+				w = if need then 7 else DOT,
+				h = if need then 7 else DOT,
 				rounded = "$radius.full",
 				bg = function(): string
 					return MARK[now().status or ""] or "$text.tertiary"
@@ -413,14 +424,39 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 			color = "$text.tertiary",
 		},
 	}
+	local depth = (first :: any).depth or 0
+	if depth == 0 then
+		return row
+	end
+	local function tree(): SessionRow.Tree
+		local n = now() :: any
+		return {
+			trunk = function(): number
+				return trunk_at(depth)
+			end,
+			last = function(): boolean
+				return n.last == true
+			end,
+			through = function(): { number }
+				local xs: { number } = {}
+				for _, d in n.through or {} do
+					table.insert(xs, trunk_at(d))
+				end
+				return xs
+			end,
+		}
+	end
+	local gutter = trunk_at(depth) + SessionRow.BEND + SessionRow.REACH
+	return SessionRow.on_tree(ui.div { w_full = true, pl = ui.raw(gutter, "the tree's gutter"), row }, tree, dot_lead)
 end
 
 local function chat_key(c: sessions.Chat): string
 	return c.id
 end
 
-local Section = ui.component(function(props: { id: string, title: any, chats: any, need: boolean?, empty: any? }): Node
+local Section = ui.component(function(props: { id: string, title: any, chats: any, rows: any?, need: boolean?, empty: any? }): Node
 	local shut = ui.use_state(false)
+	local rows = props.rows or props.chats
 	return ui.column {
 		id = props.id,
 		w_full = true,
@@ -465,8 +501,8 @@ local Section = ui.component(function(props: { id: string, title: any, chats: an
 		end, ui.column {
 			id = `{props.id}-list`,
 			w_full = true,
-			ui.each(props.chats, function(c: sessions.Chat): Node
-				return M.ChatRow(c, props.need, props.chats)
+			ui.each(rows, function(c: sessions.Chat): Node
+				return M.ChatRow(c, props.need, rows)
 			end, {
 				key = chat_key,
 				enter = motion.transition { opacity = { 0, 1 }, y = { 6, 0 }, duration = 320, ease = "outCubic" },
@@ -497,6 +533,10 @@ local function Sections(id: string): Node
 		local b = bot()
 		return if b then store.needs_of(b) else {}
 	end)
+	local rows = ui.computed(function(): { any }
+		local b = bot()
+		return if b then store.tree_of(b) else {}
+	end)
 	return ui.column {
 		id = `bot-chats-{id}`,
 		w_full = true,
@@ -504,7 +544,7 @@ local function Sections(id: string): Node
 		ui.show(function(): boolean
 			return #needs:get() > 0
 		end, Section { id = "bot-needs", title = ui.t("bots.needs"), chats = needs, need = true }),
-		Section { id = "bot-chats", title = ui.t("bots.home.chats"), chats = chats, empty = ui.t("bots.no_chats") },
+		Section { id = "bot-chats", title = ui.t("bots.home.chats"), chats = chats, rows = rows, empty = ui.t("bots.no_chats") },
 	}
 end
 

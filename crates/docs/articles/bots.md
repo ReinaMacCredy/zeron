@@ -7,7 +7,7 @@ Click **Bots** in the rail. The panel shows your pinned Bots as a grid of tiles,
 Under the Bots, the panel lists the chats of the Bot you opened:
 
 - **Needs you** lists its chats that wait for your answer or approval. It shows only when there is one.
-- **Chats** lists all of its chats, newest first. Click the heading to fold the list.
+- **Chats** lists all of its chats, newest first. Under each chat sit the chats it started, such as the ones it handed work to, oldest first, with theirs under them; click one to open it. Click the heading to fold the list.
 
 With no Bots yet, the panel reads **No Bots yet. Create one to get started.**
 
