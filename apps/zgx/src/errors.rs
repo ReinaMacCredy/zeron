@@ -160,7 +160,10 @@ pub fn init() {
     }
     let edge_url = crate::auth::endpoint().edge;
     let data_dir = crate::engine::data_dir();
-    let install_id = load_or_create_install_id(data_dir.as_deref());
+    let reports_on = data_dir
+        .as_deref()
+        .is_some_and(zeron_proto::error_reports::on);
+    let install_id = load_or_create_install_id(data_dir.as_deref().filter(|_| reports_on));
     let spool_dir = data_dir.map(|d| d.join("crash-reports"));
 
     let reporter = Arc::new(Reporter {
@@ -177,9 +180,7 @@ pub fn init() {
 
     install_panic_hook(Arc::clone(&reporter));
 
-    if let Some(data_dir) = reporter.data_dir()
-        && !zeron_proto::error_reports::on(data_dir)
-    {
+    if !reports_on && let Some(data_dir) = reporter.data_dir() {
         zeron_proto::error_reports::clear_spool(data_dir);
     }
 
@@ -325,6 +326,7 @@ pub fn set_screen(screen: &str) {
 /// Record a lightweight privacy-safe breadcrumb.
 pub fn record_breadcrumb(category: &str, message: &str) {
     if let Some(reporter) = REPORTER.get()
+        && reporter.reports_on()
         && let Ok(mut state) = reporter.state.lock()
     {
         if state.breadcrumbs.len() >= MAX_BREADCRUMBS {
@@ -734,6 +736,13 @@ fn drain_macos_ips_reports(reporter: &Reporter) {
     let Some(reports_dir) = macos_diagnostic_reports_dir() else {
         return;
     };
+    let Some(own_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return;
+    };
     let watermark = read_or_init_ips_watermark(spool_dir, now_ms());
     let unseen = collect_unseen_ips_in(&reports_dir, watermark);
     if unseen.is_empty() {
@@ -747,6 +756,9 @@ fn drain_macos_ips_reports(reporter: &Reporter) {
         let Ok(raw) = fs::read_to_string(path) else {
             continue;
         };
+        if !ips_from_dir(&raw, &own_dir) {
+            continue;
+        }
         if let Some(ev) = parse_macos_ips(&raw, &reporter.install_id, *ts) {
             events.push(ev);
         }
@@ -763,6 +775,14 @@ fn drain_macos_ips_reports(reporter: &Reporter) {
         }
         UploadOutcome::RetryLater => {}
     }
+}
+
+#[allow(dead_code)]
+fn ips_from_dir(raw: &str, dir: &Path) -> bool {
+    raw.split_once('\n')
+        .and_then(|(_, body)| serde_json::from_str::<Json>(body.trim()).ok())
+        .and_then(|body| Some(PathBuf::from(body.get("procPath")?.as_str()?)))
+        .is_some_and(|proc_path| proc_path.parent() == Some(dir))
 }
 
 /// Parse an Apple `.ips` v2 crash report (line 1 metadata JSON + remaining body
@@ -1125,6 +1145,7 @@ mod tests {
             "{\"app_name\":\"Zeron\",\"app_version\":\"0.3.16\",\"bug_type\":\"309\",\"os_version\":\"macOS 15.3 (24D60)\"}\n",
             "{\n",
             "  \"procName\": \"Zeron\",\n",
+            "  \"procPath\": \"/Applications/Zeron.app/Contents/MacOS/zeron\",\n",
             "  \"cpuType\": \"ARM-64\",\n",
             "  \"exception\": {\"type\": \"EXC_BAD_ACCESS\", \"signal\": \"SIGSEGV\", \"subtype\": \"KERN_INVALID_ADDRESS at 0x0000000000000018\"},\n",
             "  \"termination\": {\"indicator\": \"Segmentation fault: 11\", \"namespace\": \"SIGNAL\", \"code\": 11},\n",
@@ -1145,6 +1166,14 @@ mod tests {
             "  ]\n",
             "}\n"
         );
+        assert!(ips_from_dir(
+            ips,
+            Path::new("/Applications/Zeron.app/Contents/MacOS")
+        ));
+        assert!(!ips_from_dir(
+            ips,
+            Path::new("/Applications/Zeron Staging.app/Contents/MacOS")
+        ));
         let ev = parse_macos_ips(ips, "install_abc", 1_700_000_000_000).expect("should parse .ips");
         assert_eq!(ev["kind"], "native_crash");
         assert_eq!(ev["severity"], "fatal");

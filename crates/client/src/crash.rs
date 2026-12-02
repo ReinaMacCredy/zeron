@@ -9,7 +9,8 @@
 //!   when no crashes are pending.
 //!
 //! Follows the `errorReports` switch of each host it connects to, cached in
-//! `<data_dir>/error-reports.json`: uploads only once every known host says on.
+//! `<data_dir>/error-reports.json`: uploads only once every known host has
+//! said on in this run, and stops at once when one says off.
 //! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
 
 use std::{
@@ -17,7 +18,10 @@ use std::{
     cell::Cell,
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -111,13 +115,21 @@ pub(crate) fn maybe_spawn_startup_upload(
     if reporting_disabled() {
         return;
     }
-    if !uploads_allowed(&data_dir) {
-        return;
-    }
+    *crate::lock(&PENDING_UPLOAD) = Some((edge_base, bearer));
+    upload_if_allowed(&data_dir);
+}
+
+static ANSWERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static PENDING_UPLOAD: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
+
+fn upload_if_allowed(data_dir: &Path) {
     let crash_dir = data_dir.join("crash-reports");
-    if !has_spooled_json(&crash_dir) {
+    if !uploads_allowed(data_dir) || !has_spooled_json(&crash_dir) {
         return;
     }
+    let Some((edge_base, bearer)) = crate::lock(&PENDING_UPLOAD).take() else {
+        return;
+    };
     crate::runtime::shared().spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
         drain_spool_async(&crash_dir, &edge_base, bearer.as_deref()).await;
@@ -141,34 +153,37 @@ fn cached_setting(data_dir: &Path) -> Option<bool> {
 }
 
 fn uploads_allowed(data_dir: &Path) -> bool {
-    match cached_setting(data_dir) {
-        Some(on) => {
-            if !on {
-                zeron_proto::error_reports::clear_spool(data_dir);
-            }
-            on
-        }
-        None => false,
+    let answered = crate::lock(&ANSWERED);
+    let hosts = host_settings(data_dir);
+    if hosts.values().any(|on| !on) {
+        zeron_proto::error_reports::clear_spool(data_dir);
+        return false;
     }
+    !hosts.is_empty() && hosts.keys().all(|host| answered.contains(host))
 }
 
 pub(crate) fn learn_host(data_dir: &Path, device_id: &str, on: bool) {
-    let mut hosts = host_settings(data_dir);
-    if hosts.get(device_id) == Some(&on) {
-        return;
-    }
-    hosts.insert(device_id.to_owned(), on);
-    let Ok(bytes) = serde_json::to_vec(&hosts) else {
-        return;
-    };
-    let tmp = data_dir.join(format!(".error-reports.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, cache_path(data_dir)).is_err()
     {
-        let _ = std::fs::remove_file(&tmp);
+        let mut answered = crate::lock(&ANSWERED);
+        if !answered.iter().any(|host| host == device_id) {
+            answered.push(device_id.to_owned());
+        }
+        let mut hosts = host_settings(data_dir);
+        if hosts.get(device_id) != Some(&on) {
+            hosts.insert(device_id.to_owned(), on);
+            let Ok(bytes) = serde_json::to_vec(&hosts) else {
+                return;
+            };
+            let seq = SPOOL_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = data_dir.join(format!(".error-reports.{}-{seq}.tmp", std::process::id()));
+            if std::fs::write(&tmp, bytes).is_err()
+                || std::fs::rename(&tmp, cache_path(data_dir)).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
-    if cached_setting(data_dir) == Some(false) {
-        zeron_proto::error_reports::clear_spool(data_dir);
-    }
+    upload_if_allowed(data_dir);
 }
 
 fn has_spooled_json(crash_dir: &Path) -> bool {
@@ -486,17 +501,36 @@ mod tests {
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
+        std::fs::write(dir.path().join("error-reports.json"), br#"{"mac":true}"#).unwrap();
+        drain_spool_async(&crash_dir, &edge_base, None).await;
+        assert!(has_spooled_json(&crash_dir));
+        assert_eq!(posts.load(Ordering::SeqCst), 0);
+
         learn_host(dir.path(), "mac", true);
+        drain_spool_async(&crash_dir, &edge_base, None).await;
+        assert!(!has_spooled_json(&crash_dir));
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+
+        spool_event(&crash_dir, &ev).expect("should spool");
         learn_host(dir.path(), "mini", false);
         assert!(!has_spooled_json(&crash_dir));
         assert!(spool_event(&crash_dir, &ev).is_none());
         drain_spool_async(&crash_dir, &edge_base, None).await;
-        assert_eq!(posts.load(Ordering::SeqCst), 0);
-
-        learn_host(dir.path(), "mini", true);
-        spool_event(&crash_dir, &ev).expect("should spool");
-        drain_spool_async(&crash_dir, &edge_base, None).await;
-        assert!(!has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 1);
+
+        let racing = tempfile::tempdir().unwrap();
+        let learners: Vec<_> = (0..16)
+            .map(|i| {
+                let data_dir = racing.path().to_owned();
+                std::thread::spawn(move || learn_host(&data_dir, &format!("host-{i}"), i != 7))
+            })
+            .collect();
+        for learner in learners {
+            learner.join().unwrap();
+        }
+        let hosts = host_settings(racing.path());
+        assert_eq!(hosts.len(), 16);
+        assert_eq!(hosts.get("host-7"), Some(&false));
+        assert_eq!(cached_setting(racing.path()), Some(false));
     }
 }

@@ -1943,7 +1943,7 @@
         "label": "Zeron 自动发送的内容",
         "description": "Zeron 及其代理在你未要求时发出的请求。每项默认开启，直到你关闭。",
         "count": "已开启 {on}/{total}",
-        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
+        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send 崩溃 错误 报告 crash crashes error errors report reports",
         "usage_checks": {
           "label": "自动检查代理用量",
           "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此 Mac 上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
@@ -1962,7 +1962,7 @@
         },
         "error_reports": {
           "label": "发送崩溃和错误报告",
-          "description": "Zeron 或其引擎崩溃或出错时，向 Zeron 的服务器发送一份报告，包含错误信息、代码位置、调用栈、版本和平台，并去除你的用户名和令牌。在此 Mac 上还包括 macOS 为 Zeron 记录的崩溃日志。关闭后：不保存任何待发送内容，并删除尚未发送的报告。"
+          "description": "Zeron、其引擎或手机应用崩溃或出错时，向 Zeron 的服务器发送一份报告：出了什么错、代码位置、版本和最近的页面，以及 macOS 为此 Zeron 记录的崩溃日志。登录时，报告会关联到你的 Zeron 账户。关闭后：不保存任何待发送内容，并删除尚未发送的报告。"
         }
       },
       "links_in": {
