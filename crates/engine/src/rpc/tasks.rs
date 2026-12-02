@@ -111,7 +111,7 @@ pub(crate) fn bot_plan_brief() -> String {
         size: PlanSize::Unlimited,
     };
     format!(
-        "Work with several parts you lead as a mission, so its plan keeps track of every part for you. Break it into steps and run each step on its own thread.\n\n{}",
+        "Work with several parts, small ones too, you lead as a mission. Write its plan before you hand any part over: the plan is where you and the person see what is done and what is left. Break the work into steps and run each step on its own thread.\n\n{}",
         lead_steps(None, lead, false)
     )
 }
