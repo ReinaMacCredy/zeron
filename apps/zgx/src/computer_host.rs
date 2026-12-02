@@ -65,6 +65,7 @@ enum Served {
 }
 
 thread_local! {
+    static INSTALLED: Cell<bool> = const { Cell::new(false) };
     static DESKTOP: RefCell<Option<Rc<Desktop>>> = const { RefCell::new(None) };
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
 }
@@ -96,6 +97,9 @@ fn driver_binary() -> Option<PathBuf> {
 }
 
 pub fn install() {
+    if INSTALLED.with(|i| i.replace(true)) {
+        return;
+    }
     let _ = std::thread::Builder::new()
         .name("zeron-cua-sweep".into())
         .spawn(sweep_orphaned_cua_drivers);
