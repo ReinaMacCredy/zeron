@@ -8,10 +8,13 @@ mod window_info;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use block2::RcBlock;
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSString};
 use serde_json::json;
 use zeron_computer_host::host::{
     ComputerInputMonitorState, CuaDriverHost, CuaDriverHostOptions, PhysicalComputerInput,
@@ -115,7 +118,23 @@ pub fn install() {
             return;
         }
     }
+    retire_on_terminate();
     crate::engine::get().on_connect(|rpc| watch(rpc, RETRY_MIN));
+}
+
+// ⌘Q and the app menu's Quit send `terminate:`, which exits the process without returning from the event loop.
+fn retire_on_terminate() {
+    let block = RcBlock::new(|_: NonNull<NSNotification>| after_quit());
+    let name = NSString::from_str("NSApplicationWillTerminateNotification");
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(&name),
+            None,
+            None,
+            &block,
+        )
+    };
+    std::mem::forget(observer);
 }
 
 fn start(binary_path: PathBuf, bundle_id: String) -> std::io::Result<Desktop> {
@@ -266,7 +285,7 @@ pub fn after_quit() {
         return;
     };
     let disposing = desktop.driver.dispose();
-    match runtime().block_on(tokio::time::timeout(RETIRE_BUDGET, disposing)) {
+    match runtime().block_on(async { tokio::time::timeout(RETIRE_BUDGET, disposing).await }) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => eprintln!("zeron-zgx: computer host retirement failed: {error}"),
         Err(_) => eprintln!("zeron-zgx: computer host retirement timed out"),
