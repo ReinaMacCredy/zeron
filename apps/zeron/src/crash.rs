@@ -11,7 +11,8 @@
 //!   already exist on disk (zero tasks, zero HTTP clients, zero idle memory
 //!   when the spool directory is empty).
 //!
-//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`.
+//! Opt out with the `errorReports` switch in `privacy.json` or
+//! `ZERON_DISABLE_ERROR_REPORTING=1`.
 
 use std::{
     backtrace::Backtrace,
@@ -231,6 +232,10 @@ pub fn maybe_spawn_startup_upload(data_dir: PathBuf, edge_url: String) {
     if reporting_disabled() {
         return;
     }
+    if !zeron_proto::error_reports::on(&data_dir) {
+        zeron_proto::error_reports::clear_spool(&data_dir);
+        return;
+    }
     let crash_dir = data_dir.join("crash-reports");
     if !has_spooled_json(&crash_dir) {
         return;
@@ -280,6 +285,10 @@ fn read_optional_session_bearer(data_dir: &Path) -> Option<String> {
 }
 
 async fn drain_spool_async(data_dir: &Path, crash_dir: &Path, default_edge_url: &str) {
+    if !zeron_proto::error_reports::on(data_dir) {
+        zeron_proto::error_reports::clear_spool(data_dir);
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(crash_dir) else {
         return;
     };
@@ -437,6 +446,12 @@ fn build_engine_error_event(
 }
 
 fn spool_event(crash_dir: &Path, prefix: &str, event: &Json) -> Option<PathBuf> {
+    if !crash_dir
+        .parent()
+        .is_some_and(zeron_proto::error_reports::on)
+    {
+        return None;
+    }
     if std::fs::create_dir_all(crash_dir).is_err() {
         return None;
     }

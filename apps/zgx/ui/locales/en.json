@@ -1959,6 +1959,10 @@
         "agent_telemetry": {
           "label": "Let agents send their own telemetry",
           "description": "Off: every agent Zeron starts gets DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and DO_NOT_TRACK, and Codex has its analytics turned off. Claude Code and Codex honor these; another agent may still send its own. Applies as each agent starts."
+        },
+        "error_reports": {
+          "label": "Send crash and error reports",
+          "description": "When Zeron or its engine crashes or hits an error, sends Zeron's server a report with the message, code location, stack, versions and platform, with your user name and tokens taken out. On this Mac that includes macOS's crash logs for Zeron. Off: nothing is kept to send later, and reports waiting to go are deleted."
         }
       },
       "links_in": {

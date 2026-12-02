@@ -72,9 +72,10 @@ Zeron shows at most one sheet each time it starts. A new install opens on setup 
 
 ## What Zeron sends on its own
 
-**What Zeron sends on its own**, under **Privacy** in [Settings > General](zeron://settings/general), lists four kinds of request Zeron and its agents make without you asking. Each is on until you turn it off, and the row says how many are on, such as **4 of 4 on**.
+**What Zeron sends on its own**, under **Privacy** in [Settings > General](zeron://settings/general), lists five kinds of request Zeron and its agents make without you asking. Each is on until you turn it off, and the row says how many are on, such as **5 of 5 on**.
 
 - **Check agent usage automatically** asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns. Off, it asks only when you open the account picker.
 - **Check for agent and plugin updates** looks for new agent versions every 6 hours, and for plugin updates. Off, it looks only when you check yourself. Zeron's own updates are not affected.
 - **Download model lists and prices** fetches model lists, prices from models.dev, and which agent versions Zeron works with. Off, Zeron uses the copies it has and cannot warn about an agent version it does not support.
 - **Let agents send their own telemetry**: off, every agent Zeron starts gets its telemetry and error reports turned off. Claude Code and Codex honor this; another agent may still send its own. It applies as each agent starts.
+- **Send crash and error reports** sends Zeron's server a report, with your user name and tokens taken out, when Zeron or its engine crashes or hits an error, and on a Mac includes macOS's crash logs for Zeron. Off, nothing is kept to send later, and reports waiting to go are deleted.

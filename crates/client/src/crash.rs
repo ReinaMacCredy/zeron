@@ -8,7 +8,8 @@
 //!   immediately with **zero tasks, zero HTTP clients, and zero idle memory**
 //!   when no crashes are pending.
 //!
-//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
+//! Opt out with the `errorReports` switch in `<data_dir>/privacy.json` or
+//! `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
 
 use std::{
     backtrace::Backtrace,
@@ -108,6 +109,10 @@ pub(crate) fn maybe_spawn_startup_upload(
     if reporting_disabled() {
         return;
     }
+    if !zeron_proto::error_reports::on(&data_dir) {
+        zeron_proto::error_reports::clear_spool(&data_dir);
+        return;
+    }
     let crash_dir = data_dir.join("crash-reports");
     if !has_spooled_json(&crash_dir) {
         return;
@@ -128,6 +133,13 @@ fn has_spooled_json(crash_dir: &Path) -> bool {
 }
 
 async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&str>) {
+    let Some(data_dir) = crash_dir.parent() else {
+        return;
+    };
+    if !zeron_proto::error_reports::on(data_dir) {
+        zeron_proto::error_reports::clear_spool(data_dir);
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(crash_dir) else {
         return;
     };
@@ -257,6 +269,12 @@ fn build_mobile_panic_event(
 }
 
 fn spool_event(crash_dir: &Path, event: &Json) -> Option<PathBuf> {
+    if !crash_dir
+        .parent()
+        .is_some_and(zeron_proto::error_reports::on)
+    {
+        return None;
+    }
     if std::fs::create_dir_all(crash_dir).is_err() {
         return None;
     }
@@ -378,8 +396,8 @@ fn scrub_secret_prefix(input: &str, prefix: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn spools_and_scrubs_mobile_panic_event() {
+    #[tokio::test]
+    async fn spools_and_scrubs_mobile_panic_event() {
         let dir = tempfile::tempdir().unwrap();
         assert!(!has_spooled_json(dir.path()));
 
@@ -399,5 +417,40 @@ mod tests {
         assert_eq!(parsed["deviceId"], "dev_mobile_1");
         assert!(!parsed["message"].as_str().unwrap().contains("alice"));
         assert!(!parsed["message"].as_str().unwrap().contains("eyJhbGci"));
+
+        let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let edge_base = format!("http://{}", edge.local_addr().unwrap());
+        let posts = std::sync::Arc::new(AtomicU64::new(0));
+        let counted = posts.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut socket, _)) = edge.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0; 64 * 1024];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+        let crash_dir = dir.path().join("crash-reports");
+        spool_event(&crash_dir, &ev).expect("should spool");
+        assert!(has_spooled_json(&crash_dir));
+
+        std::fs::write(
+            dir.path().join("privacy.json"),
+            br#"{"errorReports":false}"#,
+        )
+        .unwrap();
+        assert!(spool_event(&crash_dir, &ev).is_none());
+        drain_spool_async(&crash_dir, &edge_base, None).await;
+        assert!(!has_spooled_json(&crash_dir));
+        assert_eq!(posts.load(Ordering::SeqCst), 0);
+
+        std::fs::remove_file(dir.path().join("privacy.json")).unwrap();
+        spool_event(&crash_dir, &ev).expect("should spool");
+        drain_spool_async(&crash_dir, &edge_base, None).await;
+        assert!(!has_spooled_json(&crash_dir));
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
     }
 }

@@ -12,7 +12,8 @@
 //! pending crash files exist on startup, drains its queue, shrinks buffers back
 //! to zero capacity, and exits immediately.
 //!
-//! Opt out with `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
+//! Opt out with the `errorReports` switch in `<data_dir>/privacy.json` or
+//! `ZERON_DISABLE_ERROR_REPORTING=1`. Disabled in `#[cfg(test)]`.
 
 use std::{
     backtrace::Backtrace,
@@ -176,6 +177,12 @@ pub fn init() {
 
     install_panic_hook(Arc::clone(&reporter));
 
+    if let Some(data_dir) = reporter.data_dir()
+        && !zeron_proto::error_reports::on(data_dir)
+    {
+        zeron_proto::error_reports::clear_spool(data_dir);
+    }
+
     // Only spawn an uploader thread if there are actual crash files to drain.
     if has_pending_crash_reports(&reporter) {
         reporter.enqueue(Delivery::DrainSpool, Some(Duration::from_secs(2)));
@@ -332,6 +339,14 @@ pub fn record_breadcrumb(category: &str, message: &str) {
 }
 
 impl Reporter {
+    fn data_dir(&self) -> Option<&Path> {
+        self.spool_dir.as_deref().and_then(Path::parent)
+    }
+
+    fn reports_on(&self) -> bool {
+        self.data_dir().is_some_and(zeron_proto::error_reports::on)
+    }
+
     fn enqueue(self: &Arc<Self>, item: Delivery, initial_delay: Option<Duration>) {
         let should_spawn = {
             let Ok(mut state) = self.state.lock() else {
@@ -375,6 +390,9 @@ impl Reporter {
         context: Option<Json>,
         spool_to_disk: bool,
     ) {
+        if !self.reports_on() {
+            return;
+        }
         let scrubbed_msg = scrub_text(message);
         let scrubbed_loc = location.map(scrub_text);
         let scrubbed_stack = stack.map(scrub_text);
@@ -478,6 +496,12 @@ fn drain_queue_and_exit(reporter: Arc<Reporter>, initial_delay: Option<Duration>
         let Some(item) = next else {
             return;
         };
+        if !reporter.reports_on() {
+            if let Some(data_dir) = reporter.data_dir() {
+                zeron_proto::error_reports::clear_spool(data_dir);
+            }
+            continue;
+        }
         match item {
             Delivery::Event(event) => {
                 let _ = post_events(&reporter.edge_url, reporter.bearer().as_deref(), &[event]);
@@ -497,6 +521,9 @@ fn drain_queue_and_exit(reporter: Arc<Reporter>, initial_delay: Option<Duration>
 /// Fast synchronous check (no allocations, no network, no threads) to decide
 /// whether startup needs to spawn a one-shot uploader thread at all.
 fn has_pending_crash_reports(reporter: &Reporter) -> bool {
+    if !reporter.reports_on() {
+        return false;
+    }
     if let Some(dir) = &reporter.spool_dir
         && let Ok(entries) = fs::read_dir(dir)
     {
@@ -611,7 +638,7 @@ fn macos_diagnostic_reports_dir() -> Option<PathBuf> {
 
 #[allow(dead_code)]
 fn ips_watermark_path(spool_dir: &Path) -> PathBuf {
-    spool_dir.join(".ips-watermark")
+    spool_dir.join(zeron_proto::error_reports::IPS_WATERMARK)
 }
 
 #[allow(dead_code)]

@@ -1959,6 +1959,10 @@
         "agent_telemetry": {
           "label": "允许代理发送自己的遥测",
           "description": "关闭后：Zeron 启动的每个代理都会带上 DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING 和 DO_NOT_TRACK，Codex 的 analytics 也会关闭。Claude Code 和 Codex 会遵守这些设置；其他代理可能仍会发送自己的数据。在每个代理启动时生效。"
+        },
+        "error_reports": {
+          "label": "发送崩溃和错误报告",
+          "description": "Zeron 或其引擎崩溃或出错时，向 Zeron 的服务器发送一份报告，包含错误信息、代码位置、调用栈、版本和平台，并去除你的用户名和令牌。在此 Mac 上还包括 macOS 为 Zeron 记录的崩溃日志。关闭后：不保存任何待发送内容，并删除尚未发送的报告。"
         }
       },
       "links_in": {

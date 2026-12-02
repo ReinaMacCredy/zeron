@@ -102,7 +102,13 @@ local function set_keep_local(on: boolean)
 	end)
 end
 
-type Privacy = { agentTelemetry: boolean, catalogs: boolean, usageChecks: boolean, updateChecks: boolean }
+type Privacy = {
+	agentTelemetry: boolean,
+	catalogs: boolean,
+	errorReports: boolean,
+	usageChecks: boolean,
+	updateChecks: boolean,
+}
 local privacy = ui.state("settings_privacy", nil :: Privacy?)
 local privacy_open = ui.state("settings_privacy_open", false)
 local SENDS = {
@@ -110,6 +116,7 @@ local SENDS = {
 	{ key = "updateChecks", name = "update_checks" },
 	{ key = "catalogs", name = "catalogs" },
 	{ key = "agentTelemetry", name = "agent_telemetry" },
+	{ key = "errorReports", name = "error_reports" },
 }
 
 local function load_all()
