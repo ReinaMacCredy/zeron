@@ -381,6 +381,7 @@ fn delegate(core: &EngineCore, chat: &str, owner: &str, depth: u32) {
         finding_outcomes: Default::default(),
         findings_handed: Default::default(),
         findings_announced: Default::default(),
+        progress: None,
         route: None,
     };
     core.workspace

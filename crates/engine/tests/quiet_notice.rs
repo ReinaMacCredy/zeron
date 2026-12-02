@@ -98,6 +98,10 @@ async fn wait_for<F: FnMut() -> bool>(mut predicate: F, what: &str) {
 }
 
 fn notices(core: &EngineCore, child: &str) -> Vec<String> {
+    said(core, child, "has been quiet for")
+}
+
+fn said(core: &EngineCore, child: &str, words: &str) -> Vec<String> {
     core.doc_host
         .open("lead")
         .expect("open lead")
@@ -116,7 +120,7 @@ fn notices(core: &EngineCore, child: &str) -> Vec<String> {
                 })
                 .collect::<String>()
         })
-        .filter(|text| text.contains("has been quiet for"))
+        .filter(|text| text.contains(words))
         .collect()
 }
 
@@ -208,6 +212,48 @@ async fn a_quiet_working_child_wakes_its_owner_once_per_quiet_spell_and_activity
             == "running",
         "a notice stops nothing"
     );
+    let reports = |core: &EngineCore| said(core, &child, "reports, and is still working");
+    let kept = core
+        .doc_host
+        .report_progress(&child, "halfway", false)
+        .await
+        .unwrap();
+    assert_eq!(kept.lead, "stored");
+    let view = core
+        .doc_host
+        .task_status("lead", &child, false)
+        .await
+        .unwrap();
+    assert_eq!(view.report.as_deref(), Some("halfway"));
+    assert!(
+        core.doc_host
+            .report_progress(&child, "and again", false)
+            .await
+            .is_err(),
+        "a note this soon after the last is not kept"
+    );
+    assert!(reports(&core).is_empty(), "a kept note wakes nobody");
+    let told = core
+        .doc_host
+        .report_progress(&child, "found the cause", true)
+        .await
+        .unwrap();
+    assert_eq!(told.lead, "told");
+    wait_for(|| reports(&core).len() == 1, "the report to reach the lead").await;
+    assert!(
+        reports(&core)[0].contains("found the cause"),
+        "{:?}",
+        reports(&core)
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        core.doc_host
+            .report_progress(&child, "one more", true)
+            .await
+            .is_err(),
+        "a second wake inside ten minutes is only a note, and this one came too soon to keep"
+    );
+    assert_eq!(reports(&core).len(), 1);
     feed.send(done()).unwrap();
     wait_for(
         || core.sessions.thread_activity(&child).is_none(),

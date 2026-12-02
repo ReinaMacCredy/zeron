@@ -87,6 +87,7 @@ struct Row {
     earlier: Vec<(String, String)>,
     turn: Option<zeron_proto::TurnFacts>,
     activity: Option<Activity>,
+    note: Option<(String, i64)>,
     turn_started_at: Option<i64>,
 }
 
@@ -154,6 +155,7 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         earlier: Vec::new(),
         turn: None,
         activity: None,
+        note: chat.delegation.as_ref().filter(|d| d.is_running()).and_then(|d| d.progress.as_ref()).map(|p| (p.note.clone(), p.at.timestamp())),
         turn_started_at: None,
     }
 }
@@ -258,6 +260,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                             earlier: Vec::new(),
                             turn: None,
                             activity: None,
+                            note: None,
                             turn_started_at: None,
                         });
                     }
@@ -359,6 +362,8 @@ fn row_value(r: &Row) -> Value {
         ("activity", r.activity.as_ref().and_then(|a| a.line.as_deref()).map_or(Value::Nil, Value::from)),
         ("activity_at", r.activity.as_ref().map_or(Value::Nil, |a| Value::from(a.at as f64))),
         ("quiet_since", r.activity.as_ref().and_then(|a| a.quiet_since).map_or(Value::Nil, |at| Value::from(at as f64))),
+        ("note", r.note.as_ref().map_or(Value::Nil, |(note, _)| Value::from(note.as_str()))),
+        ("note_at", r.note.as_ref().map_or(Value::Nil, |(_, at)| Value::from(*at as f64))),
         ("turn_started_at", r.turn_started_at.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("turn", r.turn.map_or(Value::Nil, |t| {
             let mut facts = vec![("ms", Value::from(t.ms as f64)), ("tools", Value::from(t.tools as f64)), ("failed", Value::from(t.failed as f64))];

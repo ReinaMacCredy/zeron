@@ -697,6 +697,19 @@ pub struct Delegation {
         deserialize_with = "lenient_option"
     )]
     pub route: Option<ChildRoute>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<DelegationProgress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DelegationProgress {
+    pub note: String,
+    pub at: DateTime<Utc>,
+    #[serde(default)]
+    pub wakes: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke_at: Option<DateTime<Utc>>,
 }
 
 impl Delegation {
@@ -3914,6 +3927,7 @@ mod tests {
             finding_outcomes: Default::default(),
             findings_handed: Default::default(),
             findings_announced: Default::default(),
+            progress: None,
             route: None,
         });
         chat

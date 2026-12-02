@@ -77,6 +77,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::DELEGATE_TASK => "create_chat",
         methods::TASK_STATUS => "task_status",
         methods::TASK_CANCEL => "cancel_task",
+        methods::REPORT_PROGRESS => "report_progress",
         methods::BOT_MEMORY => "bot_memory",
         methods::BOT_SCHEDULE => "bot_schedule",
         methods::START_REVIEW => "review_changes",
@@ -221,6 +222,7 @@ impl EngineRpc {
                 | methods::UPDATE_DELEGATED_TASK
                 | methods::NOTE_HANDED
                 | methods::LIST_DELEGATED_TASKS
+                | methods::REPORT_PROGRESS
         ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));

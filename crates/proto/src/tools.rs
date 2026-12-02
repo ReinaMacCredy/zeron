@@ -204,6 +204,10 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "create_chat",
             ),
             tool(
+                "report_progress",
+                "As a delegated child, leave the chat that delegated the task a note on how it is going.",
+            ),
+            tool(
                 "bot_memory",
                 "Read and write a Bot's memory notes, kept between its conversations.",
             ),

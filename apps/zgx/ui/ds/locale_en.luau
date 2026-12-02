@@ -1466,6 +1466,7 @@ return {
 	["ds.threads.chip.quiet"] = "quiet {n}m",
 	["ds.threads.line.turn"] = "{time} · {tools, plural, one {# tool call} other {# tool calls}} · {failed} failed",
 	["ds.threads.line.background"] = "Its turn ended; still running: {what}",
+	["ds.threads.line.note"] = "Reported: {note}",
 	["ds.threads.line.quiet"] = "Only reasoning: no tool call and no text for {n, plural, one {# minute} other {# minutes}}",
 	["ds.threads.started.one"] = "Started step {n}",
 	["ds.threads.started.many"] = "Started {n} steps",

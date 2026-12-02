@@ -200,6 +200,7 @@ pub mod methods {
     /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
     /// back to the wake.
     pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
+    pub const REPORT_PROGRESS: &str = "ReportProgress";
     pub const RESOLVE_REVIEW_FINDINGS: &str = "ResolveReviewFindings";
     pub const HAND_REVIEW_FINDINGS: &str = "HandReviewFindings";
     /// Compact joined transcript count, last role and bounded prose preview. `{chatId}`.
@@ -1285,6 +1286,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::READ_TERMINAL
             | methods::READ_TOOL_OUTPUT
             | methods::READ_WORKSPACE_PAGE
+            | methods::REPORT_PROGRESS
             | methods::REQUEST_COMPACT
             | methods::REQUEST_SECRET
             | methods::RESOLVE_REVIEW_FINDINGS

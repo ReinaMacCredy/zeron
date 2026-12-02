@@ -87,6 +87,7 @@ async fn deleting_a_cloud_chat_deletes_its_cloud_children() {
                 finding_outcomes: Default::default(),
                 findings_handed: Default::default(),
                 findings_announced: Default::default(),
+                progress: None,
                 route: None,
             },
         )

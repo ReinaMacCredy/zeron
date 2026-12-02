@@ -1870,12 +1870,17 @@ function M.facts(turn: any): string?
 	return locale.s("ds.threads.line.turn", { time = M.elapsed(turn.ms / 1000), tools = turn.tools or 0, failed = turn.failed or 0 })
 end
 
+local NOTE_SHOWN = 120
+
 function M.working_line(s: any): string?
 	if s.state ~= "working" then
 		return nil
 	end
 	if type(s.background) == "table" and #s.background > 0 then
 		return locale.s("ds.threads.line.background", { what = table.concat(s.background, ", ") })
+	end
+	if type(s.note) == "string" and s.note ~= "" and type(s.note_at) == "number" and status.since(s.note_at) < NOTE_SHOWN then
+		return locale.s("ds.threads.line.note", { note = s.note })
 	end
 	if type(s.quiet_since) == "number" then
 		return locale.s("ds.threads.line.quiet", { n = quiet_minutes(s.quiet_since) })

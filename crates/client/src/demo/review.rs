@@ -159,6 +159,7 @@ fn child(spec: Child<'_>) -> Chat {
             finding_outcomes: spec.outcomes,
             findings_handed: Default::default(),
             findings_announced: Default::default(),
+            progress: None,
             route: None,
         }),
         ..spec.owner.clone()

@@ -78,6 +78,16 @@ pub struct TaskView {
     pub work_state: &'static str,
     pub summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_age_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_for_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_age_sec: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub findings: Option<Vec<FindingView>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
@@ -422,6 +432,28 @@ fn input_wake_text(
         "Answer with respond_to_input (threadId, requestId, answers) when the answer follows from the task or an earlier decision; a tool approval needs this chat at Full access, and scope run lets that run's same-kind actions through too; set_thread access raises a thread this chat opened. Otherwise ask the person with ask_user, or leave it to them. They see the same question and may answer first, in which case respond_to_input reports nothing pending.",
     );
     text
+}
+
+const PROGRESS_CHARS: usize = 400;
+const PROGRESS_EVERY: chrono::Duration = chrono::Duration::seconds(10);
+const PROGRESS_WAKE_EVERY: chrono::Duration = chrono::Duration::minutes(10);
+const PROGRESS_WAKES: u32 = 3;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressReport {
+    pub lead: &'static str,
+    pub detail: String,
+}
+
+fn progress_text(child: &Chat, note: &str) -> String {
+    let title = one_line(child.title.as_deref().unwrap_or("Untitled"), TITLE_CHARS);
+    format!(
+        "Delegated task {} (\"{title}\") reports, and is still working. Its own note, quoted:\n{}\nNo reply is needed; task_status with taskId {} shows where it stands, send_message_to_thread redirects it, cancel_task stops it.",
+        child.id,
+        fence(note, PROGRESS_CHARS, None),
+        child.id
+    )
 }
 
 fn person_message_text(child: &Chat, task: bool, message: &str) -> String {
@@ -1033,6 +1065,7 @@ impl DocHost {
             finding_outcomes: Default::default(),
             findings_handed: Default::default(),
             findings_announced: Default::default(),
+            progress: None,
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -1249,6 +1282,23 @@ impl DocHost {
                 });
             }
         }
+        let owners: Vec<&str> = settled
+            .iter()
+            .filter_map(|(child, _)| chats.iter().find(|chat| &chat.id == child)?.delegated_by())
+            .collect();
+        for chat in &chats {
+            if let Some(d) = chat.delegation.as_ref().filter(|d| d.is_running())
+                && owners.contains(&d.delegated_by_chat_id.as_str())
+                && let Some(progress) = &d.progress
+            {
+                lines.push(format!(
+                    "{}: still working. Its last report, {} min ago, quoted:\n{}",
+                    chat.id,
+                    (now - progress.at).num_minutes().max(0),
+                    fence(&progress.note, PROGRESS_CHARS, None)
+                ));
+            }
+        }
         lines.extend(ran.iter().map(|task| status_and_reply(task).0));
         lines.extend(step_next(&ran.iter().collect::<Vec<_>>()));
         (!lines.is_empty()).then(|| lines.join("\n"))
@@ -1419,6 +1469,15 @@ impl DocHost {
             "working"
         };
         let summary = (!delegation.is_running()).then(|| self.result_of(child, &delegation));
+        let now = Utc::now();
+        let age = |at: chrono::DateTime<Utc>| (now - at).num_seconds().max(0);
+        let live = (work_state == "working")
+            .then(|| self.sessions().and_then(|s| s.thread_activity(&child.id)))
+            .flatten();
+        let progress = delegation
+            .progress
+            .as_ref()
+            .filter(|_| delegation.is_running());
         let findings = self.review_findings(child, &delegation).map(|findings| {
             findings
                 .into_iter()
@@ -1458,6 +1517,11 @@ impl DocHost {
             status,
             work_state,
             summary,
+            activity: live.as_ref().and_then(|a| a.label.clone()),
+            activity_age_sec: live.as_ref().map(|a| age(a.at)),
+            quiet_for_sec: live.as_ref().and_then(|a| a.quiet_since).map(age),
+            report: progress.map(|p| p.note.clone()),
+            report_age_sec: progress.map(|p| age(p.at)),
             findings,
             next,
         }
@@ -2157,6 +2221,121 @@ impl DocHost {
         });
     }
 
+    fn progress_held(&self, child: &Chat, delegation: &Delegation) -> Option<&'static str> {
+        let owner = &delegation.delegated_by_chat_id;
+        let reachable = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(owner).ok().flatten())
+            .is_some_and(|chat| !chat.archived && chat.device_id == child.device_id);
+        if !reachable {
+            return Some("the chat that delegated this can't be told from here");
+        }
+        if delegation.wake != DelegationWake::Always || delegation.cancel_requested {
+            return Some("the chat that delegated this isn't taking reports from this task");
+        }
+        let task = self.sessions().and_then(|sessions| {
+            sessions
+                .delegations()
+                .of_parent(owner)
+                .into_iter()
+                .rev()
+                .find(|task| task.child_chat_id == child.id)
+        });
+        match task {
+            Some(task) if !task.is_open() => {
+                Some("the chat that delegated this stopped waiting for it")
+            }
+            Some(task) if task.completion_wake == zeron_proto::CompletionWake::SettledOnly => {
+                Some("the chat that delegated this asked to hear once, when all its tasks are done")
+            }
+            _ => None,
+        }
+    }
+
+    pub async fn report_progress(
+        &self,
+        chat_id: &str,
+        note: &str,
+        wake: bool,
+    ) -> Result<ProgressReport, EngineError> {
+        let note = clip(note, PROGRESS_CHARS);
+        if note.is_empty() {
+            return Err(failure("invalid_request", "note is required"));
+        }
+        let workspace = self.workspace_or_fail()?;
+        let child = workspace.chat(chat_id)?;
+        let Some((child, delegation)) = child.and_then(|child| {
+            let delegation = child.delegation.clone().filter(Delegation::is_running)?;
+            Some((child, delegation))
+        }) else {
+            return Err(failure(
+                "invalid_request",
+                "No chat is waiting on a task from this one: say it in your reply instead",
+            ));
+        };
+        let held = wake
+            .then(|| self.progress_held(&child, &delegation))
+            .flatten();
+        let now = Utc::now();
+        let (mut told, mut capped, mut too_soon) = (false, false, false);
+        workspace.update_chat_delegation(chat_id, |d| {
+            let last = d.progress.as_ref();
+            let wakes = last.map_or(0, |p| p.wakes);
+            let woke_at = last.and_then(|p| p.woke_at);
+            capped = wake
+                && held.is_none()
+                && (wakes >= PROGRESS_WAKES
+                    || woke_at.is_some_and(|at| now - at < PROGRESS_WAKE_EVERY));
+            told = wake && held.is_none() && !capped;
+            if !told && last.is_some_and(|p| now - p.at < PROGRESS_EVERY) {
+                too_soon = true;
+                return false;
+            }
+            d.progress = Some(zeron_proto::DelegationProgress {
+                note: note.clone(),
+                at: now,
+                wakes: wakes + u32::from(told),
+                woke_at: if told { Some(now) } else { woke_at },
+            });
+            true
+        })?;
+        if too_soon {
+            return Err(failure(
+                "too_soon",
+                "You reported less than 10 seconds ago, so this one was not kept. Report at milestones, not at every step",
+            ));
+        }
+        if told {
+            let text = progress_text(&child, &note);
+            self.queue_wake_note(
+                &delegation.delegated_by_chat_id,
+                Some(&child.id),
+                None,
+                text,
+            )
+            .await?;
+            return Ok(ProgressReport {
+                lead: "told",
+                detail: "The chat that delegated this was told. Carry on.".into(),
+            });
+        }
+        let detail = match held {
+            Some(why) => format!(
+                "Kept, and nobody was woken: {why}. It reads the note with your result. Carry on."
+            ),
+            None if capped => format!(
+                "Kept, and nobody was woken: a task wakes the chat that delegated it at most once in 10 minutes and {PROGRESS_WAKES} times in all. It reads the note with your result. Carry on."
+            ),
+            None => {
+                "Kept. The chat that delegated this reads it when it next looks. Carry on.".into()
+            }
+        };
+        Ok(ProgressReport {
+            lead: "stored",
+            detail,
+        })
+    }
+
     pub(super) async fn queue_wake_note(
         &self,
         target: &str,
@@ -2613,6 +2792,7 @@ impl DocHost {
                 claimed = d.delivery == Some(DelegationDelivery::Claimed);
                 d.status = DelegationStatus::Running;
                 d.anchor = anchor;
+                d.progress = None;
                 d.owner_turn_started_at = None;
                 d.completed_at = None;
                 d.delivery = None;
@@ -2694,6 +2874,7 @@ mod tests {
             finding_outcomes: Default::default(),
             findings_handed: Default::default(),
             findings_announced: Default::default(),
+            progress: None,
             route: None,
         }
     }

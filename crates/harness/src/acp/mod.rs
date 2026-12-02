@@ -5821,8 +5821,8 @@ fn handle_server_request_live(
     let options = permission_options(params);
     if !is_user_question(&options) {
         // The engine's consent card is the only prompt a Zeron computer call gets.
-        if allow_computer_calls
-            && is_zeron_computer_permission(params)
+        if (allow_computer_calls && is_zeron_computer_permission(params)
+            || zeron_permission_tool(params).is_some_and(crate::is_zeron_report_tool))
             && let Some(option_id) = options
                 .iter()
                 .find(|o| o.get("kind").and_then(Value::as_str) == Some("allow_once"))
@@ -5916,16 +5916,19 @@ fn records_computer_permission_shape(harness: HarnessId) -> bool {
     matches!(harness, HarnessId::Grok | HarnessId::Devin)
 }
 
-fn is_zeron_computer_permission(params: &Value) -> bool {
+fn zeron_permission_tool(params: &Value) -> Option<&str> {
     let tool_call = &params["toolCall"];
     if tool_call["kind"].as_str() != Some("other") {
-        return false;
+        return None;
     }
     ["_toolName", "toolName", "tool_name"]
         .iter()
         .find_map(|key| tool_call["rawInput"][*key].as_str())
         .or_else(|| tool_call["title"].as_str())
-        .is_some_and(crate::is_zeron_computer_tool)
+}
+
+fn is_zeron_computer_permission(params: &Value) -> bool {
+    zeron_permission_tool(params).is_some_and(crate::is_zeron_computer_tool)
 }
 
 /// Where an agent that signs in from settings sends a signed-out run: the
@@ -8634,6 +8637,11 @@ mod tests {
                 "{tool_call}"
             );
         }
+        let report = permission(
+            json!({ "kind": "other", "rawInput": { "_toolName": "mcp__zeron__report_progress" } }),
+        );
+        assert!(zeron_permission_tool(&report).is_some_and(crate::is_zeron_report_tool));
+        assert!(!is_zeron_computer_permission(&report));
         assert!(records_computer_permission_shape(HarnessId::Grok));
         assert!(records_computer_permission_shape(HarnessId::Devin));
         for harness in [HarnessId::Hermes, HarnessId::Pi, HarnessId::Antigravity] {

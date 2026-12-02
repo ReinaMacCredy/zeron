@@ -75,7 +75,7 @@ pub enum Delegation {
 }
 
 const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child chats. Start a standalone chat (`create_thread`), or act on a chat that isn't your child (`peer: true`), only when the person asks or there is no other way.";
-const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, and don't message the other chat to report. Ask a question only if you can't go on.";
+const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, and don't message the other chat to report. If you have `report_progress`, it leaves that chat a short note while you work: at a milestone, not at every step, and with `wake: true` only when it must know before you finish. Ask a question only if you can't go on.";
 
 impl Delegation {
     pub fn env_value(self) -> Option<&'static str> {
@@ -114,6 +114,7 @@ pub struct ThreadTools {
     waits_on_background: bool,
     mission_lead: tokio::sync::OnceCell<bool>,
     bot_switches: tokio::sync::OnceCell<(bool, bool)>,
+    reports: tokio::sync::OnceCell<bool>,
     delegation: Delegation,
 }
 
@@ -155,6 +156,7 @@ pub fn tool_list() -> Value {
 }
 
 const WAIT_ON_BACKGROUND: &str = "wait_on_background";
+const REPORT_PROGRESS: &str = "report_progress";
 
 /// What a mission lead calls on every step, loaded up front instead of behind tool search.
 const MISSION_TOOLS: [&str; 8] = [
@@ -771,10 +773,13 @@ fn thread_tool_list() -> Value {
         resolve_findings,
         {
             "name": "task_status",
-            "description": "The work this chat delegated, newest first: each task's child chat, device, harness, status (queued, running, awaitingInput, completed, failed, cancelled), whether its device can be reached now (`unreachable`), `workState` (working, waiting_for_children, result_available) and `summary`, the final result or error. You don't need it to get results: they wake you. `task` (a taskId or the child's chatId) reads one, a review (review_changes) with its findings, or another chat's task without touching its wake.",
+            "description": "The work this chat delegated, newest first: each task's child chat, device, harness, status (queued, running, awaitingInput, completed, failed, cancelled), whether its device can be reached now (`unreachable`), `workState` (working, waiting_for_children, result_available) and `summary`, the final result or error. While one works: `activity`, the last thing it did, `activityAgeSec`, `quietForSec` when it has only been reasoning, and `report` with `reportAgeSec`, its own last note (report_progress). You don't need it to get results: they wake you. `taskId` (or the child's chatId) reads one, a review (review_changes) with its findings, or another chat's task without touching its wake.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "task": { "type": "string", "description": "One task's id. Omit for all, newest first." } },
+                "properties": {
+                    "taskId": { "type": "string", "description": "One task's taskId, or its child's chatId. Omit for all, newest first." },
+                    "task": { "type": "string", "description": "The same as taskId." }
+                },
                 "additionalProperties": false
             }
         },
@@ -783,8 +788,23 @@ fn thread_tool_list() -> Value {
             "description": "Take back a task this chat delegated: stops its child chat's turn, and its result no longer wakes you. Finished results stay readable.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "task": { "type": "string", "description": "The taskId (or the child's chatId)." } },
-                "required": ["task"],
+                "properties": {
+                    "taskId": { "type": "string", "description": "The taskId, or the child's chatId." },
+                    "task": { "type": "string", "description": "The same as taskId." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": REPORT_PROGRESS,
+            "description": "Leave the chat that delegated this task a short note on how it is going; a newer note replaces it. It is kept for that chat to read (in task_status, and beside your result) and wakes nobody. `wake: true` tells that chat now, at its next step or by waking it: only for something it must know before you finish, such as a finding that changes the task or a part it can already use. A task wakes it at most once in 10 minutes and 3 times in all; past that the note is only kept. Not for your result (that is your final reply) and not for a question (ask it).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": { "type": "string", "maxLength": 400 },
+                    "wake": { "type": "boolean", "description": "Default false." }
+                },
+                "required": ["note"],
                 "additionalProperties": false
             }
         }
@@ -809,6 +829,7 @@ impl ThreadTools {
                 .is_ok_and(|value| value == "1"),
             mission_lead: tokio::sync::OnceCell::new(),
             bot_switches: tokio::sync::OnceCell::new(),
+            reports: tokio::sync::OnceCell::new(),
             delegation: Delegation::from_env(),
         }
     }
@@ -924,6 +945,27 @@ impl ThreadTools {
             .await
     }
 
+    // Nothing pre-approves the tool on OpenCode, Pi or Muse: below full access an ask would block the child on its own report.
+    async fn reports(&self) -> bool {
+        self.delegation == Delegation::Child
+            && *self
+                .reports
+                .get_or_init(|| async {
+                    self.peers()
+                        .await
+                        .ok()
+                        .and_then(|(caller, _)| caller.config)
+                        .is_none_or(|config| {
+                            config.access == zeron_proto::AccessMode::FullAccess
+                                || !matches!(
+                                    config.harness,
+                                    HarnessId::Opencode | HarnessId::Pi | HarnessId::Muse
+                                )
+                        })
+                })
+                .await
+    }
+
     async fn tools(&self) -> Value {
         let disabled = self.disabled_tools().await;
         let mut tools = tool_list();
@@ -957,6 +999,11 @@ impl ThreadTools {
             }
         }
         if let Some(list) = tools.as_array_mut() {
+            let reports = self.reports().await;
+            list.retain(|tool| reports || tool["name"] != REPORT_PROGRESS);
+            if let Some(tool) = list.iter_mut().find(|tool| tool["name"] == REPORT_PROGRESS) {
+                tool["_meta"]["anthropic/alwaysLoad"] = json!(true);
+            }
             self.add_plugin_tools(list).await;
             let (memory, schedules) = self.bot_switches().await;
             list.retain(|tool| match tool["name"].as_str() {
@@ -1059,6 +1106,9 @@ impl ThreadTools {
             "review_changes" => self.review_changes(args).await,
             "resolve_findings" => self.resolve_findings(args).await,
             "task_status" => self.task_status(args).await,
+            REPORT_PROGRESS if self.delegation == Delegation::Child => {
+                self.report_progress(args).await
+            }
             "cancel_task" => self.cancel_task(args).await,
             WAIT_ON_BACKGROUND if self.waits_on_background => self.wait_on_background(args).await,
             plugins::CREATE_PLUGIN => self.create_plugin(args).await,
@@ -2408,7 +2458,17 @@ impl ThreadTools {
             )
             .await
         {
-            for key in ["workState", "summary", "findings", "next"] {
+            for key in [
+                "workState",
+                "summary",
+                "activity",
+                "activityAgeSec",
+                "quietForSec",
+                "report",
+                "reportAgeSec",
+                "findings",
+                "next",
+            ] {
                 if !fork[key].is_null() {
                     row[key] = fork[key].clone();
                 }
@@ -2465,6 +2525,18 @@ impl ThreadTools {
         Ok(json!({ "taskId": task.task.task_id, "chatId": child, "status": "cancelled" }))
     }
 
+    pub async fn report_progress(&self, args: &Value) -> Result<Value, String> {
+        let note = args["note"]
+            .as_str()
+            .filter(|note| !note.trim().is_empty())
+            .ok_or("note is required")?;
+        self.call_engine(
+            methods::REPORT_PROGRESS,
+            json!({ "chatId": self.chat_id, "note": note, "wake": args["wake"] == true }),
+        )
+        .await
+    }
+
     async fn manages(&self, thread_id: &str) -> Result<bool, String> {
         let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
         Ok(takeover["holder"] == self.chat_id && listed(&takeover, "managed", thread_id))
@@ -2491,7 +2563,7 @@ impl ThreadTools {
                 .or(caller.created_by_chat_id.as_deref())
                 == Some(chat.id.as_str())
             {
-                return Err("That chat delegated this work to you, and your final reply goes back to it by itself: put your result there and end your turn. Set peer: true only if it must hear something before you can finish.".into());
+                return Err("That chat delegated this work to you, and your final reply goes back to it by itself: put your result there and end your turn; report_progress leaves it a note meanwhile. Set peer: true only if it must hear something before you can finish.".into());
             }
         }
         Err(format!(
@@ -5068,7 +5140,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 57] = [
+    const THREAD_TOOLS: [&str; 58] = [
         "list_threads",
         "read_thread",
         "create_thread",
@@ -5104,6 +5176,7 @@ mod tests {
         "resolve_findings",
         "task_status",
         "cancel_task",
+        "report_progress",
         "create_plugin",
         "list_plugins",
         "plugin_status",

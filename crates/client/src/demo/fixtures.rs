@@ -1135,6 +1135,7 @@ pub(crate) fn seed(
                     finding_outcomes: Default::default(),
                     findings_handed: Default::default(),
                     findings_announced: Default::default(),
+                    progress: None,
                     route,
                 }),
             settle: demo.settle.map(|(settled, ago)| SidebarSettle {

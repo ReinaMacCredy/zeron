@@ -3006,7 +3006,7 @@ const COMPETING_BUNDLED_PLUGINS: [&str; 4] = [
 ];
 
 // Their destructiveHint makes Codex ask on every call, and Zeron refuses elicitations it does not route.
-const PREAPPROVED_ZERON_TOOLS: [&str; 1] = ["device"];
+const PREAPPROVED_ZERON_TOOLS: [&str; 2] = ["device", "report_progress"];
 // Driving a Dev bundle can click its Approve buttons, so only a Full chat skips the ask.
 const UI_DRIVE_TOOL: &str = "app_drive";
 
@@ -4275,6 +4275,7 @@ mod tests {
         };
         for params in [&on, &off, &auto, &full] {
             assert_eq!(approval(params, "device"), "approve");
+            assert_eq!(approval(params, "report_progress"), "approve");
         }
         for params in [&on, &off, &auto] {
             assert!(approval(params, "app_drive").is_null());

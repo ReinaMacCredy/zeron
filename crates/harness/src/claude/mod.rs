@@ -403,6 +403,10 @@ fn approval_question(
             "Claude wants to start implementing its plan. Allow it?",
         ));
     }
+    // A child's note to its parent: asking would block it on the report itself.
+    if crate::is_zeron_report_tool(tool) {
+        return None;
+    }
     let edit = EDIT_TOOLS.contains(&tool);
     let action = if edit {
         approval::Action::Edit
@@ -3098,6 +3102,8 @@ mod tests {
                 assert!(line.contains(r#""window_id":7"#), "{line}");
             }
         }
+        let line = answer("mcp__zeron__report_progress", AccessMode::Supervised, false).await;
+        assert!(line.contains(r#""behavior":"allow""#), "{line}");
         assert_eq!(asked.load(Ordering::SeqCst), 0);
         for (tool, computer_control) in [
             ("Bash", true),

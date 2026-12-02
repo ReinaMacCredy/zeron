@@ -1171,6 +1171,7 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         "task_cancel" => &["taskId"],
         "task_status" => &["taskId", "task"],
         "cancel_task" => &["task"],
+        "report_progress" => &["note"],
         _ => return None,
     };
     let mut kept: serde_json::Map<String, serde_json::Value> = keys
@@ -1917,6 +1918,11 @@ mod tests {
                 "cancel_task",
                 serde_json::json!({ "task": "t1", "reason": "secret" }),
                 serde_json::json!({ "task": "t1" }),
+            ),
+            (
+                "report_progress",
+                serde_json::json!({ "note": "halfway", "wake": true }),
+                serde_json::json!({ "note": "halfway" }),
             ),
         ] {
             let call = ToolCall::Mcp {

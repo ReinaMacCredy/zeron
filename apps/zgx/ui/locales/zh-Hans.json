@@ -1746,6 +1746,7 @@
       "line": {
         "turn": "{time} · {tools, plural, one {# tool call} other {# tool calls}} · {failed} failed",
         "background": "Its turn ended; still running: {what}",
+        "note": "Reported: {note}",
         "quiet": "Only reasoning: no tool call and no text for {n, plural, one {# minute} other {# minutes}}"
       },
       "started": {

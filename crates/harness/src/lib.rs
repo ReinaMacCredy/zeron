@@ -90,6 +90,13 @@ pub(crate) fn is_zeron_computer_tool(name: &str) -> bool {
         .is_some_and(is_computer_tool_name)
 }
 
+pub(crate) fn is_zeron_report_tool(name: &str) -> bool {
+    let name = name.trim();
+    name.strip_prefix("mcp__zeron__")
+        .or_else(|| name.strip_prefix("zeron_"))
+        == Some("report_progress")
+}
+
 pub(crate) fn question_options(
     q: &serde_json::Value,
 ) -> (Vec<String>, Vec<zeron_proto::UserInputOptionDetail>) {

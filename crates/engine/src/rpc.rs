@@ -239,6 +239,15 @@ struct CheckoutDiffParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ReportProgressParams {
+    chat_id: String,
+    note: String,
+    #[serde(default)]
+    wake: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TaskParams {
     chat_id: String,
     task_id: String,
@@ -6147,6 +6156,15 @@ impl RpcService for EngineRpc {
                     .hand_review_findings(&p.owner_chat_id, &p.task_id, p.ids, p.withdraw)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "handed": handed }))
+            }
+            methods::REPORT_PROGRESS => {
+                let p: ReportProgressParams = parse_params(params)?;
+                let report = self
+                    .doc_host
+                    .report_progress(&p.chat_id, &p.note, p.wake)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&report)
             }
             methods::TASK_WAKE_ALWAYS => {
                 let p: TaskParams = parse_params(params)?;
