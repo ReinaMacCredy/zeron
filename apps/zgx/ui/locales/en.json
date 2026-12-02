@@ -1943,7 +1943,7 @@
         "label": "What Zeron sends on its own",
         "description": "Requests Zeron and its agents make without you asking. Each stays on until you turn it off.",
         "count": "{on} of {total} on",
-        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
+        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send crash crashes error errors report reports",
         "usage_checks": {
           "label": "Check agent usage automatically",
           "description": "Asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns, with the logins your agents keep on this Mac. Off: only when you open the account picker."
@@ -1959,6 +1959,10 @@
         "agent_telemetry": {
           "label": "Let agents send their own telemetry",
           "description": "Off: every agent Zeron starts gets DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and DO_NOT_TRACK, and Codex has its analytics turned off. Claude Code and Codex honor these; another agent may still send its own. Applies as each agent starts."
+        },
+        "error_reports": {
+          "label": "Send crash and error reports",
+          "description": "When Zeron, its engine or the phone app crashes or hits an error, sends Zeron's server a report: what went wrong, where in the code, versions and recent screens, plus macOS's crash logs for this Zeron. Signed in, a report is linked to your Zeron account. Off: nothing is kept to send later, and reports waiting to go are deleted."
         }
       },
       "links_in": {

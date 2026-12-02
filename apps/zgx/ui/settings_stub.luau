@@ -132,7 +132,13 @@ local engine: { [string]: any } = {
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
-	GetPrivacySettings = { agentTelemetry = true, catalogs = true, usageChecks = true, updateChecks = true },
+	GetPrivacySettings = {
+		agentTelemetry = true,
+		catalogs = true,
+		errorReports = true,
+		usageChecks = true,
+		updateChecks = true,
+	},
 	-- (Settings → Compaction: the engine's defaults.)
 	GetCompactionSettings = {
 		enabled = true,

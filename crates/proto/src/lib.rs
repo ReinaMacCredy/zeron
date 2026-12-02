@@ -40,6 +40,7 @@ pub mod cloud;
 pub mod device_paths;
 pub mod device_tools;
 pub mod entities;
+pub mod error_reports;
 pub mod annotation;
 pub mod file_mentions;
 pub mod git_graph;

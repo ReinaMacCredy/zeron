@@ -8571,6 +8571,7 @@ dependencies = [
  "libmimalloc-sys",
  "mimalloc",
  "open",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

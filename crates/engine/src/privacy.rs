@@ -12,6 +12,8 @@ pub struct PrivacySettings {
     #[serde(default = "on")]
     pub catalogs: bool,
     #[serde(default = "on")]
+    pub error_reports: bool,
+    #[serde(default = "on")]
     pub usage_checks: bool,
     #[serde(default = "on")]
     pub update_checks: bool,
@@ -26,6 +28,7 @@ impl Default for PrivacySettings {
         Self {
             agent_telemetry: true,
             catalogs: true,
+            error_reports: true,
             usage_checks: true,
             update_checks: true,
         }
@@ -45,9 +48,23 @@ pub fn load(data_dir: &Path) -> PrivacySettings {
 
 pub fn save(data_dir: &Path, settings: &PrivacySettings) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
+    let was = load(data_dir);
     let tmp = data_dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(settings)?)?;
     std::fs::rename(&tmp, path(data_dir))?;
+    if !settings.error_reports {
+        zeron_proto::error_reports::clear_spool(data_dir);
+    } else if !was.error_reports {
+        let spool = data_dir.join("crash-reports");
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let _ = std::fs::create_dir_all(&spool);
+        let _ = std::fs::write(
+            spool.join(zeron_proto::error_reports::IPS_WATERMARK),
+            now.to_string(),
+        );
+    }
     apply(settings);
     Ok(())
 }
@@ -68,5 +85,21 @@ mod tests {
         let saved = load(dir.path());
         assert!(!saved.usage_checks);
         assert!(saved.agent_telemetry && saved.catalogs && saved.update_checks);
+        assert!(saved.error_reports);
+
+        let spool = dir.path().join("crash-reports");
+        std::fs::create_dir_all(&spool).unwrap();
+        std::fs::write(spool.join("engine-1.json"), b"{}").unwrap();
+        let off = PrivacySettings {
+            error_reports: false,
+            ..Default::default()
+        };
+        save(dir.path(), &off).unwrap();
+        assert!(!zeron_proto::error_reports::on(dir.path()));
+        assert!(!spool.join("engine-1.json").exists());
+        assert!(!spool.join(".ips-watermark").exists());
+        save(dir.path(), &PrivacySettings::default()).unwrap();
+        assert!(zeron_proto::error_reports::on(dir.path()));
+        assert!(spool.join(".ips-watermark").exists());
     }
 }

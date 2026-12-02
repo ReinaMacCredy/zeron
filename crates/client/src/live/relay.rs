@@ -567,6 +567,12 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                     .workspace
                     .put_settle_days(device_id, settings.settle_after_days);
             }
+            if let Ok(value) = client.call(methods::GET_PRIVACY_SETTINGS, json!({})).await
+                && let Some(inner) = weak.upgrade()
+            {
+                let on = value.get("errorReports").and_then(Value::as_bool) != Some(false);
+                crate::crash::learn_host(&inner.config.data_dir, device_id, on);
+            }
             client
                 .subscribe_checked(methods::WATCH_SESSIONS, json!({}))
                 .await
