@@ -70,7 +70,7 @@ mod remote_plugins;
 mod voice_chat;
 mod voice_remote;
 
-pub(crate) use tasks::mission_brief;
+pub(crate) use tasks::{bot_plan_brief, mission_brief};
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;

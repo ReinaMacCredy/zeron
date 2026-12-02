@@ -327,10 +327,18 @@ mod tests {
         .unwrap();
         let device = Some(core.device_id.as_str());
         core.workspace
-            .create_child_chat("c1", None, device, Some(config), None, None, None)
+            .create_child_chat("c1", None, device, Some(config.clone()), None, None, None)
             .unwrap();
         core.workspace
             .create_child_chat("plain", None, device, None, None, None, None)
+            .unwrap();
+        let delegation = serde_json::from_value(json!({
+            "delegatedByChatId": "c1", "depth": 1, "anchor": "a", "wake": "always",
+            "status": "running", "startedAt": "2026-12-02T00:00:00Z"
+        }))
+        .unwrap();
+        core.workspace
+            .create_delegated_chat("kid", None, device, Some(config), None, delegation)
             .unwrap();
         let agent = |chat: &str| Caller::Agent {
             chat: Some(chat.into()),
@@ -384,8 +392,19 @@ mod tests {
         assert!(told.contains("Scheduling your own chats is off"), "{told}");
         assert!(told.contains("Their instructions for you follow."), "{told}");
         assert!(told.ends_with("Keep the build green."), "{told}");
+        assert!(
+            told.contains("goes to a child chat with create_chat"),
+            "{told}"
+        );
+        assert!(told.contains("Write the plan with the plan tool"), "{told}");
         let bare = core.sessions.instructions_for("c1");
         assert!(bare.ends_with("They have written no instructions for you yet."), "{bare}");
+        let kid = core.sessions.instructions_for("kid");
+        assert!(kid.contains("a Bot in Zeron"), "{kid}");
+        assert!(
+            !kid.contains("goes to a child chat with create_chat"),
+            "a Bot's delegated child does the work itself: {kid}"
+        );
         assert_eq!(core.sessions.instructions_for("no-such-chat"), "");
         core.sessions.shutdown().await;
     }

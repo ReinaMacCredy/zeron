@@ -56,6 +56,16 @@ A Bot's chat is an ordinary chat. It opens in a tab that carries the Bot's avata
 
 Each turn, Zeron tells the Bot's chat its name, that it is a Bot, whether Memory and Schedules are on for it, and your instructions. Ask it who it is and it answers as that Bot, even when you wrote no instructions.
 
+## How a Bot works
+
+A Bot's chat is where you talk to it, so the Bot keeps that chat free. It answers, decides and does small things itself. A job that takes real work, such as changing code, research, an audit or going through long files or media, it hands to a child chat, on the agent and model you name, or else the one whose [model note](zeron://docs/routing) fits the job. It tells you in a line what it handed over and to which model, and you can keep talking to it while the child works.
+
+When the child finishes, the Bot checks the result and reports in its own words: what landed and where, which chat did it, what it checked itself and what nobody has confirmed yet, and what it does next.
+
+Work with several parts it runs like a [Mission](zeron://docs/mission): it writes a plan, runs each step on its own thread, and marks the steps as they finish, so the plan shows what is left.
+
+Your **Instructions** come first. Write that the Bot should do the work itself and it does. A Bot with the delegation tools turned off also works in its own chat, and so does a child chat a Bot started.
+
 ## Schedules
 
 With **Schedules** on, the Bot's page has a **Schedules** card. Click **+** and fill in the **Prompt**, the **Time (HH:MM)** and the **Days**; with no day picked it runs every day. At that time Zeron opens a new chat under the Bot and sends the prompt. It runs with no window open, as long as Zeron's engine is running on this Mac.

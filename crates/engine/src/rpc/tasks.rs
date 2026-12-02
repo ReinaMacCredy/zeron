@@ -102,7 +102,21 @@ pub(crate) fn mission_brief(mission: zeron_proto::ChatMission) -> String {
     lead_brief(None, lead, false)
 }
 
-fn lead_brief(task_id: Option<&str>, lead: Lead, reads: bool) -> String {
+pub(crate) fn bot_plan_brief() -> String {
+    let lead = Lead {
+        approve_plan: false,
+        same_agents: false,
+        plan_doc: false,
+        attach: false,
+        size: PlanSize::Unlimited,
+    };
+    format!(
+        "Work with several parts you lead as a mission, so its plan keeps track of every part for you. Break it into steps and run each step on its own thread.\n\n{}",
+        lead_steps(None, lead, false)
+    )
+}
+
+fn lead_steps(task_id: Option<&str>, lead: Lead, reads: bool) -> String {
     let mut lines = vec![if lead.plan_doc {
         "Write the plan with the plan tool: action \"write\", overview, steps [{title, notes, role, target}]. The overview is the goal, the approach, and how you will check the result. Each step's notes are its spec: what it builds, where, and how to tell it is done. Keep each step small enough for one agent."
     } else {
@@ -153,21 +167,19 @@ fn lead_brief(task_id: Option<&str>, lead: Lead, reads: bool) -> String {
         .enumerate()
         .map(|(n, line)| format!("{}. {line}", n + 1))
         .collect();
+    steps.join("\n")
+}
+
+fn lead_brief(task_id: Option<&str>, lead: Lead, reads: bool) -> String {
+    let steps = lead_steps(task_id, lead, reads);
     let intro = if lead.attach {
         "This task is a plan for the work this chat is already doing. Break that work into steps; do a step yourself or run it on a thread."
     } else {
         "Break it into steps and run each step on its own thread."
     };
     match task_id {
-        Some(task_id) => format!(
-            "You lead this task (task id {task_id}). {intro}\n\n{}",
-            steps.join("\n")
-        ),
-        None => format!(
-            "{}\n\n{}",
-            zeron_proto::MISSION_BRIEF_OPENING,
-            steps.join("\n")
-        ),
+        Some(task_id) => format!("You lead this task (task id {task_id}). {intro}\n\n{steps}"),
+        None => format!("{}\n\n{steps}", zeron_proto::MISSION_BRIEF_OPENING),
     }
 }
 
