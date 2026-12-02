@@ -52,7 +52,7 @@ pub(super) struct Calling {
 }
 
 /// The `Title (short-id)` label a header names a chat by.
-fn label(chat: Option<&Chat>, id: &str) -> String {
+pub(super) fn label(chat: Option<&Chat>, id: &str) -> String {
     let short: String = id.chars().take(8).collect();
     match chat.and_then(|c| c.title.as_deref()).map(str::trim).filter(|t| !t.is_empty()) {
         Some(title) => format!("{title} ({short})"),

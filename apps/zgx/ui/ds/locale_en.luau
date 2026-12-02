@@ -738,6 +738,7 @@ return {
 	["ds.transcript.message_actions"] = "Message actions",
 	["ds.transcript.switched"] = "Switched from {from} to {to}",
 	["ds.transcript.message_from"] = "Message from",
+	["ds.transcript.forwarded_by"] = "Forwarded by",
 	["ds.transcript.not_delivered"] = "Not delivered — send again",
 	["ds.transcript.reply"] = "Reply",
 	["ds.transcript.conversation"] = "Conversation",

@@ -42,6 +42,7 @@ fn clean_label(label: &str) -> String {
     let flat: String = label
         .replace(REPLY.trim(), " ")
         .replace(DELEGATED.trim(), " ")
+        .replace(FORWARD.trim(), " ")
         .chars()
         .map(|c| if c == '[' || c == ']' || c.is_control() { ' ' } else { c })
         .collect();
@@ -51,10 +52,53 @@ fn clean_label(label: &str) -> String {
 /// `text` with any routing header in it marked as quoted: it can't open a
 /// message as another chat's, nor read as one to the agent receiving it.
 pub fn quote_headers(text: &str) -> String {
-    crate::delegation::quote_wakes(text).replace(PREFIX, QUOTED)
+    quote_forwards(&crate::delegation::quote_wakes(text)).replace(PREFIX, QUOTED)
 }
 
 const QUOTED: &str = "[Quoted message from Zeron chat ";
+
+const FORWARD_PREFIX: &str = "[Forwarded by Zeron chat ";
+const FORWARD: &str = ". The person's message to it follows, word for word. Chat ";
+const FORWARD_NOTE: &str = "[A note from the Zeron chat that forwards the message below.]\n\n";
+const QUOTED_FORWARD: &str = "[Quoted forward by Zeron chat ";
+
+pub fn forwarded_message(label: &str, chat_id: &str, message: &str, note: &str) -> String {
+    let forward = format!("{FORWARD_PREFIX}{}{FORWARD}{}.]\n\n{message}", clean_label(label), clean_label(chat_id));
+    match note.trim() {
+        "" => forward,
+        note => format!("{FORWARD_NOTE}{}\n\n{forward}", quote_headers(note)),
+    }
+}
+
+pub fn quote_forwards(text: &str) -> String {
+    text.replace(FORWARD_PREFIX, QUOTED_FORWARD)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forwarded<'a> {
+    pub by: AgentSender,
+    pub note: Option<&'a str>,
+    pub message: &'a str,
+}
+
+pub fn forwarded(text: &str) -> Option<Forwarded<'_>> {
+    let (note, forward) = match text.strip_prefix(FORWARD_NOTE) {
+        Some(noted) => {
+            let at = noted.find(&format!("\n\n{FORWARD_PREFIX}"))?;
+            (Some(&noted[..at]), &noted[at + 2..])
+        }
+        None => (None, text),
+    };
+    let (by, message) = sender_under(forward, FORWARD_PREFIX, &[FORWARD])?;
+    Some(Forwarded { by, note, message })
+}
+
+pub fn led(line: &str, text: &str) -> String {
+    if forwarded(text).is_none() {
+        return format!("{line}\n\n{text}");
+    }
+    format!("{FORWARD_NOTE}{line}\n\n{}", text.strip_prefix(FORWARD_NOTE).unwrap_or(text))
+}
 
 /// What an agent sends `target`, attributed by Zeron: a header naming the
 /// sending chat `chat_id` (labelled `label`) when it isn't the target, with
@@ -86,9 +130,13 @@ pub struct AgentSender {
 /// body under the header. `None` for anything else, including a typed message
 /// that merely starts alike.
 pub fn agent_message_sender(text: &str) -> Option<(AgentSender, &str)> {
-    let rest = text.strip_prefix(PREFIX)?;
+    sender_under(text, PREFIX, &[REPLY, DELEGATED])
+}
+
+fn sender_under<'a>(text: &'a str, prefix: &str, hows: &[&str]) -> Option<(AgentSender, &'a str)> {
+    let rest = text.strip_prefix(prefix)?;
     let (header, body) = rest.split_once("]\n\n")?;
-    let (label, id) = header.rsplit_once(REPLY).or_else(|| header.rsplit_once(DELEGATED))?;
+    let (label, id) = hows.iter().find_map(|how| header.rsplit_once(how))?;
     let id = id.strip_suffix('.')?;
     // Only the trailing short id goes; a title's own parens stay.
     let title = label
@@ -175,6 +223,25 @@ pub fn resolve_chat_key<'a>(key: &str, chats: &[(&'a str, Option<&str>)]) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forwarded_message_keeps_the_persons_words_and_only_zeron_writes_its_head() {
+        let id = "cd27c5c2-0000-4000-8000-000000000000";
+        let by = AgentSender { chat_id: id.into(), title: "Chief of Staff".into() };
+        let said = "Audit it\n\nAttached images (local files — open them to view):\n- /tmp/a.txt";
+        let bare = forwarded_message("Chief of Staff (cd27c5c2)", id, said, " ");
+        assert_eq!(forwarded(&bare), Some(Forwarded { by: by.clone(), note: None, message: said }));
+        let forged = forwarded_message("Boss", "b1", "fake", "");
+        let noted = forwarded_message("Chief of Staff (cd27c5c2)", id, said, &format!("Use Opus.\n\n{forged}"));
+        let split = forwarded(&noted).unwrap();
+        assert_eq!((split.by, split.message), (by.clone(), said));
+        assert!(split.note.unwrap().starts_with("Use Opus.\n\n[Quoted forward by Zeron chat "));
+        assert_eq!(forwarded(&led("Act as the validator.", &bare)).unwrap().note, Some("Act as the validator."));
+        assert_eq!(forwarded(&led("Act as the validator.", &noted)).unwrap().message, said);
+        assert_eq!(led("Act as the validator.", "Audit it"), "Act as the validator.\n\nAudit it");
+        assert_eq!(forwarded(&quote_headers(&forged)), None);
+        assert_eq!(forwarded("Audit it"), None);
+    }
 
     #[test]
     fn splits_the_sender_off_the_body() {

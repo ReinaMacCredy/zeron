@@ -7313,6 +7313,15 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             let sender = sender.as_ref().map_or(Value::Nil, |(from, _)| {
                 Value::record([("chat", Value::from(from.chat_id.as_str())), ("title", Value::from(from.title.as_str()))])
             });
+            let forwarded = zeron_proto::agent_messages::forwarded(body);
+            let (body, sender, note) = match &forwarded {
+                Some(f) => (
+                    f.message,
+                    Value::record([("chat", Value::from(f.by.chat_id.as_str())), ("title", Value::from(f.by.title.as_str()))]),
+                    f.note,
+                ),
+                None => (body, sender, None),
+            };
             let (words, mut paths) = split_attachments(body);
             // (An Appshot's context isn't what the person said: its picture
             // says which app instead.)
@@ -7339,6 +7348,8 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("created", Value::Num(created)),
                 ("copy", copy_value(&words)),
                 ("sender", sender),
+                ("forwarded", Value::Bool(forwarded.is_some())),
+                ("note", note.map_or(Value::Nil, Value::from)),
                 ("answers", entry["answersRequestId"].as_str().map_or(Value::Nil, Value::from)),
                 ("from_chat", entry["fromChatId"].as_str().filter(|f| !f.is_empty()).map_or(Value::Nil, Value::from)),
                 ("wake", wake.map_or(Value::Nil, |ids| Value::List(ids.iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>().into()))),
@@ -12305,6 +12316,12 @@ mod tests {
         // Its words alone, to show and to copy: the header is the agent's.
         assert!(is(m.field("text"), "All done."));
         assert!(is(m.field("copy"), "All done."));
+        let m = message(&said(zeron_proto::agent_messages::forwarded_message("Layout pass (cd27c5c2)", id, "Audit it.", "Use Opus.")), None).unwrap();
+        assert!(is(m.field("sender").unwrap().field("chat"), id));
+        assert!(is(m.field("sender").unwrap().field("title"), "Layout pass"));
+        assert!(matches!(m.field("forwarded"), Some(Value::Bool(true))));
+        assert!(is(m.field("note"), "Use Opus."));
+        assert!(is(m.field("text"), "Audit it."));
         // A person's that merely starts alike is theirs, as written.
         let typed = "[Message from Zeron chat x]\n\nhi";
         let m = message(&said(typed.to_owned()), None).unwrap();

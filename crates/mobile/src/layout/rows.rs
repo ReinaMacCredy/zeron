@@ -968,8 +968,12 @@ impl RowBuilder {
         // An agent's message: its sender rides over the bubble, and only the
         // body under the routing header goes in it.
         let (sender, content) = match zeron_proto::agent_messages::agent_message_sender(content) {
-            Some((sender, body)) => (Some(sender_caption(ctx, &sender, workspace)), body),
+            Some((sender, body)) => (Some(sender_caption(ctx, "Message from", &sender, workspace)), body),
             None => (None, content),
+        };
+        let (sender, content) = match zeron_proto::agent_messages::forwarded(content) {
+            Some(forward) => (Some(sender_caption(ctx, "Forwarded by", &forward.by, workspace)), forward.message),
+            None => (sender, content),
         };
         // Shared parser: strips the image trailer *and* hidden Appshot context.
         let mut parsed = zeron_client::attachments::parse_user_message(content);
@@ -1437,9 +1441,9 @@ fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, 
 /// `Message from [mark] Chat`, the desktop's caption over an agent-sent
 /// bubble: the sending chat's provider mark (a chat glyph when unknown) and
 /// title, which opens that chat when the workspace lists it.
-fn sender_caption(ctx: &mut Ctx, sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> PText {
+fn sender_caption(ctx: &mut Ctx, lead: &str, sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> PText {
     let (title, harness, known) = sender_chat(sender, workspace);
-    chat_caption(ctx, "Message from", &title, harness.as_deref(), known.then_some(sender.chat_id.as_str()))
+    chat_caption(ctx, lead, &title, harness.as_deref(), known.then_some(sender.chat_id.as_str()))
 }
 
 /// `{lead} [mark] Chat`: a muted one-line caption over a message between

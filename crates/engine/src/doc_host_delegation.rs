@@ -18,6 +18,8 @@ pub struct DelegateTaskParams {
     pub owner_chat_id: String,
     pub task: String,
     #[serde(default)]
+    pub forward: bool,
+    #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub role: Option<String>,
@@ -1426,9 +1428,9 @@ impl DocHost {
         workspace.rename_chat(chat_id, title)?;
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
-            Some(role) => format!(
-                "Act as the {} sub-agent for this task.\n\n{task}",
-                role.name()
+            Some(role) => zeron_proto::agent_messages::led(
+                &format!("Act as the {} sub-agent for this task.", role.name()),
+                task,
             ),
         };
         let (prompt, attachments) = images_here(&prompt, images);

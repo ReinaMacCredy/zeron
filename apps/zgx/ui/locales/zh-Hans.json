@@ -911,6 +911,7 @@
       "message_actions": "消息操作",
       "switched": "已从 {from} 切换到 {to}",
       "message_from": "消息来自",
+      "forwarded_by": "转发自",
       "not_delivered": "未送达——重新发送",
       "reply": "回复",
       "conversation": "对话",

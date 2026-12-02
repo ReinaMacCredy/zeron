@@ -256,7 +256,8 @@ fn thread_tool_list() -> Value {
     let chat_request = json!({
         "type": "object",
         "properties": {
-            "prompt": { "type": "string", "description": "The whole task: the child starts without this chat's history." },
+            "prompt": { "type": "string", "description": "The whole task: the child starts without this chat's history. With forward: only what you add to the person's message, or left out." },
+            "forward": { "type": "boolean", "description": "Send the child the person's last message in this chat as its task, word for word with its attached files, marked as forwarded by this chat. For a child on this device." },
             "kind": { "type": "string", "enum": ["subagent", "chat"], "description": "subagent (default): a child of this chat. chat: a standalone top-level chat, as create_thread opens; only when the person asks for one." },
             "title": { "type": "string", "maxLength": 512 },
             "harness": { "type": "string", "description": "Such as claude-code or codex; default this chat's." },
@@ -285,7 +286,6 @@ fn thread_tool_list() -> Value {
             "clientRequestId": { "type": "string", "maxLength": 256, "description": "Idempotency key: a retry returns the original task." },
             "quotaChoice": { "type": "string", "enum": ["native", "fallback", "wait"], "description": "Only after a quota_exhausted error, with the person's answer: your native sub-agent, the next fallback harness, or wait for the reset." }
         },
-        "required": ["prompt"],
         "additionalProperties": false
     });
     json!([
@@ -740,7 +740,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "create_chat",
-            "description": "Delegate work to a child of this chat (kind subagent, the default) on any installed harness and model (orchestrator_capabilities), on this device or another of the person's (`device`). Put the whole task in `prompt`. It runs in the background: this returns a taskId and chatId at once, you carry on or end your turn, your chat then reads as waiting, and Zeron wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats. Harness, model, reasoning and access mode inherit unless `profile`, `target` or `harness`/`model`/`reasoning` set them; a `role` with none of them runs on its Settings > Routing route, and `access` only narrows. `stepId` runs that step of this chat's plan. `project` and `cwd` start it in another project or folder.",
+            "description": "Delegate work to a child of this chat (kind subagent, the default) on any installed harness and model (orchestrator_capabilities), on this device or another of the person's (`device`). Put the whole task in `prompt`, or pass `forward: true` when the person's last message is the task: the child gets it as they wrote it, files included, and `prompt` is then only your note. It runs in the background: this returns a taskId and chatId at once, you carry on or end your turn, your chat then reads as waiting, and Zeron wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats. Harness, model, reasoning and access mode inherit unless `profile`, `target` or `harness`/`model`/`reasoning` set them; a `role` with none of them runs on its Settings > Routing route, and `access` only narrows. `stepId` runs that step of this chat's plan. `project` and `cwd` start it in another project or folder.",
             "inputSchema": chat_request.clone()
         },
         {
@@ -1827,10 +1827,12 @@ impl ThreadTools {
             Some("chat") => return self.create_standalone(args).await,
             Some(other) => return Err(format!("kind is subagent or chat, not {other}")),
         }
-        let prompt = args["prompt"]
-            .as_str()
-            .filter(|t| !t.trim().is_empty())
-            .ok_or("prompt is required")?;
+        let forward = args["forward"].as_bool().unwrap_or(false);
+        let prompt = match args["prompt"].as_str().filter(|t| !t.trim().is_empty()) {
+            Some(prompt) => prompt,
+            None if forward => "",
+            None => return Err("prompt is required".into()),
+        };
         let wait = match args["mode"].as_str() {
             None | Some("async") => false,
             Some("wait") => true,
@@ -1844,6 +1846,9 @@ impl ThreadTools {
         let (caller, _) = self.peers().await?;
         let target = request_target(args);
         if let Some(device) = self.other_device(&caller, args["device"].as_str()).await? {
+            if forward {
+                return Err("forward sends the person's message to a child on this device: drop device, or write the task in prompt".into());
+            }
             let started = self
                 .create_remote_chat(
                     &caller,
@@ -1873,6 +1878,7 @@ impl ThreadTools {
         }
         run["ownerChatId"] = json!(self.chat_id);
         run["task"] = json!(prompt);
+        run["forward"] = json!(forward);
         run["title"] = json!(args["title"].as_str());
         run["role"] = json!(args["role"].as_str());
         run["stepId"] = json!(args["stepId"].as_str().filter(|id| !id.is_empty()));
@@ -1927,6 +1933,7 @@ impl ThreadTools {
     async fn create_standalone(&self, args: &Value) -> Result<Value, String> {
         if let Some(key) = [
             "device",
+            "forward",
             "target",
             "role",
             "stepId",

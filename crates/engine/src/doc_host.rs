@@ -5081,6 +5081,25 @@ impl DocHost {
         }
     }
 
+    pub fn last_person_message(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
+        Ok(self
+            .open(chat_id)?
+            .doc
+            .read_entries()?
+            .into_iter()
+            .rev()
+            .filter(|entry| {
+                entry.role == MessageRole::User
+                    && entry.from_chat_id.is_none()
+                    && entry.answers_request_id.is_none()
+                    && !entry.fork_import
+            })
+            .map(|entry| crate::sessions::entry_text(&entry))
+            .find(|said| {
+                ![zeron_proto::RESUME_PROMPT, zeron_proto::PLAN_APPROVED_PROMPT].contains(&said.as_str())
+            }))
+    }
+
     pub fn last_user_entry(&self, chat_id: &str) -> Result<Option<String>, EngineError> {
         Ok(self
             .open(chat_id)?

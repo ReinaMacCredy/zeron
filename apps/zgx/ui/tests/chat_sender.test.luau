@@ -22,6 +22,15 @@ test("a message from a chat that isn't listed names it as it was sent, and opens
 	expect(app:has('role:button ~"Gone chat"')).to_be(false)
 end)
 
+test("their own message another chat forwarded says who forwarded it, over that chat's note", function()
+	local app = open()
+	local tree = app:tree("#transcript")
+	expect(tree).to_contain("Forwarded by")
+	expect(tree).to_contain("Use the audit checklist.")
+	expect(tree).to_contain("Audit the release.")
+	expect(app:has('role:button "Forwarded by Short chat"')).to_be(true)
+end)
+
 test("no routing header in what shows", function()
 	local app = open()
 	local tree = app:tree("#transcript")

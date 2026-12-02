@@ -557,7 +557,7 @@ local function MessageRail(props: Props): Node
 				ui.row {
 					id = `message-rail-from-{id}`,
 					shrink = 0,
-					tooltip = locale.s("ds.transcript.message_from") .. " " .. (if c then c.title else from.title),
+					tooltip = locale.s(if m.forwarded then "ds.transcript.forwarded_by" else "ds.transcript.message_from") .. " " .. (if c then c.title else from.title),
 					if c and c.mark then Mark { name = c.mark, size = 14, bare = true } else Icon { name = "chat-round-line", size = 14 },
 				},
 				ui.column { grow = 1, min_w = 0, prompt },
