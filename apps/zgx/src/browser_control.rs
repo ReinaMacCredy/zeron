@@ -1,0 +1,708 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::task::{Poll, Waker};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+use zeron_proto::computer::{
+    CuaContent, CuaToolResult, ZeronBrowserHostKind, ZeronBrowserHostRequest,
+};
+use zgx_script::{ScriptHost, Shared, Value};
+
+use crate::engine::{
+    self,
+    rpc::{Rpc, Watch},
+};
+use crate::plugins::{json_value, value_json};
+
+const RETRY_MIN: Duration = Duration::from_millis(500);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+const PROBE_WAIT: Duration = Duration::from_millis(1500);
+const EXEC_WAIT: Duration = Duration::from_secs(20);
+const MAX_TEXT: usize = 16384;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    action: Action,
+    tab_id: Option<String>,
+    control_token: Option<String>,
+    url: Option<String>,
+    #[serde(rename = "ref")]
+    element: Option<String>,
+    text: Option<String>,
+    script: Option<String>,
+    delta_y: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    List,
+    Open,
+    State,
+    Navigate,
+    Click,
+    Type,
+    Scroll,
+    Screenshot,
+    Evaluate,
+    Diagnostics,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Open => "open",
+            Self::State => "state",
+            Self::Navigate => "navigate",
+            Self::Click => "click",
+            Self::Type => "type",
+            Self::Scroll => "scroll",
+            Self::Screenshot => "screenshot",
+            Self::Evaluate => "evaluate",
+            Self::Diagnostics => "diagnostics",
+        }
+    }
+}
+
+impl Request {
+    fn validate(&self) -> Result<(), String> {
+        if self.text.as_ref().is_some_and(|s| s.len() > MAX_TEXT)
+            || self.script.as_ref().is_some_and(|s| s.len() > MAX_TEXT)
+            || self
+                .delta_y
+                .is_some_and(|n| !n.is_finite() || n.abs() > 4096.0)
+        {
+            return Err("Browser input exceeds its bounds.".into());
+        }
+        Ok(())
+    }
+}
+
+struct Control {
+    id: String,
+    token: String,
+    paused: bool,
+    used: bool,
+    chat: String,
+    window: usize,
+    tab: String,
+}
+
+impl Control {
+    fn new(chat: &str, window: usize, tab: &str) -> Self {
+        Self {
+            id: random_id(),
+            token: random_id(),
+            paused: false,
+            used: false,
+            chat: chat.to_owned(),
+            window,
+            tab: tab.to_owned(),
+        }
+    }
+
+    fn revoke(&mut self) {
+        self.paused = true;
+        self.token = random_id();
+    }
+
+    fn resume(&mut self) {
+        self.paused = false;
+        self.token = random_id();
+    }
+
+    fn release(&mut self) {
+        self.used = false;
+        self.token = random_id();
+    }
+
+    fn check(&self, token: Option<&str>) -> Result<(), String> {
+        if self.paused {
+            return Err(
+                "The user took over this tab. Only the user can resume agent control.".into(),
+            );
+        }
+        if token != Some(self.token.as_str()) {
+            return Err("Stale or missing control_token; list this task's tabs again.".into());
+        }
+        Ok(())
+    }
+
+    fn describe(&self, tab: &Json) -> Json {
+        json!({
+            "tab_id": self.id,
+            "control_token": (!self.paused).then_some(&self.token),
+            "url": tab["url"],
+            "title": tab["title"],
+            "loading": tab["loading"].as_bool().unwrap_or(false),
+            "selected": tab["selected"].as_bool().unwrap_or(false),
+            "paused": self.paused,
+        })
+    }
+}
+
+fn random_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    thread_local! {
+        static COUNT: Cell<u64> = const { Cell::new(0) };
+    }
+    let n = COUNT.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    let half = |salt: u64| {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(n);
+        h.write_u64(salt);
+        h.finish()
+    };
+    format!("{:016x}{:016x}", half(1), half(2))
+}
+
+struct Asked {
+    windows: Vec<usize>,
+    taken: Vec<usize>,
+    answers: Vec<(usize, Json)>,
+    expired: bool,
+    waker: Option<Waker>,
+}
+
+#[derive(Default)]
+struct Pane {
+    windows: RefCell<Vec<Shared>>,
+    ready: RefCell<Vec<usize>>,
+    controls: RefCell<Vec<Control>>,
+    queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest)>>,
+    busy: Cell<bool>,
+    seq: Cell<u64>,
+    asked: RefCell<HashMap<u64, Asked>>,
+    watch: RefCell<Option<Watch>>,
+    listening: Cell<bool>,
+}
+
+thread_local! {
+    static PANE: Rc<Pane> = Rc::new(Pane::default());
+}
+
+pub fn install(host: &ScriptHost) {
+    let pane = PANE.with(Rc::clone);
+    let window = {
+        let mut windows = pane.windows.borrow_mut();
+        windows.push(host.shared("browser_control", Value::Nil));
+        windows.len() - 1
+    };
+    if !pane.listening.replace(true) {
+        engine::get().on_connect(|rpc| watch(rpc, RETRY_MIN));
+    }
+    let me = pane.clone();
+    host.action("browser_control.ready", move |_| {
+        let mut ready = me.ready.borrow_mut();
+        if !ready.contains(&window) {
+            ready.push(window);
+        }
+    });
+    let me = pane.clone();
+    host.function("browser_control.take", move |arg| {
+        let seq = match arg {
+            Value::Num(n) if n >= 0. => n as u64,
+            _ => return Value::Bool(false),
+        };
+        Value::Bool(me.take(window, seq))
+    });
+    let me = pane.clone();
+    host.action("browser_control.answer", move |arg| {
+        let answer = value_json(&arg);
+        if let Some(seq) = answer["seq"].as_u64() {
+            me.answer(seq, window, answer);
+        }
+    });
+    let me = pane.clone();
+    host.action("browser_control.person", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        for control in me.controls.borrow_mut().iter_mut() {
+            if control.window == window && control.tab == tab && control.used {
+                control.revoke();
+            }
+        }
+    });
+    let me = pane.clone();
+    host.action("browser_control.resume", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        for control in me.controls.borrow_mut().iter_mut() {
+            if control.window == window && control.tab == tab && control.paused {
+                control.resume();
+            }
+        }
+    });
+}
+
+fn watch(rpc: &Rpc, backoff: Duration) {
+    let (heard, again) = (rpc.clone(), rpc.clone());
+    let watch = rpc.watch_ending(
+        "WatchZeronBrowserHost",
+        json!({}),
+        move |item| {
+            if let Ok(request) = serde_json::from_value::<ZeronBrowserHostRequest>(item) {
+                PANE.with(|pane| pane.heard(heard.clone(), request));
+            }
+        },
+        move |why| {
+            if why == "closed" || why.starts_with("unknown method") {
+                return;
+            }
+            eprintln!("zeron-zgx: browser pane host: {why}");
+            engine::get().spawn(async move {
+                zgx::timer::sleep(backoff).await;
+                if !again.is_closed() && engine::get().current().is_some_and(|rpc| rpc.same(&again))
+                {
+                    watch(&again, (backoff * 2).min(RETRY_MAX));
+                }
+            });
+        },
+    );
+    PANE.with(|pane| *pane.watch.borrow_mut() = Some(watch));
+}
+
+impl Pane {
+    fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest) {
+        match request.kind {
+            ZeronBrowserHostKind::Revoke => self.each_of(&request.chat_id, |c| {
+                if c.used {
+                    c.revoke();
+                }
+            }),
+            ZeronBrowserHostKind::Release => self.each_of(&request.chat_id, Control::release),
+            ZeronBrowserHostKind::Call => {
+                self.queue.borrow_mut().push_back((rpc, request));
+                if self.busy.replace(true) {
+                    return;
+                }
+                let me = self.clone();
+                engine::get().spawn(async move {
+                    loop {
+                        let next = me.queue.borrow_mut().pop_front();
+                        let Some((rpc, request)) = next else {
+                            break;
+                        };
+                        let result = me.serve(&request).await;
+                        drop(rpc.call(
+                            "RespondZeronBrowser",
+                            json!({ "id": request.id, "result": result }),
+                        ));
+                    }
+                    me.busy.set(false);
+                });
+            }
+        }
+    }
+
+    fn each_of(&self, chat: &str, mut change: impl FnMut(&mut Control)) {
+        for control in self.controls.borrow_mut().iter_mut() {
+            if control.chat == chat {
+                change(control);
+            }
+        }
+    }
+
+    fn take(&self, window: usize, seq: u64) -> bool {
+        let mut asked = self.asked.borrow_mut();
+        let Some(asked) = asked.get_mut(&seq) else {
+            return false;
+        };
+        if asked.expired || !asked.windows.contains(&window) || asked.taken.contains(&window) {
+            return false;
+        }
+        asked.taken.push(window);
+        true
+    }
+
+    fn answer(&self, seq: u64, window: usize, answer: Json) {
+        let mut asked = self.asked.borrow_mut();
+        let Some(asked) = asked.get_mut(&seq) else {
+            return;
+        };
+        if !asked.taken.contains(&window) || asked.answers.iter().any(|(w, _)| *w == window) {
+            return;
+        }
+        asked.answers.push((window, answer));
+        if asked.answers.len() == asked.windows.len()
+            && let Some(waker) = asked.waker.take()
+        {
+            waker.wake();
+        }
+    }
+
+    async fn ask(
+        self: &Rc<Self>,
+        windows: Vec<usize>,
+        message: Json,
+        wait: Duration,
+    ) -> Vec<(usize, Json)> {
+        let seq = self.seq.get() + 1;
+        self.seq.set(seq);
+        self.asked.borrow_mut().insert(
+            seq,
+            Asked {
+                windows: windows.clone(),
+                taken: Vec::new(),
+                answers: Vec::new(),
+                expired: false,
+                waker: None,
+            },
+        );
+        let mut message = message;
+        message["seq"] = json!(seq);
+        let shown = json_value(&message);
+        for &window in &windows {
+            if let Some(shared) = self.windows.borrow().get(window) {
+                shared.set(shown.clone());
+            }
+        }
+        let me = self.clone();
+        engine::get().spawn(async move {
+            zgx::timer::sleep(wait).await;
+            if let Some(asked) = me.asked.borrow_mut().get_mut(&seq) {
+                asked.expired = true;
+                if let Some(waker) = asked.waker.take() {
+                    waker.wake();
+                }
+            }
+        });
+        let me = self.clone();
+        std::future::poll_fn(move |cx| {
+            let mut all = me.asked.borrow_mut();
+            let Some(asked) = all.get_mut(&seq) else {
+                return Poll::Ready(Vec::new());
+            };
+            if asked.expired || asked.answers.len() == asked.windows.len() {
+                let done = all.remove(&seq).map(|a| a.answers).unwrap_or_default();
+                drop(all);
+                for &window in &windows {
+                    if let Some(shared) = me.windows.borrow().get(window) {
+                        shared.set(Value::Nil);
+                    }
+                }
+                return Poll::Ready(done);
+            }
+            asked.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+
+    async fn serve(self: &Rc<Self>, call: &ZeronBrowserHostRequest) -> CuaToolResult {
+        match self.dispatch(call).await {
+            Ok(value) => success(value),
+            Err(error) => failure(&error),
+        }
+    }
+
+    async fn dispatch(self: &Rc<Self>, call: &ZeronBrowserHostRequest) -> Result<Json, String> {
+        let request: Request = serde_json::from_value(call.args.clone())
+            .map_err(|error| format!("Invalid browser request: {error}"))?;
+        request.validate()?;
+        let chat = call.chat_id.as_str();
+        if chat.is_empty() {
+            return Err("A live task identity is required.".into());
+        }
+        if matches!(
+            request.action,
+            Action::Screenshot | Action::Evaluate | Action::Diagnostics
+        ) {
+            return Err(format!(
+                "{} is not available in this Zeron build yet; use state to read the page.",
+                request.action.name()
+            ));
+        }
+        let all = self.ready.borrow().clone();
+        let seen = self
+            .ask(all, json!({ "op": "probe", "chat": chat }), PROBE_WAIT)
+            .await;
+        self.forget_closed(chat, &seen);
+        match request.action {
+            Action::List => {
+                let mut tabs = Vec::new();
+                for (window, answer) in &seen {
+                    for tab in answer["tabs"].as_array().into_iter().flatten() {
+                        tabs.push(self.describe(chat, *window, tab));
+                    }
+                }
+                Ok(json!({ "tabs": tabs }))
+            }
+            Action::Open => {
+                let url = request
+                    .url
+                    .as_deref()
+                    .filter(|url| loopback_url(url))
+                    .ok_or("open requires an http(s) localhost or loopback URL.")?;
+                let shown: Vec<usize> = seen
+                    .iter()
+                    .filter(|(_, answer)| answer["shown"].as_bool() == Some(true))
+                    .map(|(window, _)| *window)
+                    .collect();
+                let [window] = shown[..] else {
+                    return Err("Open the task in exactly one Zeron window before creating its browser tab.".into());
+                };
+                let opened = self
+                    .exec(window, json!({ "op": "open", "chat": chat, "url": url }))
+                    .await?;
+                let tab = opened["tab"].clone();
+                Ok(self.describe(chat, window, &tab))
+            }
+            _ => {
+                let found = self.owned(chat, request.tab_id.as_deref(), &seen).ok_or(
+                    "Tab does not belong to this task or was closed. List this task's tabs.",
+                )?;
+                let (window, tab) = found;
+                self.with_control(window, &tab["tab"], |control| {
+                    control.check(request.control_token.as_deref())
+                })?;
+                if tab["loading"].as_bool() == Some(true) && request.action != Action::State {
+                    return Err(
+                        "Navigation is still loading; observe the new page before acting.".into(),
+                    );
+                }
+                let message = match request.action {
+                    Action::Navigate => {
+                        let url = request
+                            .url
+                            .as_deref()
+                            .filter(|url| web_url(url))
+                            .ok_or("navigate requires an http(s) URL.")?;
+                        json!({ "op": "navigate", "chat": chat, "tab": tab["tab"], "url": url })
+                    }
+                    action => {
+                        if matches!(action, Action::Click | Action::Type)
+                            && request.element.is_none()
+                        {
+                            return Err("Action requires a current element ref".into());
+                        }
+                        if action == Action::Type && request.text.is_none() {
+                            return Err("type requires text".into());
+                        }
+                        if action == Action::Scroll && request.delta_y.is_none() {
+                            return Err("scroll requires delta_y".into());
+                        }
+                        json!({
+                            "op": "page",
+                            "chat": chat,
+                            "tab": tab["tab"],
+                            "request": json!({
+                                "action": action.name(),
+                                "ref": request.element,
+                                "text": request.text,
+                                "delta_y": request.delta_y,
+                                "snapshot_id": random_id(),
+                            })
+                            .to_string(),
+                        })
+                    }
+                };
+                self.with_control(window, &tab["tab"], |control| {
+                    control.used = true;
+                    Ok(())
+                })?;
+                let done = self.exec(window, message).await?;
+                let mut value: Json = match done["value"].as_str() {
+                    Some(text) => serde_json::from_str(text).map_err(
+                        |_| "The page returned no readable result; inspect before retrying.",
+                    )?,
+                    None => json!({ "effect": "dispatched-unknown" }),
+                };
+                if let Some(error) = value["error"].as_str() {
+                    return Err(format!(
+                        "Browser action returned an error; inspect before retrying: {error}"
+                    ));
+                }
+                let description = self.describe(chat, window, &tab);
+                match value.as_object_mut() {
+                    Some(object) => {
+                        object.insert("tab".into(), description);
+                    }
+                    None => value = json!({ "value": value, "tab": description }),
+                }
+                Ok(value)
+            }
+        }
+    }
+
+    async fn exec(self: &Rc<Self>, window: usize, message: Json) -> Result<Json, String> {
+        let answers = self.ask(vec![window], message, EXEC_WAIT).await;
+        let Some((_, answer)) = answers.into_iter().next() else {
+            return Err("Browser response unavailable; an action may have been dispatched. Inspect before retrying.".into());
+        };
+        match answer["error"].as_str() {
+            Some(error) => Err(format!(
+                "Browser action returned an error; inspect before retrying: {error}"
+            )),
+            None => Ok(answer),
+        }
+    }
+
+    fn forget_closed(&self, chat: &str, seen: &[(usize, Json)]) {
+        self.controls.borrow_mut().retain(|control| {
+            if control.chat != chat {
+                return true;
+            }
+            match seen.iter().find(|(window, _)| *window == control.window) {
+                Some((_, answer)) => answer["all"].as_array().is_some_and(|tabs| {
+                    tabs.iter()
+                        .any(|tab| tab.as_str() == Some(control.tab.as_str()))
+                }),
+                None => true,
+            }
+        });
+    }
+
+    fn owned(
+        &self,
+        chat: &str,
+        tab_id: Option<&str>,
+        seen: &[(usize, Json)],
+    ) -> Option<(usize, Json)> {
+        let tab_id = tab_id?;
+        let controls = self.controls.borrow();
+        let control = controls
+            .iter()
+            .find(|control| control.id == tab_id && control.chat == chat)?;
+        let (_, answer) = seen.iter().find(|(window, _)| *window == control.window)?;
+        let tab = answer["tabs"]
+            .as_array()?
+            .iter()
+            .find(|tab| tab["tab"].as_str() == Some(control.tab.as_str()))?;
+        Some((control.window, tab.clone()))
+    }
+
+    fn with_control<T>(
+        &self,
+        window: usize,
+        tab: &Json,
+        change: impl FnOnce(&mut Control) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let tab = tab.as_str().unwrap_or_default();
+        let mut controls = self.controls.borrow_mut();
+        let control = controls
+            .iter_mut()
+            .find(|control| control.window == window && control.tab == tab)
+            .ok_or("Tab does not belong to this task or was closed. List this task's tabs.")?;
+        change(control)
+    }
+
+    fn describe(&self, chat: &str, window: usize, tab: &Json) -> Json {
+        let id = tab["tab"].as_str().unwrap_or_default();
+        let mut controls = self.controls.borrow_mut();
+        let at = match controls
+            .iter()
+            .position(|control| control.window == window && control.tab == id)
+        {
+            Some(at) => at,
+            None => {
+                controls.push(Control::new(chat, window, id));
+                controls.len() - 1
+            }
+        };
+        controls[at].describe(tab)
+    }
+}
+
+fn web_url(url: &str) -> bool {
+    host_of(url).is_some()
+}
+
+fn loopback_url(url: &str) -> bool {
+    host_of(url).is_some_and(|host| {
+        host == "localhost"
+            || host.ends_with(".localhost")
+            || host == "::1"
+            || host.strip_prefix("127.").is_some_and(|rest| {
+                rest.split('.').count() == 3 && rest.split('.').all(|p| p.parse::<u8>().is_ok())
+            })
+    })
+}
+
+fn host_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') || authority.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next()?,
+        None => authority.split(':').next()?,
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+fn failure(message: &str) -> CuaToolResult {
+    CuaToolResult {
+        is_error: Some(true),
+        content: Some(vec![text(message.to_owned())]),
+        ..Default::default()
+    }
+}
+
+fn success(value: Json) -> CuaToolResult {
+    CuaToolResult {
+        content: Some(vec![text(value.to_string())]),
+        structured_content: value.as_object().cloned(),
+        ..Default::default()
+    }
+}
+
+fn text(text: String) -> CuaContent {
+    CuaContent {
+        kind: "text".into(),
+        text: Some(text),
+        data: None,
+        mime_type: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takeover_invalidates_queued_commands_even_after_resume() {
+        let mut control = Control::new("chat", 0, "tab1");
+        let old = control.token.clone();
+        assert!(control.check(Some(&old)).is_ok());
+        control.revoke();
+        assert!(control.check(Some(&old)).is_err());
+        control.resume();
+        assert!(control.check(Some(&old)).is_err());
+        assert!(control.check(Some(&control.token.clone())).is_ok());
+        let kept = control.token.clone();
+        control.release();
+        assert!(control.check(Some(&kept)).is_err());
+    }
+
+    #[test]
+    fn caller_cannot_supply_authority_fields() {
+        assert!(
+            serde_json::from_value::<Request>(json!({"action":"evaluate","developer_access":true}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn open_takes_loopback_addresses_only() {
+        assert!(loopback_url("http://localhost:3000/"));
+        assert!(loopback_url("http://127.0.0.1:8080/form"));
+        assert!(loopback_url("http://app.localhost/"));
+        assert!(loopback_url("http://[::1]:9000/"));
+        assert!(!loopback_url("https://example.com/"));
+        assert!(!loopback_url("http://127.0.0.1.example.com/"));
+        assert!(!loopback_url("http://user@localhost/"));
+        assert!(!loopback_url("file:///etc/passwd"));
+    }
+}
