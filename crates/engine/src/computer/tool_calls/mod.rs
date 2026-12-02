@@ -23,7 +23,7 @@ use super::runtime::ComputerRuntime;
 use super::setup_signal::ComputerSetupSignal;
 use super::space_designation::computer_space_designation_for_messages;
 use super::tools::results::{mcp_json_error, tool_result_payload};
-use super::tools::{ComputerToolContext, ComputerToolSeams, ToolArgs};
+use super::tools::{ComputerToolContext, ComputerToolSeams, ToolArgs, native_browser};
 use super::visible_use::{
     COMPUTER_FOREGROUND_NOT_AUTHORIZED, COMPUTER_FOREGROUND_NOT_REQUESTED_CODE,
     ComputerForegroundAuthorization, ComputerForegroundContext,
@@ -286,26 +286,35 @@ pub fn computer_catalog(
 ) -> Result<ComputerCatalog, String> {
     let run = live_run(sessions, &params.chat_id, &params.run_secret)?;
     let tools = match runtime.service() {
-        Some(service) if service.supported && run.run_computer_control => {
-            advertised_catalog(&service.tools)
-        }
-        _ => Vec::new(),
+        Some(service) => advertised_catalog(&service, run.run_computer_control),
+        None => Vec::new(),
     };
     Ok(ComputerCatalog { tools })
 }
 
 #[cfg(target_os = "macos")]
 fn advertised_catalog(
-    _tools: &super::tools::ComputerTools,
+    service: &super::service::ComputerService,
+    computer_control: bool,
 ) -> Vec<zeron_proto::computer::McpToolDefinition> {
-    vec![super::js_tool::definition()]
+    let mut tools = Vec::new();
+    if service.supported && computer_control {
+        tools.push(super::js_tool::definition());
+    }
+    tools.push(native_browser::definition());
+    tools
 }
 
 #[cfg(not(target_os = "macos"))]
 fn advertised_catalog(
-    tools: &super::tools::ComputerTools,
+    service: &super::service::ComputerService,
+    computer_control: bool,
 ) -> Vec<zeron_proto::computer::McpToolDefinition> {
-    tools.catalog()
+    if service.supported && computer_control {
+        service.tools.catalog()
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn cancel_computer_action(
@@ -371,7 +380,11 @@ pub async fn computer_action(
         Value::Object(map) => map,
         _ => return Err("Computer tool arguments must be an object.".into()),
     };
-    let Some(service) = runtime.service().filter(|service| service.supported) else {
+    let pane = cfg!(target_os = "macos") && params.tool == native_browser::NAME;
+    let Some(service) = runtime
+        .service()
+        .filter(|service| pane || service.supported)
+    else {
         let message = runtime.service().map_or_else(
             || "Computer use is still starting on this Mac.".to_owned(),
             |service| unavailable_message(&service.availability),
@@ -390,20 +403,22 @@ pub async fn computer_action(
         let target = (params.chat_id, params.run_secret, params.request_id);
         return Ok(computer_js(runtime, sessions, target, args, run.turn_id.clone()).await);
     }
-    if tools.entry(&params.tool).is_none() {
-        return Err(format!("Unknown computer tool \"{}\".", params.tool));
-    }
-    if !run.turn_computer_control {
-        return Ok(denied(
-            "capability_denied",
-            "Computer control is off for this turn; no input was sent.",
-        ));
-    }
-    if run.turn_desktop_revoked {
-        return Ok(denied("user_revoked", COMPUTER_USER_REVOKED));
-    }
-    if stopped_target(&service.manager, &run.turn_stopped_apps, &args).await {
-        return Ok(denied(COMPUTER_APP_STOPPED_CODE, COMPUTER_APP_STOPPED));
+    if !pane {
+        if tools.entry(&params.tool).is_none() {
+            return Err(format!("Unknown computer tool \"{}\".", params.tool));
+        }
+        if !run.turn_computer_control {
+            return Ok(denied(
+                "capability_denied",
+                "Computer control is off for this turn; no input was sent.",
+            ));
+        }
+        if run.turn_desktop_revoked {
+            return Ok(denied("user_revoked", COMPUTER_USER_REVOKED));
+        }
+        if stopped_target(&service.manager, &run.turn_stopped_apps, &args).await {
+            return Ok(denied(COMPUTER_APP_STOPPED_CODE, COMPUTER_APP_STOPPED));
+        }
     }
     let key: CallKey = (params.chat_id.clone(), params.request_id.clone());
     let token = CancellationToken::new();
@@ -441,7 +456,14 @@ pub async fn computer_action(
     let tool = params.tool;
     let (sessions, manager, run_secret) =
         (sessions.clone(), service.manager.clone(), params.run_secret);
+    let pane_host = runtime.pane().clone();
     tokio::spawn(async move {
+        if pane {
+            let result = native_browser::call(&tools, pane_host.as_ref(), args, &context).await;
+            calls.finish(&key);
+            let _ = reply.send(result);
+            return;
+        }
         let mut result = tools.call(&tool, args.clone(), &context).await;
         if let Some(target) = foreground_refusal(&tool, &args, &result) {
             let (outcome, app) =

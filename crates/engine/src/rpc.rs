@@ -9634,6 +9634,19 @@ impl RpcService for EngineRpc {
                 self.computer()?.respond(p).map_err(RpcError::Failed)?;
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::WATCH_ZERON_BROWSER_HOST => Ok(RpcReply::Stream(
+                self.computer()?
+                    .pane()
+                    .register()
+                    .map_err(RpcError::Failed)?
+                    .filter_map(|item| async move { serde_json::to_value(item).ok() })
+                    .boxed(),
+            )),
+            methods::RESPOND_ZERON_BROWSER => {
+                let p: zeron_proto::computer::RespondZeronBrowserParams = parse_params(params)?;
+                self.computer()?.pane().respond(p);
+                RpcReply::value(&serde_json::json!({}))
+            }
             methods::CANCEL_COMPUTER_ACTION => {
                 let p: zeron_proto::computer::CancelComputerActionParams = parse_params(params)?;
                 let cancelled = crate::computer::tool_calls::cancel_computer_action(

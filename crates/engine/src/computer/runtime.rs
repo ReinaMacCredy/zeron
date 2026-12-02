@@ -20,6 +20,7 @@ use super::control_state::ComputerControlState;
 use super::engine_seams::EngineComputerSeams;
 use super::host_wire::{HostRegistration, HostSlot};
 use super::manager::{ComputerManagerSeams, ComputerManagerSubscription, left_open_note};
+use super::pane_host::PaneHost;
 use super::service::{ComputerService, ComputerServiceOptions};
 use super::tool_calls::ComputerCalls;
 use crate::sessions::{ComputerStoppedApp, SessionsEngine};
@@ -47,6 +48,7 @@ pub struct ComputerRuntime {
     forwarding: Mutex<Option<ComputerManagerSubscription>>,
     chat_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     calls: Arc<ComputerCalls>,
+    pane: Arc<PaneHost>,
 }
 
 impl ComputerRuntime {
@@ -73,6 +75,7 @@ impl ComputerRuntime {
             forwarding: Mutex::new(None),
             chat_watch: Mutex::new(None),
             calls: Arc::default(),
+            pane: Arc::default(),
         });
         let weak = Arc::downgrade(&runtime);
         runtime
@@ -202,6 +205,10 @@ impl ComputerRuntime {
         &self.calls
     }
 
+    pub fn pane(&self) -> &Arc<PaneHost> {
+        &self.pane
+    }
+
     #[cfg(test)]
     pub(crate) async fn install_backend(&self, backend: Arc<dyn super::backend::ComputerBackend>) {
         let _rebuilding = self.rebuilds.lock().await;
@@ -222,6 +229,8 @@ impl ComputerRuntime {
 
     pub fn stop_chat(&self, chat_id: &str, doc_generation: u64) {
         self.calls.cancel_chat(chat_id, None);
+        self.pane
+            .notify(zeron_proto::computer::ZeronBrowserHostKind::Revoke, chat_id);
         self.control_state.seed(chat_id, doc_generation);
         let Some(service) = self.service() else {
             let generation = self.control_state.bump(chat_id);
@@ -324,6 +333,10 @@ impl ComputerRuntime {
 
     pub fn turn_ended(&self, chat_id: &str, turn_id: &str) {
         self.calls.cancel_chat(chat_id, Some(turn_id));
+        self.pane.notify(
+            zeron_proto::computer::ZeronBrowserHostKind::Release,
+            chat_id,
+        );
         self.approval_gate.cancel_thread(chat_id, Some(turn_id));
         let Some(service) = self.service() else {
             return;

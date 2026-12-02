@@ -543,8 +543,10 @@ impl ReceivedCount {
 impl ToolGroupInfo {
     pub fn received(&self, disabled: &BTreeSet<&str>) -> ReceivedCount {
         let tools = match self.group {
-            // The engine advertises the single JS `computer` tool on macOS, the full catalog elsewhere.
-            ToolGroup::Computer if cfg!(target_os = "macos") => vec![tool("computer", "")],
+            // The engine advertises the JS `computer` tool and the browser pane's tool on macOS, the full catalog elsewhere.
+            ToolGroup::Computer if cfg!(target_os = "macos") => {
+                vec![tool("computer", ""), tool("computer_zeron_browser", "")]
+            }
             _ => self.tools(),
         };
         let mut count = ReceivedCount::default();
@@ -869,7 +871,7 @@ mod tests {
         assert_eq!((devices.tools, devices.actions), (1, 4));
         let computer = count(ToolGroup::Computer, &none).tools;
         if cfg!(target_os = "macos") {
-            assert_eq!(computer, 1);
+            assert_eq!(computer, 2);
         } else {
             assert_eq!(computer, ZERON_COMPUTER_TOOL_NAMES.len());
         }

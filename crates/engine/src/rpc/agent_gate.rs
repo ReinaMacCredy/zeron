@@ -189,8 +189,12 @@ impl EngineRpc {
         }
         let state = self.tool_settings_state(chat.as_deref());
         let disabled: std::collections::BTreeSet<&str> = state.disabled.iter().map(String::as_str).collect();
+        let pane = crate::computer::tools::native_browser::NAME;
         let off = match tool_switch(method, &params) {
             Some(tool) => disabled.contains(tool).then_some(tool),
+            None if method == methods::COMPUTER_ACTION && params["tool"] == pane => {
+                disabled.contains(pane).then_some(pane)
+            }
             None if is_computer(method) => (!group_live(ToolGroup::Computer, &disabled)).then_some("computer"),
             None if method == methods::CALL_PLUGIN_TOOL => (!group_live(ToolGroup::Plugins, &disabled)).then_some("plugins"),
             None => None,

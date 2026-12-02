@@ -1128,6 +1128,8 @@ fn relay_refused(method: &str) -> bool {
             | methods::ANSWER_SECRET
             | methods::WATCH_COMPUTER_HOST_REQUESTS
             | methods::RESPOND_COMPUTER_HOST_REQUEST
+            | methods::WATCH_ZERON_BROWSER_HOST
+            | methods::RESPOND_ZERON_BROWSER
             | methods::PUBLISH_HTML_RENDER
             | methods::HTML_PREVIEW
             | methods::READ_WORKSPACE_PAGE
