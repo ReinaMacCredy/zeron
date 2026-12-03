@@ -436,8 +436,15 @@ pub fn install(host: &ScriptHost) {
             _ => None,
         });
         let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
-        me.download_room(window, &tab, size, &field("url"), &field("page"))
-            .map_or(Value::Nil, |why| Value::from(why.as_str()))
+        me.download_room(
+            window,
+            &tab,
+            size,
+            &field("url"),
+            &field("final"),
+            &field("page"),
+        )
+        .map_or(Value::Nil, |why| Value::from(why.as_str()))
     });
     let me = pane.clone();
     host.action("browser_control.resume", move |arg| {
@@ -556,6 +563,8 @@ impl Pane {
             }
         }
         self.drop_downloads(|key| tabs.contains(key));
+        self.downloads_dropped.borrow_mut().remove(chat);
+        self.grants.borrow_mut().remove(chat);
         self.publish();
     }
 
@@ -772,21 +781,25 @@ impl Pane {
         tab: &str,
         size: Option<u64>,
         url: &str,
+        final_url: &str,
         page: &str,
     ) -> Option<String> {
         let chat = self.chat_of(window, tab)?;
-        let origin = web_origin(url.strip_prefix("blob:").unwrap_or(url))
-            .or_else(|| url.starts_with("data:").then(|| web_origin(page)).flatten());
-        let Some(origin) = origin else {
-            return Some("it did not come from an http or https page, so it was not saved".into());
-        };
-        let granted = ZeronBrowserGrant {
+        let grant = ZeronBrowserGrant {
             origins: self.grants.borrow().get(&chat).cloned().unwrap_or_default(),
             ..Default::default()
-        }
-        .allows(&origin);
-        if !granted {
-            return Some(format!("{ORIGIN_MARK}{origin}"));
+        };
+        for url in std::iter::once(url).chain(Some(final_url).filter(|url| !url.is_empty())) {
+            let origin = web_origin(url.strip_prefix("blob:").unwrap_or(url))
+                .or_else(|| url.starts_with("data:").then(|| web_origin(page)).flatten());
+            let Some(origin) = origin else {
+                return Some(
+                    "it did not come from an http or https page, so it was not saved".into(),
+                );
+            };
+            if !grant.allows(&origin) {
+                return Some(format!("{ORIGIN_MARK}{origin}"));
+            }
         }
         let (count, bytes) = self.chat_downloads(&chat);
         if count >= MAX_DOWNLOADS {
@@ -1272,9 +1285,6 @@ impl Pane {
                 )
                 .await
                 .and_then(|answer| {
-                    if answer["covered"] == json!(false) {
-                        return Err("A frame from another site was uncovered during the screenshot; no image was sent.".into());
-                    }
                     for seen in [&answer["before"], &answer["after"]] {
                         let href = seen.as_str().ok_or("The page could not be checked around the screenshot; no image was sent.")?;
                         match web_origin(href) {

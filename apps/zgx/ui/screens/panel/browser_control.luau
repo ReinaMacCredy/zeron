@@ -126,7 +126,7 @@ local function handle(m: any)
 				end
 				if AgentPage.reached_frames(m.tab) > (tonumber(masked.frames) or 0) then
 					run(m.unmask, function()
-						answer(seq, { error = "The page has a frame the screenshot cannot find to cover (inside a closed shadow root); no screenshot was taken." })
+						answer(seq, { error = "This page has a frame the screenshot cannot read (another site's frame, or one inside a closed shadow root), so no screenshot was taken; use state instead." })
 					end)
 					return
 				end
@@ -139,7 +139,7 @@ local function handle(m: any)
 							if failed or not after then
 								answer(seq, { error = failed or err2 })
 							else
-								answer(seq, { png = png or "", before = href(masked), after = href(after), covered = after.covered })
+								answer(seq, { png = png or "", before = href(masked), after = href(after) })
 							end
 						end)
 					end

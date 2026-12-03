@@ -1,6 +1,9 @@
 return [==[
 (() => {
-  if (window === window.top) return;
+  if (window === window.top) {
+    addEventListener('pageshow', (e) => { if (e.persisted) globalThis.__zeronRestored = true; });
+    return;
+  }
   const above = [...(location.ancestorOrigins || [])];
   const top = above[above.length - 1];
   const reached = above.length <= 5 && above.slice(0, -1).every((origin) => origin === top);
