@@ -290,6 +290,9 @@ struct Pane {
     blocked_popups: RefCell<HashMap<String, (Vec<String>, usize)>>,
     choosers: RefCell<Vec<TabKey>>,
     downloads: RefCell<HashMap<TabKey, Vec<Json>>>,
+    downloads_dropped: RefCell<HashMap<String, usize>>,
+    download_seq: Cell<u64>,
+    grants: RefCell<HashMap<String, ZeronBrowserGrant>>,
     queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
     epochs: RefCell<HashMap<String, u64>>,
     busy: Cell<bool>,
@@ -432,7 +435,8 @@ pub fn install(host: &ScriptHost) {
             Value::Num(n) => Some(n.max(0.0) as u64),
             _ => None,
         });
-        me.download_room(window, &tab, size)
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        me.download_room(window, &tab, size, &field("url"), &field("page"))
             .map_or(Value::Nil, |why| Value::from(why.as_str()))
     });
     let me = pane.clone();
@@ -762,8 +766,30 @@ impl Pane {
         (count, bytes)
     }
 
-    fn download_room(&self, window: usize, tab: &str, size: Option<u64>) -> Option<String> {
+    fn download_room(
+        &self,
+        window: usize,
+        tab: &str,
+        size: Option<u64>,
+        url: &str,
+        page: &str,
+    ) -> Option<String> {
         let chat = self.chat_of(window, tab)?;
+        let origin = web_origin(url.strip_prefix("blob:").unwrap_or(url))
+            .or_else(|| url.starts_with("data:").then(|| web_origin(page)).flatten());
+        let Some(origin) = origin else {
+            return Some("it did not come from an http or https page, so it was not saved".into());
+        };
+        let granted = self
+            .grants
+            .borrow()
+            .get(&chat)
+            .cloned()
+            .unwrap_or_default()
+            .allows(&origin);
+        if !granted {
+            return Some(format!("{ORIGIN_MARK}{origin}"));
+        }
         let (count, bytes) = self.chat_downloads(&chat);
         if count >= MAX_DOWNLOADS {
             return Some(format!(
@@ -804,12 +830,67 @@ impl Pane {
                     json!("this chat's unclaimed downloads would pass 500 MB, so it was removed");
             }
         }
-        let mut downloads = self.downloads.borrow_mut();
-        let list = downloads.entry(key).or_default();
-        match list.iter_mut().find(|one| one["id"] == info["id"]) {
-            Some(one) => *one = info,
-            None => list.push(info),
+        if let Some(origin) = info["why"]
+            .as_str()
+            .and_then(|why| why.strip_prefix(ORIGIN_MARK))
+            .map(str::to_owned)
+        {
+            info["phase"] = json!("needs_origin");
+            info["why"] = json!(format!(
+                "it came from {origin}, which this chat had not allowed, so it was not saved"
+            ));
+            info["origin"] = json!(origin);
         }
+        let chat = self.chat_of(window, tab);
+        {
+            let mut downloads = self.downloads.borrow_mut();
+            let list = downloads.entry(key).or_default();
+            match list.iter_mut().find(|one| one["id"] == info["id"]) {
+                Some(one) => {
+                    info["n"] = one["n"].clone();
+                    *one = info;
+                }
+                None => {
+                    let n = self.download_seq.get() + 1;
+                    self.download_seq.set(n);
+                    info["n"] = json!(n);
+                    list.push(info);
+                }
+            }
+        }
+        if let Some(chat) = chat {
+            self.cap_failed(&chat);
+        }
+    }
+
+    fn cap_failed(&self, chat: &str) {
+        let failed = |one: &Json| matches!(one["phase"].as_str(), Some("failed" | "needs_origin"));
+        let mut downloads = self.downloads.borrow_mut();
+        let mut count = 0;
+        let mut oldest: Option<(TabKey, u64)> = None;
+        for (key, list) in downloads.iter() {
+            if self.chat_of(key.0, &key.1).as_deref() != Some(chat) {
+                continue;
+            }
+            for one in list.iter().filter(|one| failed(one)) {
+                count += 1;
+                let n = one["n"].as_u64().unwrap_or_default();
+                if oldest.as_ref().is_none_or(|(_, least)| n < *least) {
+                    oldest = Some((key.clone(), n));
+                }
+            }
+        }
+        let Some((key, n)) = oldest.filter(|_| count > LIMIT) else {
+            return;
+        };
+        if let Some(list) = downloads.get_mut(&key) {
+            list.retain(|one| !(failed(one) && one["n"].as_u64() == Some(n)));
+        }
+        *self
+            .downloads_dropped
+            .borrow_mut()
+            .entry(chat.to_owned())
+            .or_default() += 1;
     }
 
     fn drop_downloads(&self, gone: impl Fn(&TabKey) -> bool) {
@@ -858,7 +939,7 @@ impl Pane {
         self.popups.borrow_mut().entry(chat).or_default().push((
             window,
             new.to_owned(),
-            url.to_owned(),
+            zeron_browser_safe_url(url).unwrap_or_default(),
         ));
     }
 
@@ -909,6 +990,9 @@ impl Pane {
         }
         let grant = &call.grant;
         self.current(chat, epoch).map_err(plain)?;
+        self.grants
+            .borrow_mut()
+            .insert(chat.to_owned(), grant.clone());
         if request.action == Action::Evaluate && !grant.developer {
             return Err(plain(
                 "evaluate needs Settings > Computer > Developer access.",
@@ -930,7 +1014,7 @@ impl Pane {
                 let mut tabs = Vec::new();
                 for (window, answer) in &seen {
                     for tab in answer["tabs"].as_array().into_iter().flatten() {
-                        tabs.push(self.describe(chat, *window, tab));
+                        tabs.push(shown(self.describe(chat, *window, tab), grant));
                     }
                 }
                 self.popups.borrow_mut().remove(chat);
@@ -976,10 +1060,12 @@ impl Pane {
                 let mut described = self.describe(chat, window, &tab);
                 self.with_control(window, &tab["tab"], |control| {
                     control.opened = true;
+                    control.used = true;
                     Ok(())
                 })
                 .map_err(plain)?;
-                described["new_tabs"] = json!(self.new_tabs(chat));
+                self.publish();
+                described["new_tabs"] = json!(self.new_tabs(chat, grant));
                 Ok(described)
             }
             _ => {
@@ -1009,10 +1095,17 @@ impl Pane {
         })
         .map_err(plain)?;
         let url = tab["url"].as_str().unwrap_or_default();
+        let leaving = match request.action {
+            Action::Close | Action::Back | Action::Navigate => true,
+            Action::Dialog => request.accept == Some(false),
+            _ => false,
+        };
         match web_origin(url) {
-            Some(origin) if !grant.allows(&origin) => return Ok(needs("origin", &origin, url)),
+            Some(origin) if !grant.allows(&origin) && !leaving => {
+                return Ok(needs("origin", &origin, url));
+            }
             Some(_) => {}
-            None if url.is_empty() || url == "about:blank" => {}
+            None if url.is_empty() || url == "about:blank" || leaving => {}
             None => {
                 return Err(plain(
                     "This tab shows a page that is not http or https; the agent may not act on it.",
@@ -1028,7 +1121,7 @@ impl Pane {
                 "A {} dialog is open on this page; answer it with action dialog first.",
                 dialog["kind"].as_str().unwrap_or("page")
             );
-            return Err((message, self.light(chat, window, &tab)));
+            return Err((message, self.light(chat, window, &tab, grant)));
         }
         if tab["loading"].as_bool() == Some(true) && !request.action.while_loading() {
             return Err(plain(
@@ -1120,16 +1213,29 @@ impl Pane {
                     .retain(|c| !(c.window == window && c.tab == tab_id));
                 self.dialogs.borrow_mut().remove(&key);
                 self.drop_downloads(|one| one == &key);
-                return Ok(json!({ "closed": request.tab_id, "new_tabs": self.new_tabs(chat) }));
+                return Ok(
+                    json!({ "closed": request.tab_id, "new_tabs": self.new_tabs(chat, grant) }),
+                );
             }
             Action::Dialog => {
                 let Some(dialog) = dialog.clone() else {
                     return Err((
                         "No dialog is open on this page.".into(),
-                        self.light(chat, window, &tab),
+                        self.light(chat, window, &tab, grant),
                     ));
                 };
-                let accept = request.accept.unwrap_or(true);
+                let accept = request.accept.ok_or_else(|| {
+                    plain("dialog needs accept: true to press OK, false to dismiss.")
+                })?;
+                let granted = dialog_granted(&dialog, grant);
+                if accept && !granted {
+                    return match dialog["origin"].as_str().and_then(web_origin) {
+                        Some(origin) => Ok(needs("origin", &origin, &origin)),
+                        None => Err(plain(
+                            "This dialog comes from a page the agent may not answer; dismiss it with accept false.",
+                        )),
+                    };
+                }
                 let answered = self
                     .exec(
                         window,
@@ -1141,19 +1247,17 @@ impl Pane {
                         EXEC_WAIT,
                     )
                     .await;
-                self.dialogs.borrow_mut().remove(&key);
                 if answered.is_ok() {
+                    self.dialogs.borrow_mut().remove(&key);
                     zgx::timer::sleep(Duration::from_millis(150)).await;
                 }
                 answered.map(|_| {
-                    json!({
-                        "answered": {
-                            "kind": dialog["kind"],
-                            "message": dialog["message"],
-                            "accepted": accept,
-                            "prompt_text": request.prompt_text,
-                        }
-                    })
+                    let mut answered = json!({ "kind": dialog["kind"], "accepted": accept });
+                    if granted {
+                        answered["message"] = dialog["message"].clone();
+                        answered["prompt_text"] = json!(request.prompt_text);
+                    }
+                    json!({ "answered": answered })
                 })
             }
             Action::Screenshot => self
@@ -1169,6 +1273,9 @@ impl Pane {
                 )
                 .await
                 .and_then(|answer| {
+                    if answer["covered"] == json!(false) {
+                        return Err("A frame from another site was uncovered during the screenshot; no image was sent.".into());
+                    }
                     for seen in [&answer["before"], &answer["after"]] {
                         let href = seen.as_str().ok_or("The page could not be checked around the screenshot; no image was sent.")?;
                         match web_origin(href) {
@@ -1187,7 +1294,7 @@ impl Pane {
                         _ => Err("The pane returned no image.".into()),
                     }
                 }),
-            Action::Download => self.download(&key, request),
+            Action::Download => self.download(chat, &key, request, grant),
             Action::Wait => self.wait(window, request, &page, &guard, &key).await,
             Action::Upload => {
                 let Some(upload) = grant.upload.as_ref().filter(|upload| {
@@ -1326,7 +1433,13 @@ impl Pane {
         }
     }
 
-    fn download(&self, key: &TabKey, request: &Request) -> Result<Json, String> {
+    fn download(
+        &self,
+        chat: &str,
+        key: &TabKey,
+        request: &Request,
+        grant: &ZeronBrowserGrant,
+    ) -> Result<Json, String> {
         let list = self
             .downloads
             .borrow()
@@ -1347,6 +1460,12 @@ impl Pane {
             .iter()
             .map(|one| json!({ "download_id": one["id"], "name": one["name"], "phase": one["phase"] }))
             .collect();
+        let dropped = self
+            .downloads_dropped
+            .borrow()
+            .get(chat)
+            .copied()
+            .unwrap_or_default();
         match chosen["phase"].as_str() {
             Some("saved") => {
                 if let Some(one) = self
@@ -1357,11 +1476,24 @@ impl Pane {
                 {
                     one["claimed"] = json!(true);
                 }
-                Ok(json!({
-                "download": { "download_id": chosen["id"], "name": chosen["name"] },
-                "downloads": listed,
-                "download_path": chosen["path"],
-                }))
+                let mut saved = json!({
+                    "download": { "download_id": chosen["id"], "name": chosen["name"] },
+                    "downloads": listed,
+                    "download_path": chosen["path"],
+                });
+                if dropped > 0 {
+                    saved["downloads_dropped"] = json!(dropped);
+                }
+                Ok(saved)
+            }
+            Some("needs_origin") => {
+                let origin = chosen["origin"].as_str().unwrap_or_default();
+                if !grant.allows(origin) {
+                    return Ok(needs("origin", origin, origin));
+                }
+                Err(format!(
+                    "The download came from {origin} before this chat allowed it, so it was not saved; start it again (click its link), then call download."
+                ))
             }
             Some("failed") => Err(format!(
                 "The download failed: {}",
@@ -1371,18 +1503,45 @@ impl Pane {
         }
     }
 
-    fn light(&self, chat: &str, window: usize, tab: &Json) -> Json {
+    fn light(&self, chat: &str, window: usize, tab: &Json, grant: &ZeronBrowserGrant) -> Json {
         let id = tab["tab"].as_str().unwrap_or_default().to_owned();
+        let page = json!({
+            "tab_id": self.describe(chat, window, tab)["tab_id"],
+            "url": tab["url"],
+            "title": tab["title"],
+        });
+        let dialog = self
+            .dialogs
+            .borrow()
+            .get(&(window, id))
+            .cloned()
+            .map(|mut dialog| {
+                if !dialog_granted(&dialog, grant)
+                    && let Some(hidden) = dialog.as_object_mut()
+                {
+                    hidden.remove("message");
+                    hidden.remove("default_text");
+                    hidden.insert("note".into(), json!("A page this chat has not allowed opened it, so its text is hidden. Dismiss it with action dialog and accept false."));
+                }
+                dialog
+            });
         let mut light = json!({
-            "page": {
-                "tab_id": self.describe(chat, window, tab)["tab_id"],
-                "url": tab["url"],
-                "title": tab["title"],
-            },
-            "dialog_pending": self.dialogs.borrow().get(&(window, id)).cloned(),
-            "new_tabs": self.new_tabs(chat),
+            "page": shown(page, grant),
+            "dialog_pending": dialog,
+            "new_tabs": self.new_tabs(chat, grant),
         });
         if let Some((blocked, more)) = self.blocked_popups.borrow_mut().remove(chat) {
+            let blocked: Vec<String> = blocked
+                .iter()
+                .filter_map(|url| {
+                    let origin = web_origin(url)?;
+                    Some(if grant.allows(&origin) {
+                        url.clone()
+                    } else {
+                        origin
+                    })
+                })
+                .collect();
             light["blocked_popups"] = json!(blocked);
             if more > 0 {
                 light["blocked_popups_more"] = json!(more);
@@ -1404,29 +1563,27 @@ impl Pane {
         guard: &Guard,
         grant: &ZeronBrowserGrant,
     ) -> Json {
-        let mut envelope = self.light(chat, window, tab);
+        let mut envelope = self.light(chat, window, tab, grant);
         let mut console = Vec::new();
         let mut failed = Vec::new();
         let mut dropped = 0;
-        if !self.dialogs.borrow().contains_key(key)
-            && self.refusal(guard).is_none()
+        if self.dialogs.borrow().contains_key(key) {
+            let url = tab["url"].as_str().unwrap_or_default();
+            match web_origin(url) {
+                Some(origin) if !grant.allows(&origin) => return withheld(envelope, &origin),
+                None if !(url.is_empty() || url == "about:blank") => {
+                    return withheld(envelope, "");
+                }
+                _ => {}
+            }
+        } else if self.refusal(guard).is_none()
             && let Ok(done) = self
                 .exec(window, page("drain", Json::Null), guard.clone(), DRAIN_WAIT)
                 .await
             && let Some(Ok(drained)) = done["value"].as_str().map(serde_json::from_str::<Json>)
         {
             if let Some(origin) = drained["ungranted"].as_str() {
-                envelope["page"]["url"] = Json::Null;
-                envelope["page"]["title"] = Json::Null;
-                if web_origin(origin).is_some() {
-                    envelope["pending_origin"] = json!(origin);
-                } else {
-                    envelope["note"] =
-                        json!("The tab left http and https; nothing from the new page was read.");
-                }
-                envelope["console_errors"] = json!([]);
-                envelope["failed_requests"] = json!([]);
-                return envelope;
+                return withheld(envelope, origin);
             }
             envelope["page"]["url"] = drained["url"].clone();
             envelope["page"]["title"] = drained["title"].clone();
@@ -1486,15 +1643,18 @@ impl Pane {
         envelope
     }
 
-    fn new_tabs(&self, chat: &str) -> Vec<Json> {
+    fn new_tabs(&self, chat: &str, grant: &ZeronBrowserGrant) -> Vec<Json> {
         let popups = self.popups.borrow_mut().remove(chat).unwrap_or_default();
         popups
             .into_iter()
             .map(|(window, tab, url)| {
-                self.describe(
-                    chat,
-                    window,
-                    &json!({ "tab": tab, "url": url, "title": "", "loading": true, "selected": true }),
+                shown(
+                    self.describe(
+                        chat,
+                        window,
+                        &json!({ "tab": tab, "url": url, "title": "", "loading": true, "selected": true }),
+                    ),
+                    grant,
                 )
             })
             .collect()
@@ -1599,6 +1759,47 @@ impl Pane {
 }
 
 const BLOCKED_MARK: &str = "\u{1}blocked:";
+const ORIGIN_MARK: &str = "\u{1}origin:";
+
+fn shown(mut tab: Json, grant: &ZeronBrowserGrant) -> Json {
+    let url = tab["url"].as_str().unwrap_or_default().to_owned();
+    match web_origin(&url) {
+        Some(origin) if grant.allows(&origin) => {}
+        Some(origin) => {
+            tab["url"] = Json::Null;
+            tab["title"] = Json::Null;
+            tab["origin"] = json!(origin);
+            tab["needs_card"] = json!(true);
+        }
+        None if url.is_empty() || url == "about:blank" => {}
+        None => {
+            tab["url"] = Json::Null;
+            tab["title"] = Json::Null;
+        }
+    }
+    tab
+}
+
+fn dialog_granted(dialog: &Json, grant: &ZeronBrowserGrant) -> bool {
+    dialog["origin"]
+        .as_str()
+        .and_then(web_origin)
+        .is_some_and(|origin| grant.allows(&origin))
+}
+
+fn withheld(mut envelope: Json, origin: &str) -> Json {
+    envelope["page"]["url"] = Json::Null;
+    envelope["page"]["title"] = Json::Null;
+    if web_origin(origin).is_some() {
+        envelope["pending_origin"] = json!(origin);
+    } else {
+        envelope["note"] =
+            json!("The tab left http and https; nothing from the new page was read.");
+    }
+    envelope["console_errors"] = json!([]);
+    envelope["failed_requests"] = json!([]);
+    envelope
+}
 
 fn plain(message: impl Into<String>) -> (String, Json) {
     (message.into(), Json::Null)

@@ -1652,7 +1652,7 @@ Page = ui.component(function(props: Props): Node
 				end
 			end,
 			on_download = function(d: any)
-				if not AgentPage.download(id, d) then
+				if not AgentPage.download(id, d, web.url) then
 					take_download(d)
 				end
 			end,

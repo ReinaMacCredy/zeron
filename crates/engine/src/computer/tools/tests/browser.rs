@@ -1509,7 +1509,13 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
     use crate::computer::tools::native_browser;
     let browser = built_in();
     let h = &browser.h;
-    pane_cards(h, |params| params["origin"] == "https://allowed.test");
+    *h.approvals.decide.lock().unwrap() = Some(Arc::new(|card: &ComputerConsentCard| {
+        match card.app.as_ref().map(|app| app.name.as_str()) {
+            Some("https://allowed.test") => ApprovalDecision::Accept,
+            Some("https://quiet.test") => ApprovalDecision::Cancel,
+            _ => ApprovalDecision::Decline,
+        }
+    }));
     let pane = FakePane::replying(|_, _| structured(json!({"tabs": []})));
     let grants = native_browser::PaneGrants::default();
     let env = pane_env(&grants, None);
@@ -1541,6 +1547,22 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
     assert!(!allowed.is_error, "{allowed:?}");
     call("https://allowed.test/b").await;
     assert_eq!(profile_cards(h).len(), 2, "an allowed origin is asked once");
+    let unanswered = call("https://quiet.test/").await;
+    assert!(
+        text_of(&unanswered).contains("Nobody answered"),
+        "{unanswered:?}"
+    );
+    assert_eq!(
+        result_json(&unanswered)["facts"]["declined_origins"],
+        json!(["https://declined.test"]),
+        "an unanswered card is not a decline"
+    );
+    call("https://quiet.test/").await;
+    assert_eq!(
+        profile_cards(h).len(),
+        4,
+        "an unanswered card is asked again"
+    );
     let seen = pane.seen.lock().unwrap();
     assert_eq!(
         seen.last().unwrap().3.origins,
@@ -1684,6 +1706,7 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
     );
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn native_browser_refuses_evaluate_and_uploads_outside_the_workspace() {
     use crate::computer::tools::native_browser;
@@ -1802,6 +1825,20 @@ async fn native_browser_steps_run_in_order_and_stop_at_the_first_failure() {
     .await;
     assert!(too_many.is_error);
     assert_eq!(pane.calls(), 0);
+    let malformed = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"steps","steps":[{"action":"state"},{"ref":"r:1"}]})),
+        &context,
+    )
+    .await;
+    assert!(malformed.is_error);
+    assert_eq!(
+        pane.calls(),
+        0,
+        "a bad later step stops the call before any step runs"
+    );
     let ran = native_browser::call(
         &h.tools,
         &pane,

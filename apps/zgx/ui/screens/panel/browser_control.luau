@@ -133,7 +133,7 @@ local function handle(m: any)
 							if failed or not after then
 								answer(seq, { error = failed or err2 })
 							else
-								answer(seq, { png = png or "", before = href(masked), after = href(after) })
+								answer(seq, { png = png or "", before = href(masked), after = href(after), covered = after.covered })
 							end
 						end)
 					end

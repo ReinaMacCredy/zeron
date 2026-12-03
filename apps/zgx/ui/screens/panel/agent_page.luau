@@ -110,7 +110,7 @@ function M.popup(key: string, tab: string, url: string): boolean
 	return true
 end
 
-function M.download(tab: string, d: any): boolean
+function M.download(tab: string, d: any, page: string?): boolean
 	if not agent_holds(tab) then
 		return false
 	end
@@ -120,7 +120,7 @@ function M.download(tab: string, d: any): boolean
 	local function tell(phase: string, path: string?, why: string?)
 		pcall(ui.invoke, "browser_control.download", { tab = tab, id = id, name = name, phase = phase, path = path, why = why })
 	end
-	local roomy, full = pcall(ui.call_sync, "browser_control.download_room", { tab = tab, size = d.size })
+	local roomy, full = pcall(ui.call_sync, "browser_control.download_room", { tab = tab, size = d.size, url = d.url, page = page })
 	if roomy and type(full) == "string" then
 		pcall(function()
 			d:cancel()
@@ -136,12 +136,16 @@ function M.download(tab: string, d: any): boolean
 		return true
 	end
 	tell("saving")
-	local over = false
+	local over, ended = false, false
 	local ok, promise = pcall(function(): any
 		return d:save_temp({
 			on_progress = function(received: number, total: number?): boolean?
 				if received > MAX_DOWNLOAD or (total ~= nil and total > MAX_DOWNLOAD) then
 					over = true
+					return false
+				end
+				if not agent_holds(tab) then
+					ended = true
 					return false
 				end
 				return nil
@@ -156,7 +160,14 @@ function M.download(tab: string, d: any): boolean
 		if type(file) == "table" and type(file.path) == "string" then
 			tell("saved", file.path)
 		else
-			tell("failed", nil, if over then "over 200 MB, so it was stopped and removed" else "the download stopped")
+			tell(
+				"failed",
+				nil,
+				if over
+					then "over 200 MB, so it was stopped and removed"
+					elseif ended then "the agent's hold on the tab ended, so it was stopped"
+					else "the download stopped"
+			)
 		end
 	end, function(err: any)
 		tell("failed", nil, tostring(err))

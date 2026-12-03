@@ -9,7 +9,9 @@ use super::{
     ComputerCaller, ComputerConsent, ComputerConsentCard, ComputerConsentScope,
     ComputerConsentTarget, ComputerManager,
 };
-use crate::computer::approval_gate::{AppGrant, ApprovalPublish, ApprovalRequest};
+use crate::computer::approval_gate::{
+    AppGrant, ApprovalDecision, ApprovalPublish, ApprovalRequest,
+};
 use crate::computer::backend::ComputerError;
 
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_TOOL: &str = "computer_browser_prepare";
@@ -103,14 +105,14 @@ impl ComputerManager {
         signal: CancellationToken,
         origin: &str,
         params_display: String,
-    ) -> Result<bool, ComputerError> {
+    ) -> Result<ApprovalDecision, ComputerError> {
         if self
             .seams
             .caller(&caller.chat_id, caller.turn_id.as_deref())
             .await?
             .is_none()
         {
-            return Ok(false);
+            return Ok(ApprovalDecision::Cancel);
         }
         let seams = self.seams.clone();
         let (chat_id, turn_id) = (caller.chat_id.clone(), caller.turn_id.clone());
@@ -134,7 +136,7 @@ impl ComputerManager {
         });
         Ok(self
             .approval_gate
-            .request(ApprovalRequest {
+            .decide(ApprovalRequest {
                 chat_id: caller.chat_id.clone(),
                 turn_id: caller.turn_id.clone(),
                 mode: AccessMode::Supervised,

@@ -379,11 +379,18 @@ impl ComputerApprovalGate {
     }
 
     pub async fn request(&self, request: ApprovalRequest) -> Result<bool, ComputerApprovalError> {
+        Ok(self.decide(request).await? == ApprovalDecision::Accept)
+    }
+
+    pub async fn decide(
+        &self,
+        request: ApprovalRequest,
+    ) -> Result<ApprovalDecision, ComputerApprovalError> {
         if request.signal.is_cancelled() {
             return Err(ComputerApprovalError::Aborted);
         }
         if !computer_consent_card_required(request.mode) {
-            return Ok(true);
+            return Ok(ApprovalDecision::Accept);
         }
         let request_id = format!("computer:{}", NEXT_REQUEST.fetch_add(1, Ordering::Relaxed));
         let (settle, mut answer) = oneshot::channel();
@@ -439,7 +446,7 @@ impl ComputerApprovalGate {
         if signal.is_cancelled() {
             return Err(ComputerApprovalError::Aborted);
         }
-        Ok(decision == ApprovalDecision::Accept)
+        Ok(decision)
     }
 }
 

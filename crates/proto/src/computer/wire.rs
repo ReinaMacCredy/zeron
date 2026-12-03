@@ -626,20 +626,14 @@ impl ZeronBrowserGrant {
 }
 
 pub fn web_origin(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    if !matches!(scheme.as_str(), "http" | "https") {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
     {
         return None;
     }
-    let authority = authority.to_ascii_lowercase();
-    let default = if scheme == "http" { ":80" } else { ":443" };
-    let authority = authority.strip_suffix(default).unwrap_or(&authority);
-    Some(format!("{scheme}://{authority}"))
+    Some(parsed.origin().ascii_serialization())
 }
 
 pub fn loopback_origin(origin: &str) -> bool {

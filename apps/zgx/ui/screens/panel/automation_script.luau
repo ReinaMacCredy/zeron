@@ -11,13 +11,22 @@ return [==[
       return loopback(loc.hostname) || (request.origins || []).includes(loc.origin);
     };
     const diag = globalThis.__zeronDiag;
+    const covering = (covers) => covers.every((c) => {
+      const [l, t, w, h] = c.__zeronRect;
+      return c.isConnected && [[l + w / 2, t + h / 2], [l + 1, t + 1], [l + w - 1, t + 1], [l + 1, t + h - 1], [l + w - 1, t + h - 1]]
+        .every(([x, y]) => covers.includes(document.elementFromPoint(x, y)));
+    });
     if (request.action === 'unmask') {
       for (const [el, value, priority] of globalThis.__zeronMasked || []) {
         el.style.removeProperty('-webkit-text-security');
         if (value) el.style.setProperty('-webkit-text-security', value, priority);
       }
       globalThis.__zeronMasked = [];
-      return out({href: location.href});
+      const covers = globalThis.__zeronCovers || [];
+      const covered = covers.length ? covering(covers) : undefined;
+      for (const c of covers) c.remove();
+      globalThis.__zeronCovers = [];
+      return out({href: location.href, covered});
     }
     if (request.action === 'drain') {
       if (!allowed(document)) return out({ungranted: web ? location.origin : location.protocol});
@@ -27,18 +36,22 @@ return [==[
     if (!web && location.href !== 'about:blank') throw new Error('This page is not http or https; the agent may not act on it.');
     if (web && !allowed(document)) return out({needs: {kind: 'origin', origin: location.origin, url: location.href}});
     const docs = [];
-    const walk = (doc, frame, depth) => {
-      docs.push({doc, frame});
+    const walk = (doc, frame, depth, x, y) => {
+      docs.push({doc, frame, x, y});
       if (depth > 3) return;
       let i = 0;
       for (const f of doc.querySelectorAll('iframe,frame')) {
         let d = null;
         try { d = f.contentDocument; } catch (_) {}
-        if (d && d.documentElement && allowed(d)) walk(d, frame === null ? String(i) : frame + '.' + i, depth + 1);
+        if (d && d.documentElement && allowed(d)) {
+          const r = f.getBoundingClientRect();
+          const cs = doc.defaultView.getComputedStyle(f);
+          walk(d, frame === null ? String(i) : frame + '.' + i, depth + 1, x + r.left + f.clientLeft + parseFloat(cs.paddingLeft || 0), y + r.top + f.clientTop + parseFloat(cs.paddingTop || 0));
+        }
         i++;
       }
     };
-    walk(document, null, 0);
+    walk(document, null, 0, 0, 0);
     const roots = (doc) => {
       const found = [doc];
       for (const el of doc.querySelectorAll('*')) if (el.shadowRoot) found.push(el.shadowRoot);
@@ -76,7 +89,32 @@ return [==[
       for (const [el] of saved) {
         if (el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue('-webkit-text-security') !== 'disc') throw new Error('A password field could not be masked; no screenshot was taken.');
       }
-      return out({href: location.href, masked: saved.length});
+      const reached = new Set(docs.map(({doc}) => doc));
+      const covers = [];
+      for (const {doc, x, y} of docs) for (const root of roots(doc)) for (const f of root.querySelectorAll('iframe,frame,object,embed')) {
+        let d = null;
+        try { d = f.contentDocument; } catch (_) {}
+        if (d && reached.has(d)) continue;
+        const r = f.getBoundingClientRect();
+        const l = Math.max(0, x + r.left - 2), t = Math.max(0, y + r.top - 2);
+        const w = Math.min(innerWidth, x + r.right + 2) - l, h = Math.min(innerHeight, y + r.bottom + 2) - t;
+        if (w <= 0 || h <= 0) continue;
+        const c = document.createElement('div');
+        c.style.cssText = 'all:initial;display:block;position:fixed;margin:0;padding:0;border:0;box-sizing:border-box;background:#000;z-index:2147483647;pointer-events:auto;'
+          + 'left:' + l + 'px;top:' + t + 'px;width:' + w + 'px;height:' + h + 'px;';
+        c.__zeronRect = [l, t, w, h];
+        if (c.showPopover) c.setAttribute('popover', 'manual');
+        document.documentElement.appendChild(c);
+        try { c.showPopover?.(); } catch (_) {}
+        covers.push(c);
+      }
+      globalThis.__zeronCovers = covers;
+      if (!covering(covers)) {
+        for (const c of covers) c.remove();
+        globalThis.__zeronCovers = [];
+        throw new Error('A frame from another site could not be covered; no screenshot was taken.');
+      }
+      return out({href: location.href, masked: saved.length, covered: covers.length});
     }
     const previous = globalThis.__zeronAutomation;
     if (request.action === 'state') {
@@ -211,6 +249,12 @@ return [==[
         return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
       }
       target.focus?.();
+      const now = target.ownerDocument.activeElement;
+      if (payment(now)) return refusePayment();
+      if (sensitive(now) && !(request.sign_in || []).includes(now.ownerDocument.location.origin)) {
+        const loc = now.ownerDocument.location;
+        return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
+      }
       const named = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46};
       const keyCode = named[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
       const init = {key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true};
