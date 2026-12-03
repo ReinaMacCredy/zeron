@@ -39,6 +39,7 @@ local SCRIPT = require("@app/screens/panel/annotate_script")
 local Builtins = require("@app/screens/plugins/builtins")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local PERSON_SCRIPT = require("@app/screens/panel/person_script")
+local Presence = require("@app/screens/panel/browser_presence")
 local boundary = require("@app/screens/shell/boundary")
 -- The composer's cargo (screens/chat/shared), if the chat page is here (a
 -- fixture mounts the panel alone).
@@ -282,6 +283,10 @@ end
 
 function M.page(id: string): any?
 	return webs[id]
+end
+
+function M.agent_line(id: string): Node
+	return Presence.line(id)
 end
 
 function M.title(tab: Tab): string?
@@ -1112,6 +1117,7 @@ Page = ui.component(function(props: Props): Node
 		shrink = 0,
 		gap = "$space.1",
 		items = "center",
+		Presence.resume(id),
 		ui.show(function(): boolean
 			return Builtins.on("browser_annotate")
 		end, ds.ToggleButton {
@@ -1627,6 +1633,7 @@ Page = ui.component(function(props: Props): Node
 					dismissed:set(false)
 				elseif type(e) == "table" and e.kind == "committed" then
 					committed:set(true)
+					Presence.navigated(id)
 				end
 				-- Another page: its picker is gone with the last, so the mode
 				-- ends (the shipping app's; its marks come back by restore).
@@ -1752,6 +1759,7 @@ Page = ui.component(function(props: Props): Node
 			grow = 1,
 			min_h = 0,
 			content,
+			Presence.overlay(id),
 			trouble,
 		},
 		-- The address bar's suggestions, last: over the page.

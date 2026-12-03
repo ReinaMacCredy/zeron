@@ -1172,6 +1172,7 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         "task_status" => &["taskId", "task"],
         "cancel_task" => &["task"],
         "report_progress" => &["note"],
+        "computer_zeron_browser" => &["action", "label", "url"],
         _ => return None,
     };
     let mut kept: serde_json::Map<String, serde_json::Value> = keys
@@ -1181,6 +1182,16 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
             (!value.is_empty()).then(|| ((*key).to_owned(), serde_json::Value::from(value)))
         })
         .collect();
+    if tool == "computer_zeron_browser" {
+        if let Some(url) = kept.get_mut("url") {
+            let bare = url.as_str().unwrap_or_default();
+            let bare = bare.split(['?', '#']).next().unwrap_or_default().to_owned();
+            *url = serde_json::Value::from(bare);
+        }
+        if let Some(dy) = input.get("delta_y").and_then(|d| d.as_f64()) {
+            kept.insert("delta_y".to_owned(), serde_json::Value::from(dy.signum()));
+        }
+    }
     if tool == "plan" {
         let steps = input
             .get("steps")
@@ -2722,6 +2733,21 @@ mod tests {
                 "app": "TextEdit",
                 "actions": [{ "tool": "type_text" }]
             }))
+        );
+        let browser = sanitize_tool_call(&ToolCall::Mcp {
+            server: "zeron".into(),
+            tool: "computer_zeron_browser".into(),
+            input: Some(serde_json::json!({
+                "action": "type", "label": "Password", "text": "hunter2",
+                "control_token": "tok", "url": "http://x.test/a?pw=hunter2#f", "script": "x"
+            })),
+        });
+        let ToolCall::Mcp { input, .. } = browser else {
+            panic!("mcp call");
+        };
+        assert_eq!(
+            input,
+            Some(serde_json::json!({ "action": "type", "label": "Password", "url": "http://x.test/a" }))
         );
         let other = sanitize_tool_call(&ToolCall::Mcp {
             server: "zeron".into(),

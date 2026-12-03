@@ -174,6 +174,7 @@ type BrowserModule = {
 	has_keyboard: (tab: state.Tab) -> boolean,
 	open_find: (tab: state.Tab) -> (),
 	close: (tab: state.Tab) -> (),
+	agent_line: (id: string) -> Node,
 	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())? }) -> Node,
 }
 local Browser: BrowserModule? = nil
@@ -1492,6 +1493,9 @@ M.Panel = ui.component(function(props: Props): Node
 					return hovered:get() and not is_active()
 				end),
 				make_tile(),
+				if tab.kind == "browser" and Browser then Browser.agent_line(id) else ui.show(function(): boolean
+					return false
+				end, ui.div {}),
 				ui.presence(function(): string
 					return if renaming:get() == id then "rename" else "title"
 				end, function(which: string): Node
