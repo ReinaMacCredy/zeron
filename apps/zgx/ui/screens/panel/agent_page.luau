@@ -1,0 +1,190 @@
+--!strict
+
+local ds = require("@ds")
+local api = require("@app/screens/panel/browser_api")
+local state = require("@app/screens/panel/state")
+
+local M = {}
+
+local held: { [string]: any } = {}
+local asking = ui.state("panel_agent_page_dialog", {} :: { [string]: any })
+local seq = 0
+
+local function agent_holds(tab: string): boolean
+	local ok, yes = pcall(ui.call_sync, "browser_control.held", { tab = tab })
+	return ok and yes == true
+end
+
+function M.dialog(tab: string, d: any)
+	local was = held[tab]
+	if was then
+		pcall(function()
+			was:cancel()
+		end)
+	end
+	held[tab] = d
+	local info = {
+		tab = tab,
+		kind = d.kind,
+		message = if type(d.message) == "string" then d.message else "",
+		default_text = d.default_text,
+		origin = d.origin,
+	}
+	asking:set_key(tab, info)
+	pcall(ui.invoke, "browser_control.dialog", info)
+end
+
+function M.answer(tab: string, accept: boolean, text: string?): boolean
+	local d = held[tab]
+	if not d then
+		return false
+	end
+	held[tab] = nil
+	asking:set_key(tab, nil)
+	pcall(ui.invoke, "browser_control.dialog_closed", { tab = tab })
+	pcall(function()
+		if accept then
+			d:ok(text)
+		else
+			d:cancel()
+		end
+	end)
+	return true
+end
+
+function M.choose(tab: string, f: any)
+	if agent_holds(tab) then
+		f:cancel()
+		pcall(ui.invoke, "browser_control.chooser", { tab = tab })
+		return
+	end
+	if f.folder then
+		ui.open_folder():after(function(folder: any)
+			if folder then
+				f:choose(folder)
+			else
+				f:cancel()
+			end
+		end, function()
+			f:cancel()
+		end)
+		return
+	end
+	ui.open_files({ multiple = f.multiple }):after(function(files: any)
+		if type(files) == "table" and #files > 0 then
+			f:choose(files)
+		else
+			f:cancel()
+		end
+	end, function()
+		f:cancel()
+	end)
+end
+
+function M.popup(key: string, tab: string, url: string): boolean
+	if not api.allowed(url) or not agent_holds(tab) then
+		return false
+	end
+	local id = state.open(key, "browser", { url = url })
+	pcall(ui.invoke, "browser_control.popup", { tab = tab, new = id, url = url })
+	return true
+end
+
+function M.download(tab: string, d: any): boolean
+	if not agent_holds(tab) then
+		return false
+	end
+	seq += 1
+	local id = `{os.time()}-{seq}`
+	local name = if type(d.name) == "string" and d.name ~= "" then d.name else "download"
+	local function tell(phase: string, path: string?, why: string?)
+		pcall(ui.invoke, "browser_control.download", { tab = tab, id = id, name = name, phase = phase, path = path, why = why })
+	end
+	tell("saving")
+	local ok, promise = pcall(function(): any
+		return d:save_temp()
+	end)
+	if not ok or not promise then
+		tell("failed", nil, if ok then "not saved" else tostring(promise))
+		return true
+	end
+	promise:after(function(file: any)
+		if type(file) == "table" and type(file.path) == "string" then
+			tell("saved", file.path)
+		else
+			tell("failed", nil, "the download stopped")
+		end
+	end, function(err: any)
+		tell("failed", nil, tostring(err))
+	end)
+	return true
+end
+
+function M.failed(tab: string, url: string?, why: string?)
+	pcall(ui.invoke, "browser_control.nav_failed", { tab = tab, url = url or "", error = why or "navigation failed" })
+end
+
+function M.Bar(tab: string): Node
+	local typed = ui.use_state("")
+	local function now(): any
+		return asking:get()[tab]
+	end
+	return ui.show(function(): boolean
+		return now() ~= nil
+	end, ui.column {
+		w_full = true,
+		p = "$space.3",
+		gap = "$space.2",
+		bg = "$background",
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$border.subtle",
+		ui.text {
+			function(): string
+				local d = now()
+				return if d then ui.t("panel.browser.page_dialog.says", { origin = d.origin or "" }):get() else ""
+			end,
+			literal = true,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		},
+		ui.text {
+			function(): string
+				local d = now()
+				return if d then d.message else ""
+			end,
+			literal = true,
+			text_size = "$font.size.sm",
+			color = "$text.primary",
+		},
+		ui.show(function(): boolean
+			local d = now()
+			return d ~= nil and d.kind == "prompt"
+		end, ds.TextField { value = typed, size = "sm" }),
+		ui.row {
+			gap = "$space.2",
+			justify = "end",
+			ui.show(function(): boolean
+				local d = now()
+				return d ~= nil and d.kind ~= "alert"
+			end, ds.Button {
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					M.answer(tab, false)
+				end,
+				ui.text { ui.t("common.cancel") },
+			}),
+			ds.Button {
+				size = "sm",
+				on_click = function()
+					local d = now()
+					M.answer(tab, true, if d and d.kind == "prompt" then typed:peek() else nil)
+					typed:set("")
+				end,
+				ui.text { ui.t("panel.browser.page_dialog.ok") },
+			},
+		},
+	})
+end
+
+return M

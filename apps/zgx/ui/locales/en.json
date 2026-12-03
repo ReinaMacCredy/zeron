@@ -5703,6 +5703,10 @@
         "selected": "{n} selected",
         "region": "region"
       },
+      "page_dialog": {
+        "ok": "OK",
+        "says": "{origin} says"
+      },
       "download": {
         "label": "Downloads",
         "untitled": "Download",

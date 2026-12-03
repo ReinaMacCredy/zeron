@@ -1,6 +1,7 @@
 --!strict
 local state = require("@app/screens/panel/state")
 local AUTOMATION = require("@app/screens/panel/automation_script")
+local AgentPage = require("@app/screens/panel/agent_page")
 
 local requests = ui.shared("browser_control", nil :: any)
 
@@ -70,7 +71,43 @@ local function handle(m: any)
 		elseif m.op == "navigate" then
 			web:load(m.url)
 			state.set_url(key, m.tab, m.url)
-			answer(seq, { value = '{"effect":"dispatched-unknown","note":"Navigation started; read state once it loads."}' })
+			answer(seq, { value = "{}" })
+		elseif m.op == "history" then
+			if m.how == "back" then
+				web:back()
+			elseif m.how == "forward" then
+				web:forward()
+			else
+				web:reload()
+			end
+			answer(seq, { value = "{}" })
+		elseif m.op == "close" then
+			local browser = optional("@app/screens/panel/browser")
+			local tab = state.find(key, m.tab)
+			if browser and browser.close and tab then
+				browser.close(tab)
+			end
+			state.close(key, m.tab)
+			answer(seq, { value = "{}" })
+		elseif m.op == "dialog" then
+			if AgentPage.answer(m.tab, m.accept == true, if type(m.text) == "string" then m.text else nil) then
+				answer(seq, { value = "{}" })
+			else
+				answer(seq, { error = "No dialog is open on this page." })
+			end
+		elseif m.op == "screenshot" then
+			local ok, promise = pcall(function(): any
+				return web:snapshot_png()
+			end)
+			if not ok or not promise then
+				answer(seq, { error = if ok then "The page gave no picture." else tostring(promise) })
+			else
+				promise:after(function(png: any)
+					answer(seq, { png = if type(png) == "string" then png else "" })
+				end, function(err: any)
+					answer(seq, { error = tostring(err) })
+				end)
+			end
 		elseif m.op == "page" then
 			local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
 				return m.request

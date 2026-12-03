@@ -5703,6 +5703,10 @@
         "selected": "已选择 {n} 个",
         "region": "区域"
       },
+      "page_dialog": {
+        "ok": "好",
+        "says": "{origin} 显示"
+      },
       "download": {
         "label": "下载",
         "untitled": "下载",

@@ -8,7 +8,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use zeron_proto::computer::{
-    CuaContent, CuaToolResult, ZeronBrowserHostKind, ZeronBrowserHostRequest,
+    CuaContent, CuaToolResult, ZeronBrowserGrant, ZeronBrowserHostKind, ZeronBrowserHostRequest,
+    web_origin,
 };
 use zgx_script::{ScriptHost, Shared, Value};
 
@@ -34,6 +35,18 @@ struct Request {
     #[serde(rename = "ref")]
     element: Option<String>,
     text: Option<String>,
+    find: Option<String>,
+    value: Option<String>,
+    key: Option<String>,
+    timeout_ms: Option<f64>,
+    quiet: Option<bool>,
+    accept: Option<bool>,
+    prompt_text: Option<String>,
+    #[serde(rename = "files")]
+    _files: Option<Vec<String>>,
+    download_id: Option<String>,
+    #[serde(rename = "folder")]
+    _folder: Option<String>,
     script: Option<String>,
     delta_y: Option<f64>,
 }
@@ -43,11 +56,21 @@ struct Request {
 enum Action {
     List,
     Open,
+    Close,
     State,
     Navigate,
+    Back,
+    Forward,
+    Reload,
     Click,
     Type,
+    Select,
+    Press,
     Scroll,
+    Wait,
+    Dialog,
+    Upload,
+    Download,
     Screenshot,
     Evaluate,
     Diagnostics,
@@ -58,15 +81,49 @@ impl Action {
         match self {
             Self::List => "list",
             Self::Open => "open",
+            Self::Close => "close",
             Self::State => "state",
             Self::Navigate => "navigate",
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Reload => "reload",
             Self::Click => "click",
             Self::Type => "type",
+            Self::Select => "select",
+            Self::Press => "press",
             Self::Scroll => "scroll",
+            Self::Wait => "wait",
+            Self::Dialog => "dialog",
+            Self::Upload => "upload",
+            Self::Download => "download",
             Self::Screenshot => "screenshot",
             Self::Evaluate => "evaluate",
             Self::Diagnostics => "diagnostics",
         }
+    }
+
+    fn while_dialog(self) -> bool {
+        matches!(
+            self,
+            Self::Dialog | Self::Screenshot | Self::Close | Self::Diagnostics | Self::Download
+        )
+    }
+
+    fn while_loading(self) -> bool {
+        matches!(
+            self,
+            Self::State
+                | Self::Navigate
+                | Self::Back
+                | Self::Forward
+                | Self::Reload
+                | Self::Wait
+                | Self::Dialog
+                | Self::Screenshot
+                | Self::Close
+                | Self::Diagnostics
+                | Self::Download
+        )
     }
 }
 
@@ -74,6 +131,16 @@ impl Request {
     fn validate(&self) -> Result<(), String> {
         if self.text.as_ref().is_some_and(|s| s.len() > MAX_TEXT)
             || self.script.as_ref().is_some_and(|s| s.len() > MAX_TEXT)
+            || self
+                .prompt_text
+                .as_ref()
+                .is_some_and(|s| s.len() > MAX_TEXT)
+            || self.find.as_ref().is_some_and(|s| s.len() > 200)
+            || self.value.as_ref().is_some_and(|s| s.len() > 1000)
+            || self.key.as_ref().is_some_and(|s| s.len() > 32)
+            || self
+                .timeout_ms
+                .is_some_and(|n| !n.is_finite() || !(0.0..=15000.0).contains(&n))
             || self
                 .delta_y
                 .is_some_and(|n| !n.is_finite() || n.abs() > 4096.0)
@@ -89,6 +156,7 @@ struct Control {
     token: String,
     paused: bool,
     used: bool,
+    opened: bool,
     chat: String,
     window: usize,
     tab: String,
@@ -101,6 +169,7 @@ impl Control {
             token: random_id(),
             paused: false,
             used: false,
+            opened: false,
             chat: chat.to_owned(),
             window,
             tab: tab.to_owned(),
@@ -172,7 +241,11 @@ struct Guard {
     control: Option<(usize, String, Option<String>)>,
 }
 
-const OFF_LOOPBACK: &str = "This tab is not on a localhost or loopback page; until per-site consent lands the agent may act only there.";
+const LIMIT: usize = 20;
+const KEPT: usize = 50;
+const DRAIN_WAIT: Duration = Duration::from_secs(4);
+const WAIT_DEFAULT: f64 = 5000.0;
+const WAIT_STEP: Duration = Duration::from_millis(250);
 
 const STOPPED: &str =
     "The turn ended or was stopped before this browser call ran; nothing was sent.";
@@ -186,11 +259,18 @@ struct Asked {
     waker: Option<Waker>,
 }
 
+type TabKey = (usize, String);
+
 #[derive(Default)]
 struct Pane {
     windows: RefCell<Vec<Shared>>,
     ready: RefCell<Vec<usize>>,
     controls: RefCell<Vec<Control>>,
+    dialogs: RefCell<HashMap<TabKey, Json>>,
+    failures: RefCell<HashMap<TabKey, VecDeque<Json>>>,
+    popups: RefCell<HashMap<String, Vec<(usize, String, String)>>>,
+    choosers: RefCell<Vec<TabKey>>,
+    downloads: RefCell<HashMap<TabKey, Vec<Json>>>,
     queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
     epochs: RefCell<HashMap<String, u64>>,
     busy: Cell<bool>,
@@ -240,6 +320,64 @@ pub fn install(host: &ScriptHost) {
     host.action("browser_control.person", move |arg| {
         let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
         me.person(window, &tab);
+    });
+    let me = pane.clone();
+    host.function("browser_control.held", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        Value::Bool(me.held(window, &tab))
+    });
+    let me = pane.clone();
+    host.action("browser_control.popup", move |arg| {
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        me.popup(window, &field("tab"), &field("new"), &field("url"));
+    });
+    let me = pane.clone();
+    host.action("browser_control.dialog", move |arg| {
+        let info = value_json(&arg);
+        let tab = info["tab"].as_str().unwrap_or_default().to_owned();
+        me.dialog_opened(window, &tab, info);
+    });
+    let me = pane.clone();
+    host.action("browser_control.dialog_closed", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        me.dialogs.borrow_mut().remove(&(window, tab));
+    });
+    let me = pane.clone();
+    host.action("browser_control.nav_failed", move |arg| {
+        let info = value_json(&arg);
+        let tab = info["tab"].as_str().unwrap_or_default().to_owned();
+        let failure = json!({
+            "url": clip(info["url"].as_str().unwrap_or_default(), 500),
+            "status": 0,
+            "error": clip(info["error"].as_str().unwrap_or("navigation failed"), 300),
+            "kind": "navigation",
+        });
+        let mut failures = me.failures.borrow_mut();
+        let list = failures.entry((window, tab)).or_default();
+        if list.len() >= KEPT {
+            list.pop_front();
+        }
+        list.push_back(failure);
+    });
+    let me = pane.clone();
+    host.action("browser_control.chooser", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        let key = (window, tab);
+        let mut choosers = me.choosers.borrow_mut();
+        if !choosers.contains(&key) {
+            choosers.push(key);
+        }
+    });
+    let me = pane.clone();
+    host.action("browser_control.download", move |arg| {
+        let info = value_json(&arg);
+        let tab = info["tab"].as_str().unwrap_or_default().to_owned();
+        let mut downloads = me.downloads.borrow_mut();
+        let list = downloads.entry((window, tab)).or_default();
+        match list.iter_mut().find(|one| one["id"] == info["id"]) {
+            Some(one) => *one = info,
+            None => list.push(info),
+        }
     });
     let me = pane.clone();
     host.action("browser_control.resume", move |arg| {
@@ -454,7 +592,70 @@ impl Pane {
     async fn serve(self: &Rc<Self>, call: &ZeronBrowserHostRequest, epoch: u64) -> CuaToolResult {
         match self.dispatch(call, epoch).await {
             Ok(value) => success(value),
-            Err(error) => failure(&error),
+            Err((error, extra)) => failure(&error, extra),
+        }
+    }
+
+    fn held(&self, window: usize, tab: &str) -> bool {
+        self.controls
+            .borrow()
+            .iter()
+            .any(|c| c.window == window && c.tab == tab && c.used && !c.paused)
+    }
+
+    fn popup(&self, window: usize, from: &str, new: &str, url: &str) {
+        let chat = {
+            let mut controls = self.controls.borrow_mut();
+            let Some(chat) = controls
+                .iter()
+                .find(|c| c.window == window && c.tab == from)
+                .map(|c| c.chat.clone())
+            else {
+                return;
+            };
+            let mut control = Control::new(&chat, window, new);
+            control.opened = true;
+            control.used = true;
+            controls.push(control);
+            chat
+        };
+        self.popups.borrow_mut().entry(chat).or_default().push((
+            window,
+            new.to_owned(),
+            url.to_owned(),
+        ));
+    }
+
+    fn dialog_opened(&self, window: usize, tab: &str, info: Json) {
+        let pending = json!({
+            "kind": info["kind"],
+            "message": clip(info["message"].as_str().unwrap_or_default(), 2000),
+            "default_text": info["default_text"],
+            "origin": info["origin"],
+        });
+        self.dialogs
+            .borrow_mut()
+            .insert((window, tab.to_owned()), pending);
+        let mut asked = self.asked.borrow_mut();
+        for asked in asked.values_mut() {
+            let ours = asked.guard.as_ref().is_some_and(|guard| {
+                guard
+                    .control
+                    .as_ref()
+                    .is_some_and(|(w, t, _)| *w == window && t == tab)
+            });
+            if ours
+                && asked.taken.contains(&window)
+                && !asked.answers.iter().any(|(w, _)| *w == window)
+            {
+                asked.answers.push((
+                    window,
+                    json!({ "value": json!({ "effect": "dispatched", "dialog_opened": true }).to_string() }),
+                ));
+                if let Some(waker) = asked.waker.take() {
+                    waker.wake();
+                }
+            }
         }
     }
 
@@ -462,22 +663,19 @@ impl Pane {
         self: &Rc<Self>,
         call: &ZeronBrowserHostRequest,
         epoch: u64,
-    ) -> Result<Json, String> {
+    ) -> Result<Json, (String, Json)> {
         let request: Request = serde_json::from_value(call.args.clone())
-            .map_err(|error| format!("Invalid browser request: {error}"))?;
-        request.validate()?;
+            .map_err(|error| plain(format!("Invalid browser request: {error}")))?;
+        request.validate().map_err(plain)?;
         let chat = call.chat_id.as_str();
         if chat.is_empty() {
-            return Err("A live task identity is required.".into());
+            return Err(plain("A live task identity is required."));
         }
-        self.current(chat, epoch)?;
-        if matches!(
-            request.action,
-            Action::Screenshot | Action::Evaluate | Action::Diagnostics
-        ) {
-            return Err(format!(
-                "{} is not available in this Zeron build yet; use state to read the page.",
-                request.action.name()
+        let grant = &call.grant;
+        self.current(chat, epoch).map_err(plain)?;
+        if request.action == Action::Evaluate && !grant.developer {
+            return Err(plain(
+                "evaluate needs Settings > Computer > Developer access.",
             ));
         }
         let all = self.ready.borrow().clone();
@@ -489,7 +687,7 @@ impl Pane {
                 None,
             )
             .await;
-        self.current(chat, epoch)?;
+        self.current(chat, epoch).map_err(plain)?;
         self.forget_closed(chat, &seen);
         match request.action {
             Action::List => {
@@ -499,21 +697,25 @@ impl Pane {
                         tabs.push(self.describe(chat, *window, tab));
                     }
                 }
+                self.popups.borrow_mut().remove(chat);
                 Ok(json!({ "tabs": tabs }))
             }
             Action::Open => {
-                let url = request
-                    .url
-                    .as_deref()
-                    .filter(|url| loopback_url(url))
-                    .ok_or("open requires an http(s) localhost or loopback URL.")?;
+                let url = request.url.as_deref().unwrap_or_default();
+                let origin =
+                    web_origin(url).ok_or_else(|| plain("open takes an http or https URL."))?;
+                if !grant.allows(&origin) {
+                    return Ok(needs("origin", &origin, url));
+                }
                 let shown: Vec<usize> = seen
                     .iter()
                     .filter(|(_, answer)| answer["shown"].as_bool() == Some(true))
                     .map(|(window, _)| *window)
                     .collect();
                 let [window] = shown[..] else {
-                    return Err("Open the task in exactly one Zeron window before creating its browser tab.".into());
+                    return Err(plain(
+                        "Open the task in exactly one Zeron window before creating its browser tab.",
+                    ));
                 };
                 let guard = Guard {
                     chat: chat.to_owned(),
@@ -525,98 +727,435 @@ impl Pane {
                         window,
                         json!({ "op": "open", "chat": chat, "url": url }),
                         guard,
+                        EXEC_WAIT,
                     )
-                    .await?;
+                    .await
+                    .map_err(plain)?;
                 let tab = opened["tab"].clone();
-                Ok(self.describe(chat, window, &tab))
-            }
-            _ => {
-                let found = self.owned(chat, request.tab_id.as_deref(), &seen).ok_or(
-                    "Tab does not belong to this task or was closed. List this task's tabs.",
-                )?;
-                let (window, tab) = found;
+                let mut described = self.describe(chat, window, &tab);
                 self.with_control(window, &tab["tab"], |control| {
-                    control.check(request.control_token.as_deref())
-                })?;
-                if !tab["url"].as_str().is_some_and(loopback_url) {
-                    return Err(OFF_LOOPBACK.into());
-                }
-                if tab["loading"].as_bool() == Some(true) && request.action != Action::State {
-                    return Err(
-                        "Navigation is still loading; observe the new page before acting.".into(),
-                    );
-                }
-                let message = match request.action {
-                    Action::Navigate => {
-                        let url = request
-                            .url
-                            .as_deref()
-                            .filter(|url| loopback_url(url))
-                            .ok_or("navigate requires an http(s) localhost or loopback URL until per-site consent lands.")?;
-                        json!({ "op": "navigate", "chat": chat, "tab": tab["tab"], "url": url })
-                    }
-                    action => {
-                        if matches!(action, Action::Click | Action::Type)
-                            && request.element.is_none()
-                        {
-                            return Err("Action requires a current element ref".into());
-                        }
-                        if action == Action::Type && request.text.is_none() {
-                            return Err("type requires text".into());
-                        }
-                        if action == Action::Scroll && request.delta_y.is_none() {
-                            return Err("scroll requires delta_y".into());
-                        }
-                        json!({
-                            "op": "page",
-                            "chat": chat,
-                            "tab": tab["tab"],
-                            "request": json!({
-                                "action": action.name(),
-                                "ref": request.element,
-                                "text": request.text,
-                                "delta_y": request.delta_y,
-                                "snapshot_id": random_id(),
-                            })
-                            .to_string(),
-                        })
-                    }
-                };
-                self.with_control(window, &tab["tab"], |control| {
-                    control.used = true;
+                    control.opened = true;
                     Ok(())
-                })?;
-                let guard = Guard {
-                    chat: chat.to_owned(),
-                    epoch,
-                    control: Some((
-                        window,
-                        tab["tab"].as_str().unwrap_or_default().to_owned(),
-                        request.control_token.clone(),
-                    )),
-                };
-                let done = self.exec(window, message, guard).await?;
-                let mut value: Json = match done["value"].as_str() {
-                    Some(text) => serde_json::from_str(text).map_err(
-                        |_| "The page returned no readable result; inspect before retrying.",
-                    )?,
-                    None => json!({ "effect": "dispatched-unknown" }),
-                };
-                if let Some(error) = value["error"].as_str() {
-                    return Err(format!(
-                        "Browser action returned an error; inspect before retrying: {error}"
-                    ));
-                }
-                let description = self.describe(chat, window, &tab);
-                match value.as_object_mut() {
-                    Some(object) => {
-                        object.insert("tab".into(), description);
-                    }
-                    None => value = json!({ "value": value, "tab": description }),
-                }
-                Ok(value)
+                })
+                .map_err(plain)?;
+                described["new_tabs"] = json!(self.new_tabs(chat));
+                Ok(described)
+            }
+            _ => self.act(chat, epoch, &request, grant, &seen).await,
+        }
+    }
+
+    async fn act(
+        self: &Rc<Self>,
+        chat: &str,
+        epoch: u64,
+        request: &Request,
+        grant: &ZeronBrowserGrant,
+        seen: &[(usize, Json)],
+    ) -> Result<Json, (String, Json)> {
+        let (window, tab) = self
+            .owned(chat, request.tab_id.as_deref(), seen)
+            .ok_or_else(|| {
+                plain("Tab does not belong to this task or was closed. List this task's tabs.")
+            })?;
+        let tab_id = tab["tab"].as_str().unwrap_or_default().to_owned();
+        self.with_control(window, &tab["tab"], |control| {
+            control.check(request.control_token.as_deref())
+        })
+        .map_err(plain)?;
+        let url = tab["url"].as_str().unwrap_or_default();
+        match web_origin(url) {
+            Some(origin) if !grant.allows(&origin) => return Ok(needs("origin", &origin, url)),
+            Some(_) => {}
+            None if url.is_empty() || url == "about:blank" => {}
+            None => {
+                return Err(plain(
+                    "This tab shows a page that is not http or https; the agent may not act on it.",
+                ));
             }
         }
+        let key = (window, tab_id.clone());
+        let dialog = self.dialogs.borrow().get(&key).cloned();
+        if let Some(dialog) = &dialog
+            && !request.action.while_dialog()
+        {
+            let message = format!(
+                "A {} dialog is open on this page; answer it with action dialog first.",
+                dialog["kind"].as_str().unwrap_or("page")
+            );
+            return Err((message, self.light(chat, window, &tab)));
+        }
+        if tab["loading"].as_bool() == Some(true) && !request.action.while_loading() {
+            return Err(plain(
+                "Navigation is still loading; observe the new page before acting.",
+            ));
+        }
+        self.with_control(window, &tab["tab"], |control| {
+            control.used = true;
+            Ok(())
+        })
+        .map_err(plain)?;
+        let guard = Guard {
+            chat: chat.to_owned(),
+            epoch,
+            control: Some((window, tab_id.clone(), request.control_token.clone())),
+        };
+        let page = |action: &str, extra: Json| {
+            let mut body = json!({
+                "action": action,
+                "ref": request.element,
+                "text": request.text,
+                "find": request.find,
+                "value": request.value,
+                "key": request.key,
+                "delta_y": request.delta_y,
+                "quiet": request.quiet,
+                "script": request.script,
+                "snapshot_id": random_id(),
+                "origins": grant.origins,
+                "sign_in": grant.sign_in,
+            });
+            if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
+                body.extend(extra.clone());
+            }
+            json!({ "op": "page", "chat": chat, "tab": tab_id, "request": body.to_string() })
+        };
+        let result = match request.action {
+            Action::Navigate => {
+                let target = request.url.as_deref().unwrap_or_default();
+                let origin = web_origin(target)
+                    .ok_or_else(|| plain("navigate takes an http or https URL."))?;
+                if !grant.allows(&origin) {
+                    return Ok(needs("origin", &origin, target));
+                }
+                self.exec(
+                    window,
+                    json!({ "op": "navigate", "chat": chat, "tab": tab_id, "url": target }),
+                    guard.clone(),
+                    EXEC_WAIT,
+                )
+                .await
+                .map(|_| json!({ "effect": "dispatched-unknown", "note": "Navigation started; read state or wait once it loads." }))
+            }
+            Action::Back | Action::Forward | Action::Reload => self
+                .exec(
+                    window,
+                    json!({ "op": "history", "chat": chat, "tab": tab_id, "how": request.action.name() }),
+                    guard.clone(),
+                    EXEC_WAIT,
+                )
+                .await
+                .map(|_| json!({ "effect": "dispatched-unknown", "note": "Read state or wait once the page loads." })),
+            Action::Close => {
+                let opened = self
+                    .with_control(window, &tab["tab"], |control| Ok(control.opened))
+                    .map_err(plain)?;
+                if !opened {
+                    return Err(plain("close closes only tabs the agent opened."));
+                }
+                self.exec(
+                    window,
+                    json!({ "op": "close", "chat": chat, "tab": tab_id }),
+                    guard.clone(),
+                    EXEC_WAIT,
+                )
+                .await
+                .map_err(plain)?;
+                self.controls
+                    .borrow_mut()
+                    .retain(|c| !(c.window == window && c.tab == tab_id));
+                self.dialogs.borrow_mut().remove(&key);
+                return Ok(json!({ "closed": request.tab_id, "new_tabs": self.new_tabs(chat) }));
+            }
+            Action::Dialog => {
+                let Some(dialog) = dialog.clone() else {
+                    return Err((
+                        "No dialog is open on this page.".into(),
+                        self.light(chat, window, &tab),
+                    ));
+                };
+                let accept = request.accept.unwrap_or(true);
+                let answered = self
+                    .exec(
+                        window,
+                        json!({
+                            "op": "dialog", "chat": chat, "tab": tab_id,
+                            "accept": accept, "text": request.prompt_text,
+                        }),
+                        guard.clone(),
+                        EXEC_WAIT,
+                    )
+                    .await;
+                self.dialogs.borrow_mut().remove(&key);
+                if answered.is_ok() {
+                    zgx::timer::sleep(Duration::from_millis(150)).await;
+                }
+                answered.map(|_| {
+                    json!({
+                        "answered": {
+                            "kind": dialog["kind"],
+                            "message": dialog["message"],
+                            "accepted": accept,
+                            "prompt_text": request.prompt_text,
+                        }
+                    })
+                })
+            }
+            Action::Screenshot => self
+                .exec(
+                    window,
+                    json!({ "op": "screenshot", "chat": chat, "tab": tab_id }),
+                    guard.clone(),
+                    EXEC_WAIT,
+                )
+                .await
+                .and_then(|answer| match answer["png"].as_str() {
+                    Some(png) if !png.is_empty() => Ok(json!({ "__png": png })),
+                    _ => Err("The pane returned no image.".into()),
+                }),
+            Action::Download => self.download(&key, request),
+            Action::Wait => self.wait(window, request, &page, &guard, &key).await,
+            Action::Upload => {
+                let Some(upload) = grant.upload.as_ref().filter(|upload| {
+                    web_origin(url).is_some_and(|origin| origin == upload.origin)
+                }) else {
+                    let origin = web_origin(url)
+                        .ok_or_else(|| plain("upload needs an http or https page."))?;
+                    if request.element.is_none() {
+                        return Err(plain("upload requires the ref of a file input."));
+                    }
+                    return Ok(needs("upload", &origin, url));
+                };
+                match read_files(&upload.files) {
+                    Ok(files) => self.page(window, page("upload", json!({ "files": files })), &guard).await,
+                    Err(error) => Err(error),
+                }
+            }
+            action => {
+                if matches!(action, Action::Click | Action::Type | Action::Select)
+                    && request.element.is_none()
+                {
+                    return Err(plain("Action requires a current element ref"));
+                }
+                if action == Action::Type && request.text.is_none() {
+                    return Err(plain("type requires text"));
+                }
+                if action == Action::Select && request.value.is_none() {
+                    return Err(plain("select requires value"));
+                }
+                if action == Action::Press && request.key.is_none() {
+                    return Err(plain("press requires key"));
+                }
+                if action == Action::Scroll
+                    && request.delta_y.is_none()
+                    && request.element.is_none()
+                {
+                    return Err(plain("scroll requires delta_y or ref"));
+                }
+                self.page(window, page(action.name(), Json::Null), &guard).await
+            }
+        };
+        if let Ok(value) = &result
+            && value.get("needs").is_some()
+        {
+            return result.map_err(plain);
+        }
+        let mut envelope = self.envelope(chat, window, &tab, &key, &page, &guard).await;
+        match result {
+            Ok(Json::Object(mut value)) => {
+                if let Some(extra) = envelope.as_object_mut() {
+                    value.extend(std::mem::take(extra));
+                }
+                Ok(Json::Object(value))
+            }
+            Ok(other) => {
+                envelope["value"] = other;
+                Ok(envelope)
+            }
+            Err(error) => {
+                if let Some(blocked) = error.strip_prefix(BLOCKED_MARK) {
+                    let (origin, message) = blocked.split_once('|').unwrap_or(("", blocked));
+                    envelope["blocked_origin"] = json!(origin);
+                    return Err((message.to_owned(), envelope));
+                }
+                Err((error, envelope))
+            }
+        }
+    }
+
+    async fn page(
+        self: &Rc<Self>,
+        window: usize,
+        message: Json,
+        guard: &Guard,
+    ) -> Result<Json, String> {
+        let done = self.exec(window, message, guard.clone(), EXEC_WAIT).await?;
+        let value: Json = match done["value"].as_str() {
+            Some(text) => serde_json::from_str(text)
+                .map_err(|_| "The page returned no readable result; inspect before retrying.")?,
+            None => json!({ "effect": "dispatched-unknown" }),
+        };
+        if let Some(error) = value["error"].as_str() {
+            if let Some(origin) = value["blocked_origin"].as_str() {
+                return Err(format!("{BLOCKED_MARK}{origin}|{error}"));
+            }
+            return Err(format!(
+                "Browser action returned an error; inspect before retrying: {error}"
+            ));
+        }
+        Ok(value)
+    }
+
+    async fn wait(
+        self: &Rc<Self>,
+        window: usize,
+        request: &Request,
+        page: &dyn Fn(&str, Json) -> Json,
+        guard: &Guard,
+        key: &TabKey,
+    ) -> Result<Json, String> {
+        let limit = request.timeout_ms.unwrap_or(WAIT_DEFAULT);
+        let quiet = request
+            .quiet
+            .unwrap_or(request.text.is_none() && request.element.is_none());
+        let started = std::time::Instant::now();
+        let check = page("wait_check", json!({ "quiet": quiet }));
+        loop {
+            if let Some(refusal) = self.refusal(guard) {
+                return Err(refusal);
+            }
+            let waited = started.elapsed().as_millis() as u64;
+            if self.dialogs.borrow().contains_key(key) {
+                return Ok(
+                    json!({ "met": false, "waited_ms": waited, "note": "A dialog opened." }),
+                );
+            }
+            if let Ok(found) = self.page(window, check.clone(), guard).await
+                && found["met"].as_bool() == Some(true)
+            {
+                return Ok(json!({ "met": true, "waited_ms": waited }));
+            }
+            if waited as f64 >= limit {
+                return Err(format!(
+                    "wait gave up after {waited} ms; what it waited for did not happen."
+                ));
+            }
+            zgx::timer::sleep(WAIT_STEP).await;
+        }
+    }
+
+    fn download(&self, key: &TabKey, request: &Request) -> Result<Json, String> {
+        let downloads = self.downloads.borrow();
+        let list = downloads.get(key).cloned().unwrap_or_default();
+        let chosen = match request.download_id.as_deref() {
+            Some(id) => list.iter().find(|one| one["id"].as_str() == Some(id)),
+            None => list.last(),
+        };
+        let Some(chosen) = chosen else {
+            return Err(
+                "No download from this page yet; start it (click its link), then call download."
+                    .into(),
+            );
+        };
+        let listed: Vec<Json> = list
+            .iter()
+            .map(|one| json!({ "download_id": one["id"], "name": one["name"], "phase": one["phase"] }))
+            .collect();
+        match chosen["phase"].as_str() {
+            Some("saved") => Ok(json!({
+                "download": { "download_id": chosen["id"], "name": chosen["name"] },
+                "downloads": listed,
+                "download_path": chosen["path"],
+            })),
+            Some("failed") => Err(format!(
+                "The download failed: {}",
+                chosen["why"].as_str().unwrap_or("no reason given")
+            )),
+            _ => Err("The download is still saving; call download again shortly.".into()),
+        }
+    }
+
+    fn light(&self, chat: &str, window: usize, tab: &Json) -> Json {
+        let id = tab["tab"].as_str().unwrap_or_default().to_owned();
+        json!({
+            "page": {
+                "tab_id": self.describe(chat, window, tab)["tab_id"],
+                "url": tab["url"],
+                "title": tab["title"],
+            },
+            "dialog_pending": self.dialogs.borrow().get(&(window, id)).cloned(),
+            "new_tabs": self.new_tabs(chat),
+        })
+    }
+
+    async fn envelope(
+        self: &Rc<Self>,
+        chat: &str,
+        window: usize,
+        tab: &Json,
+        key: &TabKey,
+        page: &dyn Fn(&str, Json) -> Json,
+        guard: &Guard,
+    ) -> Json {
+        let mut envelope = self.light(chat, window, tab);
+        let mut console = Vec::new();
+        let mut failed: Vec<Json> = self
+            .failures
+            .borrow_mut()
+            .remove(key)
+            .map(Vec::from)
+            .unwrap_or_default();
+        let mut dropped = 0;
+        if !self.dialogs.borrow().contains_key(key)
+            && self.refusal(guard).is_none()
+            && let Ok(done) = self
+                .exec(window, page("drain", Json::Null), guard.clone(), DRAIN_WAIT)
+                .await
+            && let Some(Ok(drained)) = done["value"].as_str().map(serde_json::from_str::<Json>)
+        {
+            envelope["page"]["url"] = drained["url"].clone();
+            envelope["page"]["title"] = drained["title"].clone();
+            console = drained["console"].as_array().cloned().unwrap_or_default();
+            failed.extend(drained["failed"].as_array().cloned().unwrap_or_default());
+            dropped = drained["dropped"].as_u64().unwrap_or_default();
+        }
+        let over = |list: &mut Vec<Json>| {
+            let extra = list.len().saturating_sub(LIMIT);
+            list.drain(..extra);
+            extra as u64
+        };
+        dropped += over(&mut console) + over(&mut failed);
+        envelope["console_errors"] = json!(console);
+        envelope["failed_requests"] = json!(failed);
+        if dropped > 0 {
+            envelope["diagnostics_dropped"] = json!(dropped);
+        }
+        let chose = {
+            let mut choosers = self.choosers.borrow_mut();
+            let before = choosers.len();
+            choosers.retain(|k| k != key);
+            choosers.len() != before
+        };
+        if chose {
+            envelope["file_chooser"] = json!(
+                "The page opened a file chooser and it was cancelled; use action upload with the input's ref."
+            );
+        }
+        envelope
+    }
+
+    fn new_tabs(&self, chat: &str) -> Vec<Json> {
+        let popups = self.popups.borrow_mut().remove(chat).unwrap_or_default();
+        popups
+            .into_iter()
+            .map(|(window, tab, url)| {
+                self.describe(
+                    chat,
+                    window,
+                    &json!({ "tab": tab, "url": url, "title": "", "loading": true, "selected": true }),
+                )
+            })
+            .collect()
     }
 
     async fn exec(
@@ -624,9 +1163,10 @@ impl Pane {
         window: usize,
         message: Json,
         guard: Guard,
+        wait: Duration,
     ) -> Result<Json, String> {
         let answers = self
-            .ask(vec![window], message, EXEC_WAIT, Some(guard.clone()))
+            .ask(vec![window], message, wait, Some(guard.clone()))
             .await;
         let Some((_, answer)) = answers.into_iter().next() else {
             if let Some(refusal) = self.refusal(&guard) {
@@ -708,44 +1248,93 @@ impl Pane {
     }
 }
 
-fn loopback_url(url: &str) -> bool {
-    host_of(url).is_some_and(|host| {
-        host == "localhost"
-            || host.ends_with(".localhost")
-            || host == "::1"
-            || host.strip_prefix("127.").is_some_and(|rest| {
-                rest.split('.').count() == 3 && rest.split('.').all(|p| p.parse::<u8>().is_ok())
-            })
-    })
+const BLOCKED_MARK: &str = "\u{1}blocked:";
+
+fn plain(message: impl Into<String>) -> (String, Json) {
+    (message.into(), Json::Null)
 }
 
-fn host_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
-        return None;
+fn needs(kind: &str, origin: &str, url: &str) -> Json {
+    json!({ "needs": { "kind": kind, "origin": origin, "url": url } })
+}
+
+fn clip(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
+}
+
+fn read_files(paths: &[String]) -> Result<Vec<Json>, String> {
+    use base64::Engine as _;
+    let mut files = Vec::new();
+    for path in paths {
+        let path = std::path::Path::new(path);
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        files.push(json!({
+            "name": name,
+            "type": mime_of(&name),
+            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+        }));
     }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.contains('@') || authority.chars().any(char::is_whitespace) {
-        return None;
+    Ok(files)
+}
+
+fn mime_of(name: &str) -> &'static str {
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("txt" | "md" | "log") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("json") => "application/json",
+        Some("html" | "htm") => "text/html",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
     }
-    let host = match authority.strip_prefix('[') {
-        Some(bracketed) => bracketed.split(']').next()?,
-        None => authority.split(':').next()?,
+}
+
+fn failure(message: &str, extra: Json) -> CuaToolResult {
+    let Json::Object(mut structured) = extra else {
+        return CuaToolResult {
+            is_error: Some(true),
+            content: Some(vec![text(message.to_owned())]),
+            ..Default::default()
+        };
     };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
-fn failure(message: &str) -> CuaToolResult {
+    structured.insert("error".into(), Json::String(message.to_owned()));
     CuaToolResult {
         is_error: Some(true),
-        content: Some(vec![text(message.to_owned())]),
+        content: Some(vec![text(Json::Object(structured.clone()).to_string())]),
+        structured_content: Some(structured),
         ..Default::default()
     }
 }
 
-fn success(value: Json) -> CuaToolResult {
+fn success(mut value: Json) -> CuaToolResult {
+    let png = value
+        .as_object_mut()
+        .and_then(|object| object.remove("__png"))
+        .and_then(|png| png.as_str().map(str::to_owned));
+    let mut content = vec![text(value.to_string())];
+    if let Some(png) = png {
+        content.push(CuaContent {
+            kind: "image".into(),
+            text: None,
+            data: Some(png),
+            mime_type: Some("image/png".into()),
+        });
+    }
     CuaToolResult {
-        content: Some(vec![text(value.to_string())]),
+        content: Some(content),
         structured_content: value.as_object().cloned(),
         ..Default::default()
     }
@@ -853,14 +1442,25 @@ mod tests {
     }
 
     #[test]
-    fn open_takes_loopback_addresses_only() {
-        assert!(loopback_url("http://localhost:3000/"));
-        assert!(loopback_url("http://127.0.0.1:8080/form"));
-        assert!(loopback_url("http://app.localhost/"));
-        assert!(loopback_url("http://[::1]:9000/"));
-        assert!(!loopback_url("https://example.com/"));
-        assert!(!loopback_url("http://127.0.0.1.example.com/"));
-        assert!(!loopback_url("http://user@localhost/"));
-        assert!(!loopback_url("file:///etc/passwd"));
+    fn loopback_needs_no_grant_and_other_origins_need_one() {
+        let allows = |grant: &ZeronBrowserGrant, url: &str| {
+            web_origin(url).is_some_and(|origin| grant.allows(&origin))
+        };
+        let none = ZeronBrowserGrant::default();
+        assert!(allows(&none, "http://localhost:3000/"));
+        assert!(allows(&none, "http://127.0.0.1:8080/form"));
+        assert!(allows(&none, "http://app.localhost/"));
+        assert!(allows(&none, "http://[::1]:9000/"));
+        assert!(!allows(&none, "https://example.com/"));
+        assert!(!allows(&none, "http://127.0.0.1.example.com/"));
+        assert!(!allows(&none, "http://user@localhost/"));
+        assert!(!allows(&none, "file:///etc/passwd"));
+        let granted = ZeronBrowserGrant {
+            origins: vec!["https://example.com".into()],
+            ..Default::default()
+        };
+        assert!(allows(&granted, "https://EXAMPLE.com:443/path"));
+        assert!(!allows(&granted, "http://example.com/"));
+        assert!(!allows(&granted, "https://example.com.evil.test/"));
     }
 }

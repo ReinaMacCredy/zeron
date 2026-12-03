@@ -39,6 +39,8 @@ local SCRIPT = require("@app/screens/panel/annotate_script")
 local Builtins = require("@app/screens/plugins/builtins")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local PERSON_SCRIPT = require("@app/screens/panel/person_script")
+local DIAG_SCRIPT = require("@app/screens/panel/diag_script")
+local AgentPage = require("@app/screens/panel/agent_page")
 local boundary = require("@app/screens/shell/boundary")
 -- The composer's cargo (screens/chat/shared), if the chat page is here (a
 -- fixture mounts the panel alone).
@@ -406,7 +408,7 @@ local function page_for(id: string, profile: string): any
 			messages = true,
 			new_windows = true,
 			inspectable = data.inspectable:peek(),
-			isolated = { PERSON_SCRIPT },
+			isolated = { PERSON_SCRIPT, DIAG_SCRIPT },
 		})
 		webs[id] = web
 	end
@@ -1635,6 +1637,7 @@ Page = ui.component(function(props: Props): Node
 				end
 				if type(e) == "table" and e.kind == "failed" and type(e.url) == "string" and e.url ~= "" then
 					failed_url = e.url
+					AgentPage.failed(id, e.url, web.error)
 				end
 				if type(e) == "table" and e.kind == "finished" then
 					restore_marks()
@@ -1642,9 +1645,20 @@ Page = ui.component(function(props: Props): Node
 				end
 			end,
 			on_download = function(d: any)
-				take_download(d)
+				if not AgentPage.download(id, d) then
+					take_download(d)
+				end
+			end,
+			on_dialog = function(d: any)
+				AgentPage.dialog(id, d)
+			end,
+			on_choose_files = function(f: any)
+				AgentPage.choose(id, f)
 			end,
 			on_new_window = function(url: string)
+				if AgentPage.popup(key, id, url) then
+					return
+				end
 				if props.open_url and api.allowed(url) then
 					props.open_url(url)
 				end
@@ -1746,6 +1760,7 @@ Page = ui.component(function(props: Props): Node
 		problem_line,
 		find_bar,
 		downloads_bar,
+		AgentPage.Bar(id),
 		ui.column {
 			relative = true,
 			w_full = true,
