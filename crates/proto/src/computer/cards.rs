@@ -195,6 +195,18 @@ fn consent_action(question: &UserInputQuestion) -> Option<(&str, Option<&str>)> 
     }
 }
 
+pub fn is_pane_consent(tool: &str, params: Option<&str>) -> bool {
+    tool == "computer_zeron_browser"
+        && params
+            .and_then(|params| serde_json::from_str::<serde_json::Value>(params).ok())
+            .is_some_and(|params| {
+                matches!(
+                    params["kind"].as_str(),
+                    Some("origin" | "sign_in" | "upload")
+                )
+            })
+}
+
 pub fn consent_action_sentence(
     tool: &str,
     params: Option<&str>,
@@ -251,7 +263,7 @@ pub fn consent_answers(question_id: &str, choice: &ConsentChoice) -> Vec<UserInp
 
 pub fn consent_detail(question: &UserInputQuestion) -> String {
     if let Some((tool, params)) = consent_action(question) {
-        if tool == "computer_zeron_browser" {
+        if is_pane_consent(tool, params) {
             return question.question.trim().to_owned();
         }
         return consent_action_sentence(tool, params, consent_app(question).as_ref());
@@ -735,6 +747,34 @@ mod tests {
             "",
         );
         assert_eq!(consent_detail(&launch), "Open Ghostty");
+        let site = ComputerConsentApp {
+            name: "https://example.org".into(),
+            bundle_id: None,
+            pid: None,
+        };
+        let pane = consent(
+            ComputerConsentScope::Call,
+            Some(site.clone()),
+            Some("computer_zeron_browser"),
+            Some(r#"{"kind":"sign_in","origin":"https://example.org"}"#),
+            "Let the agent sign in on https://example.org?",
+        );
+        assert_eq!(
+            consent_detail(&pane),
+            "Let the agent sign in on https://example.org?"
+        );
+        let call = consent(
+            ComputerConsentScope::Call,
+            Some(site),
+            Some("computer_zeron_browser"),
+            Some(r#"{"action":"click","ref":"a1:0"}"#),
+            "Allow the agent to use https://example.org once?",
+        );
+        assert_ne!(
+            consent_detail(&call),
+            "Allow the agent to use https://example.org once?",
+            "an ordinary call of the pane tool keeps its action sentence"
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use super::approval_gate::{ApprovalDecision, ComputerApprovalGate};
 use super::backend::ComputerError;
 use super::manager::{
     COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS, COMPUTER_BROWSER_PROFILE_CONSENT_TOOL,
-    COMPUTER_PANE_CONSENT_TOOL, ComputerConsentCard, ComputerManagerSeams,
+    ComputerConsentCard, ComputerManagerSeams,
 };
 use crate::sessions::SessionsEngine;
 
@@ -94,7 +94,14 @@ pub fn consent_question(card: &ComputerConsentCard) -> UserInputQuestion {
         .filter(|_| card.scope == ComputerConsentScope::Task)
         .and_then(consent_always_label);
     let question = match (&card.app, card.scope) {
-        (Some(_), _) if card.tool_name == COMPUTER_PANE_CONSENT_TOOL => pane_question(card),
+        (Some(_), _)
+            if zeron_proto::computer::cards::is_pane_consent(
+                &card.tool_name,
+                Some(&card.params_display),
+            ) =>
+        {
+            pane_question(card)
+        }
         (Some(app), _)
             if card.tool_name == COMPUTER_BROWSER_PROFILE_CONSENT_TOOL
                 && card.params_display == COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS =>
