@@ -120,6 +120,14 @@ function M.download(tab: string, d: any): boolean
 	local function tell(phase: string, path: string?, why: string?)
 		pcall(ui.invoke, "browser_control.download", { tab = tab, id = id, name = name, phase = phase, path = path, why = why })
 	end
+	local roomy, full = pcall(ui.call_sync, "browser_control.download_room", { tab = tab, size = d.size })
+	if roomy and type(full) == "string" then
+		pcall(function()
+			d:cancel()
+		end)
+		tell("failed", nil, full)
+		return true
+	end
 	if type(d.size) == "number" and d.size > MAX_DOWNLOAD then
 		pcall(function()
 			d:cancel()

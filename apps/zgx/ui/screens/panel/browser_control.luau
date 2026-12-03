@@ -97,18 +97,57 @@ local function handle(m: any)
 				answer(seq, { error = "No dialog is open on this page." })
 			end
 		elseif m.op == "screenshot" then
-			local ok, promise = pcall(function(): any
-				return web:snapshot_png()
-			end)
-			if not ok or not promise then
-				answer(seq, { error = if ok then "The page gave no picture." else tostring(promise) })
-			else
-				promise:after(function(png: any)
-					answer(seq, { png = if type(png) == "string" then png else "" })
-				end, function(err: any)
-					answer(seq, { error = tostring(err) })
+			local function run(request: string, done: (any?, string?) -> ())
+				local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
+					return request
+				end)
+				web:eval(script, function(value: any, err: string?)
+					local ok, read = pcall(ui.json.decode, if type(value) == "string" then value else "")
+					if err or not ok or type(read) ~= "table" then
+						done(nil, err or "The page could not be read.")
+					elseif read.error then
+						done(nil, read.error)
+					else
+						done(read, nil)
+					end
 				end)
 			end
+			local function href(read: any): string?
+				return if read.needs then read.needs.url else read.href
+			end
+			run(m.mask, function(masked: any?, err: string?)
+				if not masked then
+					answer(seq, { error = err })
+					return
+				end
+				if masked.needs then
+					answer(seq, { before = href(masked), after = href(masked) })
+					return
+				end
+				ui.after(50, function()
+					local ok, promise = pcall(function(): any
+						return web:snapshot_png()
+					end)
+					local function finish(png: string?, failed: string?)
+						run(m.unmask, function(after: any?, err2: string?)
+							if failed or not after then
+								answer(seq, { error = failed or err2 })
+							else
+								answer(seq, { png = png or "", before = href(masked), after = href(after) })
+							end
+						end)
+					end
+					if not ok or not promise then
+						finish(nil, if ok then "The page gave no picture." else tostring(promise))
+					else
+						promise:after(function(png: any)
+							finish(if type(png) == "string" then png else "", nil)
+						end, function(e: any)
+							finish(nil, tostring(e))
+						end)
+					end
+				end)
+			end)
 		elseif m.op == "page" then
 			local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
 				return m.request

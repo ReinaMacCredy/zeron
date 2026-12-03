@@ -11,6 +11,14 @@ return [==[
       return loopback(loc.hostname) || (request.origins || []).includes(loc.origin);
     };
     const diag = globalThis.__zeronDiag;
+    if (request.action === 'unmask') {
+      for (const [el, value, priority] of globalThis.__zeronMasked || []) {
+        el.style.removeProperty('-webkit-text-security');
+        if (value) el.style.setProperty('-webkit-text-security', value, priority);
+      }
+      globalThis.__zeronMasked = [];
+      return out({href: location.href});
+    }
     if (request.action === 'drain') {
       if (!allowed(document)) return out({ungranted: web ? location.origin : location.protocol});
       const d = diag ? diag.drain() : {console: [], failed: [], dropped: 0};
@@ -57,6 +65,19 @@ return [==[
       return /card.?(num|no\b|number)|cc.?(num|no\b|number|csc|cvv|exp)|(credit|debit).?card|\b(cvc|cvv|cvv2|cvn|csc)\b|security.?code|card.?(code|verif|holder)|expir|exp.?(date|month|year)|\bmm\s*\/\s*yy|valid.?(thru|through)|kartennummer|num[eé]ro.?de.?(la.?)?carte|n[uú]mero.?de.?(la.?)?tarjeta|n[uú]mero.?do.?cart[aã]o|s[oố].?th[eẻ]/i.test(words);
     };
     const refusePayment = () => out({error: 'This is a payment field; the agent stops here. Ask the person to enter payment details themselves.', blocked_origin: el.ownerDocument.location.origin});
+    if (request.action === 'mask') {
+      const saved = [];
+      for (const {doc} of docs) for (const root of roots(doc)) for (const el of root.querySelectorAll('input')) {
+        if (!sensitive(el)) continue;
+        saved.push([el, el.style.getPropertyValue('-webkit-text-security'), el.style.getPropertyPriority('-webkit-text-security')]);
+        el.style.setProperty('-webkit-text-security', 'disc', 'important');
+      }
+      globalThis.__zeronMasked = saved;
+      for (const [el] of saved) {
+        if (el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue('-webkit-text-security') !== 'disc') throw new Error('A password field could not be masked; no screenshot was taken.');
+      }
+      return out({href: location.href, masked: saved.length});
+    }
     const previous = globalThis.__zeronAutomation;
     if (request.action === 'state') {
       const token = request.snapshot_id;
@@ -184,6 +205,11 @@ return [==[
       const key = String(request.key);
       const target = el;
       if (payment(target) || payment(target.ownerDocument.activeElement)) return refusePayment();
+      const secret = sensitive(target) ? target : sensitive(target.ownerDocument.activeElement) ? target.ownerDocument.activeElement : null;
+      if (secret && !(request.sign_in || []).includes(secret.ownerDocument.location.origin)) {
+        const loc = secret.ownerDocument.location;
+        return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
+      }
       target.focus?.();
       const named = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46};
       const keyCode = named[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);

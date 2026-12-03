@@ -257,6 +257,8 @@ struct Guard {
 
 const LIMIT: usize = 20;
 const MAX_AGENT_TABS: usize = 10;
+const MAX_DOWNLOADS: usize = 5;
+const MAX_DOWNLOAD_TOTAL: u64 = 500 * 1024 * 1024;
 const KEPT: usize = 50;
 const DRAIN_WAIT: Duration = Duration::from_secs(4);
 const WAIT_DEFAULT: f64 = 5000.0;
@@ -285,7 +287,7 @@ struct Pane {
     dialogs: RefCell<HashMap<TabKey, Json>>,
     failures: RefCell<HashMap<TabKey, VecDeque<Json>>>,
     popups: RefCell<HashMap<String, Vec<(usize, String, String)>>>,
-    blocked_popups: RefCell<HashMap<String, Vec<String>>>,
+    blocked_popups: RefCell<HashMap<String, (Vec<String>, usize)>>,
     choosers: RefCell<Vec<TabKey>>,
     downloads: RefCell<HashMap<TabKey, Vec<Json>>>,
     queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
@@ -421,12 +423,17 @@ pub fn install(host: &ScriptHost) {
     host.action("browser_control.download", move |arg| {
         let info = value_json(&arg);
         let tab = info["tab"].as_str().unwrap_or_default().to_owned();
-        let mut downloads = me.downloads.borrow_mut();
-        let list = downloads.entry((window, tab)).or_default();
-        match list.iter_mut().find(|one| one["id"] == info["id"]) {
-            Some(one) => *one = info,
-            None => list.push(info),
-        }
+        me.downloaded(window, &tab, info);
+    });
+    let me = pane.clone();
+    host.function("browser_control.download_room", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        let size = arg.field("size").and_then(|size| match size {
+            Value::Num(n) => Some(n.max(0.0) as u64),
+            _ => None,
+        });
+        me.download_room(window, &tab, size)
+            .map_or(Value::Nil, |why| Value::from(why.as_str()))
     });
     let me = pane.clone();
     host.action("browser_control.resume", move |arg| {
@@ -507,6 +514,7 @@ impl Pane {
                 control.revoke();
             }
         }
+        self.drop_downloads(|key| key.0 == window && key.1 == tab);
         self.publish();
     }
 
@@ -536,11 +544,14 @@ impl Pane {
 
     fn stop(&self, chat: &str, mut change: impl FnMut(&mut Control)) {
         *self.epochs.borrow_mut().entry(chat.to_owned()).or_default() += 1;
+        let mut tabs = Vec::new();
         for control in self.controls.borrow_mut().iter_mut() {
             if control.chat == chat {
                 change(control);
+                tabs.push((control.window, control.tab.clone()));
             }
         }
+        self.drop_downloads(|key| tabs.contains(key));
         self.publish();
     }
 
@@ -728,13 +739,103 @@ impl Pane {
             .is_some_and(|chat| self.agent_tabs(&chat) < MAX_AGENT_TABS)
     }
 
+    fn chat_downloads(&self, chat: &str) -> (usize, u64) {
+        let downloads = self.downloads.borrow();
+        let mut count = 0;
+        let mut bytes = 0;
+        for (key, list) in downloads.iter() {
+            if self.chat_of(key.0, &key.1).as_deref() != Some(chat) {
+                continue;
+            }
+            for one in list {
+                let unclaimed = one["claimed"] != json!(true);
+                match one["phase"].as_str() {
+                    Some("saving") if unclaimed => count += 1,
+                    Some("saved") if unclaimed => {
+                        count += 1;
+                        bytes += one["bytes"].as_u64().unwrap_or_default();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (count, bytes)
+    }
+
+    fn download_room(&self, window: usize, tab: &str, size: Option<u64>) -> Option<String> {
+        let chat = self.chat_of(window, tab)?;
+        let (count, bytes) = self.chat_downloads(&chat);
+        if count >= MAX_DOWNLOADS {
+            return Some(format!(
+                "this chat already holds {MAX_DOWNLOADS} downloads it has not claimed; claim them with action download first"
+            ));
+        }
+        if bytes + size.unwrap_or_default() > MAX_DOWNLOAD_TOTAL {
+            return Some("this chat's unclaimed downloads would pass 500 MB; claim them with action download first".into());
+        }
+        None
+    }
+
+    fn downloaded(&self, window: usize, tab: &str, mut info: Json) {
+        let key = (window, tab.to_owned());
+        let path = info["path"].as_str().map(std::path::PathBuf::from);
+        let known = self
+            .downloads
+            .borrow()
+            .get(&key)
+            .is_some_and(|list| list.iter().any(|one| one["id"] == info["id"]));
+        if info["phase"] == "saved" {
+            let Some(path) = path else { return };
+            if !known {
+                let _ = std::fs::remove_file(&path);
+                return;
+            }
+            let bytes = std::fs::metadata(&path)
+                .map(|meta| meta.len())
+                .unwrap_or_default();
+            info["bytes"] = json!(bytes);
+            let chat = self.chat_of(window, tab).unwrap_or_default();
+            let (_, held) = self.chat_downloads(&chat);
+            if held + bytes > MAX_DOWNLOAD_TOTAL {
+                let _ = std::fs::remove_file(&path);
+                info["phase"] = json!("failed");
+                info["path"] = Json::Null;
+                info["why"] =
+                    json!("this chat's unclaimed downloads would pass 500 MB, so it was removed");
+            }
+        }
+        let mut downloads = self.downloads.borrow_mut();
+        let list = downloads.entry(key).or_default();
+        match list.iter_mut().find(|one| one["id"] == info["id"]) {
+            Some(one) => *one = info,
+            None => list.push(info),
+        }
+    }
+
+    fn drop_downloads(&self, gone: impl Fn(&TabKey) -> bool) {
+        let mut downloads = self.downloads.borrow_mut();
+        downloads.retain(|key, list| {
+            if !gone(key) {
+                return true;
+            }
+            for one in list.iter() {
+                if let Some(path) = one["path"].as_str() {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            false
+        });
+    }
+
     fn popup_blocked(&self, window: usize, from: &str, url: &str) {
         if let Some(chat) = self.chat_of(window, from) {
-            self.blocked_popups
-                .borrow_mut()
-                .entry(chat)
-                .or_default()
-                .extend(zeron_browser_safe_url(url));
+            let mut blocked = self.blocked_popups.borrow_mut();
+            let (urls, more) = blocked.entry(chat).or_default();
+            if urls.len() < LIMIT {
+                urls.extend(zeron_browser_safe_url(url));
+            } else {
+                *more += 1;
+            }
         }
     }
 
@@ -1018,6 +1119,7 @@ impl Pane {
                     .borrow_mut()
                     .retain(|c| !(c.window == window && c.tab == tab_id));
                 self.dialogs.borrow_mut().remove(&key);
+                self.drop_downloads(|one| one == &key);
                 return Ok(json!({ "closed": request.tab_id, "new_tabs": self.new_tabs(chat) }));
             }
             Action::Dialog => {
@@ -1057,14 +1159,33 @@ impl Pane {
             Action::Screenshot => self
                 .exec(
                     window,
-                    json!({ "op": "screenshot", "chat": chat, "tab": tab_id }),
+                    json!({
+                        "op": "screenshot", "chat": chat, "tab": tab_id,
+                        "mask": page("mask", Json::Null)["request"],
+                        "unmask": page("unmask", Json::Null)["request"],
+                    }),
                     guard.clone(),
                     EXEC_WAIT,
                 )
                 .await
-                .and_then(|answer| match answer["png"].as_str() {
-                    Some(png) if !png.is_empty() => Ok(json!({ "__png": png })),
-                    _ => Err("The pane returned no image.".into()),
+                .and_then(|answer| {
+                    for seen in [&answer["before"], &answer["after"]] {
+                        let href = seen.as_str().ok_or("The page could not be checked around the screenshot; no image was sent.")?;
+                        match web_origin(href) {
+                            Some(origin) if !grant.allows(&origin) => {
+                                return Ok(needs("origin", &origin, href));
+                            }
+                            Some(_) => {}
+                            None if href == "about:blank" => {}
+                            None => {
+                                return Err("This tab shows a page that is not http or https; no image was sent.".into());
+                            }
+                        }
+                    }
+                    match answer["png"].as_str() {
+                        Some(png) if !png.is_empty() => Ok(json!({ "__png": png })),
+                        _ => Err("The pane returned no image.".into()),
+                    }
                 }),
             Action::Download => self.download(&key, request),
             Action::Wait => self.wait(window, request, &page, &guard, &key).await,
@@ -1206,8 +1327,12 @@ impl Pane {
     }
 
     fn download(&self, key: &TabKey, request: &Request) -> Result<Json, String> {
-        let downloads = self.downloads.borrow();
-        let list = downloads.get(key).cloned().unwrap_or_default();
+        let list = self
+            .downloads
+            .borrow()
+            .get(key)
+            .cloned()
+            .unwrap_or_default();
         let chosen = match request.download_id.as_deref() {
             Some(id) => list.iter().find(|one| one["id"].as_str() == Some(id)),
             None => list.last(),
@@ -1223,11 +1348,21 @@ impl Pane {
             .map(|one| json!({ "download_id": one["id"], "name": one["name"], "phase": one["phase"] }))
             .collect();
         match chosen["phase"].as_str() {
-            Some("saved") => Ok(json!({
+            Some("saved") => {
+                if let Some(one) = self
+                    .downloads
+                    .borrow_mut()
+                    .get_mut(key)
+                    .and_then(|list| list.iter_mut().find(|one| one["id"] == chosen["id"]))
+                {
+                    one["claimed"] = json!(true);
+                }
+                Ok(json!({
                 "download": { "download_id": chosen["id"], "name": chosen["name"] },
                 "downloads": listed,
                 "download_path": chosen["path"],
-            })),
+                }))
+            }
             Some("failed") => Err(format!(
                 "The download failed: {}",
                 chosen["why"].as_str().unwrap_or("no reason given")
@@ -1247,8 +1382,11 @@ impl Pane {
             "dialog_pending": self.dialogs.borrow().get(&(window, id)).cloned(),
             "new_tabs": self.new_tabs(chat),
         });
-        if let Some(blocked) = self.blocked_popups.borrow_mut().remove(chat) {
+        if let Some((blocked, more)) = self.blocked_popups.borrow_mut().remove(chat) {
             light["blocked_popups"] = json!(blocked);
+            if more > 0 {
+                light["blocked_popups_more"] = json!(more);
+            }
             light["note"] = json!(
                 "This chat has 10 agent tabs; the page's popups in blocked_popups were not opened. Close a tab to allow more."
             );
@@ -1315,6 +1453,11 @@ impl Pane {
             for field in ["url", "source"] {
                 if let Some(url) = entry[field].as_str() {
                     entry[field] = json!(zeron_browser_safe_url(url));
+                }
+            }
+            for field in ["text", "error"] {
+                if let Some(text) = entry[field].as_str() {
+                    entry[field] = json!(scrub_urls(text));
                 }
             }
         }
@@ -1394,6 +1537,13 @@ impl Pane {
                 None => true,
             }
         });
+        let controls = self.controls.borrow();
+        self.drop_downloads(|(window, tab)| {
+            !controls
+                .iter()
+                .any(|control| control.window == *window && &control.tab == tab)
+        });
+        drop(controls);
         self.publish();
     }
 
@@ -1452,6 +1602,26 @@ const BLOCKED_MARK: &str = "\u{1}blocked:";
 
 fn plain(message: impl Into<String>) -> (String, Json) {
     (message.into(), Json::Null)
+}
+
+fn scrub_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = ["http://", "https://"]
+        .iter()
+        .filter_map(|scheme| rest.find(scheme))
+        .min()
+    {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || "\"'<>()[]{}`,".contains(c))
+            .unwrap_or(tail.len());
+        out.push_str(&zeron_browser_safe_url(&tail[..end]).unwrap_or_else(|| "http:".into()));
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn needs(kind: &str, origin: &str, url: &str) -> Json {
