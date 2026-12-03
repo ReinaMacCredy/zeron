@@ -265,7 +265,11 @@ fn ask_person(
 }
 
 pub(crate) fn asks_person(questions: &[UserInputQuestion]) -> bool {
-    !questions.iter().any(UserInputQuestion::is_computer)
+    questions.iter().all(|q| {
+        !q.is_computer()
+            || matches!(&q.kind, Some(zeron_proto::UserInputKind::Consent { tool: Some(tool), .. })
+                if tool == crate::computer::tools::native_browser::NAME)
+    })
 }
 
 /// A harness-native session id plus the cwd it was created under. Harness
@@ -11329,7 +11333,9 @@ async fn drive_run(
                     .is_some_and(|h| lock(&h.auto_answered).contains(request_id));
                 if asks_person(questions) && !by_auto {
                     inner.set_status(&chat_id, SessionStatus::AwaitingInput, false);
-                    if let Some(host) = inner.doc_host() {
+                    if !questions.iter().any(UserInputQuestion::is_computer)
+                        && let Some(host) = inner.doc_host()
+                    {
                         host.offer_input_wakes(&chat_id, request_id, questions);
                     }
                 }

@@ -603,6 +603,8 @@ pub struct ZeronBrowserGrant {
     pub developer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<ZeronBrowserUpload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

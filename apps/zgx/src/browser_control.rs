@@ -170,6 +170,7 @@ struct Control {
     tab: String,
     label: Option<String>,
     call: Option<Json>,
+    hosted: bool,
 }
 
 impl Control {
@@ -185,6 +186,7 @@ impl Control {
             tab: tab.to_owned(),
             label: None,
             call: None,
+            hosted: false,
         }
     }
 
@@ -488,12 +490,18 @@ fn watch(rpc: &Rpc, backoff: Duration) {
 impl Pane {
     fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest) {
         match request.kind {
-            ZeronBrowserHostKind::Revoke => self.stop(&request.chat_id, |c| {
-                if c.used {
-                    c.revoke();
-                }
-            }),
-            ZeronBrowserHostKind::Release => self.stop(&request.chat_id, Control::release),
+            ZeronBrowserHostKind::Revoke => {
+                self.stop(&request.chat_id, |c| {
+                    if c.used {
+                        c.revoke();
+                    }
+                });
+                self.drop_hosted(&request.chat_id);
+            }
+            ZeronBrowserHostKind::Release => {
+                self.stop(&request.chat_id, Control::release);
+                self.drop_hosted(&request.chat_id);
+            }
             ZeronBrowserHostKind::Call => {
                 let epoch = self.epoch(&request.chat_id);
                 self.queue.borrow_mut().push_back((rpc, request, epoch));
@@ -547,6 +555,26 @@ impl Pane {
             }
             shared.set(json_value(&Json::Object(tabs)));
         }
+    }
+
+    fn drop_hosted(self: &Rc<Self>, chat: &str) {
+        let mut windows = Vec::new();
+        self.controls.borrow_mut().retain(|c| {
+            let hosted = c.chat == chat && c.hosted;
+            if hosted && !windows.contains(&c.window) {
+                windows.push(c.window);
+            }
+            !hosted
+        });
+        if windows.is_empty() {
+            return;
+        }
+        self.publish();
+        let me = self.clone();
+        let message = json!({ "op": "drop", "chat": chat });
+        engine::get().spawn(async move {
+            me.ask(windows, message, EXEC_WAIT, None).await;
+        });
     }
 
     fn epoch(&self, chat: &str) -> u64 {
@@ -1013,7 +1041,7 @@ impl Pane {
         let seen = self
             .ask(
                 all,
-                json!({ "op": "probe", "chat": chat }),
+                json!({ "op": "probe", "chat": chat, "hosts": grant.hosts }),
                 PROBE_WAIT,
                 None,
             )
@@ -1043,14 +1071,9 @@ impl Pane {
                         "This chat already has 10 agent tabs; close one with action close first.",
                     ));
                 }
-                let shown: Vec<usize> = seen
-                    .iter()
-                    .filter(|(_, answer)| answer["shown"].as_bool() == Some(true))
-                    .map(|(window, _)| *window)
-                    .collect();
-                let [window] = shown[..] else {
+                let Some((window, host)) = pick(&seen, &grant.hosts) else {
                     return Err(plain(
-                        "Open the task in exactly one Zeron window before creating its browser tab.",
+                        "Open this chat, or the chat that delegated it, in exactly one Zeron window before it opens a browser tab.",
                     ));
                 };
                 let guard = Guard {
@@ -1061,7 +1084,7 @@ impl Pane {
                 let opened = self
                     .exec(
                         window,
-                        json!({ "op": "open", "chat": chat, "url": url }),
+                        json!({ "op": "open", "chat": chat, "url": url, "host": host }),
                         guard,
                         EXEC_WAIT,
                     )
@@ -1072,6 +1095,7 @@ impl Pane {
                 self.with_control(window, &tab["tab"], |control| {
                     control.opened = true;
                     control.used = true;
+                    control.hosted = host.is_some();
                     Ok(())
                 })
                 .map_err(plain)?;
@@ -1779,6 +1803,34 @@ impl Pane {
     }
 }
 
+fn pick(seen: &[(usize, Json)], hosts: &[String]) -> Option<(usize, Option<String>)> {
+    let own: Vec<usize> = seen
+        .iter()
+        .filter(|(_, answer)| answer["shown"].as_bool() == Some(true))
+        .map(|(window, _)| *window)
+        .collect();
+    match own[..] {
+        [window] => return Some((window, None)),
+        [] => {}
+        _ => return None,
+    }
+    let rank = |answer: &Json| {
+        answer["host"]
+            .as_u64()
+            .filter(|&at| at >= 1 && at as usize <= hosts.len())
+    };
+    let nearest = seen.iter().filter_map(|(_, answer)| rank(answer)).min()?;
+    let windows: Vec<usize> = seen
+        .iter()
+        .filter(|(_, answer)| rank(answer) == Some(nearest))
+        .map(|(window, _)| *window)
+        .collect();
+    let [window] = windows[..] else {
+        return None;
+    };
+    Some((window, Some(hosts[nearest as usize - 1].clone())))
+}
+
 const BLOCKED_MARK: &str = "\u{1}blocked:";
 const ORIGIN_MARK: &str = "\u{1}origin:";
 
@@ -2010,6 +2062,32 @@ mod tests {
         assert!(
             serde_json::from_value::<Request>(json!({"action":"evaluate","developer_access":true}))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_hidden_child_opens_in_the_window_of_its_nearest_shown_ancestor() {
+        let hosts = vec!["parent".to_owned(), "grand".to_owned()];
+        let seen = |answers: &[Json]| answers.iter().cloned().enumerate().collect::<Vec<_>>();
+        assert_eq!(
+            pick(&seen(&[json!({"shown": true}), json!({"host": 1})]), &hosts),
+            Some((0, None))
+        );
+        assert_eq!(
+            pick(&seen(&[json!({"host": 2}), json!({"host": 1})]), &hosts),
+            Some((1, Some("parent".to_owned())))
+        );
+        assert_eq!(
+            pick(&seen(&[json!({"host": 1}), json!({"host": 1})]), &hosts),
+            None
+        );
+        assert_eq!(pick(&seen(&[json!({"host": 3}), json!({})]), &hosts), None);
+        assert_eq!(
+            pick(
+                &seen(&[json!({"shown": true}), json!({"shown": true})]),
+                &hosts
+            ),
+            None
         );
     }
 

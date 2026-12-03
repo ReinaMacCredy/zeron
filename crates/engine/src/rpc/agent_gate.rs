@@ -421,6 +421,18 @@ impl EngineRpc {
                                 .flatten()
                                 .any(|l| l.as_str().is_some_and(|l| l.trim().eq_ignore_ascii_case("yes")))
                         });
+                        let consent = command["requestId"].as_str().is_some_and(|request| {
+                            self.doc_host
+                                .pending_questions(&target_id, request)
+                                .unwrap_or_default()
+                                .iter()
+                                .any(|q| q.kind.is_some())
+                        });
+                        if consent {
+                            return Err(refused(
+                                "That is a computer-use or browser consent card: only the person can answer it, in Zeron",
+                            ));
+                        }
                         let full = ceiling.is_none_or(|(_, access)| access == AccessMode::FullAccess);
                         let managing = calling
                             .as_ref()
@@ -988,6 +1000,46 @@ mod tests {
         with_caller(agent("bold"), async { rpc.agent_gate(methods::QUEUE_COMMAND, answer("yes")) })
             .await
             .unwrap();
+
+        chat(&core, "pane", "Pane", "workspace-write", "full-access").await;
+        let consent = zeron_proto::UserInputQuestion {
+            kind: Some(zeron_proto::UserInputKind::Consent {
+                scope: zeron_proto::computer::ComputerConsentScope::Call,
+                app: None,
+                tool: Some(crate::computer::tools::native_browser::NAME.into()),
+                params: None,
+            }),
+            ..serde_json::from_value(json!({"id":"q", "header":"Browser", "question":"Open example.com?", "options":["Allow"]}))
+                .unwrap()
+        };
+        let card = zeron_doc::SessionMessageEntry {
+            id: "a".into(),
+            role: zeron_doc::MessageRole::Assistant,
+            parts: vec![zeron_doc::MessagePart::Input {
+                id: "in".into(),
+                request_id: "card".into(),
+                questions: vec![consent],
+                resolved: false,
+                answers: None,
+                asked_at_ms: None,
+                answered_at_ms: None,
+            }],
+            created_at: 1,
+            device_id: "d".into(),
+            status: None,
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        };
+        core.doc_host.open("pane").unwrap().doc().push_message(&card).unwrap();
+        let allow = json!({"chatId":"pane", "command":{"kind":"respondInput", "requestId":"card",
+            "answers":[{"questionId":"q", "labels":["Allow"]}]}});
+        let refused = with_caller(agent("bold"), async { rpc.agent_gate(methods::QUEUE_COMMAND, allow) })
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("only the person"), "{refused}");
         core.sessions.shutdown().await;
     }
 

@@ -155,6 +155,10 @@ impl ComputerRuntime {
         if let ChatChange::Removed(chat_id) = &change {
             self.calls.forget_chat(chat_id);
             self.pane_grants.forget(chat_id);
+            self.pane.notify(
+                zeron_proto::computer::ZeronBrowserHostKind::Release,
+                chat_id,
+            );
         }
         let Some(service) = self.service() else {
             return;

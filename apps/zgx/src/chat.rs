@@ -9631,9 +9631,13 @@ fn is_secret(question: &Json) -> bool {
     question["kind"]["type"].as_str() == Some("secret")
 }
 
+fn is_pane_consent(question: &Json) -> bool {
+    question["kind"]["type"].as_str() == Some("consent") && question["kind"]["tool"].as_str() == Some("computer_zeron_browser")
+}
+
 /// The composer's own question, as gpui's: a secret's is its transcript card's alone.
 fn composer_ask<'a>(newest_first: impl Iterator<Item = &'a Json>, answered: impl Fn(&str) -> usize) -> Option<Value> {
-    let part = asked(newest_first).filter(|p| !p["questions"].as_array().is_some_and(|qs| qs.iter().any(is_secret)))?;
+    let part = asked(newest_first).filter(|p| !p["questions"].as_array().is_some_and(|qs| qs.iter().any(|q| is_secret(q) || is_pane_consent(q))))?;
     ask_value(part, answered(part["requestId"].as_str().unwrap_or_default()))
 }
 
@@ -9641,7 +9645,7 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let request = part["requestId"].as_str()?;
     let questions = part["questions"].as_array()?;
     // gpui's `pending_input_request`: a computer ask is its transcript card's alone.
-    if questions.iter().any(|q| matches!(q["kind"]["type"].as_str(), Some("consent" | "foreground"))) {
+    if questions.iter().any(|q| matches!(q["kind"]["type"].as_str(), Some("consent" | "foreground")) && !is_pane_consent(q)) {
         return None;
     }
     if is_approval(questions) {

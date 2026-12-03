@@ -1399,6 +1399,7 @@ fn pane_env(
         developer: false,
         workspace,
         evidence: None,
+        hosts: Vec::new(),
     }
 }
 

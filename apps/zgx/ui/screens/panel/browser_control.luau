@@ -32,40 +32,85 @@ local function page(tab: string): any?
 	return if browser and browser.page then browser.page(tab) else nil
 end
 
-local function probe(seq: number, chat: string)
-	local key = state.key(chat) :: string
-	local session = state.sessions:peek()[key]
-	local shown = shown_chat() == chat
-	local tabs, all = {}, {}
-	for _, t in (if session then session.tabs else {}) :: { any } do
-		table.insert(all, t.id)
-		if t.kind == "browser" then
-			local web = page(t.id)
-			table.insert(tabs, {
-				tab = t.id,
-				url = if web and web.url ~= "" then web.url else t.url,
-				title = if web then web.title else "",
-				loading = if web then web.loading == true else true,
-				selected = shown and session ~= nil and session.active == t.id,
-			})
+local function home(chat: string, tab: string): string
+	local own = state.key(chat) :: string
+	if state.find(own, tab) then
+		return own
+	end
+	for key, s in state.sessions:peek() do
+		for _, t in s.tabs do
+			if t.id == tab and t.owner == chat then
+				return key
+			end
 		end
 	end
-	answer(seq, { tabs = tabs, all = all, shown = shown })
+	return own
+end
+
+local function probe(seq: number, chat: string, hosts: { string })
+	local own = state.key(chat) :: string
+	local front = shown_chat()
+	local front_key = if front then state.key(front) else nil
+	local host = nil
+	for i, h in hosts do
+		if h == front then
+			host = i
+			break
+		end
+	end
+	local tabs, all = {}, {}
+	for key, session in state.sessions:peek() do
+		for _, t in session.tabs do
+			if (key == own and t.owner == nil) or t.owner == chat then
+				table.insert(all, t.id)
+				if t.kind == "browser" then
+					local web = page(t.id)
+					table.insert(tabs, {
+						tab = t.id,
+						url = if web and web.url ~= "" then web.url else t.url,
+						title = if web then web.title else "",
+						loading = if web then web.loading == true else true,
+						selected = key == front_key and session.active == t.id,
+					})
+				end
+			end
+		end
+	end
+	answer(seq, { tabs = tabs, all = all, shown = front == chat, host = host })
 end
 
 local function handle(m: any)
 	local seq: number = m.seq
 	local key = state.key(m.chat) :: string
 	if m.op == "probe" then
-		probe(seq, m.chat)
+		probe(seq, m.chat, if type(m.hosts) == "table" then m.hosts else {})
+	elseif m.op == "drop" then
+		local browser = optional("@app/screens/panel/browser")
+		local gone = {}
+		for at, s in state.sessions:peek() do
+			for _, t in s.tabs do
+				if t.owner == m.chat then
+					table.insert(gone, { key = at, tab = t })
+				end
+			end
+		end
+		for _, g in gone do
+			if browser and browser.close then
+				browser.close(g.tab)
+			end
+			state.close(g.key, g.tab.id)
+		end
+		answer(seq, { value = "{}" })
 	elseif m.op == "open" then
-		local id = state.open(key, "browser", { url = m.url })
+		local into = if type(m.host) == "string" then state.key(m.host) :: string else key
+		local id = state.open(into, "browser", { url = m.url, owner = if into ~= key then m.chat else nil })
 		local view = optional("@app/screens/shell/view")
 		if view and view.set_files then
 			view.set_files(true)
 		end
 		answer(seq, { tab = { tab = id, url = m.url, title = "", loading = true, selected = true } })
 	else
+		key = home(m.chat, m.tab)
 		local web = page(m.tab)
 		if not web then
 			answer(seq, { error = "The tab's page is not ready; show the tab in the panel and try again." })

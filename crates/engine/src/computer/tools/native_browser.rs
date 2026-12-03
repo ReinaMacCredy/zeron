@@ -92,6 +92,7 @@ impl PaneGrants {
             sign_in: Vec::new(),
             developer,
             upload: None,
+            hosts: Vec::new(),
         })
     }
 
@@ -151,6 +152,24 @@ pub struct PaneEnv<'a> {
     pub developer: bool,
     pub workspace: Option<PathBuf>,
     pub evidence: Option<PathBuf>,
+    pub hosts: Vec<String>,
+}
+
+pub fn hosts(chats: &[zeron_proto::Chat], chat: &str) -> Vec<String> {
+    let mut chain = Vec::new();
+    let mut at = chat;
+    while let Some(parent) = chats
+        .iter()
+        .find(|c| c.id == at)
+        .and_then(zeron_proto::Chat::delegated_by)
+    {
+        if parent == chat || chain.iter().any(|seen| seen == parent) || chain.len() >= 4 {
+            break;
+        }
+        chain.push(parent.to_owned());
+        at = parent;
+    }
+    chain
 }
 
 pub fn definition() -> McpToolDefinition {
@@ -465,6 +484,7 @@ async fn one(
     };
     let mut grant = env.grants.grant(chat, env.developer);
     grant.sign_in = signed.origins();
+    grant.hosts = env.hosts.clone();
     for _ in 0..MAX_ASKS {
         tools.assert_turn_active(context)?;
         let result = pane

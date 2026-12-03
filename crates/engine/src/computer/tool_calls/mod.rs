@@ -459,6 +459,11 @@ pub async fn computer_action(
     let pane_host = runtime.pane().clone();
     let pane_grants = runtime.pane_grants().clone();
     let evidence = runtime.pane_evidence_dir();
+    let hosts = sessions
+        .workspace()
+        .and_then(|workspace| workspace.read_chats().ok())
+        .map(|chats| native_browser::hosts(&chats, &params.chat_id))
+        .unwrap_or_default();
     let developer = runtime.settings().browser_developer_access;
     let workspace = Some(std::path::PathBuf::from(&run.cwd)).filter(|cwd| cwd.is_absolute());
     tokio::spawn(async move {
@@ -468,6 +473,7 @@ pub async fn computer_action(
                 developer,
                 workspace,
                 evidence: Some(evidence),
+                hosts,
             };
             let result =
                 native_browser::call(&tools, pane_host.as_ref(), &env, args, &context).await;
