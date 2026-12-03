@@ -1282,7 +1282,7 @@ impl DocHost {
             if !notes.is_empty() {
                 lines.push(format!("{child}: {}", notes.join(" ")));
             }
-            if let Some(block) = delegation.and_then(|d| d.pane_facts.as_ref()) {
+            if let Some(block) = self.pane_note(child, delegation) {
                 lines.push(format!("{child}: {block}"));
             }
             if let Some(step) = step_run_by(&steps, child) {
@@ -1558,6 +1558,13 @@ impl DocHost {
         Some(self.sessions()?.computer()?.pane_grants().clone())
     }
 
+    fn pane_note(&self, chat_id: &str, delegation: Option<&Delegation>) -> Option<String> {
+        match delegation.and_then(|d| d.pane_facts.clone()) {
+            Some(block) => Some(block),
+            None => self.pane_grants()?.task_block(chat_id),
+        }
+    }
+
     fn result_of(&self, child: &Chat, delegation: &Delegation) -> String {
         result_from(self.child_entries(&child.id).as_deref(), delegation)
     }
@@ -1605,7 +1612,7 @@ impl DocHost {
                         .map(|facts| facts.line())
                         .into_iter()
                         .chain(held)
-                        .chain(delegation.and_then(|d| d.pane_facts.clone()))
+                        .chain(self.pane_note(id, delegation))
                         .collect(),
                 }
             })
@@ -2797,10 +2804,12 @@ impl DocHost {
             .pane_grants()
             .and_then(|grants| grants.task_block(&child.id));
         let mut offer = false;
+        let mut settled = false;
         let updated = workspace.update_chat_delegation(&child.id, |d| {
             if !d.is_running() {
                 return false;
             }
+            settled = true;
             d.status = status;
             d.pane_facts = pane_facts.clone();
             d.summary = Some(clip(&result, SUMMARY_CHARS));
@@ -2833,6 +2842,9 @@ impl DocHost {
         if let Err(err) = updated {
             tracing::warn!(task = %child.id, error = %err, "finishing a delegated task failed");
             return;
+        }
+        if settled && let Some(grants) = self.pane_grants() {
+            grants.begin_task(&child.id);
         }
         if let Some(schedule) = sessions.resume_schedule() {
             schedule.clear(&child.id);
@@ -2885,9 +2897,6 @@ impl DocHost {
             if let Err(err) = reopened {
                 tracing::warn!(task = %chat.id, error = %err, "re-opening a delegated task failed");
                 continue;
-            }
-            if let Some(grants) = self.pane_grants() {
-                grants.begin_task(&chat.id);
             }
             if claimed
                 && let Err(err) = self

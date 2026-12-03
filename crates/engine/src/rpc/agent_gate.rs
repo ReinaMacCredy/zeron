@@ -217,9 +217,10 @@ impl EngineRpc {
             params["byAgent"] = json!(true);
             return Ok(params);
         }
-        if method == methods::DELEGATE_TASK
-            && let Some(chat) = chat.as_deref()
-        {
+        if method == methods::DELEGATE_TASK {
+            let Some(chat) = chat else {
+                return Err(refused("Only an agent running in a Zeron chat delegates work"));
+            };
             params["ownerChatId"] = json!(chat);
             return Ok(params);
         }
