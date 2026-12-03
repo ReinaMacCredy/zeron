@@ -2,8 +2,8 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
-version = "0.3.22"
-date = "Dec 1"
+version = "0.3.23"
+date = "Dec 3"
 hero_visual = "bot-chats-hero"
 
 [[entry.features]]
@@ -27,11 +27,22 @@ description = "An agent opens tabs in its chat's browser pane and reads, clicks,
 details = "Payment fields are never filled. Uploads come only from the chat's folder after a card, and downloads land in its downloads folder. An agent can hand browsing to a child chat on your cheapest model, such as Haiku, Luna or Devin SWE: its tab opens in your pane, its cards come to you, and the result it hands back carries a Browser pane facts block that Zeron writes. Running JavaScript in a page still needs Developer access in Settings, This Mac, Computer use."
 visual = "browser-agent"
 
+[[entry.features]]
+id = "upstream-0-3-23"
+title = "From upstream Zeron 0.3.22 and 0.3.23: crash and error reports, and steadier tables"
+description = "When Zeron, its engine or the phone app crashes or hits an error, it can send Zeron's server a report of what went wrong and where. Settings, General, Privacy has a fifth switch for it, Send crash and error reports, on until you turn it off; off, nothing is kept to send later. A Markdown table keeps its width when a reply is drawn again, so the transcript no longer jumps while you scroll."
+
 [[entry.improvements]]
 text = "The Zeron Bot template is retired: a window that had it selected opens on Zeron v3, and Settings, Templates lists Zeron v3 and Zeron v2."
 
 [[entry.improvements]]
 text = "The model picker shows the keys that step the reasoning slider and the Context card under the pointer, and Shift+Up and Shift+Down change the context size with the picker open, while its search is empty."
+
+[[entry.improvements]]
+text = "A message you steer while the chat compacts waits in the queue, marked Sends after compaction, and goes once the compaction is over."
+
+[[entry.improvements]]
+text = "A code file's quick look under its card is coloured as the right pane colours it. A subagent's links, file chips and pictures open in its chat's folder, and a run's log in the agents pill shows file cards and opens links."
 
 [[entry]]
 version = "0.3.21"

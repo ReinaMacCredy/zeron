@@ -64,8 +64,10 @@ test("a run that carried settings and drafts: the pill counts to them, says what
 	expect(app:wait(PILL, { gone = true, timeout_ms = 1000 })).to_be(true)
 	expect(app:has(CARD)).to_be(false)
 	expect(app:wait(CARD, { timeout_ms = 1500 })).to_be(true)
-	expect(app:has(`{CARD} >> "0.3.0"`)).to_be(true)
+	expect(app:has(`{CARD} >> "New · v0.3.0"`)).to_be(true)
 	expect(app:has(`{CARD} >> "A faster interface"`)).to_be(true)
+	expect(app:has(`{CARD} >> "+ 1 improvement or fix"`)).to_be(true)
+	expect(app:has(`{CARD} >> "See what's new →"`)).to_be(true)
 end)
 
 test("what moved leaves out a part that's zero, and the pill never comes twice", function()
