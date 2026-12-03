@@ -1188,10 +1188,13 @@ impl Pane {
                     json!({ "met": false, "waited_ms": waited, "note": "A dialog opened." }),
                 );
             }
-            if let Ok(found) = self.page(window, check.clone(), guard).await
-                && found["met"].as_bool() == Some(true)
-            {
-                return Ok(json!({ "met": true, "waited_ms": waited }));
+            if let Ok(found) = self.page(window, check.clone(), guard).await {
+                if found.get("needs").is_some() {
+                    return Ok(found);
+                }
+                if found["met"].as_bool() == Some(true) {
+                    return Ok(json!({ "met": true, "waited_ms": waited }));
+                }
             }
             if waited as f64 >= limit {
                 return Err(format!(

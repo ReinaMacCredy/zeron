@@ -11,6 +11,7 @@ local agent: { [string]: boolean } = {}
 local presence = ui.shared("browser_presence", nil :: any)
 local asking = ui.state("panel_agent_page_dialog", {} :: { [string]: any })
 local seq = 0
+local MAX_DOWNLOAD = 200 * 1024 * 1024
 
 local function agent_holds(tab: string): boolean
 	local ok, yes = pcall(ui.call_sync, "browser_control.held", { tab = tab })
@@ -119,9 +120,25 @@ function M.download(tab: string, d: any): boolean
 	local function tell(phase: string, path: string?, why: string?)
 		pcall(ui.invoke, "browser_control.download", { tab = tab, id = id, name = name, phase = phase, path = path, why = why })
 	end
+	if type(d.size) == "number" and d.size > MAX_DOWNLOAD then
+		pcall(function()
+			d:cancel()
+		end)
+		tell("failed", nil, "over 200 MB, so it was not saved")
+		return true
+	end
 	tell("saving")
+	local over = false
 	local ok, promise = pcall(function(): any
-		return d:save_temp()
+		return d:save_temp({
+			on_progress = function(received: number, total: number?): boolean?
+				if received > MAX_DOWNLOAD or (total ~= nil and total > MAX_DOWNLOAD) then
+					over = true
+					return false
+				end
+				return nil
+			end,
+		})
 	end)
 	if not ok or not promise then
 		tell("failed", nil, if ok then "not saved" else tostring(promise))
@@ -131,7 +148,7 @@ function M.download(tab: string, d: any): boolean
 		if type(file) == "table" and type(file.path) == "string" then
 			tell("saved", file.path)
 		else
-			tell("failed", nil, "the download stopped")
+			tell("failed", nil, if over then "over 200 MB, so it was stopped and removed" else "the download stopped")
 		end
 	end, function(err: any)
 		tell("failed", nil, tostring(err))
