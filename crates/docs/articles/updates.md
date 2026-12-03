@@ -48,11 +48,11 @@ This follows **Auto-resume after usage limits** in [Settings > Providers](zeron:
 
 ## What's new
 
-After an update, a card at the bottom of the sidebar names the release's headline feature, and counts the release's smaller changes, such as "+ 9 improvements and fixes". Click **See what's new** to open the **What's new?** dialog with that release's highlights; when more than one release came out since you last looked, it opens the **Changelog** with each of those releases unfolded instead. You can also click the **×** to dismiss the card. Each new feature has its own section, most with a moving picture; the smaller changes follow as one list under **Improvements and fixes**. In the dialog, **View changelog** shows the **Changelog**: every release, newest first, each one expandable. **Got it** closes the dialog.
+After an update, a card at the bottom of the sidebar shows the release: a moving preview or a picture, **New · v** and the version, the release's headline feature, and a count of its smaller changes, such as "+ 9 improvements and fixes". While the sidebar is hidden, the card floats at the bottom left, beside the rail. Click the card (**See what's new**) to open the **What's new** dialog on that release's highlights, or click the **×** to dismiss it. Each new feature has its own section, most with a moving picture; the smaller changes follow as one list under **Improvements and fixes**. **Changelog** at the top of the dialog lists every release, newest first. Escape or a click outside closes the dialog.
 
 ![The What's new card](updates-whats-new-card.jpg)
 
-To open the changelog any time, choose **Zeron > What's New…** in the menu bar.
+To open it any time, choose **Help > What's New…** in the menu bar.
 
 On iPhone, the same card shows above the tabs after an update, and **Settings** > **Help** > **What's New** opens the release and the changelog. See [Zeron on iPhone](zeron://docs/mobile).
 

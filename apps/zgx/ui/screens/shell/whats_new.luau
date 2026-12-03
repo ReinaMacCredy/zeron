@@ -5,6 +5,8 @@ local material = require("@ds/material")
 local Icon = require("@ds/icon")
 local host = require("@app/screens/settings/host")
 local arrival = require("@app/screens/shell/arrival")
+local view = require("@app/screens/shell/view")
+local art = require("@app/screens/shell/art")
 local visuals = require("@app/screens/shell/whats_new_visuals")
 
 local M = {}
@@ -103,16 +105,24 @@ ui.effect(function()
 	ui.after(if motion.reduced_now() then 0 else 500, spring)
 end)
 
-local card_in_view = ui.state("whats_new_card_in_view", false)
+local in_view = { sidebar = ui.state("whats_new_card_in_view", false), floating = ui.state("whats_new_floating_in_view", false) }
 local card_clock = visuals.clock("whats_new_card_clock", function(): boolean
-	return card_visual() ~= nil and up:get() and card_in_view:get() and not M.dismissed:get() and not M.open_now:get()
+	return card_visual() ~= nil and up:get() and (in_view.sidebar:get() or in_view.floating:get()) and not M.dismissed:get() and not M.open_now:get()
 end)
+
+local function folded(): boolean
+	return view.collapsed:get() and view.sidebar_shown:get() < 1
+end
+
+local function card_shows(): boolean
+	return card_entry() ~= nil and up:get() and not M.dismissed:get() and not M.open_now:get()
+end
 local dialog_clock = visuals.clock("whats_new_dialog_clock", function(): boolean
 	local e = entry:get()
 	return M.open_now:get() and M.view:get() == "highlights" and e ~= nil and visuals.any(e)
 end)
 
-local function hero(props: { h: number, rounded: any?, shine: boolean?, visual: (() -> string?)?, picture: (() -> string)? }): Node
+local function hero(props: { h: number, rounded: any?, shine: boolean?, visual: (() -> string?)?, picture: (() -> string)?, in_view: State<boolean>? }): Node
 	return ui.div {
 		relative = true,
 		w_full = true,
@@ -131,7 +141,9 @@ local function hero(props: { h: number, rounded: any?, shine: boolean?, visual: 
 					bottom = 0,
 					fade = { 0, 40 },
 					on_visible = function(visible: boolean)
-						card_in_view:set(visible)
+						if props.in_view then
+							props.in_view:set(visible)
+						end
 					end,
 					ui.div { w_full = true, h_full = true, bg = "$zeron.whats_new.frame", visuals.Stage { visual = id, clock = card_clock } },
 				}
@@ -152,9 +164,12 @@ local function hero(props: { h: number, rounded: any?, shine: boolean?, visual: 
 	}
 end
 
-function M.Card(): Node
+function M.Card(where: string?): Node
+	local floating = where == "floating"
+	local id = if floating then "whats-new-floating-card" else "whats-new-card"
+	local seen_here = if floating then in_view.floating else in_view.sidebar
 	return ui.show(function(): boolean
-		return card_entry() ~= nil and up:get() and not M.dismissed:get() and not M.open_now:get()
+		return card_shows() and (not floating or folded())
 	end, ui.div {
 		shrink = 0,
 		opacity = function(): number
@@ -165,7 +180,7 @@ function M.Card(): Node
 			return 14 * (1 - rise:get())
 		end,
 		ui.column {
-			id = "whats-new-card",
+			id = id,
 			role = "button",
 			label = function(): string
 				local e = card_entry()
@@ -188,7 +203,7 @@ function M.Card(): Node
 				M.open(card_entry())
 			end,
 			ui.switch(card_hero, {
-				visual = hero { h = 96, shine = true, visual = card_visual },
+				visual = hero { h = 96, shine = true, visual = card_visual, in_view = seen_here },
 				picture = hero {
 					h = 96,
 					shine = true,
@@ -250,7 +265,7 @@ function M.Card(): Node
 				},
 			},
 			ui.button {
-				id = "whats-new-card-close",
+				id = `{id}-close`,
 				label = ui.t("shell.whats_new.dismiss"),
 				absolute = true,
 				right = 6,
@@ -267,6 +282,16 @@ function M.Card(): Node
 				Icon { name = "close", size = 10 },
 			},
 		},
+	})
+end
+
+function M.Floating(): Node
+	return ui.show(function(): boolean
+		return card_shows() and folded()
+	end, ui.layer {
+		placement = { x = "start", y = "end", inset = { 0, 0, 0, art.RAIL_W } },
+		w = 256,
+		M.Card("floating"),
 	})
 end
 

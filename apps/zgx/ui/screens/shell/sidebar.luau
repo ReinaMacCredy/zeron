@@ -2046,6 +2046,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		h_full = true,
 		shrink = 0,
 		relative = true,
+		require("@app/screens/shell/whats_new").Floating(),
 		-- (The window's gap before its card: there as long as the card is,
 		-- going only with its last 5 points, so the card's left edge stands
 		-- still as it folds and comes back. It once closed on the sidebar's
