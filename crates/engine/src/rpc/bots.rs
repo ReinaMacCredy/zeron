@@ -65,7 +65,7 @@ impl EngineRpc {
                 .chat(&chat)
                 .map_err(failed)?
                 .and_then(|chat| chat.config)
-                .is_none_or(|config| config.access < bot.profile.access.unwrap_or_default())
+                .is_some_and(|config| config.access < bot.profile.access.unwrap_or_default())
         {
             return Err(RpcError::Failed(
                 "This chat runs below its Bot's access, so it cannot change the Bot's schedules"

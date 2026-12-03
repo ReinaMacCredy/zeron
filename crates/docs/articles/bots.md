@@ -70,7 +70,7 @@ Your **Instructions** come first. Write that the Bot should do the work itself a
 
 With **Schedules** on, the Bot's page has a **Schedules** card. Click **+** and fill in the **Prompt**, the **Time (HH:MM)** and the **Days**; with no day picked it runs every day. At that time Zeron opens a new chat under the Bot and sends the prompt. It runs with no window open, as long as Zeron's engine is running on this Mac.
 
-The switch on a schedule pauses it and the bin deletes it. In its chats, the Bot can also add and change its own schedules. Schedules of a draft or archived Bot do not run.
+The switch on a schedule pauses it and the bin deletes it. In its chats, the Bot can also add and change its own schedules, except in a chat whose access you set below the Bot's, since a schedule runs at the Bot's access. Schedules of a draft or archived Bot do not run.
 
 ## Memory
 
