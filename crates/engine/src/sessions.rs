@@ -573,6 +573,7 @@ pub struct ComputerRun {
     pub turn_computer_control: bool,
     pub turn_desktop_revoked: bool,
     pub turn_stopped_apps: Vec<ComputerStoppedApp>,
+    pub cwd: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5027,6 +5028,7 @@ impl SessionsEngine {
             turn_computer_control: turn.as_ref().is_some_and(|turn| turn.computer_control),
             turn_desktop_revoked: turn.as_ref().is_some_and(|turn| turn.desktop_revoked),
             turn_stopped_apps: turn.map(|turn| turn.stopped_apps).unwrap_or_default(),
+            cwd: run.runtime_config.request.cwd.clone(),
         })
     }
 

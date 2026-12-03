@@ -6,7 +6,7 @@ use zeron_proto::computer::cards::{
     COMPUTER_FOREGROUND_DECLINE, COMPUTER_FOREGROUND_DETAIL, ComputerNotice, ConsentChoice,
     consent_app, consent_card_title, consent_choice_key, consent_choices, consent_detail,
     consent_event_label, consent_outcome, consent_scope, elevated_risk, foreground_outcome_label,
-    foreground_title, revoked_label,
+    foreground_title, pane_consent_kind, revoked_label,
 };
 use zeron_proto::{UserInputAnswer, UserInputKind, UserInputQuestion};
 use zeron_text::WhiteSpace;
@@ -237,13 +237,14 @@ pub(crate) fn consent_row(
 ) -> RowCore {
     let scope = consent_scope(question);
     let app = consent_app(question);
+    let pane = pane_consent_kind(question);
     if let Some(outcome) = consent_outcome(resolved, answers) {
-        let label = consent_event_label(outcome, scope, app.as_ref());
+        let label = consent_event_label(outcome, scope, app.as_ref(), pane.as_deref());
         return event_row(ctx, entry_id, part_id, false, &label);
     }
     let detail = consent_detail(question);
     let title = consent_card_title(scope, app.as_ref());
-    let buttons = consent_choices(scope, app.as_ref())
+    let buttons = consent_choices(scope, app.as_ref(), pane.as_deref())
         .into_iter()
         .rev()
         .map(|(choice, label)| {

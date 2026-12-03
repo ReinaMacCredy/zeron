@@ -1323,8 +1323,45 @@ async fn labels_the_bind_key_on_a_prepare_result_and_leaves_tab_id_optional_on_t
     h.dispose().await;
 }
 
+type PaneReply = Box<
+    dyn Fn(&ToolArgs, &zeron_proto::computer::ZeronBrowserGrant) -> ComputerBrowserCallResult
+        + Send
+        + Sync,
+>;
+
 #[derive(Default)]
-struct FakePane(Mutex<Vec<(String, Option<String>, ToolArgs)>>);
+struct FakePane {
+    seen: Mutex<
+        Vec<(
+            String,
+            Option<String>,
+            ToolArgs,
+            zeron_proto::computer::ZeronBrowserGrant,
+        )>,
+    >,
+    reply: Option<PaneReply>,
+}
+
+impl FakePane {
+    fn replying(
+        reply: impl Fn(
+            &ToolArgs,
+            &zeron_proto::computer::ZeronBrowserGrant,
+        ) -> ComputerBrowserCallResult
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self {
+            seen: Mutex::default(),
+            reply: Some(Box::new(reply)),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
 
 #[async_trait::async_trait]
 impl crate::computer::tools::native_browser::PaneTransport for FakePane {
@@ -1333,17 +1370,46 @@ impl crate::computer::tools::native_browser::PaneTransport for FakePane {
         chat_id: &str,
         turn_id: Option<&str>,
         args: ToolArgs,
+        grant: zeron_proto::computer::ZeronBrowserGrant,
         _signal: tokio_util::sync::CancellationToken,
     ) -> Result<ComputerBrowserCallResult, crate::computer::backend::ComputerError> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((chat_id.to_owned(), turn_id.map(str::to_owned), args));
-        Ok(ComputerBrowserCallResult {
-            is_error: Some(true),
-            ..with_text(json!({"status":"refused"}), "The user took over this tab.")
-        })
+        let reply = match &self.reply {
+            Some(reply) => reply(&args, &grant),
+            None => ComputerBrowserCallResult {
+                is_error: Some(true),
+                ..with_text(json!({"status":"refused"}), "The user took over this tab.")
+            },
+        };
+        self.seen.lock().unwrap().push((
+            chat_id.to_owned(),
+            turn_id.map(str::to_owned),
+            args,
+            grant,
+        ));
+        Ok(reply)
     }
+}
+
+fn pane_env(
+    grants: &crate::computer::tools::native_browser::PaneGrants,
+    workspace: Option<PathBuf>,
+) -> crate::computer::tools::native_browser::PaneEnv<'_> {
+    crate::computer::tools::native_browser::PaneEnv {
+        grants,
+        developer: false,
+        workspace,
+    }
+}
+
+fn pane_cards(h: &Harness, allow: impl Fn(&Value) -> bool + Send + Sync + 'static) {
+    *h.approvals.decide.lock().unwrap() = Some(Arc::new(move |card: &ComputerConsentCard| {
+        let params: Value = serde_json::from_str(&card.params_display).unwrap_or_default();
+        if allow(&params) {
+            ApprovalDecision::Accept
+        } else {
+            ApprovalDecision::Decline
+        }
+    }));
 }
 
 #[tokio::test]
@@ -1352,10 +1418,13 @@ async fn native_browser_uses_live_task_identity_and_preserves_host_errors() {
     let browser = built_in();
     assert!(browser.h.tools.entry(native_browser::NAME).is_none());
     let pane = FakePane::default();
+    let grants = native_browser::PaneGrants::default();
+    let env = pane_env(&grants, None);
     let context = browser.h.context();
     let result = native_browser::call(
         &browser.h.tools,
         &pane,
+        &env,
         args(json!({"action":"state", "tab_id":"native-tab", "control_token":"token"})),
         &context,
     )
@@ -1363,31 +1432,436 @@ async fn native_browser_uses_live_task_identity_and_preserves_host_errors() {
     assert!(result.is_error);
     assert!(text_of(&result).contains("took over"));
     {
-        let seen = pane.0.lock().unwrap();
+        let seen = pane.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].0, THREAD);
         assert_eq!(seen[0].1.as_deref(), Some(TURN));
         assert_eq!(seen[0].2["tab_id"], "native-tab");
     }
+    assert!(result.structured_content.as_ref().unwrap()["facts"]["declined_origins"].is_array());
     browser.h.seams.turn_inactive.store(true, Ordering::SeqCst);
     let stale = native_browser::call(
         &browser.h.tools,
         &pane,
+        &env,
         args(json!({"action":"open", "url":"http://localhost:3000"})),
         &context,
     )
     .await;
     assert!(stale.is_error);
-    assert_eq!(
-        pane.0.lock().unwrap().len(),
-        1,
-        "ended turn must not reach native host"
-    );
+    assert_eq!(pane.calls(), 1, "ended turn must not reach native host");
     let rows = browser.audit_rows().await;
     assert!(
         rows.iter()
             .any(|row| row.to_string().contains(native_browser::NAME)),
         "{rows:?}"
+    );
+}
+
+#[test]
+fn native_browser_schema_lists_the_parity_actions_and_caps_steps() {
+    let definition = crate::computer::tools::native_browser::definition();
+    let schema = &definition.input_schema;
+    let actions: Vec<&str> = schema["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for action in [
+        "list",
+        "open",
+        "close",
+        "state",
+        "navigate",
+        "back",
+        "forward",
+        "reload",
+        "click",
+        "type",
+        "select",
+        "press",
+        "scroll",
+        "wait",
+        "dialog",
+        "upload",
+        "download",
+        "screenshot",
+        "evaluate",
+        "steps",
+    ] {
+        assert!(actions.contains(&action), "{action}");
+    }
+    let steps = &schema["properties"]["steps"];
+    assert_eq!(steps["maxItems"], 12);
+    let inner: Vec<&str> = steps["items"]["properties"]["action"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(!inner.contains(&"steps"));
+    assert_eq!(schema["properties"]["timeout_ms"]["maximum"], 15000);
+}
+
+#[tokio::test]
+async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
+    use crate::computer::tools::native_browser;
+    let browser = built_in();
+    let h = &browser.h;
+    *h.approvals.decide.lock().unwrap() = Some(Arc::new(|card: &ComputerConsentCard| {
+        match card.app.as_ref().map(|app| app.name.as_str()) {
+            Some("https://allowed.test") => ApprovalDecision::Accept,
+            Some("https://quiet.test") => ApprovalDecision::Cancel,
+            _ => ApprovalDecision::Decline,
+        }
+    }));
+    let pane = FakePane::replying(|_, _| structured(json!({"tabs": []})));
+    let grants = native_browser::PaneGrants::default();
+    let env = pane_env(&grants, None);
+    let context = h.context();
+    let call = |url: &'static str| {
+        native_browser::call(
+            &h.tools,
+            &pane,
+            &env,
+            args(json!({"action":"open", "url": url})),
+            &context,
+        )
+    };
+    let declined = call("https://declined.test/page").await;
+    assert!(declined.is_error);
+    assert!(text_of(&declined).contains("declined https://declined.test"));
+    assert_eq!(
+        result_json(&declined)["facts"]["declined_origins"],
+        json!(["https://declined.test"])
+    );
+    assert_eq!(pane.calls(), 0, "a declined origin never reaches the pane");
+    let again = call("https://declined.test/other").await;
+    assert!(again.is_error);
+    assert_eq!(profile_cards(h).len(), 1, "a decline is not asked again");
+    let local = call("http://127.0.0.1:4000/").await;
+    assert!(!local.is_error, "{local:?}");
+    assert_eq!(profile_cards(h).len(), 1, "loopback needs no card");
+    let allowed = call("https://allowed.test/a").await;
+    assert!(!allowed.is_error, "{allowed:?}");
+    call("https://allowed.test/b").await;
+    assert_eq!(profile_cards(h).len(), 2, "an allowed origin is asked once");
+    let unanswered = call("https://quiet.test/").await;
+    assert!(
+        text_of(&unanswered).contains("Nobody answered"),
+        "{unanswered:?}"
+    );
+    assert_eq!(
+        result_json(&unanswered)["facts"]["declined_origins"],
+        json!(["https://declined.test"]),
+        "an unanswered card is not a decline"
+    );
+    call("https://quiet.test/").await;
+    assert_eq!(
+        profile_cards(h).len(),
+        4,
+        "an unanswered card is asked again"
+    );
+    let seen = pane.seen.lock().unwrap();
+    assert_eq!(
+        seen.last().unwrap().3.origins,
+        vec!["https://allowed.test".to_owned()]
+    );
+    let card = &profile_cards(h)[1];
+    assert_eq!(card.tool_name, native_browser::NAME);
+    assert_eq!(card.app.as_ref().unwrap().name, "https://allowed.test");
+}
+
+#[tokio::test]
+async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
+    use crate::computer::tools::native_browser;
+    let browser = built_in();
+    let h = &browser.h;
+    pane_cards(h, |params| {
+        params["kind"] != "sign_in" && params["origin"] != "https://declined.test"
+    });
+    let pane = FakePane::replying(|args, grant| {
+        let origin = "https://site.test";
+        match args["action"].as_str() {
+            Some("click") if !grant.origins.iter().any(|o| o == origin) => structured(
+                json!({"needs": {"kind":"origin","origin":origin,"url":"https://site.test/x"}}),
+            ),
+            Some("type") if !grant.sign_in.iter().any(|o| o == origin) => structured(
+                json!({"needs": {"kind":"sign_in","origin":origin,"url":"https://site.test/login"}}),
+            ),
+            Some("back") => {
+                let body = json!({
+                    "pending_origin": args["url"],
+                    "page": {"url": null, "title": null},
+                    "console_errors": [],
+                });
+                with_text(body.clone(), &body.to_string())
+            }
+            Some("diagnostics") => structured(json!({
+                "page": {"url": "https://moved.test/landing", "title": "Landing"},
+                "console_errors": [{"text": "boom"}],
+            })),
+            _ => structured(
+                json!({"effect":"dispatched-unknown","page":{"url":"https://site.test/x"}}),
+            ),
+        }
+    });
+    let grants = native_browser::PaneGrants::default();
+    let env = pane_env(&grants, None);
+    let context = h.context();
+    let clicked = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"click","tab_id":"t","control_token":"c","ref":"r:1"})),
+        &context,
+    )
+    .await;
+    assert!(!clicked.is_error, "{clicked:?}");
+    assert_eq!(pane.calls(), 2, "asked, then sent again with the origin");
+    assert_eq!(
+        result_json(&clicked)["facts"]["visited_origins"],
+        json!(["https://site.test"])
+    );
+    assert!(!text_of(&clicked).contains("needs"));
+    let typed = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"type","tab_id":"t","control_token":"c","ref":"r:2","text":"secret"})),
+        &context,
+    )
+    .await;
+    assert!(typed.is_error);
+    assert!(
+        text_of(&typed).contains("did not let the agent sign in"),
+        "{typed:?}"
+    );
+    assert_eq!(pane.calls(), 3, "a declined sign-in is not sent again");
+    pane_cards(h, |params| params["origin"] != "https://declined.test");
+    let type_password = || {
+        native_browser::call(
+            &h.tools,
+            &pane,
+            &env,
+            args(
+                json!({"action":"type","tab_id":"t","control_token":"c","ref":"r:2","text":"secret"}),
+            ),
+            &context,
+        )
+    };
+    let signed = type_password().await;
+    assert!(!signed.is_error, "{signed:?}");
+    let before = profile_cards(h).len();
+    assert!(!type_password().await.is_error);
+    assert_eq!(
+        profile_cards(h).len(),
+        before + 1,
+        "a sign-in yes covers one call, so the next password asks again"
+    );
+    let calls = pane.calls();
+    let declined = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(
+            json!({"action":"back","tab_id":"t","control_token":"c","url":"https://declined.test"}),
+        ),
+        &context,
+    )
+    .await;
+    let body = result_json(&declined);
+    assert!(body.get("pending_origin").is_none());
+    assert!(
+        body["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("declined")),
+        "{body}"
+    );
+    assert!(body["page"]["url"].is_null());
+    assert_eq!(pane.calls(), calls + 1, "a declined page is never read");
+    let moved = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"back","tab_id":"t","control_token":"c","url":"https://moved.test"})),
+        &context,
+    )
+    .await;
+    let body = result_json(&moved);
+    assert!(body.get("pending_origin").is_none());
+    assert_eq!(body["page"]["url"], "https://moved.test/landing");
+    assert_eq!(body["console_errors"][0]["text"], "boom");
+    assert!(
+        body["untrusted"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("console_errors"))),
+        "{body}"
+    );
+    let last = profile_cards(h).pop().unwrap();
+    assert!(
+        last.params_display.contains("https://moved.test"),
+        "{last:?}"
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[tokio::test]
+async fn native_browser_refuses_evaluate_and_uploads_outside_the_workspace() {
+    use crate::computer::tools::native_browser;
+    let browser = built_in();
+    let h = &browser.h;
+    pane_cards(h, |_| true);
+    let workspace = tempfile::tempdir().unwrap();
+    std::fs::write(workspace.path().join("hello.txt"), "hello").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+    let pane = FakePane::replying(|_, grant| match &grant.upload {
+        None => structured(
+            json!({"needs": {"kind":"upload","origin":"http://127.0.0.1:9","url":"http://127.0.0.1:9/upload"}}),
+        ),
+        Some(_) => structured(json!({"files":[{"name":"hello.txt"}]})),
+    });
+    let grants = native_browser::PaneGrants::default();
+    let env = pane_env(&grants, Some(workspace.path().to_path_buf()));
+    let context = h.context();
+    let evaluate = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"evaluate","tab_id":"t","control_token":"c","script":"1"})),
+        &context,
+    )
+    .await;
+    assert!(evaluate.is_error);
+    assert!(text_of(&evaluate).contains("Developer access"));
+    for path in [
+        outside
+            .path()
+            .join("secret.txt")
+            .to_string_lossy()
+            .into_owned(),
+        "../secret.txt".to_owned(),
+        "missing.txt".to_owned(),
+    ] {
+        let refused = native_browser::call(
+            &h.tools,
+            &pane,
+            &env,
+            args(json!({"action":"upload","tab_id":"t","control_token":"c","ref":"r:1","files":[path]})),
+            &context,
+        )
+        .await;
+        assert!(refused.is_error, "{path}");
+    }
+    assert_eq!(pane.calls(), 0);
+    let uploaded = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"upload","tab_id":"t","control_token":"c","ref":"r:1","files":["hello.txt"]})),
+        &context,
+    )
+    .await;
+    assert!(!uploaded.is_error, "{uploaded:?}");
+    let card = profile_cards(h).pop().unwrap();
+    assert!(card.params_display.contains("hello.txt"), "{card:?}");
+    let seen = pane.seen.lock().unwrap();
+    let upload = seen.last().unwrap().3.upload.clone().unwrap();
+    assert_eq!(upload.origin, "http://127.0.0.1:9");
+    assert_eq!(upload.files[0].name, "hello.txt");
+    assert_eq!(upload.files[0].data, "aGVsbG8=");
+    drop(seen);
+    let swapped = workspace.path().join("swap.txt");
+    std::fs::write(&swapped, "checked").unwrap();
+    let secret = outside.path().join("secret.txt");
+    let target = swapped.clone();
+    pane_cards(h, move |_| {
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&secret, &target).unwrap();
+        true
+    });
+    let calls = pane.calls();
+    let raced = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"upload","tab_id":"t","control_token":"c","ref":"r:1","files":["swap.txt"]})),
+        &context,
+    )
+    .await;
+    assert!(raced.is_error, "{raced:?}");
+    assert!(text_of(&raced).contains("changed after"), "{raced:?}");
+    assert_eq!(
+        pane.calls(),
+        calls + 1,
+        "the swapped file never reaches the pane"
+    );
+}
+
+#[tokio::test]
+async fn native_browser_steps_run_in_order_and_stop_at_the_first_failure() {
+    use crate::computer::tools::native_browser;
+    let browser = built_in();
+    let h = &browser.h;
+    let pane = FakePane::replying(|args, _| match args["action"].as_str() {
+        Some("click") => ComputerBrowserCallResult {
+            is_error: Some(true),
+            ..with_text(json!({"error":"Stale element ref"}), "Stale element ref")
+        },
+        _ => structured(json!({"ok": true})),
+    });
+    let grants = native_browser::PaneGrants::default();
+    let env = pane_env(&grants, None);
+    let context = h.context();
+    let too_many = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"steps","steps": vec![json!({"action":"state"}); 13]})),
+        &context,
+    )
+    .await;
+    assert!(too_many.is_error);
+    assert_eq!(pane.calls(), 0);
+    let malformed = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"steps","steps":[{"action":"state"},{"ref":"r:1"}]})),
+        &context,
+    )
+    .await;
+    assert!(malformed.is_error);
+    assert_eq!(
+        pane.calls(),
+        0,
+        "a bad later step stops the call before any step runs"
+    );
+    let ran = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(
+            json!({"action":"steps","tab_id":"t","control_token":"c","steps":[
+                {"action":"state"},
+                {"action":"click","ref":"r:1"},
+                {"action":"state"}
+            ]}),
+        ),
+        &context,
+    )
+    .await;
+    assert!(ran.is_error);
+    let body = result_json(&ran);
+    assert_eq!(body["completed"], 1);
+    assert_eq!(body["stopped_at"], 1);
+    assert_eq!(pane.calls(), 2, "the step after the failure never runs");
+    assert_eq!(
+        pane.seen.lock().unwrap()[1].2["tab_id"],
+        "t",
+        "steps inherit the tab"
     );
 }
 

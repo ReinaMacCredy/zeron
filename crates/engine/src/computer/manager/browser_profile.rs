@@ -9,10 +9,13 @@ use super::{
     ComputerCaller, ComputerConsent, ComputerConsentCard, ComputerConsentScope,
     ComputerConsentTarget, ComputerManager,
 };
-use crate::computer::approval_gate::{AppGrant, ApprovalPublish, ApprovalRequest};
+use crate::computer::approval_gate::{
+    AppGrant, ApprovalDecision, ApprovalPublish, ApprovalRequest,
+};
 use crate::computer::backend::ComputerError;
 
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_TOOL: &str = "computer_browser_prepare";
+pub const COMPUTER_PANE_CONSENT_TOOL: &str = "computer_zeron_browser";
 pub const COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS: &str = r#"{"strategy":"existing_profile"}"#;
 const PROFILE_GRANT_PREFIX: &str = "browser-profile:";
 
@@ -94,5 +97,53 @@ impl ComputerManager {
         } else {
             ComputerConsent::Denied(Some(app))
         })
+    }
+
+    pub async fn authorize_pane(
+        &self,
+        caller: &ComputerCaller,
+        signal: CancellationToken,
+        origin: &str,
+        params_display: String,
+    ) -> Result<ApprovalDecision, ComputerError> {
+        if self
+            .seams
+            .caller(&caller.chat_id, caller.turn_id.as_deref())
+            .await?
+            .is_none()
+        {
+            return Ok(ApprovalDecision::Cancel);
+        }
+        let seams = self.seams.clone();
+        let (chat_id, turn_id) = (caller.chat_id.clone(), caller.turn_id.clone());
+        let app = ComputerConsentApp {
+            name: origin.to_owned(),
+            bundle_id: None,
+            pid: None,
+        };
+        let publish: ApprovalPublish = Arc::new(move |request_id, decision| {
+            let seams = seams.clone();
+            let card = ComputerConsentCard {
+                request_id,
+                chat_id: chat_id.clone(),
+                turn_id: turn_id.clone(),
+                tool_name: COMPUTER_PANE_CONSENT_TOOL.to_owned(),
+                params_display: params_display.clone(),
+                scope: ComputerConsentScope::Call,
+                app: Some(app.clone()),
+            };
+            async move { seams.publish_consent(card, decision).await }.boxed()
+        });
+        Ok(self
+            .approval_gate
+            .decide(ApprovalRequest {
+                chat_id: caller.chat_id.clone(),
+                turn_id: caller.turn_id.clone(),
+                mode: AccessMode::Supervised,
+                signal,
+                publish,
+                app: None,
+            })
+            .await?)
     }
 }

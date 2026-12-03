@@ -1,6 +1,7 @@
 --!strict
 local state = require("@app/screens/panel/state")
 local AUTOMATION = require("@app/screens/panel/automation_script")
+local AgentPage = require("@app/screens/panel/agent_page")
 local presence = require("@app/screens/panel/browser_presence")
 
 local requests = ui.shared("browser_control", nil :: any)
@@ -71,7 +72,90 @@ local function handle(m: any)
 		elseif m.op == "navigate" then
 			web:load(m.url)
 			state.set_url(key, m.tab, m.url)
-			answer(seq, { value = '{"effect":"dispatched-unknown","note":"Navigation started; read state once it loads."}' })
+			answer(seq, { value = "{}" })
+		elseif m.op == "history" then
+			if m.how == "back" then
+				web:back()
+			elseif m.how == "forward" then
+				web:forward()
+			else
+				web:reload()
+			end
+			answer(seq, { value = "{}" })
+		elseif m.op == "close" then
+			local browser = optional("@app/screens/panel/browser")
+			local tab = state.find(key, m.tab)
+			if browser and browser.close and tab then
+				browser.close(tab)
+			end
+			state.close(key, m.tab)
+			answer(seq, { value = "{}" })
+		elseif m.op == "dialog" then
+			if AgentPage.answer(m.tab, m.accept == true, if type(m.text) == "string" then m.text else nil) then
+				answer(seq, { value = "{}" })
+			else
+				answer(seq, { error = "No dialog is open on this page." })
+			end
+		elseif m.op == "screenshot" then
+			local function run(request: string, done: (any?, string?) -> ())
+				local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
+					return request
+				end)
+				web:eval(script, function(value: any, err: string?)
+					local ok, read = pcall(ui.json.decode, if type(value) == "string" then value else "")
+					if err or not ok or type(read) ~= "table" then
+						done(nil, err or "The page could not be read.")
+					elseif read.error then
+						done(nil, read.error)
+					else
+						done(read, nil)
+					end
+				end)
+			end
+			local function href(read: any): string?
+				return if read.needs then read.needs.url else read.href
+			end
+			run(m.mask, function(masked: any?, err: string?)
+				if not masked then
+					answer(seq, { error = err })
+					return
+				end
+				if masked.needs then
+					answer(seq, { before = href(masked), after = href(masked) })
+					return
+				end
+				if AgentPage.reached_frames(m.tab) > (tonumber(masked.frames) or 0) then
+					run(m.unmask, function()
+						answer(seq, { error = "This page has a frame the screenshot cannot read (another site's frame, or one inside a closed shadow root), so no screenshot was taken; use state instead." })
+					end)
+					return
+				end
+				ui.after(50, function()
+					local ok, promise = pcall(function(): any
+						return web:snapshot_png()
+					end)
+					local function finish(png: string?, failed: string?)
+						run(m.unmask, function(after: any?, err2: string?)
+							if failed or not after then
+								answer(seq, { error = failed or err2 })
+							elseif after.clean ~= true or AgentPage.reached_frames(m.tab) > (tonumber(after.frames) or 0) then
+								answer(seq, { error = "A frame the screenshot cannot read appeared while it was taken; no image was sent. Use state instead." })
+							else
+								answer(seq, { png = png or "", before = href(masked), after = href(after) })
+							end
+						end)
+					end
+					if not ok or not promise then
+						finish(nil, if ok then "The page gave no picture." else tostring(promise))
+					else
+						promise:after(function(png: any)
+							finish(if type(png) == "string" then png else "", nil)
+						end, function(e: any)
+							finish(nil, tostring(e))
+						end)
+					end
+				end)
+			end)
 		elseif m.op == "page" then
 			local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
 				return m.request

@@ -457,9 +457,18 @@ pub async fn computer_action(
     let (sessions, manager, run_secret) =
         (sessions.clone(), service.manager.clone(), params.run_secret);
     let pane_host = runtime.pane().clone();
+    let pane_grants = runtime.pane_grants().clone();
+    let developer = runtime.settings().browser_developer_access;
+    let workspace = Some(std::path::PathBuf::from(&run.cwd)).filter(|cwd| cwd.is_absolute());
     tokio::spawn(async move {
         if pane {
-            let result = native_browser::call(&tools, pane_host.as_ref(), args, &context).await;
+            let env = native_browser::PaneEnv {
+                grants: &pane_grants,
+                developer,
+                workspace,
+            };
+            let result =
+                native_browser::call(&tools, pane_host.as_ref(), &env, args, &context).await;
             calls.finish(&key);
             let _ = reply.send(result);
             return;

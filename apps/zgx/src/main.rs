@@ -759,7 +759,11 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     // use rather than Luau's double: its rows' nodes, which the collector
     // can't see the size of, go sooner (zgx #1837, the carry it replaces).
     let host = plugins::lend_design_system(
-        ScriptHost::new(&cx.ui.runtime, path).app_id(APP_ID).large_heap_goal(150).limits(script_limits()),
+        ScriptHost::new(&cx.ui.runtime, path)
+            .app_id(APP_ID)
+            .large_heap_goal(150)
+            .limits(script_limits())
+            .download_dir(std::env::temp_dir().join("zeron-pane-downloads")),
         &lent,
     );
     errors::attach_host(&host, entry);

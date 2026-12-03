@@ -588,6 +588,68 @@ pub struct ZeronBrowserHostRequest {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub args: Value,
+    #[serde(default)]
+    pub grant: ZeronBrowserGrant,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeronBrowserGrant {
+    #[serde(default)]
+    pub origins: Vec<String>,
+    #[serde(default)]
+    pub sign_in: Vec<String>,
+    #[serde(default)]
+    pub developer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<ZeronBrowserUpload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeronBrowserUpload {
+    pub origin: String,
+    pub files: Vec<ZeronBrowserFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeronBrowserFile {
+    pub name: String,
+    pub data: String,
+}
+
+impl ZeronBrowserGrant {
+    pub fn allows(&self, origin: &str) -> bool {
+        loopback_origin(origin) || self.origins.iter().any(|allowed| allowed == origin)
+    }
+}
+
+pub fn web_origin(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization())
+}
+
+pub fn loopback_origin(origin: &str) -> bool {
+    let Some((_, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host.strip_prefix("127.").is_some_and(|rest| {
+            rest.split('.').count() == 3 && rest.split('.').all(|p| p.parse::<u8>().is_ok())
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

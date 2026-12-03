@@ -9,7 +9,8 @@ use futures::stream::BoxStream;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use zeron_proto::computer::{
-    CuaToolResult, RespondZeronBrowserParams, ZeronBrowserHostKind, ZeronBrowserHostRequest,
+    CuaToolResult, RespondZeronBrowserParams, ZeronBrowserGrant, ZeronBrowserHostKind,
+    ZeronBrowserHostRequest,
 };
 
 use super::backend::ComputerError;
@@ -117,6 +118,7 @@ impl PaneHost {
                 chat_id: chat_id.to_owned(),
                 turn_id: None,
                 args: Value::Null,
+                grant: ZeronBrowserGrant::default(),
             });
         }
     }
@@ -135,6 +137,7 @@ impl PaneTransport for PaneHost {
         chat_id: &str,
         turn_id: Option<&str>,
         args: serde_json::Map<String, Value>,
+        grant: ZeronBrowserGrant,
         signal: CancellationToken,
     ) -> Result<CuaToolResult, ComputerError> {
         let id = uuid::Uuid::new_v4().to_string();
@@ -153,6 +156,7 @@ impl PaneTransport for PaneHost {
                 chat_id: chat_id.to_owned(),
                 turn_id: turn_id.map(str::to_owned),
                 args: Value::Object(args),
+                grant,
             };
             if live.items.send(request).is_err() {
                 return Err(ComputerError::Other(NO_PANE_HOST.into()));
@@ -195,6 +199,7 @@ mod tests {
                     "chat",
                     Some("turn"),
                     serde_json::Map::new(),
+                    ZeronBrowserGrant::default(),
                     CancellationToken::new(),
                 )
                 .await
@@ -212,7 +217,13 @@ mod tests {
         let stopped = CancellationToken::new();
         stopped.cancel();
         let refused = host
-            .call("chat", None, serde_json::Map::new(), stopped)
+            .call(
+                "chat",
+                None,
+                serde_json::Map::new(),
+                ZeronBrowserGrant::default(),
+                stopped,
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -228,6 +239,7 @@ mod tests {
                 "chat",
                 None,
                 serde_json::Map::new(),
+                ZeronBrowserGrant::default(),
                 CancellationToken::new(),
             )
             .await

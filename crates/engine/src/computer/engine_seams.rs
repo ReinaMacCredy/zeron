@@ -94,6 +94,14 @@ pub fn consent_question(card: &ComputerConsentCard) -> UserInputQuestion {
         .filter(|_| card.scope == ComputerConsentScope::Task)
         .and_then(consent_always_label);
     let question = match (&card.app, card.scope) {
+        (Some(_), _)
+            if zeron_proto::computer::cards::is_pane_consent(
+                &card.tool_name,
+                Some(&card.params_display),
+            ) =>
+        {
+            pane_question(card)
+        }
         (Some(app), _)
             if card.tool_name == COMPUTER_BROWSER_PROFILE_CONSENT_TOOL
                 && card.params_display == COMPUTER_BROWSER_PROFILE_CONSENT_PARAMS =>
@@ -144,6 +152,33 @@ pub fn consent_question(card: &ComputerConsentCard) -> UserInputQuestion {
         details: Vec::new(),
         allow_note: false,
         quick: false,
+    }
+}
+
+fn pane_question(card: &ComputerConsentCard) -> String {
+    let params: serde_json::Value = serde_json::from_str(&card.params_display).unwrap_or_default();
+    let origin = card
+        .app
+        .as_ref()
+        .map_or("this site", |app| app.name.as_str());
+    match params["kind"].as_str() {
+        Some("sign_in") => format!(
+            "Let the agent sign in on {origin}? It is about to type a password into this page in the Zeron browser."
+        ),
+        Some("upload") => {
+            let files: Vec<&str> = params["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            format!(
+                "Allow upload \"{}\" to {}?",
+                files.join("\", \""),
+                params["url"].as_str().unwrap_or(origin)
+            )
+        }
+        _ => format!("Allow the agent to use {origin} in the Zeron browser for this chat?"),
     }
 }
 
