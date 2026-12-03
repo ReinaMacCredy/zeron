@@ -762,7 +762,7 @@ const ZERON_BROWSER_TARGET_MAX: usize = 60;
 fn zeron_browser_label(args: &Map<String, Value>, done: bool) -> String {
     let pick =
         |running: &'static str, finished: &'static str| if done { finished } else { running };
-    let target = text(args, "label").map(|label| truncate(label, ZERON_BROWSER_TARGET_MAX));
+    let target = zeron_browser_safe_label(args);
     let page = text(args, "url").and_then(|url| {
         let parsed = url::Url::parse(url).ok()?;
         let host = parsed.host_str()?;
@@ -797,6 +797,44 @@ fn zeron_browser_label(args: &Map<String, Value>, done: bool) -> String {
         "evaluate" => pick("Running a page script", "Ran a page script").to_owned(),
         "diagnostics" => pick("Reading page diagnostics", "Read page diagnostics").to_owned(),
         _ => pick("Using the browser", "Used the browser").to_owned(),
+    }
+}
+
+pub fn zeron_browser_safe_label(args: &Map<String, Value>) -> Option<String> {
+    let label: String = text(args, "label")?
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let label = label.trim();
+    let typed = text(args, "text").map(str::trim).filter(|t| !t.is_empty());
+    if label.is_empty()
+        || typed.is_some_and(|typed| label.to_lowercase().contains(&typed.to_lowercase()))
+    {
+        return None;
+    }
+    Some(truncate(label, ZERON_BROWSER_TARGET_MAX))
+}
+
+pub fn zeron_browser_safe_url(url: &str) -> Option<String> {
+    let scheme = |s: &str| {
+        let s = s.split(':').next()?;
+        (!s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+        .then(|| format!("{}:", s.to_ascii_lowercase()))
+    };
+    match url::Url::parse(url.trim()) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+            let host = parsed.host_str()?;
+            let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+            Some(format!(
+                "{}://{host}{port}{}",
+                parsed.scheme(),
+                parsed.path()
+            ))
+        }
+        Ok(parsed) => scheme(parsed.scheme()),
+        Err(_) => url.contains(':').then(|| scheme(url.trim())).flatten(),
     }
 }
 
@@ -1208,6 +1246,29 @@ mod tests {
             json!({ "action": "type", "ref": "e3", "label": "Username", "text": "tomsmith" });
         assert_eq!(label(typed.clone(), false), "Typing into “Username”");
         assert_eq!(label(typed, true), "Typed into “Username”");
+        assert_eq!(
+            label(
+                json!({ "action": "type", "label": "my Hunter2\n", "text": "hunter2" }),
+                false
+            ),
+            "Typing into a field"
+        );
+        assert_eq!(
+            label(json!({ "action": "click", "label": "Log\u{7}in" }), false),
+            "Clicking “Log in”"
+        );
+        let url = |u: &str| zeron_browser_safe_url(u);
+        assert_eq!(
+            url("http://me:pw@x.test:8080/a?q=1#f").as_deref(),
+            Some("http://x.test:8080/a")
+        );
+        assert_eq!(url("me:hunter2@localhost/path").as_deref(), Some("me:"));
+        assert_eq!(
+            url("javascript:alert(secret)").as_deref(),
+            Some("javascript:")
+        );
+        assert_eq!(url("data:text/plain,secret").as_deref(), Some("data:"));
+        assert_eq!(url("no scheme here"), None);
         assert_eq!(
             label(
                 json!({ "action": "type", "ref": "e4", "text": "hunter2" }),

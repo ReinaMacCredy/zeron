@@ -101,6 +101,7 @@ struct Control {
     window: usize,
     tab: String,
     label: Option<String>,
+    call: Option<Json>,
 }
 
 impl Control {
@@ -114,6 +115,7 @@ impl Control {
             window,
             tab: tab.to_owned(),
             label: None,
+            call: None,
         }
     }
 
@@ -130,6 +132,7 @@ impl Control {
     fn release(&mut self) {
         self.used = false;
         self.label = None;
+        self.call = None;
         self.token = random_id();
     }
 
@@ -251,6 +254,17 @@ pub fn install(host: &ScriptHost) {
             _ => return Value::Bool(false),
         };
         Value::Bool(me.still(window, seq))
+    });
+    let me = pane.clone();
+    host.action("browser_control.named", move |arg| {
+        let named = value_json(&arg);
+        if let (Some(seq), Some(tab), Some(name)) = (
+            named["seq"].as_u64(),
+            named["tab"].as_str(),
+            named["name"].as_str(),
+        ) {
+            me.named(window, seq, tab, name);
+        }
     });
     let me = pane.clone();
     host.action("browser_control.answer", move |arg| {
@@ -434,6 +448,23 @@ impl Pane {
             return false;
         };
         !asked.expired && asked.taken.contains(&window) && !self.refused(asked)
+    }
+
+    fn named(&self, window: usize, seq: u64, tab: &str, name: &str) {
+        if !self.still(window, seq) {
+            return;
+        }
+        let renamed = self.with_control(window, &Json::from(tab), |control| {
+            let Some(Json::Object(mut args)) = control.call.clone() else {
+                return Ok(false);
+            };
+            args.insert("label".into(), Json::from(name));
+            control.label = Some(computer_action_label(NAME, Some(&args), None, false));
+            Ok(true)
+        });
+        if renamed == Ok(true) {
+            self.publish();
+        }
     }
 
     fn answer(&self, seq: u64, window: usize, answer: Json) {
@@ -652,6 +683,7 @@ impl Pane {
                 self.with_control(window, &tab["tab"], |control| {
                     control.used = true;
                     control.label = Some(label);
+                    control.call = Some(call.args.clone());
                     Ok(())
                 })?;
                 self.publish();

@@ -1147,6 +1147,33 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     }
 }
 
+fn browser_badge(input: &serde_json::Map<String, serde_json::Value>) -> Option<serde_json::Value> {
+    use zeron_proto::computer::presentation::{zeron_browser_safe_label, zeron_browser_safe_url};
+    let mut kept = serde_json::Map::new();
+    if let Some(action) = input.get("action").and_then(|a| a.as_str()) {
+        let action: String = action
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(32)
+            .collect();
+        kept.insert("action".into(), action.into());
+    }
+    if let Some(label) = zeron_browser_safe_label(input) {
+        kept.insert("label".into(), label.into());
+    }
+    if let Some(url) = input
+        .get("url")
+        .and_then(|u| u.as_str())
+        .and_then(zeron_browser_safe_url)
+    {
+        kept.insert("url".into(), url.into());
+    }
+    if let Some(dy) = input.get("delta_y").and_then(|d| d.as_f64()) {
+        kept.insert("delta_y".into(), dy.signum().into());
+    }
+    (!kept.is_empty()).then_some(serde_json::Value::Object(kept))
+}
+
 fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
     let (tool, input) = match call {
         ToolCall::Mcp {
@@ -1160,6 +1187,9 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         ),
         _ => return None,
     };
+    if tool == "computer_zeron_browser" {
+        return browser_badge(input.as_object()?);
+    }
     let keys: &[&str] = match tool {
         "respond_to_input" => &["threadId", "requestId"],
         "tasks" if input.get("action").and_then(|a| a.as_str()) == Some("plan") => {
@@ -1172,7 +1202,6 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         "task_status" => &["taskId", "task"],
         "cancel_task" => &["task"],
         "report_progress" => &["note"],
-        "computer_zeron_browser" => &["action", "label", "url"],
         _ => return None,
     };
     let mut kept: serde_json::Map<String, serde_json::Value> = keys
@@ -1182,24 +1211,6 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
             (!value.is_empty()).then(|| ((*key).to_owned(), serde_json::Value::from(value)))
         })
         .collect();
-    if tool == "computer_zeron_browser" {
-        if let Some(url) = kept.get_mut("url") {
-            let bare = url.as_str().unwrap_or_default();
-            let bare = bare.split(['?', '#']).next().unwrap_or_default();
-            let bare = match bare.split_once("://") {
-                Some((scheme, rest)) => {
-                    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-                    let host = authority.rsplit('@').next().unwrap_or_default();
-                    format!("{scheme}://{host}{path}")
-                }
-                None => bare.to_owned(),
-            };
-            *url = serde_json::Value::from(bare);
-        }
-        if let Some(dy) = input.get("delta_y").and_then(|d| d.as_f64()) {
-            kept.insert("delta_y".to_owned(), serde_json::Value::from(dy.signum()));
-        }
-    }
     if tool == "plan" {
         let steps = input
             .get("steps")
@@ -2756,6 +2767,20 @@ mod tests {
         assert_eq!(
             input,
             Some(serde_json::json!({ "action": "type", "label": "Password", "url": "http://x.test/a" }))
+        );
+        let leaky = sanitize_tool_call(&ToolCall::Mcp {
+            server: "zeron".into(),
+            tool: "computer_zeron_browser".into(),
+            input: Some(serde_json::json!({
+                "action": "type", "label": "hunter2", "text": "hunter2", "url": "me:hunter2@localhost/p"
+            })),
+        });
+        let ToolCall::Mcp { input, .. } = leaky else {
+            panic!("mcp call");
+        };
+        assert_eq!(
+            input,
+            Some(serde_json::json!({ "action": "type", "url": "me:" }))
         );
         let other = sanitize_tool_call(&ToolCall::Mcp {
             server: "zeron".into(),

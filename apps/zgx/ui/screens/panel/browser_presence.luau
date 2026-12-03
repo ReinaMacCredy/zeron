@@ -23,9 +23,14 @@ local function paused(tab: string): boolean
 	return r ~= nil and r.paused == true
 end
 
-function M.held(tab: string): boolean
-	return held(tab)
-end
+ui.effect(function()
+	presence:get()
+	for tab in targets:peek() do
+		if not held(tab) then
+			targets:set_key(tab, nil)
+		end
+	end
+end)
 
 local LOCATE = [==[
 (() => {
@@ -33,7 +38,9 @@ local LOCATE = [==[
   const el = a && a.url === location.href ? a.elements.get(__REF__) : null;
   if (!el || !el.isConnected) return null;
   const r = el.getBoundingClientRect();
-  return {x: r.left, y: r.top, w: r.width, h: r.height};
+  const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+  const name = el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (field ? el.getAttribute('placeholder') || el.getAttribute('name') : el.innerText) || '';
+  return {x: r.left, y: r.top, w: r.width, h: r.height, name: name.trim().slice(0, 200)};
 })()
 ]==]
 
@@ -85,6 +92,11 @@ function M.act(m: any, web: any, run: () -> ())
 		local found = type(r) == "table" and type(r.x) == "number" and type(r.w) == "number"
 		if found then
 			place(m.tab, r, p.action)
+			if type(r.name) == "string" and r.name ~= "" then
+				pcall(ui.invoke, "browser_control.named", { seq = m.seq, tab = m.tab, name = r.name })
+			end
+		else
+			targets:set_key(m.tab, nil)
 		end
 		ui.after(if found then GLIDE else 0, function()
 			if ui.call_sync("browser_control.still", m.seq) ~= true then
@@ -101,8 +113,6 @@ end
 local function cursor_svg(): string
 	local fill = ui.theme.get("accent")
 	local edge = ui.theme.get("accent.text")
-	fill = if type(fill) == "string" then fill else "#9277b0"
-	edge = if type(edge) == "string" then edge else "#ffffff"
 	return `code:<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path d="M2 1.5 15.5 8 9.3 9.4 6.6 15.6Z" fill="{fill}" stroke="{edge}" stroke-width="1.3" stroke-linejoin="round"/></svg>`
 end
 
@@ -150,7 +160,7 @@ function M.overlay(tab: string): Node
 			rounded = "$radius.md",
 			border = 1.5,
 			border_color = "$accent",
-			bg = "$zeron.tone.accent.wash",
+			bg = "$zeron.slider.accent_wash",
 		}),
 		ui.presence(function(): string
 			local t = target()
