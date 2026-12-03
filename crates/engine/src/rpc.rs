@@ -5546,6 +5546,23 @@ impl RpcService for EngineRpc {
             }
             return self.forward(&target, method, params).await;
         }
+        // dispatch's debug frame is about 1.5 MB: a call dialing another device under it overflowed a 2 MB tokio worker on Linux.
+        if crate::plugins::handles(method) {
+            let Some(plugins) = self.plugins.clone() else {
+                return Err(RpcError::Failed("Plugins aren't available here".into()));
+            };
+            return plugins.dispatch(method, params).await;
+        }
+        Box::pin(self.dispatch(method, params)).await
+    }
+}
+
+impl EngineRpc {
+    async fn dispatch(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         if matches!(
             method,
             methods::SIGN_OUT
@@ -5577,12 +5594,6 @@ impl RpcService for EngineRpc {
         // its state stays out of this dispatcher's already-large frame.
         if crate::plugins::bots::handles(method) {
             return Box::pin(self.bot_files(method, params)).await;
-        }
-        if crate::plugins::handles(method) {
-            let Some(plugins) = self.plugins.clone() else {
-                return Err(RpcError::Failed("Plugins aren't available here".into()));
-            };
-            return Box::pin(async move { plugins.dispatch(method, params).await }).await;
         }
         if crate::mcp_servers::handles(method) {
             let Some(mcp_servers) = self.mcp_servers.clone() else {
