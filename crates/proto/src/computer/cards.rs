@@ -251,6 +251,9 @@ pub fn consent_answers(question_id: &str, choice: &ConsentChoice) -> Vec<UserInp
 
 pub fn consent_detail(question: &UserInputQuestion) -> String {
     if let Some((tool, params)) = consent_action(question) {
+        if tool == "computer_zeron_browser" {
+            return question.question.trim().to_owned();
+        }
         return consent_action_sentence(tool, params, consent_app(question).as_ref());
     }
     let text = question.question.trim();
