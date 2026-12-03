@@ -4,6 +4,7 @@
 [[entry]]
 version = "0.3.23"
 date = "Dec 3"
+hero = "bots.jpg"
 hero_visual = "bot-chats-hero"
 
 [[entry.features]]
