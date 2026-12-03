@@ -187,7 +187,8 @@ return [==[
     }
     try { el.scrollIntoView({block: 'nearest'}); } catch (_) {}
     if (request.action === 'click') {
-      el.click();
+      globalThis.__zeronActing = true;
+      try { el.click(); } finally { globalThis.__zeronActing = false; }
       return done();
     }
     const setValue = (text) => {

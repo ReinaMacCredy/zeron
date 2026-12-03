@@ -2,7 +2,7 @@ return [==[
 (() => {
   let last = 0;
   const heard = (e) => {
-    if (!e.isTrusted) return;
+    if (!e.isTrusted || globalThis.__zeronActing) return;
     const now = Date.now();
     if (now - last < 500) return;
     last = now;
