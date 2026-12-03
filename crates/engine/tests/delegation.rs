@@ -87,7 +87,7 @@ async fn play(
         }
         reply = format!("result {name}");
     }
-    if prompt.starts_with("ask") || prompt.starts_with("approve") {
+    if prompt.starts_with("ask") || prompt.starts_with("approve") || prompt.starts_with("consent") {
         let question = UserInputQuestion {
             id: "q1".into(),
             header: if prompt.starts_with("approve") { "Approve command".into() } else { "Branch".into() },
@@ -101,7 +101,12 @@ async fn play(
             prefill: None,
             multiline: false,
             note: None,
-            kind: None,
+            kind: prompt.starts_with("consent").then(|| zeron_proto::UserInputKind::Consent {
+                scope: zeron_proto::computer::ComputerConsentScope::Call,
+                app: None,
+                tool: Some("computer_zeron_browser".into()),
+                params: None,
+            }),
             action: None,
             details: Vec::new(),
             allow_note: false,
@@ -955,12 +960,13 @@ async fn a_childs_question_wakes_the_parent() {
 }
 
 /// A question the person answers before the parent is asked never reaches
-/// it; an approval never does at all.
+/// it; an approval or a browser consent card never does at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_answered_first_and_every_approval_stay_the_persons() {
     for (prompt, label, grace) in [
         ("ask", "main", Duration::from_secs(600)),
         ("approve", "Yes", Duration::from_millis(50)),
+        ("consent", "Allow", Duration::from_millis(50)),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let rig = Rig::new(dir.path(), true);
