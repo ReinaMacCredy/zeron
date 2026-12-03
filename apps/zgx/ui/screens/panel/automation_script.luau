@@ -174,7 +174,9 @@ return [==[
       const key = String(request.key);
       const target = el;
       target.focus?.();
-      const init = {key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, bubbles: true, cancelable: true, composed: true};
+      const named = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46};
+      const keyCode = named[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+      const init = {key, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true};
       const down = target.dispatchEvent(new view.KeyboardEvent('keydown', init));
       if (key.length === 1) target.dispatchEvent(new view.KeyboardEvent('keypress', init));
       let effect = 'events only';
