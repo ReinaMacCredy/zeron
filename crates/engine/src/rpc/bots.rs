@@ -57,6 +57,21 @@ impl EngineRpc {
             params = json!({});
         }
         let bot = self.bot_asked(&params)?;
+        if method == methods::BOT_SCHEDULE
+            && params["action"].as_str().unwrap_or("list") != "list"
+            && let Caller::Agent { chat: Some(chat) } = zeron_rpc::caller()
+            && self
+                .workspace
+                .chat(&chat)
+                .map_err(failed)?
+                .and_then(|chat| chat.config)
+                .is_none_or(|config| config.access < bot.profile.access.unwrap_or_default())
+        {
+            return Err(RpcError::Failed(
+                "This chat runs below its Bot's access, so it cannot change the Bot's schedules"
+                    .into(),
+            ));
+        }
         let (on, off) = match method {
             methods::BOT_MEMORY => (bot.memory, "Memory is off for this Bot"),
             _ => (bot.schedules, "Schedules are off for this Bot"),
@@ -406,6 +421,40 @@ mod tests {
             "a Bot's delegated child does the work itself: {kid}"
         );
         assert_eq!(core.sessions.instructions_for("no-such-chat"), "");
+
+        rpc.handle(
+            methods::MUTATE,
+            json!({"op":"updateBot", "botId":"b1", "patch":{"schedules":true,
+                "profile":{"name":"Keeper","harness":"codex","access":"full-access"}}}),
+        )
+        .await
+        .unwrap();
+        let low: zeron_proto::ChatConfig = serde_json::from_value(
+            json!({"harness":"codex","sandbox":"workspace-write","profileId":"b1","access":"supervised"}),
+        )
+        .unwrap();
+        core.workspace
+            .create_child_chat("low", None, device, Some(low), None, None, None)
+            .unwrap();
+        let sweep = json!({"action":"create","prompt":"Sweep","at":1_000});
+        let refused = with_caller(
+            agent("low"),
+            rpc.handle(methods::BOT_SCHEDULE, sweep.clone()),
+        )
+        .await;
+        assert!(
+            refused.is_err(),
+            "a chat below its Bot's access cannot schedule at the Bot's"
+        );
+        with_caller(
+            agent("low"),
+            rpc.handle(methods::BOT_SCHEDULE, json!({"action":"list"})),
+        )
+        .await
+        .unwrap();
+        with_caller(agent("c1"), rpc.handle(methods::BOT_SCHEDULE, sweep))
+            .await
+            .unwrap();
         core.sessions.shutdown().await;
     }
 
