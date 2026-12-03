@@ -43,8 +43,7 @@ A live preview shows what the agent sees and what it is doing. Its menu has **Hi
 
 To stop:
 
-- Open **Computer Use Controls** in the menu bar and choose **Stop Using** an app. The agent gives that app back for the rest of the turn and sums up. **Open chat** jumps to the chat.
-- Press Escape to interrupt the agent's input.
+- Press Escape or click in the app the agent is using to interrupt its input.
 - Click the chat's Stop button to end the turn.
 
 Only one conversation drives the desktop at a time; others show who is in control and can still watch.

@@ -11,21 +11,21 @@ hero_visual = "bot-chats-hero"
 id = "bot-chats"
 title = "A Bot is a saved agent that owns its chats"
 description = "Click Bots in the rail, then + to make one: pick Blank Bot or a template, then a shape, a color and a name. Pinned Bots sit in a grid of tiles at the top of the panel and the rest are rows that show the latest line of their newest chat. Send a message from the Bot's page and Zeron starts an ordinary chat in a tab that carries the Bot's avatar, listed under the Bot in the panel: Needs you holds its chats that wait for your answer, and the chats they handed work to that ask you for an approval, Chats holds all of them, each with the chats it handed work to under it. Each turn the chat is told its name, that it is a Bot, whether Memory and Schedules are on, and your instructions, so it answers as that Bot. Edit in a Bot's menu changes its instructions, agent, model, effort, access and folder, and switches Schedules and Memory on; a schedule that comes due opens a new chat of its Bot. A Bot no longer has a lead chat, and its Inbox cards and task board are no longer shown. A Bot made before this version keeps its first chat, listed under it, with its notes, and its Schedules and Memory stay on."
-details = "A new Bot takes its agent, model, access and folder from your new-chat defaults. An edit to a Bot applies to the chats started after it, and deleting a Bot keeps its chats. The avatar is a shape and a color, or an image you upload in Edit. Option+Shift+1 to 9 open the first nine Bots, pinned ones first. The Bot's page sits on the same background as a chat. For agents, the bot_inbox and bot_board tools are gone; bot_memory and bot_schedule stay. On iPhone, the Bots tab lists your Bots and starts a chat of one."
+details = "A new Bot takes its agent, model, access and folder from your new-chat defaults. Its instructions, agent, model, effort, access and folder apply to the chats started after an edit; its name and the Memory and Schedules switches apply at once. Deleting a Bot keeps its chats. The avatar is a shape and a color, or an image you upload in Edit. Option+Shift+1 to 9 (Alt+Shift+1 to 9 off a Mac) open the first nine Bots, pinned ones first. The Bot's page sits on the same background as a chat. For agents, the bot_inbox and bot_board tools are gone; bot_memory and bot_schedule stay. On iPhone, the Bots tab lists your Bots and starts a chat of one."
 visual = "bot-chats"
 
 [[entry.features]]
 id = "bot-templates"
 title = "Start a Bot from a template, and see every Bot on one page"
-description = "Click the three dots at the top of the Bots panel. Template library lists Zeron's templates by kind, such as Reviewer, Builder and Bug sweeper: Create makes a Bot with the template's instructions, the arrow beside it adds those instructions to the end of a Bot you already have, and Learn more shows what the template sets up and the full instructions it adds. View all Bots shows every Bot as a card, with your archived Bots on their own tab, and Graph lays the same Bots out on a surface you can drag and zoom."
+description = "Click the three dots at the top of the Bots panel. Template library lists Zeron's templates by kind, such as Reviewer, Builder and Bug sweeper: Create opens New Bot with the template picked, the arrow beside it has Add to a current Bot, which adds those instructions to the end of a Bot you already have, and Learn more shows what the template sets up and the full instructions it adds. View all Bots shows every Bot as a card, with your archived Bots on their own tab, and Graph lays the same Bots out on a surface you can drag and zoom."
 details = "A template is a starting point: the instructions are yours to edit once the Bot exists. An archived Bot leaves the panel and waits under Archived in View all Bots, where Unarchive brings it back."
 visual = "bot-templates"
 
 [[entry.features]]
 id = "browser-agent"
 title = "Agents browse in the right pane while you watch"
-description = "An agent opens tabs in its chat's browser pane and reads, clicks, types, scrolls, answers page dialogs, uploads and downloads there, and it gets each page's console errors and failed requests with every step. A violet pointer and a pill show each step on the page, the chat folds the calls into Browser and a step count, and the red Stop pill at the bottom of the page, or typing in the page, takes the tab back until you click Resume agent. A site other than localhost asks once per chat, and the agent asks again each time it is about to type a password."
-details = "Payment fields are never filled. Uploads come only from the chat's folder after a card, and downloads land in its downloads folder. An agent can hand browsing to a child chat on your cheapest model, such as Haiku, Luna or Devin SWE: its tab opens in your pane, its cards come to you, and the result it hands back carries a Browser pane facts block that Zeron writes. Running JavaScript in a page still needs Developer access in Settings, This Mac, Computer use."
+description = "On a Mac, an agent opens tabs in its chat's browser pane and reads, clicks, types, scrolls, answers page dialogs, uploads and downloads there, and it gets each page's console errors and failed requests with every step. A violet pointer and a pill show each step on the page, the chat folds the calls into Browser and a step count, and the red Stop pill at the bottom of the page, or typing in the page, takes the tab back until you click Resume agent. A site other than localhost asks once per chat, and the agent asks again each time it is about to type a password."
+details = "The agent never fills a payment field. Uploads come only from the chat's folder after a card, and downloads land in its downloads folder. An agent can hand browsing to a child chat on your cheapest model, such as Haiku, Luna or Devin SWE: its tab opens in your pane, its cards come to you, and the result it hands back carries a Browser pane facts block that Zeron writes. Running JavaScript in a page still needs Developer access in Settings, Computer use, and a script run that way is not held to the password and payment checks."
 visual = "browser-agent"
 
 [[entry.features]]
@@ -44,6 +44,12 @@ text = "A message you steer while the chat compacts waits in the queue, marked S
 
 [[entry.improvements]]
 text = "A code file's quick look under its card is coloured as the right pane colours it. A subagent's links, file chips and pictures open in its chat's folder, and a run's log in the agents pill shows file cards and opens links."
+
+[[entry.improvements]]
+text = "Desktop Computer use works again in the Zeron app on a Mac: the app runs its bundled driver, with its permission checks, and pauses while the screen is locked or the Mac sleeps."
+
+[[entry.improvements]]
+text = "For agents: create_chat with forward: true hands a child chat your last message word for word, with its files, and a child can leave the chat that delegated it a note with report_progress, which wakes that chat only when the child asks it to."
 
 [[entry]]
 version = "0.3.21"

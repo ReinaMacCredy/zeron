@@ -102,7 +102,11 @@ end
 
 local function hint(bot: () -> store.Bot): string
 	local slot = store.slot(bot().id)
-	return if slot and slot <= 9 then `{bot().name}   ⌥⇧{slot}` else bot().name
+	if not slot or slot > 9 then
+		return bot().name
+	end
+	local key = ui.shortcut_text(`alt+shift+{slot}`)
+	return `{bot().name}   {key}`
 end
 
 local Tile = ui.component(function(props: { bot: store.Bot }): Node

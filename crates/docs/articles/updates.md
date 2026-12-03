@@ -61,7 +61,7 @@ On iPhone, the same card shows above the tabs after an update, and **Settings** 
 The question-mark button in the app rail (**Help**) opens a menu with:
 
 - **Docs**: opens these help pages. See [Getting around](zeron://docs/getting-around).
-- **What's New**: the latest release's highlights, with **View changelog** for every release.
+- **What's New**: the latest release's highlights, with **Changelog** at the top for every release.
 - **Keyboard shortcuts**: opens [Settings > General > Shortcuts](zeron://settings/shortcuts).
 - **Star Zeron on GitHub**: opens the repository in your browser.
 - **Agent updates**, when an agent CLI has an update: how many, and a click opens [Settings > Devices & updates > Updates](zeron://settings/updates).

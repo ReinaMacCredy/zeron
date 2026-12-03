@@ -3671,7 +3671,7 @@
         },
         "follow": {
           "title": "Follow and stop",
-          "body": "Watch the preview while the agent works. Choose Stop Using an app under Computer Use Controls in the menu bar to take that app back for the rest of the turn; the agent then sums up. The chat's Stop button ends the turn. Closing the preview only hides it."
+          "body": "Watch the preview while the agent works. Press Escape or click in the app the agent is using to interrupt its input. The chat's Stop button ends the turn. Closing the preview only hides it."
         },
         "terms": "getting started, guide, how to"
       },
