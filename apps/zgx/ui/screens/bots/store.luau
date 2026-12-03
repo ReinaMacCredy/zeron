@@ -213,6 +213,7 @@ function M.tree_of(bot: Bot): { any }
 end
 
 local NEEDS: { [string]: boolean } = { input = true, approval = true }
+local asks = ui.shared("chat.asks", {} :: { [string]: string })
 local AT_REST: { [string]: boolean } = { [""] = true, done = true, waiting = true }
 
 function M.needs_of(bot: Bot): { sessions.Chat }
@@ -221,11 +222,12 @@ function M.needs_of(bot: Bot): { sessions.Chat }
 	for _, c in rows do
 		status[c.id] = c.status or ""
 	end
+	local asked = asks:get()
 	local out: { sessions.Chat } = {}
 	for _, c in rows do
 		local st = c.status or ""
 		-- A child's question goes to its parent first while that parent is at work (the sidebar's asked_under).
-		local need = if (c.depth or 0) == 0 then NEEDS[st] else st == "approval" or (st == "input" and AT_REST[status[c.parent] or ""])
+		local need = if (c.depth or 0) == 0 then NEEDS[st] else st == "input" and (asked[c.id] == "approval" or AT_REST[status[c.parent] or ""])
 		if need then
 			table.insert(out, c)
 		end

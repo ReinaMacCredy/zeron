@@ -54,8 +54,9 @@ local bots: { any } = {
 local owners: { [string]: string } = { a1 = "k1", a3 = "k1", b1 = "k2" }
 local a1_kids: { any } = {
 	{ id = "a1-s0", parent = "a1", title = "Probe the pane tool", device = "mac", status = "input", updated = os.time(), created = os.time() - 120, kind = "agent", child_kind = "subagent", agent = "claude" },
-	{ id = "a1-s3", parent = "a1", title = "Presence mockup", device = "mac", status = "approval", updated = os.time(), created = os.time() - 60, kind = "agent", child_kind = "subagent", agent = "claude" },
+	{ id = "a1-s3", parent = "a1", title = "Presence mockup", device = "mac", status = "input", updated = os.time(), created = os.time() - 60, kind = "agent", child_kind = "subagent", agent = "claude" },
 }
+ui.shared("chat.asks", {} :: { [string]: string }):set({ ["a1-s0"] = "question", ["a1-s3"] = "approval" })
 local made_chats: { any } = {}
 ui.effect(function()
 	local now = sessions.now:get() :: any
