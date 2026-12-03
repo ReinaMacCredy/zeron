@@ -1,8 +1,8 @@
 local K = require("@app/screens/shell/whats_new_visuals/kit")
 
-local WIDTH, PANE_H, STRIP = 280, 170, 24
-local FIELD_W, FIELD_H = 150, 22
-local EMAIL, PASSWORD, BUTTON = 58, 86, 116
+local WIDTH, PANE_H, STRIP = 280, 128, 22
+local FIELD_W, FIELD_H = 150, 20
+local EMAIL, PASSWORD, BUTTON = 44, 68, 94
 local EMAIL_AT, PASSWORD_AT, CLICK_AT, DONE_AT = 0.4, 1.9, 3.1, 3.9
 local GLIDE = 0.45
 
@@ -122,7 +122,7 @@ local function build(clock: K.Clock): Node
 			end,
 			absolute = true,
 			left = 14,
-			top = STRIP + 10,
+			top = STRIP + 4,
 			text_size = K.raw(11),
 			weight = "$font.weight.semibold",
 			color = "$text.primary",
@@ -186,7 +186,7 @@ local function build(clock: K.Clock): Node
 			absolute = true,
 			left = 0,
 			right = 0,
-			bottom = 8,
+			bottom = 6,
 			justify = "center",
 			opacity = held,
 			ui.row {
@@ -202,7 +202,7 @@ local function build(clock: K.Clock): Node
 	}
 	local chat = K.card {
 		w = WIDTH,
-		h = 26,
+		h = 22,
 		px = K.sp(8),
 		shrink = 0,
 		ui.row {
@@ -221,7 +221,7 @@ local function build(clock: K.Clock): Node
 			end),
 		},
 	}
-	return ui.column { w = WIDTH, shrink = 0, gap = K.sp(6), pane, chat }
+	return ui.column { w = WIDTH, shrink = 0, gap = K.sp(4), pane, chat }
 end
 
 return { period = 5.2, rest = 1.6, build = build }
