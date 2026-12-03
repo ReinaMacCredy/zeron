@@ -962,16 +962,17 @@ impl Pane {
     fn popup(&self, window: usize, from: &str, new: &str, url: &str) {
         let chat = {
             let mut controls = self.controls.borrow_mut();
-            let Some(chat) = controls
+            let Some((chat, hosted)) = controls
                 .iter()
                 .find(|c| c.window == window && c.tab == from)
-                .map(|c| c.chat.clone())
+                .map(|c| (c.chat.clone(), c.hosted))
             else {
                 return;
             };
             let mut control = Control::new(&chat, window, new);
             control.opened = true;
             control.used = true;
+            control.hosted = hosted;
             controls.push(control);
             chat
         };

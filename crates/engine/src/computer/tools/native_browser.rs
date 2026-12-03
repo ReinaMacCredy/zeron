@@ -798,7 +798,11 @@ fn record(grants: &PaneGrants, chat: &str, result: &ComputerBrowserCallResult) {
         return;
     };
     let mut urls: Vec<&str> = Vec::new();
-    if let Some(url) = structured.get("page").and_then(|page| page["url"].as_str()) {
+    if let Some(url) = structured
+        .get("page")
+        .and_then(|page| page["url"].as_str())
+        .or_else(|| structured.get("url").and_then(Value::as_str))
+    {
         urls.push(url);
     }
     let mut blocked: Vec<String> = structured

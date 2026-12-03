@@ -106,7 +106,8 @@ function M.popup(key: string, tab: string, url: string): boolean
 		pcall(ui.invoke, "browser_control.popup_blocked", { tab = tab, url = url })
 		return true
 	end
-	local id = state.open(key, "browser", { url = url })
+	local opener = state.find(key, tab)
+	local id = state.open(key, "browser", { url = url, owner = if opener then opener.owner else nil })
 	pcall(ui.invoke, "browser_control.popup", { tab = tab, new = id, url = url })
 	return true
 end

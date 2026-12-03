@@ -758,7 +758,7 @@ impl Supervisor {
         let Some((request_id, questions)) = open_question(&self.doc_host, &task.child_chat_id) else {
             return false;
         };
-        if zeron_proto::is_approval(&questions) {
+        if zeron_proto::is_approval(&questions) || questions.iter().any(zeron_proto::UserInputQuestion::is_computer) {
             return true;
         }
         if task.input.as_ref().is_some_and(|input| input.request_id == request_id) {
