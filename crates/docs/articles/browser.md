@@ -23,9 +23,33 @@ That data belongs to a browser profile: one per device for a local workspace, an
 
 ## Agents in the browser
 
-On macOS, an agent can open and drive a tab for its own chat. It can open a new tab only on a localhost address, and only while that chat is open on the computer that runs it. In a tab it already controls, it can go to any http or https address. **Developer access** in [Settings > This Mac > Computer use](zeron://settings/computer) also lets tasks run JavaScript in their tabs.
+On macOS, an agent drives tabs in its chat's right pane with the `computer_zeron_browser` tool. It is listed beside `computer` under **Computer** in [Settings > Context & tools > Tools](zeron://settings/tools), with a switch of its own that stays on when Computer use is off. The chat needs Full access.
 
-When you stop the agent's computer use, the agent loses control of the tab. Only you can hand it back, with **Resume agent** in the toolbar on macOS. Annotating a tab also pauses the agent, but only while you annotate: it gets the tab back when you finish or cancel, unless it was already paused.
+In a tab, the agent can read the page (its text, its links and fields, and same-site frames), click, type, choose from a list, press keys, scroll, wait for something to appear, go back, forward or reload, answer an alert, confirm or prompt, upload, download and take a screenshot, and it can send up to 12 of these steps at once. Each answer also carries the page's console errors and failed requests, so the agent can find what is broken on a page without running scripts in it. A popup the page opens becomes another agent tab, up to 10 tabs a chat.
+
+Agent tabs share the pane's sign-ins, so the agent sees the sites you are signed in to. Its clicks and keys are page events, not real input, and a site that only accepts real input ignores them.
+
+### What you see
+
+While the agent holds a tab, a violet pointer moves to each thing it acts on, with a pill that names the step, such as "Clicking “Sign in”". A line sweeps under the tab's name, and a red **Stop** pill sits at the bottom centre of the page. In the chat, the running row shows the same step, and when the turn ends the calls fold into one **Browser · N steps** row that opens into one line per step. What the agent types never shows in the pill or the chat.
+
+### Taking the tab back
+
+Click **Stop**, or type in the page yourself, and the agent loses that tab: its next call there is refused. **Stop** also ends the chat's turn. Only you hand the tab back, with **Resume agent** at the start of the page toolbar.
+
+### What the agent asks you first
+
+- **Sites.** A localhost address needs no ask. Any other site asks once per chat: "Allow the agent to use https://example.com in the Zeron browser for this chat?", with **Allow for this chat**. The answer covers that exact address, scheme and port included, so `https://example.com` does not cover `https://www.example.com`. A site you deny stays refused for the rest of the chat, and the agent is told so. When a page moves to a site you have not allowed, the agent reads nothing there until you answer the card for it.
+- **Passwords.** Each time the agent is about to type into a password field, a sign-in card asks "Let the agent sign in on …?". Its **Allow once** covers that one call. The agent never sees a password: it reads as `[redacted]`, and password fields are masked in its screenshots.
+- **Payment fields.** Card number, security code and expiry fields are never filled; the agent is told to ask you. Zeron spots them by their hints and labels, so a field that has neither can be missed.
+- **Uploads.** An upload card names the files and the page. The files must be in the chat's folder, at most 10 files and 25 MB a call.
+- **Downloads.** A download is saved into the chat's folder, in `downloads` unless the agent names another folder. One file can be up to 200 MB, and a chat holds at most 5 downloads and 500 MB that the agent has not collected yet. A download from a site the chat has not allowed asks first.
+- **Screenshots.** The agent's screenshot is refused when the page holds a frame from another site, an embedded object, or was restored from history; it reads the page as text instead.
+- **JavaScript.** The agent runs its own scripts in a page only with **Developer access** on in [Settings > This Mac > Computer use](zeron://settings/computer).
+
+### Browsing handed to a cheaper agent
+
+An agent can hand browsing to a child chat on the cheapest model you have that gets the browser tool, such as Claude Haiku, GPT Luna or Devin SWE; no model is fixed. The child's tab opens in the pane of the chat that handed it the work, which needs to be open in one window. Its site, sign-in and upload cards come to you, as a question waiting on that chat; the agent that handed the work over cannot answer them. **Stop** on the child's tab ends the child: the tab you stopped stays open as your own, and its other tabs close. When the child finishes, its tabs close, and the message that brings its result back ends with a **Browser pane facts** block that Zeron writes from the pane itself: the sites visited, blocked and declined, and where the last screenshot is. The child's own words are treated as untrusted.
 
 ## Annotate
 

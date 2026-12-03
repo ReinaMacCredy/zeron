@@ -35,6 +35,7 @@ local VISUALS: { [string]: Visual } = {
 	["bot-chats"] = bot_chats.card,
 	["bot-chats-hero"] = bot_chats.hero,
 	["bot-templates"] = require("@app/screens/shell/whats_new_visuals/bot_templates"),
+	["browser-agent"] = require("@app/screens/shell/whats_new_visuals/browser_agent"),
 }
 
 function M.has(id: string?): boolean

@@ -20,6 +20,13 @@ description = "Click the three dots at the top of the Bots panel. Template libra
 details = "A template is a starting point: the instructions are yours to edit once the Bot exists. An archived Bot leaves the panel and waits under Archived in View all Bots, where Unarchive brings it back."
 visual = "bot-templates"
 
+[[entry.features]]
+id = "browser-agent"
+title = "Agents browse in the right pane while you watch"
+description = "An agent opens tabs in its chat's browser pane and reads, clicks, types, scrolls, answers page dialogs, uploads and downloads there, and it gets each page's console errors and failed requests with every step. A violet pointer and a pill show each step on the page, the chat folds the calls into Browser and a step count, and the red Stop pill at the bottom of the page, or typing in the page, takes the tab back until you click Resume agent. A site other than localhost asks once per chat, and the agent asks again each time it is about to type a password."
+details = "Payment fields are never filled. Uploads come only from the chat's folder after a card, and downloads land in its downloads folder. An agent can hand browsing to a child chat on your cheapest model, such as Haiku, Luna or Devin SWE: its tab opens in your pane, its cards come to you, and the result it hands back carries a Browser pane facts block that Zeron writes. Running JavaScript in a page still needs Developer access in Settings, This Mac, Computer use."
+visual = "browser-agent"
+
 [[entry.improvements]]
 text = "The Zeron Bot template is retired: a window that had it selected opens on Zeron v3, and Settings, Templates lists Zeron v3 and Zeron v2."
 
