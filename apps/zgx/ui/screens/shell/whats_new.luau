@@ -106,13 +106,14 @@ ui.effect(function()
 end)
 
 local in_view = { sidebar = ui.state("whats_new_card_in_view", false), floating = ui.state("whats_new_floating_in_view", false) }
-local card_clock = visuals.clock("whats_new_card_clock", function(): boolean
-	return card_visual() ~= nil and up:get() and (in_view.sidebar:get() or in_view.floating:get()) and not M.dismissed:get() and not M.open_now:get()
-end)
-
 local function folded(): boolean
 	return view.collapsed:get() and view.sidebar_shown:get() < 1
 end
+
+local card_clock = visuals.clock("whats_new_card_clock", function(): boolean
+	local seen = if folded() then in_view.floating:get() else in_view.sidebar:get()
+	return card_visual() ~= nil and up:get() and seen and not M.dismissed:get() and not M.open_now:get()
+end)
 
 local function card_shows(): boolean
 	return card_entry() ~= nil and up:get() and not M.dismissed:get() and not M.open_now:get()
