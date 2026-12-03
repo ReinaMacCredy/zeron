@@ -8839,6 +8839,7 @@ enum Tally {
     Computer {
         app: Option<String>,
     },
+    Browser,
     Call {
         kind: CallKind,
         failed: bool,
@@ -8869,6 +8870,9 @@ impl Tally {
             Some("reasoning") => Tally::Thought,
             Some("tool") if tool_search(p) => Tally::None,
             Some("tool") => {
+                if crate::tool_details::computer_tool_of(p) == Some("computer_zeron_browser") {
+                    return Tally::Browser;
+                }
                 if let Some(row) = crate::tool_details::computer_row(p) {
                     return Tally::Computer { app: row.app };
                 }
@@ -8933,6 +8937,7 @@ struct GroupTally {
     /// Computer use calls, and the apps they name in the order first named.
     computers: usize,
     apps: Vec<(String, usize)>,
+    browsers: usize,
 }
 impl GroupTally {
     fn add(&mut self, tally: &Tally) {
@@ -8952,6 +8957,7 @@ impl GroupTally {
         match tally {
             Tally::None => {}
             Tally::Thought => step(&mut self.thoughts),
+            Tally::Browser => step(&mut self.browsers),
             Tally::Computer { app } => {
                 step(&mut self.computers);
                 if let Some(app) = app {
@@ -9029,6 +9035,9 @@ impl GroupTally {
             0 => {}
             1 => segments.push("thought process".into()),
             n => segments.push(format!("thought {n} times")),
+        }
+        if self.browsers > 0 {
+            segments.push(zeron_proto::computer::presentation::browser_group_segment(self.browsers));
         }
         if self.computers > 0 {
             let apps: Vec<&str> = self.apps.iter().map(|(a, _)| a.as_str()).collect();

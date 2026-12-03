@@ -1147,6 +1147,33 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     }
 }
 
+fn browser_badge(input: &serde_json::Map<String, serde_json::Value>) -> Option<serde_json::Value> {
+    use zeron_proto::computer::presentation::{zeron_browser_safe_label, zeron_browser_safe_url};
+    let mut kept = serde_json::Map::new();
+    if let Some(action) = input.get("action").and_then(|a| a.as_str()) {
+        let action: String = action
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(32)
+            .collect();
+        kept.insert("action".into(), action.into());
+    }
+    if let Some(label) = zeron_browser_safe_label(input) {
+        kept.insert("label".into(), label.into());
+    }
+    if let Some(url) = input
+        .get("url")
+        .and_then(|u| u.as_str())
+        .and_then(zeron_browser_safe_url)
+    {
+        kept.insert("url".into(), url.into());
+    }
+    if let Some(dy) = input.get("delta_y").and_then(|d| d.as_f64()) {
+        kept.insert("delta_y".into(), dy.signum().into());
+    }
+    (!kept.is_empty()).then_some(serde_json::Value::Object(kept))
+}
+
 fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
     let (tool, input) = match call {
         ToolCall::Mcp {
@@ -1160,6 +1187,9 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         ),
         _ => return None,
     };
+    if tool == "computer_zeron_browser" {
+        return browser_badge(input.as_object()?);
+    }
     let keys: &[&str] = match tool {
         "respond_to_input" => &["threadId", "requestId"],
         "tasks" if input.get("action").and_then(|a| a.as_str()) == Some("plan") => {
@@ -2722,6 +2752,35 @@ mod tests {
                 "app": "TextEdit",
                 "actions": [{ "tool": "type_text" }]
             }))
+        );
+        let browser = sanitize_tool_call(&ToolCall::Mcp {
+            server: "zeron".into(),
+            tool: "computer_zeron_browser".into(),
+            input: Some(serde_json::json!({
+                "action": "type", "label": "Password", "text": "hunter2",
+                "control_token": "tok", "url": "http://me:hunter2@x.test/a?pw=hunter2#f", "script": "x"
+            })),
+        });
+        let ToolCall::Mcp { input, .. } = browser else {
+            panic!("mcp call");
+        };
+        assert_eq!(
+            input,
+            Some(serde_json::json!({ "action": "type", "label": "Password", "url": "http://x.test/a" }))
+        );
+        let leaky = sanitize_tool_call(&ToolCall::Mcp {
+            server: "zeron".into(),
+            tool: "computer_zeron_browser".into(),
+            input: Some(serde_json::json!({
+                "action": "type", "label": "hunter2", "text": "hunter2", "url": "me:hunter2@localhost/p"
+            })),
+        });
+        let ToolCall::Mcp { input, .. } = leaky else {
+            panic!("mcp call");
+        };
+        assert_eq!(
+            input,
+            Some(serde_json::json!({ "action": "type", "url": "me:" }))
         );
         let other = sanitize_tool_call(&ToolCall::Mcp {
             server: "zeron".into(),

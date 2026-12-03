@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
+use zeron_proto::computer::presentation::computer_action_label;
 use zeron_proto::computer::{
     CuaContent, CuaToolResult, ZeronBrowserGrant, ZeronBrowserHostKind, ZeronBrowserHostRequest,
     web_origin,
@@ -24,6 +25,8 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 const PROBE_WAIT: Duration = Duration::from_millis(1500);
 const EXEC_WAIT: Duration = Duration::from_secs(20);
 const MAX_TEXT: usize = 16384;
+const MAX_LABEL: usize = 200;
+const NAME: &str = "computer_zeron_browser";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +52,7 @@ struct Request {
     _folder: Option<String>,
     script: Option<String>,
     delta_y: Option<f64>,
+    label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -142,6 +146,10 @@ impl Request {
                 .timeout_ms
                 .is_some_and(|n| !n.is_finite() || !(0.0..=15000.0).contains(&n))
             || self
+                .label
+                .as_ref()
+                .is_some_and(|s| s.chars().count() > MAX_LABEL)
+            || self
                 .delta_y
                 .is_some_and(|n| !n.is_finite() || n.abs() > 4096.0)
         {
@@ -160,6 +168,8 @@ struct Control {
     chat: String,
     window: usize,
     tab: String,
+    label: Option<String>,
+    call: Option<Json>,
 }
 
 impl Control {
@@ -173,6 +183,8 @@ impl Control {
             chat: chat.to_owned(),
             window,
             tab: tab.to_owned(),
+            label: None,
+            call: None,
         }
     }
 
@@ -188,6 +200,8 @@ impl Control {
 
     fn release(&mut self) {
         self.used = false;
+        self.label = None;
+        self.call = None;
         self.token = random_id();
     }
 
@@ -264,6 +278,7 @@ type TabKey = (usize, String);
 #[derive(Default)]
 struct Pane {
     windows: RefCell<Vec<Shared>>,
+    presence: RefCell<Vec<Shared>>,
     ready: RefCell<Vec<usize>>,
     controls: RefCell<Vec<Control>>,
     dialogs: RefCell<HashMap<TabKey, Json>>,
@@ -289,6 +304,9 @@ pub fn install(host: &ScriptHost) {
     let window = {
         let mut windows = pane.windows.borrow_mut();
         windows.push(host.shared("browser_control", Value::Nil));
+        pane.presence
+            .borrow_mut()
+            .push(host.shared("browser_presence", Value::Nil));
         windows.len() - 1
     };
     if !pane.listening.replace(true) {
@@ -308,6 +326,25 @@ pub fn install(host: &ScriptHost) {
             _ => return Value::Bool(false),
         };
         Value::Bool(me.take(window, seq))
+    });
+    let me = pane.clone();
+    host.function("browser_control.still", move |arg| {
+        let seq = match arg {
+            Value::Num(n) if n >= 0. => n as u64,
+            _ => return Value::Bool(false),
+        };
+        Value::Bool(me.still(window, seq))
+    });
+    let me = pane.clone();
+    host.action("browser_control.named", move |arg| {
+        let named = value_json(&arg);
+        if let (Some(seq), Some(tab), Some(name)) = (
+            named["seq"].as_u64(),
+            named["tab"].as_str(),
+            named["name"].as_str(),
+        ) {
+            me.named(window, seq, tab, name);
+        }
     });
     let me = pane.clone();
     host.action("browser_control.answer", move |arg| {
@@ -387,6 +424,7 @@ pub fn install(host: &ScriptHost) {
                 control.resume();
             }
         }
+        me.publish();
     });
 }
 
@@ -457,6 +495,27 @@ impl Pane {
                 control.revoke();
             }
         }
+        self.publish();
+    }
+
+    fn publish(&self) {
+        let presence = self.presence.borrow();
+        let controls = self.controls.borrow();
+        for (window, shared) in presence.iter().enumerate() {
+            let mut tabs = serde_json::Map::new();
+            for control in controls.iter().filter(|c| c.window == window) {
+                tabs.insert(
+                    control.tab.clone(),
+                    json!({
+                        "chat": control.chat,
+                        "held": control.used && !control.paused,
+                        "paused": control.paused,
+                        "label": control.label,
+                    }),
+                );
+            }
+            shared.set(json_value(&Json::Object(tabs)));
+        }
     }
 
     fn epoch(&self, chat: &str) -> u64 {
@@ -470,6 +529,7 @@ impl Pane {
                 change(control);
             }
         }
+        self.publish();
     }
 
     fn current(&self, chat: &str, epoch: u64) -> Result<(), String> {
@@ -498,19 +558,51 @@ impl Pane {
         if asked.expired || !asked.windows.contains(&window) || asked.taken.contains(&window) {
             return false;
         }
-        if asked
-            .guard
-            .as_ref()
-            .is_some_and(|guard| self.refusal(guard).is_some())
-        {
-            asked.expired = true;
-            if let Some(waker) = asked.waker.take() {
-                waker.wake();
-            }
+        if self.refused(asked) {
             return false;
         }
         asked.taken.push(window);
         true
+    }
+
+    fn refused(&self, asked: &mut Asked) -> bool {
+        if !asked
+            .guard
+            .as_ref()
+            .is_some_and(|guard| self.refusal(guard).is_some())
+        {
+            return false;
+        }
+        asked.expired = true;
+        if let Some(waker) = asked.waker.take() {
+            waker.wake();
+        }
+        true
+    }
+
+    fn still(&self, window: usize, seq: u64) -> bool {
+        let mut asked = self.asked.borrow_mut();
+        let Some(asked) = asked.get_mut(&seq) else {
+            return false;
+        };
+        !asked.expired && asked.taken.contains(&window) && !self.refused(asked)
+    }
+
+    fn named(&self, window: usize, seq: u64, tab: &str, name: &str) {
+        if !self.still(window, seq) {
+            return;
+        }
+        let renamed = self.with_control(window, &Json::from(tab), |control| {
+            let Some(Json::Object(mut args)) = control.call.clone() else {
+                return Ok(false);
+            };
+            args.insert("label".into(), Json::from(name));
+            control.label = Some(computer_action_label(NAME, Some(&args), None, false));
+            Ok(true)
+        });
+        if renamed == Ok(true) {
+            self.publish();
+        }
     }
 
     fn answer(&self, seq: u64, window: usize, answer: Json) {
@@ -741,7 +833,10 @@ impl Pane {
                 described["new_tabs"] = json!(self.new_tabs(chat));
                 Ok(described)
             }
-            _ => self.act(chat, epoch, &request, grant, &seen).await,
+            _ => {
+                self.act(chat, epoch, &request, grant, &seen, &call.args)
+                    .await
+            }
         }
     }
 
@@ -752,6 +847,7 @@ impl Pane {
         request: &Request,
         grant: &ZeronBrowserGrant,
         seen: &[(usize, Json)],
+        args: &Json,
     ) -> Result<Json, (String, Json)> {
         let (window, tab) = self
             .owned(chat, request.tab_id.as_deref(), seen)
@@ -790,11 +886,20 @@ impl Pane {
                 "Navigation is still loading; observe the new page before acting.",
             ));
         }
+        let label = computer_action_label(NAME, args.as_object(), None, false);
+        let presence = json!({
+            "label": label,
+            "action": request.action.name(),
+            "ref": request.element,
+        });
         self.with_control(window, &tab["tab"], |control| {
             control.used = true;
+            control.label = Some(label);
+            control.call = Some(args.clone());
             Ok(())
         })
         .map_err(plain)?;
+        self.publish();
         let guard = Guard {
             chat: chat.to_owned(),
             epoch,
@@ -818,7 +923,7 @@ impl Pane {
             if let (Some(body), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
                 body.extend(extra.clone());
             }
-            json!({ "op": "page", "chat": chat, "tab": tab_id, "request": body.to_string() })
+            json!({ "op": "page", "chat": chat, "tab": tab_id, "request": body.to_string(), "presence": presence })
         };
         let result = match request.action {
             Action::Navigate => {
@@ -830,7 +935,7 @@ impl Pane {
                 }
                 self.exec(
                     window,
-                    json!({ "op": "navigate", "chat": chat, "tab": tab_id, "url": target }),
+                    json!({ "op": "navigate", "chat": chat, "tab": tab_id, "url": target, "presence": presence }),
                     guard.clone(),
                     EXEC_WAIT,
                 )
@@ -840,7 +945,7 @@ impl Pane {
             Action::Back | Action::Forward | Action::Reload => self
                 .exec(
                     window,
-                    json!({ "op": "history", "chat": chat, "tab": tab_id, "how": request.action.name() }),
+                    json!({ "op": "history", "chat": chat, "tab": tab_id, "how": request.action.name(), "presence": presence }),
                     guard.clone(),
                     EXEC_WAIT,
                 )
@@ -1195,6 +1300,7 @@ impl Pane {
                 None => true,
             }
         });
+        self.publish();
     }
 
     fn owned(

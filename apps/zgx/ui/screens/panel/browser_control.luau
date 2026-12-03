@@ -2,6 +2,7 @@
 local state = require("@app/screens/panel/state")
 local AUTOMATION = require("@app/screens/panel/automation_script")
 local AgentPage = require("@app/screens/panel/agent_page")
+local presence = require("@app/screens/panel/browser_presence")
 
 local requests = ui.shared("browser_control", nil :: any)
 
@@ -112,12 +113,14 @@ local function handle(m: any)
 			local script = string.gsub(AUTOMATION, "__REQUEST__", function(): string
 				return m.request
 			end)
-			web:eval(script, function(value: any, err: string?)
-				if err then
-					answer(seq, { error = err })
-				else
-					answer(seq, { value = value })
-				end
+			presence.act(m, web, function()
+				web:eval(script, function(value: any, err: string?)
+					if err then
+						answer(seq, { error = err })
+					else
+						answer(seq, { value = value })
+					end
+				end)
 			end)
 		else
 			answer(seq, { error = "Unknown browser operation." })
