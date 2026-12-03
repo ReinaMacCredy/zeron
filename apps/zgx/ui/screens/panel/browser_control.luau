@@ -67,6 +67,7 @@ local function probe(seq: number, chat: string, hosts: { string })
 					local web = page(t.id)
 					table.insert(tabs, {
 						tab = t.id,
+						hosted = key ~= own,
 						url = if web and web.url ~= "" then web.url else t.url,
 						title = if web then web.title else "",
 						loading = if web then web.loading == true else true,
@@ -86,11 +87,17 @@ local function handle(m: any)
 		probe(seq, m.chat, if type(m.hosts) == "table" then m.hosts else {})
 	elseif m.op == "drop" then
 		local browser = optional("@app/screens/panel/browser")
-		local gone = {}
+		local close = if type(m.close) == "table" then m.close else {}
+		local hand = if type(m.hand) == "table" then m.hand else {}
+		local gone, kept = {}, {}
 		for at, s in state.sessions:peek() do
 			for _, t in s.tabs do
-				if t.owner == m.chat then
-					table.insert(gone, { key = at, tab = t })
+				if t.owner == m.chat or (at == key and t.owner == nil) then
+					if table.find(close, t.id) then
+						table.insert(gone, { key = at, tab = t })
+					elseif t.owner == m.chat and table.find(hand, t.id) then
+						table.insert(kept, { key = at, id = t.id })
+					end
 				end
 			end
 		end
@@ -98,7 +105,10 @@ local function handle(m: any)
 			if browser and browser.close then
 				browser.close(g.tab)
 			end
-			state.close(g.key, g.tab.id)
+			state.close(g.key, g.tab.id, true)
+		end
+		for _, k in kept do
+			state.disown(k.key, k.id)
 		end
 		answer(seq, { value = "{}" })
 	elseif m.op == "open" then
@@ -108,7 +118,7 @@ local function handle(m: any)
 		if view and view.set_files then
 			view.set_files(true)
 		end
-		answer(seq, { tab = { tab = id, url = m.url, title = "", loading = true, selected = true } })
+		answer(seq, { tab = { tab = id, url = m.url, title = "", loading = true, selected = true, hosted = into ~= key } })
 	else
 		key = home(m.chat, m.tab)
 		local web = page(m.tab)

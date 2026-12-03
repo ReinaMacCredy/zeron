@@ -199,6 +199,10 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn answer(&self, chat: &str, request: &str, answers: Vec<UserInputAnswer>) -> Result<String, String> {
+        let questions = self.doc_host.pending_questions(chat, request).unwrap_or_default();
+        if questions.iter().any(|q| q.kind.is_some()) {
+            return Err("That is a computer-use or browser consent card: only the person can answer it, in Zeron".into());
+        }
         let payload = SessionCommandPayload::RespondInput { request_id: request.to_owned(), answers };
         self.doc_host.queue_command_with_transfers(chat, payload, Vec::new()).map_err(|e| e.to_string())
     }

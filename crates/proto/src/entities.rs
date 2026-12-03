@@ -699,6 +699,8 @@ pub struct Delegation {
     pub route: Option<ChildRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<DelegationProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_facts: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3928,6 +3930,7 @@ mod tests {
             findings_handed: Default::default(),
             findings_announced: Default::default(),
             progress: None,
+            pane_facts: None,
             route: None,
         });
         chat

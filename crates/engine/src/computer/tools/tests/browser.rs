@@ -1528,6 +1528,7 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
             }]),
             ..structured(json!({"page": {"url": "https://allowed.test/a"}}))
         },
+        Some("open") => structured(json!({"url": args["url"], "tabs": []})),
         _ => structured(json!({"tabs": []})),
     });
     let grants = native_browser::PaneGrants::default();
@@ -1606,10 +1607,28 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
         std::fs::read(&kept).unwrap(),
         [0x89, b'P', b'N', b'G', 0x0d, 0x0a]
     );
-    assert_eq!(facts.visited, ["https://allowed.test"]);
+    assert_eq!(
+        facts.visited,
+        ["http://127.0.0.1:4000", "https://allowed.test"],
+        "an open's own url counts as visited"
+    );
     assert_eq!(facts.declined, ["https://declined.test"]);
     assert!(grants.host_facts("never-used").is_none());
-    grants.forget(THREAD);
+    grants.begin_task(THREAD);
+    assert!(
+        grants.task_block(THREAD).is_none(),
+        "a new task with no pane use has no block"
+    );
+    call("https://declined.test/again").await;
+    let block = grants
+        .task_block(THREAD)
+        .expect("a declined open is pane use");
+    assert!(
+        block.contains("- visited: none\n")
+            && block.contains("declined by the person: https://declined.test"),
+        "{block}"
+    );
+    grants.forget(THREAD, &evidence.path().join("browser-evidence"));
     assert!(!kept.exists(), "forgetting the chat drops its screenshot");
 }
 

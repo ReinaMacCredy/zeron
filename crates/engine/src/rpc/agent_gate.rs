@@ -217,6 +217,12 @@ impl EngineRpc {
             params["byAgent"] = json!(true);
             return Ok(params);
         }
+        if method == methods::DELEGATE_TASK
+            && let Some(chat) = chat.as_deref()
+        {
+            params["ownerChatId"] = json!(chat);
+            return Ok(params);
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         // So is what it delegated.
         if matches!(

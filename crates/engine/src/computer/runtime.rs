@@ -154,7 +154,7 @@ impl ComputerRuntime {
     async fn apply_chat_change(&self, change: ChatChange) {
         if let ChatChange::Removed(chat_id) = &change {
             self.calls.forget_chat(chat_id);
-            self.pane_grants.forget(chat_id);
+            self.pane_grants.forget(chat_id, &self.pane_evidence_dir());
             self.pane.notify(
                 zeron_proto::computer::ZeronBrowserHostKind::Release,
                 chat_id,

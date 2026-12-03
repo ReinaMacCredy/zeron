@@ -972,6 +972,11 @@ async fn a_question_answered_first_and_every_approval_stay_the_persons() {
         let rig = Rig::new(dir.path(), true);
         rig.core.sessions.delegations().set_timing(Timing { question_grace: grace, ..fast() });
         rig.child("a", HarnessId::Opencode, &rig.core.device_id);
+        rig.core
+            .workspace
+            .create_chat("watcher", None, Some(&rig.core.device_id), Some(config(HarnessId::Mock)), None)
+            .unwrap();
+        rig.rpc(methods::SET_THREAD_WATCHES, json!({ "chatId": "watcher", "add": ["a"] })).await.unwrap();
         rig.parent_working().await;
         rig.delegate("a", HarnessId::Opencode, prompt, "always").await;
         rig.parent_parked().await;
@@ -981,6 +986,9 @@ async fn a_question_answered_first_and_every_approval_stay_the_persons() {
         .await;
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(rig.wakes().is_empty(), "{prompt}");
+        let watcher_woken =
+            rig.core.doc_host.open("watcher").unwrap().doc().read_queue().unwrap().len() + rig.entries("watcher").len() > 0;
+        assert_eq!(watcher_woken, prompt != "consent", "{prompt}: a watcher of the child");
         answer(&rig, "a", label).await;
         rig.finished().await;
         let wakes = rig.wakes();

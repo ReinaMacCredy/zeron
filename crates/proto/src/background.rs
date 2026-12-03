@@ -430,6 +430,7 @@ mod tests {
                 findings_handed: Default::default(),
                 findings_announced: Default::default(),
                 progress: None,
+                pane_facts: None,
                 route: None,
             });
             chat

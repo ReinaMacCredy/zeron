@@ -160,6 +160,7 @@ fn child(spec: Child<'_>) -> Chat {
             findings_handed: Default::default(),
             findings_announced: Default::default(),
             progress: None,
+            pane_facts: None,
             route: None,
         }),
         ..spec.owner.clone()

@@ -1081,6 +1081,7 @@ impl DocHost {
             findings_handed: Default::default(),
             findings_announced: Default::default(),
             progress: None,
+            pane_facts: None,
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -1281,7 +1282,7 @@ impl DocHost {
             if !notes.is_empty() {
                 lines.push(format!("{child}: {}", notes.join(" ")));
             }
-            if let Some(block) = self.pane_facts(child) {
+            if let Some(block) = delegation.and_then(|d| d.pane_facts.as_ref()) {
                 lines.push(format!("{child}: {block}"));
             }
             if let Some(step) = step_run_by(&steps, child) {
@@ -1551,13 +1552,10 @@ impl DocHost {
             .and_then(|handle| handle.doc.read_entries().ok())
     }
 
-    fn pane_facts(&self, chat_id: &str) -> Option<String> {
-        let facts = self
-            .sessions()?
-            .computer()?
-            .pane_grants()
-            .host_facts(chat_id)?;
-        Some(crate::computer::tools::native_browser::host_block(&facts))
+    fn pane_grants(
+        &self,
+    ) -> Option<std::sync::Arc<crate::computer::tools::native_browser::PaneGrants>> {
+        Some(self.sessions()?.computer()?.pane_grants().clone())
     }
 
     fn result_of(&self, child: &Chat, delegation: &Delegation) -> String {
@@ -1607,7 +1605,7 @@ impl DocHost {
                         .map(|facts| facts.line())
                         .into_iter()
                         .chain(held)
-                        .chain(self.pane_facts(id))
+                        .chain(delegation.and_then(|d| d.pane_facts.clone()))
                         .collect(),
                 }
             })
@@ -2795,12 +2793,16 @@ impl DocHost {
             .filter(|_| sessions.turn_in_flight(&owner_id))
             .and_then(|session| session.started_at);
         let marked = marked_step_threads(workspace).contains(&child.id);
+        let pane_facts = self
+            .pane_grants()
+            .and_then(|grants| grants.task_block(&child.id));
         let mut offer = false;
         let updated = workspace.update_chat_delegation(&child.id, |d| {
             if !d.is_running() {
                 return false;
             }
             d.status = status;
+            d.pane_facts = pane_facts.clone();
             d.summary = Some(clip(&result, SUMMARY_CHARS));
             d.completed_at = Some(observed);
             if !d.delivery.is_some_and(DelegationDelivery::is_final) {
@@ -2877,11 +2879,15 @@ impl DocHost {
                 d.owner_turn_started_at = None;
                 d.completed_at = None;
                 d.delivery = None;
+                d.pane_facts = None;
                 true
             });
             if let Err(err) = reopened {
                 tracing::warn!(task = %chat.id, error = %err, "re-opening a delegated task failed");
                 continue;
+            }
+            if let Some(grants) = self.pane_grants() {
+                grants.begin_task(&chat.id);
             }
             if claimed
                 && let Err(err) = self
@@ -2955,6 +2961,7 @@ mod tests {
             finding_outcomes: Default::default(),
             findings_handed: Default::default(),
             findings_announced: Default::default(),
+            pane_facts: None,
             progress: None,
             route: None,
         }

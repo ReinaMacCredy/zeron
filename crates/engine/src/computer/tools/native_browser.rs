@@ -41,6 +41,7 @@ struct ChatGrants {
     visited: BTreeSet<String>,
     blocked: BTreeSet<String>,
     screenshot: Option<PathBuf>,
+    used: bool,
 }
 
 pub struct PaneFacts {
@@ -86,17 +87,25 @@ impl PaneGrants {
         f(all.entry(chat.to_owned()).or_default())
     }
 
+    fn with_existing(&self, chat: &str, f: impl FnOnce(&mut ChatGrants)) -> bool {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.get_mut(chat).map(f).is_some()
+    }
+
     fn grant(&self, chat: &str, developer: bool) -> ZeronBrowserGrant {
-        self.with(chat, |g| ZeronBrowserGrant {
-            origins: g.allowed.iter().cloned().collect(),
-            sign_in: Vec::new(),
-            developer,
-            upload: None,
-            hosts: Vec::new(),
+        self.with(chat, |g| {
+            g.used = true;
+            ZeronBrowserGrant {
+                origins: g.allowed.iter().cloned().collect(),
+                sign_in: Vec::new(),
+                developer,
+                upload: None,
+                hosts: Vec::new(),
+            }
         })
     }
 
-    pub fn forget(&self, chat: &str) {
+    pub fn forget(&self, chat: &str, evidence: &Path) {
         let removed = self
             .0
             .lock()
@@ -105,11 +114,25 @@ impl PaneGrants {
         if let Some(path) = removed.and_then(|g| g.screenshot) {
             let _ = std::fs::remove_file(path);
         }
+        let _ = std::fs::remove_file(evidence_path(evidence, chat));
+    }
+
+    pub fn begin_task(&self, chat: &str) {
+        self.with_existing(chat, |g| {
+            g.visited.clear();
+            g.blocked.clear();
+            g.screenshot = None;
+            g.used = false;
+        });
+    }
+
+    pub fn task_block(&self, chat: &str) -> Option<String> {
+        self.host_facts(chat).map(|facts| host_block(&facts))
     }
 
     pub fn host_facts(&self, chat: &str) -> Option<PaneFacts> {
         let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.get(chat).map(|g| PaneFacts {
+        all.get(chat).filter(|g| g.used).map(|g| PaneFacts {
             visited: g.visited.iter().cloned().collect(),
             blocked: g.blocked.iter().cloned().collect(),
             declined: g.declined.iter().cloned().collect(),
@@ -118,12 +141,13 @@ impl PaneGrants {
     }
 
     fn facts(&self, chat: &str) -> Value {
-        self.with(chat, |g| {
-            json!({
-                "visited_origins": g.visited,
-                "blocked_origins": g.blocked,
-                "declined_origins": g.declined,
-            })
+        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let empty = ChatGrants::default();
+        let g = all.get(chat).unwrap_or(&empty);
+        json!({
+            "visited_origins": g.visited,
+            "blocked_origins": g.blocked,
+            "declined_origins": g.declined,
         })
     }
 }
@@ -766,6 +790,7 @@ async fn origin_allowed(
 ) -> Result<Option<bool>, ComputerError> {
     let chat = context.chat_id.as_str();
     let known = env.grants.with(chat, |g| {
+        g.used = true;
         if g.declined.contains(origin) {
             Some(false)
         } else if g.allowed.contains(origin) {
@@ -783,7 +808,7 @@ async fn origin_allowed(
         ApprovalDecision::Decline => false,
         _ => return Ok(None),
     };
-    env.grants.with(chat, |g| {
+    env.grants.with_existing(chat, |g| {
         if answer {
             g.allowed.insert(origin.to_owned());
         } else {
@@ -819,7 +844,7 @@ fn record(grants: &PaneGrants, chat: &str, result: &ComputerBrowserCallResult) {
             .flatten()
             .filter_map(|url| url.as_str().and_then(web_origin)),
     );
-    grants.with(chat, |g| {
+    grants.with_existing(chat, |g| {
         for url in urls {
             if let Some(origin) = web_origin(url) {
                 g.visited.insert(origin);
@@ -847,6 +872,23 @@ fn keep_screenshot(env: &PaneEnv<'_>, chat: &str, result: &ComputerBrowserCallRe
     else {
         return;
     };
+    if !env.grants.with_existing(chat, |_| {}) {
+        return;
+    }
+    let path = evidence_path(dir, chat);
+    if let Err(error) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, png)) {
+        tracing::warn!(%error, "browser pane screenshot not kept");
+        return;
+    }
+    if !env
+        .grants
+        .with_existing(chat, |g| g.screenshot = Some(path.clone()))
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn evidence_path(dir: &Path, chat: &str) -> PathBuf {
     let name: String = chat
         .chars()
         .map(|c| {
@@ -857,12 +899,7 @@ fn keep_screenshot(env: &PaneEnv<'_>, chat: &str, result: &ComputerBrowserCallRe
             }
         })
         .collect();
-    let path = dir.join(format!("{name}.png"));
-    if let Err(error) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, png)) {
-        tracing::warn!(%error, "browser pane screenshot not kept");
-        return;
-    }
-    env.grants.with(chat, |g| g.screenshot = Some(path));
+    dir.join(format!("{name}.png"))
 }
 
 async fn save_download(

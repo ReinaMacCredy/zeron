@@ -280,6 +280,11 @@ struct Asked {
 
 type TabKey = (usize, String);
 
+enum Job {
+    Call(Rpc, ZeronBrowserHostRequest, u64),
+    Drop(usize, Json),
+}
+
 #[derive(Default)]
 struct Pane {
     windows: RefCell<Vec<Shared>>,
@@ -295,7 +300,7 @@ struct Pane {
     downloads_dropped: RefCell<HashMap<String, usize>>,
     download_seq: Cell<u64>,
     grants: RefCell<HashMap<String, Vec<String>>>,
-    queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
+    queue: RefCell<VecDeque<Job>>,
     epochs: RefCell<HashMap<String, u64>>,
     busy: Cell<bool>,
     seq: Cell<u64>,
@@ -461,6 +466,7 @@ pub fn install(host: &ScriptHost) {
 }
 
 fn watch(rpc: &Rpc, backoff: Duration) {
+    PANE.with(|pane| pane.drop_idle());
     let (heard, again) = (rpc.clone(), rpc.clone());
     let watch = rpc.watch_ending(
         "WatchZeronBrowserHost",
@@ -490,41 +496,53 @@ fn watch(rpc: &Rpc, backoff: Duration) {
 impl Pane {
     fn heard(self: &Rc<Self>, rpc: Rpc, request: ZeronBrowserHostRequest) {
         match request.kind {
-            ZeronBrowserHostKind::Revoke => {
-                self.stop(&request.chat_id, |c| {
-                    if c.used {
-                        c.revoke();
-                    }
-                });
-                self.drop_hosted(&request.chat_id);
-            }
-            ZeronBrowserHostKind::Release => {
-                self.stop(&request.chat_id, Control::release);
-                self.drop_hosted(&request.chat_id);
-            }
+            ZeronBrowserHostKind::Revoke => self.end(&request.chat_id, true),
+            ZeronBrowserHostKind::Release => self.end(&request.chat_id, false),
             ZeronBrowserHostKind::Call => {
                 let epoch = self.epoch(&request.chat_id);
-                self.queue.borrow_mut().push_back((rpc, request, epoch));
-                if self.busy.replace(true) {
-                    return;
+                self.run(Job::Call(rpc, request, epoch));
+            }
+        }
+    }
+
+    fn end(self: &Rc<Self>, chat: &str, revoke: bool) {
+        self.drop_hosted(chat);
+        if revoke {
+            self.stop(chat, |c| {
+                if c.used {
+                    c.revoke();
                 }
-                let me = self.clone();
-                engine::get().spawn(async move {
-                    loop {
-                        let next = me.queue.borrow_mut().pop_front();
-                        let Some((rpc, request, epoch)) = next else {
-                            break;
-                        };
+            });
+        } else {
+            self.stop(chat, Control::release);
+        }
+    }
+
+    fn run(self: &Rc<Self>, job: Job) {
+        self.queue.borrow_mut().push_back(job);
+        if self.busy.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        engine::get().spawn(async move {
+            loop {
+                let next = me.queue.borrow_mut().pop_front();
+                match next {
+                    None => break,
+                    Some(Job::Call(rpc, request, epoch)) => {
                         let result = me.serve(&request, epoch).await;
                         drop(rpc.call(
                             "RespondZeronBrowser",
                             json!({ "id": request.id, "result": result }),
                         ));
                     }
-                    me.busy.set(false);
-                });
+                    Some(Job::Drop(window, message)) => {
+                        me.ask(vec![window], message, EXEC_WAIT, None).await;
+                    }
+                }
             }
-        }
+            me.busy.set(false);
+        });
     }
 
     fn person(&self, window: usize, tab: &str) {
@@ -558,23 +576,66 @@ impl Pane {
     }
 
     fn drop_hosted(self: &Rc<Self>, chat: &str) {
-        let mut windows = Vec::new();
+        let mut gone: Vec<(TabKey, bool)> = Vec::new();
         self.controls.borrow_mut().retain(|c| {
             let hosted = c.chat == chat && c.hosted;
-            if hosted && !windows.contains(&c.window) {
-                windows.push(c.window);
+            if hosted {
+                gone.push(((c.window, c.tab.clone()), c.paused));
             }
             !hosted
         });
-        if windows.is_empty() {
+        self.popups.borrow_mut().remove(chat);
+        self.blocked_popups.borrow_mut().remove(chat);
+        if gone.is_empty() {
             return;
         }
+        let dropped = |key: &TabKey| gone.iter().any(|(k, _)| k == key);
+        self.dialogs.borrow_mut().retain(|key, _| !dropped(key));
+        self.failures.borrow_mut().retain(|key, _| !dropped(key));
+        self.choosers.borrow_mut().retain(|key| !dropped(key));
+        self.drop_downloads(dropped);
         self.publish();
-        let me = self.clone();
-        let message = json!({ "op": "drop", "chat": chat });
-        engine::get().spawn(async move {
-            me.ask(windows, message, EXEC_WAIT, None).await;
-        });
+        let mut windows: Vec<usize> = gone.iter().map(|((window, _), _)| *window).collect();
+        windows.sort_unstable();
+        windows.dedup();
+        for window in windows {
+            let tabs = |paused: bool| -> Vec<&str> {
+                gone.iter()
+                    .filter(|((w, _), p)| *w == window && *p == paused)
+                    .map(|((_, tab), _)| tab.as_str())
+                    .collect()
+            };
+            let message =
+                json!({ "op": "drop", "chat": chat, "close": tabs(false), "hand": tabs(true) });
+            self.run(Job::Drop(window, message));
+        }
+    }
+
+    fn drop_idle(self: &Rc<Self>) {
+        let mut chats: Vec<String> = self
+            .controls
+            .borrow()
+            .iter()
+            .filter(|c| c.hosted)
+            .map(|c| c.chat.clone())
+            .collect();
+        chats.sort_unstable();
+        chats.dedup();
+        for chat in chats {
+            let running = crate::sessions::with_chats(|_, live, _| {
+                live(&chat).is_some_and(|s| {
+                    s.waiting.is_some()
+                        || matches!(
+                            s.status,
+                            zeron_proto::SessionStatus::Working
+                                | zeron_proto::SessionStatus::AwaitingInput
+                        )
+                })
+            });
+            if !running {
+                self.end(&chat, false);
+            }
+        }
     }
 
     fn epoch(&self, chat: &str) -> u64 {
@@ -1092,11 +1153,16 @@ impl Pane {
                     .await
                     .map_err(plain)?;
                 let tab = opened["tab"].clone();
+                if self.current(chat, epoch).is_err() {
+                    let message =
+                        json!({ "op": "drop", "chat": chat, "close": [tab["tab"]], "hand": [] });
+                    self.run(Job::Drop(window, message));
+                    return Err(plain(STOPPED));
+                }
                 let mut described = self.describe(chat, window, &tab);
                 self.with_control(window, &tab["tab"], |control| {
                     control.opened = true;
                     control.used = true;
-                    control.hosted = host.is_some();
                     Ok(())
                 })
                 .map_err(plain)?;
@@ -1693,6 +1759,12 @@ impl Pane {
         let popups = self.popups.borrow_mut().remove(chat).unwrap_or_default();
         popups
             .into_iter()
+            .filter(|(window, tab, _)| {
+                self.controls
+                    .borrow()
+                    .iter()
+                    .any(|c| c.window == *window && &c.tab == tab)
+            })
             .map(|(window, tab, url)| {
                 shown(
                     self.describe(
@@ -1800,6 +1872,10 @@ impl Pane {
                 controls.len() - 1
             }
         };
+        if tab["hosted"].as_bool() == Some(true) {
+            controls[at].hosted = true;
+            controls[at].opened = true;
+        }
         controls[at].describe(tab)
     }
 }
@@ -2090,6 +2166,36 @@ mod tests {
             ),
             None
         );
+
+        let pane = Rc::new(Pane::default());
+        pane.busy.set(true);
+        for (tab, paused) in [("held", false), ("taken", true)] {
+            let mut control = Control::new("child", 1, tab);
+            control.hosted = true;
+            control.used = true;
+            control.paused = paused;
+            pane.controls.borrow_mut().push(control);
+        }
+        let mut own = Control::new("child", 0, "own");
+        own.used = true;
+        pane.controls.borrow_mut().push(own);
+        pane.popups
+            .borrow_mut()
+            .insert("child".into(), vec![(1, "held".into(), String::new())]);
+        pane.end("child", true);
+        let queue = pane.queue.borrow();
+        let [Job::Drop(1, message)] = &queue.iter().collect::<Vec<_>>()[..] else {
+            panic!("one drop for the host window");
+        };
+        assert_eq!(
+            *message,
+            json!({ "op": "drop", "chat": "child", "close": ["held"], "hand": ["taken"] }),
+            "a tab the person took over is handed to them, the agent's is closed"
+        );
+        let controls = pane.controls.borrow();
+        assert_eq!(controls.len(), 1);
+        assert!(controls[0].tab == "own" && controls[0].paused);
+        assert!(pane.popups.borrow().is_empty());
     }
 
     #[test]

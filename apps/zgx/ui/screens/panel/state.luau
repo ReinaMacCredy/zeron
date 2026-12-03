@@ -255,7 +255,7 @@ function M.find(key: string, id: string): Tab?
 	return nil
 end
 
-function M.close(key: string, id: string)
+function M.close(key: string, id: string, quiet: boolean?)
 	local s = copy(peek(key))
 	local at = nil
 	for i, t in s.tabs do
@@ -293,10 +293,22 @@ function M.close(key: string, id: string)
 			write(key, s)
 		end
 	end)
-	if was_active then
+	if was_active and not quiet then
 		-- (A terminal in front now: the keyboard, as the shipping app's
 		-- `close_right_surface`.)
 		M.want_keys(key, s.active)
+	end
+end
+
+function M.disown(key: string, id: string)
+	local s = copy(peek(key))
+	for i, t in s.tabs do
+		if t.id == id and t.owner ~= nil then
+			local next_tab = table.clone(t)
+			next_tab.owner = nil
+			s.tabs[i] = next_tab
+			write(key, s)
+		end
 	end
 end
 
