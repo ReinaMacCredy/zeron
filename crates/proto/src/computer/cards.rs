@@ -207,6 +207,16 @@ pub fn is_pane_consent(tool: &str, params: Option<&str>) -> bool {
             })
 }
 
+pub fn pane_consent_kind(question: &UserInputQuestion) -> Option<String> {
+    let (tool, params) = consent_action(question)?;
+    if !is_pane_consent(tool, params) {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(params?).ok()?["kind"]
+        .as_str()
+        .map(str::to_owned)
+}
+
 pub fn consent_action_sentence(
     tool: &str,
     params: Option<&str>,
@@ -297,10 +307,12 @@ pub const COMPUTER_FIRST_USE_DISCLOSURE: &str = "Computer use lets Zeron use app
 pub fn consent_choices(
     scope: ComputerConsentScope,
     app: Option<&ComputerConsentApp>,
+    pane: Option<&str>,
 ) -> Vec<(ConsentChoice, String)> {
-    let allow = match scope {
-        ComputerConsentScope::Task => "Allow this conversation",
-        ComputerConsentScope::Call => "Allow once",
+    let allow = match (pane, scope) {
+        (Some("origin"), _) => "Allow for this chat",
+        (_, ComputerConsentScope::Task) => "Allow this conversation",
+        (_, ComputerConsentScope::Call) => "Allow once",
     };
     let mut choices = vec![(ConsentChoice::Allow, allow.to_owned())];
     if scope == ComputerConsentScope::Task
@@ -415,8 +427,27 @@ pub fn consent_event_label(
     outcome: ConsentOutcome,
     scope: ComputerConsentScope,
     app: Option<&ComputerConsentApp>,
+    pane: Option<&str>,
 ) -> String {
     let name = app.map(|app| app.name.as_str());
+    if let Some(kind) = pane {
+        let origin = name.unwrap_or("this site");
+        let what = match kind {
+            "sign_in" => format!("sign-in on {origin}"),
+            "upload" => format!("upload to {origin}"),
+            _ => format!("site {origin}"),
+        };
+        return match outcome {
+            ConsentOutcome::Allowed | ConsentOutcome::AlwaysAllowed if kind == "origin" => {
+                format!("Allowed {what} for this chat")
+            }
+            ConsentOutcome::Allowed | ConsentOutcome::AlwaysAllowed => {
+                format!("Allowed {what} once")
+            }
+            ConsentOutcome::Declined => format!("Declined {what}"),
+            ConsentOutcome::Cancelled => "Cancelled".into(),
+        };
+    }
     match (outcome, scope, name) {
         (ConsentOutcome::Allowed, ComputerConsentScope::Task, Some(name)) => {
             format!("Allowed {name} for this task")
@@ -601,7 +632,7 @@ mod tests {
             (ConsentOutcome::Cancelled, task, Some(&app), "Cancelled"),
         ];
         for (outcome, scope, app, expected) in cases {
-            let label = consent_event_label(outcome, scope, app);
+            let label = consent_event_label(outcome, scope, app, None);
             assert_eq!(label, expected);
             assert!(
                 !label.contains("com.apple") && !label.contains("42"),
@@ -627,7 +658,7 @@ mod tests {
             "Allow Zeron to use Safari?"
         );
         assert_eq!(
-            consent_choices(task, Some(&verified))
+            consent_choices(task, Some(&verified), None)
                 .into_iter()
                 .map(|(_, label)| label)
                 .collect::<Vec<_>>(),
@@ -639,14 +670,14 @@ mod tests {
             "Allow Zeron to use Safari?"
         );
         assert_eq!(
-            consent_choices(task, Some(&unverified))
+            consent_choices(task, Some(&unverified), None)
                 .into_iter()
                 .map(|(choice, _)| choice)
                 .collect::<Vec<_>>(),
             [ConsentChoice::Allow, ConsentChoice::Decline]
         );
         assert_eq!(
-            consent_choices(task, None)
+            consent_choices(task, None, None)
                 .into_iter()
                 .map(|(_, label)| label)
                 .collect::<Vec<_>>(),
@@ -762,6 +793,29 @@ mod tests {
         assert_eq!(
             consent_detail(&pane),
             "Let the agent sign in on https://example.org?"
+        );
+        let kind = pane_consent_kind(&pane);
+        assert_eq!(
+            consent_event_label(
+                ConsentOutcome::Allowed,
+                ComputerConsentScope::Call,
+                Some(&site),
+                kind.as_deref()
+            ),
+            "Allowed sign-in on https://example.org once"
+        );
+        assert_eq!(
+            consent_choices(ComputerConsentScope::Call, Some(&site), Some("origin"))[0].1,
+            "Allow for this chat"
+        );
+        assert_eq!(
+            consent_event_label(
+                ConsentOutcome::Allowed,
+                ComputerConsentScope::Call,
+                Some(&site),
+                Some("origin")
+            ),
+            "Allowed site https://example.org for this chat"
         );
         let call = consent(
             ComputerConsentScope::Call,

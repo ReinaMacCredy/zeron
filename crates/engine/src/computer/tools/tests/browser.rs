@@ -1556,16 +1556,30 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
     use crate::computer::tools::native_browser;
     let browser = built_in();
     let h = &browser.h;
-    pane_cards(h, |params| params["kind"] != "sign_in");
+    pane_cards(h, |params| {
+        params["kind"] != "sign_in" && params["origin"] != "https://declined.test"
+    });
     let pane = FakePane::replying(|args, grant| {
         let origin = "https://site.test";
         match args["action"].as_str() {
             Some("click") if !grant.origins.iter().any(|o| o == origin) => structured(
                 json!({"needs": {"kind":"origin","origin":origin,"url":"https://site.test/x"}}),
             ),
-            Some("type") => structured(
+            Some("type") if !grant.sign_in.iter().any(|o| o == origin) => structured(
                 json!({"needs": {"kind":"sign_in","origin":origin,"url":"https://site.test/login"}}),
             ),
+            Some("back") => {
+                let body = json!({
+                    "pending_origin": args["url"],
+                    "page": {"url": null, "title": null},
+                    "console_errors": [],
+                });
+                with_text(body.clone(), &body.to_string())
+            }
+            Some("diagnostics") => structured(json!({
+                "page": {"url": "https://moved.test/landing", "title": "Landing"},
+                "console_errors": [{"text": "boom"}],
+            })),
             _ => structured(
                 json!({"effect":"dispatched-unknown","page":{"url":"https://site.test/x"}}),
             ),
@@ -1603,6 +1617,71 @@ async fn native_browser_turns_a_pane_request_for_consent_into_a_card() {
         "{typed:?}"
     );
     assert_eq!(pane.calls(), 3, "a declined sign-in is not sent again");
+    pane_cards(h, |params| params["origin"] != "https://declined.test");
+    let type_password = || {
+        native_browser::call(
+            &h.tools,
+            &pane,
+            &env,
+            args(
+                json!({"action":"type","tab_id":"t","control_token":"c","ref":"r:2","text":"secret"}),
+            ),
+            &context,
+        )
+    };
+    let signed = type_password().await;
+    assert!(!signed.is_error, "{signed:?}");
+    let before = profile_cards(h).len();
+    assert!(!type_password().await.is_error);
+    assert_eq!(
+        profile_cards(h).len(),
+        before + 1,
+        "a sign-in yes covers one call, so the next password asks again"
+    );
+    let calls = pane.calls();
+    let declined = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(
+            json!({"action":"back","tab_id":"t","control_token":"c","url":"https://declined.test"}),
+        ),
+        &context,
+    )
+    .await;
+    let body = result_json(&declined);
+    assert!(body.get("pending_origin").is_none());
+    assert!(
+        body["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("declined")),
+        "{body}"
+    );
+    assert!(body["page"]["url"].is_null());
+    assert_eq!(pane.calls(), calls + 1, "a declined page is never read");
+    let moved = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"back","tab_id":"t","control_token":"c","url":"https://moved.test"})),
+        &context,
+    )
+    .await;
+    let body = result_json(&moved);
+    assert!(body.get("pending_origin").is_none());
+    assert_eq!(body["page"]["url"], "https://moved.test/landing");
+    assert_eq!(body["console_errors"][0]["text"], "boom");
+    assert!(
+        body["untrusted"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("console_errors"))),
+        "{body}"
+    );
+    let last = profile_cards(h).pop().unwrap();
+    assert!(
+        last.params_display.contains("https://moved.test"),
+        "{last:?}"
+    );
 }
 
 #[tokio::test]
@@ -1668,7 +1747,34 @@ async fn native_browser_refuses_evaluate_and_uploads_outside_the_workspace() {
     let seen = pane.seen.lock().unwrap();
     let upload = seen.last().unwrap().3.upload.clone().unwrap();
     assert_eq!(upload.origin, "http://127.0.0.1:9");
-    assert!(upload.files[0].ends_with("hello.txt"));
+    assert_eq!(upload.files[0].name, "hello.txt");
+    assert_eq!(upload.files[0].data, "aGVsbG8=");
+    drop(seen);
+    let swapped = workspace.path().join("swap.txt");
+    std::fs::write(&swapped, "checked").unwrap();
+    let secret = outside.path().join("secret.txt");
+    let target = swapped.clone();
+    pane_cards(h, move |_| {
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(&secret, &target).unwrap();
+        true
+    });
+    let calls = pane.calls();
+    let raced = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"upload","tab_id":"t","control_token":"c","ref":"r:1","files":["swap.txt"]})),
+        &context,
+    )
+    .await;
+    assert!(raced.is_error, "{raced:?}");
+    assert!(text_of(&raced).contains("changed after"), "{raced:?}");
+    assert_eq!(
+        pane.calls(),
+        calls + 1,
+        "the swapped file never reaches the pane"
+    );
 }
 
 #[tokio::test]

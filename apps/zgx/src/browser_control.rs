@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use zeron_proto::computer::presentation::computer_action_label;
+use zeron_proto::computer::presentation::{computer_action_label, zeron_browser_safe_url};
 use zeron_proto::computer::{
     CuaContent, CuaToolResult, ZeronBrowserGrant, ZeronBrowserHostKind, ZeronBrowserHostRequest,
     web_origin,
@@ -256,6 +256,7 @@ struct Guard {
 }
 
 const LIMIT: usize = 20;
+const MAX_AGENT_TABS: usize = 10;
 const KEPT: usize = 50;
 const DRAIN_WAIT: Duration = Duration::from_secs(4);
 const WAIT_DEFAULT: f64 = 5000.0;
@@ -284,6 +285,7 @@ struct Pane {
     dialogs: RefCell<HashMap<TabKey, Json>>,
     failures: RefCell<HashMap<TabKey, VecDeque<Json>>>,
     popups: RefCell<HashMap<String, Vec<(usize, String, String)>>>,
+    blocked_popups: RefCell<HashMap<String, Vec<String>>>,
     choosers: RefCell<Vec<TabKey>>,
     downloads: RefCell<HashMap<TabKey, Vec<Json>>>,
     queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
@@ -362,6 +364,16 @@ pub fn install(host: &ScriptHost) {
     host.function("browser_control.held", move |arg| {
         let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
         Value::Bool(me.held(window, &tab))
+    });
+    let me = pane.clone();
+    host.function("browser_control.room", move |arg| {
+        let tab = arg.field("tab").map(crate::auth::text).unwrap_or_default();
+        Value::Bool(me.room(window, &tab))
+    });
+    let me = pane.clone();
+    host.action("browser_control.popup_blocked", move |arg| {
+        let field = |name: &str| arg.field(name).map(crate::auth::text).unwrap_or_default();
+        me.popup_blocked(window, &field("tab"), &field("url"));
     });
     let me = pane.clone();
     host.action("browser_control.popup", move |arg| {
@@ -695,6 +707,37 @@ impl Pane {
             .any(|c| c.window == window && c.tab == tab && c.used && !c.paused)
     }
 
+    fn chat_of(&self, window: usize, tab: &str) -> Option<String> {
+        self.controls
+            .borrow()
+            .iter()
+            .find(|c| c.window == window && c.tab == tab)
+            .map(|c| c.chat.clone())
+    }
+
+    fn agent_tabs(&self, chat: &str) -> usize {
+        self.controls
+            .borrow()
+            .iter()
+            .filter(|c| c.chat == chat && c.opened)
+            .count()
+    }
+
+    fn room(&self, window: usize, tab: &str) -> bool {
+        self.chat_of(window, tab)
+            .is_some_and(|chat| self.agent_tabs(&chat) < MAX_AGENT_TABS)
+    }
+
+    fn popup_blocked(&self, window: usize, from: &str, url: &str) {
+        if let Some(chat) = self.chat_of(window, from) {
+            self.blocked_popups
+                .borrow_mut()
+                .entry(chat)
+                .or_default()
+                .extend(zeron_browser_safe_url(url));
+        }
+    }
+
     fn popup(&self, window: usize, from: &str, new: &str, url: &str) {
         let chat = {
             let mut controls = self.controls.borrow_mut();
@@ -798,6 +841,11 @@ impl Pane {
                     web_origin(url).ok_or_else(|| plain("open takes an http or https URL."))?;
                 if !grant.allows(&origin) {
                     return Ok(needs("origin", &origin, url));
+                }
+                if self.agent_tabs(chat) >= MAX_AGENT_TABS {
+                    return Err(plain(
+                        "This chat already has 10 agent tabs; close one with action close first.",
+                    ));
                 }
                 let shown: Vec<usize> = seen
                     .iter()
@@ -1031,10 +1079,13 @@ impl Pane {
                     }
                     return Ok(needs("upload", &origin, url));
                 };
-                match read_files(&upload.files) {
-                    Ok(files) => self.page(window, page("upload", json!({ "files": files })), &guard).await,
-                    Err(error) => Err(error),
-                }
+                let files: Vec<Json> = upload
+                    .files
+                    .iter()
+                    .map(|file| json!({ "name": file.name, "type": mime_of(&file.name), "data": file.data }))
+                    .collect();
+                self.page(window, page("upload", json!({ "files": files })), &guard)
+                    .await
             }
             action => {
                 if matches!(action, Action::Click | Action::Type | Action::Select)
@@ -1065,7 +1116,9 @@ impl Pane {
         {
             return result.map_err(plain);
         }
-        let mut envelope = self.envelope(chat, window, &tab, &key, &page, &guard).await;
+        let mut envelope = self
+            .envelope(chat, window, &tab, &key, &page, &guard, grant)
+            .await;
         match result {
             Ok(Json::Object(mut value)) => {
                 if let Some(extra) = envelope.as_object_mut() {
@@ -1182,7 +1235,7 @@ impl Pane {
 
     fn light(&self, chat: &str, window: usize, tab: &Json) -> Json {
         let id = tab["tab"].as_str().unwrap_or_default().to_owned();
-        json!({
+        let mut light = json!({
             "page": {
                 "tab_id": self.describe(chat, window, tab)["tab_id"],
                 "url": tab["url"],
@@ -1190,7 +1243,14 @@ impl Pane {
             },
             "dialog_pending": self.dialogs.borrow().get(&(window, id)).cloned(),
             "new_tabs": self.new_tabs(chat),
-        })
+        });
+        if let Some(blocked) = self.blocked_popups.borrow_mut().remove(chat) {
+            light["blocked_popups"] = json!(blocked);
+            light["note"] = json!(
+                "This chat has 10 agent tabs; the page's popups in blocked_popups were not opened. Close a tab to allow more."
+            );
+        }
+        light
     }
 
     async fn envelope(
@@ -1201,15 +1261,11 @@ impl Pane {
         key: &TabKey,
         page: &dyn Fn(&str, Json) -> Json,
         guard: &Guard,
+        grant: &ZeronBrowserGrant,
     ) -> Json {
         let mut envelope = self.light(chat, window, tab);
         let mut console = Vec::new();
-        let mut failed: Vec<Json> = self
-            .failures
-            .borrow_mut()
-            .remove(key)
-            .map(Vec::from)
-            .unwrap_or_default();
+        let mut failed = Vec::new();
         let mut dropped = 0;
         if !self.dialogs.borrow().contains_key(key)
             && self.refusal(guard).is_none()
@@ -1218,11 +1274,46 @@ impl Pane {
                 .await
             && let Some(Ok(drained)) = done["value"].as_str().map(serde_json::from_str::<Json>)
         {
+            if let Some(origin) = drained["ungranted"].as_str() {
+                envelope["page"]["url"] = Json::Null;
+                envelope["page"]["title"] = Json::Null;
+                if web_origin(origin).is_some() {
+                    envelope["pending_origin"] = json!(origin);
+                } else {
+                    envelope["note"] =
+                        json!("The tab left http and https; nothing from the new page was read.");
+                }
+                envelope["console_errors"] = json!([]);
+                envelope["failed_requests"] = json!([]);
+                return envelope;
+            }
             envelope["page"]["url"] = drained["url"].clone();
             envelope["page"]["title"] = drained["title"].clone();
             console = drained["console"].as_array().cloned().unwrap_or_default();
             failed.extend(drained["failed"].as_array().cloned().unwrap_or_default());
             dropped = drained["dropped"].as_u64().unwrap_or_default();
+        }
+        let navigation: Vec<Json> = self
+            .failures
+            .borrow_mut()
+            .remove(key)
+            .map(Vec::from)
+            .unwrap_or_default();
+        failed.splice(
+            0..0,
+            navigation.into_iter().filter(|failure| {
+                failure["url"]
+                    .as_str()
+                    .and_then(web_origin)
+                    .is_some_and(|origin| grant.allows(&origin))
+            }),
+        );
+        for entry in console.iter_mut().chain(failed.iter_mut()) {
+            for field in ["url", "source"] {
+                if let Some(url) = entry[field].as_str() {
+                    entry[field] = json!(zeron_browser_safe_url(url));
+                }
+            }
         }
         let over = |list: &mut Vec<Json>| {
             let extra = list.len().saturating_sub(LIMIT);
@@ -1366,26 +1457,6 @@ fn needs(kind: &str, origin: &str, url: &str) -> Json {
 
 fn clip(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
-}
-
-fn read_files(paths: &[String]) -> Result<Vec<Json>, String> {
-    use base64::Engine as _;
-    let mut files = Vec::new();
-    for path in paths {
-        let path = std::path::Path::new(path);
-        let bytes = std::fs::read(path)
-            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        files.push(json!({
-            "name": name,
-            "type": mime_of(&name),
-            "data": base64::engine::general_purpose::STANDARD.encode(bytes),
-        }));
-    }
-    Ok(files)
 }
 
 fn mime_of(name: &str) -> &'static str {

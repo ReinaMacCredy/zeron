@@ -609,7 +609,14 @@ pub struct ZeronBrowserGrant {
 #[serde(rename_all = "camelCase")]
 pub struct ZeronBrowserUpload {
     pub origin: String,
-    pub files: Vec<String>,
+    pub files: Vec<ZeronBrowserFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeronBrowserFile {
+    pub name: String,
+    pub data: String,
 }
 
 impl ZeronBrowserGrant {

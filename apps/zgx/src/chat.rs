@@ -7880,6 +7880,8 @@ fn computer_input(
     let scope = consent_scope(question);
     let app = consent_app(question);
     let outcome = consent_outcome(resolved, answers);
+    let pane = pane_consent_kind(question);
+    let pane = pane.as_deref();
     let key = |o: ConsentOutcome| match o {
         ConsentOutcome::Allowed => "allowed",
         ConsentOutcome::AlwaysAllowed => "always",
@@ -7887,11 +7889,11 @@ fn computer_input(
         ConsentOutcome::Cancelled => "cancelled",
     };
     // gpui lists them Allow first and draws them reversed, Allow last and filled.
-    let choices: Vec<Value> = consent_choices(scope, app.as_ref())
+    let choices: Vec<Value> = consent_choices(scope, app.as_ref(), pane)
         .into_iter()
         .rev()
         .map(|(c, label)| {
-            let settled = consent_event_label(c.outcome(), scope, app.as_ref());
+            let settled = consent_event_label(c.outcome(), scope, app.as_ref(), pane);
             choice(consent_choice_key(&c), &label, c.answer_label(), c == ConsentChoice::Allow, Some(settled))
         })
         .collect();
@@ -7909,7 +7911,7 @@ fn computer_input(
             ("disclosure_text", Value::from(COMPUTER_FIRST_USE_DISCLOSURE)),
             ("choices", Value::List(choices.into())),
             ("outcome", opt(outcome.map(key))),
-            ("text", outcome.map_or(Value::Nil, |o| Value::from(consent_event_label(o, scope, app.as_ref()).as_str()))),
+            ("text", outcome.map_or(Value::Nil, |o| Value::from(consent_event_label(o, scope, app.as_ref(), pane).as_str()))),
         ],
     ))
 }

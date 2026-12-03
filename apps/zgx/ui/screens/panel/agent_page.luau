@@ -7,6 +7,8 @@ local state = require("@app/screens/panel/state")
 local M = {}
 
 local held: { [string]: any } = {}
+local agent: { [string]: boolean } = {}
+local presence = ui.shared("browser_presence", nil :: any)
 local asking = ui.state("panel_agent_page_dialog", {} :: { [string]: any })
 local seq = 0
 
@@ -23,6 +25,7 @@ function M.dialog(tab: string, d: any)
 		end)
 	end
 	held[tab] = d
+	agent[tab] = agent_holds(tab)
 	local info = {
 		tab = tab,
 		kind = d.kind,
@@ -40,6 +43,7 @@ function M.answer(tab: string, accept: boolean, text: string?): boolean
 		return false
 	end
 	held[tab] = nil
+	agent[tab] = nil
 	asking:set_key(tab, nil)
 	pcall(ui.invoke, "browser_control.dialog_closed", { tab = tab })
 	pcall(function()
@@ -51,6 +55,16 @@ function M.answer(tab: string, accept: boolean, text: string?): boolean
 	end)
 	return true
 end
+
+ui.effect(function()
+	local all = presence:get()
+	for tab in held do
+		local r = if type(all) == "table" then all[tab] else nil
+		if agent[tab] and not (r and r.held == true) then
+			M.answer(tab, false)
+		end
+	end
+end)
 
 function M.choose(tab: string, f: any)
 	if agent_holds(tab) then
@@ -84,6 +98,11 @@ end
 function M.popup(key: string, tab: string, url: string): boolean
 	if not api.allowed(url) or not agent_holds(tab) then
 		return false
+	end
+	local ok, room = pcall(ui.call_sync, "browser_control.room", { tab = tab })
+	if not (ok and room == true) then
+		pcall(ui.invoke, "browser_control.popup_blocked", { tab = tab, url = url })
+		return true
 	end
 	local id = state.open(key, "browser", { url = url })
 	pcall(ui.invoke, "browser_control.popup", { tab = tab, new = id, url = url })

@@ -12,6 +12,7 @@ return [==[
     };
     const diag = globalThis.__zeronDiag;
     if (request.action === 'drain') {
+      if (!allowed(document)) return out({ungranted: web ? location.origin : location.protocol});
       const d = diag ? diag.drain() : {console: [], failed: [], dropped: 0};
       return out({url: location.href, title: document.title, console: d.console, failed: d.failed, dropped: d.dropped});
     }
@@ -42,12 +43,20 @@ return [==[
       return r.width > 0 && r.height > 0 && (!view || view.getComputedStyle(el).visibility !== 'hidden');
     };
     const labelOf = (el) => (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' ? '' : el.innerText) || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || el.getAttribute('alt') || '').trim().replace(/\s+/g, ' ').slice(0, 200);
-    const sensitive = (el) => el.tagName === 'INPUT' && String(el.type).toLowerCase() === 'password';
-    const payment = (el) => {
-      const ac = String(el.getAttribute('autocomplete') || '').toLowerCase();
-      const words = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder')].join(' ');
-      return ac.startsWith('cc-') || /card.?num|cc.?num|credit.?card|cvc|cvv|csc|security.?code/i.test(words);
+    const tokens = (el) => String(el.getAttribute?.('autocomplete') || '').toLowerCase().split(/\s+/);
+    const sensitive = (el) => !!el && el.tagName === 'INPUT' && (String(el.type).toLowerCase() === 'password' || tokens(el).some((t) => t === 'current-password' || t === 'new-password' || t === 'one-time-code'));
+    const labelled = (el) => {
+      const doc = el.ownerDocument;
+      const ids = String(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+      return [...(el.labels || [])].map((l) => l.innerText).concat(ids.map((id) => doc.getElementById(id)?.innerText || '')).join(' ');
     };
+    const payment = (el) => {
+      if (!el || !el.getAttribute) return false;
+      if (tokens(el).some((t) => t.startsWith('cc-'))) return true;
+      const words = [el.name, el.id, el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('data-elements-stable-field-name'), labelled(el)].join(' ');
+      return /card.?(num|no\b|number)|cc.?(num|no\b|number|csc|cvv|exp)|(credit|debit).?card|\b(cvc|cvv|cvv2|cvn|csc)\b|security.?code|card.?(code|verif|holder)|expir|exp.?(date|month|year)|\bmm\s*\/\s*yy|valid.?(thru|through)|kartennummer|num[eé]ro.?de.?(la.?)?carte|n[uú]mero.?de.?(la.?)?tarjeta|n[uú]mero.?do.?cart[aã]o|s[oố].?th[eẻ]/i.test(words);
+    };
+    const refusePayment = () => out({error: 'This is a payment field; the agent stops here. Ask the person to enter payment details themselves.', blocked_origin: el.ownerDocument.location.origin});
     const previous = globalThis.__zeronAutomation;
     if (request.action === 'state') {
       const token = request.snapshot_id;
@@ -145,12 +154,12 @@ return [==[
       if (d && d.set) d.set.call(el, text); else el.value = text;
     };
     if (request.action === 'type') {
-      if (payment(el)) return out({error: 'This is a payment field; the agent stops here. Ask the person to enter payment details themselves.', blocked_origin: el.ownerDocument.location.origin});
+      if (payment(el)) return refusePayment();
+      if (el.readOnly) throw new Error('Element is read-only.');
       if (sensitive(el)) {
         const loc = el.ownerDocument.location;
-        if (!loopback(loc.hostname) && !(request.sign_in || []).includes(loc.origin)) return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
+        if (!(request.sign_in || []).includes(loc.origin)) return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
       }
-      if (el.readOnly) throw new Error('Element is read-only.');
       if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') setValue(request.text);
       else if (el.isContentEditable) el.textContent = request.text;
       else throw new Error('Element is not writable.');
@@ -160,6 +169,7 @@ return [==[
     }
     if (request.action === 'select') {
       if (el.tagName !== 'SELECT') throw new Error('select needs the ref of a select element.');
+      if (payment(el)) return refusePayment();
       const want = String(request.value);
       const options = [...el.options];
       const option = options.find((o) => o.value === want) || options.find((o) => o.text.trim() === want) || options.find((o) => o.text.trim().toLowerCase() === want.toLowerCase());
@@ -173,6 +183,7 @@ return [==[
     if (request.action === 'press') {
       const key = String(request.key);
       const target = el;
+      if (payment(target) || payment(target.ownerDocument.activeElement)) return refusePayment();
       target.focus?.();
       const named = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46};
       const keyCode = named[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
