@@ -23,7 +23,7 @@ That data belongs to a browser profile: one per device for a local workspace, an
 
 ## Agents in the browser
 
-On macOS, an agent drives tabs in its chat's right pane with the `computer_zeron_browser` tool. It is listed beside `computer` under **Computer** in [Settings > Context & tools > Tools](zeron://settings/tools), with a switch of its own that stays on when Computer use is off. The chat needs Full access.
+On macOS, an agent drives tabs in its chat's right pane with the `computer_zeron_browser` tool. It is listed beside `computer` under **Computer** in [Settings > Context & tools > Tools](zeron://settings/tools), with a switch of its own, on by default, that works while Computer use is off. The chat needs Full access.
 
 In a tab, the agent can read the page (its text, its links and fields, and same-site frames), click, type, choose from a list, press keys, scroll, wait for something to appear, go back, forward or reload, answer an alert, confirm or prompt, upload, download and take a screenshot, and it can send up to 12 of these steps at once. Each answer also carries the page's console errors and failed requests, so the agent can find what is broken on a page without running scripts in it. A popup the page opens becomes another agent tab, up to 10 tabs a chat.
 

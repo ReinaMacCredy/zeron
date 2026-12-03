@@ -68,7 +68,7 @@ The picture at the top of the page lights a wire for each group that is on, and 
 
 Some tools depend on another. When you turn one off, the tools that need it are off too and say so, for example **Off while create_chat is off**.
 
-The **Computer** group is the same switch as [Settings > This Mac > Computer use](zeron://settings/computer), and the **Device hub** group is the same switch as agent access in [Settings > Devices & updates > Device hub](zeron://settings/device-hub). Both start off. While the Device hub itself is off, the Device hub switch is greyed out. Turning either switch here changes that other page's switch, and the reverse.
+The **Computer** group is the same switch as [Settings > This Mac > Computer use](zeron://settings/computer), and the **Device hub** group is the same switch as agent access in [Settings > Devices & updates > Device hub](zeron://settings/device-hub). Both start off. The `computer_zeron_browser` row is the exception: it has its own switch, on by default, and works while Computer is off (see [Browser](zeron://docs/browser)). While the Device hub itself is off, the Device hub switch is greyed out. Turning either switch here changes that other page's switch, and the reverse.
 
 A chat that is already running keeps its tool list until its next turn, but a call to a tool you turned off is refused right away.
 
