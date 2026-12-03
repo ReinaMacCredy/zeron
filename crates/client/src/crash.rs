@@ -190,6 +190,7 @@ pub(crate) fn learn_host(data_dir: &Path, device_id: &str, on: bool) {
                 || std::fs::rename(&tmp, cache_path(data_dir)).is_err()
             {
                 let _ = std::fs::remove_file(&tmp);
+                answered.retain(|host| host != device_id);
                 return;
             }
         }
