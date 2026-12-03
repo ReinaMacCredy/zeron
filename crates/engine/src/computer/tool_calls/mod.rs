@@ -458,6 +458,7 @@ pub async fn computer_action(
         (sessions.clone(), service.manager.clone(), params.run_secret);
     let pane_host = runtime.pane().clone();
     let pane_grants = runtime.pane_grants().clone();
+    let evidence = runtime.pane_evidence_dir();
     let developer = runtime.settings().browser_developer_access;
     let workspace = Some(std::path::PathBuf::from(&run.cwd)).filter(|cwd| cwd.is_absolute());
     tokio::spawn(async move {
@@ -466,6 +467,7 @@ pub async fn computer_action(
                 grants: &pane_grants,
                 developer,
                 workspace,
+                evidence: Some(evidence),
             };
             let result =
                 native_browser::call(&tools, pane_host.as_ref(), &env, args, &context).await;

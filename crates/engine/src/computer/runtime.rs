@@ -217,6 +217,10 @@ impl ComputerRuntime {
         &self.pane_grants
     }
 
+    pub fn pane_evidence_dir(&self) -> PathBuf {
+        self.data_dir.join("browser-evidence")
+    }
+
     #[cfg(test)]
     pub(crate) async fn install_backend(&self, backend: Arc<dyn super::backend::ComputerBackend>) {
         let _rebuilding = self.rebuilds.lock().await;

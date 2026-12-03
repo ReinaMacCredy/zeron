@@ -159,7 +159,7 @@ pub struct RoutingSettings {
     pub model_notes: BTreeMap<String, String>,
 }
 
-pub const DEFAULT_MODEL_NOTES: [(&str, &str); 8] = [
+pub const DEFAULT_MODEL_NOTES: [(&str, &str); 9] = [
     (
         "claude-haiku-5-5",
         "Cheapest. Search, logs, summaries, classification.",
@@ -191,6 +191,10 @@ pub const DEFAULT_MODEL_NOTES: [(&str, &str); 8] = [
     (
         "gpt-6-astra",
         "Highest cost. Only when Sol at high is not enough.",
+    ),
+    (
+        "swe-2-1",
+        "Cheapest Devin model. Narrow work with a checkable result: search, summaries, reading web pages.",
     ),
 ];
 

@@ -1398,6 +1398,7 @@ fn pane_env(
         grants,
         developer: false,
         workspace,
+        evidence: None,
     }
 }
 
@@ -1516,9 +1517,24 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
             _ => ApprovalDecision::Decline,
         }
     }));
-    let pane = FakePane::replying(|_, _| structured(json!({"tabs": []})));
+    let pane = FakePane::replying(|args, _| match args["action"].as_str() {
+        Some("screenshot") => ComputerBrowserCallResult {
+            content: Some(vec![CuaContent {
+                kind: "image".into(),
+                text: None,
+                data: Some("iVBORw0K".into()),
+                mime_type: Some("image/png".into()),
+            }]),
+            ..structured(json!({"page": {"url": "https://allowed.test/a"}}))
+        },
+        _ => structured(json!({"tabs": []})),
+    });
     let grants = native_browser::PaneGrants::default();
-    let env = pane_env(&grants, None);
+    let evidence = workspace();
+    let env = native_browser::PaneEnv {
+        evidence: Some(evidence.path().join("browser-evidence")),
+        ..pane_env(&grants, None)
+    };
     let context = h.context();
     let call = |url: &'static str| {
         native_browser::call(
@@ -1571,6 +1587,29 @@ async fn native_browser_asks_once_per_origin_and_reports_a_declined_one() {
     let card = &profile_cards(h)[1];
     assert_eq!(card.tool_name, native_browser::NAME);
     assert_eq!(card.app.as_ref().unwrap().name, "https://allowed.test");
+    drop(seen);
+    let shot = native_browser::call(
+        &h.tools,
+        &pane,
+        &env,
+        args(json!({"action":"screenshot", "tab_id":"t", "control_token":"k"})),
+        &context,
+    )
+    .await;
+    assert!(!shot.is_error, "{shot:?}");
+    let facts = grants
+        .host_facts(THREAD)
+        .expect("a chat that used the pane has facts");
+    let kept = facts.screenshot.clone().expect("the screenshot is kept");
+    assert_eq!(
+        std::fs::read(&kept).unwrap(),
+        [0x89, b'P', b'N', b'G', 0x0d, 0x0a]
+    );
+    assert_eq!(facts.visited, ["https://allowed.test"]);
+    assert_eq!(facts.declined, ["https://declined.test"]);
+    assert!(grants.host_facts("never-used").is_none());
+    grants.forget(THREAD);
+    assert!(!kept.exists(), "forgetting the chat drops its screenshot");
 }
 
 #[tokio::test]
