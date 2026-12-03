@@ -588,6 +588,67 @@ pub struct ZeronBrowserHostRequest {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub args: Value,
+    #[serde(default)]
+    pub grant: ZeronBrowserGrant,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeronBrowserGrant {
+    #[serde(default)]
+    pub origins: Vec<String>,
+    #[serde(default)]
+    pub sign_in: Vec<String>,
+    #[serde(default)]
+    pub developer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<ZeronBrowserUpload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeronBrowserUpload {
+    pub origin: String,
+    pub files: Vec<String>,
+}
+
+impl ZeronBrowserGrant {
+    pub fn allows(&self, origin: &str) -> bool {
+        loopback_origin(origin) || self.origins.iter().any(|allowed| allowed == origin)
+    }
+}
+
+pub fn web_origin(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !matches!(scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let authority = authority.to_ascii_lowercase();
+    let default = if scheme == "http" { ":80" } else { ":443" };
+    let authority = authority.strip_suffix(default).unwrap_or(&authority);
+    Some(format!("{scheme}://{authority}"))
+}
+
+pub fn loopback_origin(origin: &str) -> bool {
+    let Some((_, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let host = match authority.strip_prefix('[') {
+        Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host == "::1"
+        || host.strip_prefix("127.").is_some_and(|rest| {
+            rest.split('.').count() == 3 && rest.split('.').all(|p| p.parse::<u8>().is_ok())
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

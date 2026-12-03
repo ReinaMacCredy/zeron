@@ -23,6 +23,7 @@ use super::manager::{ComputerManagerSeams, ComputerManagerSubscription, left_ope
 use super::pane_host::PaneHost;
 use super::service::{ComputerService, ComputerServiceOptions};
 use super::tool_calls::ComputerCalls;
+use super::tools::native_browser::PaneGrants;
 use crate::sessions::{ComputerStoppedApp, SessionsEngine};
 
 const SETTINGS_FILE: &str = "computer-settings.json";
@@ -49,6 +50,7 @@ pub struct ComputerRuntime {
     chat_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     calls: Arc<ComputerCalls>,
     pane: Arc<PaneHost>,
+    pane_grants: Arc<PaneGrants>,
 }
 
 impl ComputerRuntime {
@@ -76,6 +78,7 @@ impl ComputerRuntime {
             chat_watch: Mutex::new(None),
             calls: Arc::default(),
             pane: Arc::default(),
+            pane_grants: Arc::default(),
         });
         let weak = Arc::downgrade(&runtime);
         runtime
@@ -207,6 +210,10 @@ impl ComputerRuntime {
 
     pub fn pane(&self) -> &Arc<PaneHost> {
         &self.pane
+    }
+
+    pub fn pane_grants(&self) -> &Arc<PaneGrants> {
+        &self.pane_grants
     }
 
     #[cfg(test)]
