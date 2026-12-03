@@ -1559,9 +1559,10 @@ impl DocHost {
     }
 
     fn pane_note(&self, chat_id: &str, delegation: Option<&Delegation>) -> Option<String> {
-        match delegation.and_then(|d| d.pane_facts.clone()) {
-            Some(block) => Some(block),
-            None => self.pane_grants()?.task_block(chat_id),
+        match delegation {
+            Some(d) if d.pane_facts.is_some() => d.pane_facts.clone(),
+            Some(d) if !d.is_running() => None,
+            _ => self.pane_grants()?.task_block(chat_id),
         }
     }
 

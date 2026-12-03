@@ -807,8 +807,12 @@ pub fn zeron_browser_safe_label(args: &Map<String, Value>) -> Option<String> {
         .collect();
     let label = label.trim();
     let typed = text(args, "text").map(str::trim).filter(|t| !t.is_empty());
+    let (lower, chars) = (label.to_lowercase(), label.chars().count());
     if label.is_empty()
-        || typed.is_some_and(|typed| label.to_lowercase().contains(&typed.to_lowercase()))
+        || typed.is_some_and(|typed| {
+            let typed = typed.to_lowercase();
+            lower.contains(&typed) || (chars >= 4 && typed.contains(&lower))
+        })
     {
         return None;
     }

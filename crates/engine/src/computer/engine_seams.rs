@@ -166,16 +166,22 @@ fn pane_question(card: &ComputerConsentCard) -> String {
             "Let the agent sign in on {origin}? It is about to type a password into this page in the Zeron browser."
         ),
         Some("upload") => {
-            let files: Vec<&str> = params["files"]
+            let files: Vec<String> = params["files"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(serde_json::Value::as_str)
+                .map(|name| {
+                    name.chars()
+                        .filter(|c| !c.is_control() && *c != '"')
+                        .take(80)
+                        .collect()
+                })
                 .collect();
             format!(
-                "Allow upload \"{}\" to {}?",
-                files.join("\", \""),
-                params["url"].as_str().unwrap_or(origin)
+                "Allow upload to {}: \"{}\"?",
+                params["url"].as_str().unwrap_or(origin),
+                files.join("\", \"")
             )
         }
         _ => format!("Allow the agent to use {origin} in the Zeron browser for this chat?"),
