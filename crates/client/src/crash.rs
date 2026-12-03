@@ -16,7 +16,7 @@
 use std::{
     backtrace::Backtrace,
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -168,8 +168,12 @@ fn uploads_allowed(data_dir: &Path) -> bool {
             .all(|host| answered.contains(host) && hosts.contains_key(host))
 }
 
-pub(crate) fn watch_hosts(devices: &HashSet<String>) {
-    *crate::lock(&WATCHED) = devices.iter().cloned().collect();
+pub(crate) fn dialing(device_id: &str, on: bool) {
+    let mut watched = crate::lock(&WATCHED);
+    watched.retain(|host| host != device_id);
+    if on {
+        watched.push(device_id.to_owned());
+    }
 }
 
 pub(crate) fn learn_host(data_dir: &Path, device_id: &str, on: bool) {
@@ -521,13 +525,14 @@ mod tests {
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
-        watch_hosts(&HashSet::from(["mac".to_owned(), "mini".to_owned()]));
+        dialing("mac", true);
+        dialing("mini", true);
         learn_host(dir.path(), "mac", true);
         drain_spool_async(&crash_dir, &edge_base, None).await;
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
-        watch_hosts(&HashSet::from(["mac".to_owned()]));
+        dialing("mini", false);
         drain_spool_async(&crash_dir, &edge_base, None).await;
         assert!(!has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 1);

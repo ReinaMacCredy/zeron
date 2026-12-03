@@ -504,7 +504,6 @@ impl Relay {
     /// Each execution host's own sessions (the background work rows name,
     /// which never reaches the registry).
     pub(crate) fn reconcile_hosts(&self, inner: &Arc<ClientInner>, devices: HashSet<String>) {
-        crate::crash::watch_hosts(&devices);
         let mut watches = lock(&self.host_sessions);
         watches.retain(|device, token| {
             let keep = devices.contains(device);
@@ -522,6 +521,7 @@ impl Relay {
             let weak = Arc::downgrade(inner);
             crate::runtime::shared().spawn(async move {
                 watch_host(weak.clone(), &device, token).await;
+                crate::crash::dialing(&device, false);
                 forget_host_sessions(&weak, &device);
             });
         }
@@ -549,6 +549,7 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
         let mut alive = live.relay.alive.subscribe();
         let fresh = inner.presence_fresh(device_id);
         drop(inner);
+        crate::crash::dialing(device_id, fresh);
         if !fresh {
             // An offline host is not dialed: parked, with no traffic, until it beats.
             forget_host_sessions(&weak, device_id);
@@ -568,7 +569,11 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
                     .workspace
                     .put_settle_days(device_id, settings.settle_after_days);
             }
-            if let Ok(value) = client.call(methods::GET_PRIVACY_SETTINGS, json!({})).await
+            let privacy = client.call(methods::GET_PRIVACY_SETTINGS, json!({})).await;
+            if let Err(RpcError::UnknownMethod(_)) = privacy {
+                crate::crash::dialing(device_id, false);
+            }
+            if let Ok(value) = privacy
                 && let Some(inner) = weak.upgrade()
             {
                 let on = value.get("errorReports").and_then(Value::as_bool) != Some(false);
