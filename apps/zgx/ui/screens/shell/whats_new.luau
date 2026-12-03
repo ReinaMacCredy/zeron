@@ -34,6 +34,11 @@ local function card_visual(): string?
 	return if e and visuals.has(e.hero_visual) then e.hero_visual else nil
 end
 
+local function card_hero(): string
+	local e = card_entry()
+	return if card_visual() then "visual" elseif e and e.hero then "picture" else "gradient"
+end
+
 local function seen()
 	host.invoke("whats_new.seen")
 end
@@ -107,14 +112,15 @@ local dialog_clock = visuals.clock("whats_new_dialog_clock", function(): boolean
 	return M.open_now:get() and M.view:get() == "highlights" and e ~= nil and visuals.any(e)
 end)
 
-local function hero(props: { h: number, version: (() -> string)?, rounded: any?, shine: boolean?, visual: (() -> string?)? }): Node
+local function hero(props: { h: number, rounded: any?, shine: boolean?, visual: (() -> string?)?, picture: (() -> string)? }): Node
 	return ui.div {
 		relative = true,
 		w_full = true,
 		h = props.h,
 		overflow = "hidden",
 		rounded = props.rounded,
-		gradient = if props.visual then nil else HERO,
+		gradient = if props.visual or props.picture then nil else HERO,
+		if props.picture then ui.image { src = props.picture, w_full = true, h_full = true, fit = "cover" } else nil,
 		if props.visual
 			then ui.presence(props.visual, function(id: string): Node
 				return ui.div {
@@ -142,9 +148,6 @@ local function hero(props: { h: number, version: (() -> string)?, rounded: any?,
 				end,
 				gradient = { angle = 100, stops = { "#ffffff00", "#ffffff8c", "#ffffff00" } },
 			}
-			else nil,
-		if props.version
-			then ui.text { props.version, absolute = true, left = 12, bottom = 8, color = ui.raw("#ffffff", "white on the hero's gradient in either theme"), text_size = "$font.size.xl", weight = "$font.weight.semibold", wrap = false }
 			else nil,
 	}
 end
@@ -184,24 +187,33 @@ function M.Card(): Node
 			on_click = function()
 				M.open(card_entry())
 			end,
-			ui.switch(function(): string
-				return if card_visual() then "visual" else "gradient"
-			end, {
+			ui.switch(card_hero, {
 				visual = hero { h = 96, shine = true, visual = card_visual },
-				gradient = hero {
-					h = 76,
+				picture = hero {
+					h = 96,
 					shine = true,
-					version = function(): string
+					picture = function(): string
 						local e = card_entry()
-						return if e then e.version else ""
+						return if e and e.hero then e.hero else ""
 					end,
 				},
+				gradient = hero { h = 96, shine = true },
 			}),
 			ui.column {
 				px = "$space.3",
 				pt = "$space.2",
 				pb = "$space.3",
 				gap = ui.raw(2, "the title over its one line, as the mockup's card"),
+				ui.text {
+					function(): string
+						local e = card_entry()
+						return ui.t("shell.whats_new.badge", { version = if e then e.version else "" }):get()
+					end,
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = "$accent",
+					wrap = false,
+				},
 				ui.text {
 					function(): string
 						local e = card_entry()
@@ -212,18 +224,29 @@ function M.Card(): Node
 					weight = "$font.weight.semibold",
 					color = "$text.primary",
 					min_w = 0,
+					wrap = true,
+					lines = 2,
 					truncate = true,
 				},
-				ui.text {
+				ui.show(function(): boolean
+					local e = card_entry()
+					return e ~= nil and #e.improvements > 0
+				end, ui.text {
 					function(): string
 						local e = card_entry()
-						local f = e and e.features[1]
-						return if f then f.description else ""
+						return ui.t("shell.whats_new.more", { n = if e then #e.improvements else 0 }):get()
 					end,
 					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+					wrap = false,
+				}),
+				ui.text {
+					ui.t("shell.whats_new.see"),
+					mt = "$space.2",
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
 					color = "$text.secondary",
-					min_w = 0,
-					truncate = true,
+					wrap = false,
 				},
 			},
 			ui.button {

@@ -3645,7 +3645,7 @@
       "developer": {
         "title": "Developer access",
         "label": "Developer access for Zeron browser",
-        "description": "Allow all tasks to run JavaScript and collect partial page diagnostics in their Zeron browser tabs. Page scripts can access sensitive site data. This does not enable full CDP.",
+        "description": "Allow all tasks to run JavaScript in their Zeron browser tabs. Console errors and failed requests come with every step without it. Page scripts can access sensitive site data. This does not enable full CDP.",
         "terms": "developer, javascript, browser, diagnostics"
       },
       "allowed": {
@@ -4775,6 +4775,9 @@
     },
     "whats_new": {
       "open_card": "Open What's new in {version}",
+      "badge": "New · v{version}",
+      "more": "+ {n, plural, one {# improvement or fix} other {# improvements and fixes}}",
+      "see": "See what's new →",
       "dismiss": "Dismiss",
       "title": "What's new in {version}",
       "view": "What's new",

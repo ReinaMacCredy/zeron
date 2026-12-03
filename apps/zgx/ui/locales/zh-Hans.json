@@ -3645,7 +3645,7 @@
       "developer": {
         "title": "开发者访问",
         "label": "Zeron 浏览器的开发者访问",
-        "description": "允许所有任务在其 Zeron 浏览器标签页中运行 JavaScript 并收集部分页面诊断信息。页面脚本可以访问敏感的网站数据。这不会启用完整的 CDP。",
+        "description": "允许所有任务在其 Zeron 浏览器标签页中运行 JavaScript。即使不开启，每一步也会附带控制台错误和失败的请求。页面脚本可以访问敏感的网站数据。这不会启用完整的 CDP。",
         "terms": "开发者, javascript, 浏览器, 诊断"
       },
       "allowed": {
@@ -4775,6 +4775,9 @@
     },
     "whats_new": {
       "open_card": "打开 {version} 的新功能",
+      "badge": "新版本 · v{version}",
+      "more": "+ {n, plural, other {# 项改进与修复}}",
+      "see": "查看新功能 →",
       "dismiss": "关闭",
       "title": "{version} 的新功能",
       "view": "新功能",

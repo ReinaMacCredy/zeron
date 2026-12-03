@@ -1,4 +1,5 @@
 pub const IMAGES: &[(&str, &[u8])] = &[
+    ("bots.jpg", include_bytes!("../../../assets/whats_new/bots.jpg")),
     (
         "chief-of-staff.jpg",
         include_bytes!("../../../assets/whats_new/chief-of-staff.jpg"),
