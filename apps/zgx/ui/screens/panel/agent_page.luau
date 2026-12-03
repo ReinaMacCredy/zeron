@@ -12,6 +12,7 @@ local presence = ui.shared("browser_presence", nil :: any)
 local asking = ui.state("panel_agent_page_dialog", {} :: { [string]: any })
 local seq = 0
 local MAX_DOWNLOAD = 200 * 1024 * 1024
+local frames: { [string]: { [string]: boolean } } = {}
 
 local function agent_holds(tab: string): boolean
 	local ok, yes = pcall(ui.call_sync, "browser_control.held", { tab = tab })
@@ -173,6 +174,29 @@ function M.download(tab: string, d: any, page: string?): boolean
 		tell("failed", nil, tostring(err))
 	end)
 	return true
+end
+
+function M.frame(tab: string, value: any)
+	if type(value.id) ~= "string" then
+		return
+	end
+	local live = frames[tab] or {}
+	frames[tab] = live
+	live[value.id] = if value.kind == "zeron.frame" then value.reached == true else nil
+end
+
+function M.frames_reset(tab: string)
+	frames[tab] = nil
+end
+
+function M.reached_frames(tab: string): number
+	local count = 0
+	for _, reached in frames[tab] or {} do
+		if reached then
+			count += 1
+		end
+	end
+	return count
 end
 
 function M.failed(tab: string, url: string?, why: string?)

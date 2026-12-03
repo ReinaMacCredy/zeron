@@ -39,6 +39,7 @@ local SCRIPT = require("@app/screens/panel/annotate_script")
 local Builtins = require("@app/screens/plugins/builtins")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
 local PERSON_SCRIPT = require("@app/screens/panel/person_script")
+local FRAME_SCRIPT = require("@app/screens/panel/frame_script")
 local DIAG_SCRIPT = require("@app/screens/panel/diag_script")
 local AgentPage = require("@app/screens/panel/agent_page")
 local Presence = require("@app/screens/panel/browser_presence")
@@ -413,7 +414,7 @@ local function page_for(id: string, profile: string): any
 			messages = true,
 			new_windows = true,
 			inspectable = data.inspectable:peek(),
-			isolated = { PERSON_SCRIPT, DIAG_SCRIPT },
+			isolated = { PERSON_SCRIPT, DIAG_SCRIPT, { source = FRAME_SCRIPT, all_frames = true } },
 		})
 		webs[id] = web
 	end
@@ -1605,6 +1606,10 @@ Page = ui.component(function(props: Props): Node
 			min_h = 0,
 			on_message = function(value: any, _origin: string, main_frame: boolean)
 				heard:set({ value = value, main_frame = main_frame })
+				if not main_frame and type(value) == "table" and (value.kind == "zeron.frame" or value.kind == "zeron.frame_gone") then
+					AgentPage.frame(id, value)
+					return
+				end
 				if main_frame and type(value) == "table" and value.kind == "zeron.person" then
 					pcall(ui.invoke, "browser_control.person", { tab = id })
 					return
@@ -1635,6 +1640,7 @@ Page = ui.component(function(props: Props): Node
 					dismissed:set(false)
 				elseif type(e) == "table" and e.kind == "committed" then
 					committed:set(true)
+					AgentPage.frames_reset(id)
 					Presence.navigated(id)
 				end
 				-- Another page: its picker is gone with the last, so the mode

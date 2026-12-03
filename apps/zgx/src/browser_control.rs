@@ -292,7 +292,7 @@ struct Pane {
     downloads: RefCell<HashMap<TabKey, Vec<Json>>>,
     downloads_dropped: RefCell<HashMap<String, usize>>,
     download_seq: Cell<u64>,
-    grants: RefCell<HashMap<String, ZeronBrowserGrant>>,
+    grants: RefCell<HashMap<String, Vec<String>>>,
     queue: RefCell<VecDeque<(Rpc, ZeronBrowserHostRequest, u64)>>,
     epochs: RefCell<HashMap<String, u64>>,
     busy: Cell<bool>,
@@ -780,13 +780,11 @@ impl Pane {
         let Some(origin) = origin else {
             return Some("it did not come from an http or https page, so it was not saved".into());
         };
-        let granted = self
-            .grants
-            .borrow()
-            .get(&chat)
-            .cloned()
-            .unwrap_or_default()
-            .allows(&origin);
+        let granted = ZeronBrowserGrant {
+            origins: self.grants.borrow().get(&chat).cloned().unwrap_or_default(),
+            ..Default::default()
+        }
+        .allows(&origin);
         if !granted {
             return Some(format!("{ORIGIN_MARK}{origin}"));
         }
@@ -992,7 +990,7 @@ impl Pane {
         self.current(chat, epoch).map_err(plain)?;
         self.grants
             .borrow_mut()
-            .insert(chat.to_owned(), grant.clone());
+            .insert(chat.to_owned(), grant.origins.clone());
         if request.action == Action::Evaluate && !grant.developer {
             return Err(plain(
                 "evaluate needs Settings > Computer > Developer access.",
@@ -1468,6 +1466,14 @@ impl Pane {
             .copied()
             .unwrap_or_default();
         match chosen["phase"].as_str() {
+            Some("saved")
+                if chosen["claimed"] == json!(true)
+                    && !chosen["path"]
+                        .as_str()
+                        .is_some_and(|path| std::path::Path::new(path).exists()) =>
+            {
+                Err("This download was already saved into the workspace; see saved_to in the earlier result, or start it again for another copy.".into())
+            }
             Some("saved") => {
                 if let Some(one) = self
                     .downloads
@@ -1588,6 +1594,10 @@ impl Pane {
             }
             envelope["page"]["url"] = drained["url"].clone();
             envelope["page"]["title"] = drained["title"].clone();
+            if let Some(page) = envelope["page"].as_object_mut() {
+                page.remove("origin");
+                page.remove("needs_card");
+            }
             console = drained["console"].as_array().cloned().unwrap_or_default();
             failed.extend(drained["failed"].as_array().cloned().unwrap_or_default());
             dropped = drained["dropped"].as_u64().unwrap_or_default();

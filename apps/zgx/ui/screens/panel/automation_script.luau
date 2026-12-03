@@ -13,8 +13,14 @@ return [==[
     const diag = globalThis.__zeronDiag;
     const covering = (covers) => covers.every((c) => {
       const [l, t, w, h] = c.__zeronRect;
-      return c.isConnected && [[l + w / 2, t + h / 2], [l + 1, t + 1], [l + w - 1, t + 1], [l + 1, t + h - 1], [l + w - 1, t + h - 1]]
-        .every(([x, y]) => covers.includes(document.elementFromPoint(x, y)));
+      const s = c.isConnected && getComputedStyle(c);
+      return s && s.display !== 'none' && s.visibility === 'visible' && s.opacity === '1' && s.backgroundColor === 'rgb(0, 0, 0)'
+        && [[l + w / 2, t + h / 2], [l + 1, t + 1], [l + w - 1, t + 1], [l + 1, t + h - 1], [l + w - 1, t + h - 1]]
+          .every(([x, y]) => covers.includes(document.elementFromPoint(x, y)));
+    });
+    const inside = (covers, [l, t, w, h]) => covers.some((c) => {
+      const [cl, ct, cw, ch] = c.__zeronRect;
+      return l >= cl && t >= ct && l + w <= cl + cw && t + h <= ct + ch;
     });
     if (request.action === 'unmask') {
       for (const [el, value, priority] of globalThis.__zeronMasked || []) {
@@ -23,7 +29,9 @@ return [==[
       }
       globalThis.__zeronMasked = [];
       const covers = globalThis.__zeronCovers || [];
-      const covered = covers.length ? covering(covers) : undefined;
+      const unreached = globalThis.__zeronUnreached;
+      const covered = unreached ? covering(covers) && unreached().every((r) => inside(covers, r)) : undefined;
+      globalThis.__zeronUnreached = null;
       for (const c of covers) c.remove();
       globalThis.__zeronCovers = [];
       return out({href: location.href, covered});
@@ -90,15 +98,24 @@ return [==[
         if (el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue('-webkit-text-security') !== 'disc') throw new Error('A password field could not be masked; no screenshot was taken.');
       }
       const reached = new Set(docs.map(({doc}) => doc));
+      const unreached = () => {
+        const rects = [];
+        for (const {doc, x, y} of docs) for (const root of roots(doc)) for (const f of root.querySelectorAll('iframe,frame,object,embed')) {
+          let d = null;
+          try { d = f.contentDocument; } catch (_) {}
+          if (d && reached.has(d)) continue;
+          const r = f.getBoundingClientRect();
+          const l = Math.max(0, x + r.left), t = Math.max(0, y + r.top);
+          const w = Math.min(innerWidth, x + r.right) - l, h = Math.min(innerHeight, y + r.bottom) - t;
+          if (w > 0 && h > 0) rects.push([l, t, w, h]);
+        }
+        return rects;
+      };
+      globalThis.__zeronUnreached = unreached;
       const covers = [];
-      for (const {doc, x, y} of docs) for (const root of roots(doc)) for (const f of root.querySelectorAll('iframe,frame,object,embed')) {
-        let d = null;
-        try { d = f.contentDocument; } catch (_) {}
-        if (d && reached.has(d)) continue;
-        const r = f.getBoundingClientRect();
-        const l = Math.max(0, x + r.left - 2), t = Math.max(0, y + r.top - 2);
-        const w = Math.min(innerWidth, x + r.right + 2) - l, h = Math.min(innerHeight, y + r.bottom + 2) - t;
-        if (w <= 0 || h <= 0) continue;
+      for (const [fl, ft, fw, fh] of unreached()) {
+        const l = Math.max(0, fl - 2), t = Math.max(0, ft - 2);
+        const w = Math.min(innerWidth, fl + fw + 2) - l, h = Math.min(innerHeight, ft + fh + 2) - t;
         const c = document.createElement('div');
         c.style.cssText = 'all:initial;display:block;position:fixed;margin:0;padding:0;border:0;box-sizing:border-box;background:#000;z-index:2147483647;pointer-events:auto;'
           + 'left:' + l + 'px;top:' + t + 'px;width:' + w + 'px;height:' + h + 'px;';
@@ -114,7 +131,9 @@ return [==[
         globalThis.__zeronCovers = [];
         throw new Error('A frame from another site could not be covered; no screenshot was taken.');
       }
-      return out({href: location.href, masked: saved.length, covered: covers.length});
+      let frames = 0;
+      for (const {doc} of docs) for (const root of roots(doc)) frames += root.querySelectorAll('iframe,frame').length;
+      return out({href: location.href, masked: saved.length, covered: covers.length, frames});
     }
     const previous = globalThis.__zeronAutomation;
     if (request.action === 'state') {
@@ -249,11 +268,12 @@ return [==[
         return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
       }
       target.focus?.();
-      const now = target.ownerDocument.activeElement;
-      if (payment(now)) return refusePayment();
-      if (sensitive(now) && !(request.sign_in || []).includes(now.ownerDocument.location.origin)) {
-        const loc = now.ownerDocument.location;
-        return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
+      for (const now of [target, target.ownerDocument.activeElement]) {
+        if (payment(now)) return refusePayment();
+        if (sensitive(now) && !(request.sign_in || []).includes(now.ownerDocument.location.origin)) {
+          const loc = now.ownerDocument.location;
+          return out({needs: {kind: 'sign_in', origin: loc.origin, url: loc.href}});
+        }
       }
       const named = {Enter: 13, Tab: 9, Escape: 27, Backspace: 8, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46};
       const keyCode = named[key] ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);

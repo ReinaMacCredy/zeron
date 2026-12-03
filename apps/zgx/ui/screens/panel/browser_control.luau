@@ -124,6 +124,12 @@ local function handle(m: any)
 					answer(seq, { before = href(masked), after = href(masked) })
 					return
 				end
+				if AgentPage.reached_frames(m.tab) > (tonumber(masked.frames) or 0) then
+					run(m.unmask, function()
+						answer(seq, { error = "The page has a frame the screenshot cannot find to cover (inside a closed shadow root); no screenshot was taken." })
+					end)
+					return
+				end
 				ui.after(50, function()
 					local ok, promise = pcall(function(): any
 						return web:snapshot_png()
