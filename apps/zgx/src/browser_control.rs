@@ -109,7 +109,7 @@ impl Action {
     fn while_dialog(self) -> bool {
         matches!(
             self,
-            Self::Dialog | Self::Screenshot | Self::Close | Self::Diagnostics | Self::Download
+            Self::Dialog | Self::Close | Self::Diagnostics | Self::Download
         )
     }
 
@@ -1168,6 +1168,7 @@ impl Pane {
             json!({ "op": "page", "chat": chat, "tab": tab_id, "request": body.to_string(), "presence": presence })
         };
         let result = match request.action {
+            Action::Diagnostics if dialog.is_some() => Ok(json!({ "effect": "none" })),
             Action::Navigate => {
                 let target = request.url.as_deref().unwrap_or_default();
                 let origin = web_origin(target)
