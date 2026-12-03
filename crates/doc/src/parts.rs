@@ -1185,7 +1185,15 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
     if tool == "computer_zeron_browser" {
         if let Some(url) = kept.get_mut("url") {
             let bare = url.as_str().unwrap_or_default();
-            let bare = bare.split(['?', '#']).next().unwrap_or_default().to_owned();
+            let bare = bare.split(['?', '#']).next().unwrap_or_default();
+            let bare = match bare.split_once("://") {
+                Some((scheme, rest)) => {
+                    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+                    let host = authority.rsplit('@').next().unwrap_or_default();
+                    format!("{scheme}://{host}{path}")
+                }
+                None => bare.to_owned(),
+            };
             *url = serde_json::Value::from(bare);
         }
         if let Some(dy) = input.get("delta_y").and_then(|d| d.as_f64()) {
@@ -2739,7 +2747,7 @@ mod tests {
             tool: "computer_zeron_browser".into(),
             input: Some(serde_json::json!({
                 "action": "type", "label": "Password", "text": "hunter2",
-                "control_token": "tok", "url": "http://x.test/a?pw=hunter2#f", "script": "x"
+                "control_token": "tok", "url": "http://me:hunter2@x.test/a?pw=hunter2#f", "script": "x"
             })),
         });
         let ToolCall::Mcp { input, .. } = browser else {
