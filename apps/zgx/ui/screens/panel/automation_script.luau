@@ -17,7 +17,7 @@ return [==[
         if (value) el.style.setProperty('-webkit-text-security', value, priority);
       }
       globalThis.__zeronMasked = [];
-      return out({href: location.href});
+      if (!web || !allowed(document)) return out({href: location.href});
     }
     if (request.action === 'drain') {
       if (!allowed(document)) return out({ungranted: web ? location.origin : location.protocol});
@@ -69,7 +69,7 @@ return [==[
       return /card.?(num|no\b|number)|cc.?(num|no\b|number|csc|cvv|exp)|(credit|debit).?card|\b(cvc|cvv|cvv2|cvn|csc)\b|security.?code|card.?(code|verif|holder)|expir|exp.?(date|month|year)|\bmm\s*\/\s*yy|valid.?(thru|through)|kartennummer|num[eé]ro.?de.?(la.?)?carte|n[uú]mero.?de.?(la.?)?tarjeta|n[uú]mero.?do.?cart[aã]o|s[oố].?th[eẻ]/i.test(words);
     };
     const refusePayment = () => out({error: 'This is a payment field; the agent stops here. Ask the person to enter payment details themselves.', blocked_origin: el.ownerDocument.location.origin});
-    if (request.action === 'mask') {
+    const unreadable = () => {
       const reached = new Set(docs.map(({doc}) => doc));
       let frames = 0, unreached = 0;
       for (const {doc} of docs) for (const root of roots(doc)) for (const f of root.querySelectorAll('iframe,frame,object,embed')) {
@@ -78,7 +78,16 @@ return [==[
         try { d = f.contentDocument; } catch (_) {}
         if (!d || !reached.has(d)) unreached++;
       }
-      if (unreached || (frames && globalThis.__zeronRestored)) throw new Error("This page has a frame the screenshot cannot read (another site's frame, an object or embed, or a page restored from history), so no screenshot was taken; use state instead.");
+      return {frames, unreached};
+    };
+    if (request.action === 'unmask') {
+      const {frames, unreached} = unreadable();
+      return out({href: location.href, frames, clean: !unreached && !globalThis.__zeronRestored});
+    }
+    if (request.action === 'mask') {
+      if (globalThis.__zeronRestored) throw new Error("This page was restored from history, so its frames cannot be counted and no screenshot was taken; reload it first, or use state instead.");
+      const {frames, unreached} = unreadable();
+      if (unreached) throw new Error("This page has a frame the screenshot cannot read (another site's frame, an object or embed), so no screenshot was taken; use state instead.");
       const saved = [];
       for (const {doc} of docs) for (const root of roots(doc)) for (const el of root.querySelectorAll('input')) {
         if (!sensitive(el)) continue;

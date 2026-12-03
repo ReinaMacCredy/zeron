@@ -138,6 +138,8 @@ local function handle(m: any)
 						run(m.unmask, function(after: any?, err2: string?)
 							if failed or not after then
 								answer(seq, { error = failed or err2 })
+							elseif after.clean ~= true or AgentPage.reached_frames(m.tab) > (tonumber(after.frames) or 0) then
+								answer(seq, { error = "A frame the screenshot cannot read appeared while it was taken; no image was sent. Use state instead." })
 							else
 								answer(seq, { png = png or "", before = href(masked), after = href(after) })
 							end
