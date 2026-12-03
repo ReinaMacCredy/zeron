@@ -16,7 +16,7 @@
 use std::{
     backtrace::Backtrace,
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -120,6 +120,7 @@ pub(crate) fn maybe_spawn_startup_upload(
 }
 
 static ANSWERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static WATCHED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static PENDING_UPLOAD: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
 
 fn upload_if_allowed(data_dir: &Path) {
@@ -159,14 +160,23 @@ fn uploads_allowed(data_dir: &Path) -> bool {
         zeron_proto::error_reports::clear_spool(data_dir);
         return false;
     }
-    !hosts.is_empty() && hosts.keys().all(|host| answered.contains(host))
+    let watched = crate::lock(&WATCHED);
+    !hosts.is_empty()
+        && hosts
+            .keys()
+            .chain(watched.iter())
+            .all(|host| answered.contains(host) && hosts.contains_key(host))
+}
+
+pub(crate) fn watch_hosts(devices: &HashSet<String>) {
+    *crate::lock(&WATCHED) = devices.iter().cloned().collect();
 }
 
 pub(crate) fn learn_host(data_dir: &Path, device_id: &str, on: bool) {
     {
         let mut answered = crate::lock(&ANSWERED);
-        if !answered.iter().any(|host| host == device_id) {
-            answered.push(device_id.to_owned());
+        if !on {
+            zeron_proto::error_reports::clear_spool(data_dir);
         }
         let mut hosts = host_settings(data_dir);
         if hosts.get(device_id) != Some(&on) {
@@ -180,7 +190,11 @@ pub(crate) fn learn_host(data_dir: &Path, device_id: &str, on: bool) {
                 || std::fs::rename(&tmp, cache_path(data_dir)).is_err()
             {
                 let _ = std::fs::remove_file(&tmp);
+                return;
             }
+        }
+        if !answered.iter().any(|host| host == device_id) {
+            answered.push(device_id.to_owned());
         }
     }
     upload_if_allowed(data_dir);
@@ -506,7 +520,13 @@ mod tests {
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
+        watch_hosts(&HashSet::from(["mac".to_owned(), "mini".to_owned()]));
         learn_host(dir.path(), "mac", true);
+        drain_spool_async(&crash_dir, &edge_base, None).await;
+        assert!(has_spooled_json(&crash_dir));
+        assert_eq!(posts.load(Ordering::SeqCst), 0);
+
+        watch_hosts(&HashSet::from(["mac".to_owned()]));
         drain_spool_async(&crash_dir, &edge_base, None).await;
         assert!(!has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 1);

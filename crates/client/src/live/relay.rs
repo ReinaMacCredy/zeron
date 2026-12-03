@@ -504,6 +504,7 @@ impl Relay {
     /// Each execution host's own sessions (the background work rows name,
     /// which never reaches the registry).
     pub(crate) fn reconcile_hosts(&self, inner: &Arc<ClientInner>, devices: HashSet<String>) {
+        crate::crash::watch_hosts(&devices);
         let mut watches = lock(&self.host_sessions);
         watches.retain(|device, token| {
             let keep = devices.contains(device);
