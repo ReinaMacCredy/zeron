@@ -143,7 +143,7 @@ local function handle(m: any)
 			if browser and browser.close and tab then
 				browser.close(tab)
 			end
-			state.close(key, m.tab)
+			state.close(key, m.tab, key ~= state.key(m.chat))
 			answer(seq, { value = "{}" })
 		elseif m.op == "dialog" then
 			if AgentPage.answer(m.tab, m.accept == true, if type(m.text) == "string" then m.text else nil) then

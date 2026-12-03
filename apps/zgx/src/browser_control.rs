@@ -1558,7 +1558,14 @@ impl Pane {
         };
         let listed: Vec<Json> = list
             .iter()
-            .map(|one| json!({ "download_id": one["id"], "name": one["name"], "phase": one["phase"] }))
+            .map(|one| {
+                let name = if one["phase"] == "needs_origin" {
+                    Json::Null
+                } else {
+                    one["name"].clone()
+                };
+                json!({ "download_id": one["id"], "name": name, "phase": one["phase"] })
+            })
             .collect();
         let dropped = self
             .downloads_dropped
