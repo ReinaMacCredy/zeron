@@ -90,7 +90,7 @@ return [==[
       if (unreached) throw new Error("This page has a frame the screenshot cannot read (another site's frame, an object or embed), so no screenshot was taken; use state instead.");
       const saved = [];
       for (const {doc} of docs) for (const root of roots(doc)) for (const el of root.querySelectorAll('input')) {
-        if (!sensitive(el)) continue;
+        if (!sensitive(el) && !payment(el)) continue;
         saved.push([el, el.style.getPropertyValue('-webkit-text-security'), el.style.getPropertyPriority('-webkit-text-security')]);
         el.style.setProperty('-webkit-text-security', 'disc', 'important');
       }
@@ -124,7 +124,7 @@ return [==[
             if (!visible(el)) continue;
             const label = labelOf(el);
             const tag = el.tagName.toLowerCase();
-            const value = sensitive(el) ? (el.value ? '[redacted]' : '') : (el.isContentEditable && tag === 'body' ? String(el.innerText || '').slice(0, 500) : String(el.value ?? '').slice(0, 500));
+            const value = sensitive(el) || payment(el) ? (el.value ? '[redacted]' : '') : (el.isContentEditable && tag === 'body' ? String(el.innerText || '').slice(0, 500) : String(el.value ?? '').slice(0, 500));
             if (find && !(label + ' ' + value + ' ' + tag).toLowerCase().includes(find)) continue;
             const ref = token.slice(0, 8) + ':' + rows.length;
             elements.set(ref, el);
