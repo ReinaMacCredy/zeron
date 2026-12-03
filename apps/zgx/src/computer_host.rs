@@ -86,7 +86,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 }
 
 fn driver_binary() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("ZERON_ZGX_CUA_DRIVER") {
+    if let Some(path) = crate::dev::smoke_switch("ZERON_ZGX_CUA_DRIVER") {
         return Some(path.into());
     }
     let exe = std::env::current_exe().ok()?;
@@ -287,8 +287,20 @@ pub fn after_quit() {
     let disposing = desktop.driver.dispose();
     match runtime().block_on(async { tokio::time::timeout(RETIRE_BUDGET, disposing).await }) {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => eprintln!("zeron-zgx: computer host retirement failed: {error}"),
-        Err(_) => eprintln!("zeron-zgx: computer host retirement timed out"),
+        Ok(Err(error)) => {
+            eprintln!("zeron-zgx: computer host retirement failed: {error}");
+            release_after_failed_retire();
+        }
+        Err(_) => {
+            eprintln!("zeron-zgx: computer host retirement timed out");
+            release_after_failed_retire();
+        }
     }
     desktop.monitor.dispose();
+}
+
+fn release_after_failed_retire() {
+    if let Err(error) = release_held_input::release_held_input() {
+        eprintln!("zeron-zgx: releasing held input after quit failed: {error}");
+    }
 }
