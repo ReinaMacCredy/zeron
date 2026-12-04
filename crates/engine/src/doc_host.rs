@@ -2237,6 +2237,24 @@ impl DocHost {
         }
     }
 
+    pub fn transcript_entries(&self, doc_id: &str) -> Option<Vec<zeron_doc::SessionMessageEntry>> {
+        let live = lock(&self.inner.handles).get(doc_id).cloned();
+        let entries = match live {
+            Some(handle) => handle.doc().read_entries_whole().ok()?,
+            None => zeron_doc::SessionDoc::from_doc(self.inner.store.peek_doc(doc_id).ok()??)
+                .read_entries_whole()
+                .ok()?,
+        };
+        Some(zeron_doc::join_continuation_entries(entries))
+    }
+
+    pub fn subagent_doc_ids(&self) -> Vec<String> {
+        self.inner
+            .store
+            .doc_ids_containing("--sub--")
+            .unwrap_or_default()
+    }
+
     /// Explicit viewport navigation; automatic watch retries and MCP reads use
     /// `open` instead. The sequence also orders focuses in the same millisecond.
     pub fn focus_chat(&self, chat_id: &str) -> Result<(), EngineError> {

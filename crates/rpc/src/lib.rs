@@ -206,6 +206,7 @@ pub mod methods {
     /// Compact joined transcript count, last role and bounded prose preview. `{chatId}`.
     pub const GET_THREAD_SUMMARY: &str = "GetThreadSummary";
     pub const SEARCH_THREADS: &str = "SearchThreads";
+    pub const READ_SUBAGENT_TRANSCRIPT: &str = "ReadSubagentTranscript";
     /// `{chatIds}` (at most 256) → `{<chatId>: SessionStats}` for the chats
     /// whose document has recorded stats. Opens each existing chat's
     /// document locally, but no sync room; unknown ids are skipped.
@@ -1286,6 +1287,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::PREVIEW_ROUTES
             | methods::PUBLISH_HTML_RENDER
             | methods::READ_TERMINAL
+            | methods::READ_SUBAGENT_TRANSCRIPT
             | methods::READ_TOOL_OUTPUT
             | methods::READ_WORKSPACE_PAGE
             | methods::REPORT_PROGRESS

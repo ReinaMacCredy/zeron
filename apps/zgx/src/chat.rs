@@ -8761,7 +8761,7 @@ fn zeron_tool(call: &Json) -> Option<&str> {
     }
 }
 
-const SAID_TOOLS: &[&str] = &["plan", "read_thread", "send_message_to_thread", "task_cancel", "cancel_task", "task_status", "report_progress"];
+const SAID_TOOLS: &[&str] = &["plan", "read_thread", "search_threads", "send_message_to_thread", "task_cancel", "cancel_task", "task_status", "report_progress"];
 
 type MarkedStep = Option<(String, String)>;
 
@@ -8792,6 +8792,7 @@ fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
             _ => ("Read the plan", None, None),
         },
         "read_thread" => ("Read thread", title("threadId"), None),
+        "search_threads" => ("Searched threads", arg("terms").map(str::to_owned), None),
         "send_message_to_thread" => ("Messaged thread", title("threadId"), None),
         "task_cancel" | "cancel_task" => ("Stopped task", title("taskId").or_else(|| title("task")), None),
         "report_progress" => ("Reported", arg("note").map(str::to_owned), None),
@@ -12159,7 +12160,8 @@ mod tests {
         }
         CHATS.with(|c| c.chats.borrow_mut().remove("th-said"));
         assert!(row(zeron("plan", json!({ "action": "step" }))).field("plan").is_none(), "only a write holds the plan card");
-        for (tool, verb) in [("read_thread", "Read thread"), ("send_message_to_thread", "Messaged thread"), ("task_cancel", "Stopped task"), ("cancel_task", "Stopped task"), ("task_status", "Checked task")] {
+        assert_eq!(f(&row(zeron("search_threads", json!({ "terms": "tCL, CL16" }))), "target"), "tCL, CL16");
+        for (tool, verb) in [("read_thread", "Read thread"), ("search_threads", "Searched threads"), ("send_message_to_thread", "Messaged thread"), ("task_cancel", "Stopped task"), ("cancel_task", "Stopped task"), ("task_status", "Checked task")] {
             let said = row(call("t", json!({ "kind": "mcp", "server": "zeron", "tool": tool })));
             assert_eq!((f(&said, "verb"), f(&said, "target")), (verb.into(), String::new()), "{tool}");
         }

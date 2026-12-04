@@ -47,6 +47,7 @@ libc.workspace = true
 gethostname.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 sha2.workspace = true
+icu_normalizer.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.

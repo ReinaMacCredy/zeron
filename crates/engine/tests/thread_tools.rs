@@ -1297,10 +1297,12 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
 #[tokio::test]
 async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
     let rig = rig(Duration::from_millis(1));
-    rig.core
-        .workspace
-        .create_chat("peer", Some("space-tt"), None, None, None)
-        .expect("peer chat");
+    for chat in ["peer", "busy"] {
+        rig.core
+            .workspace
+            .create_chat(chat, Some("space-tt"), None, None, None)
+            .expect("a chat");
+    }
     let say = |chat: &str, id: &str, role: MessageRole, text: &str| {
         rig.core
             .doc_host
@@ -1339,12 +1341,26 @@ async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
     );
     say("lead", "l3", MessageRole::System, "TestMem5 note");
     say("peer", "p1", MessageRole::Assistant, "TESTMEM5 passed.");
+    say(
+        "peer",
+        "p2",
+        MessageRole::User,
+        &format!("{} Tìm lại thread cũ", "e\u{302}\u{301}".repeat(100)),
+    );
+    say("busy", "b1", MessageRole::User, "Run testmem5 again.");
+    say("busy", "b2", MessageRole::Assistant, "TestMem5 is running.");
+    say(
+        "lead--sub--toolu_1",
+        "s1",
+        MessageRole::Assistant,
+        "Only the subagent saw the zebra.",
+    );
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     let found = client
         .call(
             zeron_rpc::methods::SEARCH_THREADS,
             serde_json::json!({
-                "chatIds": ["peer", "lead", "missing"],
+                "chatIds": ["peer", "busy", "lead", "missing"],
                 "terms": ["testmem5", "tCL", "absent"],
                 "limit": 5,
                 "hits": 3,
@@ -1352,7 +1368,7 @@ async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
         )
         .await
         .unwrap();
-    assert_eq!(found["matchedThreads"], 2);
+    assert_eq!(found["matchedThreads"], 3);
     assert_eq!(found["threads"][0]["chatId"], "lead");
     assert_eq!(
         found["threads"][0]["matched"],
@@ -1371,11 +1387,49 @@ async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
         snippet.starts_with("…a a") && snippet.contains("tCL 18 holds.") && snippet.ends_with("b…"),
         "{snippet}"
     );
-    assert_eq!(found["threads"][1]["chatId"], "peer");
+    assert_eq!(found["threads"][1]["chatId"], "busy");
+    assert_eq!(found["threads"][1]["hitCount"], 2);
+    assert_eq!(found["threads"][2]["chatId"], "peer");
     assert_eq!(
-        found["threads"][1]["matched"],
+        found["threads"][2]["matched"],
         serde_json::json!(["testmem5"])
     );
+
+    let search = |terms: &'static str, subagents: bool| {
+        client.call(
+            zeron_rpc::methods::SEARCH_THREADS,
+            serde_json::json!({
+                "chatIds": ["peer", "lead"], "terms": [terms], "limit": 5, "hits": 3,
+                "subagents": subagents,
+            }),
+        )
+    };
+    let folded = search("tim lai", false).await.unwrap();
+    assert_eq!(folded["threads"][0]["chatId"], "peer");
+    let snippet = folded["threads"][0]["hits"][0]["snippet"].as_str().unwrap();
+    assert!(snippet.ends_with("Tìm lại thread cũ"), "{snippet}");
+
+    assert_eq!(search("zebra", false).await.unwrap()["matchedThreads"], 0);
+    let nested = search("ZEBRA", true).await.unwrap();
+    assert_eq!(
+        nested["threads"][0]["hits"],
+        serde_json::json!([{
+            "entryId": "s1", "subagent": "toolu_1", "role": "assistant", "createdAt": 7,
+            "snippet": "Only the subagent saw the zebra."
+        }])
+    );
+    let read = |chat: &'static str, subagent: &'static str| {
+        client.call(
+            zeron_rpc::methods::READ_SUBAGENT_TRANSCRIPT,
+            serde_json::json!({ "chatId": chat, "subagent": subagent }),
+        )
+    };
+    let transcript = read("lead", "toolu_1").await.unwrap();
+    assert_eq!(transcript["entries"][0]["id"], "s1");
+    assert_eq!(transcript["entries"][0]["parts"][0]["kind"], "text");
+    for (chat, subagent) in [("lead", "nope"), ("missing", "toolu_1"), ("lead", "a/b")] {
+        assert!(read(chat, subagent).await.is_err(), "{chat} {subagent}");
+    }
 }
 
 fn delegate(task: &str) -> zeron_engine::doc_host::DelegateTaskParams {

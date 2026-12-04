@@ -311,7 +311,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "read_thread",
-            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones; `around` set to an entry id (a search_threads hit's `entryId`) reads the `limit` entries centred on it instead. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
+            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones; `around` set to an entry id (a search_threads hit's `entryId`) reads the `limit` entries centred on it instead. `subagent` (a search_threads hit's `subagent`) reads that subagent's own transcript in the thread, with the same paging. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -319,6 +319,7 @@ fn thread_tool_list() -> Value {
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     "before": { "type": "string" },
                     "around": { "type": "string" },
+                    "subagent": { "type": "string" },
                     "includeReasoning": { "type": "boolean" },
                     "includeTools": { "type": "boolean" },
                     "includeToolDetail": { "type": "boolean" },
@@ -331,7 +332,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "search_threads",
-            "description": "Find threads on this device by what was said in them: every thread whose title or transcript prose (the person's and the assistant's text, not thinking or tool calls) contains any of `terms`, each a word or phrase matched as written, ignoring case. There is no meaning-based matching, so pass several spellings, synonyms and names the conversation would have used. Threads matching the most terms come first, then the most recently updated (default 10, max 50); `matchedThreads` counts them all. Each has `matched` (the terms found), `hitCount` and up to 3 `hits`, each with `entryId`, `role`, `createdAt` and a `snippet`: read around one with read_thread's `around`. Archived threads are searched too unless `includeArchived` is false; this chat is not. `threadId` searches that one thread alone, this chat allowed, and `limit` then bounds its hits.",
+            "description": "Find threads on this device by what was said in them: every thread whose title or transcript prose (the person's and the assistant's text, not thinking or tool calls) contains any of `terms`, each a word or phrase matched as written, ignoring case and accents (`tim lai` finds `tìm lại`). There is no meaning-based matching, so pass several spellings, synonyms and names the conversation would have used. Threads matching the most terms come first, then those with the most matching messages, then the most recently updated (default 10, max 50); `matchedThreads` counts them all. Each has `matched` (the terms found), `hitCount` and up to 3 `hits`, each with `entryId`, `role`, `createdAt` and a `snippet`: read around one with read_thread's `around`. `includeSubagents` also searches what each thread's subagents wrote; such a hit carries `subagent`, to pass to read_thread with its `entryId`. Archived threads are searched too unless `includeArchived` is false; this chat is not. `threadId` searches that one thread alone, this chat allowed, and `limit` then bounds its hits.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -339,6 +340,7 @@ fn thread_tool_list() -> Value {
                     "threadId": { "type": "string" },
                     "spaceId": { "type": "string", "description": "A project id from list_projects." },
                     "includeArchived": { "type": "boolean" },
+                    "includeSubagents": { "type": "boolean" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
                 },
                 "required": ["terms"],
@@ -1386,11 +1388,16 @@ impl ThreadTools {
     pub async fn read_thread(&self, args: &Value) -> Result<Value, String> {
         let thread_id = Self::thread_id(args)?;
         self.open_peer(thread_id).await?;
+        let subagent = args["subagent"].as_str();
         if let Some(tool_id) = args["toolOutput"].as_str() {
+            let doc = match subagent {
+                Some(subagent) => format!("{thread_id}--sub--{subagent}"),
+                None => thread_id.to_owned(),
+            };
             let mut chunk = self
                 .call_engine(
                     methods::READ_TOOL_OUTPUT,
-                    json!({ "chatId": thread_id, "toolId": tool_id, "offset": args["offset"].as_u64().unwrap_or(0) }),
+                    json!({ "chatId": doc, "toolId": tool_id, "offset": args["offset"].as_u64().unwrap_or(0) }),
                 )
                 .await?;
             chunk["threadId"] = json!(thread_id);
@@ -1402,7 +1409,18 @@ impl ThreadTools {
             .map(|n| n as usize)
             .unwrap_or(DEFAULT_TAIL)
             .clamp(1, MAX_TAIL);
-        let entries = self.entries_of(thread_id).await?;
+        let entries = match subagent {
+            Some(subagent) => self
+                .call_engine(
+                    methods::READ_SUBAGENT_TRANSCRIPT,
+                    json!({ "chatId": thread_id, "subagent": subagent }),
+                )
+                .await?["entries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            None => self.entries_of(thread_id).await?,
+        };
         let at = |id: &str| {
             entries
                 .iter()
@@ -1426,7 +1444,7 @@ impl ThreadTools {
         let reasoning = args["includeReasoning"].as_bool().unwrap_or(false);
         let tools = args["includeTools"].as_bool().unwrap_or(true);
         let detail = args["includeToolDetail"].as_bool().unwrap_or(false);
-        Ok(json!({
+        let mut page = json!({
             "threadId": thread_id,
             "entries": entries[start..end]
                 .iter()
@@ -1434,7 +1452,11 @@ impl ThreadTools {
                 .collect::<Vec<_>>(),
             "before": (start > 0).then(|| entries[start]["id"].clone()),
             "pendingInput": pending_input(&entries, None),
-        }))
+        });
+        if let Some(subagent) = subagent {
+            page["subagent"] = json!(subagent);
+        }
+        Ok(page)
     }
 
     pub async fn search_threads(&self, args: &Value) -> Result<Value, String> {
@@ -1490,6 +1512,7 @@ impl ThreadTools {
                     "terms": terms,
                     "limit": if one { 1 } else { limit },
                     "hits": if one { limit } else { SEARCH_HITS },
+                    "subagents": args["includeSubagents"].as_bool().unwrap_or(false),
                 }),
             )
             .await?;
@@ -1506,7 +1529,7 @@ impl ThreadTools {
                     .into_iter()
                     .flatten()
                     .map(|hit| {
-                        json!({
+                        let mut out = json!({
                             "entryId": hit["entryId"],
                             "role": hit["role"],
                             "createdAt": hit["createdAt"]
@@ -1514,7 +1537,11 @@ impl ThreadTools {
                                 .and_then(DateTime::from_timestamp_millis)
                                 .map(stamp),
                             "snippet": hit["snippet"],
-                        })
+                        });
+                        if hit["subagent"].is_string() {
+                            out["subagent"] = hit["subagent"].clone();
+                        }
+                        out
                     })
                     .collect();
                 Some(json!({
@@ -5501,6 +5528,7 @@ mod tests {
                 }
                 methods::CREATE_THREAD
                 | methods::SEARCH_THREADS
+                | methods::READ_SUBAGENT_TRANSCRIPT
                 | methods::SEND_THREAD_MESSAGE
                 | methods::SET_THREAD_WATCHES
                 | methods::TAKE_THREAD_MESSAGES
@@ -5518,11 +5546,12 @@ mod tests {
                         methods::SEARCH_THREADS => json!({
                             "threads": [{
                                 "chatId": params["chatIds"][0], "matched": params["terms"], "hitCount": 4,
-                                "hits": [{ "entryId": "m2", "role": "assistant", "createdAt": 1, "snippet": "line 2" }],
+                                "hits": [{ "entryId": "m2", "subagent": "toolu_1", "role": "assistant", "createdAt": 1, "snippet": "line 2" }],
                             }],
                             "matchedThreads": 2,
                             "searched": params["chatIds"].as_array().unwrap().len(),
                         }),
+                        methods::READ_SUBAGENT_TRANSCRIPT => json!({ "entries": self.entries }),
                         methods::QUEUE_COMMAND => json!({ "commandId": "cmd-1" }),
                         methods::MUTATE if params["op"] == "planSteps" => json!({
                             "ok": true, "chat": self.chats[0], "steps": self.task_steps,
@@ -6404,6 +6433,19 @@ mod tests {
             assert_eq!(read, ids, "{around}");
             assert_eq!(page["before"], before, "{around}");
         }
+        let nested = rig
+            .tools
+            .read_thread(
+                &json!({ "threadId": "b", "subagent": "toolu_1", "around": "m2", "limit": 1 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nested["subagent"], "toolu_1");
+        assert_eq!(nested["entries"][0]["id"], "m2");
+        assert_eq!(
+            logged(&rig.calls, methods::READ_SUBAGENT_TRANSCRIPT),
+            vec![json!({ "chatId": "b", "subagent": "toolu_1" })]
+        );
         // Defaults stay off the wire: no null fromChatId, no "complete"
         // status, and the stamp reads as a date rather than epoch ms.
         assert_eq!(
@@ -9338,7 +9380,7 @@ mod tests {
                     "id": "b", "title": "Thread b", "spaceId": "s1", "archived": false,
                     "updatedAt": "2026-09-18T10:00:00Z", "matched": ["Line 2"], "hitCount": 4,
                     "hits": [{
-                        "entryId": "m2", "role": "assistant",
+                        "entryId": "m2", "role": "assistant", "subagent": "toolu_1",
                         "createdAt": "1970-01-01T00:00:00Z", "snippet": "line 2"
                     }],
                 }],
@@ -9347,7 +9389,7 @@ mod tests {
             })
         );
         rig.tools
-            .search_threads(&json!({ "terms": ["x"], "spaceId": "s1", "includeArchived": false }))
+            .search_threads(&json!({ "terms": ["x"], "spaceId": "s1", "includeArchived": false, "includeSubagents": true }))
             .await
             .unwrap();
         rig.tools
@@ -9357,9 +9399,9 @@ mod tests {
         assert_eq!(
             logged(&rig.calls, methods::SEARCH_THREADS),
             vec![
-                json!({ "chatIds": ["b", "c", "d", "e", "new-1"], "terms": ["Line 2"], "limit": 10, "hits": 3 }),
-                json!({ "chatIds": ["b", "e", "new-1"], "terms": ["x"], "limit": 10, "hits": 3 }),
-                json!({ "chatIds": ["a"], "terms": ["x"], "limit": 1, "hits": 7 }),
+                json!({ "chatIds": ["b", "c", "d", "e", "new-1"], "terms": ["Line 2"], "limit": 10, "hits": 3, "subagents": false }),
+                json!({ "chatIds": ["b", "e", "new-1"], "terms": ["x"], "limit": 10, "hits": 3, "subagents": true }),
+                json!({ "chatIds": ["a"], "terms": ["x"], "limit": 1, "hits": 7, "subagents": false }),
             ]
         );
         for (args, expected) in [

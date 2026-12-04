@@ -120,6 +120,13 @@ struct ChatParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SubagentTranscriptParams {
+    chat_id: String,
+    subagent: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ChatsParams {
     chat_ids: Vec<String>,
 }
@@ -6265,17 +6272,36 @@ impl EngineRpc {
                 let found = tokio::task::spawn_blocking(move || {
                     let threads: Vec<(String, Option<String>)> = p
                         .chat_ids
-                        .into_iter()
+                        .iter()
                         .filter_map(|id| {
-                            let title = workspace.chat(&id).ok().flatten()?.title;
-                            Some((id, title))
+                            let title = workspace.chat(id).ok().flatten()?.title;
+                            Some((id.clone(), title))
                         })
                         .collect();
-                    crate::thread_search::search(&host, &threads, &p.terms, p.limit, p.hits)
+                    crate::thread_search::search(&host, &threads, &p)
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&found)
+            }
+            methods::READ_SUBAGENT_TRANSCRIPT => {
+                let p: SubagentTranscriptParams = parse_params(params)?;
+                let named = !p.subagent.is_empty()
+                    && p.subagent.len() <= 128
+                    && p.subagent
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                if !named || !matches!(self.workspace.chat(&p.chat_id), Ok(Some(_))) {
+                    return Err(RpcError::BadParams("no such subagent".into()));
+                }
+                let host = self.doc_host.clone();
+                let entries = tokio::task::spawn_blocking(move || {
+                    host.transcript_entries(&format!("{}--sub--{}", p.chat_id, p.subagent))
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .ok_or_else(|| RpcError::BadParams("no such subagent".into()))?;
+                RpcReply::value(&serde_json::json!({ "entries": entries }))
             }
             methods::GET_SESSION_STATS => {
                 let p: ChatsParams = parse_params(params)?;

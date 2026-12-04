@@ -939,6 +939,19 @@ impl DocsStore {
         store_blocking(|| self.load_snapshot_with_cursor_blocking(doc_id))
     }
 
+    pub fn doc_ids_containing(&self, needle: &str) -> Result<Vec<String>, StoreError> {
+        store_blocking(|| {
+            let conn = self.snap_conn();
+            let mut query = conn.prepare_cached(
+                "SELECT doc_id FROM snapshots WHERE instr(doc_id, ?1) > 0 ORDER BY doc_id",
+            )?;
+            let ids = query
+                .query_map(params![needle], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })
+    }
+
     pub fn peek_doc(&self, doc_id: &str) -> Result<Option<loro::LoroDoc>, StoreError> {
         store_blocking(|| {
             let mut conn = self.snap_conn();

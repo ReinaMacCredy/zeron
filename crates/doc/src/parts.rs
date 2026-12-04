@@ -1109,7 +1109,7 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 /// to (see [`zeron_proto::delegation::badge`]: titles, agents and recipients,
 /// never a prompt or a message).
 /// Drops: WriteFile content, EditFile old/new strings, WebFetch prompt, Mcp/Unknown input
-/// (but `respond_to_input`, a `tasks` plan call, `delegate_task`, `plan` and the thread and task tools keep the short ids [`zeron_badge`] lists,
+/// (but `respond_to_input`, a `tasks` plan call, `delegate_task`, `plan` and the thread and task tools keep the short ids [`zeron_badge`] lists, a search its terms,
 /// and `ExitPlanMode` keeps its plan).
 /// Full inputs remain only in the host's local run journal. Idempotent.
 pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
@@ -1174,6 +1174,8 @@ fn browser_badge(input: &serde_json::Map<String, serde_json::Value>) -> Option<s
     (!kept.is_empty()).then_some(serde_json::Value::Object(kept))
 }
 
+const SEARCH_TERMS_CHARS: usize = 120;
+
 fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
     let (tool, input) = match call {
         ToolCall::Mcp {
@@ -1197,7 +1199,7 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         }
         "delegate_task" => &["title", "stepId"],
         "plan" => &["action", "stepId", "state"],
-        "read_thread" | "send_message_to_thread" => &["threadId"],
+        "read_thread" | "send_message_to_thread" | "search_threads" => &["threadId"],
         "task_cancel" => &["taskId"],
         "task_status" => &["taskId", "task"],
         "cancel_task" => &["task"],
@@ -1211,6 +1213,24 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
             (!value.is_empty()).then(|| ((*key).to_owned(), serde_json::Value::from(value)))
         })
         .collect();
+    if tool == "search_threads" {
+        let joined = match input.get("terms") {
+            Some(serde_json::Value::Array(terms)) => terms
+                .iter()
+                .filter_map(|term| term.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            Some(serde_json::Value::String(kept)) => kept.clone(),
+            _ => String::new(),
+        };
+        if !joined.is_empty() {
+            let mut shown: String = joined.chars().take(SEARCH_TERMS_CHARS).collect();
+            if shown.len() < joined.len() {
+                shown.push('…');
+            }
+            kept.insert("terms".to_owned(), serde_json::Value::from(shown));
+        }
+    }
     if tool == "plan" {
         let steps = input
             .get("steps")
@@ -1928,6 +1948,11 @@ mod tests {
                 "read_thread",
                 serde_json::json!({ "threadId": "th1", "limit": 50 }),
                 serde_json::json!({ "threadId": "th1" }),
+            ),
+            (
+                "search_threads",
+                serde_json::json!({ "terms": ["tCL", "x".repeat(200)], "limit": 5 }),
+                serde_json::json!({ "terms": format!("tCL, {}…", "x".repeat(115)) }),
             ),
             (
                 "send_message_to_thread",
