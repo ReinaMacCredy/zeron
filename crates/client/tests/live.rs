@@ -743,7 +743,7 @@ async fn host_rpcs_ride_the_device_relay() {
         .unwrap();
     assert!(folders.entries[0].is_repo);
 
-    // Chunked upload (> one 510KB slice) with progress.
+    // Chunked upload (> one slice) with progress.
     let data: Vec<u8> = (0..1_200_000u32).map(|i| (i % 253) as u8).collect();
     let progress = Arc::new(Mutex::new(Vec::new()));
     let seen = progress.clone();
