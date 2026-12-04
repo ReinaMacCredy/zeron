@@ -1796,23 +1796,33 @@ async fn a_row_on_a_computer_whose_file_never_came_fails_and_frees_its_queue() {
     let tmp = tempfile::tempdir().unwrap();
     let core = assemble(&tmp.path().join("laptop"), "my-laptop", None);
     create_chat(&core, "my-laptop").await;
-    queue_row_sent(&core, "row-1", "up-never", SIXTEEN_MINUTES_MS);
+    core.workspace.set_chat_cwd(CHAT, "~").unwrap();
     let handle = core.doc_host.open(CHAT).unwrap();
+    let failed = || {
+        commands(&core)
+            .iter()
+            .any(|c| c.status == SessionCommandStatus::Rejected)
+    };
+
+    let mut edited = QueuedMessage::new("row-edited", "what is this", "laptop");
+    edited.attachments = vec![pending_ref("up-added")];
+    edited.issued_at = now() - SIXTEEN_MINUTES_MS;
+    edited.edited_at = Some(now());
+    handle.doc().push_queued(&edited).unwrap();
+    core.doc_host.kick_drains();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!failed(), "a file added by an edit gets its own wait");
+    stage(&core, "up-added").await;
+    wait_for(|| replies(&core) == 1, "the edited row to run").await;
+
+    queue_row_sent(&core, "row-1", "up-never", SIXTEEN_MINUTES_MS);
     handle
         .doc()
         .push_queued(&QueuedMessage::new("row-2", "and this", "laptop"))
         .unwrap();
     core.doc_host.kick_drains();
-    wait_for(
-        || {
-            commands(&core)
-                .iter()
-                .any(|c| c.status == SessionCommandStatus::Rejected)
-        },
-        "the row to fail",
-    )
-    .await;
-    wait_for(|| replies(&core) == 1, "the row behind it to run").await;
+    wait_for(failed, "the row to fail").await;
+    wait_for(|| replies(&core) == 2, "the row behind it to run").await;
     assert!(handle.doc().read_queue().unwrap().is_empty());
     core.shutdown().await;
 }

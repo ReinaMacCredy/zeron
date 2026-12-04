@@ -842,7 +842,10 @@ impl DocHost {
     /// A queued row's bytes aren't coming: past the wait cap, and on a Cloud
     /// machine the store says it has nothing (it expired, or was never sent).
     pub(super) fn row_bytes_lost(&self, row: &QueuedMessage, missing: &[String]) -> bool {
-        now_ms().saturating_sub(row.issued_at) >= super::ATTACHMENT_WAIT_MAX_MS
+        let since = row
+            .edited_at
+            .map_or(row.issued_at, |at| at.max(row.issued_at));
+        now_ms().saturating_sub(since) >= super::ATTACHMENT_WAIT_MAX_MS
             && !self.bytes_on_their_way(missing)
     }
 
