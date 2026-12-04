@@ -4412,8 +4412,7 @@ impl View {
         let (me, chat, message_id, run) = (Rc::downgrade(self), chat.to_owned(), message_id.to_owned(), run.clone());
         engine::get().spawn(async move {
             zgx::timer::sleep(std::time::Duration::from_secs_f64(SEND_GRACE_SECONDS)).await;
-            // Past the grace the engine may still hold it (waiting on files):
-            // sent again it would run twice.
+            // The engine may still hold it past the grace (waiting on its files).
             loop {
                 let Some(me) = me.upgrade() else { return };
                 if !me.engine_holds(&chat, &message_id) {
@@ -4430,8 +4429,7 @@ impl View {
         self.open.borrow().as_ref().is_some_and(|open| open.id == chat && awaited(&open.waiting, message_id))
     }
 
-    /// The chat's messages the engine still holds: one of them shown failed
-    /// here (its grace ran out while the chat was closed) is on its way.
+    /// One shown failed here (its grace ran out while the chat was closed) that the engine still holds is on its way.
     fn heard_waiting(self: &Rc<Self>, items: Vec<Json>) {
         let held: Vec<(String, String, Json)> = {
             let mut slot = self.open.borrow_mut();

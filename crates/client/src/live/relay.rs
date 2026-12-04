@@ -20,10 +20,7 @@ use crate::{lock, now_ms};
 
 /// Default unary deadline (engine forward DEFAULT); long ones below.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Raw bytes per UploadChunk slice (a multiple of 3 so slices encode
-/// independently), small enough to cross an 8 KB/s uplink inside the link's
-/// 20 s echo deadline. Only ever shrink it: a retry under a larger slice
-/// would leave an earlier try's higher seqs staged on the host.
+/// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
 const UPLOAD_SLICE_BYTES: usize = 120_000;
 const UPLOAD_PARALLEL: usize = 3;
 const UPLOAD_SLICE_TRIES: u32 = 3;
@@ -48,8 +45,7 @@ pub(crate) fn deadline(method: &str) -> Duration {
     }
 }
 
-/// After a failure one slice at a time: a deadline missed by one drops the
-/// link under the others, so sent together again they fail together again.
+/// After a failure one slice at a time: one missed deadline drops the link under every slice in flight.
 async fn send_slices<F, Fut>(total: usize, send: F, landed: impl Fn(usize)) -> Result<()>
 where
     F: Fn(usize) -> Fut,

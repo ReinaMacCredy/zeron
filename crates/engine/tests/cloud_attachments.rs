@@ -981,7 +981,11 @@ async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
         .unwrap();
     handle
         .doc()
-        .push_queued(&QueuedMessage::new("row-desk", "from the desk", "my-laptop"))
+        .push_queued(&QueuedMessage::new(
+            "row-desk",
+            "from the desk",
+            "my-laptop",
+        ))
         .unwrap();
     let queued = || -> Vec<String> {
         handle

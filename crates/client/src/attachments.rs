@@ -30,10 +30,6 @@ pub const APPSHOT_MARKER: &str =
 pub const PENDING_REF_PREFIX: &str = "pending://";
 /// use-attachments.ts MAX_ATTACHMENT_BYTES.
 pub const MAX_ATTACHMENT_BYTES: usize = 24 * 1024 * 1024;
-/// Base64 chars per UploadChunk (≈510KB binary; clears Cloudflare's 1MiB WS
-/// cap with envelope headroom, `% 4 == 0` so slices decode independently).
-pub const UPLOAD_CHUNK_B64_CHARS: usize = 680_000;
-
 /// Append the attachment trailer (no-op without paths).
 pub fn with_attachments(text: &str, paths: &[String]) -> String {
     if paths.is_empty() {
