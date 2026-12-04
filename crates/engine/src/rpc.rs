@@ -6260,16 +6260,17 @@ impl EngineRpc {
             }
             methods::SEARCH_THREADS => {
                 let p: crate::thread_search::SearchThreadsParams = parse_params(params)?;
-                let threads: Vec<(String, Option<String>)> = p
-                    .chat_ids
-                    .into_iter()
-                    .filter_map(|id| {
-                        let title = self.workspace.chat(&id).ok().flatten()?.title;
-                        Some((id, title))
-                    })
-                    .collect();
+                let workspace = self.workspace.clone();
                 let host = self.doc_host.clone();
                 let found = tokio::task::spawn_blocking(move || {
+                    let threads: Vec<(String, Option<String>)> = p
+                        .chat_ids
+                        .into_iter()
+                        .filter_map(|id| {
+                            let title = workspace.chat(&id).ok().flatten()?.title;
+                            Some((id, title))
+                        })
+                        .collect();
                     crate::thread_search::search(&host, &threads, &p.terms, p.limit, p.hits)
                 })
                 .await
