@@ -939,6 +939,34 @@ impl DocsStore {
         store_blocking(|| self.load_snapshot_with_cursor_blocking(doc_id))
     }
 
+    pub fn peek_doc(&self, doc_id: &str) -> Result<Option<loro::LoroDoc>, StoreError> {
+        store_blocking(|| {
+            let mut conn = self.snap_conn();
+            let read = conn.transaction()?;
+            let base = read
+                .query_row(
+                    "SELECT bytes FROM snapshots WHERE doc_id = ?1",
+                    params![doc_id],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .optional()?;
+            let Some(base) = base else { return Ok(None) };
+            let deltas = load_deltas(&read, doc_id)?;
+            read.commit()?;
+            drop(conn);
+            let doc = loro::LoroDoc::new();
+            if doc.import(&base).is_err() {
+                return Ok(None);
+            }
+            for delta in &deltas {
+                if doc.import(&delta.bytes).is_err() {
+                    break;
+                }
+            }
+            Ok(Some(doc))
+        })
+    }
+
     /// Read admission metadata without fetching or decoding the snapshot blob.
     pub fn snapshot_epoch(&self, doc_id: &str) -> Result<u32, StoreError> {
         store_blocking(|| {

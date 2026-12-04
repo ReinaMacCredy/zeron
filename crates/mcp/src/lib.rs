@@ -48,6 +48,10 @@ mod visual;
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 const DEFAULT_TAIL: usize = 30;
 const MAX_TAIL: usize = 200;
+const MAX_SEARCH_TERMS: usize = 16;
+const DEFAULT_SEARCH_LIMIT: usize = 10;
+const MAX_SEARCH_LIMIT: usize = 50;
+const SEARCH_HITS: usize = 3;
 const DEFAULT_WAIT_SECS: u64 = 600;
 const MAX_WAIT_SECS: u64 = 1800;
 const MAX_QUESTIONS: usize = 4;
@@ -291,7 +295,7 @@ fn thread_tool_list() -> Value {
     json!([
         {
             "name": "list_threads",
-            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`.",
+            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`. To find a thread by what was said in it, use search_threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -307,13 +311,14 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "read_thread",
-            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
+            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones; `around` set to an entry id (a search_threads hit's `entryId`) reads the `limit` entries centred on it instead. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "threadId": thread_id,
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     "before": { "type": "string" },
+                    "around": { "type": "string" },
                     "includeReasoning": { "type": "boolean" },
                     "includeTools": { "type": "boolean" },
                     "includeToolDetail": { "type": "boolean" },
@@ -321,6 +326,22 @@ fn thread_tool_list() -> Value {
                     "offset": { "type": "integer", "minimum": 0 }
                 },
                 "required": ["threadId"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "search_threads",
+            "description": "Find threads on this device by what was said in them: every thread whose title or transcript prose (the person's and the assistant's text, not thinking or tool calls) contains any of `terms`, each a word or phrase matched as written, ignoring case. There is no meaning-based matching, so pass several spellings, synonyms and names the conversation would have used. Threads matching the most terms come first, then the most recently updated (default 10, max 50); `matchedThreads` counts them all. Each has `matched` (the terms found), `hitCount` and up to 3 `hits`, each with `entryId`, `role`, `createdAt` and a `snippet`: read around one with read_thread's `around`. Archived threads are searched too unless `includeArchived` is false; this chat is not. `threadId` searches that one thread alone, this chat allowed, and `limit` then bounds its hits.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terms": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 200 }, "minItems": 1, "maxItems": 16 },
+                    "threadId": { "type": "string" },
+                    "spaceId": { "type": "string", "description": "A project id from list_projects." },
+                    "includeArchived": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                },
+                "required": ["terms"],
                 "additionalProperties": false
             }
         },
@@ -1075,6 +1096,7 @@ impl ThreadTools {
         match name {
             "list_threads" => self.list_threads(args).await,
             "read_thread" => self.read_thread(args).await,
+            "search_threads" => self.search_threads(args).await,
             "create_thread" => self.create_thread(args).await,
             "send_message_to_thread" => self.send_message_to_thread(args).await,
             "wait_threads" => self.wait_threads(args).await,
@@ -1381,14 +1403,26 @@ impl ThreadTools {
             .unwrap_or(DEFAULT_TAIL)
             .clamp(1, MAX_TAIL);
         let entries = self.entries_of(thread_id).await?;
-        let end = match args["before"].as_str() {
-            Some(before) => entries
+        let at = |id: &str| {
+            entries
                 .iter()
-                .position(|entry| entry["id"] == before)
-                .ok_or_else(|| format!("no entry {before} in thread {thread_id}"))?,
-            None => entries.len(),
+                .position(|entry| entry["id"] == id)
+                .ok_or_else(|| format!("no entry {id} in thread {thread_id}"))
         };
-        let start = end.saturating_sub(limit);
+        let (start, end) = match (args["around"].as_str(), args["before"].as_str()) {
+            (Some(_), Some(_)) => return Err("pass around or before, not both".into()),
+            (Some(around), None) => {
+                let start = at(around)?
+                    .saturating_sub(limit / 2)
+                    .min(entries.len().saturating_sub(limit));
+                (start, (start + limit).min(entries.len()))
+            }
+            (None, Some(before)) => {
+                let end = at(before)?;
+                (end.saturating_sub(limit), end)
+            }
+            (None, None) => (entries.len().saturating_sub(limit), entries.len()),
+        };
         let reasoning = args["includeReasoning"].as_bool().unwrap_or(false);
         let tools = args["includeTools"].as_bool().unwrap_or(true);
         let detail = args["includeToolDetail"].as_bool().unwrap_or(false);
@@ -1400,6 +1434,105 @@ impl ThreadTools {
                 .collect::<Vec<_>>(),
             "before": (start > 0).then(|| entries[start]["id"].clone()),
             "pendingInput": pending_input(&entries, None),
+        }))
+    }
+
+    pub async fn search_threads(&self, args: &Value) -> Result<Value, String> {
+        let terms: Vec<&str> = args["terms"]
+            .as_array()
+            .map(|terms| {
+                terms
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !(1..=MAX_SEARCH_TERMS).contains(&terms.len())
+            || terms
+                .iter()
+                .any(|term| term.is_empty() || term.chars().count() > 200)
+        {
+            return Err(format!(
+                "terms must be 1 to {MAX_SEARCH_TERMS} words or phrases of at most 200 characters"
+            ));
+        }
+        let limit = match args.get("limit") {
+            None => DEFAULT_SEARCH_LIMIT,
+            Some(value) => value
+                .as_u64()
+                .filter(|n| (1..=MAX_SEARCH_LIMIT as u64).contains(n))
+                .ok_or_else(|| format!("limit must be between 1 and {MAX_SEARCH_LIMIT}"))?
+                as usize,
+        };
+        let include_archived = args["includeArchived"].as_bool().unwrap_or(true);
+        let space = args["spaceId"].as_str();
+        let mut threads = match args["threadId"].as_str() {
+            Some(thread_id) => vec![self.open_peer(thread_id).await?],
+            None => {
+                let (_, mut peers) = self.peers().await?;
+                peers.retain(|chat| {
+                    chat.id != self.chat_id
+                        && !chat.is_system()
+                        && (include_archived || !chat.archived)
+                        && space.is_none_or(|space| chat.space_id.as_deref() == Some(space))
+                });
+                peers
+            }
+        };
+        threads.sort_by(|a, b| list_key(a).cmp(&list_key(b)));
+        let one = args["threadId"].is_string();
+        let found = self
+            .call_engine(
+                methods::SEARCH_THREADS,
+                json!({
+                    "chatIds": threads.iter().map(|chat| &chat.id).collect::<Vec<_>>(),
+                    "terms": terms,
+                    "limit": if one { 1 } else { limit },
+                    "hits": if one { limit } else { SEARCH_HITS },
+                }),
+            )
+            .await?;
+        let rows: Vec<Value> = found["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|found| {
+                let chat = threads
+                    .iter()
+                    .find(|chat| found["chatId"] == chat.id.as_str())?;
+                let hits: Vec<Value> = found["hits"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|hit| {
+                        json!({
+                            "entryId": hit["entryId"],
+                            "role": hit["role"],
+                            "createdAt": hit["createdAt"]
+                                .as_i64()
+                                .and_then(DateTime::from_timestamp_millis)
+                                .map(stamp),
+                            "snippet": hit["snippet"],
+                        })
+                    })
+                    .collect();
+                Some(json!({
+                    "id": chat.id,
+                    "title": chat.title,
+                    "spaceId": chat.space_id,
+                    "archived": chat.archived,
+                    "updatedAt": stamp(updated_at(chat)),
+                    "matched": found["matched"],
+                    "hitCount": found["hitCount"],
+                    "hits": hits,
+                }))
+            })
+            .collect();
+        Ok(json!({
+            "threads": rows,
+            "matchedThreads": found["matchedThreads"],
+            "searched": found["searched"],
         }))
     }
 
@@ -5144,9 +5277,10 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 58] = [
+    const THREAD_TOOLS: [&str; 59] = [
         "list_threads",
         "read_thread",
+        "search_threads",
         "create_thread",
         "send_message_to_thread",
         "wait_threads",
@@ -5366,6 +5500,7 @@ mod tests {
                     ))
                 }
                 methods::CREATE_THREAD
+                | methods::SEARCH_THREADS
                 | methods::SEND_THREAD_MESSAGE
                 | methods::SET_THREAD_WATCHES
                 | methods::TAKE_THREAD_MESSAGES
@@ -5380,6 +5515,14 @@ mod tests {
                         methods::CREATE_THREAD => json!({ "chatId": "new-1" }),
                         methods::SEND_THREAD_MESSAGE => json!({ "id": "q-1" }),
                         methods::SET_THREAD_WATCHES => json!({ "watching": params["add"] }),
+                        methods::SEARCH_THREADS => json!({
+                            "threads": [{
+                                "chatId": params["chatIds"][0], "matched": params["terms"], "hitCount": 4,
+                                "hits": [{ "entryId": "m2", "role": "assistant", "createdAt": 1, "snippet": "line 2" }],
+                            }],
+                            "matchedThreads": 2,
+                            "searched": params["chatIds"].as_array().unwrap().len(),
+                        }),
                         methods::QUEUE_COMMAND => json!({ "commandId": "cmd-1" }),
                         methods::MUTATE if params["op"] == "planSteps" => json!({
                             "ok": true, "chat": self.chats[0], "steps": self.task_steps,
@@ -6243,6 +6386,24 @@ mod tests {
             ]
         );
         assert_eq!(page["before"], "m4");
+        for (around, ids, before) in [
+            ("m2", ["m1", "m2", "m3"], Value::Null),
+            ("m5", ["m3", "m4", "m5"], json!("m3")),
+        ] {
+            let page = rig
+                .tools
+                .read_thread(&json!({ "threadId": "b", "around": around, "limit": 3 }))
+                .await
+                .unwrap();
+            let read: Vec<&Value> = page["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| &e["id"])
+                .collect();
+            assert_eq!(read, ids, "{around}");
+            assert_eq!(page["before"], before, "{around}");
+        }
         // Defaults stay off the wire: no null fromChatId, no "complete"
         // status, and the stamp reads as a date rather than epoch ms.
         assert_eq!(
@@ -9160,6 +9321,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued_commands(&rig.calls).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn search_threads_covers_this_devices_other_threads_newest_first() {
+        let rig = rig(fixture());
+        let found = rig
+            .tools
+            .search_threads(&json!({ "terms": [" Line 2 "] }))
+            .await
+            .unwrap();
+        assert_eq!(
+            found,
+            json!({
+                "threads": [{
+                    "id": "b", "title": "Thread b", "spaceId": "s1", "archived": false,
+                    "updatedAt": "2026-09-18T10:00:00Z", "matched": ["Line 2"], "hitCount": 4,
+                    "hits": [{
+                        "entryId": "m2", "role": "assistant",
+                        "createdAt": "1970-01-01T00:00:00Z", "snippet": "line 2"
+                    }],
+                }],
+                "matchedThreads": 2,
+                "searched": 5,
+            })
+        );
+        rig.tools
+            .search_threads(&json!({ "terms": ["x"], "spaceId": "s1", "includeArchived": false }))
+            .await
+            .unwrap();
+        rig.tools
+            .search_threads(&json!({ "terms": ["x"], "threadId": "a", "limit": 7 }))
+            .await
+            .unwrap();
+        assert_eq!(
+            logged(&rig.calls, methods::SEARCH_THREADS),
+            vec![
+                json!({ "chatIds": ["b", "c", "d", "e", "new-1"], "terms": ["Line 2"], "limit": 10, "hits": 3 }),
+                json!({ "chatIds": ["b", "e", "new-1"], "terms": ["x"], "limit": 10, "hits": 3 }),
+                json!({ "chatIds": ["a"], "terms": ["x"], "limit": 1, "hits": 7 }),
+            ]
+        );
+        for (args, expected) in [
+            (
+                json!({ "terms": [] }),
+                "terms must be 1 to 16 words or phrases of at most 200 characters",
+            ),
+            (
+                json!({ "terms": ["x"], "threadId": "far" }),
+                "no thread far on this device",
+            ),
+            (
+                json!({ "terms": ["x"], "limit": 51 }),
+                "limit must be between 1 and 50",
+            ),
+        ] {
+            assert_eq!(rig.tools.search_threads(&args).await.unwrap_err(), expected);
+        }
     }
 
     #[tokio::test]

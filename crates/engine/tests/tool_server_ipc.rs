@@ -320,6 +320,12 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .expect("list_threads");
     let row = cared_for(&threads["threads"]).expect("the peer is listed");
     assert_eq!(row["takeover"], "managed", "{row}");
+    let found = tools
+        .call("search_threads", &json!({ "terms": ["no such words"] }))
+        .await
+        .expect("search_threads");
+    assert!(found["searched"].as_u64() >= Some(1), "{found}");
+    assert_eq!(found["matchedThreads"], 0, "{found}");
     let status = tools
         .call("takeover", &json!({ "action": "status" }))
         .await

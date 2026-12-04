@@ -6258,6 +6258,25 @@ impl EngineRpc {
                 .map_err(|e| RpcError::Failed(e.to_string()))??;
                 RpcReply::value(&summary)
             }
+            methods::SEARCH_THREADS => {
+                let p: crate::thread_search::SearchThreadsParams = parse_params(params)?;
+                let workspace = self.workspace.clone();
+                let host = self.doc_host.clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    let threads: Vec<(String, Option<String>)> = p
+                        .chat_ids
+                        .into_iter()
+                        .filter_map(|id| {
+                            let title = workspace.chat(&id).ok().flatten()?.title;
+                            Some((id, title))
+                        })
+                        .collect();
+                    crate::thread_search::search(&host, &threads, &p.terms, p.limit, p.hits)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&found)
+            }
             methods::GET_SESSION_STATS => {
                 let p: ChatsParams = parse_params(params)?;
                 if p.chat_ids.len() > 256 {

@@ -74,6 +74,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::SET_THREAD_WATCHES => "watch_threads",
         methods::SET_TAKEOVER | methods::CLOSE_TAKEOVER_TABS => "takeover",
         methods::GET_THREAD_SUMMARY | methods::READ_TOOL_OUTPUT => "read_thread",
+        methods::SEARCH_THREADS => "search_threads",
         methods::DELEGATE_TASK => "create_chat",
         methods::TASK_STATUS => "task_status",
         methods::TASK_CANCEL => "cancel_task",

@@ -2222,6 +2222,21 @@ impl DocHost {
         Ok(handle)
     }
 
+    // No open: a search over every chat must not cache handles or start their sync.
+    pub fn transcript_prose(&self, chat_id: &str) -> Option<Vec<zeron_doc::EntryProse>> {
+        let live = lock(&self.inner.handles).get(chat_id).cloned();
+        match live {
+            Some(handle) => Some(zeron_doc::transcript_prose(handle.doc().doc())),
+            None => self
+                .inner
+                .store
+                .peek_doc(chat_id)
+                .ok()
+                .flatten()
+                .map(|doc| zeron_doc::transcript_prose(&doc)),
+        }
+    }
+
     /// Explicit viewport navigation; automatic watch retries and MCP reads use
     /// `open` instead. The sequence also orders focuses in the same millisecond.
     pub fn focus_chat(&self, chat_id: &str) -> Result<(), EngineError> {
