@@ -968,6 +968,37 @@ async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
     )
     .await;
     wait_for(|| replies(&core) == 4, "the one behind it to run").await;
+
+    core.workspace.set_chat_cwd(CHAT, "~").unwrap();
+    let handle = core.doc_host.open(CHAT).unwrap();
+    let mut photo = QueuedMessage::new("row-photo", "what is this", "phone");
+    photo.attachments = vec![pending_ref("up-row")];
+    photo.issued_at = now();
+    handle.doc().push_queued(&photo).unwrap();
+    handle
+        .doc()
+        .push_queued(&QueuedMessage::new("row-next", "and this", "phone"))
+        .unwrap();
+    handle
+        .doc()
+        .push_queued(&QueuedMessage::new("row-desk", "from the desk", "my-laptop"))
+        .unwrap();
+    let queued = || -> Vec<String> {
+        handle
+            .doc()
+            .read_queue()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect()
+    };
+    core.doc_host.kick_drains();
+    wait_for(|| replies(&core) == 5, "the other device's row to run").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(queued(), ["row-photo", "row-next"]);
+    stage(&core, "up-row").await;
+    wait_for(|| replies(&core) == 7, "the phone's two rows to run").await;
+    assert!(queued().is_empty());
     core.shutdown().await;
 }
 

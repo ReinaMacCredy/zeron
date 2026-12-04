@@ -6057,7 +6057,10 @@ impl DocHost {
             return;
         }
         loop {
-            let Ok(Some(head)) = handle.doc.read_queue().map(|q| q.into_iter().next()) else {
+            let Ok(queue) = handle.doc.read_queue() else {
+                return;
+            };
+            let Some(head) = queue.first().cloned() else {
                 return;
             };
             match &head.delivery_gate {
@@ -6101,21 +6104,41 @@ impl DocHost {
                 return; // All queued messages wait, including rows from older clients.
             }
             // A row from another device names its images by `pending://` ref
-            // while the bytes chase it over the peer link. Hold it (in order)
-            // until they land — UploadCommit re-drains — rather than handing
-            // the agent refs it cannot open.
-            let missing = self.missing_row_attachments(&head);
-            if !missing.is_empty() {
+            // while the bytes chase it over the peer link. Hold it, and its
+            // own device's later rows, until they land — UploadCommit
+            // re-drains — rather than handing the agent refs it cannot open.
+            let mut awaiting_files: HashSet<String> = HashSet::new();
+            let mut next = None;
+            let mut failed = false;
+            for (index, row) in queue.into_iter().enumerate() {
+                if awaiting_files.contains(&row.issued_by) {
+                    continue;
+                }
+                let missing = self.missing_row_attachments(&row);
+                if missing.is_empty() {
+                    next = Some((index, row));
+                    break;
+                }
                 self.fetch_from_store(&handle.chat_id, &missing);
                 // Nothing on the way: the row fails, with a retry, rather than
                 // wait for bytes that aren't coming.
-                if self.row_bytes_lost(&head, &missing) && self.fail_queued_row(handle, &head) {
+                if self.row_bytes_lost(&row, &missing) && self.fail_queued_row(handle, &row) {
                     self.forget_store_looks(&missing);
-                    continue;
+                    failed = true;
+                    break;
                 }
-                tracing::info!(chat = %handle.chat_id, row = %head.id,
+                tracing::info!(chat = %handle.chat_id, row = %row.id,
                     "queued row held: attachment bytes in transit");
                 self.arm_attachment_wait(handle);
+                awaiting_files.insert(row.issued_by);
+            }
+            if failed {
+                continue;
+            }
+            let Some((index, head)) = next else {
+                return;
+            };
+            if index > 0 && (head.delivery_gate.is_some() || handle.handback_held(&head.id)) {
                 return;
             }
             let send = QueueSend::NextTurn;
@@ -6129,7 +6152,7 @@ impl DocHost {
             if let Err(err) = self.dispatch_queued(handle, &item, send).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
                 handle.queue_paused.store(true, Ordering::Release);
-                let _ = handle.doc.insert_queued(0, &item);
+                let _ = handle.doc.insert_queued(index, &item);
                 handle.publish_queue();
                 return;
             }
@@ -7515,12 +7538,11 @@ impl DocHost {
                 && !self.missing_attachments(c).is_empty()
         });
         command_waiting
-            || handle
-                .doc
-                .read_queue()
-                .ok()
-                .and_then(|q| q.into_iter().next())
-                .is_some_and(|head| !self.missing_row_attachments(&head).is_empty())
+            || handle.doc.read_queue().is_ok_and(|queue| {
+                queue
+                    .iter()
+                    .any(|row| !self.missing_row_attachments(row).is_empty())
+            })
     }
 
     /// Rewrite a request's landed `pending://` refs to this device's absolute
