@@ -150,9 +150,15 @@ fn match_thread(
     }
     let hit_count = found.len();
     let mut order: Vec<usize> = (0..found.len()).collect();
-    order.sort_by(|a, b| found[*b].0.cmp(&found[*a].0).then(b.cmp(a)));
+    let newest = |index: usize| (found[index].2.created_at, index);
+    order.sort_by(|a, b| {
+        found[*b]
+            .0
+            .cmp(&found[*a].0)
+            .then(newest(*b).cmp(&newest(*a)))
+    });
     order.truncate(hits);
-    order.sort_unstable();
+    order.sort_by_key(|index| newest(*index));
     Some(ThreadMatch {
         chat_id: chat_id.to_owned(),
         matched: terms

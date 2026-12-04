@@ -326,6 +326,14 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .expect("search_threads");
     assert!(found["searched"].as_u64() >= Some(1), "{found}");
     assert_eq!(found["matchedThreads"], 0, "{found}");
+    let refused = tools
+        .call(
+            "read_thread",
+            &json!({ "threadId": peer.id, "subagent": "nobody" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(refused.contains("no such subagent"), "{refused}");
     let status = tools
         .call("takeover", &json!({ "action": "status" }))
         .await
