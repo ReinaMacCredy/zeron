@@ -59,6 +59,11 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "List the chats in the sidebar, every project included, with their live status.",
             ),
             tool("read_thread", "Read the tail of a thread's transcript."),
+            needs(
+                "search_threads",
+                "Find threads, old and archived ones included, by words in their title or transcript.",
+                "read_thread",
+            ),
             tool(
                 "create_thread",
                 "Open a new peer thread and give it a first message.",
@@ -782,7 +787,7 @@ mod tests {
         let mut settings = ToolSettings::default();
         settings.set_tool("interrupt_thread", false);
         settings.set_group(ToolGroup::Threads, false);
-        assert_eq!(settings.disabled(&[]).len(), 12);
+        assert_eq!(settings.disabled(&[]).len(), 13);
         settings.set_group(ToolGroup::Threads, true);
         assert_eq!(settings.disabled(&[]), BTreeSet::from(["interrupt_thread"]));
     }
@@ -865,7 +870,7 @@ mod tests {
         let count = |group, disabled: &BTreeSet<&str>| tool_group(group).received(disabled);
         let none = BTreeSet::new();
         let threads = count(ToolGroup::Threads, &none);
-        assert_eq!((threads.tools, threads.actions), (10, 3));
+        assert_eq!((threads.tools, threads.actions), (11, 3));
         let devices = count(ToolGroup::Devices, &none);
         assert_eq!((devices.tools, devices.actions), (1, 4));
         let computer = count(ToolGroup::Computer, &none).tools;

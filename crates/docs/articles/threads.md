@@ -3,6 +3,7 @@ Besides running child agents of its own, an agent can work with your other chats
 Ask in your own words:
 
 - "Read the chat where we designed the API before you start."
+- "Find the old chat where we tuned the RAM timings."
 - "Start a new thread to write the docs, and tell me when it is done."
 - "Ask the review chat whether it found anything, and wait for its answer."
 - "Archive the chats in this project that are finished."
@@ -13,7 +14,9 @@ The agent does this through the tools in the **Threads** group of [Settings > Co
 
 `list_threads` lists the chats on this device, newest first, with each one's project, live status (idle, working, waiting for input, or errored) and the start of its newest message. A chat that waits on a question carries that question. Archived chats are left out unless the agent asks for them. The agent can narrow the list to one project, one status, or the chats a given chat started or delegated.
 
-`read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. It leaves out the agent's thinking unless asked, and shows each tool call as one line. With `includeToolDetail` it also returns each tool call as the chat kept it: the input (file contents, edits and MCP arguments left out), whether it failed, and its kept output, a one-line summary or a command's last 10 lines. With `toolOutput` set to a command's id it reads that command's whole output instead, with secrets redacted, a piece at a time; this works for commands in chats on this device. Both are part of `read_thread`, so they follow its switch.
+`search_threads` finds chats by what was said in them. The agent gives it words or phrases, and it returns the chats whose title or messages (yours and the agent's replies, not its thinking or tool calls) contain any of them, the chats matching the most words first, each with a few matching passages. It looks for the words as written, ignoring case, not for their meaning, so the agent passes several spellings and names the conversation would have used. Archived chats are searched too; the chat the agent is in is not, unless it names it. It follows the `read_thread` switch: with that off, it is off too.
+
+`read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. Given a passage from `search_threads`, it reads the messages around that passage instead. It leaves out the agent's thinking unless asked, and shows each tool call as one line. With `includeToolDetail` it also returns each tool call as the chat kept it: the input (file contents, edits and MCP arguments left out), whether it failed, and its kept output, a one-line summary or a command's last 10 lines. With `toolOutput` set to a command's id it reads that command's whole output instead, with secrets redacted, a piece at a time; this works for commands in chats on this device. Both are part of `read_thread`, so they follow its switch.
 
 ## Start a new chat
 

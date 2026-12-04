@@ -109,6 +109,7 @@ pub mod source_control;
 pub mod spaces;
 pub mod takeover;
 pub mod terminals;
+pub mod thread_search;
 pub mod thread_watches;
 pub mod titles;
 mod today_runs;

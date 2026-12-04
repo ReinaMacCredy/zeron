@@ -205,6 +205,7 @@ pub mod methods {
     pub const HAND_REVIEW_FINDINGS: &str = "HandReviewFindings";
     /// Compact joined transcript count, last role and bounded prose preview. `{chatId}`.
     pub const GET_THREAD_SUMMARY: &str = "GetThreadSummary";
+    pub const SEARCH_THREADS: &str = "SearchThreads";
     /// `{chatIds}` (at most 256) → `{<chatId>: SessionStats}` for the chats
     /// whose document has recorded stats. Opens each existing chat's
     /// document locally, but no sync room; unknown ids are skipped.
@@ -1291,6 +1292,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::REQUEST_COMPACT
             | methods::REQUEST_SECRET
             | methods::RESOLVE_REVIEW_FINDINGS
+            | methods::SEARCH_THREADS
             | methods::SEND_TERMINAL_INPUT
             | methods::SEND_THREAD_MESSAGE
             | methods::SET_TAKEOVER

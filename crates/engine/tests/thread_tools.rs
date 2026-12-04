@@ -1294,6 +1294,90 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
     assert!(summary.to_string().len() < 500);
 }
 
+#[tokio::test]
+async fn search_rpc_finds_prose_by_any_term_and_ranks_by_terms_matched() {
+    let rig = rig(Duration::from_millis(1));
+    rig.core
+        .workspace
+        .create_chat("peer", Some("space-tt"), None, None, None)
+        .expect("peer chat");
+    let say = |chat: &str, id: &str, role: MessageRole, text: &str| {
+        rig.core
+            .doc_host
+            .open(chat)
+            .unwrap()
+            .doc()
+            .push_message(&zeron_doc::SessionMessageEntry {
+                id: id.into(),
+                role,
+                parts: vec![zeron_doc::MessagePart::Text {
+                    id: "body".into(),
+                    text: text.into(),
+                }],
+                created_at: 7,
+                device_id: "dev-a".into(),
+                status: None,
+                continuation_of: None,
+                from_chat_id: None,
+                fork_import: false,
+                answers_request_id: None,
+                duration_ms: None,
+            })
+            .unwrap();
+    };
+    say(
+        "lead",
+        "l1",
+        MessageRole::User,
+        "Set the RAM to 3600 and run TestMem5.",
+    );
+    say(
+        "lead",
+        "l2",
+        MessageRole::Assistant,
+        &format!("{} tCL 18 holds. {}", "a ".repeat(100), "b ".repeat(200)),
+    );
+    say("lead", "l3", MessageRole::System, "TestMem5 note");
+    say("peer", "p1", MessageRole::Assistant, "TESTMEM5 passed.");
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let found = client
+        .call(
+            zeron_rpc::methods::SEARCH_THREADS,
+            serde_json::json!({
+                "chatIds": ["peer", "lead", "missing"],
+                "terms": ["testmem5", "tCL", "absent"],
+                "limit": 5,
+                "hits": 3,
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(found["matchedThreads"], 2);
+    assert_eq!(found["threads"][0]["chatId"], "lead");
+    assert_eq!(
+        found["threads"][0]["matched"],
+        serde_json::json!(["testmem5", "tCL"])
+    );
+    assert_eq!(found["threads"][0]["hitCount"], 2);
+    assert_eq!(
+        found["threads"][0]["hits"][0],
+        serde_json::json!({
+            "entryId": "l1", "role": "user", "createdAt": 7,
+            "snippet": "Set the RAM to 3600 and run TestMem5."
+        })
+    );
+    let snippet = found["threads"][0]["hits"][1]["snippet"].as_str().unwrap();
+    assert!(
+        snippet.starts_with("…a a") && snippet.contains("tCL 18 holds.") && snippet.ends_with("b…"),
+        "{snippet}"
+    );
+    assert_eq!(found["threads"][1]["chatId"], "peer");
+    assert_eq!(
+        found["threads"][1]["matched"],
+        serde_json::json!(["testmem5"])
+    );
+}
+
 fn delegate(task: &str) -> zeron_engine::doc_host::DelegateTaskParams {
     serde_json::from_value(serde_json::json!({ "ownerChatId": "lead", "task": task }))
         .expect("delegate params")

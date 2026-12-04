@@ -1212,46 +1212,14 @@ impl SessionDoc {
     /// Joined entry count and prose preview without expanding historical parts.
     pub fn thread_summary(&self) -> Result<serde_json::Value, DocError> {
         use loro::{Container, ValueOrContainer};
-        let messages = self.doc.get_list("messages");
-        let mut roots = std::collections::HashMap::<String, usize>::new();
-        let mut groups: Vec<(SessionMessageEntry, Vec<LoroMap>)> = Vec::new();
-        for index in 0..messages.len() {
-            let Some(ValueOrContainer::Container(Container::Map(map))) = messages.get(index) else {
-                continue;
-            };
-            let mut value = map.get_value().to_json_value();
-            value["parts"] = serde_json::json!([]);
-            let Ok(entry) = entry_from_json(value) else {
-                continue;
-            };
-            if let Some(at) = entry.continuation_of.as_ref().and_then(|id| roots.get(id)) {
-                groups[*at].1.push(map);
-            } else {
-                if entry.continuation_of.is_none() {
-                    roots.insert(entry.id.clone(), groups.len());
-                }
-                groups.push((entry, vec![map]));
-            }
-        }
+        let groups = message_groups(&self.doc);
         let Some((last, segments)) = groups.last() else {
             return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
         };
         let mut preview = String::new();
         let mut remaining = 121;
         'segments: for segment in segments {
-            let Some(ValueOrContainer::Container(Container::List(parts))) = segment.get("parts")
-            else {
-                continue;
-            };
-            for index in 0..parts.len() {
-                let Some(ValueOrContainer::Container(Container::Map(part))) = parts.get(index)
-                else {
-                    continue;
-                };
-                if !matches!(part.get("kind"), Some(ValueOrContainer::Value(LoroValue::String(kind))) if kind.as_str() == "text")
-                {
-                    continue;
-                }
+            for part in text_parts(segment) {
                 if !preview.is_empty() {
                     preview.push('\n');
                     remaining -= 1;
@@ -2456,6 +2424,83 @@ pub fn join_continuation_shared(
         }
     }
     out
+}
+
+fn message_groups(doc: &LoroDoc) -> Vec<(SessionMessageEntry, Vec<LoroMap>)> {
+    use loro::{Container, ValueOrContainer};
+    let messages = doc.get_list("messages");
+    let mut roots = std::collections::HashMap::<String, usize>::new();
+    let mut groups: Vec<(SessionMessageEntry, Vec<LoroMap>)> = Vec::new();
+    for index in 0..messages.len() {
+        let Some(ValueOrContainer::Container(Container::Map(map))) = messages.get(index) else {
+            continue;
+        };
+        let mut value = map.get_value().to_json_value();
+        value["parts"] = serde_json::json!([]);
+        let Ok(entry) = entry_from_json(value) else {
+            continue;
+        };
+        if let Some(at) = entry.continuation_of.as_ref().and_then(|id| roots.get(id)) {
+            groups[*at].1.push(map);
+        } else {
+            if entry.continuation_of.is_none() {
+                roots.insert(entry.id.clone(), groups.len());
+            }
+            groups.push((entry, vec![map]));
+        }
+    }
+    groups
+}
+
+fn text_parts(segment: &LoroMap) -> Vec<LoroMap> {
+    use loro::{Container, ValueOrContainer};
+    let Some(ValueOrContainer::Container(Container::List(parts))) = segment.get("parts") else {
+        return Vec::new();
+    };
+    (0..parts.len())
+        .filter_map(|index| match parts.get(index) {
+            Some(ValueOrContainer::Container(Container::Map(part))) => Some(part),
+            _ => None,
+        })
+        .filter(|part| {
+            matches!(part.get("kind"), Some(ValueOrContainer::Value(LoroValue::String(kind))) if kind.as_str() == "text")
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryProse {
+    pub id: String,
+    pub role: MessageRole,
+    pub created_at: i64,
+    pub text: String,
+}
+
+pub fn transcript_prose(doc: &LoroDoc) -> Vec<EntryProse> {
+    use loro::{Container, ValueOrContainer};
+    message_groups(doc)
+        .into_iter()
+        .map(|(entry, segments)| {
+            let mut text = String::new();
+            for part in segments.iter().flat_map(text_parts) {
+                let piece = match part.get("text") {
+                    Some(ValueOrContainer::Container(Container::Text(text))) => text.to_string(),
+                    Some(ValueOrContainer::Value(LoroValue::String(text))) => text.to_string(),
+                    _ => continue,
+                };
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(&piece);
+            }
+            EntryProse {
+                id: entry.id,
+                role: entry.role,
+                created_at: entry.created_at,
+                text,
+            }
+        })
+        .collect()
 }
 
 /// Render-time continuation join at the entry level (`joinContinuations` in TS):
