@@ -879,6 +879,98 @@ async fn a_computer_hosting_a_chat_never_asks_the_store() {
     core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_waiting_on_its_files_holds_only_its_own_devices_next_ones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = assemble(&tmp.path().join("laptop"), "my-laptop", None);
+    create_chat(&core, "my-laptop").await;
+    let from = |device: &str, id: &str, payload: SessionCommandPayload, issued_at: i64| {
+        let mut command = entry(id, payload, issued_at);
+        command.issued_by = device.into();
+        command
+    };
+    let text = |message_id: &str, words: &str| SessionCommandPayload::Run {
+        request: text_request(words),
+        message_id: message_id.into(),
+    };
+    let status = |id: &str| {
+        commands(&core)
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.status)
+            .unwrap()
+    };
+    let sent = now();
+    arrive(
+        &core,
+        &from(
+            "phone",
+            "cmd-photo",
+            run_payload("m-photo", "up-phone"),
+            sent,
+        ),
+    );
+    arrive(
+        &core,
+        &from("phone", "cmd-next", text("m-next", "and this"), sent + 1),
+    );
+    arrive(
+        &core,
+        &from(
+            "my-laptop",
+            "cmd-desk",
+            text("m-desk", "from the desk"),
+            sent + 2,
+        ),
+    );
+
+    wait_for(|| replies(&core) == 1, "the other device's message to run").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        replies(&core),
+        1,
+        "the phone's own next message waits its turn"
+    );
+    assert_eq!(status("cmd-photo"), SessionCommandStatus::Pending);
+    assert_eq!(status("cmd-next"), SessionCommandStatus::Pending);
+
+    stage(&core, "up-phone").await;
+    wait_for(|| replies(&core) == 3, "the phone's two to run").await;
+    let asked: Vec<String> = core
+        .doc_host
+        .open(CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap()
+        .iter()
+        .filter(|e| e.role == MessageRole::User)
+        .map(|e| e.id.clone())
+        .collect();
+    assert_eq!(asked, ["m-desk", "m-photo", "m-next"]);
+
+    arrive(
+        &core,
+        &from(
+            "phone",
+            "cmd-lost",
+            run_payload("m-lost", "up-never"),
+            now() - SIXTEEN_MINUTES_MS,
+        ),
+    );
+    arrive(
+        &core,
+        &from("phone", "cmd-after", text("m-after", "still there?"), now()),
+    );
+    wait_for(
+        || status("cmd-lost") == SessionCommandStatus::Rejected,
+        "the loud failure",
+    )
+    .await;
+    wait_for(|| replies(&core) == 4, "the one behind it to run").await;
+    core.shutdown().await;
+}
+
 // ---- the sender's side ----
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1697,4 +1789,30 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     wait_for(|| commands(&laptop).len() == 2, "a fresh attempt").await;
     assert_eq!(commands(&laptop)[1].status, SessionCommandStatus::Pending);
     laptop.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_on_a_computer_whose_file_never_came_fails_and_frees_its_queue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let core = assemble(&tmp.path().join("laptop"), "my-laptop", None);
+    create_chat(&core, "my-laptop").await;
+    queue_row_sent(&core, "row-1", "up-never", SIXTEEN_MINUTES_MS);
+    let handle = core.doc_host.open(CHAT).unwrap();
+    handle
+        .doc()
+        .push_queued(&QueuedMessage::new("row-2", "and this", "laptop"))
+        .unwrap();
+    core.doc_host.kick_drains();
+    wait_for(
+        || {
+            commands(&core)
+                .iter()
+                .any(|c| c.status == SessionCommandStatus::Rejected)
+        },
+        "the row to fail",
+    )
+    .await;
+    wait_for(|| replies(&core) == 1, "the row behind it to run").await;
+    assert!(handle.doc().read_queue().unwrap().is_empty());
+    core.shutdown().await;
 }

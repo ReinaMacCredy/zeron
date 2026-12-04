@@ -7267,6 +7267,7 @@ impl DocHost {
         };
         // Entries this pass decided to leave alone (processed dedupe hits).
         let mut skipped: HashSet<String> = HashSet::new();
+        let mut awaiting_files: HashSet<String> = HashSet::new();
         loop {
             let commands = match handle.doc.read_commands() {
                 Ok(commands) => commands,
@@ -7315,12 +7316,10 @@ impl DocHost {
                     c.status == SessionCommandStatus::Pending
                         && !skipped.contains(&c.id)
                         && !is_processed(&c.id)
-                        && (prompt_guard.is_some()
-                            || !matches!(
-                                c.payload,
-                                SessionCommandPayload::Run { .. }
-                                    | SessionCommandPayload::Steer { .. }
-                            ))
+                        && (!matches!(
+                            c.payload,
+                            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+                        ) || (prompt_guard.is_some() && !awaiting_files.contains(&c.issued_by)))
                 })
                 .cloned()
             else {
@@ -7366,7 +7365,8 @@ impl DocHost {
             // refs whose bytes haven't landed on this device yet waits for
             // the transfer instead of running without its images. The wait is
             // bounded unless they're safely stored; past it the command fails
-            // loudly.
+            // loudly. Only its own device's later prompts wait behind it: one
+            // device's stalled upload must not hold another's send.
             if matches!(disposition, CommandDisposition::Execute) {
                 let missing = self.missing_attachments(&entry);
                 if !missing.is_empty() {
@@ -7377,7 +7377,9 @@ impl DocHost {
                         tracing::info!(chat = %handle.chat_id, command = %entry.id,
                             missing = missing.len(), "command deferred: attachment bytes in transit");
                         self.arm_attachment_wait(handle);
-                        return; // preserve order; UploadCommit / the wait timer re-kick
+                        awaiting_files.insert(entry.issued_by.clone());
+                        skipped.insert(entry.id.clone());
+                        continue;
                     }
                     // In-flight claim, as for an execute: between the mark and
                     // the outcome, a racing drain's dead-command sweep would

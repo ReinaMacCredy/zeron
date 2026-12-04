@@ -839,11 +839,10 @@ impl DocHost {
         }
     }
 
-    /// A queued row's bytes aren't coming: a Cloud machine past the wait cap,
-    /// and the store says it has nothing (it expired, or was never sent).
+    /// A queued row's bytes aren't coming: past the wait cap, and on a Cloud
+    /// machine the store says it has nothing (it expired, or was never sent).
     pub(super) fn row_bytes_lost(&self, row: &QueuedMessage, missing: &[String]) -> bool {
-        self.fetches_from_store()
-            && now_ms().saturating_sub(row.issued_at) >= super::ATTACHMENT_WAIT_MAX_MS
+        now_ms().saturating_sub(row.issued_at) >= super::ATTACHMENT_WAIT_MAX_MS
             && !self.bytes_on_their_way(missing)
     }
 
