@@ -158,6 +158,28 @@ fn a_send_that_fails_while_away_keeps_its_prompt_and_retry() {
 }
 
 #[test]
+fn a_send_the_engine_still_holds_is_not_failed_by_the_grace() {
+    let (_app, view, _sending) = pending_chat();
+    let run = json!({ "kind": "run", "messageId": "first-message", "request": { "prompt": "Find the startup bug" } });
+    let held = json!({ "messageId": "first-message", "failure": null });
+    assert!(!view.engine_holds("new-chat", "first-message"));
+    view.heard_waiting(vec![held.clone()]);
+    assert!(view.engine_holds("new-chat", "first-message"));
+    assert!(!view.engine_holds("other-chat", "first-message"));
+
+    view.open_chat(Some("other-chat".into()));
+    view.mark_failed("new-chat", "first-message", Some(run));
+    view.open_chat(Some("new-chat".into()));
+    view.heard_frame(json!({ "reset": [] }));
+    assert_eq!(messages(&view)[0]["waiting"], "failed");
+    view.heard_waiting(vec![held]);
+    assert_eq!(messages(&view)[0]["waiting"], "sending");
+
+    view.heard_waiting(vec![json!({ "messageId": "first-message", "failure": "expired" })]);
+    assert!(!view.engine_holds("new-chat", "first-message"));
+}
+
+#[test]
 fn a_saved_first_prompt_stays_visible_after_the_sending_indicator_expires() {
     let (_app, view, _sending) = pending_chat();
     view.open_chat(Some("other-chat".into()));

@@ -3219,10 +3219,7 @@ impl View {
             if let Some(view) = weak.upgrade()
                 && view.generation.get() == generation
             {
-                if let Some(open) = view.open.borrow_mut().as_mut() {
-                    open.waiting = item["items"].as_array().cloned().unwrap_or_default();
-                }
-                view.publish_session();
+                view.heard_waiting(item["items"].as_array().cloned().unwrap_or_default());
             }
         });
         if let Some(open) = self.open.borrow_mut().as_mut() {
@@ -3764,9 +3761,7 @@ impl View {
                 let fresh = now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
                 // Still on its way as the engine says (a Cloud machine coming
                 // up for it can take longer than the grace).
-                let awaited = open.waiting.iter().any(|w| {
-                    w["messageId"].as_str().is_some_and(|m| Some(m) == last["id"].as_str()) && w["failure"].is_null()
-                });
+                let awaited = last["id"].as_str().is_some_and(|id| awaited(&open.waiting, id));
                 // On Cloud the turn is the send's: its clock counts from it,
                 // through the machine coming up, as its reply's does
                 // (`from_its_send`), never again from the machine's start.
@@ -4417,10 +4412,51 @@ impl View {
         let (me, chat, message_id, run) = (Rc::downgrade(self), chat.to_owned(), message_id.to_owned(), run.clone());
         engine::get().spawn(async move {
             zgx::timer::sleep(std::time::Duration::from_secs_f64(SEND_GRACE_SECONDS)).await;
-            if let Some(me) = me.upgrade() {
-                me.mark_failed(&chat, &message_id, Some(run));
+            // Past the grace the engine may still hold it (waiting on files):
+            // sent again it would run twice.
+            loop {
+                let Some(me) = me.upgrade() else { return };
+                if !me.engine_holds(&chat, &message_id) {
+                    me.mark_failed(&chat, &message_id, Some(run));
+                    return;
+                }
+                drop(me);
+                zgx::timer::sleep(HELD_RECHECK).await;
             }
         });
+    }
+
+    fn engine_holds(&self, chat: &str, message_id: &str) -> bool {
+        self.open.borrow().as_ref().is_some_and(|open| open.id == chat && awaited(&open.waiting, message_id))
+    }
+
+    /// The chat's messages the engine still holds: one of them shown failed
+    /// here (its grace ran out while the chat was closed) is on its way.
+    fn heard_waiting(self: &Rc<Self>, items: Vec<Json>) {
+        let held: Vec<(String, String, Json)> = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut() else { return };
+            open.waiting = items;
+            let mut pending = self.pending.borrow_mut();
+            pending
+                .get_mut(&open.id)
+                .into_iter()
+                .flatten()
+                .filter(|p| p.waiting == "failed" && awaited(&open.waiting, &p.id))
+                .filter_map(|p| {
+                    let run = p.retry.clone()?;
+                    p.waiting = "sending";
+                    Some((open.id.clone(), p.id.clone(), run))
+                })
+                .collect()
+        };
+        for (chat, message_id, run) in &held {
+            self.expect_delivery(chat, message_id, run);
+        }
+        if !held.is_empty() {
+            self.publish_messages();
+        }
+        self.publish_session();
     }
 
     /// A send taken out of this device's outbox (`RemoveHeldSend`, #1256): it
@@ -10110,6 +10146,11 @@ fn todos(open: &Open) -> Value {
 /// the shipping app's grace before it calls a send undelivered.
 const TURN_START_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 const SEND_GRACE_SECONDS: f64 = 120.;
+const HELD_RECHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn awaited(waiting: &[Json], message_id: &str) -> bool {
+    waiting.iter().any(|w| w["messageId"].as_str() == Some(message_id) && w["failure"].is_null())
+}
 
 /// Whether a chat (its row) runs on Cloud: made there, or on a Cloud machine.
 fn on_cloud(chat: &Json) -> bool {
