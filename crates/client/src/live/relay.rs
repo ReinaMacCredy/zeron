@@ -20,11 +20,13 @@ use crate::{lock, now_ms};
 
 /// Default unary deadline (engine forward DEFAULT); long ones below.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Raw bytes per UploadChunk slice (≈680k base64 chars — under Cloudflare's
-/// 1 MiB WS message cap with envelope headroom; a multiple of 3 so slices
-/// encode independently).
-const UPLOAD_SLICE_BYTES: usize = 510_000;
+/// Raw bytes per UploadChunk slice (a multiple of 3 so slices encode
+/// independently), small enough to cross an 8 KB/s uplink inside the link's
+/// 20 s echo deadline. Only ever shrink it: a retry under a larger slice
+/// would leave an earlier try's higher seqs staged on the host.
+const UPLOAD_SLICE_BYTES: usize = 120_000;
 const UPLOAD_PARALLEL: usize = 3;
+const UPLOAD_SLICE_TRIES: u32 = 3;
 /// A device with presence older than this reads Dark (no dial) once the
 /// registry has been live long enough to have heard its beats.
 const DARK_AFTER_MS: i64 = 5 * 60_000;
@@ -44,6 +46,47 @@ pub(crate) fn deadline(method: &str) -> Duration {
         methods::APPLY_HARNESS_UPDATE => Duration::from_secs(20 * 60),
         _ => CALL_TIMEOUT,
     }
+}
+
+/// After a failure one slice at a time: a deadline missed by one drops the
+/// link under the others, so sent together again they fail together again.
+async fn send_slices<F, Fut>(total: usize, send: F, landed: impl Fn(usize)) -> Result<()>
+where
+    F: Fn(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<Value>>,
+{
+    let mut left: Vec<usize> = (0..total).collect();
+    let mut parallel = UPLOAD_PARALLEL;
+    let mut failures = 0;
+    while !left.is_empty() {
+        let batch: Vec<usize> = left.iter().take(parallel).copied().collect();
+        let results = futures::future::join_all(batch.iter().map(|seq| send(*seq))).await;
+        let mut failed = None;
+        for (seq, result) in batch.iter().zip(results) {
+            match result {
+                Ok(_) => {
+                    left.retain(|s| s != seq);
+                    landed(total - left.len());
+                }
+                Err(err @ (ClientError::Unsupported(_) | ClientError::HostError(_))) => {
+                    return Err(err);
+                }
+                Err(err) => failed = Some(err),
+            }
+        }
+        match failed {
+            Some(err) if parallel == 1 => {
+                failures += 1;
+                if failures == UPLOAD_SLICE_TRIES {
+                    return Err(err);
+                }
+                tokio::time::sleep(Duration::from_millis(50 * u64::from(failures))).await;
+            }
+            Some(_) => parallel = 1,
+            None => failures = 0,
+        }
+    }
+    Ok(())
 }
 
 /// Waits before asking a failed chunk again. A host whose relay socket stalls
@@ -339,60 +382,21 @@ impl Relay {
             data.chunks(UPLOAD_SLICE_BYTES).collect()
         };
         let total = slices.len();
-        let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let report = |done: usize| {
             if let Some(progress) = &progress {
                 progress((done as f64 / total as f64).min(0.99));
             }
         };
         report(0);
-        let mut next = 0usize;
-        while next < total {
-            let batch: Vec<(usize, &[u8])> = slices
-                .iter()
-                .enumerate()
-                .skip(next)
-                .take(UPLOAD_PARALLEL)
-                .map(|(i, s)| (i, *s))
-                .collect();
-            next += batch.len();
-            let calls = batch.into_iter().map(|(seq, slice)| {
-                let done = done.clone();
-                let report = &report;
-                async move {
-                    let params =
-                        json!({ "uploadId": upload_id, "seq": seq, "data": b64::encode(slice) });
-                    let mut last = None;
-                    for attempt in 0..3u64 {
-                        if attempt > 0 {
-                            tokio::time::sleep(Duration::from_millis(
-                                50 * attempt * (seq as u64 + 1),
-                            ))
-                            .await;
-                        }
-                        match self
-                            .call(device_id, methods::UPLOAD_CHUNK, params.clone())
-                            .await
-                        {
-                            Ok(_) => {
-                                let now =
-                                    done.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-                                report(now);
-                                return Ok(());
-                            }
-                            Err(
-                                err @ (ClientError::Unsupported(_) | ClientError::HostError(_)),
-                            ) => return Err(err),
-                            Err(err) => last = Some(err),
-                        }
-                    }
-                    Err(last.unwrap_or(ClientError::HostUnavailable(device_id.to_owned())))
-                }
-            });
-            for result in futures::future::join_all(calls).await {
-                result?;
-            }
-        }
+        send_slices(
+            total,
+            |seq| {
+                let params = json!({ "uploadId": upload_id, "seq": seq, "data": b64::encode(slices[seq]) });
+                async move { self.call(device_id, methods::UPLOAD_CHUNK, params).await }
+            },
+            report,
+        )
+        .await?;
         let reply = self
             .call(
                 device_id,
@@ -776,7 +780,51 @@ fn follow(
 mod tests {
     use super::*;
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+
+    #[tokio::test]
+    async fn slices_that_cant_cross_together_go_one_at_a_time_and_only_the_missing_ones() {
+        let (in_flight, sent) = (Cell::new(0), RefCell::new(Vec::new()));
+        let landed = RefCell::new(Vec::new());
+        let send = |seq: usize| {
+            let (in_flight, sent) = (&in_flight, &sent);
+            async move {
+                in_flight.set(in_flight.get() + 1);
+                let first = in_flight.get() == 1;
+                tokio::task::yield_now().await;
+                in_flight.set(in_flight.get() - 1);
+                sent.borrow_mut().push(seq);
+                if first {
+                    Ok(Value::Null)
+                } else {
+                    Err(ClientError::HostUnavailable("timed out".into()))
+                }
+            }
+        };
+        send_slices(7, send, |done| landed.borrow_mut().push(done))
+            .await
+            .unwrap();
+        assert_eq!(*sent.borrow(), [0, 1, 2, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(*landed.borrow(), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slice_that_never_crosses_fails_the_upload_and_a_refusal_fails_it_at_once() {
+        let tries = Cell::new(0);
+        let gone = |_| {
+            tries.set(tries.get() + 1);
+            async { Err(ClientError::HostUnavailable("timed out".into())) }
+        };
+        assert!(send_slices(1, gone, |_| {}).await.is_err());
+        assert_eq!(tries.get(), 1 + UPLOAD_SLICE_TRIES as usize);
+        tries.set(0);
+        let refused = |_| {
+            tries.set(tries.get() + 1);
+            async { Err(ClientError::HostError("too large".into())) }
+        };
+        assert!(send_slices(4, refused, |_| {}).await.is_err());
+        assert_eq!(tries.get(), UPLOAD_PARALLEL);
+    }
 
     fn page(len: u32) -> Vec<u8> {
         (0..len).map(|i| (i % 251) as u8).collect()
