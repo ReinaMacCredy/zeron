@@ -2372,3 +2372,84 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
     view.close();
 }
 
+#[test]
+fn mentions_chip_card_and_fold_once_the_reply_settles() {
+    use mentions::{Kid, Kind, Mentions, State};
+    let kid = |kind, title: &str, state| Kid { kind, title: title.into(), state: Some(state), meta: None, last: None, mark: None, limited: false };
+    let m = Arc::new(Mentions::new(vec![
+        ("mt-1".into(), kid(Kind::Thread, "Audit the goal card video", State::Working)),
+        ("md-1".into(), kid(Kind::Child, "Review the config fix", State::Done)),
+        ("s1--sub--9".into(), kid(Kind::Subagent, "Find every goal card renderer", State::Working)),
+    ]));
+    let tool = |id: &str, call: zeron_proto::ToolCall, child: &str| MessagePart::Tool {
+        id: id.into(),
+        call,
+        is_error: false,
+        resolved: true,
+        output: None,
+        diff: None,
+        output_ref: None,
+        output_bytes: None,
+        diff_ref: None,
+        diff_stats: None,
+        subagent_ref: Some(child.into()),
+        subagent_status: None,
+        subagent_tail: None,
+        delegate_route: None,
+        html_render: None,
+        preview_paths: Vec::new(),
+        exit_code: None,
+        output_truncated: false,
+        output_lines: None,
+        review: None,
+        chats: Vec::new(),
+    };
+    let thread = tool("k1", zeron_proto::ToolCall::Mcp { server: "zeron".into(), tool: "create_thread".into(), input: Some(serde_json::json!({ "title": "Audit the goal card video" })) }, "mt-1");
+    let other = tool("k0", zeron_proto::ToolCall::Mcp { server: "zeron".into(), tool: "create_thread".into(), input: Some(serde_json::json!({ "title": "Write the notes" })) }, "mt-0");
+    let spawn = tool("k2", zeron_proto::ToolCall::Unknown { name: "Agent: Find every goal card renderer".into(), input: None }, "s1--sub--9");
+    let words = "Audit the goal card video.\n\nIn this chat **Find every goal card renderer** looks, and [Review the config fix](zeron-chat:md-1) reviews.";
+    let frame = |streaming: bool| {
+        let mut entry = (*message("a", zeron_doc::schema::MessageRole::Assistant, vec![other.clone(), thread.clone(), spawn.clone(), text_part("t0", words)])).clone();
+        if streaming {
+            entry.status = Some(MessageStatus::Streaming);
+        }
+        let mut w = worker(390.0);
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], mentions: m.clone(), ..Default::default() };
+        w.builder.expanded.insert(rows::row_key("a#work"));
+        w.pass()
+    };
+    let shown = |f: &LayoutFrame| {
+        let rows: Vec<RowDisplay> = (0..f.row_count()).map(|i| f.display(i).unwrap()).collect();
+        let text: Vec<String> = rows.iter().map(|d| d.text.clone()).collect();
+        let links: Vec<String> = rows.iter().flat_map(|d| d.links.iter().map(|l| l.url.clone())).collect();
+        (text.join("\n"), links)
+    };
+    let (text, links) = shown(&frame(true));
+    assert_eq!(text.matches("Started thread").count(), 2, "the rows stay while the reply is written: {text}");
+    assert!(!links.iter().any(|l| l.starts_with("zeron-agent:")), "no title is named before the reply ends: {links:?}");
+    assert!(links.contains(&"zeron-chat://open?id=md-1".to_owned()), "a link the agent wrote is a chip at once: {links:?}");
+
+    let settled = frame(false);
+    let (text, links) = shown(&settled);
+    assert_eq!(text.matches("Started thread").count(), 1, "the thread the reply names folds, the other stays: {text}");
+    assert!(text.contains("Write the notes") && !text.contains("Ran a subagent") && !text.contains("Agent: Find"), "the named sub-agent's spawn folds too: {text}");
+    assert!(links.contains(&"zeron-chat://open?id=mt-1".to_owned()), "the title alone on its line is a card that opens the thread: {links:?}");
+    assert!(links.contains(&"zeron-agent://open?doc=s1--sub--9&title=Find%20every%20goal%20card%20renderer&running=1".to_owned()), "{links:?}");
+    assert!((0..settled.row_count()).any(|i| settled.display(i).unwrap().text.starts_with("Audit the goal card videoRunning")), "the card says how the thread stands");
+    let chips = (0..settled.row_count()).flat_map(|i| settled.display(i).unwrap().widgets).filter(|w| matches!(w.kind, display::WidgetKind::Spinner)).count();
+    assert_eq!(chips, 2, "the working thread's card and the running sub-agent's chip each spin");
+}
+
+#[test]
+fn mention_titles_match_whole_words_and_take_their_quotes() {
+    use mentions::{Kid, Kind, Mentions};
+    let kid = |title: &str| Kid { kind: Kind::Thread, title: title.into(), state: None, meta: None, last: None, mark: None, limited: false };
+    let m = Mentions::new(vec![("a".into(), kid("Port the parser")), ("b".into(), kid("Short one")), ("c".into(), kid("Shared title here")), ("d".into(), kid("Shared title here"))]);
+    let run = |text: &str| vec![zeron_markdown::parser::InlineRun { text: text.into(), style: Default::default() }];
+    let named = |text: &str| m.named(&run(text)).map(|runs| runs.iter().filter(|r| r.style.link.is_some()).map(|r| r.text.clone()).collect::<Vec<_>>());
+    assert_eq!(named("see \"Port the parser\" now"), Some(vec!["\"Port the parser\"".to_owned()]));
+    assert_eq!(named("Port the parsers"), None, "a longer word is not the title");
+    assert_eq!(named("Short one and Shared title here"), None, "under 12 characters, or two children's title, names nothing");
+    assert_eq!(m.card_target(&run("Port the parser.")).as_deref(), Some("zeron-chat:a"));
+    assert_eq!(m.card_target(&run("Port the parser, then more")), None);
+}

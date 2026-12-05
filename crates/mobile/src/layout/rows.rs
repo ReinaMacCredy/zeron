@@ -15,7 +15,7 @@ use zeron_doc::parts::MessagePart;
 use zeron_doc::parts::MessageStatus;
 use zeron_client::workspace::WorkspaceSnapshot;
 use zeron_doc::schema::{MessageRole, SessionMessageEntry};
-use zeron_markdown::parser::{IncrementalParser, TopBlock};
+use zeron_markdown::parser::{Block, IncrementalParser, TopBlock};
 use zeron_proto::computer::cards::{computer_notice, consent_question, is_control_denied};
 use zeron_proto::computer::presentation::computer_call;
 use zeron_proto::{HarnessId, UserInputAnswer};
@@ -71,6 +71,7 @@ pub struct TranscriptInput {
     /// The chats this workspace lists, for an agent message's sender: its
     /// live title and provider, and whether it opens.
     pub workspace: Option<Arc<zeron_client::workspace::WorkspaceSnapshot>>,
+    pub mentions: Arc<super::mentions::Mentions>,
 }
 
 /// The link an agent message's sender caption opens: that chat.
@@ -151,6 +152,7 @@ pub(crate) enum Content {
     Visual(Arc<crate::visual::VisualSlot>),
     Strip(Strip),
     Html(super::html::HtmlRow),
+    Mention(super::mentions::Card),
 }
 
 /// A width-independent row: identity, top gap class and prepared content.
@@ -229,6 +231,7 @@ struct PartState {
     source_len: usize,
     source_hash: u64,
     streaming: bool,
+    mentions: u64,
     blocks: Vec<(Arc<TopBlock>, Arc<RowCore>)>,
 }
 
@@ -303,6 +306,7 @@ impl RowBuilder {
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
+        let mentions = (!input.mentions.is_empty()).then(|| input.mentions.clone());
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
@@ -322,7 +326,11 @@ impl RowBuilder {
                     rows
                 }
                 None => {
-                    let rows = self.entry_rows(ctx, entry, first, prev_role, input, &mut live_parts);
+                    ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
+                    ctx.named = entry.status != Some(MessageStatus::Streaming);
+                    let folded = ctx.mentions.as_ref().and_then(|m| m.folded(entry));
+                    let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut live_parts);
+                    ctx.mentions = None;
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
@@ -445,6 +453,9 @@ impl RowBuilder {
         } else {
             sig
         };
+        let named = entry.role == MessageRole::Assistant
+            && entry.parts.iter().any(|p| matches!(p, MessagePart::Text { text, .. } if input.mentions.may_name(text)));
+        let sig = if named { sig.rotate_left(7) ^ input.mentions.sig() } else { sig };
         let refs = seams::entry_refs(entry);
         let native = entry.parts.iter().any(|p| matches!(p, MessagePart::Tool { delegate_route: Some(_), .. }));
         if refs.is_empty() && !native {
@@ -876,11 +887,16 @@ impl RowBuilder {
             source_len: usize::MAX,
             source_hash: 0,
             streaming,
+            mentions: 0,
             blocks: Vec::new(),
         });
-        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming {
+        let mentions = ctx.mentions.clone().filter(|m| m.may_name(text));
+        let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1);
+        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig {
             return state.blocks.clone();
         }
+        let same = state.mentions == msig;
+        state.mentions = msig;
         state.parser.set_text(text);
         state.source_len = text.len();
         state.source_hash = hash;
@@ -894,10 +910,18 @@ impl RowBuilder {
             let reuse = state
                 .blocks
                 .get(bi)
-                .filter(|(b, core)| (Arc::ptr_eq(b, block) || b.block == block.block) && core.copy_text == copy)
+                .filter(|(b, core)| same && (Arc::ptr_eq(b, block) || b.block == block.block) && core.copy_text == copy)
                 .map(|(_, core)| core.clone());
+            let card = match (&mentions, &block.block) {
+                (Some(m), Block::Paragraph { runs }) if ctx.named => m.card_target(runs).map(|target| (m.clone(), target)),
+                _ => None,
+            };
             let core = reuse.unwrap_or_else(|| {
                 let id = format!("{pkey}.{bi}");
+                let entry_id = pkey.split('#').next().unwrap_or("");
+                if let Some(core) = card.and_then(|(m, target)| super::mentions::card_row(ctx, &id, entry_id, copy, &target, &m)) {
+                    return Arc::new(core);
+                }
                 // Each block is its own row: its formulas share one budget.
                 ctx.math_area = 0.0;
                 let content = prepare_block(ctx, &block.block, 0, false);
@@ -1200,7 +1224,7 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
             (links.len() - 1) as u16
         });
         if let Some(span) = push(&mut text, &chip.label, chip_pad, true, link) {
-            badges.push((span, chip.icon));
+            badges.push((span, chip.icon, None));
         }
         at = chip.range.end;
     }
@@ -1662,6 +1686,7 @@ pub(crate) fn place_row(
         Content::Card(card) => place_card(card, px, x, top, cw, out),
         Content::Command(card) => super::command_cards::place_command_card(card, px, x, top, cw, out),
         Content::Strip(strip) => place_strip(strip, px, x, top, cw, out),
+        Content::Mention(card) => super::mentions::place_card(card, px, x, top, cw, out),
         Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot().1), px, x, top, cw, out),
         Content::Visual(slot) => {
             // Until its worker has measured it: the loading line.
@@ -1909,6 +1934,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Card(card) => super::cards::heap_bytes(card),
         Content::Command(card) => super::command_cards::heap_bytes(card),
         Content::Strip(strip) => super::strip::heap_bytes(strip),
+        Content::Mention(card) => super::mentions::heap_bytes(card),
         Content::Html(row) => row.title.p.heap_bytes(),
     }
 }

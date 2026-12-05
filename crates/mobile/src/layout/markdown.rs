@@ -24,6 +24,8 @@ pub(crate) struct Ctx<'a> {
     /// Canvas area the current row's formulas take, in points² (reset per
     /// row): a row is one backing store, so its formulas share a budget.
     pub math_area: f32,
+    pub mentions: Option<Arc<super::mentions::Mentions>>,
+    pub named: bool,
 }
 
 /// Formulas zatex rejected, so preparing their rows again (a rebuild, a
@@ -262,6 +264,14 @@ pub(crate) struct SpanPaint {
     pub chip: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BadgeEnd {
+    pub color: ColorRole,
+    pub spin: bool,
+    pub size: f32,
+    pub inset: f32,
+}
+
 /// A wrapped run of rich text (paragraph, heading, cell, label).
 pub(crate) struct PText {
     pub p: Prepared,
@@ -273,7 +283,7 @@ pub(crate) struct PText {
     pub chip: (f32, f32),
     /// Spans painted as mention chips (the desktop's file badge: a soft pill
     /// with an icon well at its start), with each one's icon.
-    pub badges: Vec<(usize, String)>,
+    pub badges: Vec<(usize, String, Option<BadgeEnd>)>,
     /// Spans with a bare icon before their text (a provider's logo), no
     /// pill: the span's start padding holds it.
     pub marks: Vec<(usize, String)>,
@@ -354,6 +364,12 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
     let mut paints = Vec::with_capacity(runs.len());
     let mut links: Vec<String> = Vec::new();
     let mut math = Vec::new();
+    let mut badges = Vec::new();
+    let mentions = if kind == TextKind::Body { ctx.mentions.clone() } else { None };
+    let named = mentions.as_ref().filter(|_| ctx.named).and_then(|m| m.named(runs));
+    let runs = named.as_deref().unwrap_or(runs);
+    let badge_pad = (1.0 + (chip_h - 2.0) + ctx.typo.px(5.0), ctx.typo.px(6.0));
+    let (dot, dot_gap) = (ctx.typo.px(7.0), ctx.typo.px(5.0));
     for run in runs {
         let s = &run.style;
         if s.task.is_some() {
@@ -369,6 +385,11 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         if content.is_empty() {
             continue;
         }
+        let badge = link.as_deref().and_then(|url| mentions.as_ref()?.badge(url));
+        let (content, link) = match &badge {
+            Some((label, url, ..)) => (label.clone(), Some(url.clone())),
+            None => (content, link),
+        };
         let link = link.map(|url| {
             let ix = links.iter().position(|l| *l == url).unwrap_or_else(|| {
                 links.push(url);
@@ -384,6 +405,8 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         let chip = s.code || (s.math && formula.is_none());
         let style = if chip {
             code
+        } else if badge.is_some() {
+            body
         } else {
             let weight = if s.bold { Weight::Semibold.max(base_weight) } else if link.is_some() { Weight::Medium.max(base_weight) } else { base_weight };
             ctx.typo.style(Family::Sans, weight, s.italic, size)
@@ -408,6 +431,20 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
                 }
                 .with_inline_box(b)
             }
+            None if badge.is_some() => {
+                text.push_str(&content);
+                let end = badge.as_ref().and_then(|b| b.3);
+                badges.push((
+                    spans.len(),
+                    badge.as_ref().map(|b| b.2.clone()).unwrap_or_default(),
+                    end.map(|(color, spin)| BadgeEnd { color, spin, size: dot, inset: badge_pad.1 }),
+                ));
+                Span {
+                    pad_start: badge_pad.0,
+                    pad_end: badge_pad.1 + if end.is_some() { dot + dot_gap } else { 0.0 },
+                    ..Span::new(start..text.len(), style.id)
+                }
+            }
             None => {
                 if s.math {
                     text.push('$');
@@ -424,7 +461,9 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             }
         };
         spans.push(span);
-        let color = if link.is_some() {
+        let color = if badge.is_some() {
+            if muted { ColorRole::TextSecondary } else { ColorRole::Text }
+        } else if link.is_some() {
             ColorRole::Link
         } else if chip {
             ColorRole::InlineCodeText
@@ -458,7 +497,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         paints,
         links,
         chip: ((lh - chip_h) / 2.0, chip_h),
-        badges: Vec::new(),
+        badges,
         marks: Vec::new(),
         math,
     }
@@ -862,9 +901,17 @@ pub(crate) fn place_text(t: &PText, x: f32, y: f32, width: f32, out: Option<&mut
                     None,
                 );
             }
-            if let Some((_, icon)) = t.badges.iter().find(|(span, _)| *span == f.span) {
+            if let Some((_, icon, end)) = t.badges.iter().find(|(span, ..)| *span == f.span) {
                 let (chip_top, chip_h) = t.chip;
                 out.fill(x + f.x, text_top + chip_top, f.width, chip_h, 5.0, ColorRole::ToolBadge);
+                if let Some(end) = end.filter(|_| f.range.end == span.range.end) {
+                    let (ex, ey) = (x + f.x + f.width - end.inset - end.size, text_top + chip_top + (chip_h - end.size) / 2.0);
+                    if end.spin {
+                        out.widget(WidgetKind::Spinner, (ex - 1.0, ey - 1.0, end.size + 2.0, end.size + 2.0), None);
+                    } else {
+                        out.fill(ex, ey, end.size, end.size, end.size / 2.0, end.color);
+                    }
+                }
                 if f.range.start == span.range.start {
                     let well = chip_h - 2.0;
                     let (wx, wy) = (x + f.x + 1.0, text_top + chip_top + 1.0);

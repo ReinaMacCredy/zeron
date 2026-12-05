@@ -1378,6 +1378,19 @@ fn agents(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                 started_thread("c1", "Changelog draft", "chat-hermes"),
             ],
         ),
+        user("m9", now - 60_000, "Where does everything stand?"),
+        assistant(
+            "m10",
+            host,
+            now - 50_000,
+            vec![
+                started_thread("c2", "Draft the release checklist", "chat-checklist"),
+                text(
+                    "t0",
+                    "The checklist moved to a thread of its own: [Draft the release checklist](zeron-chat:chat-checklist) is writing it now.\n\nTab bar hit targets\n\n[Flaky e2e on CI](zeron-chat:chat-devin) is still going, **Review the edge worker** is reading the worker code, and Edge cache headers failed, so I'll hand it out again.",
+                ),
+            ],
+        ),
     ]
 }
 

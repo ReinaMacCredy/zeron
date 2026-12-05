@@ -102,6 +102,10 @@ pub(crate) fn chat_link(chat_id: &str) -> String {
     format!("zeron-chat://open?id={}", query_escape(chat_id))
 }
 
+pub(crate) fn agent_link(doc_id: &str, title: &str, running: bool) -> String {
+    format!("zeron-agent://open?doc={}&title={}&running={}", query_escape(doc_id), query_escape(title), running as u8)
+}
+
 pub(crate) fn limit_link(chat_id: &str) -> String {
     format!("zeron-limit://open?chat={}", query_escape(chat_id))
 }

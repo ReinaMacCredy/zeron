@@ -14,6 +14,7 @@ pub mod display;
 mod markdown;
 mod file_icons;
 mod html;
+mod mentions;
 mod rows;
 mod seams;
 mod strip;
@@ -581,6 +582,7 @@ fn session_input(
             Some((id.clone(), seams::ChatRef { limit: client.client.limit_resume(&id), ..chat }))
         })
         .collect();
+    let mentions = Arc::new(mentions::Mentions::of_session(client.client(), chat_id, harness, &entries));
     TranscriptInput {
         entries,
         pending: snap
@@ -601,6 +603,7 @@ fn session_input(
         chat_id: Some(chat_id.to_owned()),
         chats: Arc::new(chats),
         workspace: Some(client.client().workspace()),
+        mentions,
     }
 }
 
@@ -838,6 +841,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         chat_id: None,
         chats: Default::default(),
         workspace: None,
+        mentions: Default::default(),
     }
 }
 
@@ -1022,6 +1026,8 @@ impl Worker {
                 math_failures: &mut self.math_failures,
                 in_table: false,
                 math_area: 0.0,
+                mentions: None,
+                named: false,
             };
             self.builder.build(&mut ctx, &self.input)
         };

@@ -79,7 +79,7 @@ final class RowView: UIView {
             let e = UIAccessibilityElement(accessibilityContainer: self)
             let url = URL(string: l.url)
             // A caption over a message between chats opens the other chat.
-            e.accessibilityLabel = url?.scheme == "zeron-chat" ? "Open chat" : url?.host() ?? l.url
+            e.accessibilityLabel = url?.scheme == "zeron-chat" ? "Open chat" : url?.scheme == "zeron-agent" ? "Open subagent" : url?.host() ?? l.url
             e.accessibilityValue = l.url
             e.accessibilityTraits = .link
             e.accessibilityIdentifier = "transcript-link"

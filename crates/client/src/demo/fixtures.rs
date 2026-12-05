@@ -530,6 +530,19 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             )
         },
         DemoChat {
+            status: Some(SessionStatus::Working),
+            last_ago_ms: MIN,
+            created_ago_ms: 2 * MIN,
+            parent: Some("chat-agents"),
+            ..chat(
+                "chat-checklist",
+                Some("space-agents"),
+                MAC,
+                "Draft the release checklist",
+                "Listing the steps from the last three releases…",
+            )
+        },
+        DemoChat {
             harness: Hermes,
             model: "hermes-4-70b",
             last_ago_ms: 10 * HOUR,

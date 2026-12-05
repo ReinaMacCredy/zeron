@@ -759,6 +759,12 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             onSkill?(name, items.first(where: { $0.name == "path" })?.value)
             return
         }
+        if url.scheme == "zeron-agent" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard let doc = items.first(where: { $0.name == "doc" })?.value else { return }
+            onSubagent?(doc, items.first(where: { $0.name == "title" })?.value ?? "", items.first(where: { $0.name == "running" })?.value == "1")
+            return
+        }
         if url.scheme == "zeron-chat" {
             guard let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "id" })?.value
