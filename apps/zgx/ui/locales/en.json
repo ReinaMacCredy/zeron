@@ -7074,6 +7074,7 @@
     "note": "Note",
     "unreadable": "This note can't be shown here.",
     "reading": "Reading the note…",
+    "deleting": "Deleting this note…",
     "held": "Save or cancel this edit first.",
     "unlisted": "{name} was kept, and it is no longer listed in MEMORY.md.",
     "readonly": "These notes are in {folder}, which isn't Claude's own project memory, so they can't be changed here.",

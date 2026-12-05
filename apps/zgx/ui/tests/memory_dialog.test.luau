@@ -34,7 +34,10 @@ end
 
 local function says(app: any, target: string, words: string): boolean
 	return eventually(app, function(): boolean
-		return visible(app, target) and string.find(app:text(target), words, 1, true) ~= nil
+		local read, text = pcall(function(): string
+			return app:text(target)
+		end)
+		return read and visible(app, target) and string.find(text, words, 1, true) ~= nil
 	end)
 end
 
@@ -149,8 +152,17 @@ test("memory: changed text stays when another note is chosen; Cancel goes once a
 	app:frames(20)
 	open_row(app)
 
+	app:command("memory.fail_reads")
 	app:click("#memory-note-fake-payment-server.md")
+	expect(says(app, "#memory-body", "Permission denied (os error 13)")).to_be(true)
+	expect(shows(app, "#memory-retry")).to_be(true)
+	app:click("#memory-delete")
+	app:frames(10)
+	expect(visible(app, "#memory-confirm")).to_be(false)
+	app:command("memory.fail_reads")
+	app:click("#memory-retry")
 	expect(says(app, "#memory-body", "make test needs the fake payment server.")).to_be(true)
+	expect(visible(app, "#memory-retry")).to_be(false)
 	app:frames(20)
 	app:click("#memory-edit")
 	expect(shows(app, "#memory-save")).to_be(true)
@@ -206,12 +218,21 @@ test("memory: changed text stays when another note is chosen; Cancel goes once a
 	expect(hides(app, "#memory-dialog")).to_be(true)
 	open_row(app)
 	expect(says(app, "#memory-title", "Tests use the fake payment server")).to_be(true)
+	expect(says(app, "#memory-deleting", "Deleting this note…")).to_be(true)
+	expect(visible(app, "#memory-edit")).to_be(false)
+	expect(visible(app, "#memory-delete")).to_be(false)
+	app:click("#memory-note-dist-is-generated.md")
+	expect(says(app, "#memory-title", "Do not edit files under dist/")).to_be(true)
+	expect(says(app, "#memory-body", "Everything under dist/ is generated.")).to_be(true)
+	app:frames(20)
 	app:click("#memory-edit")
-	app:frames(10)
-	expect(visible(app, "#memory-save")).to_be(false)
+	expect(shows(app, "#memory-save")).to_be(true)
+	app:click("#memory-cancel")
+	expect(hides(app, "#memory-save")).to_be(true)
 	app:click("#memory-delete")
-	app:frames(10)
-	expect(visible(app, "#memory-confirm")).to_be(false)
+	expect(shows(app, "#memory-confirm-cancel")).to_be(true)
+	app:click("#memory-confirm-cancel")
+	expect(hides(app, "#memory-confirm")).to_be(true)
 	app:command("memory.release_deletes")
 	expect(eventually(app, function(): boolean
 		return disk(app, "fake-payment-server.md") == nil and not app:has("#memory-note-fake-payment-server.md")

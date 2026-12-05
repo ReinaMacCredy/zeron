@@ -111,7 +111,10 @@ local EditField = ui.component(function(props: { id: string }): Node
 	}
 end)
 
-local function body_box(n: () -> store.Note): Node
+local function body_box(n: () -> store.Note, why: (() -> string?)?, retry: (() -> ())?): Node
+	local function failed(): string?
+		return if why and not n().body then why() else nil
+	end
 	return ui.scroll {
 		id = "memory-body",
 		w_full = true,
@@ -124,18 +127,36 @@ local function body_box(n: () -> store.Note): Node
 		ui.text {
 			function(): string
 				local now = n()
-				return now.body or locale.s(if now.hash then "memory.reading" else "memory.unreadable")
+				return now.body or failed() or locale.s(if now.hash then "memory.reading" else "memory.unreadable")
 			end,
 			literal = true,
+			selectable = true,
 			wrap = true,
 			w_full = true,
 			px = "$space.3",
 			py = BOX_PAD,
 			text_size = "$font.size.md",
 			color = function(): string
-				return if n().body then "$text.primary" else "$text.secondary"
+				return if n().body then "$text.primary" elseif failed() then "$danger" else "$text.secondary"
 			end,
 		},
+		if retry
+			then ui.show(function(): boolean
+				return failed() ~= nil
+			end, function(): Node
+				return ui.row {
+					px = "$space.3",
+					pb = BOX_PAD,
+					Button {
+						id = "memory-retry",
+						size = "sm",
+						tone = "secondary",
+						on_click = retry,
+						locale.t("common.try_again"),
+					},
+				}
+			end)
+			else nil,
 	}
 end
 
@@ -215,7 +236,7 @@ local function detail(id: string, n: store.Note): Node
 			items = "center",
 			ui.show(function(): boolean
 				local c = chat()
-				return c ~= nil and c.own == true and not editing() and not confirming()
+				return c ~= nil and c.own == true and not editing() and not confirming() and not store.pending(id, n.name)
 			end, function(): Node
 				return ui.row {
 					gap = ui.raw(6, "the mockup's button gap"),
@@ -224,8 +245,7 @@ local function detail(id: string, n: store.Note): Node
 						size = "sm",
 						tone = "secondary",
 						disabled = function(): boolean
-							local c = chat()
-							return note().body == nil or (c ~= nil and c.deleting ~= nil)
+							return note().body == nil or store.pending(id, n.name)
 						end,
 						on_click = function()
 							store.start_edit(id)
@@ -237,14 +257,23 @@ local function detail(id: string, n: store.Note): Node
 						size = "sm",
 						tone = "secondary",
 						disabled = function(): boolean
-							local c = chat()
-							return note().body == nil or note().hash == nil or (c ~= nil and c.deleting ~= nil)
+							return note().body == nil or note().hash == nil or store.pending(id, n.name)
 						end,
 						on_click = function()
 							store.ask_delete(id)
 						end,
 						locale.t("common.delete"),
 					},
+				}
+			end),
+			ui.show(function(): boolean
+				return store.pending(id, n.name) and not confirming()
+			end, function(): Node
+				return ui.text {
+					locale.t("memory.deleting"),
+					id = "memory-deleting",
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
 				}
 			end),
 			ui.show(confirming, function(): Node
@@ -256,7 +285,7 @@ local function detail(id: string, n: store.Note): Node
 					ui.text { locale.t("memory.confirm"), grow = 1, min_w = 0, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" },
 					ui.show(function(): boolean
 						local c = chat()
-						return c ~= nil and c.deleting ~= n.name
+						return c ~= nil and not store.pending(id, n.name)
 					end, function(): Node
 						return Button {
 							id = "memory-confirm-cancel",
@@ -274,7 +303,7 @@ local function detail(id: string, n: store.Note): Node
 						tone = "danger",
 						busy = function(): boolean
 							local c = chat()
-							return c ~= nil and c.deleting == n.name
+							return c ~= nil and store.pending(id, n.name)
 						end,
 						on_click = function()
 							store.delete(id, function(name: string, finish: () -> ())
@@ -294,7 +323,11 @@ local function detail(id: string, n: store.Note): Node
 		ui.show(function(): boolean
 			return not editing()
 		end, function(): Node
-			return body_box(note)
+			return body_box(note, function(): string?
+				return store.unread(id, n.name)
+			end, function()
+				store.retry(id, n.name)
+			end)
 		end),
 		ui.show(function(): boolean
 			local c = chat()

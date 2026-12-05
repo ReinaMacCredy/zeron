@@ -80,8 +80,19 @@ api.list = function(_target: any): any
 	out.notes = notes
 	return settle(out)
 end
+local fail_reads = false
+ui.command {
+	id = "memory.fail_reads",
+	title = "Reads of a note fail, or work again",
+	run = function()
+		fail_reads = not fail_reads
+	end,
+}
 api.read = function(_target: any, name: string): any
 	note(`read:{name}`)
+	if fail_reads then
+		return settle(nil, "Permission denied (os error 13)")
+	end
 	local n = find(name)
 	return settle(if n then { status = "read", note = wire(n) } else { status = "missing" })
 end
