@@ -214,7 +214,8 @@ local function detail(id: string, n: store.Note): Node
 			gap = ui.raw(6, "the mockup's button gap"),
 			items = "center",
 			ui.show(function(): boolean
-				return not editing() and not confirming()
+				local c = chat()
+				return c ~= nil and c.own == true and not editing() and not confirming()
 			end, function(): Node
 				return ui.row {
 					gap = ui.raw(6, "the mockup's button gap"),
@@ -223,7 +224,8 @@ local function detail(id: string, n: store.Note): Node
 						size = "sm",
 						tone = "secondary",
 						disabled = function(): boolean
-							return note().body == nil
+							local c = chat()
+							return note().body == nil or (c ~= nil and c.deleting ~= nil)
 						end,
 						on_click = function()
 							store.start_edit(id)
@@ -235,7 +237,8 @@ local function detail(id: string, n: store.Note): Node
 						size = "sm",
 						tone = "secondary",
 						disabled = function(): boolean
-							return note().hash == nil
+							local c = chat()
+							return note().hash == nil or (c ~= nil and c.deleting ~= nil)
 						end,
 						on_click = function()
 							store.ask_delete(id)
@@ -251,15 +254,20 @@ local function detail(id: string, n: store.Note): Node
 					gap = ui.raw(6, "the mockup's button gap"),
 					items = "center",
 					ui.text { locale.t("memory.confirm"), grow = 1, min_w = 0, wrap = true, text_size = "$font.size.sm", color = "$text.secondary" },
-					Button {
-						id = "memory-confirm-cancel",
-						size = "sm",
-						tone = "secondary",
-						on_click = function()
-							store.cancel(id)
-						end,
-						locale.t("common.cancel"),
-					},
+					ui.show(function(): boolean
+						local c = chat()
+						return c ~= nil and c.deleting ~= n.name
+					end, function(): Node
+						return Button {
+							id = "memory-confirm-cancel",
+							size = "sm",
+							tone = "secondary",
+							on_click = function()
+								store.cancel(id)
+							end,
+							locale.t("common.cancel"),
+						}
+					end),
 					Button {
 						id = "memory-confirm-delete",
 						size = "sm",
@@ -488,6 +496,22 @@ M.Dialog = ui.component(function(): Node
 					},
 				},
 				ui.text { locale.t("memory.sub"), id = "memory-sub", mt = ui.raw(2, "the mockup's sub line"), mb = "$space.3", text_size = "$font.size.sm", color = "$text.secondary", wrap = true },
+				ui.show(function(): boolean
+					local c = store.of(id_now())
+					return c ~= nil and c.known and c.folder ~= nil and not c.own
+				end, function(): Node
+					return ui.text {
+						function(): string
+							local c = store.of(id_now())
+							return locale.s("memory.readonly", { folder = if c then c.folder or "" else "" })
+						end,
+						id = "memory-readonly",
+						mb = "$space.3",
+						wrap = true,
+						text_size = "$font.size.sm",
+						color = "$warning",
+					}
+				end),
 				ui.show(function(): boolean
 					local c = store.of(id_now())
 					return c ~= nil and #c.notes == 0

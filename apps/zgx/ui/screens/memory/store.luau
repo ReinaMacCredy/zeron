@@ -14,10 +14,13 @@ export type Chat = {
 	sel: string?,
 	edit: Edit?,
 	confirm: string?,
+	confirm_hash: string?,
 	conflict: Disk?,
 	saving: boolean?,
 	deleting: string?,
 	error: string?,
+	own: boolean?,
+	count: number?,
 }
 
 M.chats = ui.state("memory_chats", {} :: { [string]: Chat })
@@ -28,7 +31,7 @@ do
 	local now: { [string]: Chat } = {}
 	for id, c in M.chats:peek() do
 		local copy = table.clone(c)
-		copy.edit, copy.confirm, copy.conflict, copy.saving, copy.deleting, copy.error = nil, nil, nil, nil, nil, nil
+		copy.edit, copy.confirm, copy.confirm_hash, copy.conflict, copy.saving, copy.deleting, copy.error = nil, nil, nil, nil, nil, nil, nil
 		now[id] = copy
 	end
 	M.chats:set(now)
@@ -107,7 +110,7 @@ end
 
 function M.count(id: string?): number?
 	local c = M.of(id)
-	return if c and c.known and c.folder then #c.notes else nil
+	return if c and c.known and c.folder then c.count or #c.notes else nil
 end
 
 function M.row_value(id: string?): string?
@@ -135,10 +138,55 @@ local function forget(c: Chat, name: string)
 		return
 	end
 	table.remove(c.notes, i)
+	if c.edit and c.edit.name == name then
+		c.edit = nil
+	end
+	if c.confirm == name then
+		c.confirm, c.confirm_hash = nil, nil
+	end
+	if c.deleting == name then
+		c.deleting = nil
+	end
 	if c.sel == name then
 		local next = c.notes[i] or c.notes[i - 1]
 		c.sel = if next then next.name else nil
 	end
+end
+
+local function place(c: Chat, reply: any)
+	c.known = true
+	c.folder = if type(reply.folder) == "string" then reply.folder else nil
+	c.own = reply.own == true
+	c.count = if type(reply.count) == "number" then reply.count else 0
+end
+
+local counts: { [string]: number } = {}
+local count_seq = 0
+function M.recount(id: string)
+	if not M.claude(M.chat(id)) then
+		return
+	end
+	count_seq += 1
+	local mine = count_seq
+	counts[id] = mine
+	local asked, counting = pcall(api.count, target(id))
+	if not asked then
+		counts[id] = nil
+		return
+	end
+	counting:after(function(reply: any)
+		if counts[id] ~= mine then
+			return
+		end
+		counts[id] = nil
+		update(id, function(c: Chat)
+			place(c, reply)
+		end)
+	end, function()
+		if counts[id] == mine then
+			counts[id] = nil
+		end
+	end)
 end
 
 local loads: { [string]: number } = {}
@@ -162,8 +210,7 @@ function M.load(id: string)
 		loads[id] = nil
 		update(id, function(c: Chat)
 			local was = c.notes
-			c.known = true
-			c.folder = if type(reply.folder) == "string" then reply.folder else nil
+			place(c, reply)
 			c.notes = {}
 			for _, n in reply.notes or {} do
 				local now = note_of(n)
@@ -186,7 +233,10 @@ function M.load(id: string)
 				c.sel = if next then next.name else nil
 			end
 			if c.confirm and not index_of(c.notes, c.confirm) then
-				c.confirm = nil
+				c.confirm, c.confirm_hash = nil, nil
+			end
+			if c.deleting and not index_of(c.notes, c.deleting) then
+				c.deleting = nil
 			end
 		end)
 	end, function()
@@ -203,7 +253,11 @@ function M.ensure(id: string, mark: string?)
 		return
 	end
 	ensured[id] = want
-	M.load(id)
+	if M.open:peek() == id then
+		M.load(id)
+	else
+		M.recount(id)
+	end
 end
 
 function M.open_for(id: string)
@@ -216,7 +270,7 @@ end
 
 function M.close(id: string)
 	update(id, function(c: Chat)
-		c.edit, c.confirm, c.conflict, c.deleting, c.error = nil, nil, nil, nil, nil
+		c.edit, c.confirm, c.confirm_hash, c.conflict, c.deleting, c.error = nil, nil, nil, nil, nil, nil
 	end)
 end
 
@@ -245,6 +299,9 @@ function M.fetch(id: string, name: string)
 				forget(chat, name)
 			end
 		end)
+		if r.status ~= "read" then
+			M.recount(id)
+		end
 	end, function(err: any)
 		done()
 		update(id, function(chat: Chat)
@@ -253,20 +310,34 @@ function M.fetch(id: string, name: string)
 	end)
 end
 
+function M.held(id: string?): boolean
+	local c = M.of(id)
+	local edit = c and c.edit
+	if not c or not edit then
+		return false
+	end
+	local i = index_of(c.notes, edit.name)
+	return not i or c.notes[i].body ~= edit.text
+end
+
 function M.select(id: string, name: string)
 	local c = peek(id)
-	if not c or (c.sel == name and not c.edit and not c.confirm) then
+	if not c or c.deleting or (c.sel == name and not c.edit and not c.confirm) then
+		return
+	end
+	if c.edit and (c.edit.name == name or M.held(id)) then
 		return
 	end
 	update(id, function(chat: Chat)
 		chat.sel = name
-		chat.edit, chat.confirm, chat.conflict, chat.error = nil, nil, nil, nil
+		chat.edit, chat.confirm, chat.confirm_hash, chat.conflict, chat.error = nil, nil, nil, nil, nil
 	end)
 end
 
 function M.start_edit(id: string)
+	local c = peek(id)
 	local n = M.selected(id)
-	if not n or not n.body or not n.hash then
+	if not c or not c.own or c.deleting or not n or not n.body or not n.hash then
 		return
 	end
 	local body, hash = n.body, n.hash
@@ -289,26 +360,32 @@ function M.set_text(id: string, text: string)
 end
 
 function M.cancel(id: string)
-	update(id, function(c: Chat)
-		c.edit, c.confirm, c.conflict, c.error = nil, nil, nil, nil
+	local c = peek(id)
+	if not c or c.deleting then
+		return
+	end
+	update(id, function(chat: Chat)
+		chat.edit, chat.confirm, chat.confirm_hash, chat.conflict, chat.error = nil, nil, nil, nil, nil
 	end)
 end
 
 function M.ask_delete(id: string)
+	local c = peek(id)
 	local n = M.selected(id)
-	if not n or not n.hash then
+	if not c or not c.own or c.deleting or not n or not n.hash then
 		return
 	end
-	update(id, function(c: Chat)
-		c.confirm = n.name
-		c.edit, c.error = nil, nil
+	local hash = n.hash
+	update(id, function(chat: Chat)
+		chat.confirm, chat.confirm_hash = n.name, hash
+		chat.edit, chat.error = nil, nil
 	end)
 end
 
 function M.save(id: string)
 	local c = peek(id)
 	local edit = c and c.edit
-	if not c or not edit or c.saving or c.conflict then
+	if not c or not edit or edit.name ~= c.sel or c.saving or c.conflict then
 		return
 	end
 	local name, text = edit.name, edit.text
@@ -371,6 +448,9 @@ function M.reload(id: string)
 				forget(chat, name)
 			end
 		end)
+		if not note then
+			M.recount(id)
+		end
 	end
 	if d.deleted then
 		settle(nil)
@@ -388,8 +468,8 @@ end
 function M.delete(id: string, on_gone: (name: string, finish: () -> ()) -> ())
 	local c = peek(id)
 	local name = c and c.confirm
-	local n = M.selected(id)
-	if not c or not name or not n or n.name ~= name or not n.hash or c.deleting then
+	local hash = c and c.confirm_hash
+	if not c or not name or not hash or c.sel ~= name or c.deleting then
 		return
 	end
 	update(id, function(chat: Chat)
@@ -403,18 +483,15 @@ function M.delete(id: string, on_gone: (name: string, finish: () -> ()) -> ())
 			end)
 		end)
 	end
-	api.delete(target(id), name, n.hash):after(function(r: any)
+	api.delete(target(id), name, hash):after(function(r: any)
 		if r.status == "deleted" or r.status == "missing" then
-			update(id, function(chat: Chat)
-				chat.deleting = nil
-				chat.confirm = nil
-			end)
+			M.recount(id)
 			gone()
 			return
 		end
 		update(id, function(chat: Chat)
 			chat.deleting = nil
-			chat.confirm = nil
+			chat.confirm, chat.confirm_hash = nil, nil
 			if r.note then
 				put(chat, note_of(r.note))
 			end

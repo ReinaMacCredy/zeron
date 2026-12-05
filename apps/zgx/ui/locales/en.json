@@ -7074,6 +7074,7 @@
     "note": "Note",
     "unreadable": "This note can't be shown here.",
     "reading": "Reading the note…",
+    "readonly": "These notes are in {folder}, which isn't Claude's own project memory, so they can't be changed here.",
     "shared": "Also used by other Claude sessions in this folder or repository, including the terminal",
     "confirm": "Delete this note? Claude will no longer remember it.",
     "delete_changed": "This note changed on disk since it was shown. Check it, then delete it again.",

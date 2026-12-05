@@ -57,10 +57,18 @@ local function settle(value: any, err: string?): any
 	}
 end
 
+local foreign = false
+local function where(): any
+	return { folder = FOLDER, own = not foreign, count = #disk }
+end
+api.count = function(_target: any): any
+	note("count")
+	return settle(if reported then where() else { count = 0, notes = {} })
+end
 api.list = function(_target: any): any
 	note("list")
 	if not reported then
-		return settle({ notes = {} })
+		return settle({ count = 0, notes = {} })
 	end
 	local notes = {}
 	for _, n in disk do
@@ -68,7 +76,9 @@ api.list = function(_target: any): any
 		w.body = nil
 		table.insert(notes, w)
 	end
-	return settle({ folder = FOLDER, notes = notes })
+	local out = where()
+	out.notes = notes
+	return settle(out)
 end
 api.read = function(_target: any, name: string): any
 	note(`read:{name}`)
@@ -91,8 +101,9 @@ api.write = function(_target: any, name: string, body: string, expected: string)
 	w.modifiedMs = os.time() * 1000
 	return settle({ status = "written", note = w })
 end
-api.delete = function(_target: any, name: string, expected: string): any
-	note(`delete:{name}`)
+local hold_deletes = false
+local held_deletes: { () -> () } = {}
+local function delete_now(name: string, expected: string): any
 	local n, i = find(name)
 	if not n or not i then
 		return settle({ status = "missing" })
@@ -103,6 +114,48 @@ api.delete = function(_target: any, name: string, expected: string): any
 	show()
 	return settle({ status = "deleted" })
 end
+api.delete = function(_target: any, name: string, expected: string): any
+	note(`delete:{name}`)
+	if not hold_deletes then
+		return delete_now(name, expected)
+	end
+	return {
+		after = function(_, ok: (any) -> (), fail: ((any) -> ())?)
+			table.insert(held_deletes, function()
+				delete_now(name, expected):after(ok, fail)
+			end)
+		end,
+	}
+end
+
+ui.command {
+	id = "memory.hold_deletes",
+	title = "Deletes wait",
+	run = function()
+		hold_deletes = true
+	end,
+}
+
+ui.command {
+	id = "memory.release_deletes",
+	title = "Deletes land",
+	run = function()
+		hold_deletes = false
+		local now = held_deletes
+		held_deletes = {}
+		for _, go in now do
+			go()
+		end
+	end,
+}
+
+ui.command {
+	id = "memory.foreign",
+	title = "Claude's memory is set to a folder of its own choosing",
+	run = function()
+		foreign = true
+	end,
+}
 
 ui.command {
 	id = "memory.claude",
