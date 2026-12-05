@@ -1275,7 +1275,8 @@ end
 config_stub.settings_read = function(): any
 	note(`settings_read:{settings_on}`)
 	local text = settings_disk:peek()[settings_on]
-	return settings_answer({ status = if text then "read" else "missing", path = SETTINGS_PATH, text = text, hash = settings_hash(text) })
+	local shown = if text then string.gsub(text, "\r\n", "\n") else nil
+	return settings_answer({ status = if text then "read" else "missing", path = SETTINGS_PATH, text = shown, hash = settings_hash(text) })
 end
 config_stub.settings_write = function(args: any): any
 	note(`settings_write:{settings_on}`)
@@ -1284,9 +1285,10 @@ config_stub.settings_write = function(args: any): any
 	if settings_hash(now) ~= args.hash then
 		return settings_answer({ status = "changed", path = SETTINGS_PATH, text = now, hash = settings_hash(now) })
 	end
-	disk[settings_on] = args.text
+	local bytes = if now and string.find(now, "\r\n", 1, true) and not string.find(args.text, "\r", 1, true) then string.gsub(args.text, "\n", "\r\n") else args.text
+	disk[settings_on] = bytes
 	settings_disk:set(disk)
-	return settings_answer({ status = "written", path = SETTINGS_PATH, text = args.text, hash = settings_hash(args.text) })
+	return settings_answer({ status = "written", path = SETTINGS_PATH, text = args.text, hash = settings_hash(bytes) })
 end
 ui.command {
 	id = "settings_changed_on_disk",
@@ -1294,6 +1296,15 @@ ui.command {
 	run = function()
 		local disk = table.clone(settings_disk:peek())
 		disk.mac = "{\n  \"cleanupPeriodDays\": 60\n}\n"
+		settings_disk:set(disk)
+	end,
+}
+ui.command {
+	id = "settings_crlf_on_disk",
+	title = "This Mac's settings.json has CRLF line ends and no final newline",
+	run = function()
+		local disk = table.clone(settings_disk:peek())
+		disk.mac = "{\r\n  \"cleanupPeriodDays\": 30\r\n}"
 		settings_disk:set(disk)
 	end,
 }

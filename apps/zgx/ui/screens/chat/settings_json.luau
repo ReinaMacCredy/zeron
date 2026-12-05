@@ -29,6 +29,7 @@ M.target = ui.state("chat_settings_json_target", nil :: Target?)
 M.key = ui.state("chat_settings_json_key", nil :: string?)
 M.text = ui.state("chat_settings_json_text", "")
 M.read_error = ui.state("chat_settings_json_read_error", nil :: string?)
+M.fresh = ui.state("chat_settings_json_fresh", false)
 
 do
 	local now: { [string]: File } = {}
@@ -85,6 +86,7 @@ function M.set_target(args: { chat: string?, device: string?, space: string? })
 	local device = args.device or here or "here"
 	local whom = if args.chat then `chat:{args.chat}` elseif args.space then `space:{args.space}` else "home"
 	local id = `{device}|{whom}`
+	M.fresh:set(false)
 	local now = M.target:peek()
 	if now and now.id == id then
 		return
@@ -121,6 +123,7 @@ local function land(t: Target, r: any, force: boolean)
 		end)
 		M.where:set_key({ t.id }, k)
 		M.read_error:set(nil)
+		M.fresh:set(true)
 		if M.key:peek() ~= k or clean or force then
 			M.key:set(k)
 			M.text:set(M.files:peek()[k].text)
@@ -169,6 +172,9 @@ function M.reload()
 end
 
 function M.can_save(): boolean
+	if not M.fresh:get() then
+		return false
+	end
 	local k = M.key:peek()
 	local f = if k then M.files:get()[k] else nil
 	if not k or not f or f.saving or f.unreadable or f.conflict then
@@ -188,6 +194,7 @@ local function write(k: string, hash: string?)
 		f.saving, f.error = true, nil
 	end)
 	M.host.settings_write({ text = text, hash = hash }):after(function(r: any)
+		current = {}
 		update(k, function(f: File)
 			f.saving = nil
 			if r.status == "written" then

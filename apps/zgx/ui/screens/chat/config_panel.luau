@@ -42,6 +42,18 @@ local STATUS_KEYS: { [string]: string } = {
 }
 local EASE_IN, EASE_OUT = "cubicBezier(.32,.72,0,1)", "cubicBezier(.25,.1,.25,1)"
 
+local function settle_call(name: string, args: any): any
+	local ok, promise = pcall(ui.call, name, args)
+	if ok then
+		return promise
+	end
+	return {
+		after = function(_self: any, _done: any, failed: (any) -> ())
+			failed(promise)
+		end,
+	}
+end
+
 -- What the host answers (src/claude_panel.rs): each call one place, so a fixture can stand in for it.
 M.view = ui.shared("claude_panel", nil :: any)
 M.host = {
@@ -70,10 +82,10 @@ M.host = {
 		pcall(ui.call, "chat.mission_size", { size = size })
 	end,
 	settings_read = function(): any
-		return ui.call("claude_panel.settings_read", {})
+		return settle_call("claude_panel.settings_read", {})
 	end,
 	settings_write = function(args: { text: string, hash: string? }): any
-		return ui.call("claude_panel.settings_write", args)
+		return settle_call("claude_panel.settings_write", args)
 	end,
 }
 Settings.host = M.host
@@ -184,6 +196,9 @@ function M.open(args: { chat: string?, device: string?, space: string?, claude: 
 	end)
 	Settings.set_target(args)
 	M.host.open(args)
+	if args.claude then
+		Settings.read()
+	end
 	focus_ask:set(focus_ask:peek() + 1)
 end
 
@@ -201,6 +216,9 @@ function M.retarget(args: { chat: string?, device: string?, space: string?, clau
 	end)
 	Settings.set_target(args)
 	M.host.open(args)
+	if args.claude then
+		Settings.read()
+	end
 end
 
 function M.close()
