@@ -1378,6 +1378,8 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 			return if s then s.id else nil
 		end, home_session, function(): any
 			return view.session:get()
+		end, function(): { any }
+			return view.subagents:get()
 		end),
 		-- (The chat this lane is beside is already on show: to it, as ever.)
 		open_sender = function(chat: string, title: string)

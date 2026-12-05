@@ -304,6 +304,11 @@ end }
 ui.command { id = "side_stopped", title = "Its turn stopped short", run = function()
 	side_says({ stopped = true })
 end }
+ui.command { id = "lane_mentions_subagent", title = "The side chat's reply names its own subagent", run = function()
+	ui.shared("chat.subagents", {} :: { any }):set({ { ref = "chat-1--sub--1", title = "Scan the whole repository", status = "running", agent = "claude", kind = "Explore" } })
+	lanes.view("tab1").subagents:set({ { ref = "side-a--sub--1", title = "Find every goal card renderer", status = "running", agent = "claude", kind = "Explore", model = "claude-haiku-5-5" } })
+	lanes.view("tab1").messages:set({ { id = "lm1", role = "assistant", text = "**Find every goal card renderer** looks for where the card draws, and Scan the whole repository is the page's." } })
+end }
 ui.command { id = "side_compacts", title = "It compacts", run = function()
 	side_says({ compaction_wait = { phase = "compacting" } })
 end }

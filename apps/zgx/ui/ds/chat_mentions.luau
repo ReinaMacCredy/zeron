@@ -333,6 +333,26 @@ local function model_word(model: string?): string?
 	return string.match(model, "([^/]+)$") or model
 end
 
+local function first_said(text: string?): string?
+	if not text or not string.find(text, "%S") then
+		return nil
+	end
+	for _, b in MarkdownFind.parse(text) do
+		for _, part in MarkdownFind.parts(b) do
+			for line in string.gmatch((string.gsub(part, MarkdownFind.PICTURE, "")), "[^\n]+") do
+				-- (The engine keeps a message's first 120 characters: a link cut there is left as typed.)
+				line = string.gsub(string.gsub(line, "%[([^%]]*)%]%([^%)]*$", "%1"), "%[([^%]]*)$", "%1")
+				line = string.gsub(line, "%*%*", "")
+				line = string.match(line, "^%s*(.-)%s*$") or ""
+				if line ~= "" then
+					return line
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function joined(a: string?, b: string?): string?
 	if a and b then
 		return `{a} · {b}`
@@ -424,7 +444,7 @@ function M.resolver(p: { threads: Threads.Threads, chat_of: ((id: string) -> any
 			state = state,
 			word = if state then locale.s(STATE_WORDS[state]) else nil,
 			meta = joined(if harness then Threads.harness_name(harness) else nil, said_model or model_word(model)),
-			last = if listed then listed.detail else nil,
+			last = first_said(if c then c.preview else nil),
 			mark = if k.kind == "child" and c then c.mark or c.agent else nil,
 			open = if open_child
 				then function()
@@ -569,17 +589,18 @@ function M.preview(m: Mention): Node
 	return HoverCard.Card {
 		class = "mention-preview",
 		w = ui.raw(300, "the mockup's hover card"),
+		rounded = ui.raw(10, "the mockup's hover card"),
+		line_height = ui.raw(17, "the mockup's chip line, which its hover card takes"),
 		px = "$space.3",
 		py = ui.raw(10, "the mockup's hover card"),
-		gap = "$space.1",
 		selectable = false,
-		ui.text { locale.s(KIND_WORDS[m.kind]), text_size = "$font.size.xs", color = "$text.tertiary" },
-		ui.text { m.title, literal = true, wrap = true, weight = "$font.weight.medium", color = "$text.primary" },
+		ui.text { locale.s(KIND_WORDS[m.kind]), text_size = "$font.size.xs", color = "$text.tertiary", pb = ui.raw(3, "the mockup's kind line") },
+		ui.text { m.title, literal = true, wrap = true, weight = "$font.weight.medium", color = "$text.primary", pb = ui.raw(2, "the mockup's title") },
 		status_line(function(): Mention?
 			return m
 		end),
-		if m.last then ui.text { m.last, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.secondary", py = "$space.1" } else nil,
-		ui.div { pt = "$space.1", actions(m) },
+		if m.last then ui.text { m.last, literal = true, wrap = true, text_size = "$font.size.sm", line_height = ui.raw(18, "the mockup's last line, 1.45"), color = "$text.secondary", pt = "$space.2" } else nil,
+		ui.div { pt = "$space.2", actions(m) },
 	}
 end
 
