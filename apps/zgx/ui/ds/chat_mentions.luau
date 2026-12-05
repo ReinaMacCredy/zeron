@@ -342,6 +342,7 @@ local function first_said(text: string?): string?
 			for line in string.gmatch((string.gsub(part, MarkdownFind.PICTURE, "")), "[^\n]+") do
 				-- (The engine keeps a message's first 120 characters: a link cut there is left as typed.)
 				line = string.gsub(string.gsub(line, "%[([^%]]*)%]%([^%)]*$", "%1"), "%[([^%]]*)$", "%1")
+				line = string.gsub(line, "%*%*", "")
 				line = string.match(line, "^%s*(.-)%s*$") or ""
 				if line ~= "" then
 					return line
