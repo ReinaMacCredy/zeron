@@ -205,7 +205,7 @@ function M.key(list: { MarkdownRun }, r: Resolver, live: (() -> boolean)?): stri
 	for _, x in M.runs(list, r, live) do
 		if x.a then
 			local m = r.of(x.a)
-			table.insert(parts, if m then `{x.a}\0{m.state or ""}\0{m.title}\0{m.mark or ""}` else "-")
+			table.insert(parts, if m then `{x.a}\0{m.state or ""}\0{m.title}\0{m.mark or ""}\0{m.meta or ""}\0{m.last or ""}` else "-")
 		end
 	end
 	return table.concat(parts, "\1")
