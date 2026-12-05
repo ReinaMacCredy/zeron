@@ -290,6 +290,9 @@ pub(crate) fn delete(
         Err(error) => return Err(unlisted(error)),
     }
     if let Err(error) = std::fs::remove_file(&path) {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Ok(outcome(ClaudeMemoryStatus::Deleted, None));
+        }
         let out = kept(ClaudeMemoryStatus::Kept, current(&path).ok().as_ref());
         return if out.unlisted {
             Ok(out)
