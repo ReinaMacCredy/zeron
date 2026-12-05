@@ -8922,12 +8922,15 @@ mod tests {
     async fn create_thread_resolves_a_project_on_this_device_and_passes_cwd() {
         let rig = rig(fixture());
         for (project, space) in [("DOCS", "s2"), ("/Users/r/app/", "s1"), ("s2", "s2")] {
-            rig.tools
+            let row = rig
+                .tools
                 .create_thread(&json!({
                     "prompt": "go", "project": project, "cwd": "/tmp/wt"
                 }))
                 .await
                 .unwrap();
+            let link = row["link"].as_str().unwrap_or_default();
+            assert!(link.ends_with(&format!("(zeron-chat:{})", row["threadId"].as_str().unwrap())), "{link}");
             let created = logged(&rig.calls, methods::CREATE_THREAD);
             let params = created.last().unwrap();
             assert_eq!(params["spaceId"], space, "{project}");
