@@ -123,6 +123,11 @@ function M.file(id: string, name: string): File
 	return (if c then c.files[name] else nil) or blank()
 end
 
+function M.peek_file(id: string, name: string): File
+	local c = M.chats:peek()[id]
+	return (if c then c.files[name] else nil) or blank()
+end
+
 function M.any_dirty(id: string?): boolean
 	local c = M.of(id)
 	if not c then
@@ -412,11 +417,13 @@ function M.remove_row(id: string, name: string, key: string)
 end
 
 local docs: { [string]: { doc: Lines.Doc, text: string } } = {}
+local parses = 0
 function M.doc(id: string, name: string, text: string): Lines.Doc
 	local k = `{id}:{name}`
 	local d = docs[k]
 	if not d or d.text ~= text then
-		d = { doc = Lines.parse(text), text = text }
+		parses += 1
+		d = { doc = Lines.parse(text, `p{parses}.l`), text = text }
 		docs[k] = d
 	end
 	return d.doc

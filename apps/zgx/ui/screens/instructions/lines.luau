@@ -13,7 +13,7 @@ export type Item = {
 	depth: number,
 	edited: boolean,
 }
-export type Doc = { items: { Item }, eol: string, next: number }
+export type Doc = { items: { Item }, eol: string, next: number, prefix: string }
 
 local function split(text: string): { { body: string, eol: string } }
 	local out = {}
@@ -110,9 +110,9 @@ local function trim(s: string): string
 	return (string.gsub(string.gsub(s, "^%s+", ""), "%s+$", ""))
 end
 
-function M.parse(text: string): Doc
+function M.parse(text: string, prefix: string?): Doc
 	local lines = split(text)
-	local doc: Doc = { items = {}, eol = "\n", next = 1 }
+	local doc: Doc = { items = {}, eol = "\n", next = 1, prefix = prefix or "l" }
 	for _, l in lines do
 		if l.eol ~= "" then
 			doc.eol = l.eol
@@ -126,7 +126,7 @@ function M.parse(text: string): Doc
 		end
 		local f: { text: string?, prefix: string?, depth: number? } = fields or { text = nil, prefix = nil, depth = nil }
 		table.insert(doc.items, {
-			key = `l{doc.next}`,
+			key = `{doc.prefix}{doc.next}`,
 			kind = kind,
 			raw = table.concat(parts),
 			text = f.text or "",
@@ -297,7 +297,7 @@ function M.add(doc: Doc, text: string): Item?
 	local before = doc.items[at]
 	local lead = before ~= nil and before.eol == ""
 	local it: Item = {
-		key = `l{doc.next}`,
+		key = `{doc.prefix}{doc.next}`,
 		kind = "bullet",
 		raw = "",
 		text = line,

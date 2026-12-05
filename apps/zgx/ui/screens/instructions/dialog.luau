@@ -641,7 +641,7 @@ local function source_pane(id: string, name: string): Node
 	local text = ui.use_state(f.text)
 	ui.effect(function()
 		local now = text:get()
-		if now ~= store.file(id, name).text then
+		if now ~= store.peek_file(id, name).text then
 			store.set_text(id, name, now)
 		end
 	end)
