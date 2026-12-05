@@ -158,6 +158,10 @@ function M.encode(key: string, text: string): string
 	return text
 end
 
+function M.leading(words: string): (string?, string?)
+	return string.match(words, "^%[([/$][%w%./_:%-]+)%]%(zeron%-invoke:[^%)%s]*%)(.*)$")
+end
+
 function M.round_trips(key: string, raw: string): boolean
 	return M.encode(key, M.decode(key, raw)) == raw
 end

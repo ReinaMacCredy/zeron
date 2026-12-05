@@ -347,7 +347,7 @@ pub fn open_pages_block(pages: &[(String, Vec<PickGroup>)]) -> String {
 
 pub fn with_open_pages(text: &str, pages: &[(String, Vec<PickGroup>)]) -> String {
     let mut out = text.trim_end().to_owned();
-    if pages.is_empty() {
+    if pages.is_empty() || leads_with_command(&out) {
         return out;
     }
     if !out.is_empty() {
@@ -355,6 +355,14 @@ pub fn with_open_pages(text: &str, pages: &[(String, Vec<PickGroup>)]) -> String
     }
     out.push_str(&open_pages_block(pages));
     out
+}
+
+// The rest of a command's message is its arguments: the pages ride the next message.
+fn leads_with_command(text: &str) -> bool {
+    crate::invocation::leading_command(text).is_some()
+        || crate::invocation::invocation_links(text)
+            .first()
+            .is_some_and(|(range, _)| text[..range.start].trim().is_empty())
 }
 
 fn is_open_pages_block(block: &str) -> bool {
@@ -1452,6 +1460,12 @@ mod tests {
         assert_eq!(extract_picks(&only), ("again".to_owned(), vec![]));
         assert_eq!(extract_picks(&with_open_pages("", &open)).0, "");
         assert_eq!(with_open_pages("again ", &[]), "again");
+        assert_eq!(with_open_pages("/model opus", &open), "/model opus");
+        let picked = crate::invocation::Invocation::Command {
+            name: "config".into(),
+        }
+        .link();
+        assert_eq!(with_open_pages(&picked, &open), picked);
         let typed = format!("{OPEN_PAGES}\nnot a page");
         assert_eq!(extract_picks(&typed), (typed.clone(), vec![]));
         assert_eq!(extract_picks(OPEN_PAGES), (OPEN_PAGES.to_owned(), vec![]));
