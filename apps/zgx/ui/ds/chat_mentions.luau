@@ -569,17 +569,18 @@ function M.preview(m: Mention): Node
 	return HoverCard.Card {
 		class = "mention-preview",
 		w = ui.raw(300, "the mockup's hover card"),
+		rounded = ui.raw(10, "the mockup's hover card"),
+		line_height = ui.raw(17, "the mockup's chip line, which its hover card takes"),
 		px = "$space.3",
 		py = ui.raw(10, "the mockup's hover card"),
-		gap = "$space.1",
 		selectable = false,
-		ui.text { locale.s(KIND_WORDS[m.kind]), text_size = "$font.size.xs", color = "$text.tertiary" },
-		ui.text { m.title, literal = true, wrap = true, weight = "$font.weight.medium", color = "$text.primary" },
+		ui.text { locale.s(KIND_WORDS[m.kind]), text_size = "$font.size.xs", color = "$text.tertiary", pb = ui.raw(3, "the mockup's kind line") },
+		ui.text { m.title, literal = true, wrap = true, weight = "$font.weight.medium", color = "$text.primary", pb = ui.raw(2, "the mockup's title") },
 		status_line(function(): Mention?
 			return m
 		end),
-		if m.last then ui.text { m.last, literal = true, wrap = true, text_size = "$font.size.sm", color = "$text.secondary", py = "$space.1" } else nil,
-		ui.div { pt = "$space.1", actions(m) },
+		if m.last then ui.text { m.last, literal = true, wrap = true, text_size = "$font.size.sm", line_height = ui.raw(18, "the mockup's last line, 1.45"), color = "$text.secondary", pt = "$space.2" } else nil,
+		ui.div { pt = "$space.2", actions(m) },
 	}
 end
 
