@@ -20,6 +20,8 @@ local P = require("@ds/pills")
 local Pills = require("@app/screens/chat/pills")
 local Roster = require("@app/screens/chat/roster")
 local Shared = require("@app/screens/chat/shared")
+local instructions = require("@app/screens/instructions/store")
+local InstructionsDialog = require("@app/screens/instructions/dialog")
 
 local M = {}
 
@@ -456,6 +458,16 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 			shell_view.set_files(true)
 		end
 	end)
+	local function instructions_value(): any
+		local c = chat()
+		return if c and instructions.folder(c) then instructions.row_value(c.id) else nil
+	end
+	ui.effect(function()
+		local c = chat()
+		if c and instructions.folder(c) then
+			instructions.ensure(c.id, c.turn)
+		end
+	end)
 	local actions_open = ui.use_state(false)
 	local function action_items(): { BotMenu.Entry }
 		local out: { BotMenu.Entry } = {}
@@ -590,6 +602,40 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 						actions_open:set(not actions_open:peek())
 					end,
 				},
+			}
+		),
+		ui.show(
+			function(): boolean
+				local c = chat()
+				return c ~= nil and instructions.folder(c) ~= nil
+			end,
+			row {
+				id = "chat-card-instructions",
+				icon = "document",
+				label = function(): string
+					return locale.s("instructions.row.label")
+				end,
+				trail = ui.text {
+					function(): string
+						local v = instructions_value()
+						return if v then v.text or "" else ""
+					end,
+					id = "chat-card-instructions-value",
+					literal = true,
+					shrink = 0,
+					wrap = false,
+					text_size = "$font.size.sm",
+					color = function(): string
+						local v = instructions_value()
+						return if v and v.color then v.color else "$text.tertiary"
+					end,
+				},
+				on_click = function()
+					local sid = props.session()
+					if sid then
+						InstructionsDialog.open(sid)
+					end
+				end,
 			}
 		),
 		ui.show(

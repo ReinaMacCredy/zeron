@@ -2,6 +2,7 @@
 
 local locale = require("@self/locale")
 local palettes = require("@self/palettes")
+local references = require("@self/references")
 
 local M = {}
 
@@ -51,9 +52,17 @@ function M.with_picks(words: string, cards: { Card }): string
 	return out
 end
 
+-- The rest of a command's message is its arguments: the pages ride the next message.
+local function command(text: string): boolean
+	local lead = string.match(text, "^[ \t\r\n]*") or ""
+	local indent = string.match(lead, "[^\r\n]*$") or ""
+	local rest = string.sub(text, #lead + 1)
+	return not string.find(indent, "\t", 1, true) and #indent < 4 and (string.match(rest, "^/[^ \t\r\n]") ~= nil or references.leading(rest) ~= nil)
+end
+
 function M.with_open(text: string, open: { { title: string, left: { Group } } }): string
 	local out = string.match(text, "^(.-)[ \t\r\n\f\v]*$") or text
-	if #open == 0 then
+	if #open == 0 or command(out) then
 		return out
 	end
 	local lines = { M.OPEN_PAGES }

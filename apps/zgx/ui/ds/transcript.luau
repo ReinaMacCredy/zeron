@@ -184,6 +184,7 @@ export type Props = {
 	-- The compaction the chat waits on (ds/compaction's Wait): it stands in
 	-- the working trailer's place at the conversation's end.
 	compaction_wait: (() -> any)?,
+	under_reply: (() -> Node)?,
 	-- A `/context` card's Compact now and Context settings.
 	on_compact: (() -> ())?,
 	on_context_settings: (() -> ())?,
@@ -4210,6 +4211,13 @@ local function Transcript(props: Props): Node
 						Compaction.Wait { wait = compaction_wait :: any, since = wait_since_of },
 					}
 				end, { w_full = true, exit = { opacity = 0, duration = 120 } }),
+				if props.under_reply and not mine
+					then ui.presence(function(): string?
+						return if last() and not state:get().streaming then "under" else nil
+					end, function(): Node
+						return (props.under_reply :: () -> Node)()
+					end, { w_full = true })
+					else nil,
 				layer.Here(m.id),
 			},
 			ui.show(function(): boolean

@@ -48,6 +48,7 @@ pub mod chat2_host;
 mod chat_persistence;
 mod chat_wallpaper;
 mod commit_messages;
+mod instruction_drafts;
 pub mod computer;
 pub mod device_hub;
 mod cloud_accounts;

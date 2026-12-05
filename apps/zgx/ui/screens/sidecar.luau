@@ -21,6 +21,8 @@ local home_api = require("@app/screens/panel/home_api")
 local panel_state = require("@app/screens/panel/state")
 local boundary = require("@app/screens/shell/boundary")
 local tick_of_running = require("@app/screens/sidecar_tick")
+local instructions = require("@app/screens/instructions/store")
+local InstructionsDialog = require("@app/screens/instructions/dialog")
 
 local M = {}
 
@@ -531,7 +533,22 @@ local function make_data(props: { session: () -> string?, open_panel: () -> () }
 				})
 			end
 		end
+		if c and instructions.folder(c) then
+			table.insert(out, {
+				key = "instructions",
+				icon = { name = "document" },
+				label = locale.s("instructions.row.label"),
+				value = instructions.row_value(c.id),
+				act = { what = "instructions" },
+			})
+		end
 		return out
+	end)
+	ui.effect(function()
+		local c = chat:get()
+		if c and instructions.folder(c) then
+			instructions.ensure(c.id, c.turn)
+		end
 	end)
 
 	local function open_tabs(): { [string]: boolean }
@@ -979,6 +996,8 @@ local function make_data(props: { session: () -> string?, open_panel: () -> () }
 			bound.run(act.action)
 		elseif what == "edit_action" then
 			bound.edit(act.action)
+		elseif what == "instructions" and sid then
+			InstructionsDialog.open(sid)
 		end
 	end
 

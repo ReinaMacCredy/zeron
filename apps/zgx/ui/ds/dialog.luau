@@ -158,6 +158,8 @@ local function stage(props: { open: State<boolean>, label: Label, dismissable: b
 	}
 end
 
+M.stage = stage
+
 -- The panel: a dialog's glass, corner and shadow.
 local function panel(props: ContainerProps): ContainerProps
 	glass.style(props, "menu")

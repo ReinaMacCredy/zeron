@@ -6989,5 +6989,81 @@
       "failed": "Couldn't create the Bot: {reason}",
       "failed_plain": "Couldn't create the Bot. Try again."
     }
+  },
+  "instructions": {
+    "title": "{project} 的指令",
+    "sub": "你的代理在此文件夹中每次会话开始时都会读取这些内容。",
+    "view": "视图",
+    "lines": "逐行",
+    "source": "源码",
+    "badge": {
+      "not_created": "未创建"
+    },
+    "placeholder": {
+      "claude": "Claude 应始终了解这个项目的哪些事？",
+      "agents": "代理应始终了解这个项目的哪些事？",
+      "beyond_agents": "除了 AGENTS.md，Claude 还应了解什么？"
+    },
+    "draft": "帮我起草",
+    "drafting": "正在根据此文件夹的文件起草…",
+    "stop": "停止",
+    "drafted_by": "由 {model} 起草。保存前请逐行检查。",
+    "from": "来自 ",
+    "line": "行",
+    "heading": "标题",
+    "remove_line": "删除此行",
+    "add_line": "添加一行",
+    "includes": {
+      "before": "包含 ",
+      "note": "Claude 通过这一行读取 AGENTS.md"
+    },
+    "edit_in_source": "在源码中编辑",
+    "status": {
+      "unsaved": "有未保存的更改",
+      "created_on_save": "保存时创建",
+      "folder": "位于 {folder}",
+      "worktree": "位于此对话的工作树中",
+      "reading": "正在读取…",
+      "unread": "无法读取",
+      "symlink": "是指向另一个文件的链接，请在那里编辑",
+      "readonly": "无法在此编辑"
+    },
+    "save": "保存",
+    "save_failed": "无法保存 {name}。{why}",
+    "reading": "正在读取此文件夹的指令…",
+    "conflict": {
+      "changed": "{name} 已在磁盘上更改。",
+      "changed_body": "重新载入会显示它并丢弃你的编辑。保留我的版本会用你的文本覆盖它。",
+      "deleted": "{name} 已从磁盘删除。",
+      "deleted_body": "重新载入会丢弃你的编辑。保留我的版本会在你保存时用你的文本重新创建它。",
+      "keep_mine": "保留我的版本",
+      "link": "{name} 现在是指向另一个文件的链接。",
+      "link_body": "你的内容无法保存到链接中；它要在所指向的文件中编辑。丢弃它们后会显示该文件的当前内容。",
+      "locked": "现在无法在此编辑 {name}。",
+      "locked_body": "你的内容无法保存到其中。丢弃它们后会显示该文件的当前内容。",
+      "discard": "丢弃我的内容"
+    },
+    "unread": "无法读取 {name}。{why}",
+    "locked": {
+      "symlink": "{name} 是指向另一个文件的链接，因此要在那个文件中编辑，而不是在这里。",
+      "other": "无法在此编辑 {name}。"
+    },
+    "draft_empty": "草稿没有返回任何行。请自己写，或再试一次。",
+    "row": {
+      "label": "指令",
+      "add": "添加",
+      "files": "{n, plural, other {# 个文件}}",
+      "unsaved": "未保存"
+    },
+    "nudge": {
+      "ask": "要把这个项目的工作方式保存下来，供下次使用吗？",
+      "draft": "起草指令"
+    },
+    "toast": {
+      "title": "指令已保存。",
+      "compact": "新会话将使用它们。要在本次会话中使用，请运行 /compact。",
+      "new_sessions": "新会话将使用它们。",
+      "worktree": "已保存在此对话的工作树中。提交并合并后，其他对话才会获得它。"
+    }
   }
 }

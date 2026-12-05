@@ -33,6 +33,7 @@ local Shared = require("@app/screens/chat/shared")
 local Draft = require("@ds/draft_text")
 local Completions = require("@app/screens/chat/completions")
 local AppCommands = require("@app/screens/chat/app_commands")
+local ConfigPanel = require("@app/screens/chat/config_panel")
 local Outgoing = require("@app/screens/chat/outgoing")
 local PanelState = require("@app/screens/panel/state")
 local ZeronCommands = require("@app/screens/chat/zeron_commands")
@@ -777,20 +778,20 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			edits.finish("commit")
 			return
 		end
-		local side = AppCommands.side(text)
-		if side then
+		local own, argument = AppCommands.of(Shared.refs_key(chat), text)
+		if own then
 			draft:set("")
-			lanes.open_side(chat, side, route.current:peek().session)
-			return
-		end
-		local compact_focus = AppCommands.compact(text)
-		if compact_focus then
-			draft:set("")
-			AppCommands.run_compact(chat, session:peek(), running:peek(), compact_focus, function(key: string)
-				say({ tone = "danger", text = locale.s(key), dismissable = true })
-			end, function(why: string)
-				say({ tone = "danger", text = why, dismissable = true })
-			end)
+			if own == "side" then
+				lanes.open_side(chat, argument, route.current:peek().session)
+			elseif own == "compact" then
+				AppCommands.run_compact(chat, session:peek(), running:peek(), argument :: string, function(key: string)
+					say({ tone = "danger", text = locale.s(key), dismissable = true })
+				end, function(why: string)
+					say({ tone = "danger", text = why, dismissable = true })
+				end)
+			elseif route.current:peek().session then
+				ConfigPanel.reopen(route.current:peek().session)
+			end
 			return
 		end
 		local trimmed = string.match(text, "^%s*(.-)%s*$") or ""

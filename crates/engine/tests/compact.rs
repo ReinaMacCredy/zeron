@@ -1082,10 +1082,14 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
     };
     missions(false);
     let cwd = tmp.path().to_string_lossy().to_string();
-    let send = async |id: &str| {
+    let send_text = async |id: &str, text: &str| {
         let before = requests.lock().unwrap().len();
+        let mut payload = run_payload(id, &cwd);
+        if let SessionCommandPayload::Run { request, .. } = &mut payload {
+            request.prompt = text.into();
+        }
         core.doc_host
-            .queue_command(CHAT, run_payload(id, &cwd))
+            .queue_command(CHAT, payload)
             .expect("queue run");
         wait_for(
             || requests.lock().unwrap().len() == before + 1,
@@ -1095,6 +1099,7 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
         wait_for(|| !core.sessions.turn_in_flight(CHAT), "run settles").await;
         requests.lock().unwrap().last().unwrap().prompt.clone()
     };
+    let send = async |id: &str| send_text(id, "hello").await;
     let nudged = "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call create_chat and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went.\n</system-reminder>";
     assert_eq!(
         send("msg-2").await,
@@ -1105,6 +1110,16 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
         send("msg-3").await,
         nudged,
         "the reminder repeats until the chat compacts"
+    );
+    let picked = zeron_proto::invocation::Invocation::Command {
+        name: "config".into(),
+    }
+    .link();
+    assert!(
+        !send_text("msg-3b", &picked)
+            .await
+            .contains("<system-reminder>"),
+        "a command picked from the list goes without the reminder"
     );
     harness.can_compact.store(false, Ordering::SeqCst);
     assert_eq!(
@@ -1177,7 +1192,9 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
         .filter(|e| e.role == MessageRole::User)
         .map(entry_text)
         .collect();
-    assert_eq!(typed, ["hello"; 8], "the transcript keeps what was typed");
+    let mut written = vec!["hello".to_string(); 8];
+    written.insert(3, picked);
+    assert_eq!(typed, written, "the transcript keeps what was typed");
 }
 
 fn remind_at(core: &EngineCore, nudge_tokens: u64) {

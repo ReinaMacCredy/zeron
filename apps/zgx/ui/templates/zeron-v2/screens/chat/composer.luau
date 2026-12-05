@@ -1176,21 +1176,16 @@ local function Composer(): Node
 		local resume = opts ~= nil and opts.resume == true
 		-- Zeron's commands the send takes: nothing goes to this chat's turn.
 		local draft = shared.text:peek()
-		local side = AppCommands.side(draft)
-		if side and not resume then
+		local own, argument = AppCommands.of(shared.refs_key(), draft)
+		if own and not resume then
 			shared.text:set("")
-			open_side_chat(side)
-			return false
-		end
-		local focus = AppCommands.compact(draft)
-		if focus and not resume then
-			shared.text:set("")
-			compact(focus)
-			return false
-		end
-		if AppCommands.argument(draft, "config") == "" and not resume then
-			shared.text:set("")
-			open_config()
+			if own == "side" then
+				open_side_chat(argument :: string)
+			elseif own == "compact" then
+				compact(argument :: string)
+			else
+				open_config()
+			end
 			return false
 		end
 		-- A draft that is only one of Zeron's own commands runs it (its
@@ -2273,8 +2268,7 @@ local function Composer(): Node
 			mentions = completions.lists,
 			on_mention = function(item: any, trigger: string, token: string)
 				completions.on_mention(item, trigger, token)
-				local draft = string.match(shared.text:peek(), "^%s*(.-)%s*$") or ""
-				if trigger == "/" and type(item) == "table" and item.value == "config" and AppCommands.argument(draft, "config") == "" then
+				if trigger == "/" and type(item) == "table" and item.value == "config" and AppCommands.of(shared.refs_key(), shared.text:peek()) == "config" then
 					shared.text:set("")
 					open_config()
 				end
