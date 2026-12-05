@@ -33,7 +33,7 @@ end
 
 test("instructions lines: this repository's AGENTS.md reads and writes back byte for byte", function()
 	local app = mount("instructions_fixture.luau")
-	app:copy_file("tests/fixtures/instructions/AGENTS.md", "AGENTS.md")
+	app:copy_file("tests/fixtures/instructions/repo-agents.md", "AGENTS.md")
 	local text = app:read_file("AGENTS.md")
 	expect(#text > 1000).to_be(true)
 	local doc = Lines.parse(text)
