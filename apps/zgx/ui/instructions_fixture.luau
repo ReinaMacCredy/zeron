@@ -215,6 +215,18 @@ ui.command {
 }
 
 ui.command {
+	id = "instructions.draft_lands_empty",
+	title = "The draft lands with no lines",
+	run = function()
+		local now = waiting
+		waiting = {}
+		for _, w in now do
+			w.ok({ model = "Haiku 4.5", lines = {} })
+		end
+	end,
+}
+
+ui.command {
 	id = "instructions.draft_fails",
 	title = "The draft fails",
 	run = function()

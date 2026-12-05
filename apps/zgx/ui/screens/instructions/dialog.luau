@@ -53,6 +53,10 @@ local function status(id: string, name: string): string
 		return locale.s("instructions.status.reading")
 	elseif f.unread then
 		return locale.s("instructions.status.unread")
+	elseif f.readonly == "symlink" then
+		return locale.s("instructions.status.symlink")
+	elseif f.readonly then
+		return locale.s("instructions.status.readonly")
 	elseif not f.exists then
 		return locale.s("instructions.status.created_on_save")
 	end
@@ -703,6 +707,8 @@ local function pane_kind(id: string, name: string): string
 		return "reading"
 	elseif f.unread then
 		return "unread"
+	elseif f.readonly and f.text == "" then
+		return "locked"
 	end
 	return f.mode
 end
@@ -718,6 +724,8 @@ local function pane(id: string, name: string, focus_add: boolean, on_first: () -
 		return note_pane("instructions-reading", locale.s("instructions.reading"))
 	elseif kind == "unread" then
 		return note_pane("instructions-unread", locale.s("instructions.unread", { name = name, why = f.unread or "" }))
+	elseif kind == "locked" then
+		return note_pane("instructions-locked", locale.s(if f.readonly == "symlink" then "instructions.locked.symlink" else "instructions.locked.other", { name = name }))
 	elseif kind == "empty" then
 		return empty_pane(id, name, on_first)
 	elseif f.view == "source" or f.readonly then

@@ -7015,7 +7015,9 @@
       "folder": "in {folder}",
       "worktree": "in this chat's worktree",
       "reading": "Reading…",
-      "unread": "couldn't be read"
+      "unread": "couldn't be read",
+      "symlink": "is a link to another file, edited there",
+      "readonly": "can't be edited here"
     },
     "save": "Save",
     "save_failed": "{name} couldn't be saved. {why}",
@@ -7028,6 +7030,11 @@
       "keep_mine": "Keep mine"
     },
     "unread": "{name} couldn't be read. {why}",
+    "locked": {
+      "symlink": "{name} is a link to another file, so it is edited there, not here.",
+      "other": "{name} can't be edited here."
+    },
+    "draft_empty": "The draft came back with no lines. Write them yourself, or try again.",
     "row": {
       "label": "Instructions",
       "add": "Add",

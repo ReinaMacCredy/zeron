@@ -7015,7 +7015,9 @@
       "folder": "位于 {folder}",
       "worktree": "位于此对话的工作树中",
       "reading": "正在读取…",
-      "unread": "无法读取"
+      "unread": "无法读取",
+      "symlink": "是指向另一个文件的链接，请在那里编辑",
+      "readonly": "无法在此编辑"
     },
     "save": "保存",
     "save_failed": "无法保存 {name}。{why}",
@@ -7028,6 +7030,11 @@
       "keep_mine": "保留我的版本"
     },
     "unread": "无法读取 {name}。{why}",
+    "locked": {
+      "symlink": "{name} 是指向另一个文件的链接，因此要在那个文件中编辑，而不是在这里。",
+      "other": "无法在此编辑 {name}。"
+    },
+    "draft_empty": "草稿没有返回任何行。请自己写，或再试一次。",
     "row": {
       "label": "指令",
       "add": "添加",

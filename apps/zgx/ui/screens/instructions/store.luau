@@ -147,7 +147,7 @@ function M.needs_import(id: string, name: string): boolean
 		return false
 	end
 	local agents, claude = c.files["AGENTS.md"], c.files["CLAUDE.md"]
-	return agents ~= nil and agents.exists and not (claude and claude.exists and not Lines.empty(claude.saved))
+	return agents ~= nil and agents.exists and not (claude and claude.exists and (claude.readonly ~= nil or not Lines.empty(claude.saved)))
 end
 
 function M.first_tab(id: string): string
@@ -335,6 +335,7 @@ function M.start_draft(id: string, name: string)
 			end
 			if #f.rows == 0 then
 				f.mode = "empty"
+				f.error = ui.t("instructions.draft_empty"):get()
 			end
 		end)
 	end, function(err: any)
