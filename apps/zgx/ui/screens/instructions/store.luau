@@ -220,7 +220,12 @@ function M.load(id: string)
 			end
 		end)
 	end
-	api.list(target, ""):after(function(listing: any)
+	local asked, listed = pcall(api.list, target, "")
+	if not asked then
+		loading[id] = nil
+		return
+	end
+	listed:after(function(listing: any)
 		local wanted: { string } = {}
 		for _, e in listing.entries or {} do
 			if not e.dir and table.find(M.FILES, e.name) then
