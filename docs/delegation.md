@@ -37,7 +37,10 @@ A later message to the same child supersedes its open task.
 
 A turn cut off by its own engine stopping isn't over: its row's outcome says `resumes`, and the next start picks it up.
 
-With no project, device or folder named, a child works in its parent's folder. The message a parent sends a child tells
+With no project, device or folder named, a child works in its parent's folder. `worktree: true` gives it a new linked
+worktree of that folder's repository instead (`start_child`: `Repos::create_worktree` off the folder's HEAD commit, the
+chat row's cwd and branch stamped before its first turn; this device only), and the task's view then carries the
+child's `cwd` and `branch`, as it does for any child whose folder is not its parent's. The message a parent sends a child tells
 it that its final reply goes back by itself; messaging the parent to report is refused unless the child says it must
 (`peer: true`).
 

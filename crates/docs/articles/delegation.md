@@ -16,6 +16,10 @@ For work on its own agent and model, an agent such as Claude Code may still use 
 
 The child starts with only the task the agent writes for it, not this chat's history, and works in this chat's project and folder. It runs at this chat's access mode or a lower one, never higher, and keeps off every tool this chat has off.
 
+## A child in its own worktree
+
+When children do the same job side by side, the agent starts each with `create_chat` and `worktree: true`. Zeron makes a new git worktree of the folder's repository for that child, on its own `zeron/<name>` branch off the folder's last commit, and the child works there. Changes you have not committed and files git does not track, such as installed dependencies or a `.env`, are not in it. The agent is told each child's folder and branch, so it can run a check there and merge the branch it keeps. Zeron does not remove these worktrees or their branches: delete the ones you no longer need. A worktree is made only for a child on this device, in a folder that is a git repository with a commit.
+
 ## Forward your message
 
 When your message is itself the task, the agent can forward it instead of writing its own version: `create_chat` with `forward: true`. The child gets your last message in this chat word for word, with the files you attached. In the child's transcript it shows as your own bubble under **Forwarded by** and the name of the chat that forwarded it; a click on the name opens that chat. Anything the agent adds shows as a note between that line and your bubble, so you can tell its words from yours.
