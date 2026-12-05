@@ -116,7 +116,7 @@ local function land(t: Target, r: any, forced: string?, n: number)
 	local now = M.text_of(k)
 	local force = forced ~= nil and forced == now
 	local clean = f == nil or now == f.loaded
-	local old = not force and ((sent[k] or 0) > n or (heard[k] or 0) > n)
+	local old = (sent[k] or 0) > n or (heard[k] or 0) > n
 	local body: string? = if r.status == "read" then r.text or "" elseif r.status == "missing" then "" else nil
 	ui.batch(function()
 		update(k, function(file: File)

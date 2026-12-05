@@ -47,6 +47,14 @@ struct Host {
     running: Cell<u32>,
 }
 
+struct Running(Rc<Host>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.running.set(self.0.running.get() - 1);
+    }
+}
+
 pub fn install(host: &ScriptHost) {
     let me = Rc::new(Host {
         panel: RefCell::new(Panel::new(0)),
@@ -343,6 +351,7 @@ impl Host {
             (p.generation, params, p.params.clone())
         };
         self.running.set(self.running.get() + 1);
+        let running = Running(self.clone());
         self.publish();
         let me = self.clone();
         engine::get().spawn(async move {
@@ -352,7 +361,7 @@ impl Host {
             } else {
                 None
             };
-            me.running.set(me.running.get() - 1);
+            drop(running);
             if !me.current(generation) {
                 me.publish();
                 return;

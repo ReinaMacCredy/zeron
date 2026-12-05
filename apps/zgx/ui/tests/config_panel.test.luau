@@ -352,6 +352,25 @@ test("config: a settings.json save that meets a change on disk asks; Keep mine s
 	settle(app)
 	expect(disk(app, "mac")).to_be(MINE)
 	expect(app:text("#claude-settings-status")).to_be("Saved. Some settings apply to new sessions only.")
+
+	for _, release in { "settings_release", "settings_release_reversed" } do
+		local kept = if release == "settings_release" then TYPED else LOADED
+		app:fill("#code-editor", kept)
+		app:command("settings_changed_on_disk")
+		app:key("cmd+s")
+		settle(app)
+		expect(app:wait("#claude-settings-conflict", { timeout_ms = 1000 })).to_be(true)
+		app:command("settings_hold")
+		app:click('#claude-settings-conflict >> "Reload"')
+		app:click('#claude-settings-conflict >> "Keep mine"')
+		settle(app)
+		app:command(release)
+		settle(app)
+		expect(disk(app, "mac")).to_be(kept)
+		expect(app:text("#code-editor")).to_be(kept)
+		expect(app:has("#claude-settings-conflict")).to_be(false)
+		expect(app:text("#claude-settings-status")).to_be("Saved. Some settings apply to new sessions only.")
+	end
 	expect(app:error()).to_be(nil)
 end)
 
