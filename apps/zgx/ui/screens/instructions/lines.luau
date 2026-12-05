@@ -44,6 +44,9 @@ end
 
 local function fence(s: string): (string?, number?, string?)
 	local indent, mark = string.match(s, "^([ \t]*)(```+)")
+	if mark and string.find(string.sub(s, #(indent :: string) + #mark + 1), "`", 1, true) then
+		return nil, nil, nil
+	end
 	if not mark then
 		indent, mark = string.match(s, "^([ \t]*)(~~~+)")
 	end

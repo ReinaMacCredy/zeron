@@ -91,6 +91,8 @@ test("instructions lines: odd files read and write back byte for byte", function
 		"10. ten\n    ```\n    code\n    ```\n",
 		"a | b\n--- | ---\n1 | 2\n",
 		"Intro words\na | b\n-|-\n",
+		"- Run the tests with\n  ```make test``` before commit.\n- next\n",
+		"```npm test``` runs the suite.\n\n- keep\n",
 	}
 	for _, text in cases do
 		expect(round(text)).to_be(text)
@@ -166,6 +168,17 @@ test("instructions lines: an added line goes after the last line that isn't blan
 	local unclosed = Lines.parse("```\nno end")
 	Lines.add(unclosed, "c")
 	expect(Lines.serialize(unclosed)).to_be("```\nno end\n```\n- c")
+	local wrapped = Lines.parse("- Run the tests with\n  ```make test``` before commit.\n- next\n")
+	expect(kinds(wrapped)).to_be("bullet,bullet")
+	Lines.add(wrapped, "new line")
+	expect(Lines.serialize(wrapped)).to_be("- Run the tests with\n  ```make test``` before commit.\n- next\n- new line\n")
+	local inline = Lines.parse("```npm test``` runs the suite.\n\n- keep\n")
+	expect(kinds(inline)).to_be("para,blank,bullet")
+	Lines.add(inline, "new line")
+	expect(Lines.serialize(inline)).to_be("```npm test``` runs the suite.\n\n- keep\n- new line\n")
+	local tilde = Lines.parse("~~~ `odd` info\ncode\n")
+	Lines.add(tilde, "new line")
+	expect(Lines.serialize(tilde)).to_be("~~~ `odd` info\ncode\n~~~\n- new line\n")
 end)
 
 test("instructions lines: keys stay with their items through edits, removals and additions", function()
