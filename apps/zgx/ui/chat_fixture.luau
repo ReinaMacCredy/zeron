@@ -1248,7 +1248,88 @@ end
 -- The /config panel's host (src/claude_panel.rs): a settings file read at once, each call noted.
 local ConfigPanel = require("@app/screens/chat/config_panel")
 local config_stub = ConfigPanel.host :: any
+local SETTINGS_PATH = "~/.claude/settings.json"
+local settings_disk = ui.state("test_settings_disk", {
+	mac = "{\n  \"cleanupPeriodDays\": 30\n}\n",
+	box = "{\n  \"model\": \"opus\"\n}\n",
+} :: { [string]: string })
+local settings_on = "mac"
+local settings_held = ui.state("fixture_settings_held", false)
+local settings_waiting: { () -> () } = {}
+local function settings_hash(text: string?): string?
+	return if text then `h{#text}:{text}` else nil
+end
+local function settings_answer(value: any): any
+	return {
+		after = function(_self: any, ok: (any) -> (), _err: any)
+			if settings_held:peek() then
+				table.insert(settings_waiting, function()
+					ok(value)
+				end)
+			else
+				ok(value)
+			end
+		end,
+	}
+end
+config_stub.settings_read = function(): any
+	note(`settings_read:{settings_on}`)
+	local text = settings_disk:peek()[settings_on]
+	return settings_answer({ status = if text then "read" else "missing", path = SETTINGS_PATH, text = text, hash = settings_hash(text) })
+end
+config_stub.settings_write = function(args: any): any
+	note(`settings_write:{settings_on}`)
+	local disk = table.clone(settings_disk:peek())
+	local now = disk[settings_on]
+	if settings_hash(now) ~= args.hash then
+		return settings_answer({ status = "changed", path = SETTINGS_PATH, text = now, hash = settings_hash(now) })
+	end
+	disk[settings_on] = args.text
+	settings_disk:set(disk)
+	return settings_answer({ status = "written", path = SETTINGS_PATH, text = args.text, hash = settings_hash(args.text) })
+end
+ui.command {
+	id = "settings_changed_on_disk",
+	title = "The terminal changes this Mac's settings.json",
+	run = function()
+		local disk = table.clone(settings_disk:peek())
+		disk.mac = "{\n  \"cleanupPeriodDays\": 60\n}\n"
+		settings_disk:set(disk)
+	end,
+}
+ui.command {
+	id = "settings_hold",
+	title = "settings.json replies wait",
+	run = function()
+		settings_held:set(true)
+	end,
+}
+ui.command {
+	id = "settings_release",
+	title = "settings.json replies land",
+	run = function()
+		settings_held:set(false)
+		local waiting = settings_waiting
+		settings_waiting = {}
+		for _, land in waiting do
+			land()
+		end
+	end,
+}
+for _, writing in { true, false } do
+	ui.command {
+		id = if writing then "config_write_starts" else "config_write_lands",
+		title = if writing then "A Config tab write starts" else "A Config tab write lands",
+		run = function()
+			local v = table.clone(ConfigPanel.view:peek() or {})
+			v.writing = writing
+			v.footer = if writing then "Saving…" else "1 change, saved"
+			ConfigPanel.view:set(v)
+		end,
+	}
+end
 config_stub.open = function(args: any)
+	settings_on = args.device or "mac"
 	note(`config_open:{args.chat or args.space or "?"}:{if args.claude then "claude" else "other"}`)
 	ConfigPanel.view:set({ open = true, generation = 1, values = "ready", status = "ready", footer = "Read from .claude/settings.json", stats = { state = "idle" } })
 end

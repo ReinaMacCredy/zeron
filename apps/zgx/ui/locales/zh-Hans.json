@@ -5462,7 +5462,24 @@
         "status": "状态",
         "config": "配置",
         "stats": "统计",
-        "zeron": "Zeron"
+        "zeron": "Zeron",
+        "settings_json": "settings.json"
+      },
+      "settings_json": {
+        "sub_here": "你在这台 Mac 上的 Claude Code 设置。终端也会使用它们。",
+        "sub_device": "你在 {device} 上的 Claude Code 设置。终端也会使用它们。",
+        "sub_remote": "你在此聊天所在设备上的 Claude Code 设置。终端也会使用它们。",
+        "note": "设置遵循 Claude Code 设置架构。项目自己的设置文件或你的组织可以覆盖它们。",
+        "reading": "正在读取 settings.json…",
+        "read_failed": "无法读取 settings.json：{error}",
+        "missing": "还没有 settings.json。保存时会创建它。",
+        "unsaved": "未保存的更改",
+        "invalid": "不是有效的 JSON。修正后才能保存。",
+        "not_object": "设置必须是一个 JSON 对象。",
+        "saved": "已保存。部分设置只对新会话生效。",
+        "conflict": "自你打开以来，settings.json 已在磁盘上更改。",
+        "keep_mine": "保留我的",
+        "escape_hint": "按 Escape 离开编辑器"
       },
       "search": "搜索设置…",
       "filter": {

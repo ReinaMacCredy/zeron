@@ -3,6 +3,7 @@ local material = require("@ds/material")
 local status = require("@ds/status")
 local motion = require("@ds/motion")
 local prefs = require("@app/screens/settings/prefs")
+local Settings = require("@app/screens/chat/settings_json")
 
 local M = {}
 
@@ -23,7 +24,7 @@ local function g(n: number): any
 	return ui.raw(n, "gpui's /config panel")
 end
 
-local TABS_CLAUDE = { "status", "config", "stats", "zeron" }
+local TABS_CLAUDE = { "status", "config", "stats", "zeron", "settings_json" }
 local TABS_OTHER = { "zeron" }
 local FILTERS = { "all", "zeron", "terminal" }
 local HEAT = { "$zeron.config.ink", "$zeron.config.heat1", "$zeron.config.heat2", "$zeron.config.heat3", "$accent" }
@@ -68,7 +69,15 @@ M.host = {
 	mission_size = function(size: string)
 		pcall(ui.call, "chat.mission_size", { size = size })
 	end,
+	settings_read = function(): any
+		return ui.call("claude_panel.settings_read", {})
+	end,
+	settings_write = function(args: { text: string, hash: string? }): any
+		return ui.call("claude_panel.settings_write", args)
+	end,
 }
+Settings.host = M.host
+Settings.view = M.view
 
 M.shown = ui.state("chat_config_panel", false)
 M.chat = nil :: string?
@@ -173,6 +182,7 @@ function M.open(args: { chat: string?, device: string?, space: string?, claude: 
 		zeron_was:set(was)
 		M.shown:set(true)
 	end)
+	Settings.set_target(args)
 	M.host.open(args)
 	focus_ask:set(focus_ask:peek() + 1)
 end
@@ -189,6 +199,7 @@ function M.retarget(args: { chat: string?, device: string?, space: string?, clau
 		expanded:set(nil)
 		editing:set(nil)
 	end)
+	Settings.set_target(args)
 	M.host.open(args)
 end
 
@@ -472,6 +483,14 @@ function M.Panel(props: Props): Node
 			M.host.stats()
 		end
 	end)
+	local was_writing = (M.view:peek() or {}).writing == true
+	ui.effect(function()
+		local writing = (M.view:get() or {}).writing == true
+		if was_writing and not writing then
+			Settings.reread()
+		end
+		was_writing = writing
+	end)
 	local query_was = query:peek()
 	ui.effect(function()
 		local q = query:get()
@@ -661,14 +680,29 @@ function M.Panel(props: Props): Node
 			editing:set(nil)
 		end)
 		refocus()
+		if t == "settings_json" then
+			Settings.read()
+		end
 	end
 
 	local function keys(e: any): boolean
+		local k = e.key
+		local t = tab:peek()
+		if t == "settings_json" then
+			if e.cmd and not (e.shift or e.alt or e.ctrl) and string.lower(k or "") == "s" then
+				Settings.save()
+				return true
+			elseif e.editing then
+				if k == "Escape" and not (e.cmd or e.shift or e.alt or e.ctrl) then
+					refocus()
+					return true
+				end
+				return false
+			end
+		end
 		if e.cmd or e.meta or e.ctrl or e.alt then
 			return false
 		end
-		local k = e.key
-		local t = tab:peek()
 		if k == "Tab" then
 			local list = tabs()
 			local at = table.find(list, t) or 1
@@ -801,7 +835,14 @@ function M.Panel(props: Props): Node
 				on_click = function()
 					select_tab(t)
 				end,
-				ui.text { ui.t(`chat.config_panel.tab.{t}`), wrap = false },
+				ui.row {
+					gap = g(6),
+					items = "center",
+					ui.text { ui.t(`chat.config_panel.tab.{t}`), font = if t == "settings_json" then "$font.mono" else nil, wrap = false },
+					if t == "settings_json"
+						then ui.show(Settings.shown_dirty, ui.div { id = "claude-config-settings-dirty", w = g(6), h = g(6), shrink = 0, rounded = "$radius.full", bg = "$warning" })
+						else nil,
+				},
 				ui.show(function(): boolean
 					return tab:get() == t
 				end, ui.div { absolute = true, left = g(10), right = g(10), bottom = -1, h = 2, rounded = g(2), bg = "$accent" }),
@@ -1282,6 +1323,12 @@ function M.Panel(props: Props): Node
 			status = status_pane(),
 			stats = stats_pane(),
 			zeron = zeron_pane(),
+			settings_json = Settings.Pane {
+				on_leave = refocus,
+				selected = function(): boolean
+					return tab:peek() == "settings_json"
+				end,
+			},
 		}),
 		footer(),
 	}

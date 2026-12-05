@@ -5462,7 +5462,24 @@
         "status": "Status",
         "config": "Config",
         "stats": "Stats",
-        "zeron": "Zeron"
+        "zeron": "Zeron",
+        "settings_json": "settings.json"
+      },
+      "settings_json": {
+        "sub_here": "Your Claude Code settings on this Mac. The terminal uses them too.",
+        "sub_device": "Your Claude Code settings on {device}. The terminal uses them too.",
+        "sub_remote": "Your Claude Code settings on this chat's device. The terminal uses them too.",
+        "note": "Settings follow the Claude Code settings schema. A project's own settings file or your organization can override them.",
+        "reading": "Reading settings.json…",
+        "read_failed": "settings.json couldn't be read: {error}",
+        "missing": "No settings.json yet. Saving creates it.",
+        "unsaved": "Unsaved changes",
+        "invalid": "Not valid JSON. Fix it to save.",
+        "not_object": "Settings must be a JSON object.",
+        "saved": "Saved. Some settings apply to new sessions only.",
+        "conflict": "settings.json changed on disk since you opened it.",
+        "keep_mine": "Keep mine",
+        "escape_hint": "Escape leaves the editor"
       },
       "search": "Search settings…",
       "filter": {
