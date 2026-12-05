@@ -10,6 +10,7 @@ local function note(what: string)
 	calls:set(table.concat(said, ","))
 end
 
+local checkout_now = "c1"
 local disk: { [string]: string } = { ["README.md"] = "# Atlas\n" }
 local shown_disk = ui.state("test_instructions_disk", disk)
 local function hash(text: string): string
@@ -35,9 +36,24 @@ files.list = function(_target: any, _dir: string): any
 	for path, text in disk do
 		table.insert(entries, { name = path, path = path, dir = false, kind = "file", size = #text, ignored = false, readonly = false, rev = "r1" })
 	end
-	return settle({ checkout = "c1", can_move = true, can_delete = true, truncated = false, entries = entries })
+	return settle({ checkout = checkout_now, can_move = true, can_delete = true, truncated = false, entries = entries })
 end
 local hold_reads = false
+ui.command {
+	id = "instructions.checkout_moves",
+	title = "The folder's checkout moves",
+	run = function()
+		checkout_now = checkout_now .. "+"
+	end,
+}
+local fail_agents_reads = false
+ui.command {
+	id = "instructions.fail_agents_reads",
+	title = "Reads of AGENTS.md fail",
+	run = function()
+		fail_agents_reads = not fail_agents_reads
+	end,
+}
 local fail_reads = false
 ui.command {
 	id = "instructions.fail_reads",
@@ -54,9 +70,12 @@ files.read = function(_target: any, path: string): any
 		if not text then
 			return settle(nil, "file not found")
 		elseif link and path == "CLAUDE.md" then
-			return settle({ checkout = "c1", path = path, size = 9, readonly = "symlink", truncated = false, here = true })
+			return settle({ checkout = checkout_now, path = path, size = 9, readonly = "symlink", truncated = false, here = true })
 		end
-		return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
+		return settle({ checkout = checkout_now, path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
+	end
+	if fail_agents_reads and path == "AGENTS.md" then
+		return settle(nil, "Permission denied (os error 13)")
 	end
 	if fail_reads and text then
 		return settle(nil, "Permission denied (os error 13)")
@@ -128,8 +147,11 @@ ui.command {
 		fail_writes = not fail_writes
 	end,
 }
-files.create = function(_target: any, path: string): any
+files.create = function(_target: any, path: string, _dir: boolean?, checkout: string?): any
 	note(`create:{path}`)
+	if checkout ~= checkout_now then
+		return settle({ status = "rejected", reason = "workspaceChanged", message = "Workspace changed; refresh before creating" })
+	end
 	if disk[path] then
 		return settle({ status = "rejected", reason = "destinationExists", message = "Something already has that name" })
 	end
@@ -153,6 +175,9 @@ files.write = function(_target: any, request: any): any
 	note(`write:{request.path}`)
 	if fail_writes then
 		return settle(nil, "offline")
+	end
+	if request.checkout ~= checkout_now then
+		return settle(nil, "Workspace changed since this file was opened. Switch back to save your edits.")
 	end
 	if hold_writes then
 		local request_now = table.clone(request)
@@ -252,6 +277,15 @@ ui.command {
 	title = "AGENTS.md gets a code block where a line was",
 	run = function()
 		disk["AGENTS.md"] = "# Atlas\n\n## Build\n```sh\nsecret code\n```\n- Run make test before you commit.\n"
+		shown_disk:set(table.clone(disk))
+	end,
+}
+
+ui.command {
+	id = "instructions.agents_md_third",
+	title = "AGENTS.md changes again",
+	run = function()
+		disk["AGENTS.md"] = "# Third version\n"
 		shown_disk:set(table.clone(disk))
 	end,
 }

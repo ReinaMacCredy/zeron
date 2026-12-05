@@ -171,13 +171,17 @@ function M.any_dirty(id: string?): boolean
 	return false
 end
 
+local function present(f: File?): boolean
+	return f ~= nil and (f.exists or f.unread ~= nil)
+end
+
 function M.needs_import(id: string, name: string): boolean
 	local c = M.of(id)
 	if name ~= "CLAUDE.md" or not c then
 		return false
 	end
 	local agents, claude = c.files["AGENTS.md"], c.files["CLAUDE.md"]
-	return agents ~= nil and agents.exists and not (claude and claude.exists and (claude.readonly ~= nil or not Lines.empty(claude.saved)))
+	return present(agents) and not (claude and claude.exists and (claude.readonly ~= nil or not Lines.empty(claude.saved)))
 end
 
 function M.first_tab(id: string): string
@@ -188,7 +192,7 @@ function M.first_tab(id: string): string
 	local name = M.harness_file(id)
 	local files: { [string]: File } = if c then c.files else {}
 	local claude, agents = files["CLAUDE.md"], files["AGENTS.md"]
-	if name == "CLAUDE.md" and not (claude and claude.exists) and agents and agents.exists then
+	if name == "CLAUDE.md" and not (claude and claude.exists) and present(agents) then
 		return "AGENTS.md"
 	end
 	return name
@@ -530,10 +534,23 @@ function M.conflicted(id: string?): string?
 	return nil
 end
 
+function M.blocked(d: Disk?): boolean
+	return d ~= nil and d.file ~= nil and (d.file.hash == nil or d.file.readonly ~= nil or d.file.truncated == true)
+end
+
+local unfinished: { [string]: (keep_open: boolean) -> () } = {}
+local function finish(id: string)
+	local done = unfinished[id]
+	if done and not M.any_dirty(id) and not M.conflicted(id) then
+		unfinished[id] = nil
+		done(true)
+	end
+end
+
 function M.keep_mine(id: string, name: string)
 	update_file(id, name, function(f: File)
 		local d = f.conflict
-		if not d then
+		if not d or M.blocked(d) then
 			return
 		end
 		f.conflict = nil
@@ -550,19 +567,43 @@ function M.keep_mine(id: string, name: string)
 end
 
 function M.take_disk(id: string, name: string)
-	update(id, function(c: Chat)
-		local was = c.files[name]
-		local d = was and was.conflict
-		if not was or not d then
-			return
+	local d = M.peek_file(id, name).conflict
+	local target = M.target(id)
+	if not d then
+		return
+	end
+	local function settle(g: any?, why: string?)
+		update(id, function(c: Chat)
+			local was = c.files[name]
+			if not was or not was.conflict then
+				return
+			end
+			local now = if g then read_into(g, was) else blank(was.view)
+			now.unread = why
+			now.epoch = (was.epoch or 0) + 1
+			if g and g.checkout and g.checkout ~= "" then
+				c.checkout = g.checkout
+			end
+			c.files[name] = now
+		end)
+		finish(id)
+	end
+	if not target then
+		settle(d.file)
+		return
+	end
+	api.read(target, name):after(function(g: any)
+		settle(g)
+	end, function(err: any)
+		if missing(err) then
+			settle(nil)
+		else
+			settle(nil, message(err))
 		end
-		local now = if d.file then read_into(d.file, was) else blank(was.view)
-		now.epoch = (was.epoch or 0) + 1
-		c.files[name] = now
 	end)
 end
 
-function M.save(id: string, done: () -> ())
+function M.save(id: string, done: (keep_open: boolean) -> ())
 	local c = M.chats:peek()[id]
 	local target = M.target(id)
 	if not c or not target or c.saving then
@@ -580,10 +621,12 @@ function M.save(id: string, done: () -> ())
 	if #todo == 0 then
 		return
 	end
+	unfinished[id] = nil
 	update(id, function(chat: Chat)
 		chat.saving = true
 		chat.error = nil
 	end)
+	local wrote = false
 	local function fail(name: string, why: string)
 		update(id, function(chat: Chat)
 			chat.saving = false
@@ -600,10 +643,18 @@ function M.save(id: string, done: () -> ())
 			end
 			local f = table.clone(chat.files[name] or blank())
 			f.conflict = disk
+			if disk.file then
+				f.exists = true
+			end
 			chat.files[name] = f
 		end)
+		if wrote then
+			unfinished[id] = done
+		end
 	end
 	local i = 0
+	local checked_agents = false
+	local refreshed = false
 	local function step()
 		i += 1
 		local name = todo[i]
@@ -611,14 +662,70 @@ function M.save(id: string, done: () -> ())
 			update(id, function(chat: Chat)
 				chat.saving = false
 			end)
-			done()
+			done(false)
+			return
+		end
+		local agents = M.peek_file(id, "AGENTS.md")
+		if name == "CLAUDE.md" and agents.unread and not held(agents) and not checked_agents and M.peek_file(id, name).mode == "review" then
+			checked_agents = true
+			api.read(target, "AGENTS.md"):after(function(g: any)
+				update(id, function(chat: Chat)
+					local was = chat.files["AGENTS.md"] or blank()
+					local now = read_into(g, was)
+					now.epoch = (was.epoch or 0) + 1
+					chat.files["AGENTS.md"] = now
+				end)
+				i -= 1
+				step()
+			end, function(err: any)
+				if missing(err) then
+					update(id, function(chat: Chat)
+						local was = chat.files["AGENTS.md"] or blank()
+						local now = blank(was.view)
+						now.epoch = (was.epoch or 0) + 1
+						chat.files["AGENTS.md"] = now
+					end)
+				end
+				i -= 1
+				step()
+			end)
 			return
 		end
 		local f = M.file(id, name)
 		local text = M.contents(id, name)
 		local checkout = M.chats:peek()[id].checkout or ""
+		local function moved(why: string, again: () -> ())
+			if refreshed or not string.find(string.lower(why), "workspace changed", 1, true) then
+				fail(name, why)
+				return
+			end
+			refreshed = true
+			local function retry(now: string?)
+				if not now or now == "" then
+					fail(name, why)
+					return
+				end
+				checkout = now
+				update(id, function(chat: Chat)
+					chat.checkout = now
+				end)
+				again()
+			end
+			api.read(target, name):after(function(g: any)
+				retry(g.checkout)
+			end, function()
+				api.list(target, ""):after(function(listing: any)
+					retry(listing.checkout)
+				end, function()
+					fail(name, why)
+				end)
+			end)
+		end
 		local function write(hash: string)
 			api.write(target, { path = name, text = text, hash = hash, checkout = checkout, encoding = f.encoding, line_ending = f.line_ending }):after(function(r: any)
+				if r.status == "written" then
+					wrote = true
+				end
 				if r.status ~= "written" then
 					if r.reason == "deleted" then
 						ask(name, { deleted = true })
@@ -646,7 +753,9 @@ function M.save(id: string, done: () -> ())
 				end)
 				step()
 			end, function(err: any)
-				fail(name, message(err))
+				moved(message(err), function()
+					write(hash)
+				end)
 			end)
 		end
 		local function onto_disk()
@@ -686,20 +795,26 @@ function M.save(id: string, done: () -> ())
 			end)
 			return
 		end
-		api.create(target, name, false, checkout):after(function(r: any)
-			if r.status == "applied" then
-				update_file(id, name, function(g: File)
-					g.exists = true
-					g.hash = nil
-				end)
-			elseif r.reason ~= "destinationExists" then
-				fail(name, r.message or "")
-				return
-			end
-			onto_disk()
-		end, function(err: any)
-			fail(name, message(err))
-		end)
+		local function create()
+			api.create(target, name, false, checkout):after(function(r: any)
+				if r.status == "applied" then
+					update_file(id, name, function(g: File)
+						g.exists = true
+						g.hash = nil
+					end)
+				elseif r.reason == "workspaceChanged" then
+					moved(r.message or "Workspace changed", create)
+					return
+				elseif r.reason ~= "destinationExists" then
+					fail(name, r.message or "")
+					return
+				end
+				onto_disk()
+			end, function(err: any)
+				moved(message(err), create)
+			end)
+		end
+		create()
 	end
 	step()
 end

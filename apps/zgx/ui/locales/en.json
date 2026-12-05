@@ -7036,7 +7036,12 @@
       "changed_body": "Reload shows it and drops your edits. Keep mine saves your text over it.",
       "deleted": "{name} was deleted on disk.",
       "deleted_body": "Reload drops your edits. Keep mine makes it again with your text when you save.",
-      "keep_mine": "Keep mine"
+      "keep_mine": "Keep mine",
+      "link": "{name} is now a link to another file.",
+      "link_body": "Your lines can't be saved into a link; it is edited in the file it points to. Discarding them shows the file as it is.",
+      "locked": "{name} can't be edited here now.",
+      "locked_body": "Your lines can't be saved into it. Discarding them shows the file as it is.",
+      "discard": "Discard my lines"
     },
     "unread": "{name} couldn't be read. {why}",
     "locked": {

@@ -131,8 +131,17 @@ local function bare_text(props: { value: () -> string, on_change: (text: string)
 	}
 end
 
-local function add_field(props: { placeholder: string, label: string, on_add: (text: string) -> (), autofocus: boolean?, id: string? }): Node
-	local typed = ui.use_state("")
+local kept = ui.state("instructions_typed", {} :: { [string]: string })
+
+local function add_field(props: { placeholder: string, label: string, on_add: (text: string) -> (), autofocus: boolean?, id: string?, keep: string }): Node
+	local was = kept:peek()[props.keep] or ""
+	local typed = ui.use_state(was)
+	ui.effect(function()
+		local now = typed:get()
+		if (kept:peek()[props.keep] or "") ~= now then
+			kept:set_key(props.keep, now)
+		end
+	end)
 	return ui.input {
 		id = props.id,
 		value = typed,
@@ -148,7 +157,7 @@ local function add_field(props: { placeholder: string, label: string, on_add: (t
 		border = 0,
 		text_size = "$font.size.md",
 		color = "$text.primary",
-		on_mount = if props.autofocus
+		on_mount = if props.autofocus or was ~= ""
 			then function(el: any)
 				ui.after(0, function()
 					el:focus()
@@ -379,6 +388,7 @@ local function review_pane(id: string, name: string, focus_add: boolean): Node
 					placeholder = locale.s("instructions.add_line"),
 					label = locale.s("instructions.add_line"),
 					autofocus = focus_add,
+					keep = `{id}|{name}`,
 					on_add = function(text: string)
 						store.add_row(id, name, text)
 					end,
@@ -414,7 +424,7 @@ local function empty_pane(id: string, name: string, on_first: () -> ()): Node
 				include_row(id, name, "AGENTS.md", false),
 				line_box {
 					border_sides = { 0, 0, 0, 0 },
-					add_field { id = "instructions-first", placeholder = placeholder(id, name), label = placeholder(id, name), on_add = first },
+					add_field { id = "instructions-first", placeholder = placeholder(id, name), label = placeholder(id, name), keep = `{id}|{name}`, on_add = first },
 				},
 			},
 			ui.row { w_full = true, justify = "end", draft_button(id, name) },
@@ -430,7 +440,7 @@ local function empty_pane(id: string, name: string, on_first: () -> ()): Node
 		border_color = "$border.subtle",
 		rounded = RADIUS,
 		bg = "$surface.raised",
-		add_field { id = "instructions-first", placeholder = placeholder(id, name), label = placeholder(id, name), on_add = first },
+		add_field { id = "instructions-first", placeholder = placeholder(id, name), label = placeholder(id, name), keep = `{id}|{name}`, on_add = first },
 		ui.div { absolute = true, right = 8, bottom = 8, draft_button(id, name) },
 	}
 end
@@ -651,6 +661,7 @@ local function lines_pane(id: string, name: string): Node
 				id = "instructions-add",
 				placeholder = locale.s("instructions.add_line"),
 				label = locale.s("instructions.add_line"),
+				keep = `{id}|{name}`,
 				on_add = function(text: string)
 					store.add_item(id, name, text)
 				end,
@@ -798,9 +809,9 @@ end
 
 function M.save(id: string)
 	let_go()
-	store.save(id, function()
+	store.save(id, function(keep_open: boolean)
 		store.dismiss(id)
-		if store.open:peek() == id and not store.any_dirty(id) then
+		if not keep_open and store.open:peek() == id and not store.any_dirty(id) then
 			store.open:set(nil)
 		end
 		toast.show { title = locale.t("instructions.toast.title"), body = saved_body(id), tone = "success" }
@@ -961,51 +972,46 @@ M.Dialog = ui.component(function(): Node
 						exit = motion.transition({ opacity = 0, duration = PANE_MS, ease = "out(2)" }),
 					}),
 				},
-				ui.show(function(): boolean
-					return store.conflicted(id_now()) ~= nil
-				end, function(): Node
-					local function gone(): boolean
-						local id = id_now()
-						local name = store.conflicted(id)
-						local d = if name then store.file(id, name).conflict else nil
-						return d ~= nil and d.deleted == true
+				ui.presence(function(): string?
+					local id = id_now()
+					local name = store.conflicted(id)
+					if not name then
+						return nil
 					end
+					local f = store.file(id, name)
+					local d = f.conflict
+					local kind = if d and d.deleted then "deleted" elseif store.blocked(d) then (if d and d.file and d.file.readonly == "symlink" then "link" else "locked") else "changed"
+					return `{name}|{kind}`
+				end, function(key: string): Node
+					local matched_name, matched_kind = string.match(key, "^([^|]+)|(.+)$")
+					local name: string = matched_name or ""
+					local kind: string = matched_kind or "changed"
+					local function act(run: (id: string, name: string) -> ())
+						return function()
+							local id = id_now()
+							if store.conflicted(id) == name then
+								run(id, name)
+							end
+						end
+					end
+					local blocked = kind == "link" or kind == "locked"
+					local actions: { any } = if blocked
+						then {
+							{ label = locale.t("instructions.conflict.discard") :: any, primary = true, on_click = act(store.take_disk) },
+						}
+						else {
+							{ label = locale.t("instructions.conflict.keep_mine") :: any, on_click = act(store.keep_mine) },
+							{ label = locale.t("common.reload") :: any, primary = true, on_click = act(store.take_disk) },
+						}
 					return ui.column {
 						id = "instructions-conflict",
 						w_full = true,
 						mt = "$space.2",
 						banner.Callout {
 							tone = "warning",
-							title = function(): string
-								local name = store.conflicted(id_now()) or ""
-								return locale.s(if gone() then "instructions.conflict.deleted" else "instructions.conflict.changed", { name = name })
-							end,
-							body = function(): string
-								return locale.s(if gone() then "instructions.conflict.deleted_body" else "instructions.conflict.changed_body")
-							end,
-							actions = {
-								{
-									label = locale.t("instructions.conflict.keep_mine") :: any,
-									on_click = function()
-										local id = id_now()
-										local name = store.conflicted(id)
-										if name then
-											store.keep_mine(id, name)
-										end
-									end,
-								},
-								{
-									label = locale.t("common.reload") :: any,
-									primary = true,
-									on_click = function()
-										local id = id_now()
-										local name = store.conflicted(id)
-										if name then
-											store.take_disk(id, name)
-										end
-									end,
-								},
-							},
+							title = locale.s(`instructions.conflict.{kind}`, { name = name }),
+							body = locale.s(`instructions.conflict.{kind}_body`),
+							actions = actions,
 						},
 					}
 				end),
