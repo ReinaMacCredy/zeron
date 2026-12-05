@@ -614,6 +614,7 @@ pub mod methods {
     pub const DRAFT_INSTRUCTIONS: &str = "DraftInstructions";
     pub const CANCEL_INSTRUCTIONS_DRAFT: &str = "CancelInstructionsDraft";
     pub const CLAUDE_MEMORY: &str = "ClaudeMemory";
+    pub const CLAUDE_SETTINGS: &str = "ClaudeSettings";
     // Agent accounts (ControlRpc, relay-forwardable — CLI logins are per-device).
     pub const LIST_AGENT_ACCOUNTS: &str = "ListAgentAccounts";
     pub const ACTIVATE_AGENT_ACCOUNT: &str = "ActivateAgentAccount";

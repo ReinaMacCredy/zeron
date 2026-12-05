@@ -154,6 +154,13 @@ fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
     )
 }
 
+fn user_settings(
+    launch: &crate::LaunchOverrides,
+    run_env: &std::collections::BTreeMap<String, String>,
+) -> PathBuf {
+    config_root(&launch_env(launch, run_env)).join("settings.json")
+}
+
 /// An administrator's `managed-mcp.json` (at the paths Claude Code reads).
 /// While it exists the CLI refuses `--strict-mcp-config` and exits, and it
 /// already keeps every other MCP server out on its own.
@@ -1079,6 +1086,13 @@ impl Harness for ClaudeHarness {
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<zeron_proto::claude_config::ClaudeConfigSnapshot, HarnessError> {
         Ok(local::read_config(self, cwd, env))
+    }
+
+    fn claude_settings_file(
+        &self,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> Option<PathBuf> {
+        Some(user_settings(&self.launch, env))
     }
 
     async fn local_command(
@@ -3712,6 +3726,14 @@ mod resolution_tests {
         assert_eq!(
             config_root(&launch_env(&instance, &env)),
             PathBuf::from("/cfg")
+        );
+        assert_eq!(
+            user_settings(&instance, &Default::default()),
+            PathBuf::from("/instance/settings.json")
+        );
+        assert_eq!(
+            user_settings(&instance, &env),
+            PathBuf::from("/cfg/settings.json")
         );
     }
 

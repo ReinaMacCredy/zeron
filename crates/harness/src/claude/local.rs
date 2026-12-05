@@ -8,7 +8,7 @@ use zeron_proto::claude_config::{
 
 use super::{
     ClaudeHarness, PROBE_TIMEOUT, code_mode_env, config_root, launch_env, managed_mcp_config,
-    model_arg, normalize,
+    model_arg, normalize, user_settings,
 };
 use crate::HarnessError;
 use crate::process::{Command, Stdio};
@@ -61,7 +61,7 @@ pub(super) fn read_config(
     run_env: &BTreeMap<String, String>,
 ) -> ClaudeConfigSnapshot {
     let env = launch_env(&harness.launch, run_env);
-    let user = config_root(&env).join("settings.json");
+    let user = user_settings(&harness.launch, run_env);
     let project = project_root(cwd).join(".claude");
     let global = global_config_path(&env);
     let files = [

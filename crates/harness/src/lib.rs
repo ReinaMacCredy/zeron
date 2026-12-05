@@ -618,6 +618,12 @@ pub trait Harness: Send + Sync {
             "this agent has no Claude Code settings".into(),
         ))
     }
+    fn claude_settings_file(
+        &self,
+        _env: &std::collections::BTreeMap<String, String>,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
     async fn local_command(
         &self,
         _request: &RunRequest,

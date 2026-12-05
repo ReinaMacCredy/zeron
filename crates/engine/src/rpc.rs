@@ -2878,6 +2878,65 @@ impl EngineRpc {
         .map_err(|e| RpcError::Failed(e.to_string()))
     }
 
+    async fn claude_run(
+        &self,
+        chat_id: Option<String>,
+        space_id: Option<String>,
+        path: Option<String>,
+        live_session: bool,
+    ) -> Result<
+        (
+            std::sync::Arc<dyn zeron_harness::Harness>,
+            std::path::PathBuf,
+            zeron_proto::RunRequest,
+        ),
+        RpcError,
+    > {
+        let harness = self.discovery_harness(chat_id.as_deref(), HarnessId::ClaudeCode)?;
+        let chat = match (&chat_id, live_session) {
+            (Some(chat_id), true) => self.workspace.chat(chat_id).ok().flatten(),
+            _ => None,
+        };
+        let root = self
+            .catalog_root(&FileSearchParams {
+                query: String::new(),
+                chat_id,
+                space_id,
+                path,
+            })
+            .await?;
+        let mut request: zeron_proto::RunRequest = serde_json::from_value(serde_json::json!({
+            "prompt": "",
+            "model": null,
+            "reasoning": null,
+            "cwd": root,
+            "sandbox": "workspace-write",
+            "resume": null,
+        }))
+        .map_err(|e| RpcError::Failed(e.to_string()))?;
+        if let Some(chat) = chat {
+            if let Some(config) = chat.config {
+                request.model = config.model;
+                request.model_options = config.model_options;
+            }
+            if let Some(cwd) = chat.harness_session_cwd.filter(|cwd| !cwd.is_empty()) {
+                request.cwd = cwd;
+            }
+            if chat
+                .harness_session_harness
+                .as_deref()
+                .is_none_or(|h| h == HarnessId::ClaudeCode.as_str())
+            {
+                request.resume = chat.harness_session_id.filter(|id| !id.is_empty());
+            }
+        }
+        self.registry
+            .prepare_run(HarnessId::ClaudeCode, None, &mut request)
+            .await
+            .map_err(RpcError::Failed)?;
+        Ok((harness, root, request))
+    }
+
     fn provider_instances_store(&self) -> Result<ProviderInstancesStore, RpcError> {
         self.provider_instances
             .clone()
@@ -4595,6 +4654,7 @@ fn forwardable(method: &str) -> bool {
             | methods::DRAFT_INSTRUCTIONS
             | methods::CANCEL_INSTRUCTIONS_DRAFT
             | methods::CLAUDE_MEMORY
+            | methods::CLAUDE_SETTINGS
             // Terminals live on the chat's host device.
             | methods::OPEN_TERMINAL
             | methods::SUBSCRIBE_TERMINAL
@@ -5845,48 +5905,9 @@ impl EngineRpc {
                     live_session: bool,
                 }
                 let p: Params = parse_params(params)?;
-                let harness = self.discovery_harness(p.chat_id.as_deref(), HarnessId::ClaudeCode)?;
-                let chat = match (&p.chat_id, p.live_session) {
-                    (Some(chat_id), true) => self.workspace.chat(chat_id).ok().flatten(),
-                    _ => None,
-                };
-                let root = self
-                    .catalog_root(&FileSearchParams {
-                        query: String::new(),
-                        chat_id: p.chat_id,
-                        space_id: p.space_id,
-                        path: p.path,
-                    })
+                let (harness, root, request) = self
+                    .claude_run(p.chat_id, p.space_id, p.path, p.live_session)
                     .await?;
-                let mut request: zeron_proto::RunRequest = serde_json::from_value(serde_json::json!({
-                    "prompt": "",
-                    "model": null,
-                    "reasoning": null,
-                    "cwd": root,
-                    "sandbox": "workspace-write",
-                    "resume": null,
-                }))
-                .map_err(|e| RpcError::Failed(e.to_string()))?;
-                if let Some(chat) = chat {
-                    if let Some(config) = chat.config {
-                        request.model = config.model;
-                        request.model_options = config.model_options;
-                    }
-                    if let Some(cwd) = chat.harness_session_cwd.filter(|cwd| !cwd.is_empty()) {
-                        request.cwd = cwd;
-                    }
-                    if chat
-                        .harness_session_harness
-                        .as_deref()
-                        .is_none_or(|h| h == HarnessId::ClaudeCode.as_str())
-                    {
-                        request.resume = chat.harness_session_id.filter(|id| !id.is_empty());
-                    }
-                }
-                self.registry
-                    .prepare_run(HarnessId::ClaudeCode, None, &mut request)
-                    .await
-                    .map_err(RpcError::Failed)?;
                 let _lease = self.registry.execution_lease(HarnessId::ClaudeCode).await;
                 if method == methods::READ_CLAUDE_CONFIG {
                     let snapshot = harness
@@ -5903,6 +5924,26 @@ impl EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&output)
+            }
+            methods::CLAUDE_SETTINGS => {
+                let request: zeron_proto::ClaudeSettingsRequest = parse_params(params)?;
+                let (harness, _, run) = self
+                    .claude_run(request.chat_id.clone(), request.space_id.clone(), None, false)
+                    .await?;
+                let path = harness.claude_settings_file(&run.env).ok_or_else(|| {
+                    RpcError::Failed("This chat's agent has no Claude Code settings.".into())
+                })?;
+                let home = crate::repos::session_home_dir()
+                    .ok()
+                    .and_then(|home| home.to_str().map(str::to_owned));
+                let _lease = self.registry.execution_lease(HarnessId::ClaudeCode).await;
+                let reply = tokio::task::spawn_blocking(move || {
+                    crate::claude_settings::answer(&path, home.as_deref(), &request)
+                })
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?
+                .map_err(RpcError::Failed)?;
+                RpcReply::value(&reply)
             }
             methods::WRITE_CHAT_NOTE => {
                 #[derive(Deserialize)]
@@ -10975,6 +11016,7 @@ mod tests {
             methods::DRAFT_INSTRUCTIONS,
             methods::CANCEL_INSTRUCTIONS_DRAFT,
             methods::CLAUDE_MEMORY,
+            methods::CLAUDE_SETTINGS,
         ] {
             assert!(forwardable(method), "{method}");
             assert!(!is_stream_method(method), "{method}");
