@@ -166,7 +166,12 @@ function M.load(id: string)
 			c.folder = if type(reply.folder) == "string" then reply.folder else nil
 			c.notes = {}
 			for _, n in reply.notes or {} do
-				table.insert(c.notes, note_of(n))
+				local now = note_of(n)
+				local i = index_of(was, now.name)
+				if i and was[i].hash == now.hash and now.hash then
+					now.body = was[i].body
+				end
+				table.insert(c.notes, now)
 			end
 			local held = if c.edit then c.edit.name elseif c.conflict then c.conflict.name else nil
 			if held and not index_of(c.notes, held) then
@@ -202,13 +207,49 @@ function M.ensure(id: string, mark: string?)
 end
 
 function M.open_for(id: string)
+	update(id, function(c: Chat)
+		c.conflict, c.error = nil, nil
+	end)
 	M.load(id)
 	M.open:set(id)
 end
 
 function M.close(id: string)
 	update(id, function(c: Chat)
-		c.edit, c.confirm, c.conflict, c.error = nil, nil, nil, nil
+		c.edit, c.confirm, c.conflict, c.deleting, c.error = nil, nil, nil, nil, nil
+	end)
+end
+
+local reading: { [string]: string } = {}
+function M.fetch(id: string, name: string)
+	local c = peek(id)
+	local i = if c then index_of(c.notes, name) else nil
+	local n = if c and i then c.notes[i] else nil
+	local key = `{id}|{name}`
+	if not n or n.body or not n.hash or reading[key] == n.hash then
+		return
+	end
+	local hash = n.hash
+	reading[key] = hash
+	local function done()
+		if reading[key] == hash then
+			reading[key] = nil
+		end
+	end
+	api.read(target(id), name):after(function(r: any)
+		done()
+		update(id, function(chat: Chat)
+			if r.status == "read" and r.note then
+				put(chat, note_of(r.note))
+			elseif not (chat.edit and chat.edit.name == name) then
+				forget(chat, name)
+			end
+		end)
+	end, function(err: any)
+		done()
+		update(id, function(chat: Chat)
+			chat.error = message(err)
+		end)
 	end)
 end
 
@@ -231,7 +272,7 @@ function M.start_edit(id: string)
 	local body, hash = n.body, n.hash
 	update(id, function(c: Chat)
 		c.edit = { name = n.name, text = body, hash = hash }
-		c.confirm, c.error = nil, nil
+		c.confirm, c.conflict, c.error = nil, nil, nil
 	end)
 end
 
@@ -283,6 +324,8 @@ function M.save(id: string)
 				if chat.edit and chat.edit.name == name then
 					chat.edit = if chat.edit.text == text then nil else { name = name, text = chat.edit.text, hash = r.note.hash }
 				end
+			elseif not (chat.edit and chat.edit.name == name) then
+				return
 			elseif r.status == "changed" and r.note then
 				chat.conflict = { name = name, note = note_of(r.note) }
 			else
@@ -356,14 +399,16 @@ function M.delete(id: string, on_gone: (name: string, finish: () -> ()) -> ())
 	local function gone()
 		on_gone(name, function()
 			update(id, function(chat: Chat)
-				chat.deleting = nil
-				chat.confirm = nil
 				forget(chat, name)
 			end)
 		end)
 	end
 	api.delete(target(id), name, n.hash):after(function(r: any)
 		if r.status == "deleted" or r.status == "missing" then
+			update(id, function(chat: Chat)
+				chat.deleting = nil
+				chat.confirm = nil
+			end)
 			gone()
 			return
 		end

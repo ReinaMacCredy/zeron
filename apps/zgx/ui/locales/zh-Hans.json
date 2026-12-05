@@ -7073,6 +7073,8 @@
     "saved": "保存于{when} · 此文件夹或仓库中的其他 Claude 会话（包括终端）也会使用",
     "note": "笔记",
     "unreadable": "无法在此显示这条笔记。",
+    "reading": "正在读取笔记…",
+    "shared": "此文件夹或仓库中的其他 Claude 会话（包括终端）也会使用",
     "confirm": "删除这条笔记？Claude 将不再记得它。",
     "delete_changed": "这条笔记在显示后已在磁盘上更改。请先查看，再重新删除。",
     "empty": {

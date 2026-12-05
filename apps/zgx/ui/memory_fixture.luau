@@ -64,7 +64,9 @@ api.list = function(_target: any): any
 	end
 	local notes = {}
 	for _, n in disk do
-		table.insert(notes, wire(n))
+		local w = wire(n)
+		w.body = nil
+		table.insert(notes, w)
 	end
 	return settle({ folder = FOLDER, notes = notes })
 end

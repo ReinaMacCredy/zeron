@@ -26,8 +26,10 @@ local BOX_PAD = ui.raw(10, "the mockup's note box padding")
 local collapsers: { [string]: (done: () -> ()) -> () } = {}
 
 local function saved_line(n: store.Note): string
-	local when = if n.modified then locale.ago(os.time() - n.modified) else locale.s("time.just_now")
-	return locale.s("memory.saved", { when = when })
+	if not n.modified then
+		return locale.s("memory.shared")
+	end
+	return locale.s("memory.saved", { when = locale.ago(os.time() - n.modified) })
 end
 
 local function list_row(id: () -> string, n: store.Note): Node
@@ -121,7 +123,8 @@ local function body_box(n: () -> store.Note): Node
 		bg = "$surface.raised",
 		ui.text {
 			function(): string
-				return n().body or locale.s("memory.unreadable")
+				local now = n()
+				return now.body or locale.s(if now.hash then "memory.reading" else "memory.unreadable")
 			end,
 			literal = true,
 			wrap = true,
@@ -157,6 +160,12 @@ local function detail(id: string, n: store.Note): Node
 		end
 		return n
 	end
+	ui.effect(function()
+		local now = note()
+		if not now.body and now.hash then
+			store.fetch(id, now.name)
+		end
+	end)
 	return ui.column {
 		id = "memory-detail",
 		w_full = true,

@@ -91,9 +91,9 @@ pub(crate) fn list(folder: &str, home: Option<&str>) -> Result<ClaudeMemoryListi
     names.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
     for name in names {
         let found = current(&dir.join(&name)).ok();
-        listing
-            .notes
-            .push(note(shown, home, &name, &titles, found.as_ref()));
+        let mut listed = note(shown, home, &name, &titles, found.as_ref());
+        listed.body = None;
+        listing.notes.push(listed);
     }
     Ok(listing)
 }
@@ -498,6 +498,8 @@ mod tests {
         let listed = list(&folder, None).unwrap();
         let names: Vec<&str> = listed.notes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["kept.md"]);
+        assert_eq!(listed.notes[0].body, None);
+        assert_eq!(listed.notes[0].hash.as_deref(), Some(hash.as_str()));
         assert!(
             answer(
                 None,

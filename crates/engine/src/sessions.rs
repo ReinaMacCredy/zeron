@@ -12392,6 +12392,57 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_run_s_memory_folder_is_read_back_from_the_journal() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
+        let started = |harness: HarnessId| AgentEvent::SessionStarted {
+            harness,
+            model: "m".into(),
+            tools: Vec::new(),
+            cwd: "/w".into(),
+            session_id: "s".into(),
+            assistant_message_id: "a".into(),
+        };
+        let folder = |path: Option<&str>| AgentEvent::MemoryFolder {
+            path: path.map(str::to_owned),
+        };
+        for event in [
+            started(HarnessId::ClaudeCode),
+            folder(Some("/home/u/.claude/projects/-w/memory/")),
+            AgentEvent::TextDelta { text: "hi".into() },
+            started(HarnessId::ClaudeCode),
+            AgentEvent::TextDelta {
+                text: "again".into(),
+            },
+        ] {
+            journal.append("claude", &event).unwrap();
+        }
+        for event in [
+            started(HarnessId::ClaudeCode),
+            folder(Some("/home/u/.claude/projects/-w/memory/")),
+            started(HarnessId::Codex),
+        ] {
+            journal.append("switched", &event).unwrap();
+        }
+        for event in [started(HarnessId::ClaudeCode), folder(None)] {
+            journal.append("off", &event).unwrap();
+        }
+        let sessions = SessionsEngine::new(
+            "host".into(),
+            journal.clone(),
+            Arc::new(HarnessRegistry::new()),
+        );
+        assert_eq!(
+            sessions.claude_memory_folder("claude").as_deref(),
+            Some("/home/u/.claude/projects/-w/memory/")
+        );
+        assert_eq!(sessions.claude_memory_folder("switched"), None);
+        assert_eq!(sessions.claude_memory_folder("off"), None);
+        assert_eq!(sessions.claude_memory_folder("never-ran"), None);
+    }
+
+    #[test]
     fn a_tool_diff_is_read_back_from_the_journal_through_the_subagent_tag() {
         use super::*;
         let dir = tempfile::tempdir().unwrap();

@@ -79,9 +79,11 @@ test("memory: the card's Memory row waits for the folder Claude reports; the dia
 	expect(app:tree("#memory-list")).to_contain("Saved by Claude")
 	expect(app:text("#memory-path")).to_be("~/.claude/projects/-work-atlas/memory/prices-in-cents.md")
 	expect(app:text("#memory-saved")).to_be("Saved 2 hours ago · also used by other Claude sessions in this folder or repository, including the terminal")
+	expect(says(app, "#memory-body", "Prices are integers in cents.")).to_be(true)
 
 	app:click("#memory-note-fake-payment-server.md")
 	expect(says(app, "#memory-title", "Tests use the fake payment server")).to_be(true)
+	expect(says(app, "#memory-body", "make test needs the fake payment server.")).to_be(true)
 	app:frames(20)
 	app:click("#memory-edit")
 	expect(shows(app, "#memory-save")).to_be(true)

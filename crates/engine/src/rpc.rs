@@ -8712,11 +8712,12 @@ impl EngineRpc {
             }
             methods::CLAUDE_MEMORY => {
                 let request: zeron_proto::ClaudeMemoryRequest = parse_params(params)?;
-                let folder = self.sessions.claude_memory_folder(&request.chat_id);
+                let sessions = self.sessions.clone();
                 let home = crate::repos::session_home_dir()
                     .ok()
                     .and_then(|home| home.to_str().map(str::to_owned));
                 let reply = tokio::task::spawn_blocking(move || {
+                    let folder = sessions.claude_memory_folder(&request.chat_id);
                     crate::claude_memory::answer(folder.as_deref(), home.as_deref(), &request)
                 })
                 .await

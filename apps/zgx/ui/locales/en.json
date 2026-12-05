@@ -7073,6 +7073,8 @@
     "saved": "Saved {when} · also used by other Claude sessions in this folder or repository, including the terminal",
     "note": "Note",
     "unreadable": "This note can't be shown here.",
+    "reading": "Reading the note…",
+    "shared": "Also used by other Claude sessions in this folder or repository, including the terminal",
     "confirm": "Delete this note? Claude will no longer remember it.",
     "delete_changed": "This note changed on disk since it was shown. Check it, then delete it again.",
     "empty": {
