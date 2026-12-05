@@ -598,7 +598,9 @@ function M.take_disk(id: string, name: string)
 		if missing(err) then
 			settle(nil)
 		else
-			settle(nil, message(err))
+			update_file(id, name, function(f: File)
+				f.error = message(err)
+			end)
 		end
 	end)
 end

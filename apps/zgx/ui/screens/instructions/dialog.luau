@@ -169,6 +169,7 @@ local function add_field(props: { placeholder: string, label: string, on_add: (t
 				local text = typed:peek()
 				if string.find(text, "%S") then
 					typed:set("")
+					kept:set_key(props.keep, "")
 					props.on_add(text)
 				end
 				return true

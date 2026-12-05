@@ -91,6 +91,8 @@ test("instructions: unsaved lines survive closing the dialog, the Sidecar row sa
 	expect(eventually(app, function(): boolean
 		return app:has("#instructions-add")
 	end)).to_be(true)
+	app:frames(5)
+	expect(first_line(app, "#instructions-add")).never.to_contain("Run make test")
 	expect(app:text("#instructions-status")).to_contain("Unsaved changes")
 	app:key("Escape")
 	expect(dialog_gone(app)).to_be(true)
@@ -330,6 +332,12 @@ test("instructions: Reload after a save conflict shows the file on disk and drop
 	app:key("cmd+s")
 	expect(shows(app, "#instructions-conflict")).to_be(true)
 	app:command("instructions.agents_md_third")
+	app:command("instructions.fail_reads")
+	app:click('#instructions-conflict >> role:button "Reload"')
+	app:frames(10)
+	expect(app:has("#instructions-conflict")).to_be(true)
+	expect(app:tree("#instructions-dialog")).to_contain("Run make preview first.")
+	app:command("instructions.fail_reads")
 	app:click('#instructions-conflict >> role:button "Reload"')
 	expect(eventually(app, function(): boolean
 		return not app:has("#instructions-conflict") and string.find(app:tree("#instructions-dialog"), "Third version", 1, true) ~= nil
