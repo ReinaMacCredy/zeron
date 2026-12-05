@@ -1537,14 +1537,25 @@ impl Normalizer {
                 }
                 self.saw_init = true;
                 self.session_id = Some(f.session_id.clone());
-                vec![AgentEvent::SessionStarted {
+                let memory = f
+                    .memory_paths
+                    .as_ref()
+                    .map(|paths| AgentEvent::MemoryFolder {
+                        path: paths
+                            .get("auto")
+                            .and_then(Value::as_str)
+                            .filter(|path| !path.trim().is_empty())
+                            .map(str::to_owned),
+                    });
+                let started = AgentEvent::SessionStarted {
                     harness: HarnessId::ClaudeCode,
                     model: f.model,
                     tools: f.tools,
                     cwd: f.cwd,
                     session_id: f.session_id,
                     assistant_message_id: self.assistant_message_id.clone(),
-                }]
+                };
+                std::iter::once(started).chain(memory).collect()
             }
 
             // Frames with `parent_tool_use_id` set belong to a SUBAGENT's

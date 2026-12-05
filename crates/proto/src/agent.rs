@@ -2023,6 +2023,11 @@ pub enum AgentEvent {
     AvailableCommands {
         commands: Vec<SlashCommand>,
     },
+    #[serde(rename_all = "camelCase")]
+    MemoryFolder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
     Error {
         message: String,
     },

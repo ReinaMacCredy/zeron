@@ -4594,6 +4594,7 @@ fn forwardable(method: &str) -> bool {
             | methods::GENERATE_COMMIT_MESSAGE
             | methods::DRAFT_INSTRUCTIONS
             | methods::CANCEL_INSTRUCTIONS_DRAFT
+            | methods::CLAUDE_MEMORY
             // Terminals live on the chat's host device.
             | methods::OPEN_TERMINAL
             | methods::SUBSCRIBE_TERMINAL
@@ -8709,6 +8710,20 @@ impl EngineRpc {
                 crate::instruction_drafts::cancel(&request.draft_id);
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::CLAUDE_MEMORY => {
+                let request: zeron_proto::ClaudeMemoryRequest = parse_params(params)?;
+                let folder = self.sessions.claude_memory_folder(&request.chat_id);
+                let home = crate::repos::session_home_dir()
+                    .ok()
+                    .and_then(|home| home.to_str().map(str::to_owned));
+                let reply = tokio::task::spawn_blocking(move || {
+                    crate::claude_memory::answer(folder.as_deref(), home.as_deref(), &request)
+                })
+                .await
+                .map_err(|error| RpcError::Failed(error.to_string()))?
+                .map_err(RpcError::Failed)?;
+                RpcReply::value(&reply)
+            }
             methods::LIST_WORKSPACE_DIRECTORY => {
                 let request: zeron_proto::ListWorkspaceDirectoryRequest = parse_params(params)?;
                 let page = tokio::time::timeout(
@@ -10953,6 +10968,7 @@ mod tests {
             methods::GENERATE_COMMIT_MESSAGE,
             methods::DRAFT_INSTRUCTIONS,
             methods::CANCEL_INSTRUCTIONS_DRAFT,
+            methods::CLAUDE_MEMORY,
         ] {
             assert!(forwardable(method), "{method}");
             assert!(!is_stream_method(method), "{method}");

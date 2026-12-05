@@ -1990,11 +1990,11 @@ fn detect_line_ending(bytes: &[u8]) -> WorkspaceLineEnding {
     }
 }
 
-fn hash_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-fn same_file_revision(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+pub(crate) fn same_file_revision(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
         return false;
     }
@@ -2233,16 +2233,16 @@ fn write_conflict(
     }
 }
 
-struct TempFileGuard {
+pub(crate) struct TempFileGuard {
     path: Option<PathBuf>,
 }
 
 impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
+    pub(crate) fn new(path: PathBuf) -> Self {
         Self { path: Some(path) }
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.path.take();
     }
 }
@@ -2256,12 +2256,12 @@ impl Drop for TempFileGuard {
 }
 
 #[cfg(unix)]
-fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::rename(source, target)
 }
 
 #[cfg(windows)]
-fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
     #[link(name = "Kernel32")]
@@ -2288,11 +2288,11 @@ fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()> {
     std::fs::rename(source, target)
 }
 
-fn sync_parent_directory(parent: &Path) {
+pub(crate) fn sync_parent_directory(parent: &Path) {
     #[cfg(unix)]
     if let Ok(directory) = std::fs::File::open(parent) {
         let _ = directory.sync_all();

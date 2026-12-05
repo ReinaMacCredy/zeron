@@ -1001,6 +1001,7 @@ struct Inner {
     /// newer than the chat's last `SessionStarted`; the run that applies it
     /// retires both through its own `SessionStarted`.
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
+    memory_folders: Mutex<HashMap<String, Option<String>>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
     /// Chats with a compaction in flight — one per chat, and the reservation
@@ -1560,6 +1561,7 @@ impl SessionsEngine {
                 last_requests: Mutex::new(HashMap::new()),
                 harness_sessions: Mutex::new(HashMap::new()),
                 pending_branches: Mutex::new(HashMap::new()),
+                memory_folders: Mutex::new(HashMap::new()),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
                 compacting: Mutex::new(std::collections::HashSet::new()),
@@ -2465,6 +2467,32 @@ impl SessionsEngine {
             .map(|(seq, event)| JournaledEvent { seq, event })
             .collect();
         Ok((replay, rx))
+    }
+
+    pub fn claude_memory_folder(&self, chat_id: &str) -> Option<String> {
+        if let Some(known) = lock(&self.inner.memory_folders).get(chat_id) {
+            return known.clone();
+        }
+        let mut folder = None;
+        for item in self.inner.journal.events_rev(chat_id).ok()? {
+            match item {
+                Ok((_, AgentEvent::MemoryFolder { path })) => {
+                    folder = path;
+                    break;
+                }
+                Ok((_, AgentEvent::SessionStarted { harness, .. }))
+                    if harness != HarnessId::ClaudeCode =>
+                {
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+        lock(&self.inner.memory_folders)
+            .entry(chat_id.to_string())
+            .or_insert(folder)
+            .clone()
     }
 
     /// The full diff a tool result carried, read back from this host's run
@@ -10304,6 +10332,7 @@ async fn drive_run(
                                     | AgentEvent::PlanUsage { .. }
                                     | AgentEvent::Usage { .. }
                                     | AgentEvent::AvailableCommands { .. }
+                                    | AgentEvent::MemoryFolder { .. }
                             );
                         if !report && let Some(mut title) = title.take() {
                             title.fire();
@@ -10732,6 +10761,16 @@ async fn drive_run(
         // push the quiesce watchdog's window out.
         inner.touch_session(&chat_id);
         last_stream_activity = tokio::time::Instant::now();
+        if let AgentEvent::MemoryFolder { path } = &event {
+            lock(&inner.memory_folders).insert(chat_id.to_string(), path.clone());
+            inner.publish(&chat_id, &event);
+            continue;
+        }
+        if let AgentEvent::SessionStarted { harness, .. } = &event
+            && *harness != HarnessId::ClaudeCode
+        {
+            lock(&inner.memory_folders).insert(chat_id.to_string(), None);
+        }
         if let AgentEvent::BackgroundTasks { tasks } = &event {
             let was_busy = std::mem::replace(&mut background_busy, !tasks.is_empty());
             if was_busy && !background_busy && idle_since.is_some() {

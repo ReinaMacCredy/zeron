@@ -47,6 +47,7 @@ mod chat2_checkpoint;
 pub mod chat2_host;
 mod chat_persistence;
 mod chat_wallpaper;
+mod claude_memory;
 mod commit_messages;
 mod instruction_drafts;
 pub mod computer;

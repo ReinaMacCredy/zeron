@@ -134,6 +134,8 @@ pub(crate) struct SystemFrame {
     pub error: Option<Value>,
     #[serde(default)]
     pub usage: Option<Value>,
+    #[serde(default)]
+    pub memory_paths: Option<Value>,
     /// `init` and `status`: the permission mode the CLI is in now. A `status`
     /// follows every change, ours or its own (leaving plan mode).
     #[serde(default, rename = "permissionMode")]
