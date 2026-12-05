@@ -16,6 +16,10 @@ For work on its own agent and model, an agent such as Claude Code may still use 
 
 The child starts with only the task the agent writes for it, not this chat's history, and works in this chat's project and folder. It runs at this chat's access mode or a lower one, never higher, and keeps off every tool this chat has off.
 
+## How an agent splits work
+
+Zeron tells every agent the same rules for when a child is worth it, by the shape of the job. One connected job, parts that share files or build on each other included, the agent does itself. Parts that touch different files and need nothing from each other get one child each, unless a few quick edits finish all of it. The best result a command can score, such as the fastest version on a benchmark, or a failure earlier tries did not fix, goes to three children at once, each in its own worktree, and the agent keeps the best. A design you ask for and will build on, with nothing to check it against, gets three proposals from different models, ranked by three fresh children that do not know who wrote which. A change that is more than a small fix and that no test proves is read by one fresh child on another agent; a large change gets four reviewers at once, each with one job, for at most two rounds. A child does the job it was given itself and does not split it further. Which shape a job has is the agent's call: name the way you want in your own words and it follows you.
+
 ## A child in its own worktree
 
 When children do the same job side by side, the agent starts each with `create_chat` and `worktree: true`. Zeron makes a new git worktree of the folder's repository for that child, on its own `zeron/<name>` branch off the folder's last commit, and the child works there. Changes you have not committed and files git does not track, such as installed dependencies or a `.env`, are not in it. The agent is told each child's folder and branch, so it can run a check there and merge the branch it keeps. Zeron does not remove these worktrees or their branches: delete the ones you no longer need. A worktree is made only for a child on this device, in a folder that is a git repository with a commit.

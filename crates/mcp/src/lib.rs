@@ -1893,7 +1893,7 @@ impl ThreadTools {
             .collect();
         Ok(json!({
             "parentThreadId": caller.id,
-            "guidance": DELEGATION_GUIDANCE,
+            "guidance": format!("{DELEGATION_GUIDANCE} {}", zeron_proto::delegation::JOB_SHAPES),
             "routing": preview["rows"],
             "inheritedHarness": config.map(|c| c.harness),
             "inheritedModel": config.and_then(|c| c.model.as_deref()),
@@ -4672,7 +4672,7 @@ fn applied_profile(
     Ok(config)
 }
 
-const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. Search, reading and summarising under a few minutes: a native sub-agent on a small model; writing code, long steps and work that needs review: create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
+const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
 
 fn listed_models<'a>(models: &'a [Value], pinned: &[&str], terms: &[String]) -> Vec<&'a Value> {
     if !terms.is_empty() {
