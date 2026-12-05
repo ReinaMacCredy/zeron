@@ -7074,6 +7074,8 @@
     "note": "笔记",
     "unreadable": "无法在此显示这条笔记。",
     "reading": "正在读取笔记…",
+    "held": "请先保存或取消此编辑。",
+    "unlisted": "{name} 已保留，但不再列在 MEMORY.md 中。",
     "readonly": "这些笔记位于 {folder}，它不是 Claude 自己的项目记忆，因此无法在此更改。",
     "shared": "此文件夹或仓库中的其他 Claude 会话（包括终端）也会使用",
     "confirm": "删除这条笔记？Claude 将不再记得它。",

@@ -238,7 +238,7 @@ local function detail(id: string, n: store.Note): Node
 						tone = "secondary",
 						disabled = function(): boolean
 							local c = chat()
-							return note().hash == nil or (c ~= nil and c.deleting ~= nil)
+							return note().body == nil or note().hash == nil or (c ~= nil and c.deleting ~= nil)
 						end,
 						on_click = function()
 							store.ask_delete(id)
@@ -296,15 +296,47 @@ local function detail(id: string, n: store.Note): Node
 		end, function(): Node
 			return body_box(note)
 		end),
+		ui.show(function(): boolean
+			local c = chat()
+			return editing() and c ~= nil and not c.own
+		end, function(): Node
+			return body_box(function(): store.Note
+				local c = chat()
+				local copy = table.clone(note())
+				copy.body = if c and c.edit then c.edit.text else copy.body
+				return copy
+			end)
+		end),
+		ui.show(function(): boolean
+			local c = chat()
+			return editing() and c ~= nil and c.own == true
+		end, function(): Node
+			return EditField { id = id }
+		end),
 		ui.show(editing, function(): Node
 			return ui.column {
 				w_full = true,
 				gap = "$space.2",
-				EditField { id = id },
+				mt = "$space.2",
 				ui.row {
 					w_full = true,
 					justify = "end",
+					items = "center",
 					gap = ui.raw(6, "the mockup's button gap"),
+					ui.show(function(): boolean
+						local c = chat()
+						return c ~= nil and c.blocked == true
+					end, function(): Node
+						return ui.text {
+							locale.t("memory.held"),
+							id = "memory-held",
+							grow = 1,
+							min_w = 0,
+							wrap = true,
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						}
+					end),
 					Button {
 						id = "memory-cancel",
 						size = "sm",
@@ -314,22 +346,27 @@ local function detail(id: string, n: store.Note): Node
 						end,
 						locale.t("common.cancel"),
 					},
-					Button {
-						id = "memory-save",
-						size = "sm",
-						busy = function(): boolean
-							local c = chat()
-							return c ~= nil and c.saving == true
-						end,
-						disabled = function(): boolean
-							local c = chat()
-							return c ~= nil and c.conflict ~= nil
-						end,
-						on_click = function()
-							store.save(id)
-						end,
-						locale.t("common.save"),
-					},
+					ui.show(function(): boolean
+						local c = chat()
+						return c ~= nil and c.own == true
+					end, function(): Node
+						return Button {
+							id = "memory-save",
+							size = "sm",
+							busy = function(): boolean
+								local c = chat()
+								return c ~= nil and c.saving == true
+							end,
+							disabled = function(): boolean
+								local c = chat()
+								return c ~= nil and c.conflict ~= nil
+							end,
+							on_click = function()
+								store.save(id)
+							end,
+							locale.t("common.save"),
+						}
+					end),
 				},
 			}
 		end),

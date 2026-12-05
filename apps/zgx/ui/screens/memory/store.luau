@@ -5,7 +5,7 @@ local api = require("@app/screens/memory/api")
 local M = {}
 
 export type Note = { name: string, title: string, path: string, modified: number?, body: string?, hash: string? }
-export type Edit = { name: string, text: string, hash: string }
+export type Edit = { name: string, text: string, hash: string, base: string }
 export type Disk = { name: string, note: Note?, deleted: boolean? }
 export type Chat = {
 	known: boolean,
@@ -21,6 +21,7 @@ export type Chat = {
 	error: string?,
 	own: boolean?,
 	count: number?,
+	blocked: boolean?,
 }
 
 M.chats = ui.state("memory_chats", {} :: { [string]: Chat })
@@ -31,7 +32,7 @@ do
 	local now: { [string]: Chat } = {}
 	for id, c in M.chats:peek() do
 		local copy = table.clone(c)
-		copy.edit, copy.confirm, copy.confirm_hash, copy.conflict, copy.saving, copy.deleting, copy.error = nil, nil, nil, nil, nil, nil, nil
+		copy.edit, copy.confirm, copy.confirm_hash, copy.conflict, copy.saving, copy.deleting, copy.error, copy.blocked = nil, nil, nil, nil, nil, nil, nil, nil
 		now[id] = copy
 	end
 	M.chats:set(now)
@@ -139,7 +140,7 @@ local function forget(c: Chat, name: string)
 	end
 	table.remove(c.notes, i)
 	if c.edit and c.edit.name == name then
-		c.edit = nil
+		c.edit, c.blocked = nil, nil
 	end
 	if c.confirm == name then
 		c.confirm, c.confirm_hash = nil, nil
@@ -270,7 +271,7 @@ end
 
 function M.close(id: string)
 	update(id, function(c: Chat)
-		c.edit, c.confirm, c.confirm_hash, c.conflict, c.deleting, c.error = nil, nil, nil, nil, nil, nil
+		c.edit, c.confirm, c.confirm_hash, c.conflict, c.error, c.blocked = nil, nil, nil, nil, nil, nil
 	end)
 end
 
@@ -316,8 +317,7 @@ function M.held(id: string?): boolean
 	if not c or not edit then
 		return false
 	end
-	local i = index_of(c.notes, edit.name)
-	return not i or c.notes[i].body ~= edit.text
+	return edit.text ~= edit.base or c.conflict ~= nil or c.error ~= nil or not index_of(c.notes, edit.name)
 end
 
 function M.select(id: string, name: string)
@@ -325,12 +325,18 @@ function M.select(id: string, name: string)
 	if not c or c.deleting or (c.sel == name and not c.edit and not c.confirm) then
 		return
 	end
-	if c.edit and (c.edit.name == name or M.held(id)) then
+	if c.edit and c.edit.name == name then
+		return
+	end
+	if c.edit and M.held(id) then
+		update(id, function(chat: Chat)
+			chat.blocked = true
+		end)
 		return
 	end
 	update(id, function(chat: Chat)
 		chat.sel = name
-		chat.edit, chat.confirm, chat.confirm_hash, chat.conflict, chat.error = nil, nil, nil, nil, nil
+		chat.edit, chat.confirm, chat.confirm_hash, chat.conflict, chat.error, chat.blocked = nil, nil, nil, nil, nil, nil
 	end)
 end
 
@@ -342,7 +348,8 @@ function M.start_edit(id: string)
 	end
 	local body, hash = n.body, n.hash
 	update(id, function(c: Chat)
-		c.edit = { name = n.name, text = body, hash = hash }
+		c.edit = { name = n.name, text = body, hash = hash, base = body }
+		c.blocked = nil
 		c.confirm, c.conflict, c.error = nil, nil, nil
 	end)
 end
@@ -354,7 +361,7 @@ function M.set_text(id: string, text: string)
 	end
 	update(id, function(chat: Chat)
 		if chat.edit then
-			chat.edit = { name = chat.edit.name, text = text, hash = chat.edit.hash }
+			chat.edit = { name = chat.edit.name, text = text, hash = chat.edit.hash, base = chat.edit.base }
 		end
 	end)
 end
@@ -365,14 +372,14 @@ function M.cancel(id: string)
 		return
 	end
 	update(id, function(chat: Chat)
-		chat.edit, chat.confirm, chat.confirm_hash, chat.conflict, chat.error = nil, nil, nil, nil, nil
+		chat.edit, chat.confirm, chat.confirm_hash, chat.conflict, chat.error, chat.blocked = nil, nil, nil, nil, nil, nil
 	end)
 end
 
 function M.ask_delete(id: string)
 	local c = peek(id)
 	local n = M.selected(id)
-	if not c or not c.own or c.deleting or not n or not n.hash then
+	if not c or not c.own or c.deleting or not n or not n.body or not n.hash then
 		return
 	end
 	local hash = n.hash
@@ -385,7 +392,7 @@ end
 function M.save(id: string)
 	local c = peek(id)
 	local edit = c and c.edit
-	if not c or not edit or edit.name ~= c.sel or c.saving or c.conflict then
+	if not c or not c.own or not edit or edit.name ~= c.sel or c.saving or c.conflict then
 		return
 	end
 	local name, text = edit.name, edit.text
@@ -399,7 +406,10 @@ function M.save(id: string)
 			if r.status == "written" and r.note then
 				put(chat, note_of(r.note))
 				if chat.edit and chat.edit.name == name then
-					chat.edit = if chat.edit.text == text then nil else { name = name, text = chat.edit.text, hash = r.note.hash }
+					chat.edit = if chat.edit.text == text then nil else { name = name, text = chat.edit.text, hash = r.note.hash, base = text }
+					if not chat.edit then
+						chat.blocked = nil
+					end
 				end
 			elseif not (chat.edit and chat.edit.name == name) then
 				return
@@ -424,7 +434,7 @@ function M.keep_mine(id: string)
 		if not d or not edit or d.deleted or not d.note or not d.note.hash then
 			return
 		end
-		c.edit = { name = edit.name, text = edit.text, hash = d.note.hash }
+		c.edit = { name = edit.name, text = edit.text, hash = d.note.hash, base = edit.base }
 		c.conflict = nil
 	end)
 end
@@ -441,7 +451,7 @@ function M.reload(id: string)
 			if not chat.conflict or chat.conflict.name ~= name then
 				return
 			end
-			chat.conflict, chat.edit, chat.error = nil, nil, nil
+			chat.conflict, chat.edit, chat.error, chat.blocked = nil, nil, nil, nil
 			if note then
 				put(chat, note)
 			else
@@ -477,11 +487,16 @@ function M.delete(id: string, on_gone: (name: string, finish: () -> ()) -> ())
 		chat.error = nil
 	end)
 	local function gone()
-		on_gone(name, function()
+		local function finish()
 			update(id, function(chat: Chat)
 				forget(chat, name)
 			end)
-		end)
+		end
+		if M.open:peek() == id then
+			on_gone(name, finish)
+		else
+			finish()
+		end
 	end
 	api.delete(target(id), name, hash):after(function(r: any)
 		if r.status == "deleted" or r.status == "missing" then
@@ -495,7 +510,7 @@ function M.delete(id: string, on_gone: (name: string, finish: () -> ()) -> ())
 			if r.note then
 				put(chat, note_of(r.note))
 			end
-			chat.error = ui.t("memory.delete_changed"):get()
+			chat.error = ui.t(if r.unlisted then "memory.unlisted" else "memory.delete_changed", { name = name }):get()
 		end)
 	end, function(err: any)
 		update(id, function(chat: Chat)
