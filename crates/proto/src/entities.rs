@@ -2074,6 +2074,37 @@ pub struct WorkspaceTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DraftInstructionsRequest {
+    #[serde(flatten)]
+    pub target: WorkspaceTarget,
+    pub file: String,
+    pub draft_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelInstructionsDraftRequest {
+    pub draft_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftedInstruction {
+    pub text: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftedInstructions {
+    pub lines: Vec<DraftedInstruction>,
+    pub harness: HarnessId,
+    pub model: String,
+    pub model_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ListWorkspaceDirectoryRequest {
     #[serde(flatten)]
     pub target: WorkspaceTarget,

@@ -154,11 +154,20 @@ fn haiku_45(models: &[Model]) -> Option<String> {
         .map(|model| model.id.clone())
 }
 
-struct Choice {
-    harness: HarnessId,
-    model: String,
-    runner: Arc<dyn zeron_harness::Harness>,
-    lease: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
+pub(crate) struct Choice {
+    pub harness: HarnessId,
+    pub model: String,
+    pub label: String,
+    pub runner: Arc<dyn zeron_harness::Harness>,
+    pub lease: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
+}
+
+fn label_of(models: &[Model], id: &str) -> String {
+    models
+        .iter()
+        .find(|model| model.id == id && !model.label.is_empty())
+        .map_or(id, |model| model.label.as_str())
+        .to_owned()
 }
 
 async fn discover(
@@ -204,21 +213,27 @@ async fn resolve(
             ))
         })?;
     let lease = Arc::new(registry.execution_lease(harness).await);
-    let model = match model {
-        Some(model) => model,
-        None => cheapest_model(&discover(registry, harness, &lease).await).ok_or_else(|| {
-            EngineError::Other(format!("{} lists no models.", runner.display_name()))
-        })?,
+    let (model, label) = match model {
+        Some(model) => (model.clone(), model),
+        None => {
+            let models = discover(registry, harness, &lease).await;
+            let model = cheapest_model(&models).ok_or_else(|| {
+                EngineError::Other(format!("{} lists no models.", runner.display_name()))
+            })?;
+            let label = label_of(&models, &model);
+            (model, label)
+        }
     };
     Ok(Choice {
         harness,
         model,
+        label,
         runner,
         lease,
     })
 }
 
-async fn automatic(registry: &HarnessRegistry) -> Result<Choice, EngineError> {
+pub(crate) async fn automatic(registry: &HarnessRegistry) -> Result<Choice, EngineError> {
     let mut candidates: Vec<HarnessId> = registry
         .enabled_set()
         .into_iter()
@@ -236,9 +251,11 @@ async fn automatic(registry: &HarnessRegistry) -> Result<Choice, EngineError> {
             .flatten()
             .or_else(|| cheapest_model(&models));
         if let Some(model) = pick {
+            let label = label_of(&models, &model);
             return Ok(Choice {
                 harness,
                 model,
+                label,
                 runner,
                 lease,
             });

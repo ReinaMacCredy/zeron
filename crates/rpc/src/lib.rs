@@ -611,6 +611,8 @@ pub mod methods {
     pub const RUN_WORKING_TREE_ACTION: &str = "RunWorkingTreeAction";
     pub const SYNC_BRANCH: &str = "SyncBranch";
     pub const GENERATE_COMMIT_MESSAGE: &str = "GenerateCommitMessage";
+    pub const DRAFT_INSTRUCTIONS: &str = "DraftInstructions";
+    pub const CANCEL_INSTRUCTIONS_DRAFT: &str = "CancelInstructionsDraft";
     // Agent accounts (ControlRpc, relay-forwardable — CLI logins are per-device).
     pub const LIST_AGENT_ACCOUNTS: &str = "ListAgentAccounts";
     pub const ACTIVATE_AGENT_ACCOUNT: &str = "ActivateAgentAccount";

@@ -140,6 +140,15 @@ fn compact_knob_run(
 /// The Auto access mode's check, scripted by the action's words:
 /// `auto-allow` ALLOW, `auto-garbage` neither word, `auto-hang` no answer
 /// at all; anything else ASK.
+fn mock_draft_source(prompt: &str) -> String {
+    prompt
+        .split("\"name\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or("README.md")
+        .to_owned()
+}
+
 fn auto_review_reply(prompt: &str) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
     if prompt.contains("auto-hang") {
         return futures::stream::pending().boxed();
@@ -486,6 +495,21 @@ impl Harness for MockHarness {
                 Ok(AgentEvent::TextDelta {
                     text: "Mock commit message\n\nWritten by the mock harness for the staged change."
                         .into(),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: None,
+                }),
+            ])
+            .boxed());
+        }
+        if instructions == crate::INSTRUCTIONS_DRAFT_INSTRUCTIONS {
+            let source = mock_draft_source(&request.prompt);
+            return Ok(futures::stream::iter([
+                Ok(AgentEvent::TextDelta {
+                    text: format!("{source} | Read {source} before you change anything.\n{source} | Run the tests before you commit.")
                 }),
                 Ok(AgentEvent::Done {
                     status: DoneStatus::Completed,

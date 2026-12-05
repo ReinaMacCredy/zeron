@@ -4381,7 +4381,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::LIST_MODELS
         | methods::LIST_COMMANDS
         | methods::LIST_HARNESS_TOOLS
-        | methods::GENERATE_COMMIT_MESSAGE => Duration::from_secs(100),
+        | methods::GENERATE_COMMIT_MESSAGE
+        | methods::DRAFT_INSTRUCTIONS => Duration::from_secs(100),
         _ => Duration::from_secs(30),
     }
 }
@@ -4591,6 +4592,8 @@ fn forwardable(method: &str) -> bool {
             | methods::RUN_WORKING_TREE_ACTION
             | methods::SYNC_BRANCH
             | methods::GENERATE_COMMIT_MESSAGE
+            | methods::DRAFT_INSTRUCTIONS
+            | methods::CANCEL_INSTRUCTIONS_DRAFT
             // Terminals live on the chat's host device.
             | methods::OPEN_TERMINAL
             | methods::SUBSCRIBE_TERMINAL
@@ -8677,6 +8680,35 @@ impl EngineRpc {
                 })
                 .await
             }
+            methods::DRAFT_INSTRUCTIONS => {
+                Box::pin(async move {
+                    let request: zeron_proto::DraftInstructionsRequest = parse_params(params)?;
+                    let workspace = self
+                        .workspace_files
+                        .resolve_target(&request.target)
+                        .await
+                        .map_err(RpcError::from)?;
+                    let drafted = tokio::time::timeout(
+                        crate::commit_messages::GENERATE_TIMEOUT,
+                        crate::instruction_drafts::draft(
+                            &self.registry,
+                            &workspace.root,
+                            &request.file,
+                            &request.draft_id,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| RpcError::Failed("Drafting took too long. Try again.".into()))?
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    RpcReply::value(&drafted)
+                })
+                .await
+            }
+            methods::CANCEL_INSTRUCTIONS_DRAFT => {
+                let request: zeron_proto::CancelInstructionsDraftRequest = parse_params(params)?;
+                crate::instruction_drafts::cancel(&request.draft_id);
+                RpcReply::value(&serde_json::json!({}))
+            }
             methods::LIST_WORKSPACE_DIRECTORY => {
                 let request: zeron_proto::ListWorkspaceDirectoryRequest = parse_params(params)?;
                 let page = tokio::time::timeout(
@@ -10919,6 +10951,8 @@ mod tests {
             methods::RUN_WORKING_TREE_ACTION,
             methods::SYNC_BRANCH,
             methods::GENERATE_COMMIT_MESSAGE,
+            methods::DRAFT_INSTRUCTIONS,
+            methods::CANCEL_INSTRUCTIONS_DRAFT,
         ] {
             assert!(forwardable(method), "{method}");
             assert!(!is_stream_method(method), "{method}");
@@ -11138,6 +11172,82 @@ mod tests {
         ))
         .unwrap();
         assert!(info.supports(zeron_proto::capabilities::SOURCE_CONTROL_V1));
+    }
+
+    #[tokio::test]
+    async fn draft_instructions_reads_the_folder_and_a_cancel_reaches_the_draft_through_the_wire() {
+        use crate::commit_messages::tests::Scripted;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let folder = root.join("shop");
+        let data = root.join("data");
+        for path in [&folder, &data] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(folder.join("README.md"), "Run make test.\n").unwrap();
+        let registry = std::sync::Arc::new(HarnessRegistry::new());
+        let scripted = std::sync::Arc::new(Scripted::new(
+            HarnessId::ClaudeCode,
+            &["claude-haiku-4-5"],
+            "README.md | Run make test before you commit.\n",
+        ));
+        registry.register(scripted.clone());
+        let core = crate::EngineCore::assemble(&data, registry, HarnessId::Mock, None).unwrap();
+        let rpc = core.rpc_service();
+        rpc.handle(
+            methods::MUTATE,
+            serde_json::json!({
+                "op": "createSpace", "spaceId": "space-shop", "deviceId": core.device_id,
+                "path": folder, "gitDetected": false,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let reply = through_the_wire(
+            rpc.handle(
+                methods::DRAFT_INSTRUCTIONS,
+                serde_json::json!({ "spaceId": "space-shop", "file": "AGENTS.md", "draftId": "wire" }),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(
+            reply,
+            serde_json::json!({
+                "lines": [{ "text": "Run make test before you commit.", "source": "README.md" }],
+                "harness": serde_json::to_value(HarnessId::ClaudeCode).unwrap(),
+                "model": "claude-haiku-4-5",
+                "modelName": "Haiku 4.5",
+            })
+        );
+        assert!(!folder.join("AGENTS.md").exists());
+
+        let stopped = through_the_wire(
+            rpc.handle(
+                methods::CANCEL_INSTRUCTIONS_DRAFT,
+                serde_json::json!({ "draftId": "early" }),
+            )
+            .await
+            .unwrap(),
+        );
+        assert_eq!(stopped, serde_json::json!({}));
+        let error = rpc
+            .handle(
+                methods::DRAFT_INSTRUCTIONS,
+                serde_json::json!({ "spaceId": "space-shop", "file": "AGENTS.md", "draftId": "early" }),
+            )
+            .await
+            .err()
+            .expect("a cancelled draft is refused");
+        assert!(
+            error
+                .to_string()
+                .contains(crate::instruction_drafts::STOPPED),
+            "{error}"
+        );
+        assert_eq!(scripted.calls.lock().unwrap().len(), 1);
+        core.shutdown().await;
     }
 
     #[tokio::test]
@@ -12448,6 +12558,7 @@ mod tests {
             methods::LIST_MODELS,
             methods::LIST_COMMANDS,
             methods::GENERATE_COMMIT_MESSAGE,
+            methods::DRAFT_INSTRUCTIONS,
         ] {
             assert_eq!(
                 forward_deadline(method),
