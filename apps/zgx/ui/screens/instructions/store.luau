@@ -12,6 +12,8 @@ M.FILES = { "AGENTS.md", "CLAUDE.md" }
 export type Row = { key: string, text: string, source: string?, fresh: boolean? }
 export type File = {
 	exists: boolean,
+	unread: string?,
+	epoch: number?,
 	saved: string,
 	text: string,
 	hash: string?,
@@ -25,7 +27,7 @@ export type File = {
 	draft: string?,
 	error: string?,
 }
-export type Chat = { known: boolean, checkout: string?, files: { [string]: File }, tab: string?, error: string?, saving: boolean? }
+export type Chat = { known: boolean, mark: string?, checkout: string?, files: { [string]: File }, tab: string?, error: string?, saving: boolean? }
 
 M.chats = ui.state("instructions_chats", {} :: { [string]: Chat })
 M.open = ui.state("instructions_open", nil :: string?)
@@ -200,61 +202,67 @@ local function read_into(f: any, was: File): File
 	}
 end
 
-local loading: { [string]: boolean } = {}
-function M.load(id: string)
+local function held(f: File): boolean
+	return M.dirty(f) or f.mode == "drafting" or f.mode == "review"
+end
+
+local function missing(err: any): boolean
+	return string.find(string.lower(message(err)), "file not found", 1, true) ~= nil
+end
+
+local loads: { [string]: number } = {}
+local load_seq = 0
+function M.load(id: string, mark: string?)
 	local target = M.target(id)
-	if not target or loading[id] then
+	if not target then
 		return
 	end
-	loading[id] = true
-	local function settle(checkout: string?, found: { [string]: any })
-		loading[id] = nil
-		update(id, function(c: Chat)
-			c.known = true
-			c.checkout = checkout or c.checkout
+	local c = M.chat(id)
+	local turn = mark or (if c then c.turn else nil) or ""
+	load_seq += 1
+	local mine = load_seq
+	loads[id] = mine
+	local found: { [string]: { file: any?, why: string? } } = {}
+	local left = #M.FILES
+	local function landed()
+		left -= 1
+		if left > 0 or loads[id] ~= mine then
+			return
+		end
+		loads[id] = nil
+		update(id, function(chat: Chat)
+			chat.known = true
+			chat.mark = turn
 			for _, name in M.FILES do
-				local was = c.files[name] or blank()
-				if not M.dirty(was) and was.mode ~= "drafting" and was.mode ~= "review" then
-					c.files[name] = if found[name] then read_into(found[name], was) else blank(was.view)
+				local got = found[name]
+				if got.file and got.file.checkout and got.file.checkout ~= "" then
+					chat.checkout = got.file.checkout
+				end
+				local was = chat.files[name] or blank()
+				if not held(was) then
+					local now = if got.file then read_into(got.file, was) else blank(was.view)
+					now.unread = got.why
+					local same = now.exists == was.exists and now.text == was.text and now.readonly == was.readonly and now.unread == was.unread
+					now.epoch = if same then was.epoch else (was.epoch or 0) + 1
+					chat.files[name] = now
 				end
 			end
 		end)
 	end
-	local asked, listed = pcall(api.list, target, "")
-	if not asked then
-		loading[id] = nil
-		return
-	end
-	listed:after(function(listing: any)
-		local wanted: { string } = {}
-		for _, e in listing.entries or {} do
-			if not e.dir and table.find(M.FILES, e.name) then
-				table.insert(wanted, e.name)
-			end
-		end
-		local found: { [string]: any } = {}
-		local left = #wanted
-		if left == 0 then
-			settle(listing.checkout, found)
+	for _, name in M.FILES do
+		local asked, reading = pcall(api.read, target, name)
+		if not asked then
+			loads[id] = nil
 			return
 		end
-		for _, name in wanted do
-			api.read(target, name):after(function(f: any)
-				found[name] = f
-				left -= 1
-				if left == 0 then
-					settle(listing.checkout, found)
-				end
-			end, function()
-				left -= 1
-				if left == 0 then
-					settle(listing.checkout, found)
-				end
-			end)
-		end
-	end, function()
-		loading[id] = nil
-	end)
+		reading:after(function(f: any)
+			found[name] = { file = f }
+			landed()
+		end, function(err: any)
+			found[name] = { why = if missing(err) then nil else message(err) }
+			landed()
+		end)
+	end
 end
 
 function M.dismiss(id: string)
@@ -267,11 +275,11 @@ end
 local ensured: { [string]: string } = {}
 function M.ensure(id: string, mark: string?)
 	local want = mark or ""
-	if ensured[id] == want and M.chats:peek()[id] then
+	if ensured[id] == want then
 		return
 	end
 	ensured[id] = want
-	M.load(id)
+	M.load(id, want)
 end
 
 function M.row_value(id: string): any
@@ -284,7 +292,10 @@ function M.row_value(id: string): any
 	end
 	local present: { string } = {}
 	for _, name in M.FILES do
-		if c and c.files[name] and c.files[name].exists then
+		local f = c.files[name]
+		if f and f.unread then
+			return nil
+		elseif f and f.exists then
 			table.insert(present, name)
 		end
 	end
@@ -532,6 +543,22 @@ function M.save(id: string, done: () -> ())
 		end
 		if f.exists then
 			write(f.hash or "")
+			return
+		end
+		if checkout == "" then
+			api.list(target, ""):after(function(listing: any)
+				if listing.checkout and listing.checkout ~= "" then
+					update(id, function(chat: Chat)
+						chat.checkout = listing.checkout
+					end)
+					i -= 1
+					step()
+				else
+					fail(name, ui.t("files.workspace.not_read_yet"):get())
+				end
+			end, function(err: any)
+				fail(name, message(err))
+			end)
 			return
 		end
 		api.create(target, name, false, checkout):after(function(r: any)

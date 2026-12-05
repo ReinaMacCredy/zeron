@@ -14,16 +14,16 @@ local seen: { [string]: boolean } = {}
 
 local function wanted(id: string?): boolean
 	local c = store.chat(id)
-	if not id or not c or not store.folder(c) or c.turn == nil or c.status == "working" or c.status == "connecting" then
+	if not id or not c or not store.folder(c) or c.turn == nil or not (c.status == nil or c.status == "done") then
 		return false
 	end
 	local s = store.of(id)
-	if not s or not s.known then
+	if not s or s.mark ~= c.turn then
 		return false
 	end
 	for _, name in store.FILES do
 		local f = s.files[name]
-		if f and f.exists then
+		if not f or f.exists or f.unread then
 			return false
 		end
 	end

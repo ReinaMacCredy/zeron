@@ -44,8 +44,13 @@ end
 
 local function status(id: string, name: string): string
 	local f = store.file(id, name)
+	local c = store.of(id)
 	if store.dirty(f) then
 		return locale.s("instructions.status.unsaved")
+	elseif not c or not c.known then
+		return locale.s("instructions.status.reading")
+	elseif f.unread then
+		return locale.s("instructions.status.unread")
 	elseif not f.exists then
 		return locale.s("instructions.status.created_on_save")
 	end
@@ -653,13 +658,46 @@ local function source_pane(id: string, name: string): Node
 	}
 end
 
+local function note_pane(id: string, text: string): Node
+	return ui.column {
+		id = id,
+		w_full = true,
+		min_h = 150,
+		px = "$space.3",
+		py = BOX_PAD,
+		border = 1,
+		border_color = "$border.subtle",
+		rounded = RADIUS,
+		bg = "$surface.raised",
+		ui.text { text, wrap = true, text_size = "$font.size.md", color = "$text.secondary" },
+	}
+end
+
+local function pane_kind(id: string, name: string): string
+	local f = store.file(id, name)
+	local c = store.of(id)
+	if f.mode == "drafting" or f.mode == "review" or store.dirty(f) then
+		return f.mode
+	elseif not c or not c.known then
+		return "reading"
+	elseif f.unread then
+		return "unread"
+	end
+	return f.mode
+end
+
 local function pane(id: string, name: string, focus_add: boolean, on_first: () -> ()): Node
 	local f = store.file(id, name)
-	if f.mode == "drafting" then
+	local kind = pane_kind(id, name)
+	if kind == "drafting" then
 		return drafting_pane(id, name)
-	elseif f.mode == "review" then
+	elseif kind == "review" then
 		return review_pane(id, name, focus_add)
-	elseif f.mode == "empty" then
+	elseif kind == "reading" then
+		return note_pane("instructions-reading", locale.s("instructions.reading"))
+	elseif kind == "unread" then
+		return note_pane("instructions-unread", locale.s("instructions.unread", { name = name, why = f.unread or "" }))
+	elseif kind == "empty" then
 		return empty_pane(id, name, on_first)
 	elseif f.view == "source" or f.readonly then
 		return source_pane(id, name)
@@ -692,7 +730,9 @@ local function tab(chat: () -> string, name: string): Node
 		end,
 		ui.text { name, font = "$font.mono", text_size = "$font.size.md" },
 		ui.show(function(): boolean
-			return not store.file(chat(), name).exists
+			local c = store.of(chat())
+			local f = store.file(chat(), name)
+			return c ~= nil and c.known and not f.exists and not f.unread
 		end, ui.text { locale.t("instructions.badge.not_created"), text_size = "$font.size.xs", color = "$text.tertiary" }),
 		ui.show(function(): boolean
 			return store.dirty(store.file(chat(), name))
@@ -821,7 +861,7 @@ M.Dialog = ui.component(function(): Node
 						local id = id_now()
 						local name = store.first_tab(id)
 						local f = store.file(id, name)
-						return if f.mode == "file" and not f.readonly then name else nil
+						return if pane_kind(id, name) == "file" and not f.readonly then name else nil
 					end, function(name: string): Node
 						return Segmented {
 							id = "instructions-view",
@@ -871,7 +911,8 @@ M.Dialog = ui.component(function(): Node
 						local id = id_now()
 						local name = store.first_tab(id)
 						local f = store.file(id, name)
-						return `{id}|{name}|{f.mode}|{if f.mode == "file" then f.view else ""}`
+						local kind = pane_kind(id, name)
+						return `{id}|{name}|{kind}|{if kind == "file" then f.view else ""}|{f.epoch or 0}`
 					end, function(key: string): Node
 						local id, name = string.match(key, "^([^|]*)|([^|]+)")
 						id = id or ""

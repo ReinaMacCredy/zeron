@@ -7013,10 +7013,14 @@
       "unsaved": "Unsaved changes",
       "created_on_save": "Created when you save",
       "folder": "in {folder}",
-      "worktree": "in this chat's worktree"
+      "worktree": "in this chat's worktree",
+      "reading": "Reading…",
+      "unread": "couldn't be read"
     },
     "save": "Save",
     "save_failed": "{name} couldn't be saved. {why}",
+    "reading": "Reading this folder's instructions…",
+    "unread": "{name} couldn't be read. {why}",
     "row": {
       "label": "Instructions",
       "add": "Add",

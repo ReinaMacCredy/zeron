@@ -55,6 +55,29 @@ local function shows(app: any, target: string): boolean
 	end)
 end
 
+local function open_card(): any
+	local app = mount("instructions_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("instructions.folders")
+	app:frames(5)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	app:frames(20)
+	app:click("#chat-toggle-card")
+	expect(shows(app, "#chat-card-instructions")).to_be(true)
+	return app
+end
+
+local CARD_ROW = "#chat-card-instructions"
+
+local function click_card_row(app: any)
+	if not app:has(CARD_ROW) or string.find(first_line(app, CARD_ROW), " hidden", 1, true) then
+		app:click("#chat-toggle-card")
+		expect(shows(app, CARD_ROW)).to_be(true)
+	end
+	app:click(CARD_ROW)
+end
+
 test("instructions: unsaved lines survive closing the dialog, the Sidecar row says so, and Save writes the file", function()
 	local app = open()
 	expect(row_says(app, "Add")).to_be(true)
@@ -222,6 +245,65 @@ test("instructions: the nudge under a finished reply drafts on the harness's tab
 	app:frames(30)
 	expect(app:has("#transcript")).to_be(true)
 	expect(row_says(app, "Add")).to_be(true)
+	expect(app:has("#instructions-nudge")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
+
+test("instructions: until a chat's files are read the dialog says so and offers nothing; a file that can't be read says why; the nudge waits for the finished turn's reads", function()
+	local app = mount("instructions_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("instructions.hold_reads")
+	app:command("instructions.folders")
+	app:frames(5)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	app:frames(20)
+	app:click("#chat-toggle-card")
+	expect(shows(app, CARD_ROW)).to_be(true)
+	app:click(CARD_ROW)
+	expect(dialog_open(app)).to_be(true)
+	expect(shows(app, "#instructions-reading")).to_be(true)
+	expect(app:tree("#instructions-tabs")).never.to_contain("Not created")
+	expect(app:has("#instructions-draft")).to_be(false)
+	expect(app:tree("#instructions-save")).to_contain("disabled")
+	app:command("instructions.release_reads")
+	expect(shows(app, "#instructions-first")).to_be(true)
+	app:key("Escape")
+	expect(dialog_gone(app)).to_be(true)
+
+	app:command("instructions.agents_md")
+	app:command("instructions.fail_reads")
+	app:command("instructions.turn_ends")
+	app:frames(20)
+	click_card_row(app)
+	expect(dialog_open(app)).to_be(true)
+	app:click("#instructions-tab-AGENTS.md")
+	expect(shows(app, "#instructions-unread")).to_be(true)
+	expect(app:text("#instructions-unread")).to_contain("AGENTS.md couldn't be read. Permission denied")
+	expect(app:tree("#instructions-tab-AGENTS.md")).never.to_contain("Not created")
+	app:key("Escape")
+	expect(dialog_gone(app)).to_be(true)
+	app:command("instructions.fail_reads")
+	app:command("instructions.agents_md_deleted")
+
+	app:set_state("fixture.chats", {
+		a3 = {
+			session = { id = "a3", state = "ready", model = "opus" },
+			messages = { { id = "a3-0", role = "user", text = "Add a checkout button." }, { id = "a3-m", role = "assistant", text = "The cart page now has a checkout button." } },
+		},
+	})
+	app:command("instructions.turn_ends")
+	app:click(`{SIDE} >> role:button "Write the docs"`)
+	app:frames(10)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	expect(shows(app, "#instructions-nudge")).to_be(true)
+	app:command("instructions.hold_reads")
+	app:command("instructions.agents_md")
+	app:command("instructions.turn_ends")
+	app:frames(20)
+	expect(app:has("#instructions-nudge")).to_be(false)
+	app:command("instructions.release_reads")
+	app:frames(20)
 	expect(app:has("#instructions-nudge")).to_be(false)
 	expect(app:error()).to_be_nil()
 end)

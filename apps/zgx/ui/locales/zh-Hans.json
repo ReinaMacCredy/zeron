@@ -7013,10 +7013,14 @@
       "unsaved": "有未保存的更改",
       "created_on_save": "保存时创建",
       "folder": "位于 {folder}",
-      "worktree": "位于此对话的工作树中"
+      "worktree": "位于此对话的工作树中",
+      "reading": "正在读取…",
+      "unread": "无法读取"
     },
     "save": "保存",
     "save_failed": "无法保存 {name}。{why}",
+    "reading": "正在读取此文件夹的指令…",
+    "unread": "无法读取 {name}。{why}",
     "row": {
       "label": "指令",
       "add": "添加",

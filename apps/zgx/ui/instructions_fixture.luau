@@ -37,13 +37,77 @@ files.list = function(_target: any, _dir: string): any
 	end
 	return settle({ checkout = "c1", can_move = true, can_delete = true, truncated = false, entries = entries })
 end
+local hold_reads = false
+local fail_reads = false
+ui.command {
+	id = "instructions.fail_reads",
+	title = "Reads of a file there fail",
+	run = function()
+		fail_reads = not fail_reads
+	end,
+}
+local held_reads: { () -> () } = {}
+local link = false
 files.read = function(_target: any, path: string): any
 	local text = disk[path]
-	if not text then
-		return settle(nil, "file not found")
+	local function answer(): any
+		if not text then
+			return settle(nil, "file not found")
+		elseif link and path == "CLAUDE.md" then
+			return settle({ checkout = "c1", path = path, size = 9, readonly = "symlink", truncated = false, here = true })
+		end
+		return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
 	end
-	return settle({ checkout = "c1", path = path, text = text, hash = hash(text), size = #text, encoding = "utf8", line_ending = "lf", truncated = false, here = true })
+	if fail_reads and text then
+		return settle(nil, "Permission denied (os error 13)")
+	end
+	if not hold_reads then
+		return answer()
+	end
+	return {
+		after = function(_, ok: (any) -> (), fail: ((any) -> ())?)
+			table.insert(held_reads, function()
+				answer():after(ok, fail)
+			end)
+		end,
+	}
 end
+ui.command {
+	id = "instructions.hold_reads",
+	title = "Reads wait",
+	run = function()
+		hold_reads = true
+	end,
+}
+ui.command {
+	id = "instructions.release_reads",
+	title = "Reads land",
+	run = function()
+		hold_reads = false
+		local now = held_reads
+		held_reads = {}
+		for _, go in now do
+			go()
+		end
+	end,
+}
+ui.command {
+	id = "instructions.claude_link",
+	title = "CLAUDE.md is a link to AGENTS.md",
+	run = function()
+		link = true
+		disk["CLAUDE.md"] = disk["AGENTS.md"] or ""
+		shown_disk:set(table.clone(disk))
+	end,
+}
+local fail_writes = false
+ui.command {
+	id = "instructions.fail_writes",
+	title = "Writes fail, or work again",
+	run = function()
+		fail_writes = not fail_writes
+	end,
+}
 files.create = function(_target: any, path: string): any
 	note(`create:{path}`)
 	if disk[path] then
@@ -55,6 +119,9 @@ files.create = function(_target: any, path: string): any
 end
 files.write = function(_target: any, request: any): any
 	note(`write:{request.path}`)
+	if fail_writes then
+		return settle(nil, "offline")
+	end
 	local now = disk[request.path]
 	if not now then
 		return settle({ status = "conflict", reason = "deleted" })
@@ -131,6 +198,53 @@ ui.command {
 	run = function()
 		disk["AGENTS.md"] = "# Atlas, changed elsewhere\n"
 		shown_disk:set(table.clone(disk))
+	end,
+}
+
+ui.command {
+	id = "instructions.agents_md_restructured",
+	title = "AGENTS.md gets a code block where a line was",
+	run = function()
+		disk["AGENTS.md"] = "# Atlas\n\n## Build\n```sh\nsecret code\n```\n- Run make test before you commit.\n"
+		shown_disk:set(table.clone(disk))
+	end,
+}
+
+ui.command {
+	id = "instructions.claude_md_appears",
+	title = "The agent writes CLAUDE.md",
+	run = function()
+		disk["CLAUDE.md"] = "- From the agent.\n"
+		shown_disk:set(table.clone(disk))
+	end,
+}
+
+ui.command {
+	id = "instructions.agents_md_deleted",
+	title = "AGENTS.md is deleted",
+	run = function()
+		disk["AGENTS.md"] = nil
+		shown_disk:set(table.clone(disk))
+	end,
+}
+
+local turns = 1
+ui.command {
+	id = "instructions.turn_ends",
+	title = "A turn ends",
+	run = function()
+		turns += 1
+		local now = table.clone(sessions.now:peek() :: any)
+		local chats = {}
+		for _, c in now.chats do
+			local copy = table.clone(c)
+			if copy.id == "a3" then
+				copy.turn = `t{turns}`
+			end
+			table.insert(chats, copy)
+		end
+		now.chats = chats
+		sessions.now:set(now)
 	end,
 }
 
