@@ -595,6 +595,9 @@ function M.save(id: string, done: () -> ())
 			chat.saving = false
 			chat.error = nil
 			chat.tab = name
+			if disk.file and disk.file.checkout and disk.file.checkout ~= "" then
+				chat.checkout = disk.file.checkout
+			end
 			local f = table.clone(chat.files[name] or blank())
 			f.conflict = disk
 			chat.files[name] = f
@@ -648,6 +651,9 @@ function M.save(id: string, done: () -> ())
 		end
 		local function onto_disk()
 			api.read(target, name):after(function(g: any)
+				if g.checkout and g.checkout ~= "" then
+					checkout = g.checkout
+				end
 				if g.text ~= nil and Lines.empty(g.text) and not g.readonly then
 					write(g.hash or "")
 				else
