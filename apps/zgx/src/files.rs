@@ -250,6 +250,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         { let allowed = crate::plugins::preview::refuse("files.create"); async move { allowed?; f.create(arg).await } }
     });
     let f = files.clone();
+    host.async_action("instructions.draft", move |arg| {
+        let f = f.clone();
+        async move { f.draft_instructions(arg).await }
+    });
+    let f = files.clone();
+    host.async_action("instructions.stop_draft", move |arg| {
+        let f = f.clone();
+        async move { f.stop_draft(arg).await }
+    });
+    let f = files.clone();
     host.async_action("files.reveal", move |arg| {
         let f = f.clone();
         async move { f.show(arg, true).await }
@@ -1071,6 +1081,35 @@ impl Files {
             }
             Err(error) => Err(said(error)),
         }
+    }
+
+    async fn draft_instructions(&self, arg: Value) -> Result<Value, String> {
+        let mut params = self.params(arg.field("target")).await?;
+        params.insert("file".into(), Json::String(text(arg.field("file"))));
+        params.insert("draftId".into(), Json::String(text(arg.field("id"))));
+        let drafted = self.call("DraftInstructions", params).await?;
+        let lines = drafted["lines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|line| {
+                Value::record([
+                    ("text", json_text(line, "text")),
+                    ("source", json_text(line, "source")),
+                ])
+            })
+            .collect();
+        Ok(Value::record([
+            ("lines", list(lines)),
+            ("model", json_text(&drafted, "modelName")),
+        ]))
+    }
+
+    async fn stop_draft(&self, arg: Value) -> Result<Value, String> {
+        let mut params = self.params(arg.field("target")).await?;
+        params.insert("draftId".into(), Json::String(text(arg.field("id"))));
+        self.call("CancelInstructionsDraft", params).await?;
+        Ok(Value::Nil)
     }
 
     /// A file on this Mac shown in Finder (`reveal`) or opened in its app.

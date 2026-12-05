@@ -1,0 +1,153 @@
+local SIDE = "#shell-sidebar"
+
+local function eventually(app: any, ok: () -> boolean): boolean
+	for _ = 1, 300 do
+		if ok() then
+			return true
+		end
+		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
+	end
+	return ok()
+end
+
+local function open(): any
+	local app = mount("instructions_fixture.luau")
+	app:set_state("live_column", true)
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("instructions.folders")
+	app:frames(5)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	expect(app:wait("#sidecar", { timeout_ms = 15000 })).to_be(true)
+	app:frames(10)
+	return app
+end
+
+local ROW = '#sidecar >> role:button "Instructions"'
+
+local function row_says(app: any, words: string): boolean
+	return eventually(app, function(): boolean
+		return app:has(ROW) and string.find(app:tree(ROW), words, 1, true) ~= nil
+	end)
+end
+
+local function first_line(app: any, target: string): string
+	return string.match(app:tree(target), "^[^\n]*") or ""
+end
+
+local function dialog_open(app: any): boolean
+	return eventually(app, function(): boolean
+		return app:has("#instructions-dialog") and not string.find(first_line(app, "#instructions-dialog"), " hidden", 1, true)
+	end)
+end
+
+local function dialog_gone(app: any): boolean
+	local gone = eventually(app, function(): boolean
+		return not app:has("#instructions-dialog") or string.find(first_line(app, "#instructions-dialog"), " hidden", 1, true) ~= nil
+	end)
+	app:frames(15)
+	return gone
+end
+
+local function shows(app: any, target: string): boolean
+	return eventually(app, function(): boolean
+		return app:has(target) and not string.find(first_line(app, target), " hidden", 1, true)
+	end)
+end
+
+test("instructions: unsaved lines survive closing the dialog, the Sidecar row says so, and Save writes the file", function()
+	local app = open()
+	expect(row_says(app, "Add")).to_be(true)
+	app:click(ROW)
+	expect(dialog_open(app)).to_be(true)
+	expect(app:tree("#instructions-tabs")).to_contain("Not created")
+	expect(app:text("#instructions-status")).to_contain("CLAUDE.md")
+	expect(app:text("#instructions-status")).to_contain("Created when you save")
+	app:type("#instructions-first", "Run make test before you commit.")
+	app:key("Enter")
+	expect(eventually(app, function(): boolean
+		return app:has("#instructions-add")
+	end)).to_be(true)
+	expect(app:text("#instructions-status")).to_contain("Unsaved changes")
+	app:key("Escape")
+	expect(dialog_gone(app)).to_be(true)
+	expect(row_says(app, "Unsaved")).to_be(true)
+
+	app:click(ROW)
+	expect(dialog_open(app)).to_be(true)
+	expect(app:tree("#instructions-dialog")).to_contain("Run make test before you commit.")
+	app:click("#instructions-save")
+	expect(dialog_gone(app)).to_be(true)
+	expect(app:state("test_instructions_calls")).to_be("create:CLAUDE.md,write:CLAUDE.md")
+	expect((app:state("test_instructions_disk") :: any)["CLAUDE.md"]).to_be("- Run make test before you commit.\n")
+	expect(row_says(app, "CLAUDE.md")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
+test("instructions: Stop, or closing the dialog, stops a draft on the host; a landed draft shows each line and its file", function()
+	local app = open()
+	app:click(ROW)
+	expect(dialog_open(app)).to_be(true)
+	app:click("#instructions-draft")
+	expect(shows(app, "#instructions-drafting")).to_be(true)
+	app:click("#instructions-stop")
+	expect(shows(app, "#instructions-first")).to_be(true)
+	app:frames(15)
+	expect(app:state("test_instructions_calls")).to_be("draft:CLAUDE.md,stop")
+
+	app:click("#instructions-draft")
+	expect(shows(app, "#instructions-drafting")).to_be(true)
+	app:key("Escape")
+	expect(dialog_gone(app)).to_be(true)
+	expect(app:state("test_instructions_calls")).to_be("draft:CLAUDE.md,stop,draft:CLAUDE.md,stop")
+	expect(row_says(app, "Add")).to_be(true)
+
+	app:click(ROW)
+	expect(dialog_open(app)).to_be(true)
+	app:frames(15)
+	app:click("#instructions-draft")
+	app:frames(5)
+	app:command("instructions.draft_lands")
+	expect(eventually(app, function(): boolean
+		return app:has("#instructions-dialog") and string.find(app:tree("#instructions-dialog"), "Checkout lives in src/checkout/.", 1, true) ~= nil
+	end)).to_be(true)
+	local tree = app:tree("#instructions-dialog")
+	expect(tree).to_contain("Drafted by Haiku 4.5. Check each line before you save.")
+	expect(tree).to_contain("Makefile")
+	expect(tree).to_contain("README.md")
+	expect(app:error()).to_be_nil()
+end)
+
+test("instructions: a Lines edit saves only that line, survives a trip to Source, and a new CLAUDE.md beside AGENTS.md starts with its import", function()
+	local app = open()
+	app:command("instructions.agents_md")
+	app:click(ROW)
+	expect(dialog_open(app)).to_be(true)
+	app:frames(15)
+	expect(row_says(app, "AGENTS.md")).to_be(true)
+	expect(app:text("#instructions-status")).to_contain("AGENTS.md")
+	expect(app:text("#instructions-status")).to_contain("in /work/atlas")
+	expect(app:tree("#instructions-dialog")).to_contain("Edit in Source")
+	app:fill('#instructions-dialog >> "Line"[1]', "Run make preview first.")
+	app:frames(5)
+	expect(app:text("#instructions-status")).to_contain("Unsaved changes")
+	app:click('#instructions-view >> "Source"')
+	app:frames(20)
+	app:click('#instructions-view >> "Lines"')
+	app:frames(20)
+	expect(app:text("#instructions-status")).to_contain("Unsaved changes")
+
+	app:click("#instructions-tab-CLAUDE.md")
+	app:frames(20)
+	expect(app:tree("#instructions-dialog")).to_contain("Claude reads AGENTS.md through this line")
+	app:type("#instructions-first", "Ask before adding a payment provider.")
+	app:key("Enter")
+	app:frames(10)
+	app:click("#instructions-save")
+	expect(dialog_gone(app)).to_be(true)
+	local disk = app:state("test_instructions_disk") :: any
+	expect(disk["AGENTS.md"]).to_be("# Atlas\n\n## Build\n- Run make preview first.\n- Run make test before you commit.\n  It needs the fake payment server.\n\n```sh\nmake test\n```\n")
+	expect(disk["CLAUDE.md"]).to_be("@AGENTS.md\n\n- Ask before adding a payment provider.\n")
+	expect(row_says(app, "2 files")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

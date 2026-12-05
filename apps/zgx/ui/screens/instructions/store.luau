@@ -1,0 +1,541 @@
+--!strict
+local api = require("@app/screens/files/api")
+local paths = require("@app/screens/files/paths")
+local sessions = require("@account/sessions")
+local Lines = require("@app/screens/instructions/lines")
+local Draft = require("@app/screens/instructions/api")
+
+local M = {}
+
+M.FILES = { "AGENTS.md", "CLAUDE.md" }
+
+export type Row = { key: string, text: string, source: string?, fresh: boolean? }
+export type File = {
+	exists: boolean,
+	saved: string,
+	text: string,
+	hash: string?,
+	encoding: string?,
+	line_ending: string?,
+	readonly: string?,
+	mode: string,
+	view: string,
+	rows: { Row },
+	drafted_by: string?,
+	draft: string?,
+	error: string?,
+}
+export type Chat = { known: boolean, checkout: string?, files: { [string]: File }, tab: string?, error: string?, saving: boolean? }
+
+M.chats = ui.state("instructions_chats", {} :: { [string]: Chat })
+M.open = ui.state("instructions_open", nil :: string?)
+M.dismissed = ui.persist("instructions_nudge_dismissed", {} :: { [string]: boolean })
+local counter = ui.state("instructions_counter", 0)
+
+local function next_key(prefix: string): string
+	local n = counter:peek() + 1
+	counter:set(n)
+	return `{prefix}{n}`
+end
+
+function M.chat(id: string?): sessions.Chat?
+	if not id then
+		return nil
+	end
+	for _, c in sessions.now:get().chats do
+		if c.id == id then
+			return c
+		end
+	end
+	return nil
+end
+
+local function project(c: sessions.Chat): sessions.Project?
+	for _, p in sessions.now:get().projects do
+		if p.id == c.project then
+			return p
+		end
+	end
+	return nil
+end
+
+function M.folder(c: sessions.Chat?): string?
+	return if c then c.work_path or c.cwd else nil
+end
+
+function M.project_name(id: string): string
+	local c = M.chat(id)
+	local p = if c then project(c) else nil
+	if p and p.name ~= "" then
+		return p.name
+	end
+	local folder = M.folder(c)
+	return if folder then string.match(folder, "[^/]+$") or folder else ""
+end
+
+function M.project_key(id: string): string?
+	local c = M.chat(id)
+	return if c then c.project or M.folder(c) else nil
+end
+
+function M.target(id: string): api.Target?
+	local c = M.chat(id)
+	if not c or not M.folder(c) then
+		return nil
+	end
+	return paths.target_of(project(c), { id = c.id, device = c.device, cwd = M.folder(c) })
+end
+
+function M.harness_file(id: string): string
+	local c = M.chat(id)
+	return if c and c.harness == "claude-code" then "CLAUDE.md" else "AGENTS.md"
+end
+
+local function blank(view: string?): File
+	return { exists = false, saved = "", text = "", mode = "empty", view = view or "lines", rows = {} }
+end
+
+function M.dirty(f: File?): boolean
+	if not f then
+		return false
+	end
+	if f.mode == "review" then
+		for _, r in f.rows do
+			if not Lines.empty(r.text) then
+				return true
+			end
+		end
+		return false
+	end
+	return f.mode == "file" and f.text ~= f.saved
+end
+
+function M.of(id: string?): Chat?
+	return if id then M.chats:get()[id] else nil
+end
+
+function M.file(id: string, name: string): File
+	local c = M.chats:get()[id]
+	return (if c then c.files[name] else nil) or blank()
+end
+
+function M.any_dirty(id: string?): boolean
+	local c = M.of(id)
+	if not c then
+		return false
+	end
+	for _, name in M.FILES do
+		if M.dirty(c.files[name]) then
+			return true
+		end
+	end
+	return false
+end
+
+function M.needs_import(id: string, name: string): boolean
+	local c = M.of(id)
+	if name ~= "CLAUDE.md" or not c then
+		return false
+	end
+	local agents, claude = c.files["AGENTS.md"], c.files["CLAUDE.md"]
+	return agents ~= nil and agents.exists and not (claude and claude.exists)
+end
+
+function M.first_tab(id: string): string
+	local c = M.chats:peek()[id]
+	if c and c.tab then
+		return c.tab
+	end
+	local name = M.harness_file(id)
+	local files: { [string]: File } = if c then c.files else {}
+	local claude, agents = files["CLAUDE.md"], files["AGENTS.md"]
+	if name == "CLAUDE.md" and not (claude and claude.exists) and agents and agents.exists then
+		return "AGENTS.md"
+	end
+	return name
+end
+
+local function update(id: string, change: (c: Chat) -> ())
+	local was = M.chats:peek()[id]
+	local c: Chat = if was then table.clone(was) else { known = false, files = {} }
+	c.files = table.clone(c.files)
+	change(c)
+	M.chats:set_key(id, c)
+end
+
+local function update_file(id: string, name: string, change: (f: File) -> ())
+	update(id, function(c: Chat)
+		local f = table.clone(c.files[name] or blank())
+		f.rows = table.clone(f.rows)
+		change(f)
+		c.files[name] = f
+	end)
+end
+
+function M.set_tab(id: string, name: string)
+	update(id, function(c: Chat)
+		c.tab = name
+	end)
+end
+
+local function message(err: any): string
+	local m = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
+	return if m == "offline" then ui.t("files.workspace.offline"):get() else m
+end
+
+local function read_into(f: any, was: File): File
+	local text = f.text or ""
+	local readonly = f.readonly or (if f.truncated then "truncated" elseif f.text == nil then "unreadable" else nil)
+	return {
+		exists = true,
+		saved = text,
+		text = text,
+		hash = f.hash,
+		encoding = f.encoding,
+		line_ending = f.line_ending,
+		readonly = readonly,
+		mode = if Lines.empty(text) and not readonly then "empty" else "file",
+		view = if readonly then "source" else was.view,
+		rows = {},
+	}
+end
+
+local loading: { [string]: boolean } = {}
+function M.load(id: string)
+	local target = M.target(id)
+	if not target or loading[id] then
+		return
+	end
+	loading[id] = true
+	local function settle(checkout: string?, found: { [string]: any })
+		loading[id] = nil
+		update(id, function(c: Chat)
+			c.known = true
+			c.checkout = checkout or c.checkout
+			for _, name in M.FILES do
+				local was = c.files[name] or blank()
+				if not M.dirty(was) and was.mode ~= "drafting" and was.mode ~= "review" then
+					c.files[name] = if found[name] then read_into(found[name], was) else blank(was.view)
+				end
+			end
+		end)
+	end
+	api.list(target, ""):after(function(listing: any)
+		local wanted: { string } = {}
+		for _, e in listing.entries or {} do
+			if not e.dir and table.find(M.FILES, e.name) then
+				table.insert(wanted, e.name)
+			end
+		end
+		local found: { [string]: any } = {}
+		local left = #wanted
+		if left == 0 then
+			settle(listing.checkout, found)
+			return
+		end
+		for _, name in wanted do
+			api.read(target, name):after(function(f: any)
+				found[name] = f
+				left -= 1
+				if left == 0 then
+					settle(listing.checkout, found)
+				end
+			end, function()
+				left -= 1
+				if left == 0 then
+					settle(listing.checkout, found)
+				end
+			end)
+		end
+	end, function()
+		loading[id] = nil
+	end)
+end
+
+function M.dismiss(id: string)
+	local key = M.project_key(id)
+	if key then
+		M.dismissed:set_key(key, true)
+	end
+end
+
+local ensured: { [string]: string } = {}
+function M.ensure(id: string, mark: string?)
+	local want = mark or ""
+	if ensured[id] == want and M.chats:peek()[id] then
+		return
+	end
+	ensured[id] = want
+	M.load(id)
+end
+
+function M.row_value(id: string): any
+	if M.any_dirty(id) then
+		return { kind = "tone", text = ui.t("instructions.row.unsaved"):get(), color = "$warning" }
+	end
+	local c = M.of(id)
+	if not c or not c.known then
+		return nil
+	end
+	local present: { string } = {}
+	for _, name in M.FILES do
+		if c and c.files[name] and c.files[name].exists then
+			table.insert(present, name)
+		end
+	end
+	local text = if #present == 0 then ui.t("instructions.row.add"):get() elseif #present == 1 then present[1] else ui.t("instructions.row.files", { n = #present }):get()
+	return { kind = "text", text = text }
+end
+
+function M.start_draft(id: string, name: string)
+	local target = M.target(id)
+	if not target then
+		return
+	end
+	local draft = string.format("%x-%x-%s", os.time(), math.random(1, 0x3fffffff), next_key("d"))
+	update_file(id, name, function(f: File)
+		f.mode = "drafting"
+		f.draft = draft
+		f.error = nil
+	end)
+	Draft.draft(target, name, draft):after(function(reply: any)
+		if M.file(id, name).draft ~= draft then
+			return
+		end
+		update_file(id, name, function(f: File)
+			f.draft = nil
+			f.mode = "review"
+			f.drafted_by = reply.model
+			f.rows = {}
+			for _, line in reply.lines or {} do
+				table.insert(f.rows, { key = next_key("r"), text = line.text, source = line.source, fresh = true })
+			end
+			if #f.rows == 0 then
+				f.mode = "empty"
+			end
+		end)
+	end, function(err: any)
+		if M.file(id, name).draft ~= draft then
+			return
+		end
+		update_file(id, name, function(f: File)
+			f.draft = nil
+			f.mode = "empty"
+			f.error = message(err)
+		end)
+	end)
+end
+
+function M.stop_draft(id: string, name: string)
+	local f = M.chats:peek()[id] and M.chats:peek()[id].files[name]
+	if not f or f.mode ~= "drafting" then
+		return
+	end
+	local target = M.target(id)
+	if target and f.draft then
+		Draft.stop(target, f.draft):after(function() end, function() end)
+	end
+	update_file(id, name, function(g: File)
+		g.mode = "empty"
+		g.draft = nil
+	end)
+end
+
+function M.stop_drafts(id: string)
+	for _, name in M.FILES do
+		M.stop_draft(id, name)
+	end
+end
+
+function M.add_row(id: string, name: string, text: string)
+	if Lines.empty(text) then
+		return
+	end
+	update_file(id, name, function(f: File)
+		f.mode = "review"
+		f.error = nil
+		table.insert(f.rows, { key = next_key("r"), text = text })
+	end)
+end
+
+function M.set_row(id: string, name: string, key: string, text: string)
+	update_file(id, name, function(f: File)
+		for i, r in f.rows do
+			if r.key == key then
+				f.rows[i] = { key = r.key, text = text, source = r.source }
+			end
+		end
+	end)
+end
+
+function M.settle_rows(id: string, name: string)
+	update_file(id, name, function(f: File)
+		for i, r in f.rows do
+			if r.fresh then
+				f.rows[i] = { key = r.key, text = r.text, source = r.source }
+			end
+		end
+	end)
+end
+
+function M.remove_row(id: string, name: string, key: string)
+	update_file(id, name, function(f: File)
+		for i, r in f.rows do
+			if r.key == key then
+				table.remove(f.rows, i)
+				break
+			end
+		end
+		if #f.rows == 0 then
+			f.mode = "empty"
+			f.drafted_by = nil
+		end
+	end)
+end
+
+local docs: { [string]: { doc: Lines.Doc, text: string } } = {}
+function M.doc(id: string, name: string, text: string): Lines.Doc
+	local k = `{id}:{name}`
+	local d = docs[k]
+	if not d or d.text ~= text then
+		d = { doc = Lines.parse(text), text = text }
+		docs[k] = d
+	end
+	return d.doc
+end
+
+local function change_doc(id: string, name: string, change: (doc: Lines.Doc) -> ())
+	local f = M.file(id, name)
+	local doc = M.doc(id, name, f.text)
+	change(doc)
+	local text = Lines.serialize(doc)
+	docs[`{id}:{name}`].text = text
+	update_file(id, name, function(g: File)
+		g.text = text
+	end)
+end
+
+function M.edit_item(id: string, name: string, key: string, text: string)
+	change_doc(id, name, function(doc: Lines.Doc)
+		Lines.set_text(doc, key, text)
+	end)
+end
+
+function M.remove_item(id: string, name: string, key: string)
+	change_doc(id, name, function(doc: Lines.Doc)
+		Lines.remove(doc, key)
+	end)
+end
+
+function M.add_item(id: string, name: string, text: string)
+	change_doc(id, name, function(doc: Lines.Doc)
+		Lines.add(doc, text)
+	end)
+end
+
+function M.set_text(id: string, name: string, text: string)
+	update_file(id, name, function(f: File)
+		f.text = text
+	end)
+end
+
+function M.set_view(id: string, name: string, view: string)
+	update_file(id, name, function(f: File)
+		f.view = view
+	end)
+end
+
+function M.contents(id: string, name: string): string
+	local f = M.file(id, name)
+	if f.mode ~= "review" then
+		return f.text
+	end
+	local texts: { string } = {}
+	for _, r in f.rows do
+		table.insert(texts, r.text)
+	end
+	return Lines.compose(texts, if M.needs_import(id, name) then "AGENTS.md" else nil)
+end
+
+function M.save(id: string, done: () -> ())
+	local c = M.chats:peek()[id]
+	local target = M.target(id)
+	if not c or not target or c.saving then
+		return
+	end
+	local todo: { string } = {}
+	for _, name in M.FILES do
+		if M.dirty(c.files[name]) then
+			table.insert(todo, name)
+		end
+	end
+	if #todo == 0 then
+		return
+	end
+	update(id, function(chat: Chat)
+		chat.saving = true
+		chat.error = nil
+	end)
+	local function fail(name: string, why: string)
+		update(id, function(chat: Chat)
+			chat.saving = false
+			chat.error = ui.t("instructions.save_failed", { name = name, why = why }):get()
+		end)
+	end
+	local i = 0
+	local function step()
+		i += 1
+		local name = todo[i]
+		if not name then
+			update(id, function(chat: Chat)
+				chat.saving = false
+			end)
+			done()
+			return
+		end
+		local f = M.file(id, name)
+		local text = M.contents(id, name)
+		local checkout = M.chats:peek()[id].checkout or ""
+		local function write(hash: string)
+			api.write(target, { path = name, text = text, hash = hash, checkout = checkout, encoding = f.encoding, line_ending = f.line_ending }):after(function(r: any)
+				if r.status ~= "written" then
+					fail(name, ui.t("files.workspace.changed"):get())
+					return
+				end
+				update_file(id, name, function(g: File)
+					g.exists = true
+					g.saved = text
+					g.text = text
+					g.hash = r.hash
+					g.mode = if Lines.empty(text) then "empty" else "file"
+					g.rows = {}
+					g.drafted_by = nil
+					g.error = nil
+				end)
+				step()
+			end, function(err: any)
+				fail(name, message(err))
+			end)
+		end
+		if f.exists then
+			write(f.hash or "")
+			return
+		end
+		api.create(target, name, false, checkout):after(function(r: any)
+			if r.status ~= "applied" then
+				fail(name, r.message or "")
+				return
+			end
+			api.read(target, name):after(function(g: any)
+				write(g.hash or "")
+			end, function(err: any)
+				fail(name, message(err))
+			end)
+		end, function(err: any)
+			fail(name, message(err))
+		end)
+	end
+	step()
+end
+
+return M

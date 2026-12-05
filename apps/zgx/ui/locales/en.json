@@ -6980,5 +6980,58 @@
       "sat": "Sat",
       "sun": "Sun"
     }
+  },
+  "instructions": {
+    "title": "Instructions for {project}",
+    "sub": "Your agents read these at the start of every session in this folder.",
+    "view": "View",
+    "lines": "Lines",
+    "source": "Source",
+    "badge": {
+      "not_created": "Not created"
+    },
+    "placeholder": {
+      "claude": "What should Claude always know about this project?",
+      "agents": "What should agents always know about this project?",
+      "beyond_agents": "What should Claude know beyond AGENTS.md?"
+    },
+    "draft": "Draft for me",
+    "drafting": "Drafting from this folder's files…",
+    "stop": "Stop",
+    "drafted_by": "Drafted by {model}. Check each line before you save.",
+    "from": "From ",
+    "line": "Line",
+    "heading": "Heading",
+    "remove_line": "Remove line",
+    "add_line": "Add a line",
+    "includes": {
+      "before": "Includes ",
+      "note": "Claude reads AGENTS.md through this line"
+    },
+    "edit_in_source": "Edit in Source",
+    "status": {
+      "unsaved": "Unsaved changes",
+      "created_on_save": "Created when you save",
+      "folder": "in {folder}",
+      "worktree": "in this chat's worktree"
+    },
+    "save": "Save",
+    "save_failed": "{name} couldn't be saved. {why}",
+    "row": {
+      "label": "Instructions",
+      "add": "Add",
+      "files": "{n, plural, one {# file} other {# files}}",
+      "unsaved": "Unsaved"
+    },
+    "nudge": {
+      "ask": "Save how this project works for next time?",
+      "draft": "Draft instructions"
+    },
+    "toast": {
+      "title": "Instructions saved.",
+      "compact": "New sessions will use them. To use them in this session, run /compact.",
+      "new_sessions": "New sessions will use them.",
+      "worktree": "Saved in this chat's worktree. Other chats get it once it is committed and merged."
+    }
   }
 }

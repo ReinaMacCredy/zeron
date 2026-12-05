@@ -49,6 +49,7 @@ local motion = require("@ds/motion")
 local arrival = require("@app/screens/shell/arrival")
 local rail = require("@app/screens/shell/rail")
 local art = require("@app/screens/shell/art")
+local Instructions = require("@app/screens/instructions/dialog")
 
 local TITLE_H = 38
 
@@ -797,6 +798,7 @@ local function sidebar_limit(): number
 		-- What's said for a moment (a plugin's toast, a notice): over
 		-- everything, once for the window.
 		ds.toast.Host {},
+		Instructions.Dialog(),
 		-- A link's context menu (ds/menu_at: a span has no box to hang
 		-- one from), once for the window.
 		MenuAt.Host {},
