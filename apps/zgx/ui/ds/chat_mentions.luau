@@ -510,7 +510,7 @@ function M.end_icon(m: Mention): { [string]: any }?
 	if not tint then
 		return nil
 	end
-	return { code = if m.state == "working" then RING else DOT, size = 7, gap = 5, tint = tint }
+	return { code = if m.state == "working" then RING else DOT, size = 7, gap = 5, tint = tint, spin = if m.state == "working" then 900 else nil }
 end
 
 local function dot(state: string?): Node?
