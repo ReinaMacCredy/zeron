@@ -255,7 +255,7 @@ function M.load(id: string, mark: string?)
 		return
 	end
 	local c = M.chat(id)
-	local turn = mark or (if c then c.turn else nil) or ""
+	local turn: string = mark or (if c then c.turn else nil) or ""
 	load_seq += 1
 	local mine = load_seq
 	loads[id] = mine

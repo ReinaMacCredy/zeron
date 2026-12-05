@@ -171,12 +171,12 @@ function M.parse(text: string, prefix: string?): Doc
 	end
 	while i <= n do
 		local s = lines[i].body
-		local mark, len, indent = fence(s)
+		local mark, len, opened = fence(s)
 		if mark then
 			local j = i + 1
 			while j <= n do
 				local m2, l2, i2 = fence(lines[j].body)
-				if m2 == mark and (l2 :: number) >= (len :: number) and width(i2 :: string) <= width(indent :: string) + 3 and blank((string.gsub(lines[j].body, "^%s*[`~]+", ""))) then
+				if m2 == mark and (l2 :: number) >= (len :: number) and width(i2 :: string) <= width(opened :: string) + 3 and blank((string.gsub(lines[j].body, "^%s*[`~]+", ""))) then
 					break
 				end
 				j += 1
@@ -184,7 +184,7 @@ function M.parse(text: string, prefix: string?): Doc
 			local to = math.min(j, n)
 			add("locked", i, to)
 			if j > n then
-				doc.items[#doc.items].close = (indent :: string) .. string.rep(mark, len :: number)
+				doc.items[#doc.items].close = (opened :: string) .. string.rep(mark, len :: number)
 			end
 			i = to + 1
 		elseif blank(s) then

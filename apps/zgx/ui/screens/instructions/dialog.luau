@@ -46,10 +46,10 @@ end
 
 local function status(id: string, name: string): string
 	local f = store.file(id, name)
-	local c = store.of(id)
+	local s = store.of(id)
 	if store.dirty(f) then
 		return locale.s("instructions.status.unsaved")
-	elseif not c or not c.known then
+	elseif not s or not s.known then
 		return locale.s("instructions.status.reading")
 	elseif f.unread then
 		return locale.s("instructions.status.unread")

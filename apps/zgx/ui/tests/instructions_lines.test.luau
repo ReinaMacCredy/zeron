@@ -163,9 +163,9 @@ test("instructions lines: an added line goes after the last line that isn't blan
 	local closed = Lines.serialize(open)
 	expect(closed).to_be("- a\n  ```sh\nunclosed\n  ```\n- c\n")
 	expect(kinds(Lines.parse(closed))).to_be("bullet,locked,bullet")
-	local bare = Lines.parse("```\nno end")
-	Lines.add(bare, "c")
-	expect(Lines.serialize(bare)).to_be("```\nno end\n```\n- c")
+	local unclosed = Lines.parse("```\nno end")
+	Lines.add(unclosed, "c")
+	expect(Lines.serialize(unclosed)).to_be("```\nno end\n```\n- c")
 end)
 
 test("instructions lines: keys stay with their items through edits, removals and additions", function()
