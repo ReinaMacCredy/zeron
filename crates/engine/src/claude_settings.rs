@@ -56,6 +56,35 @@ pub(crate) fn write(
     text: &str,
     expected: Option<&str>,
 ) -> Result<ClaudeSettingsFile, String> {
+    match prepare(path, home, text, expected)? {
+        Step::Done(reply) => Ok(reply),
+        Step::Ready(prepared) => commit(path, prepared),
+    }
+}
+
+enum Step {
+    Done(ClaudeSettingsFile),
+    Ready(Prepared),
+}
+
+struct Prepared {
+    shown: String,
+    target: PathBuf,
+    temp: PathBuf,
+    guard: TempFileGuard,
+    text: String,
+    hash: String,
+    expected: Option<String>,
+}
+
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn prepare(
+    path: &Path,
+    home: Option<&str>,
+    text: &str,
+    expected: Option<&str>,
+) -> Result<Step, String> {
     if text.len() as u64 > MAX_BYTES {
         return Err(format!(
             "Nothing was saved: settings.json would be over {} MB.",
@@ -75,7 +104,7 @@ pub(crate) fn write(
     let shown = shown(path, home);
     let before = found(path)?;
     if stale(&before, expected) {
-        return changed(&shown, &before);
+        return changed(&shown, &before).map(Step::Done);
     }
     let io = |error: std::io::Error| format!("settings.json wasn't saved: {error}");
     let (target, permissions, crlf) = match &before {
@@ -90,6 +119,9 @@ pub(crate) fn write(
             detect_line_ending(bytes) == WorkspaceLineEnding::Crlf,
         ),
     };
+    if permissions.as_ref().is_some_and(read_only) {
+        return Err("settings.json is read-only, so nothing was saved.".into());
+    }
     let bytes = if crlf && !text.contains('\r') {
         text.replace('\n', "\r\n")
     } else {
@@ -108,7 +140,7 @@ pub(crate) fn write(
         std::fs::create_dir_all(dir).map_err(io)?;
     }
     let temp = dir.join(format!(".settings.json.zeron-{}.tmp", uuid::Uuid::new_v4()));
-    let mut guard = TempFileGuard::new(temp.clone());
+    let guard = TempFileGuard::new(temp.clone());
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -124,24 +156,54 @@ pub(crate) fn write(
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all())
         .map_err(io)?;
+    Ok(Step::Ready(Prepared {
+        shown,
+        target,
+        temp,
+        guard,
+        text: text.to_owned(),
+        hash: hash_bytes(bytes.as_bytes()),
+        expected: expected.map(str::to_owned),
+    }))
+}
+
+fn commit(path: &Path, mut prepared: Prepared) -> Result<ClaudeSettingsFile, String> {
+    let _one_at_a_time = WRITES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let now = found(path)?;
     let moved = match &now {
-        Found::File { target: now, .. } => *now != target,
+        Found::File { target, .. } => *target != prepared.target,
         Found::Missing => false,
     };
-    if moved || stale(&now, expected) {
-        return changed(&shown, &now);
+    if moved || stale(&now, prepared.expected.as_deref()) {
+        return changed(&prepared.shown, &now);
     }
-    atomic_replace(&temp, &target).map_err(io)?;
-    guard.disarm();
-    sync_parent_directory(dir);
+    atomic_replace(&prepared.temp, &prepared.target)
+        .map_err(|error| format!("settings.json wasn't saved: {error}"))?;
+    prepared.guard.disarm();
+    if let Some(dir) = prepared.target.parent() {
+        sync_parent_directory(dir);
+    }
     Ok(ClaudeSettingsFile {
         status: ClaudeSettingsStatus::Written,
-        path: shown,
-        text: Some(text.to_owned()),
-        hash: Some(hash_bytes(bytes.as_bytes())),
+        path: prepared.shown,
+        text: Some(prepared.text),
+        hash: Some(prepared.hash),
         reason: None,
     })
+}
+
+fn read_only(permissions: &std::fs::Permissions) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        permissions.mode() & 0o200 == 0
+    }
+    #[cfg(not(unix))]
+    {
+        permissions.readonly()
+    }
 }
 
 fn shown(path: &Path, home: Option<&str>) -> String {
@@ -151,7 +213,7 @@ fn shown(path: &Path, home: Option<&str>) -> String {
 fn found(path: &Path) -> Result<Found, String> {
     let link = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta.file_type().is_symlink(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Missing),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return missing(path),
         Err(error) => return Err(format!("settings.json can't be read: {error}")),
     };
     let target = if link {
@@ -180,6 +242,12 @@ fn found(path: &Path) -> Result<Found, String> {
                 _ => format!("settings.json can't be read: {error}"),
             }
         })?;
+    if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        return Err(
+            "settings.json starts with a byte-order mark, which JSON doesn't allow; remove it in another editor to edit the file here."
+                .into(),
+        );
+    }
     let permissions = std::fs::metadata(&target)
         .map_err(|error| format!("settings.json can't be read: {error}"))?
         .permissions();
@@ -188,6 +256,26 @@ fn found(path: &Path) -> Result<Found, String> {
         permissions,
         bytes,
     })
+}
+
+fn missing(path: &Path) -> Result<Found, String> {
+    for folder in path.ancestors().skip(1) {
+        match std::fs::symlink_metadata(folder) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if std::fs::metadata(folder).is_err() {
+                    return Err(format!(
+                        "{} is a link to a folder that doesn't exist.",
+                        folder.display()
+                    ));
+                }
+                break;
+            }
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("settings.json can't be read: {error}")),
+        }
+    }
+    Ok(Found::Missing)
 }
 
 fn stale(found: &Found, expected: Option<&str>) -> bool {
@@ -351,6 +439,12 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"{\r\n  \"a\": 2\r\n}");
         assert_eq!(saved.hash, Some(hash_bytes(b"{\r\n  \"a\": 2\r\n}")));
         assert_eq!(read(&path, None).hash, saved.hash);
+        let lines = "\n".repeat(MAX_BYTES as usize / 2);
+        let long = format!("{{{lines}\"a\": 3}}");
+        assert!(long.len() as u64 <= MAX_BYTES);
+        let refused = write(&path, None, &long, saved.hash.as_deref()).unwrap_err();
+        assert!(refused.contains("over 1 MB"), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\r\n  \"a\": 2\r\n}");
         std::fs::write(&path, b"{\r\n  \"a\": 1\n}").unwrap();
         let mixed = read(&path, None);
         assert_eq!(mixed.status, ClaudeSettingsStatus::Unreadable);
@@ -412,5 +506,92 @@ mod tests {
             assert!(shown.reason.as_deref().unwrap().contains(word), "{word}");
             assert_eq!(shown.text, None);
         }
+    }
+    #[test]
+    fn the_hash_is_checked_again_right_before_the_rename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let hash = hash_bytes(b"{}");
+        let Step::Ready(prepared) = prepare(&path, None, "{\"a\": 1}", Some(&hash)).unwrap() else {
+            panic!("the first check passes");
+        };
+        std::fs::write(&path, b"{\"outside\": 1}").unwrap();
+        let late = commit(&path, prepared).unwrap();
+        assert_eq!(late.status, ClaudeSettingsStatus::Changed);
+        assert_eq!(late.text.as_deref(), Some("{\"outside\": 1}"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"outside\": 1}");
+        assert!(leftovers(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn two_saves_from_the_same_hash_never_both_land() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        for round in 0..300 {
+            std::fs::write(&path, b"{}").unwrap();
+            let hash = hash_bytes(b"{}");
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let writers: Vec<_> = (0..2)
+                .map(|n| {
+                    let (path, hash, gate) = (path.clone(), hash.clone(), gate.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        write(&path, None, &format!("{{\"w\": {n}}}"), Some(&hash))
+                            .unwrap()
+                            .status
+                    })
+                })
+                .collect();
+            let written = writers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .filter(|status| *status == ClaudeSettingsStatus::Written)
+                .count();
+            assert_eq!(written, 1, "round {round}");
+        }
+        assert!(leftovers(tmp.path()).is_empty());
+    }
+
+    #[test]
+    fn a_read_only_file_or_one_with_a_byte_order_mark_is_shown_or_refused_and_never_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, b"{\"a\": 1}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let shown = read(&path, None);
+        assert_eq!(shown.status, ClaudeSettingsStatus::Read);
+        let refused = write(&path, None, "{\"a\": 2}", shown.hash.as_deref()).unwrap_err();
+        assert!(refused.contains("read-only"), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\": 1}");
+        assert_eq!(mode(&path), 0o444);
+        assert!(leftovers(tmp.path()).is_empty());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let bom = b"\xef\xbb\xbf{\"a\": 1}";
+        std::fs::write(&path, bom).unwrap();
+        let marked = read(&path, None);
+        assert_eq!(marked.status, ClaudeSettingsStatus::Unreadable);
+        assert!(marked.reason.unwrap().contains("byte-order mark"));
+        let hash = hash_bytes(bom);
+        assert!(write(&path, None, "{\"a\": 2}", Some(&hash)).is_err());
+        assert!(write(&path, None, "{\"a\": 2}", None).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bom);
+    }
+
+    #[test]
+    fn a_config_folder_that_links_nowhere_is_unreadable_and_never_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let volume = tmp.path().join("volume/claude");
+        std::os::unix::fs::symlink(&volume, home.join(".claude")).unwrap();
+        let path = home.join(".claude/settings.json");
+        let shown = read(&path, None);
+        assert_eq!(shown.status, ClaudeSettingsStatus::Unreadable);
+        assert!(shown.reason.unwrap().contains("doesn't exist"));
+        assert!(write(&path, None, "{}", None).is_err());
+        assert!(!volume.exists());
+        let plain = tmp.path().join("cfg/.claude/settings.json");
+        assert_eq!(read(&plain, None).status, ClaudeSettingsStatus::Missing);
     }
 }
