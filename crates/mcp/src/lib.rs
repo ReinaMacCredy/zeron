@@ -271,6 +271,7 @@ fn thread_tool_list() -> Value {
             "device": { "type": "string", "description": "Another of the person's devices (id or name) to run it on; default this one." },
             "project": { "type": "string", "description": "Project id, path or name (on that device)." },
             "cwd": { "type": "string", "description": "An existing directory." },
+            "worktree": { "type": "boolean", "description": "Run the child in a new git worktree of its folder's repository, on its own zeron/<name> branch off the folder's last commit: uncommitted changes and untracked files (installed dependencies, .env) are not in it. For children that do the same job side by side; the result names its cwd and branch. For a child on this device." },
             "mode": { "type": "string", "enum": ["async", "wait"], "default": "async", "description": "async returns a taskId at once and wakes you with the result; wait blocks until the child's turn ends or timeoutMs passes, and returns the result." },
             "wake": { "type": "string", "enum": ["each", "all"], "default": "each", "description": "When the result wakes you: each as it settles (with whatever else settled by then), or once all the tasks this turn started have." },
             "timeoutMs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS * 1000, "description": "For mode wait; default 10 minutes. A wait that times out goes on in the background." },
@@ -1895,7 +1896,7 @@ impl ThreadTools {
             .collect();
         Ok(json!({
             "parentThreadId": caller.id,
-            "guidance": DELEGATION_GUIDANCE,
+            "guidance": format!("{DELEGATION_GUIDANCE} {}", zeron_proto::delegation::JOB_SHAPES),
             "routing": preview["rows"],
             "inheritedHarness": config.map(|c| c.harness),
             "inheritedModel": config.and_then(|c| c.model.as_deref()),
@@ -2012,6 +2013,9 @@ impl ThreadTools {
             if forward {
                 return Err("forward sends the person's message to a child on this device: drop device, or write the task in prompt".into());
             }
+            if args["worktree"] == true {
+                return Err("worktree makes the child's folder on this device: drop device, or worktree".into());
+            }
             let started = self
                 .create_remote_chat(
                     &caller,
@@ -2047,6 +2051,7 @@ impl ThreadTools {
         run["stepId"] = json!(args["stepId"].as_str().filter(|id| !id.is_empty()));
         run["spaceId"] = json!(space_id);
         run["cwd"] = json!(args["cwd"].as_str());
+        run["worktree"] = json!(args["worktree"] == true);
         run["chosen"] = json!(chosen_fields(args, &target));
         run["quotaChoice"] = json!(args["quotaChoice"].as_str());
         run["wait"] = json!(wait);
@@ -2103,6 +2108,7 @@ impl ThreadTools {
             "target",
             "role",
             "stepId",
+            "worktree",
             "access",
             "permissionMode",
             "wake",
@@ -4672,7 +4678,7 @@ fn applied_profile(
     Ok(config)
 }
 
-const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. Search, reading and summarising under a few minutes: a native sub-agent on a small model; writing code, long steps and work that needs review: create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
+const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
 
 fn listed_models<'a>(models: &'a [Value], pinned: &[&str], terms: &[String]) -> Vec<&'a Value> {
     if !terms.is_empty() {

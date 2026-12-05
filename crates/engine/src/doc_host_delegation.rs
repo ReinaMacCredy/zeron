@@ -51,6 +51,8 @@ pub struct DelegateTaskParams {
     pub space_id: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    #[serde(default)]
+    pub worktree: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -95,6 +97,10 @@ pub struct TaskView {
     pub next: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delegated_task_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -1430,6 +1436,30 @@ impl DocHost {
     ) -> Result<(), EngineError> {
         let workspace = self.workspace_or_fail()?;
         workspace.rename_chat(chat_id, title)?;
+        if params.worktree {
+            let needs = || {
+                failure(
+                    "invalid_request",
+                    "worktree: true needs a folder in a git repository with a commit",
+                )
+            };
+            let repos = self.inner.repos.get().ok_or_else(needs)?;
+            let folder = workspace
+                .chat(chat_id)?
+                .and_then(|chat| chat.cwd)
+                .ok_or_else(needs)?;
+            let base = repos
+                .head_sha(Path::new(&folder))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(needs)?;
+            let repo = crate::workspace_host::linked_worktree_root(Path::new(&folder))
+                .unwrap_or(folder);
+            let worktree = repos.create_worktree(Path::new(&repo), &base).await?;
+            workspace.set_chat_cwd(chat_id, &worktree.path)?;
+            workspace.set_chat_branch(chat_id, &worktree.branch)?;
+        }
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
             Some(role) => zeron_proto::agent_messages::led(
@@ -1526,8 +1556,14 @@ impl DocHost {
                     .find(|task| task.child_chat_id == child.id)
             })
             .map(|task| task.task_id);
+        let own_folder = chats
+            .iter()
+            .find(|chat| chat.id == delegation.delegated_by_chat_id)
+            .is_some_and(|owner| owner.cwd != child.cwd);
         TaskView {
             delegated_task_id,
+            cwd: child.cwd.clone().filter(|_| own_folder),
+            branch: child.branch.clone().filter(|_| own_folder),
             task_id: child.id.clone(),
             child_thread_id: child.id.clone(),
             title: child.title.clone(),
