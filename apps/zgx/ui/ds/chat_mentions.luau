@@ -595,7 +595,7 @@ local function tile(m: Mention): Node
 	else
 		box.bg = "$zeron.chip.well"
 		box.color = "$zeron.chip.glyph"
-		box[1] = Icon { name = if m.kind == "subagent" then "bot" else "side-chat", size = 16 }
+		box[1] = Icon { name = if m.kind == "subagent" then "bot" elseif m.kind == "thread" then "chat-round-line" else "side-chat", size = 16 }
 	end
 	return ui.div(box)
 end

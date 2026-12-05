@@ -537,6 +537,7 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 	local own = if chat or mention then Mark.chip_icon(mark, 14, 3) else nil
 	span.icon = if own then own
 		elseif mention and mention.kind == "subagent" then chip_icon { src = "assets/icons/ui/bot.svg", tint = "$zeron.chip.glyph" }
+		elseif mention and mention.kind == "thread" then chip_icon { src = "assets/icons/ui/chat-round-line.svg", tint = "$zeron.chip.glyph" }
 		elseif chat then chip_icon { src = "assets/icons/ui/side-chat.svg", tint = "$zeron.chip.glyph" }
 		else chip_icon { src = FileIcon.src(if string.find(file, ".", 1, true) or dir then file else name, dir, dark) }
 	if mention then

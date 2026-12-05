@@ -1839,7 +1839,7 @@ local function mentions_reply(streaming: boolean): any
 			{
 				id = "mx1",
 				kind = "text",
-				text = "Video two has a thread of its own, where you steer the design:\n\nAudit the goal card video.\n\nIn this chat **Find every goal card renderer** looks for where the card draws, and [Review the config fix](zeron-chat:md-1) reviews the config change.\n\nWhen both finish I'll merge their results here.",
+				text = "Video two has a thread of its own, where you steer the design:\n\nAudit the goal card video.\n\nIn this chat **Find every goal card renderer** looks for where the card draws, and [Review the config fix](zeron-chat:md-1) reviews the config change.\n\nWhen both finish I'll merge their results here and note them in [Audit the goal card video](zeron-chat:mt-1).",
 			},
 		},
 	}
