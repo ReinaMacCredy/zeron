@@ -5,7 +5,11 @@ use zeron_proto::{
     ClaudeSettingsAction, ClaudeSettingsFile, ClaudeSettingsRequest, ClaudeSettingsStatus,
 };
 
-use crate::workspace_files::{TempFileGuard, atomic_replace, hash_bytes, sync_parent_directory};
+use zeron_proto::WorkspaceLineEnding;
+
+use crate::workspace_files::{
+    TempFileGuard, atomic_replace, detect_line_ending, hash_bytes, sync_parent_directory,
+};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
@@ -74,14 +78,29 @@ pub(crate) fn write(
         return changed(&shown, &before);
     }
     let io = |error: std::io::Error| format!("settings.json wasn't saved: {error}");
-    let (target, permissions) = match &before {
-        Found::Missing => (path.to_path_buf(), None),
+    let (target, permissions, crlf) = match &before {
+        Found::Missing => (path.to_path_buf(), None, false),
         Found::File {
             target,
             permissions,
-            ..
-        } => (target.clone(), Some(permissions.clone())),
+            bytes,
+        } => (
+            target.clone(),
+            Some(permissions.clone()),
+            detect_line_ending(bytes) == WorkspaceLineEnding::Crlf,
+        ),
     };
+    let bytes = if crlf && !text.contains('\r') {
+        text.replace('\n', "\r\n")
+    } else {
+        text.to_owned()
+    };
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(format!(
+            "Nothing was saved: settings.json would be over {} MB.",
+            MAX_BYTES / (1024 * 1024)
+        ));
+    }
     let dir = target
         .parent()
         .ok_or("settings.json wasn't saved: it has no folder.")?;
@@ -101,7 +120,7 @@ pub(crate) fn write(
     if let Some(permissions) = permissions {
         std::fs::set_permissions(&temp, permissions).map_err(io)?;
     }
-    file.write_all(text.as_bytes())
+    file.write_all(bytes.as_bytes())
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all())
         .map_err(io)?;
@@ -120,7 +139,7 @@ pub(crate) fn write(
         status: ClaudeSettingsStatus::Written,
         path: shown,
         text: Some(text.to_owned()),
-        hash: Some(hash_bytes(text.as_bytes())),
+        hash: Some(hash_bytes(bytes.as_bytes())),
         reason: None,
     })
 }
@@ -191,7 +210,16 @@ fn reply(
         Found::File { bytes, .. } => {
             let text = std::str::from_utf8(bytes)
                 .map_err(|_| "settings.json isn't UTF-8 text.".to_owned())?;
-            (status, Some(text.to_owned()), Some(hash_bytes(bytes)))
+            let text = match detect_line_ending(bytes) {
+                WorkspaceLineEnding::Crlf => text.replace("\r\n", "\n"),
+                WorkspaceLineEnding::Mixed => {
+                    return Err(
+                        "settings.json mixes line endings, so it can't be edited here.".into(),
+                    );
+                }
+                _ => text.to_owned(),
+            };
+            (status, Some(text), Some(hash_bytes(bytes)))
         }
     };
     Ok(ClaudeSettingsFile {
@@ -307,6 +335,26 @@ mod tests {
         assert_eq!(kept.status, ClaudeSettingsStatus::Written);
         assert_eq!(std::fs::read(&path).unwrap(), b"{\"b\": 2}");
         assert!(leftovers(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_crlf_file_is_shown_with_lf_and_written_back_with_crlf_and_no_newline_added() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let disk = b"{\r\n  \"a\": 1\r\n}";
+        std::fs::write(&path, disk).unwrap();
+        let shown = read(&path, None);
+        assert_eq!(shown.text.as_deref(), Some("{\n  \"a\": 1\n}"));
+        assert_eq!(shown.hash, Some(hash_bytes(disk)));
+        let saved = write(&path, None, "{\n  \"a\": 2\n}", shown.hash.as_deref()).unwrap();
+        assert_eq!(saved.status, ClaudeSettingsStatus::Written);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\r\n  \"a\": 2\r\n}");
+        assert_eq!(saved.hash, Some(hash_bytes(b"{\r\n  \"a\": 2\r\n}")));
+        assert_eq!(read(&path, None).hash, saved.hash);
+        std::fs::write(&path, b"{\r\n  \"a\": 1\n}").unwrap();
+        let mixed = read(&path, None);
+        assert_eq!(mixed.status, ClaudeSettingsStatus::Unreadable);
+        assert!(mixed.reason.unwrap().contains("line endings"));
     }
 
     #[test]

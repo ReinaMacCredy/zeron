@@ -1960,7 +1960,7 @@ fn classify_file_text(
     }
 }
 
-fn detect_line_ending(bytes: &[u8]) -> WorkspaceLineEnding {
+pub(crate) fn detect_line_ending(bytes: &[u8]) -> WorkspaceLineEnding {
     let mut crlf = 0usize;
     let mut lf = 0usize;
     let mut lone_cr = 0usize;
