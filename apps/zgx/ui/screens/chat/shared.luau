@@ -1731,7 +1731,7 @@ function M.resolve_chat(key: string): { id: string, title: string, mark: string?
 end
 
 -- `home()`: the chat whose panel its children open in.
-function M.threads_for(session: () -> string?, home: () -> string?, live: () -> any): any
+function M.threads_for(session: () -> string?, home: () -> string?, live: () -> any, subs: (() -> { any })?): any
 	local lanes = require("@app/screens/chat/lanes") :: any
 	return {
 		child = function(id: string): any
@@ -1742,6 +1742,9 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 			return if id then (sessions.now:get().children or {})[id] or {} else {}
 		end,
 		subagents = function(): { any }
+			if subs then
+				return subs()
+			end
 			local s = live()
 			return if s and s.id == session() then published_subs:get() else {}
 		end,
