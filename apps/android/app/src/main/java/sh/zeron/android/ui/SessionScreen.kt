@@ -258,6 +258,7 @@ fun SessionScreen(
                     "zeron-preview" -> uri.getQueryParameter("ref")?.let(open)
                     // A sender caption opens the chat that sent the message.
                     "zeron-chat" -> uri.getQueryParameter("id")?.takeIf { it != chatId }?.let(onOpenChat)
+                    "zeron-agent" -> uri.getQueryParameter("doc")?.let { doc -> onOpenSubagent(chatId, doc, uri.getQueryParameter("title").orEmpty(), uri.getQueryParameter("running") == "1") }
                     "zeron-limit" -> uri.getQueryParameter("chat")?.let { limitFor = it }
                     "zeron-skill" -> uri.getQueryParameter("name")?.let { name -> openSkill(name, uri.getQueryParameter("path")) }
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
