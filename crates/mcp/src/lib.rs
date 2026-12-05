@@ -23,6 +23,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use zeron_proto::chat_mentions::chat_mention_link;
 use zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES;
 use zeron_proto::html_render;
 use zeron_proto::tools::ToolSettingsState;
@@ -1677,6 +1678,8 @@ impl ThreadTools {
             )
             .await?;
         row["threadId"] = json!(thread_id);
+        let title = row["title"].as_str().unwrap_or_default().to_owned();
+        row["link"] = json!(chat_mention_link(thread_id, &title));
         if args["wait"].as_bool() == Some(true) {
             row["turn"] = self.await_turn(thread_id, None, wait_timeout(args)).await?;
         }
@@ -2060,8 +2063,10 @@ impl ThreadTools {
             .to_string();
         self.note_handed(index, &child, view["title"].as_str())
             .await;
+        let link = chat_mention_link(&child, view["title"].as_str().unwrap_or_default());
         if !wait {
             view["note"] = json!(BACKGROUND_NOTE);
+            view["link"] = json!(link);
             return Ok(view);
         }
         let task_id = view["taskId"].as_str().map(str::to_string);
@@ -2070,6 +2075,7 @@ impl ThreadTools {
             self.after_wait(&task_id, &mut waited).await;
             waited["taskId"] = json!(task_id);
         }
+        waited["link"] = json!(link);
         Ok(waited)
     }
 
