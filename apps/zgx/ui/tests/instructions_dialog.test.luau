@@ -79,6 +79,10 @@ test("instructions: unsaved lines survive closing the dialog, the Sidecar row sa
 	app:click("#instructions-save")
 	expect(dialog_gone(app)).to_be(true)
 	expect(app:state("test_instructions_calls")).to_be("create:CLAUDE.md,write:CLAUDE.md")
+	expect(eventually(app, function(): boolean
+		return app:has('role:status >> "Instructions saved."')
+	end)).to_be(true)
+	expect(app:has('role:status >> "New sessions will use them. To use them in this session, run /compact."')).to_be(true)
 	expect((app:state("test_instructions_disk") :: any)["CLAUDE.md"]).to_be("- Run make test before you commit.\n")
 	expect(row_says(app, "CLAUDE.md")).to_be(true)
 	expect(app:error()).to_be_nil()

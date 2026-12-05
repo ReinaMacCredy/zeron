@@ -8,6 +8,7 @@ local CodeEditor = require("@ds/code_editor")
 local control = require("@ds/control")
 local motion = require("@ds/motion")
 local locale = require("@ds/locale")
+local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 local store = require("@app/screens/instructions/store")
 
@@ -715,17 +716,23 @@ local function tab(id: string, name: string): Node
 	}
 end
 
+local function saved_body(id: string): Message | string
+	local c = store.chat(id)
+	if c and c.work_path then
+		return locale.t("instructions.toast.worktree")
+	elseif c and c.harness == "claude-code" then
+		return locale.t("instructions.toast.compact")
+	end
+	return locale.t("instructions.toast.new_sessions")
+end
+
 function M.save(id: string)
 	store.save(id, function()
 		store.dismiss(id)
 		store.open:set(nil)
-		if M.on_saved then
-			M.on_saved(id)
-		end
+		toast.show { title = locale.t("instructions.toast.title"), body = saved_body(id), tone = "success" }
 	end)
 end
-
-M.on_saved = nil :: ((id: string) -> ())?
 
 function M.open(id: string, opts: { draft: boolean? }?)
 	store.load(id)
