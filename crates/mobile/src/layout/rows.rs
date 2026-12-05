@@ -263,6 +263,7 @@ pub(crate) struct RowBuilder {
     pub(crate) blobs: HashMap<String, (Blob, u64)>,
     pub(crate) blob_clock: u64,
     pub(crate) chat_id: Option<String>,
+    named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
 }
 
 pub(crate) enum Blob {
@@ -310,7 +311,8 @@ impl RowBuilder {
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
-            let sig = self.entry_sig(entry, first, prev_role, input);
+            let named = self.names(entry, &input.mentions);
+            let sig = self.entry_sig(entry, first, prev_role, input, named);
             let reuse = self
                 .entries
                 .get(&entry.id)
@@ -348,6 +350,7 @@ impl RowBuilder {
             out.extend(rows);
         }
         self.entries.retain(|id, _| live_entries.contains(id.as_str()));
+        self.named.retain(|id, _| live_entries.contains(id.as_str()));
         self.parts.retain(|id, _| live_parts.contains(id));
         self.thoughts.retain(|id, _| live_parts.contains(id));
 
@@ -421,7 +424,22 @@ impl RowBuilder {
 
     /// Context outside the entry that changes its rows: gaps, answers on
     /// their way to the entry's questions, and the chats it names.
-    fn entry_sig(&self, entry: &SessionMessageEntry, first: bool, prev: Option<MessageRole>, input: &TranscriptInput) -> u64 {
+    fn names(&mut self, entry: &Arc<SessionMessageEntry>, m: &super::mentions::Mentions) -> bool {
+        if m.is_empty() || entry.role != MessageRole::Assistant {
+            return false;
+        }
+        if let Some((seen, names, named)) = self.named.get(&entry.id)
+            && Arc::ptr_eq(seen, entry)
+            && *names == m.names_sig()
+        {
+            return *named;
+        }
+        let named = entry.parts.iter().any(|p| matches!(p, MessagePart::Text { text, .. } if m.may_name(text)));
+        self.named.insert(entry.id.clone(), (entry.clone(), m.names_sig(), named));
+        named
+    }
+
+    fn entry_sig(&self, entry: &SessionMessageEntry, first: bool, prev: Option<MessageRole>, input: &TranscriptInput, named: bool) -> u64 {
         let gaps = (first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1);
         let gaps = gaps ^ agent_message_sig(entry, input.workspace.as_deref()).rotate_left(11);
         let sig = entry
@@ -453,8 +471,6 @@ impl RowBuilder {
         } else {
             sig
         };
-        let named = entry.role == MessageRole::Assistant
-            && entry.parts.iter().any(|p| matches!(p, MessagePart::Text { text, .. } if input.mentions.may_name(text)));
         let sig = if named { sig.rotate_left(7) ^ input.mentions.sig() } else { sig };
         let refs = seams::entry_refs(entry);
         let native = entry.parts.iter().any(|p| matches!(p, MessagePart::Tool { delegate_route: Some(_), .. }));

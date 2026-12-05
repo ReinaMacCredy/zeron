@@ -70,7 +70,7 @@ impl Kid {
             (Some(mark), _) => mark.clone(),
             (None, Kind::Subagent) => "tool-bot".into(),
             (None, Kind::Thread) => "tool-chat-round-line".into(),
-            (None, Kind::Child) => "bubble.left.and.bubble.right".into(),
+            (None, Kind::Child) => "bubble.left".into(),
         }
     }
 
@@ -92,6 +92,7 @@ impl Kid {
 pub struct Mentions {
     kids: HashMap<String, Kid>,
     names: Vec<(String, String)>,
+    names_sig: u64,
     sig: u64,
 }
 
@@ -188,7 +189,7 @@ fn said_model(harness: Option<HarnessId>, model: &str) -> String {
     }
 }
 
-const KEEP_WHOLE: usize = 60;
+const KEEP_WHOLE: usize = 28;
 
 pub(crate) fn label(title: &str) -> String {
     if title.chars().count() > KEEP_WHOLE {
@@ -256,6 +257,8 @@ impl Mentions {
             .filter_map(|(title, target)| Some((title, target?)))
             .collect();
         names.sort();
+        let mut nh = std::collections::hash_map::DefaultHasher::new();
+        names.hash(&mut nh);
         let mut sorted: Vec<(&String, &Kid)> = kids.iter().collect();
         sorted.sort_by(|a, b| a.0.cmp(b.0));
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -263,6 +266,7 @@ impl Mentions {
         Self {
             kids,
             names,
+            names_sig: nh.finish(),
             sig: h.finish() | 1,
         }
     }
@@ -355,6 +359,10 @@ impl Mentions {
 
     pub fn sig(&self) -> u64 {
         self.sig
+    }
+
+    pub fn names_sig(&self) -> u64 {
+        self.names_sig
     }
 
     pub fn of(&self, target: &str) -> Option<(&str, &Kid)> {
