@@ -5809,25 +5809,25 @@ impl Inner {
         computer: bool,
     ) -> (Option<HarnessPrompt>, Owed) {
         let wrapped = self.wrapped_prompt(chat_id, typed, user_entry_id, computer);
+        // A command picked from the list comes as its reference, which reaches the agent as `/name`.
+        let command = zeron_proto::invocation::leading_command(typed).is_some()
+            || native_command(typed, harness_id);
         let owed = Owed {
-            note: self.take_compact_note(chat_id, typed),
-            compacted: zeron_proto::invocation::leading_command(typed)
-                .is_none()
+            note: self.take_compact_note(chat_id, command),
+            compacted: (!command)
                 .then(|| lock(&self.compacted_owed).remove(chat_id))
                 .flatten(),
-            work_tree: zeron_proto::invocation::leading_command(typed)
-                .is_none()
+            work_tree: (!command)
                 .then(|| lock(&self.work_tree_owed).remove(chat_id))
                 .flatten(),
-            restart: zeron_proto::invocation::leading_command(typed)
-                .is_none()
+            restart: (!command)
                 .then(|| lock(&self.restart_owed).remove(chat_id))
                 .flatten(),
-            agent_compacted: zeron_proto::invocation::leading_command(typed).is_none()
-                && lock(&self.agent_compacted).remove(chat_id),
+            agent_compacted: !command && lock(&self.agent_compacted).remove(chat_id),
         };
         let mission = self.mission_brief(chat_id, user_entry_id);
-        let Some(nudge) = self.context_nudge(chat_id, harness_id, typed, &owed, mission.as_deref())
+        let Some(nudge) =
+            self.context_nudge(chat_id, harness_id, command, &owed, mission.as_deref())
         else {
             return (wrapped, owed);
         };
@@ -5948,8 +5948,8 @@ impl Inner {
     }
 
     /// Slash commands go out untouched: the note would become their arguments.
-    fn take_compact_note(&self, chat_id: &str, typed: &str) -> Option<String> {
-        if zeron_proto::invocation::leading_command(typed).is_some() {
+    fn take_compact_note(&self, chat_id: &str, command: bool) -> Option<String> {
+        if command {
             return None;
         }
         self.cancel_agent_compact(chat_id, "a newer message reached you");
@@ -6153,11 +6153,11 @@ impl Inner {
         &self,
         chat_id: &str,
         harness_id: HarnessId,
-        typed: &str,
+        command: bool,
         owed: &Owed,
         mission: Option<&str>,
     ) -> Option<String> {
-        if zeron_proto::invocation::leading_command(typed).is_some() {
+        if command {
             return None;
         }
         let reminder = if owed.agent_compacted {
