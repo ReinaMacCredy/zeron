@@ -1,4 +1,7 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value as Json, json};
@@ -41,10 +44,15 @@ impl Panel {
 struct Host {
     panel: RefCell<Panel>,
     shared: Shared,
+    running: Cell<u32>,
 }
 
 pub fn install(host: &ScriptHost) {
-    let me = Rc::new(Host { panel: RefCell::new(Panel::new(0)), shared: host.shared("claude_panel", Value::Nil) });
+    let me = Rc::new(Host {
+        panel: RefCell::new(Panel::new(0)),
+        shared: host.shared("claude_panel", Value::Nil),
+        running: Cell::new(0),
+    });
     let h = me.clone();
     host.action("claude_panel.open", move |args| h.open(&args));
     let h = me.clone();
@@ -102,11 +110,15 @@ fn settings(
     }
     let host = host.clone();
     async move {
+        if generation == 0 {
+            return Err("The settings panel hasn't been opened.".into());
+        }
         let reply = engine::get().call("ClaudeSettings", request).await?;
-        if reply["status"] == "written" && host.current(generation) {
+        if reply["status"] == "written" && host.panel.borrow().params == params {
             engine::get().spawn(async move {
-                let snapshot = call_as::<ClaudeConfigSnapshot>("ReadClaudeConfig", params).await;
-                if host.current(generation) {
+                let snapshot =
+                    call_as::<ClaudeConfigSnapshot>("ReadClaudeConfig", params.clone()).await;
+                if host.panel.borrow().params == params {
                     host.panel.borrow_mut().state.snapshot_arrived(snapshot);
                     host.publish();
                 }
@@ -142,7 +154,7 @@ impl Host {
             "error": error,
             "status": status,
             "status_error": status_error,
-            "writing": p.state.writing.is_some(),
+            "writing": p.state.writing.is_some() || self.running.get() > 0,
             "changes": p.state.changes.len(),
             "footer": p.state.footer(),
             "stats": stats,
@@ -330,6 +342,7 @@ impl Host {
             params["connectMcp"] = json!(false);
             (p.generation, params, p.params.clone())
         };
+        self.running.set(self.running.get() + 1);
         self.publish();
         let me = self.clone();
         engine::get().spawn(async move {
@@ -339,7 +352,9 @@ impl Host {
             } else {
                 None
             };
+            me.running.set(me.running.get() - 1);
             if !me.current(generation) {
+                me.publish();
                 return;
             }
             me.panel.borrow_mut().state.write_done(reply, snapshot);
