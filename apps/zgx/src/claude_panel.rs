@@ -57,7 +57,7 @@ pub fn install(host: &ScriptHost) {
     host.function("claude_panel.status", move |args| h.status_value(&args));
     let h = me.clone();
     host.async_action("claude_panel.settings_read", move |_| {
-        settings(h.clone(), json!({ "action": "read" }))
+        settings(&h, json!({ "action": "read" }))
     });
     let h = me.clone();
     host.async_action("claude_panel.settings_write", move |args| {
@@ -67,10 +67,10 @@ pub fn install(host: &ScriptHost) {
         if let Some(hash) = args.field("hash").map(text).filter(|h| !h.is_empty()) {
             request["expectedHash"] = json!(hash);
         }
-        let h = h.clone();
+        let call = settings(&h, request);
         async move {
             allowed?;
-            settings(h, request).await
+            call.await
         }
     });
     let h = me;
@@ -87,7 +87,10 @@ async fn call_as<T: DeserializeOwned>(method: &str, params: Json) -> Result<T, S
     serde_json::from_value(answer).map_err(|e| e.to_string())
 }
 
-async fn settings(host: Rc<Host>, mut request: Json) -> Result<Value, String> {
+fn settings(
+    host: &Rc<Host>,
+    mut request: Json,
+) -> impl std::future::Future<Output = Result<Value, String>> + use<> {
     let (generation, params) = {
         let p = host.panel.borrow();
         (p.generation, p.params.clone())
@@ -97,17 +100,20 @@ async fn settings(host: Rc<Host>, mut request: Json) -> Result<Value, String> {
             request[key] = value.clone();
         }
     }
-    let reply = engine::get().call("ClaudeSettings", request).await?;
-    if reply["status"] == "written" && host.current(generation) {
-        engine::get().spawn(async move {
-            let snapshot = call_as::<ClaudeConfigSnapshot>("ReadClaudeConfig", params).await;
-            if host.current(generation) {
-                host.panel.borrow_mut().state.snapshot_arrived(snapshot);
-                host.publish();
-            }
-        });
+    let host = host.clone();
+    async move {
+        let reply = engine::get().call("ClaudeSettings", request).await?;
+        if reply["status"] == "written" && host.current(generation) {
+            engine::get().spawn(async move {
+                let snapshot = call_as::<ClaudeConfigSnapshot>("ReadClaudeConfig", params).await;
+                if host.current(generation) {
+                    host.panel.borrow_mut().state.snapshot_arrived(snapshot);
+                    host.publish();
+                }
+            });
+        }
+        Ok(json_value(&reply))
     }
-    Ok(json_value(&reply))
 }
 
 fn load_state<T>(load: &Load<T>) -> (&'static str, Option<&str>) {
@@ -324,6 +330,7 @@ impl Host {
             params["connectMcp"] = json!(false);
             (p.generation, params, p.params.clone())
         };
+        self.publish();
         let me = self.clone();
         engine::get().spawn(async move {
             let reply = call_as::<LocalCommandOutput>("RunClaudeLocalCommand", params).await;
@@ -336,8 +343,8 @@ impl Host {
                 return;
             }
             me.panel.borrow_mut().state.write_done(reply, snapshot);
-            me.publish();
             me.drain();
+            me.publish();
         });
     }
 }
