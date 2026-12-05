@@ -1761,6 +1761,15 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 		open_chat = function(id: string)
 			lanes.open_thread(id)
 		end,
+		open_beside = function(id: string)
+			local splits = require("@app/screens/shell/split") :: any
+			local focused = splits.focused:peek()
+			if focused and focused ~= id and splits.can_take(id) then
+				splits.drop(id, focused, "right", true)
+			else
+				lanes.open_thread(id)
+			end
+		end,
 		limit_op = function(id: string, op: string)
 			local answer = require("@app/screens/chat/store").limit(id, op)
 			if answer then

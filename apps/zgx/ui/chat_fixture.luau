@@ -1817,6 +1817,63 @@ ui.command { id = "threads_bind", title = "Spawn and delegates bound", run = fun
 	thread_tools_bound(true)
 end }
 
+local function mentions_reply(streaming: boolean): any
+	return {
+		id = "ma1",
+		role = "assistant",
+		text = "Split the audit.",
+		at = "Sep 8, 4:30 PM",
+		copy = "Split the audit.",
+		streaming = streaming,
+		blocks = {
+			{ id = "g:m1", kind = "tools", summary = "Called 1 tool", tools = { { id = "m1", kind = "thread", verb = "Started thread", target = "Audit the goal card video", thread = { ref = "mt-1", title = "Audit the goal card video" } } } },
+			{ id = "g:m2", kind = "tools", summary = "Called 1 tool", tools = { { id = "m2", kind = "delegate", verb = "Delegated", target = "Review the config fix", delegate = { ref = "md-1", title = "Review the config fix" } } } },
+			{
+				id = "g:m3",
+				kind = "tools",
+				summary = "Ran 1 subagent",
+				tools = {
+					{ id = "m3", kind = "agent", verb = "Ran a subagent", target = "Find every goal card renderer", tag = "Explore", subagent = { ref = "s1--sub--9", title = "Find every goal card renderer", status = "running", agent = "claude", kind = "Explore", model = "claude-haiku-5-5" } },
+				},
+			},
+			{
+				id = "mx1",
+				kind = "text",
+				text = "Video two has a thread of its own, where you steer the design:\n\nAudit the goal card video.\n\nIn this chat **Find every goal card renderer** looks for where the card draws, and [Review the config fix](zeron-chat:md-1) reviews the config change.\n\nWhen both finish I'll merge their results here.",
+			},
+		},
+	}
+end
+local function mentions_seed(streaming: boolean)
+	seed_threads()
+	local now = table.clone(sessions.now:peek() :: any)
+	now.children = table.clone(now.children or {})
+	local kids = table.clone(now.children.s1 or {})
+	table.insert(kids, { id = "mt-1", parent = "s1", title = "Audit the goal card video", kind = "agent", created_by = "s1", device = "mac", mark = "claude", agent = "claude", harness = "claude-code", model = "opus", status = "working", created = THREAD_NOW - 20, updated = THREAD_NOW - 5 })
+	table.insert(kids, { id = "md-1", parent = "s1", title = "Review the config fix", kind = "agent", delegation = "completed", delegated_by = "s1", harness = "codex", model = "gpt-6.1", mark = "openai", agent = "openai", device = "mac", delegated_at = THREAD_NOW - 300, delegated_end = THREAD_NOW - 100, created = THREAD_NOW - 300, updated = THREAD_NOW - 100 })
+	now.children.s1 = kids
+	sessions.now:set(now)
+	local list = table.clone(store.messages:peek()) :: any
+	table.insert(list, { id = "mu1", role = "user", text = "Audit the second video", at = "Sep 8, 4:29 PM", copy = "Audit the second video" })
+	table.insert(list, mentions_reply(streaming))
+	store.messages:set(list)
+end
+ui.command { id = "thread_mentions", title = "A reply names its thread, delegate and subagent", run = function()
+	mentions_seed(false)
+end }
+ui.command { id = "thread_mentions_streaming", title = "The reply naming them still being written", run = function()
+	mentions_seed(true)
+end }
+ui.command { id = "thread_mentions_settle", title = "The reply naming them ends", run = function()
+	local list = table.clone(store.messages:peek()) :: any
+	for i, m in list do
+		if m.id == "ma1" then
+			list[i] = mentions_reply(false)
+		end
+	end
+	store.messages:set(list)
+end }
+
 -- The theme, for captures in both.
 ui.command { id = "theme_light", title = "Light theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-light") end }
 ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }

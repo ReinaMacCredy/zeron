@@ -60,6 +60,7 @@ export type Threads = {
 	is_open: ((id: string) -> boolean)?,
 	open_child: ((id: string) -> ())?,
 	open_chat: ((id: string) -> ())?,
+	open_beside: ((id: string) -> ())?,
 	limit_op: ((id: string, op: string) -> ())?,
 	agent: (() -> { label: string?, mark: string?, model: string?, harness: string? }?)?,
 	model_label: ((harness: string?, model: string) -> string?)?,

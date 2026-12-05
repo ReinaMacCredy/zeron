@@ -1895,6 +1895,15 @@
       "sending": "正在发送…",
       "quick_reply": "快速回复",
       "failed": "回答没有发出。请重试。"
+    },
+    "mention": {
+      "thread": "线程",
+      "child": "子会话",
+      "subagent": "子代理",
+      "waiting": "等待你",
+      "open_beside": "在旁边打开",
+      "open_panel": "在面板中打开",
+      "card": "{kind} {title}"
     }
   },
   "settings": {

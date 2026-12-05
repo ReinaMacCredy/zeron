@@ -1895,6 +1895,15 @@
       "sending": "Sending…",
       "quick_reply": "Quick reply",
       "failed": "Your answer didn't go. Try again."
+    },
+    "mention": {
+      "thread": "Thread",
+      "child": "Child chat",
+      "subagent": "Sub-agent",
+      "waiting": "Waiting for you",
+      "open_beside": "Open beside",
+      "open_panel": "Open in panel",
+      "card": "{kind} {title}"
     }
   },
   "settings": {
