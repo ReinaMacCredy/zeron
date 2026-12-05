@@ -1260,6 +1260,7 @@ local function settings_hash(text: string?): string?
 	return if text then `h{#text}:{text}` else nil
 end
 local settings_reads_fail = ui.state("fixture_settings_reads_fail", false)
+local settings_stale: { text: string? }? = nil
 local function settings_answer(value: any, failure: string?): any
 	return {
 		after = function(_self: any, ok: (any) -> (), err: (any) -> ())
@@ -1284,6 +1285,9 @@ config_stub.settings_read = function(): any
 		return settings_answer(nil, "engine timed out")
 	end
 	local text = settings_disk:peek()[settings_on]
+	if settings_stale then
+		text, settings_stale = settings_stale.text, nil
+	end
 	if text and string.sub(text, 1, 3) == "\xEF\xBB\xBF" then
 		return settings_answer({ status = "unreadable", path = SETTINGS_PATH, reason = "settings.json starts with a byte-order mark, which JSON doesn't allow; remove it in another editor to edit the file here." })
 	end
@@ -1346,6 +1350,13 @@ for _, fail in { true, false } do
 		end,
 	}
 end
+ui.command {
+	id = "settings_stale_next_read",
+	title = "The next settings.json read answers with the file as it is now",
+	run = function()
+		settings_stale = { text = settings_disk:peek()[settings_on] }
+	end,
+}
 ui.command {
 	id = "settings_release_reversed",
 	title = "settings.json replies land, newest first",

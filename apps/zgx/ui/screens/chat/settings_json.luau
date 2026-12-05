@@ -15,7 +15,7 @@ export type File = {
 	unreadable: string?,
 	saving: boolean?,
 	saved: boolean?,
-	conflict: { hash: string? }?,
+	conflict: { hash: string?, text: string? }?,
 	keep: { hash: string? }?,
 	error: string?,
 }
@@ -42,9 +42,10 @@ do
 end
 
 local current = {}
-local forcing = false
+local forcing: string? = nil
 local seq = 0
 local sent: { [string]: number } = {}
+local heard: { [string]: number } = {}
 
 local function g(n: number): any
 	return ui.raw(n, "gpui's /config panel")
@@ -93,7 +94,7 @@ function M.set_target(args: { chat: string?, device: string?, space: string?, cl
 	local claude = args.claude == true
 	local now = M.target:peek()
 	current = {}
-	forcing = false
+	forcing = nil
 	ui.batch(function()
 		M.fresh:set(false)
 		M.read_error:set(nil)
@@ -109,12 +110,13 @@ function M.set_target(args: { chat: string?, device: string?, space: string?, cl
 	end)
 end
 
-local function land(t: Target, r: any, force: boolean, n: number)
+local function land(t: Target, r: any, forced: string?, n: number)
 	local k = `{t.device}|{r.path}`
 	local f = M.files:peek()[k]
 	local now = M.text_of(k)
+	local force = forced ~= nil and forced == now
 	local clean = f == nil or now == f.loaded
-	local old = (sent[k] or 0) > n
+	local old = not force and ((sent[k] or 0) > n or (heard[k] or 0) > n)
 	local body: string? = if r.status == "read" then r.text or "" elseif r.status == "missing" then "" else nil
 	ui.batch(function()
 		update(k, function(file: File)
@@ -158,17 +160,21 @@ local function fetch(force: boolean)
 	local n = seq
 	local mine = {}
 	current = mine
-	forcing = forcing or force
+	if force then
+		forcing = M.text:peek()
+	elseif forcing ~= M.text:peek() then
+		forcing = nil
+	end
 	local forced = forcing
 	M.read_error:set(nil)
 	M.host.settings_read():after(function(r: any)
 		if mine == current then
-			forcing = false
+			forcing = nil
 			land(t, r, forced, n)
 		end
 	end, function(err: any)
 		if mine == current then
-			forcing = false
+			forcing = nil
 			M.read_error:set(message(err))
 		end
 	end)
@@ -188,24 +194,24 @@ function M.reload()
 	fetch(true)
 end
 
-local function allowed(conflict_too: boolean): boolean
+local function allowed(against: string?): boolean
 	if not M.fresh:get() then
 		return false
 	end
 	local k = M.key:peek()
 	local f = if k then M.files:get()[k] else nil
-	if not k or not f or f.saving or f.unreadable or (conflict_too and f.conflict) then
+	if not k or not f or f.saving or f.unreadable or (against == nil and f.conflict) then
 		return false
 	end
 	local text = M.text:get()
-	if text == f.loaded or M.check(text) ~= nil then
+	if text == (against or f.loaded) or M.check(text) ~= nil then
 		return false
 	end
 	return not (M.view and (M.view:get() or {}).writing)
 end
 
 function M.can_save(): boolean
-	return allowed(true)
+	return allowed(nil)
 end
 
 local function write(k: string, hash: string?)
@@ -216,13 +222,19 @@ local function write(k: string, hash: string?)
 		f.saving, f.error = true, nil
 	end)
 	M.host.settings_write({ text = text, hash = hash }):after(function(r: any)
+		seq += 1
+		heard[k] = seq
+		local landed = r.status == "written" or (r.status == "changed" and r.text == text)
+		if landed and M.key:peek() == k then
+			M.read_error:set(nil)
+		end
 		update(k, function(f: File)
 			f.saving = nil
-			if r.status == "written" or (r.status == "changed" and r.text == text) then
+			if landed then
 				f.loaded, f.hash, f.conflict, f.keep = text, r.hash, nil, nil
 				f.saved = M.text_of(k) == text
 			elseif r.status == "changed" then
-				f.conflict = { hash = r.hash }
+				f.conflict = { hash = r.hash, text = r.text }
 			else
 				f.error = r.reason or r.status
 			end
@@ -247,10 +259,19 @@ end
 function M.keep_mine()
 	local k = M.key:peek()
 	local f = if k then M.files:peek()[k] else nil
-	if not k or not f or not f.conflict or not allowed(false) or not M.host then
+	if not k or not f or not f.conflict or not M.host then
 		return
 	end
-	local hash = f.conflict.hash
+	local hash, disk = f.conflict.hash, f.conflict.text
+	if disk ~= nil and M.text_of(k) == disk then
+		update(k, function(file: File)
+			file.loaded, file.hash, file.conflict, file.keep, file.saved = disk, hash, nil, nil, nil
+		end)
+		return
+	end
+	if not allowed(disk or "") then
+		return
+	end
 	update(k, function(file: File)
 		file.conflict, file.keep = nil, { hash = hash }
 	end)
