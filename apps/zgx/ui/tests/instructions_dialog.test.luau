@@ -73,10 +73,23 @@ test("instructions: unsaved lines survive closing the dialog, the Sidecar row sa
 	expect(dialog_gone(app)).to_be(true)
 	expect(row_says(app, "Unsaved")).to_be(true)
 
+	app:click(`{SIDE} >> role:button "Write the docs"`)
+	expect(row_says(app, "Add")).to_be(true)
+	app:click(ROW)
+	expect(dialog_open(app)).to_be(true)
+	app:frames(15)
+	expect(app:text("#instructions-status")).to_contain("AGENTS.md")
+	expect(app:has("#instructions-first")).to_be(true)
+	expect(app:tree("#instructions-dialog")).never.to_contain("Run make test before you commit.")
+	app:key("Escape")
+	expect(dialog_gone(app)).to_be(true)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	expect(row_says(app, "Unsaved")).to_be(true)
+
 	app:click(ROW)
 	expect(dialog_open(app)).to_be(true)
 	expect(app:tree("#instructions-dialog")).to_contain("Run make test before you commit.")
-	app:click("#instructions-save")
+	app:key("cmd+s")
 	expect(dialog_gone(app)).to_be(true)
 	expect(app:state("test_instructions_calls")).to_be("create:CLAUDE.md,write:CLAUDE.md")
 	expect(eventually(app, function(): boolean
@@ -88,7 +101,7 @@ test("instructions: unsaved lines survive closing the dialog, the Sidecar row sa
 	expect(app:error()).to_be_nil()
 end)
 
-test("instructions: Stop, or closing the dialog, stops a draft on the host; a landed draft shows each line and its file", function()
+test("instructions: Stop, or closing the dialog, stops a draft on the host; a failed draft says why; a landed draft shows each line and its file", function()
 	local app = open()
 	app:click(ROW)
 	expect(dialog_open(app)).to_be(true)
@@ -111,6 +124,14 @@ test("instructions: Stop, or closing the dialog, stops a draft on the host; a la
 	app:frames(15)
 	app:click("#instructions-draft")
 	app:frames(5)
+	app:command("instructions.draft_fails")
+	expect(eventually(app, function(): boolean
+		return app:has("#instructions-error") and string.find(app:text("#instructions-error"), "No agent on this device can draft instructions.", 1, true) ~= nil
+	end)).to_be(true)
+	expect(shows(app, "#instructions-first")).to_be(true)
+	app:frames(15)
+	app:click("#instructions-draft")
+	app:frames(5)
 	app:command("instructions.draft_lands")
 	expect(eventually(app, function(): boolean
 		return app:has("#instructions-dialog") and string.find(app:tree("#instructions-dialog"), "Checkout lives in src/checkout/.", 1, true) ~= nil
@@ -122,7 +143,7 @@ test("instructions: Stop, or closing the dialog, stops a draft on the host; a la
 	expect(app:error()).to_be_nil()
 end)
 
-test("instructions: a Lines edit saves only that line, survives a trip to Source, and a new CLAUDE.md beside AGENTS.md starts with its import", function()
+test("instructions: a Lines edit saves only that line, survives a trip to Source and a conflict, and a new CLAUDE.md beside AGENTS.md starts with its import", function()
 	local app = open()
 	app:command("instructions.agents_md")
 	app:click(ROW)
@@ -147,6 +168,13 @@ test("instructions: a Lines edit saves only that line, survives a trip to Source
 	app:type("#instructions-first", "Ask before adding a payment provider.")
 	app:key("Enter")
 	app:frames(10)
+	app:command("instructions.agents_md_changes")
+	app:click("#instructions-save")
+	expect(eventually(app, function(): boolean
+		return app:has("#instructions-error") and string.find(app:text("#instructions-error"), "AGENTS.md couldn't be saved. It changed before it could be. Try again.", 1, true) ~= nil
+	end)).to_be(true)
+	expect(dialog_open(app)).to_be(true)
+	expect((app:state("test_instructions_disk") :: any)["AGENTS.md"]).to_be("# Atlas, changed elsewhere\n")
 	app:click("#instructions-save")
 	expect(dialog_gone(app)).to_be(true)
 	local disk = app:state("test_instructions_disk") :: any

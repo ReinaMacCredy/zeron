@@ -114,6 +114,27 @@ ui.command {
 }
 
 ui.command {
+	id = "instructions.draft_fails",
+	title = "The draft fails",
+	run = function()
+		local now = waiting
+		waiting = {}
+		for _, w in now do
+			w.fail({ message = "No agent on this device can draft instructions. Install Claude Code or Codex." })
+		end
+	end,
+}
+
+ui.command {
+	id = "instructions.agents_md_changes",
+	title = "Someone else changes AGENTS.md",
+	run = function()
+		disk["AGENTS.md"] = "# Atlas, changed elsewhere\n"
+		shown_disk:set(table.clone(disk))
+	end,
+}
+
+ui.command {
 	id = "instructions.folders",
 	title = "Chats get their folders",
 	run = function()

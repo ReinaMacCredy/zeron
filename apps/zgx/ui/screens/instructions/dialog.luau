@@ -4,7 +4,6 @@ local Button = require("@ds/button")
 local IconButton = require("@ds/icon_button").IconButton
 local Icon = require("@ds/icon")
 local Segmented = require("@ds/segmented")
-local CodeEditor = require("@ds/code_editor")
 local control = require("@ds/control")
 local motion = require("@ds/motion")
 local locale = require("@ds/locale")
@@ -639,6 +638,7 @@ local function source_pane(id: string, name: string): Node
 			store.set_text(id, name, now)
 		end
 	end)
+	local CodeEditor = require("@ds/code_editor")
 	return CodeEditor {
 		value = text,
 		language = "markdown",
@@ -667,9 +667,9 @@ local function pane(id: string, name: string, focus_add: boolean, on_first: () -
 	return lines_pane(id, name)
 end
 
-local function tab(id: string, name: string): Node
+local function tab(chat: () -> string, name: string): Node
 	local function on(): boolean
-		return store.first_tab(id) == name and (store.of(id) ~= nil)
+		return store.first_tab(chat()) == name
 	end
 	return ui.button {
 		id = `instructions-tab-{name}`,
@@ -688,14 +688,14 @@ local function tab(id: string, name: string): Node
 			return if on() then "$text.primary" else "$text.secondary"
 		end,
 		on_click = function()
-			store.set_tab(id, name)
+			store.set_tab(chat(), name)
 		end,
 		ui.text { name, font = "$font.mono", text_size = "$font.size.md" },
 		ui.show(function(): boolean
-			return not store.file(id, name).exists
+			return not store.file(chat(), name).exists
 		end, ui.text { locale.t("instructions.badge.not_created"), text_size = "$font.size.xs", color = "$text.tertiary" }),
 		ui.show(function(): boolean
-			return store.dirty(store.file(id, name))
+			return store.dirty(store.file(chat(), name))
 		end, ui.div { class = "instructions-dirty", w = 6, h = 6, rounded = "$radius.full", bg = "$warning", role = "img", label = locale.t("instructions.status.unsaved") }),
 		ui.presence(function(): string?
 			return if on() then "on" else nil
@@ -708,7 +708,7 @@ local function tab(id: string, name: string): Node
 				h = 2,
 				rounded = ui.raw(2, "the mockup's tab underline"),
 				bg = "$accent",
-				layout_id = `instructions-underline-{id}`,
+				layout_id = "instructions-underline",
 				layout_duration = motion.ms(TAB_MS),
 				layout_ease = "out(3)",
 			}
@@ -859,8 +859,8 @@ M.Dialog = ui.component(function(): Node
 					mb = "$space.3",
 					border_sides = { 0, 0, 1, 0 },
 					border_color = "$border.subtle",
-					tab(id_now(), "AGENTS.md"),
-					tab(id_now(), "CLAUDE.md"),
+					tab(id_now, "AGENTS.md"),
+					tab(id_now, "CLAUDE.md"),
 				},
 				ui.scroll {
 					w_full = true,
@@ -871,10 +871,11 @@ M.Dialog = ui.component(function(): Node
 						local id = id_now()
 						local name = store.first_tab(id)
 						local f = store.file(id, name)
-						return `{name}|{f.mode}|{if f.mode == "file" then f.view else ""}`
+						return `{id}|{name}|{f.mode}|{if f.mode == "file" then f.view else ""}`
 					end, function(key: string): Node
-						local id = id_now()
-						local name = string.match(key, "^[^|]+") or "AGENTS.md"
+						local id, name = string.match(key, "^([^|]*)|([^|]+)")
+						id = id or ""
+						name = name or "AGENTS.md"
 						local node = pane(id, name, focus_add, function()
 							focus_add = true
 						end)

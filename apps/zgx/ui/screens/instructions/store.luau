@@ -138,7 +138,7 @@ function M.needs_import(id: string, name: string): boolean
 		return false
 	end
 	local agents, claude = c.files["AGENTS.md"], c.files["CLAUDE.md"]
-	return agents ~= nil and agents.exists and not (claude and claude.exists)
+	return agents ~= nil and agents.exists and not (claude and claude.exists and not Lines.empty(claude.saved))
 end
 
 function M.first_tab(id: string): string
@@ -499,6 +499,14 @@ function M.save(id: string, done: () -> ())
 		local function write(hash: string)
 			api.write(target, { path = name, text = text, hash = hash, checkout = checkout, encoding = f.encoding, line_ending = f.line_ending }):after(function(r: any)
 				if r.status ~= "written" then
+					update_file(id, name, function(g: File)
+						if r.reason == "deleted" then
+							g.exists = false
+							g.hash = nil
+						elseif r.hash then
+							g.hash = r.hash
+						end
+					end)
 					fail(name, ui.t("files.workspace.changed"):get())
 					return
 				end
