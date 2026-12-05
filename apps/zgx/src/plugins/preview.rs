@@ -67,6 +67,8 @@ pub const BLOCKED: &[&str] = &[
     "files.create",
     "files.move",
     "files.delete",
+    "memory.write",
+    "memory.delete",
     // (Opens a file as a double click would: a `.command` runs.)
     "files.open_external",
     "skills.open",

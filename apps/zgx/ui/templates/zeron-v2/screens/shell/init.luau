@@ -48,6 +48,7 @@ local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
 local arrival = require("@app/screens/shell/arrival")
 local Instructions = require("@app/screens/instructions/dialog")
+local Memory = require("@app/screens/memory/dialog")
 
 local TITLE_H = 38
 
@@ -652,6 +653,7 @@ return function(): Node
 		-- everything, once for the window.
 		ds.toast.Host {},
 		Instructions.Dialog(),
+		Memory.Dialog(),
 		-- A link's context menu (ds/menu_at: a span has no box to hang
 		-- one from), once for the window.
 		MenuAt.Host {},

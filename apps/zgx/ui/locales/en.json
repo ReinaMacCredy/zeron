@@ -7065,5 +7065,32 @@
       "new_sessions": "New sessions will use them.",
       "worktree": "Saved in this chat's worktree. Other chats get it once it is committed and merged."
     }
+  },
+  "memory": {
+    "title": "Memory",
+    "sub": "What Claude has saved about this project. It reads these at the start of every session here.",
+    "caption": "Saved by Claude",
+    "saved": "Saved {when} · also used by other Claude sessions in this folder or repository, including the terminal",
+    "note": "Note",
+    "unreadable": "This note can't be shown here.",
+    "confirm": "Delete this note? Claude will no longer remember it.",
+    "delete_changed": "This note changed on disk since it was shown. Check it, then delete it again.",
+    "empty": {
+      "title": "No notes yet.",
+      "body": "Claude saves what it learns about this project here as it works."
+    },
+    "conflict": {
+      "changed": "This note changed on disk.",
+      "changed_body": "Reload shows it and drops your edit. Keep mine saves your text over it.",
+      "gone": "This note is gone, or can't be edited here now.",
+      "gone_body": "Your edit can't be saved into it. Discarding it shows the notes as they are.",
+      "keep_mine": "Keep mine",
+      "discard": "Discard my edit"
+    },
+    "row": {
+      "label": "Memory",
+      "none": "None",
+      "notes": "{n, plural, one {# note} other {# notes}}"
+    }
   }
 }

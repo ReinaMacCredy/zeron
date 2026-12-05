@@ -1,0 +1,137 @@
+local SIDE = "#shell-sidebar"
+
+local function eventually(app: any, ok: () -> boolean): boolean
+	for _ = 1, 300 do
+		if ok() then
+			return true
+		end
+		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
+	end
+	return ok()
+end
+
+local function first_line(app: any, target: string): string
+	return string.match(app:tree(target), "^[^\n]*") or ""
+end
+
+local function visible(app: any, target: string): boolean
+	return app:has(target) and not string.find(first_line(app, target), " hidden", 1, true)
+end
+
+local function shows(app: any, target: string): boolean
+	return eventually(app, function(): boolean
+		return visible(app, target)
+	end)
+end
+
+local function hides(app: any, target: string): boolean
+	local gone = eventually(app, function(): boolean
+		return not visible(app, target)
+	end)
+	app:frames(15)
+	return gone
+end
+
+local function says(app: any, target: string, words: string): boolean
+	return eventually(app, function(): boolean
+		return visible(app, target) and string.find(app:text(target), words, 1, true) ~= nil
+	end)
+end
+
+local function disk(app: any, name: string): string?
+	return (app:state("test_memory_disk") :: any)[name]
+end
+
+local function open_row(app: any)
+	if not visible(app, "#chat-card-memory") then
+		app:click("#chat-toggle-card")
+		expect(shows(app, "#chat-card-memory")).to_be(true)
+	end
+	app:click("#chat-card-memory")
+	expect(shows(app, "#memory-dialog")).to_be(true)
+	app:frames(15)
+end
+
+local function delete_selected(app: any)
+	app:click("#memory-delete")
+	expect(says(app, "#memory-confirm", "Delete this note? Claude will no longer remember it.")).to_be(true)
+	app:click("#memory-confirm-delete")
+end
+
+test("memory: the card's Memory row waits for the folder Claude reports; the dialog edits a note, asks before saving over a change on disk, drops an edit on close, and deletes to the next note down to the empty state", function()
+	local app = mount("memory_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	app:command("memory.claude")
+	app:frames(5)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	app:frames(20)
+	app:click("#chat-toggle-card")
+	expect(shows(app, "#chat-card-instructions")).to_be(true)
+	app:frames(20)
+	expect(visible(app, "#chat-card-memory")).to_be(false)
+
+	app:command("memory.reported")
+	app:command("memory.turn_ends")
+	expect(says(app, "#chat-card-memory-value", "3 notes")).to_be(true)
+	open_row(app)
+	expect(app:text("#memory-sub")).to_be("What Claude has saved about this project. It reads these at the start of every session here.")
+	expect(app:tree("#memory-list")).to_contain("Saved by Claude")
+	expect(app:text("#memory-path")).to_be("~/.claude/projects/-work-atlas/memory/prices-in-cents.md")
+	expect(app:text("#memory-saved")).to_be("Saved 2 hours ago · also used by other Claude sessions in this folder or repository, including the terminal")
+
+	app:click("#memory-note-fake-payment-server.md")
+	expect(says(app, "#memory-title", "Tests use the fake payment server")).to_be(true)
+	app:frames(20)
+	app:click("#memory-edit")
+	expect(shows(app, "#memory-save")).to_be(true)
+	app:fill('#memory-dialog >> role:textbox', "make dev starts it on port 4010. Stop it with make stop.")
+	app:frames(5)
+	app:command("memory.note_changes")
+	app:click("#memory-save")
+	expect(says(app, "#memory-conflict", "This note changed on disk.")).to_be(true)
+	expect(disk(app, "fake-payment-server.md")).to_be("make dev starts the fake payment server on port 4011.")
+	app:command("memory.turn_ends")
+	app:frames(20)
+	expect(visible(app, "#memory-save")).to_be(true)
+	expect(first_line(app, '#memory-dialog >> role:textbox')).to_contain("port 4010. Stop it")
+	app:click('#memory-conflict >> "Keep mine"')
+	expect(hides(app, "#memory-conflict")).to_be(true)
+	app:click("#memory-save")
+	expect(eventually(app, function(): boolean
+		return disk(app, "fake-payment-server.md") == "make dev starts it on port 4010. Stop it with make stop."
+	end)).to_be(true)
+	expect(says(app, "#memory-saved", "Saved just now")).to_be(true)
+	expect(visible(app, "#memory-save")).to_be(false)
+
+	app:click("#memory-edit")
+	expect(shows(app, "#memory-save")).to_be(true)
+	app:fill('#memory-dialog >> role:textbox', "Half typed")
+	app:frames(5)
+	app:key("Escape")
+	expect(hides(app, "#memory-dialog")).to_be(true)
+	open_row(app)
+	expect(visible(app, "#memory-save")).to_be(false)
+	expect(app:tree("#memory-dialog")).never.to_contain("Half typed")
+	expect(disk(app, "fake-payment-server.md")).to_be("make dev starts it on port 4010. Stop it with make stop.")
+
+	app:click("#memory-note-fake-payment-server.md")
+	app:frames(20)
+	delete_selected(app)
+	expect(eventually(app, function(): boolean
+		return disk(app, "fake-payment-server.md") == nil and not app:has("#memory-note-fake-payment-server.md")
+	end)).to_be(true)
+	expect(says(app, "#memory-title", "Do not edit files under dist/, regenerate them with make build")).to_be(true)
+	expect(says(app, "#chat-card-memory-value", "2 notes")).to_be(true)
+	app:frames(20)
+	delete_selected(app)
+	expect(says(app, "#memory-title", "Prices are stored in cents")).to_be(true)
+	app:frames(20)
+	delete_selected(app)
+	expect(says(app, "#memory-empty", "No notes yet.")).to_be(true)
+	expect(app:text("#memory-empty-body")).to_be("Claude saves what it learns about this project here as it works.")
+	expect(says(app, "#chat-card-memory-value", "None")).to_be(true)
+	app:key("Escape")
+	expect(hides(app, "#memory-dialog")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)

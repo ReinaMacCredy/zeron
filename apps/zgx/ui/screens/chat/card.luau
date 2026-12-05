@@ -22,6 +22,8 @@ local Roster = require("@app/screens/chat/roster")
 local Shared = require("@app/screens/chat/shared")
 local instructions = require("@app/screens/instructions/store")
 local InstructionsDialog = require("@app/screens/instructions/dialog")
+local memory = require("@app/screens/memory/store")
+local MemoryDialog = require("@app/screens/memory/dialog")
 
 local M = {}
 
@@ -468,6 +470,16 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 			instructions.ensure(c.id, c.turn)
 		end
 	end)
+	local function memory_value(): string?
+		local c = chat()
+		return if memory.claude(c) and c then memory.row_value(c.id) else nil
+	end
+	ui.effect(function()
+		local c = chat()
+		if memory.claude(c) and c then
+			memory.ensure(c.id, c.turn)
+		end
+	end)
 	local actions_open = ui.use_state(false)
 	local function action_items(): { BotMenu.Entry }
 		local out: { BotMenu.Entry } = {}
@@ -634,6 +646,35 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 					local sid = props.session()
 					if sid then
 						InstructionsDialog.open(sid)
+					end
+				end,
+			}
+		),
+		ui.show(
+			function(): boolean
+				return memory_value() ~= nil
+			end,
+			row {
+				id = "chat-card-memory",
+				icon = "duo-book",
+				label = function(): string
+					return locale.s("memory.row.label")
+				end,
+				trail = ui.text {
+					function(): string
+						return memory_value() or ""
+					end,
+					id = "chat-card-memory-value",
+					literal = true,
+					shrink = 0,
+					wrap = false,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				},
+				on_click = function()
+					local sid = props.session()
+					if sid then
+						MemoryDialog.open(sid)
 					end
 				end,
 			}

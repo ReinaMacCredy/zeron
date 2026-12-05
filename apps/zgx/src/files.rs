@@ -260,6 +260,34 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { f.stop_draft(arg).await }
     });
     let f = files.clone();
+    host.async_action("memory.list", move |arg| {
+        let f = f.clone();
+        async move { f.memory(arg, "list").await }
+    });
+    let f = files.clone();
+    host.async_action("memory.read", move |arg| {
+        let f = f.clone();
+        async move { f.memory(arg, "read").await }
+    });
+    let f = files.clone();
+    host.async_action("memory.write", move |arg| {
+        let f = f.clone();
+        let allowed = crate::plugins::preview::refuse("memory.write");
+        async move {
+            allowed?;
+            f.memory(arg, "write").await
+        }
+    });
+    let f = files.clone();
+    host.async_action("memory.delete", move |arg| {
+        let f = f.clone();
+        let allowed = crate::plugins::preview::refuse("memory.delete");
+        async move {
+            allowed?;
+            f.memory(arg, "delete").await
+        }
+    });
+    let f = files.clone();
     host.async_action("files.reveal", move |arg| {
         let f = f.clone();
         async move { f.show(arg, true).await }
@@ -1110,6 +1138,25 @@ impl Files {
         params.insert("draftId".into(), Json::String(text(arg.field("id"))));
         self.call("CancelInstructionsDraft", params).await?;
         Ok(Value::Nil)
+    }
+
+    async fn memory(&self, arg: Value, action: &str) -> Result<Value, String> {
+        let mut params = self.params(arg.field("target")).await?;
+        if !params.contains_key("chatId") {
+            return Err("Claude's memory belongs to a chat".into());
+        }
+        params.insert("action".into(), Json::String(action.into()));
+        if let Some(name) = opt_text(arg.field("name")) {
+            params.insert("name".into(), Json::String(name));
+        }
+        if let Some(hash) = opt_text(arg.field("hash")) {
+            params.insert("expectedHash".into(), Json::String(hash));
+        }
+        if action == "write" {
+            params.insert("body".into(), Json::String(text(arg.field("body"))));
+        }
+        let reply = self.call("ClaudeMemory", params).await?;
+        Ok(crate::plugins::json_value(&reply))
     }
 
     /// A file on this Mac shown in Finder (`reveal`) or opened in its app.

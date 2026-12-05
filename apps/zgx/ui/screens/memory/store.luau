@@ -1,0 +1,386 @@
+--!strict
+local sessions = require("@account/sessions")
+local api = require("@app/screens/memory/api")
+
+local M = {}
+
+export type Note = { name: string, title: string, path: string, modified: number?, body: string?, hash: string? }
+export type Edit = { name: string, text: string, hash: string }
+export type Disk = { name: string, note: Note?, deleted: boolean? }
+export type Chat = {
+	known: boolean,
+	folder: string?,
+	notes: { Note },
+	sel: string?,
+	edit: Edit?,
+	confirm: string?,
+	conflict: Disk?,
+	saving: boolean?,
+	deleting: string?,
+	error: string?,
+}
+
+M.chats = ui.state("memory_chats", {} :: { [string]: Chat })
+M.open = ui.state("memory_open", nil :: string?)
+
+M.open:set(nil)
+do
+	local now: { [string]: Chat } = {}
+	for id, c in M.chats:peek() do
+		local copy = table.clone(c)
+		copy.edit, copy.confirm, copy.conflict, copy.saving, copy.deleting, copy.error = nil, nil, nil, nil, nil, nil
+		now[id] = copy
+	end
+	M.chats:set(now)
+end
+
+function M.chat(id: string?): sessions.Chat?
+	if not id then
+		return nil
+	end
+	for _, c in sessions.now:get().chats do
+		if c.id == id then
+			return c
+		end
+	end
+	return nil
+end
+
+function M.claude(c: sessions.Chat?): boolean
+	return c ~= nil and c.harness == "claude-code"
+end
+
+local function target(id: string): any
+	local c = M.chat(id)
+	return if c then { chat = c.id, device = c.device } else nil
+end
+
+function M.of(id: string?): Chat?
+	return if id then M.chats:get()[id] else nil
+end
+
+local function peek(id: string): Chat?
+	return M.chats:peek()[id]
+end
+
+local function update(id: string, change: (c: Chat) -> ())
+	local was = M.chats:peek()[id]
+	local c: Chat = if was then table.clone(was) else { known = false, notes = {} }
+	c.notes = table.clone(c.notes)
+	change(c)
+	M.chats:set_key(id, c)
+end
+
+local function message(err: any): string
+	local m = if type(err) == "table" and err.message then tostring(err.message) else tostring(err)
+	return if m == "offline" then ui.t("files.workspace.offline"):get() else m
+end
+
+local function note_of(n: any): Note
+	return {
+		name = tostring(n.name),
+		title = tostring(n.title or n.name),
+		path = tostring(n.path or ""),
+		modified = if type(n.modifiedMs) == "number" then n.modifiedMs / 1000 else nil,
+		body = if type(n.body) == "string" then n.body else nil,
+		hash = if type(n.hash) == "string" then n.hash else nil,
+	}
+end
+
+local function index_of(notes: { Note }, name: string?): number?
+	for i, n in notes do
+		if n.name == name then
+			return i
+		end
+	end
+	return nil
+end
+
+function M.selected(id: string?): Note?
+	local c = M.of(id)
+	if not c then
+		return nil
+	end
+	local i = index_of(c.notes, c.sel)
+	return if i then c.notes[i] else nil
+end
+
+function M.count(id: string?): number?
+	local c = M.of(id)
+	return if c and c.known and c.folder then #c.notes else nil
+end
+
+function M.row_value(id: string?): string?
+	local n = M.count(id)
+	if not n then
+		return nil
+	elseif n == 0 then
+		return ui.t("memory.row.none"):get()
+	end
+	return ui.t("memory.row.notes", { n = n }):get()
+end
+
+local function put(c: Chat, note: Note)
+	local i = index_of(c.notes, note.name)
+	if i then
+		c.notes[i] = note
+	else
+		table.insert(c.notes, note)
+	end
+end
+
+local function forget(c: Chat, name: string)
+	local i = index_of(c.notes, name)
+	if not i then
+		return
+	end
+	table.remove(c.notes, i)
+	if c.sel == name then
+		local next = c.notes[i] or c.notes[i - 1]
+		c.sel = if next then next.name else nil
+	end
+end
+
+local loads: { [string]: number } = {}
+local load_seq = 0
+function M.load(id: string)
+	if not M.claude(M.chat(id)) then
+		return
+	end
+	load_seq += 1
+	local mine = load_seq
+	loads[id] = mine
+	local asked, listing = pcall(api.list, target(id))
+	if not asked then
+		loads[id] = nil
+		return
+	end
+	listing:after(function(reply: any)
+		if loads[id] ~= mine then
+			return
+		end
+		loads[id] = nil
+		update(id, function(c: Chat)
+			local was = c.notes
+			c.known = true
+			c.folder = if type(reply.folder) == "string" then reply.folder else nil
+			c.notes = {}
+			for _, n in reply.notes or {} do
+				table.insert(c.notes, note_of(n))
+			end
+			local held = if c.edit then c.edit.name elseif c.conflict then c.conflict.name else nil
+			if held and not index_of(c.notes, held) then
+				local kept = index_of(was, held)
+				if kept then
+					table.insert(c.notes, math.min(kept, #c.notes + 1), was[kept])
+				end
+			end
+			if not index_of(c.notes, c.sel) then
+				local at = index_of(was, c.sel) or 1
+				local next = c.notes[at] or c.notes[#c.notes]
+				c.sel = if next then next.name else nil
+			end
+			if c.confirm and not index_of(c.notes, c.confirm) then
+				c.confirm = nil
+			end
+		end)
+	end, function()
+		if loads[id] == mine then
+			loads[id] = nil
+		end
+	end)
+end
+
+local ensured: { [string]: string } = {}
+function M.ensure(id: string, mark: string?)
+	local want = mark or ""
+	if ensured[id] == want then
+		return
+	end
+	ensured[id] = want
+	M.load(id)
+end
+
+function M.open_for(id: string)
+	M.load(id)
+	M.open:set(id)
+end
+
+function M.close(id: string)
+	update(id, function(c: Chat)
+		c.edit, c.confirm, c.conflict, c.error = nil, nil, nil, nil
+	end)
+end
+
+function M.select(id: string, name: string)
+	local c = peek(id)
+	if not c or (c.sel == name and not c.edit and not c.confirm) then
+		return
+	end
+	update(id, function(chat: Chat)
+		chat.sel = name
+		chat.edit, chat.confirm, chat.conflict, chat.error = nil, nil, nil, nil
+	end)
+end
+
+function M.start_edit(id: string)
+	local n = M.selected(id)
+	if not n or not n.body or not n.hash then
+		return
+	end
+	local body, hash = n.body, n.hash
+	update(id, function(c: Chat)
+		c.edit = { name = n.name, text = body, hash = hash }
+		c.confirm, c.error = nil, nil
+	end)
+end
+
+function M.set_text(id: string, text: string)
+	local c = peek(id)
+	if not c or not c.edit or c.edit.text == text then
+		return
+	end
+	update(id, function(chat: Chat)
+		if chat.edit then
+			chat.edit = { name = chat.edit.name, text = text, hash = chat.edit.hash }
+		end
+	end)
+end
+
+function M.cancel(id: string)
+	update(id, function(c: Chat)
+		c.edit, c.confirm, c.conflict, c.error = nil, nil, nil, nil
+	end)
+end
+
+function M.ask_delete(id: string)
+	local n = M.selected(id)
+	if not n or not n.hash then
+		return
+	end
+	update(id, function(c: Chat)
+		c.confirm = n.name
+		c.edit, c.error = nil, nil
+	end)
+end
+
+function M.save(id: string)
+	local c = peek(id)
+	local edit = c and c.edit
+	if not c or not edit or c.saving or c.conflict then
+		return
+	end
+	local name, text = edit.name, edit.text
+	update(id, function(chat: Chat)
+		chat.saving = true
+		chat.error = nil
+	end)
+	api.write(target(id), name, text, edit.hash):after(function(r: any)
+		update(id, function(chat: Chat)
+			chat.saving = nil
+			if r.status == "written" and r.note then
+				put(chat, note_of(r.note))
+				if chat.edit and chat.edit.name == name then
+					chat.edit = if chat.edit.text == text then nil else { name = name, text = chat.edit.text, hash = r.note.hash }
+				end
+			elseif r.status == "changed" and r.note then
+				chat.conflict = { name = name, note = note_of(r.note) }
+			else
+				chat.conflict = { name = name, deleted = true }
+			end
+		end)
+	end, function(err: any)
+		update(id, function(chat: Chat)
+			chat.saving = nil
+			chat.error = message(err)
+		end)
+	end)
+end
+
+function M.keep_mine(id: string)
+	update(id, function(c: Chat)
+		local d = c.conflict
+		local edit = c.edit
+		if not d or not edit or d.deleted or not d.note or not d.note.hash then
+			return
+		end
+		c.edit = { name = edit.name, text = edit.text, hash = d.note.hash }
+		c.conflict = nil
+	end)
+end
+
+function M.reload(id: string)
+	local c = peek(id)
+	local d = c and c.conflict
+	if not d then
+		return
+	end
+	local name = d.name
+	local function settle(note: Note?)
+		update(id, function(chat: Chat)
+			if not chat.conflict or chat.conflict.name ~= name then
+				return
+			end
+			chat.conflict, chat.edit, chat.error = nil, nil, nil
+			if note then
+				put(chat, note)
+			else
+				forget(chat, name)
+			end
+		end)
+	end
+	if d.deleted then
+		settle(nil)
+		return
+	end
+	api.read(target(id), name):after(function(r: any)
+		settle(if r.status == "read" and r.note then note_of(r.note) else nil)
+	end, function(err: any)
+		update(id, function(chat: Chat)
+			chat.error = message(err)
+		end)
+	end)
+end
+
+function M.delete(id: string, on_gone: (name: string, finish: () -> ()) -> ())
+	local c = peek(id)
+	local name = c and c.confirm
+	local n = M.selected(id)
+	if not c or not name or not n or n.name ~= name or not n.hash or c.deleting then
+		return
+	end
+	update(id, function(chat: Chat)
+		chat.deleting = name
+		chat.error = nil
+	end)
+	local function gone()
+		on_gone(name, function()
+			update(id, function(chat: Chat)
+				chat.deleting = nil
+				chat.confirm = nil
+				forget(chat, name)
+			end)
+		end)
+	end
+	api.delete(target(id), name, n.hash):after(function(r: any)
+		if r.status == "deleted" or r.status == "missing" then
+			gone()
+			return
+		end
+		update(id, function(chat: Chat)
+			chat.deleting = nil
+			chat.confirm = nil
+			if r.note then
+				put(chat, note_of(r.note))
+			end
+			chat.error = ui.t("memory.delete_changed"):get()
+		end)
+	end, function(err: any)
+		update(id, function(chat: Chat)
+			chat.deleting = nil
+			chat.error = message(err)
+		end)
+	end)
+end
+
+return M
