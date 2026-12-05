@@ -248,6 +248,15 @@ local function each_opts(key: (item: any) -> string): any
 	return { key = key, w_full = true }
 end
 
+local leaving: { [() -> ()]: boolean } = {}
+local function let_go()
+	local now = leaving
+	leaving = {}
+	for finish in now do
+		finish()
+	end
+end
+
 local function collapsing(): (any, (done: () -> ()) -> ())
 	local box = ui.ref()
 	local fade = ui.use_state(1)
@@ -274,7 +283,17 @@ local function collapsing(): (any, (done: () -> ()) -> ())
 		local a: any = anime
 		a.animate(room, motion.params({ value = 0, duration = COLLAPSE_MS, ease = "out(3)" }))
 		a.animate(fade, motion.params({ value = 0, duration = FADE_MS, ease = "out(2)" }))
-		ui.after(if motion.reduced_now() then motion.FADE else math.max(COLLAPSE_MS, FADE_MS), done)
+		local finished = false
+		local function finish()
+			if finished then
+				return
+			end
+			finished = true
+			leaving[finish] = nil
+			done()
+		end
+		leaving[finish] = true
+		ui.after(if motion.reduced_now() then motion.FADE else math.max(COLLAPSE_MS, FADE_MS), finish)
 	end
 	return props, go
 end
@@ -770,9 +789,12 @@ local function saved_body(id: string): Message | string
 end
 
 function M.save(id: string)
+	let_go()
 	store.save(id, function()
 		store.dismiss(id)
-		store.open:set(nil)
+		if store.open:peek() == id and not store.any_dirty(id) then
+			store.open:set(nil)
+		end
 		toast.show { title = locale.t("instructions.toast.title"), body = saved_body(id), tone = "success" }
 	end)
 end

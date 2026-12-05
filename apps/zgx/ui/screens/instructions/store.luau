@@ -403,15 +403,18 @@ end
 
 function M.remove_row(id: string, name: string, key: string)
 	update_file(id, name, function(f: File)
+		if f.mode ~= "review" then
+			return
+		end
 		for i, r in f.rows do
 			if r.key == key then
 				table.remove(f.rows, i)
-				break
+				if #f.rows == 0 then
+					f.mode = "empty"
+					f.drafted_by = nil
+				end
+				return
 			end
-		end
-		if #f.rows == 0 then
-			f.mode = "empty"
-			f.drafted_by = nil
 		end
 	end)
 end
@@ -594,12 +597,15 @@ function M.save(id: string, done: () -> ())
 					end)
 					return
 				end
+				local later = M.contents(id, name)
 				update_file(id, name, function(g: File)
 					g.exists = true
 					g.saved = text
-					g.text = text
+					if g.mode == "review" then
+						g.text = later
+					end
 					g.hash = r.hash
-					g.mode = if Lines.empty(text) then "empty" else "file"
+					g.mode = if Lines.empty(text) and Lines.empty(g.text) then "empty" else "file"
 					g.rows = {}
 					g.drafted_by = nil
 					g.error = nil

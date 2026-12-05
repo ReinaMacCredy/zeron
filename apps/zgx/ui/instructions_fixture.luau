@@ -101,6 +101,26 @@ ui.command {
 	end,
 }
 local fail_writes = false
+local hold_writes = false
+local held_writes: { () -> () } = {}
+ui.command {
+	id = "instructions.hold_writes",
+	title = "Writes wait",
+	run = function()
+		hold_writes = true
+	end,
+}
+ui.command {
+	id = "instructions.release_writes",
+	title = "Writes land",
+	run = function()
+		local now = held_writes
+		held_writes = {}
+		for _, go in now do
+			go()
+		end
+	end,
+}
 ui.command {
 	id = "instructions.fail_writes",
 	title = "Writes fail, or work again",
@@ -117,11 +137,7 @@ files.create = function(_target: any, path: string): any
 	shown_disk:set(table.clone(disk))
 	return settle({ status = "applied" })
 end
-files.write = function(_target: any, request: any): any
-	note(`write:{request.path}`)
-	if fail_writes then
-		return settle(nil, "offline")
-	end
+local function write_now(request: any): any
 	local now = disk[request.path]
 	if not now then
 		return settle({ status = "conflict", reason = "deleted" })
@@ -132,6 +148,24 @@ files.write = function(_target: any, request: any): any
 	disk[request.path] = request.text
 	shown_disk:set(table.clone(disk))
 	return settle({ status = "written", hash = hash(request.text), size = #request.text })
+end
+files.write = function(_target: any, request: any): any
+	note(`write:{request.path}`)
+	if fail_writes then
+		return settle(nil, "offline")
+	end
+	if hold_writes then
+		local request_now = table.clone(request)
+		return {
+			after = function(_, ok: (any) -> (), fail: ((any) -> ())?)
+				table.insert(held_writes, function()
+					hold_writes = false
+					write_now(request_now):after(ok, fail)
+				end)
+			end,
+		}
+	end
+	return write_now(request)
 end
 
 ui.command {
