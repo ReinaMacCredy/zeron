@@ -29,6 +29,7 @@ local boundary = require("@app/screens/shell/boundary")
 local Pages = require("@app/screens/chat/pages")
 local MessageRail = require("@ds/message_rail")
 local Branch = require("@app/screens/chat/branch")
+local Nudge = require("@app/screens/instructions/nudge")
 
 -- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
@@ -380,6 +381,9 @@ local function Session(id: Id?): Node
 							compaction_wait = function(): any
 								local s = store.session:get()
 								return if s and s.id == id then s.compaction_wait else nil
+							end,
+							under_reply = function(): Node
+								return Nudge.Nudge { chat = which }
 							end,
 							-- Text selected in it, annotated on this chat's draft;
 							-- Ask in side chat seeds a side chat of it.

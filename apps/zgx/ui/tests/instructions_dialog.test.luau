@@ -151,3 +151,45 @@ test("instructions: a Lines edit saves only that line, survives a trip to Source
 	expect(row_says(app, "2 files")).to_be(true)
 	expect(app:error()).to_be_nil()
 end)
+
+test("instructions: the nudge under a finished reply drafts on the harness's tab at once, and its dismissal holds for the project", function()
+	local app = open()
+	app:set_state("fixture.chats", {
+		a3 = {
+			session = { id = "a3", state = "ready", model = "opus" },
+			messages = { { id = "a3-0", role = "user", text = "Add a checkout button." }, { id = "a3-m", role = "assistant", text = "The cart page now has a checkout button." } },
+		},
+	})
+	app:click(`{SIDE} >> role:button "Write the docs"`)
+	app:frames(10)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	expect(shows(app, "#instructions-nudge")).to_be(true)
+	expect(app:tree("#instructions-nudge")).to_contain("Save how this project works for next time?")
+	app:click("#instructions-nudge-draft")
+	expect(dialog_open(app)).to_be(true)
+	expect(app:state("test_instructions_calls")).to_be("draft:CLAUDE.md")
+	app:key("Escape")
+	expect(dialog_gone(app)).to_be(true)
+	expect(app:state("test_instructions_calls")).to_be("draft:CLAUDE.md,stop")
+	app:click("#instructions-nudge-dismiss")
+	expect(eventually(app, function(): boolean
+		return not app:has("#instructions-nudge")
+	end)).to_be(true)
+	expect((app:state("screens/instructions/store.luau::instructions_nudge_dismissed") :: any).atlas).to_be(true)
+
+	app = open()
+	app:set_state("fixture.chats", {
+		a3 = {
+			session = { id = "a3", state = "ready", model = "opus" },
+			messages = { { id = "a3-0", role = "user", text = "Add a checkout button." }, { id = "a3-m", role = "assistant", text = "The cart page now has a checkout button." } },
+		},
+	})
+	app:click(`{SIDE} >> role:button "Write the docs"`)
+	app:frames(10)
+	app:click(`{SIDE} >> role:button "Tidy the tests"`)
+	app:frames(30)
+	expect(app:has("#transcript")).to_be(true)
+	expect(row_says(app, "Add")).to_be(true)
+	expect(app:has("#instructions-nudge")).to_be(false)
+	expect(app:error()).to_be_nil()
+end)
