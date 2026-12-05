@@ -333,6 +333,25 @@ local function model_word(model: string?): string?
 	return string.match(model, "([^/]+)$") or model
 end
 
+local function first_said(text: string?): string?
+	if not text or not string.find(text, "%S") then
+		return nil
+	end
+	for _, b in MarkdownFind.parse(text) do
+		for _, part in MarkdownFind.parts(b) do
+			for line in string.gmatch((string.gsub(part, MarkdownFind.PICTURE, "")), "[^\n]+") do
+				-- (The engine keeps a message's first 120 characters: a link cut there is left as typed.)
+				line = string.gsub(string.gsub(line, "%[([^%]]*)%]%([^%)]*$", "%1"), "%[([^%]]*)$", "%1")
+				line = string.match(line, "^%s*(.-)%s*$") or ""
+				if line ~= "" then
+					return line
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function joined(a: string?, b: string?): string?
 	if a and b then
 		return `{a} · {b}`
@@ -424,7 +443,7 @@ function M.resolver(p: { threads: Threads.Threads, chat_of: ((id: string) -> any
 			state = state,
 			word = if state then locale.s(STATE_WORDS[state]) else nil,
 			meta = joined(if harness then Threads.harness_name(harness) else nil, said_model or model_word(model)),
-			last = if listed then listed.detail else nil,
+			last = first_said(if c then c.preview else nil),
 			mark = if k.kind == "child" and c then c.mark or c.agent else nil,
 			open = if open_child
 				then function()
