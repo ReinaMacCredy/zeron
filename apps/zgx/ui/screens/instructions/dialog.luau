@@ -3,6 +3,7 @@ local Dialog = require("@ds/dialog")
 local Button = require("@ds/button")
 local IconButton = require("@ds/icon_button").IconButton
 local Icon = require("@ds/icon")
+local FileIcon = require("@ds/file_icons")
 local Segmented = require("@ds/segmented")
 local control = require("@ds/control")
 local motion = require("@ds/motion")
@@ -728,6 +729,7 @@ local function tab(chat: () -> string, name: string): Node
 		on_click = function()
 			store.set_tab(chat(), name)
 		end,
+		FileIcon { name = name, size = 15 },
 		ui.text { name, font = "$font.mono", text_size = "$font.size.md" },
 		ui.show(function(): boolean
 			local c = store.of(chat())
