@@ -142,7 +142,7 @@ function M.needs_import(id: string, name: string): boolean
 end
 
 function M.first_tab(id: string): string
-	local c = M.chats:peek()[id]
+	local c = M.chats:get()[id]
 	if c and c.tab then
 		return c.tab
 	end
