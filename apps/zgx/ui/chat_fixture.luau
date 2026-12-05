@@ -1827,6 +1827,7 @@ local function mentions_reply(streaming: boolean): any
 		streaming = streaming,
 		blocks = {
 			{ id = "g:m1", kind = "tools", summary = "Called 1 tool", tools = { { id = "m1", kind = "thread", verb = "Started thread", target = "Audit the goal card video", thread = { ref = "mt-1", title = "Audit the goal card video" } } } },
+			{ id = "g:m4", kind = "tools", summary = "Called 1 tool", tools = { { id = "m4", kind = "thread", verb = "Started thread", target = "Audit video 2: /goal card, steer subagent, Cmd+Shift+J", thread = { ref = "mt-2", title = "Audit video 2: /goal card, steer subagent, Cmd+Shift+J" } } } },
 			{ id = "g:m2", kind = "tools", summary = "Called 1 tool", tools = { { id = "m2", kind = "delegate", verb = "Delegated", target = "Review the config fix", delegate = { ref = "md-1", title = "Review the config fix" } } } },
 			{
 				id = "g:m3",
@@ -1839,7 +1840,7 @@ local function mentions_reply(streaming: boolean): any
 			{
 				id = "mx1",
 				kind = "text",
-				text = "Video two has a thread of its own, where you steer the design:\n\nAudit the goal card video.\n\nIn this chat **Find every goal card renderer** looks for where the card draws, and [Review the config fix](zeron-chat:md-1) reviews the config change.\n\nWhen both finish I'll merge their results here and note them in [Audit the goal card video](zeron-chat:mt-1).",
+				text = "Video two moved to a thread of its own named **\"Audit video 2: /goal card, steer subagent, Cmd+Shift+J\"**, running now. You steer the design there:\n\nAudit the goal card video.\n\nIn this chat **Find every goal card renderer** looks for where the card draws, and [Review the config fix](zeron-chat:md-1) reviews the config change.\n\nWhen both finish I'll merge their results here and note them in [Audit the goal card video](zeron-chat:mt-1).",
 			},
 		},
 	}
@@ -1851,6 +1852,7 @@ local function mentions_seed(streaming: boolean)
 	local kids = table.clone(now.children.s1 or {})
 	table.insert(kids, { id = "mt-1", parent = "s1", title = "Audit the goal card video", kind = "agent", created_by = "s1", device = "mac", mark = "claude", agent = "claude", harness = "claude-code", model = "opus", status = "working", created = THREAD_NOW - 20, updated = THREAD_NOW - 5 })
 	table.insert(kids, { id = "md-1", parent = "s1", title = "Review the config fix", kind = "agent", delegation = "completed", delegated_by = "s1", harness = "codex", model = "gpt-6.1", mark = "openai", agent = "openai", device = "mac", delegated_at = THREAD_NOW - 300, delegated_end = THREAD_NOW - 100, created = THREAD_NOW - 300, updated = THREAD_NOW - 100 })
+	table.insert(kids, { id = "mt-2", parent = "s1", title = "Audit video 2: /goal card, steer subagent, Cmd+Shift+J", kind = "agent", created_by = "s1", device = "mac", mark = "claude", agent = "claude", harness = "claude-code", model = "opus", status = "waiting", created = THREAD_NOW - 20, updated = THREAD_NOW - 5 })
 	now.children.s1 = kids
 	sessions.now:set(now)
 	local list = table.clone(store.messages:peek()) :: any

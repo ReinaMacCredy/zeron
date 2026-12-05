@@ -528,9 +528,13 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 	-- pointer draws the focus ring round its words.)
 	span.hover = {}
 	span.bg = "$zeron.chip.bg"
-	span[1] = name
+	span[1] = if mention then Mentions.label(mention) else name
 	span.padding = chip_padding(span)
 	span.radius = CHIP_RADIUS
+	if mention then
+		span.weight = nil
+		span.label = mention.title
+	end
 	local mark = if mention then mention.mark
 		elseif chat and ctx and ctx.chat_mark then ctx.chat_mark(string.match(target, "^zeron%-chat:(.*)$") or "")
 		else nil

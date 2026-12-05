@@ -97,6 +97,19 @@ local function word_at(x: string, i: number, back: boolean): boolean
 	return not (ok and punctuation(cp))
 end
 
+local QUOTES: { [string]: string } = { ['"'] = '"', ["'"] = "'", ["\u{201C}"] = "\u{201D}", ["\u{2018}"] = "\u{2019}" }
+
+-- (A title the reply quotes takes its quotes into the chip, which says it is a name already.)
+local function quoted(x: string, s: number, e: number): (number, number)
+	for open, close in QUOTES do
+		local os, ce = s - #open, e + #close
+		if os >= 1 and string.sub(x, os, s - 1) == open and string.sub(x, e + 1, ce) == close then
+			return os, ce
+		end
+	end
+	return s, e
+end
+
 function M.named(list: { MarkdownRun }, names: { [string]: string }): { MarkdownRun }
 	if next(names) == nil then
 		return list
@@ -114,7 +127,8 @@ function M.named(list: { MarkdownRun }, names: { [string]: string }): { Markdown
 						break
 					end
 					if not word_at(r.x, s - 1, true) and not word_at(r.x, e + 1, false) then
-						table.insert(hits, { s = s, e = e, target = target })
+						local qs, qe = quoted(r.x, s, e)
+						table.insert(hits, { s = qs, e = qe, target = target })
 					end
 					at = s + 1
 				end
@@ -480,6 +494,16 @@ function M.folded(tools: { any }, folds: (ref: string) -> boolean, limit: ((ref:
 		end
 	end
 	return true
+end
+
+local KEEP_WHOLE = 60
+
+-- (A short title keeps its words on one line, so the chip never breaks across two.)
+function M.label(m: Mention): string
+	if (utf8.len(m.title) or #m.title) > KEEP_WHOLE then
+		return m.title
+	end
+	return (string.gsub(string.gsub(m.title, " ", "\u{a0}"), "([/%-])", "%1\u{2060}"))
 end
 
 function M.end_icon(m: Mention): { [string]: any }?

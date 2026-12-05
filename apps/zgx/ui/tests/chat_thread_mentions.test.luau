@@ -31,7 +31,7 @@ end
 test("mentions: once the reply ends, the thread named alone is a card, the subagent named in bold a chip, and the rows they name fold", function()
 	local app = mentioned("thread_mentions_streaming")
 	expect(app:count(".mention-card")).to_be(0)
-	expect(app:count(".started-thread")).to_be(2)
+	expect(app:count(".started-thread")).to_be(3)
 	expect(app:has('role:button "Codex Review the config fix Completed in 3m 20s"')).to_be(true)
 	expect(app:has('role:button "Open subagent Find every goal card renderer"')).to_be(true)
 	expect(app:has('role:link "Find every goal card renderer"')).to_be(false)
@@ -42,6 +42,7 @@ test("mentions: once the reply ends, the thread named alone is a card, the subag
 	expect(app:has('role:button "Codex Review the config fix Completed in 3m 20s"')).to_be(false)
 	expect(app:has('role:button "Open subagent Find every goal card renderer"')).to_be(false)
 	expect(app:has('role:link "Find every goal card renderer"')).to_be(true)
+	expect(app:has('role:link "Audit video 2: /goal card, steer subagent, Cmd+Shift+J"')).to_be(true)
 end)
 
 test("mentions: a subagent's chip opens it in the panel", function()
