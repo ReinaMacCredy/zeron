@@ -5,6 +5,7 @@ local IconButton = require("@ds/icon_button").IconButton
 local Icon = require("@ds/icon")
 local FileIcon = require("@ds/file_icons")
 local Segmented = require("@ds/segmented")
+local banner = require("@ds/banner")
 local control = require("@ds/control")
 local motion = require("@ds/motion")
 local locale = require("@ds/locale")
@@ -931,6 +932,54 @@ M.Dialog = ui.component(function(): Node
 					}),
 				},
 				ui.show(function(): boolean
+					return store.conflicted(id_now()) ~= nil
+				end, function(): Node
+					local function gone(): boolean
+						local id = id_now()
+						local name = store.conflicted(id)
+						local d = if name then store.file(id, name).conflict else nil
+						return d ~= nil and d.deleted == true
+					end
+					return ui.column {
+						id = "instructions-conflict",
+						w_full = true,
+						mt = "$space.2",
+						banner.Callout {
+							tone = "warning",
+							title = function(): string
+								local name = store.conflicted(id_now()) or ""
+								return locale.s(if gone() then "instructions.conflict.deleted" else "instructions.conflict.changed", { name = name })
+							end,
+							body = function(): string
+								return locale.s(if gone() then "instructions.conflict.deleted_body" else "instructions.conflict.changed_body")
+							end,
+							actions = {
+								{
+									label = locale.t("instructions.conflict.keep_mine") :: any,
+									on_click = function()
+										local id = id_now()
+										local name = store.conflicted(id)
+										if name then
+											store.keep_mine(id, name)
+										end
+									end,
+								},
+								{
+									label = locale.t("common.reload") :: any,
+									primary = true,
+									on_click = function()
+										local id = id_now()
+										local name = store.conflicted(id)
+										if name then
+											store.take_disk(id, name)
+										end
+									end,
+								},
+							},
+						},
+					}
+				end),
+				ui.show(function(): boolean
 					local id = id_now()
 					local c = store.of(id)
 					return (c ~= nil and c.error ~= nil) or store.file(id, store.first_tab(id)).error ~= nil
@@ -980,7 +1029,8 @@ M.Dialog = ui.component(function(): Node
 							return c ~= nil and c.saving == true
 						end,
 						disabled = function(): boolean
-							return not store.any_dirty(id_now())
+							local id = id_now()
+							return not store.any_dirty(id) or store.conflicted(id) ~= nil
 						end,
 						on_click = function()
 							M.save(id_now())

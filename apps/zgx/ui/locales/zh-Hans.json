@@ -7020,6 +7020,13 @@
     "save": "保存",
     "save_failed": "无法保存 {name}。{why}",
     "reading": "正在读取此文件夹的指令…",
+    "conflict": {
+      "changed": "{name} 已在磁盘上更改。",
+      "changed_body": "重新载入会显示它并丢弃你的编辑。保留我的版本会用你的文本覆盖它。",
+      "deleted": "{name} 已从磁盘删除。",
+      "deleted_body": "重新载入会丢弃你的编辑。保留我的版本会在你保存时用你的文本重新创建它。",
+      "keep_mine": "保留我的版本"
+    },
     "unread": "无法读取 {name}。{why}",
     "row": {
       "label": "指令",

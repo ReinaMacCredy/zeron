@@ -10,8 +10,10 @@ local M = {}
 M.FILES = { "AGENTS.md", "CLAUDE.md" }
 
 export type Row = { key: string, text: string, source: string?, fresh: boolean? }
+export type Disk = { file: any?, deleted: boolean? }
 export type File = {
 	exists: boolean,
+	conflict: Disk?,
 	unread: string?,
 	epoch: number?,
 	saved: string,
@@ -203,7 +205,7 @@ local function read_into(f: any, was: File): File
 end
 
 local function held(f: File): boolean
-	return M.dirty(f) or f.mode == "drafting" or f.mode == "review"
+	return M.dirty(f) or f.mode == "drafting" or f.mode == "review" or f.conflict ~= nil
 end
 
 local function missing(err: any): boolean
@@ -473,10 +475,59 @@ function M.contents(id: string, name: string): string
 	return Lines.compose(texts, if M.needs_import(id, name) then "AGENTS.md" else nil)
 end
 
+function M.conflicted(id: string?): string?
+	local c = M.of(id)
+	if not c then
+		return nil
+	end
+	for _, name in M.FILES do
+		local f = c.files[name]
+		if f and f.conflict then
+			return name
+		end
+	end
+	return nil
+end
+
+function M.keep_mine(id: string, name: string)
+	update_file(id, name, function(f: File)
+		local d = f.conflict
+		if not d then
+			return
+		end
+		f.conflict = nil
+		if d.deleted or not d.file then
+			f.exists = false
+			f.hash = nil
+		else
+			f.exists = true
+			f.hash = d.file.hash
+			f.encoding = d.file.encoding or f.encoding
+			f.line_ending = d.file.line_ending or f.line_ending
+		end
+	end)
+end
+
+function M.take_disk(id: string, name: string)
+	update(id, function(c: Chat)
+		local was = c.files[name]
+		local d = was and was.conflict
+		if not was or not d then
+			return
+		end
+		local now = if d.file then read_into(d.file, was) else blank(was.view)
+		now.epoch = (was.epoch or 0) + 1
+		c.files[name] = now
+	end)
+end
+
 function M.save(id: string, done: () -> ())
 	local c = M.chats:peek()[id]
 	local target = M.target(id)
 	if not c or not target or c.saving then
+		return
+	end
+	if M.conflicted(id) then
 		return
 	end
 	local todo: { string } = {}
@@ -498,6 +549,16 @@ function M.save(id: string, done: () -> ())
 			chat.error = ui.t("instructions.save_failed", { name = name, why = why }):get()
 		end)
 	end
+	local function ask(name: string, disk: Disk)
+		update(id, function(chat: Chat)
+			chat.saving = false
+			chat.error = nil
+			chat.tab = name
+			local f = table.clone(chat.files[name] or blank())
+			f.conflict = disk
+			chat.files[name] = f
+		end)
+	end
 	local i = 0
 	local function step()
 		i += 1
@@ -515,15 +576,15 @@ function M.save(id: string, done: () -> ())
 		local function write(hash: string)
 			api.write(target, { path = name, text = text, hash = hash, checkout = checkout, encoding = f.encoding, line_ending = f.line_ending }):after(function(r: any)
 				if r.status ~= "written" then
-					update_file(id, name, function(g: File)
-						if r.reason == "deleted" then
-							g.exists = false
-							g.hash = nil
-						elseif r.hash then
-							g.hash = r.hash
-						end
+					if r.reason == "deleted" then
+						ask(name, { deleted = true })
+						return
+					end
+					api.read(target, name):after(function(g: any)
+						ask(name, { file = g })
+					end, function(err: any)
+						fail(name, message(err))
 					end)
-					fail(name, ui.t("files.workspace.changed"):get())
 					return
 				end
 				update_file(id, name, function(g: File)
@@ -541,8 +602,22 @@ function M.save(id: string, done: () -> ())
 				fail(name, message(err))
 			end)
 		end
-		if f.exists then
-			write(f.hash or "")
+		local function onto_disk()
+			api.read(target, name):after(function(g: any)
+				if g.text ~= nil and Lines.empty(g.text) and not g.readonly then
+					write(g.hash or "")
+				else
+					ask(name, { file = g })
+				end
+			end, function(err: any)
+				fail(name, message(err))
+			end)
+		end
+		if f.exists and f.hash then
+			write(f.hash)
+			return
+		elseif f.exists then
+			onto_disk()
 			return
 		end
 		if checkout == "" then
@@ -562,15 +637,16 @@ function M.save(id: string, done: () -> ())
 			return
 		end
 		api.create(target, name, false, checkout):after(function(r: any)
-			if r.status ~= "applied" then
+			if r.status == "applied" then
+				update_file(id, name, function(g: File)
+					g.exists = true
+					g.hash = nil
+				end)
+			elseif r.reason ~= "destinationExists" then
 				fail(name, r.message or "")
 				return
 			end
-			api.read(target, name):after(function(g: any)
-				write(g.hash or "")
-			end, function(err: any)
-				fail(name, message(err))
-			end)
+			onto_disk()
 		end, function(err: any)
 			fail(name, message(err))
 		end)

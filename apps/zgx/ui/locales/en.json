@@ -7020,6 +7020,13 @@
     "save": "Save",
     "save_failed": "{name} couldn't be saved. {why}",
     "reading": "Reading this folder's instructions…",
+    "conflict": {
+      "changed": "{name} changed on disk.",
+      "changed_body": "Reload shows it and drops your edits. Keep mine saves your text over it.",
+      "deleted": "{name} was deleted on disk.",
+      "deleted_body": "Reload drops your edits. Keep mine makes it again with your text when you save.",
+      "keep_mine": "Keep mine"
+    },
     "unread": "{name} couldn't be read. {why}",
     "row": {
       "label": "Instructions",
