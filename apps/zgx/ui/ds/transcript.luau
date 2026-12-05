@@ -1404,8 +1404,17 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			return made(b, brow)
 		end
 		local limit = if view and view.threads then view.threads.limit else nil
+		local plan = if view then view.plan_lookup else nil
 		local gone = ui.computed(function(): boolean
-			return Mentions.folded(brow:get().tools or {}, folds, limit)
+			local tools = brow:get().tools or {}
+			if plan and plan() ~= nil then
+				for _, t in tools do
+					if t.kind == "delegate" then
+						return false
+					end
+				end
+			end
+			return Mentions.folded(tools, folds, limit)
 		end)
 		local tucked = ui.use_state(gone:peek())
 		local waiting: (() -> ())? = nil

@@ -1763,11 +1763,15 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 		end,
 		open_beside = function(id: string)
 			local splits = require("@app/screens/shell/split") :: any
+			local Roster = require("@app/screens/chat/roster") :: any
 			local focused = splits.focused:peek()
-			if focused and focused ~= id and splits.can_take(id) then
+			if Roster.is_thread(lanes.child_row(id)) and focused and focused ~= id and splits.can_take(id) then
 				splits.drop(id, focused, "right", true)
-			else
-				lanes.open_thread(id)
+				return
+			end
+			local h = home()
+			if h then
+				lanes.open_child(h, id)
 			end
 		end,
 		limit_op = function(id: string, op: string)
