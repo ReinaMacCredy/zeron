@@ -78,6 +78,19 @@ test("instructions lines: odd files read and write back byte for byte", function
 		"- a bullet that wraps\n  onto a second line\n  and a third\n- next\n",
 		"A paragraph\nof two lines.\n",
 		"#notaheading\n####### seven\n- \n",
+		"> one\n> two\n",
+		"- a\n\n      code\n",
+		"- a\n  ```sh\n  x\n  ```\n",
+		"## T ##\n",
+		"<!-- a\n\nb -->\n",
+		"   \n- a\n  \n",
+		"- héllo 日本\n",
+		"para\n@AGENTS.md\nmore\n",
+		"a\rb\n",
+		"- top\n  - sub\n    ```bash\n    cargo build\n    ```\n- next\n",
+		"10. ten\n    ```\n    code\n    ```\n",
+		"a | b\n--- | ---\n1 | 2\n",
+		"Intro words\na | b\n-|-\n",
 	}
 	for _, text in cases do
 		expect(round(text)).to_be(text)
@@ -92,6 +105,13 @@ test("instructions lines: locked blocks, headings, bullets and paragraphs are to
 	expect(item(doc, "Nested.").depth).to_be(1)
 	expect(item(doc, "Plain words more words.").kind).to_be("para")
 	expect(Lines.editable(doc.items[9])).to_be(false)
+	local nested = Lines.parse("- top\n  - sub\n    ```bash\n    cargo build\n    ```\n- next\n")
+	expect(kinds(nested)).to_be("bullet,bullet,locked,bullet")
+	Lines.set_text(nested, nested.items[2].key, "sub!")
+	expect(Lines.serialize(nested)).to_be("- top\n  - sub!\n    ```bash\n    cargo build\n    ```\n- next\n")
+	expect(kinds(Lines.parse("10. ten\n    ```\n    code\n\n    more\n    ```\n- after\n"))).to_be("bullet,locked,bullet")
+	expect(kinds(Lines.parse("a | b\n--- | ---\n1 | 2\n\nwords\n"))).to_be("locked,blank,para")
+	expect(kinds(Lines.parse("Intro words\na | b\n:-|-:\n"))).to_be("para,locked")
 end)
 
 test("instructions lines: an edit rewrites only its item, as one line, keeping its marker", function()
@@ -138,6 +158,14 @@ test("instructions lines: an added line goes after the last line that isn't blan
 	Lines.add(empty, "first")
 	expect(Lines.serialize(empty)).to_be("- first\n")
 	expect(Lines.add(empty, "  \n ")).to_be_nil()
+	local open = Lines.parse("- a\n  ```sh\nunclosed\n")
+	Lines.add(open, "c")
+	local closed = Lines.serialize(open)
+	expect(closed).to_be("- a\n  ```sh\nunclosed\n  ```\n- c\n")
+	expect(kinds(Lines.parse(closed))).to_be("bullet,locked,bullet")
+	local bare = Lines.parse("```\nno end")
+	Lines.add(bare, "c")
+	expect(Lines.serialize(bare)).to_be("```\nno end\n```\n- c")
 end)
 
 test("instructions lines: keys stay with their items through edits, removals and additions", function()

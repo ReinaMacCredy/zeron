@@ -12,6 +12,7 @@ export type Item = {
 	eol: string,
 	depth: number,
 	edited: boolean,
+	close: string?,
 }
 export type Doc = { items: { Item }, eol: string, next: number, prefix: string }
 
@@ -41,12 +42,15 @@ local function blank(s: string): boolean
 	return string.find(s, "^%s*$") ~= nil
 end
 
-local function fence(s: string): (string?, number?)
-	local mark = string.match(s, "^ ? ? ?(```+)") or string.match(s, "^ ? ? ?(~~~+)")
+local function fence(s: string): (string?, number?, string?)
+	local indent, mark = string.match(s, "^([ \t]*)(```+)")
 	if not mark then
-		return nil, nil
+		indent, mark = string.match(s, "^([ \t]*)(~~~+)")
 	end
-	return string.sub(mark, 1, 1), #mark
+	if not mark then
+		return nil, nil, nil
+	end
+	return string.sub(mark, 1, 1), #mark, indent
 end
 
 local function bullet(s: string): (string?, string?)
@@ -71,6 +75,23 @@ end
 
 local function table_row(s: string): boolean
 	return string.find(s, "^ ? ? ?|") ~= nil
+end
+
+local function delimiter_row(s: string): boolean
+	if not string.find(s, "|", 1, true) then
+		return false
+	end
+	local inner = string.gsub(string.gsub(s, "^[ \t]*|", ""), "|[ \t]*$", "")
+	for cell in string.gmatch(inner .. "|", "([^|]*)|") do
+		if not string.find(cell, "^[ \t]*:?%-+:?[ \t]*$") then
+			return false
+		end
+	end
+	return true
+end
+
+local function table_head(s: string, next_line: string?): boolean
+	return next_line ~= nil and string.find(s, "|", 1, true) ~= nil and delimiter_row(next_line)
 end
 
 local function html(s: string): boolean
@@ -150,18 +171,21 @@ function M.parse(text: string, prefix: string?): Doc
 	end
 	while i <= n do
 		local s = lines[i].body
-		local mark, len = fence(s)
+		local mark, len, indent = fence(s)
 		if mark then
 			local j = i + 1
 			while j <= n do
-				local m2, l2 = fence(lines[j].body)
-				if m2 == mark and (l2 :: number) >= (len :: number) and blank((string.gsub(lines[j].body, "^%s*[`~]+", ""))) then
+				local m2, l2, i2 = fence(lines[j].body)
+				if m2 == mark and (l2 :: number) >= (len :: number) and width(i2 :: string) <= width(indent :: string) + 3 and blank((string.gsub(lines[j].body, "^%s*[`~]+", ""))) then
 					break
 				end
 				j += 1
 			end
 			local to = math.min(j, n)
 			add("locked", i, to)
+			if j > n then
+				doc.items[#doc.items].close = (indent :: string) .. string.rep(mark, len :: number)
+			end
 			i = to + 1
 		elseif blank(s) then
 			add("blank", i, i)
@@ -169,6 +193,13 @@ function M.parse(text: string, prefix: string?): Doc
 		elseif import(s) then
 			add("import", i, i, { text = trim(string.sub(s, 2)) })
 			i += 1
+		elseif table_head(s, if i < n then lines[i + 1].body else nil) then
+			local j = i + 1
+			while j + 1 <= n and not blank(lines[j + 1].body) and string.find(lines[j + 1].body, "|", 1, true) do
+				j += 1
+			end
+			add("locked", i, j)
+			i = j + 1
 		elseif table_row(s) then
 			local j = i
 			while j + 1 <= n and table_row(lines[j + 1].body) do
@@ -221,7 +252,7 @@ function M.parse(text: string, prefix: string?): Doc
 					local next_line = lines[j + 1].body
 					if underline(next_line) then
 						setext = true
-					elseif starts_block(next_line) then
+					elseif starts_block(next_line) or table_head(next_line, lines[j + 2] and lines[j + 2].body) then
 						break
 					end
 					table.insert(parts, trim(next_line))
@@ -306,7 +337,8 @@ function M.add(doc: Doc, text: string): Item?
 		depth = 0,
 		edited = true,
 	}
-	it.raw = (if lead then doc.eol else "") .. it.prefix .. line .. it.eol
+	local closer = if before and before.close then before.close .. doc.eol else ""
+	it.raw = (if lead then doc.eol else "") .. closer .. it.prefix .. line .. it.eol
 	doc.next += 1
 	table.insert(doc.items, at + 1, it)
 	return it
