@@ -90,16 +90,18 @@ fn resolved(path: &Path) -> Option<PathBuf> {
 }
 
 fn own(place: &Place<'_>) -> bool {
-    let (Some(folder), Some(config)) = (
+    let (Some(folder), Some(projects)) = (
         resolved(Path::new(place.folder)),
-        place.config.and_then(|c| resolved(Path::new(c))),
+        place
+            .config
+            .and_then(|c| resolved(&Path::new(c).join("projects"))),
     ) else {
         return false;
     };
     let project = folder.parent();
     folder.file_name() == Some("memory".as_ref())
         && project.and_then(Path::file_name).is_some()
-        && project.and_then(Path::parent) == Some(config.join("projects").as_path())
+        && project.and_then(Path::parent) == Some(projects.as_path())
 }
 
 fn changeable(place: &Place<'_>) -> Result<(), String> {
@@ -264,31 +266,49 @@ pub(crate) fn delete(
             rewritten = Some((old, kept));
         }
     }
-    let restore = || {
-        if let Some((old, kept)) = &rewritten
-            && let Ok(Current::File(now, _)) = current(&index)
-        {
-            let _ = replace(&dir, &index, &now, &hash_bytes(kept), old);
+    let restored = || match &rewritten {
+        Some((old, kept)) => put_back(&dir, &index, old, kept),
+        None => true,
+    };
+    let kept = |status: ClaudeMemoryStatus, found: Option<&Current>| {
+        let unlisted = !restored();
+        let mut out = outcome(status, Some(note(place, name, &index_titles(&dir), found)));
+        out.unlisted = unlisted;
+        out
+    };
+    let unlisted = |error: String| {
+        if restored() {
+            error
+        } else {
+            format!("{error} {name} was kept, and it is no longer listed in {INDEX}.")
         }
     };
     match unchanged(&path, meta, expected) {
         Ok(None) => {}
         Ok(Some(Current::Missing)) => return Ok(outcome(ClaudeMemoryStatus::Deleted, None)),
-        Ok(Some(found)) => {
-            restore();
-            return Ok(outcome(
-                ClaudeMemoryStatus::Changed,
-                Some(note(place, name, &index_titles(&dir), Some(&found))),
-            ));
-        }
-        Err(error) => {
-            restore();
-            return Err(error);
-        }
+        Ok(Some(found)) => return Ok(kept(ClaudeMemoryStatus::Changed, Some(&found))),
+        Err(error) => return Err(unlisted(error)),
     }
-    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+    if let Err(error) = std::fs::remove_file(&path) {
+        let out = kept(ClaudeMemoryStatus::Kept, current(&path).ok().as_ref());
+        return if out.unlisted {
+            Ok(out)
+        } else {
+            Err(format!("{name} wasn't deleted: {error}"))
+        };
+    }
     sync_parent_directory(&dir);
     Ok(outcome(ClaudeMemoryStatus::Deleted, None))
+}
+
+fn put_back(dir: &Path, index: &Path, old: &[u8], kept: &[u8]) -> bool {
+    match current(index) {
+        Ok(Current::File(_, bytes)) if bytes == old => true,
+        Ok(Current::File(now, _)) => {
+            replace(dir, index, &now, &hash_bytes(kept), old).unwrap_or(false)
+        }
+        _ => false,
+    }
 }
 
 fn unchanged(
@@ -308,7 +328,11 @@ fn unchanged(
 }
 
 fn outcome(status: ClaudeMemoryStatus, note: Option<ClaudeMemoryNote>) -> ClaudeMemoryOutcome {
-    ClaudeMemoryOutcome { status, note }
+    ClaudeMemoryOutcome {
+        status,
+        note,
+        unlisted: false,
+    }
 }
 
 fn dir_of(folder: &str) -> Result<Option<PathBuf>, String> {
@@ -444,7 +468,14 @@ fn split(text: &str) -> (&str, &str, &str) {
 
 fn compose(text: &str, body: &str) -> String {
     let (head, _, tail) = split(text);
-    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let rest = &text[head.len()..];
+    let evidence = if rest.contains('\n') { rest } else { head };
+    let crlf = evidence.matches("\r\n").count();
+    let newline = if crlf > 0 && crlf * 2 >= evidence.matches('\n').count() {
+        "\r\n"
+    } else {
+        "\n"
+    };
     let body = body
         .trim_end_matches(['\r', '\n'])
         .replace("\r\n", "\n")
@@ -731,6 +762,19 @@ mod tests {
                 home: None,
             };
             assert!(list(&through_link).unwrap().own);
+            let moved = dir.join("big-disk").join("projects");
+            std::fs::create_dir_all(moved.join("-w").join("memory")).unwrap();
+            let real = dir.join("real-config");
+            std::fs::create_dir(&real).unwrap();
+            std::os::unix::fs::symlink(&moved, real.join("projects")).unwrap();
+            let real_config = real.display().to_string();
+            let linked_projects = format!("{real_config}/projects/-w/memory/");
+            let projects_link = Place {
+                folder: &linked_projects,
+                config: Some(&real_config),
+                home: None,
+            };
+            assert!(list(&projects_link).unwrap().own);
         }
     }
 
@@ -807,6 +851,21 @@ mod tests {
                 .unwrap()
                 .hash
                 .is_some()
+        );
+
+        let mixed = memory.join("mixed.md");
+        std::fs::write(&mixed, "---\r\ndescription: d\r\n---\r\none\ntwo\n").unwrap();
+        write(&folder, "mixed.md", "one\r\ntwo\r\nthree", &hash_of(&mixed)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&mixed).unwrap(),
+            "---\r\ndescription: d\r\n---\r\none\ntwo\nthree\n"
+        );
+        let empty = memory.join("empty.md");
+        std::fs::write(&empty, "---\r\ndescription: d\r\n---\r\n").unwrap();
+        write(&folder, "empty.md", "one\ntwo", &hash_of(&empty)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&empty).unwrap(),
+            "---\r\ndescription: d\r\n---\r\none\r\ntwo"
         );
 
         std::fs::write(memory.join("bare.md"), "No frontmatter.\n\n").unwrap();
@@ -914,6 +973,40 @@ mod tests {
             "{refused}"
         );
         assert!(memory.join("product-images.md").exists());
+        std::fs::write(memory.join(INDEX), &index_now).unwrap();
+        let old = b"- [Images](product-images.md)\n- [Other](other.md)\n".to_vec();
+        let kept = b"- [Other](other.md)\n".to_vec();
+        std::fs::write(memory.join(INDEX), &kept).unwrap();
+        assert!(put_back(memory, &memory.join(INDEX), &old, &kept));
+        assert_eq!(std::fs::read(memory.join(INDEX)).unwrap(), old);
+        assert!(put_back(memory, &memory.join(INDEX), &old, &kept));
+        std::fs::write(memory.join(INDEX), "- [Newer](newer.md)\n").unwrap();
+        assert!(!put_back(memory, &memory.join(INDEX), &old, &kept));
+        assert_eq!(
+            std::fs::read_to_string(memory.join(INDEX)).unwrap(),
+            "- [Newer](newer.md)\n"
+        );
+        #[cfg(target_os = "macos")]
+        {
+            std::fs::write(memory.join(INDEX), &old).unwrap();
+            let pinned = memory.join("product-images.md");
+            let flag = |on: &str| {
+                assert!(
+                    std::process::Command::new("chflags")
+                        .arg(on)
+                        .arg(&pinned)
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+            };
+            flag("uchg");
+            let refused = delete(&folder, "product-images.md", &images);
+            flag("nouchg");
+            assert!(refused.unwrap_err().contains("wasn't deleted"));
+            assert!(pinned.exists());
+            assert_eq!(std::fs::read(memory.join(INDEX)).unwrap(), old);
+        }
         #[cfg(unix)]
         {
             std::fs::write(f.dir.path().join("index.md"), &index_now).unwrap();

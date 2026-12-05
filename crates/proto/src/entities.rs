@@ -2161,6 +2161,7 @@ pub enum ClaudeMemoryStatus {
     Deleted,
     Changed,
     Missing,
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2169,6 +2170,8 @@ pub struct ClaudeMemoryOutcome {
     pub status: ClaudeMemoryStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<ClaudeMemoryNote>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unlisted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
