@@ -1259,31 +1259,51 @@ local settings_waiting: { () -> () } = {}
 local function settings_hash(text: string?): string?
 	return if text then `h{#text}:{text}` else nil
 end
-local function settings_answer(value: any): any
+local settings_reads_fail = ui.state("fixture_settings_reads_fail", false)
+local function settings_answer(value: any, failure: string?): any
 	return {
-		after = function(_self: any, ok: (any) -> (), _err: any)
-			if settings_held:peek() then
-				table.insert(settings_waiting, function()
+		after = function(_self: any, ok: (any) -> (), err: (any) -> ())
+			local function land()
+				if failure then
+					err(failure)
+				else
 					ok(value)
-				end)
+				end
+			end
+			if settings_held:peek() then
+				table.insert(settings_waiting, land)
 			else
-				ok(value)
+				land()
 			end
 		end,
 	}
 end
 config_stub.settings_read = function(): any
 	note(`settings_read:{settings_on}`)
+	if settings_reads_fail:peek() then
+		return settings_answer(nil, "engine timed out")
+	end
 	local text = settings_disk:peek()[settings_on]
+	if text and string.sub(text, 1, 3) == "\xEF\xBB\xBF" then
+		return settings_answer({ status = "unreadable", path = SETTINGS_PATH, reason = "settings.json starts with a byte-order mark, which JSON doesn't allow; remove it in another editor to edit the file here." })
+	end
 	local shown = if text then string.gsub(text, "\r\n", "\n") else nil
+	if shown and string.find(shown, "\r", 1, true) then
+		return settings_answer({ status = "unreadable", path = SETTINGS_PATH, reason = "settings.json mixes line endings, so it can't be edited here." })
+	end
 	return settings_answer({ status = if text then "read" else "missing", path = SETTINGS_PATH, text = shown, hash = settings_hash(text) })
 end
 config_stub.settings_write = function(args: any): any
 	note(`settings_write:{settings_on}`)
+	local ok = pcall(ui.json.decode, args.text)
+	if not ok or string.match(args.text, "^%s*(.)") ~= "{" then
+		return settings_answer(nil, "Nothing was saved: settings.json must be a JSON object.")
+	end
 	local disk = table.clone(settings_disk:peek())
 	local now = disk[settings_on]
 	if settings_hash(now) ~= args.hash then
-		return settings_answer({ status = "changed", path = SETTINGS_PATH, text = now, hash = settings_hash(now) })
+		local shown = if now then string.gsub(now, "\r\n", "\n") else nil
+		return settings_answer({ status = "changed", path = SETTINGS_PATH, text = shown, hash = settings_hash(now) })
 	end
 	local bytes = if now and string.find(now, "\r\n", 1, true) and not string.find(args.text, "\r", 1, true) then string.gsub(args.text, "\n", "\r\n") else args.text
 	disk[settings_on] = bytes
@@ -1300,12 +1320,42 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "settings_changed_to_45",
+	title = "The terminal sets this Mac's cleanupPeriodDays to 45",
+	run = function()
+		local disk = table.clone(settings_disk:peek())
+		disk.mac = "{\n  \"cleanupPeriodDays\": 45\n}\n"
+		settings_disk:set(disk)
+	end,
+}
+ui.command {
 	id = "settings_crlf_on_disk",
 	title = "This Mac's settings.json has CRLF line ends and no final newline",
 	run = function()
 		local disk = table.clone(settings_disk:peek())
 		disk.mac = "{\r\n  \"cleanupPeriodDays\": 30\r\n}"
 		settings_disk:set(disk)
+	end,
+}
+for _, fail in { true, false } do
+	ui.command {
+		id = if fail then "settings_reads_fail" else "settings_reads_work",
+		title = if fail then "settings.json reads fail" else "settings.json reads work again",
+		run = function()
+			settings_reads_fail:set(fail)
+		end,
+	}
+end
+ui.command {
+	id = "settings_release_reversed",
+	title = "settings.json replies land, newest first",
+	run = function()
+		settings_held:set(false)
+		local waiting = settings_waiting
+		settings_waiting = {}
+		for i = #waiting, 1, -1 do
+			waiting[i]()
+		end
 	end,
 }
 ui.command {

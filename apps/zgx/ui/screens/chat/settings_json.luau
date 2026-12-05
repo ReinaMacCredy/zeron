@@ -19,7 +19,7 @@ export type File = {
 	keep: { hash: string? }?,
 	error: string?,
 }
-export type Target = { id: string, device: string, remote: boolean }
+export type Target = { id: string, device: string, remote: boolean, claude: boolean }
 
 M.host = nil :: any
 M.view = nil :: any
@@ -42,6 +42,9 @@ do
 end
 
 local current = {}
+local forcing = false
+local seq = 0
+local sent: { [string]: number } = {}
 
 local function g(n: number): any
 	return ui.raw(n, "gpui's /config panel")
@@ -81,29 +84,38 @@ local function update(k: string, fn: (File) -> ())
 	M.files:set_key({ k }, f)
 end
 
-function M.set_target(args: { chat: string?, device: string?, space: string? })
+function M.set_target(args: { chat: string?, device: string?, space: string?, claude: boolean? })
 	local here = (sessions.now:peek() :: any).here
-	local device = args.device or here or "here"
+	local remote = args.device ~= nil and args.device ~= here
+	local device = if remote then args.device :: string else "here"
 	local whom = if args.chat then `chat:{args.chat}` elseif args.space then `space:{args.space}` else "home"
 	local id = `{device}|{whom}`
-	M.fresh:set(false)
+	local claude = args.claude == true
 	local now = M.target:peek()
-	if now and now.id == id then
-		return
-	end
 	current = {}
+	forcing = false
 	ui.batch(function()
-		M.target:set({ id = id, device = device, remote = args.device ~= nil and args.device ~= here })
+		M.fresh:set(false)
+		M.read_error:set(nil)
+		if now and now.id == id then
+			if now.claude ~= claude then
+				M.target:set({ id = id, device = device, remote = remote, claude = claude })
+			end
+			return
+		end
+		M.target:set({ id = id, device = device, remote = remote, claude = claude })
 		M.key:set(nil)
 		M.text:set("")
-		M.read_error:set(nil)
 	end)
 end
 
-local function land(t: Target, r: any, force: boolean)
+local function land(t: Target, r: any, force: boolean, n: number)
 	local k = `{t.device}|{r.path}`
 	local f = M.files:peek()[k]
-	local clean = f == nil or M.text_of(k) == f.loaded
+	local now = M.text_of(k)
+	local clean = f == nil or now == f.loaded
+	local old = (sent[k] or 0) > n
+	local body: string? = if r.status == "read" then r.text or "" elseif r.status == "missing" then "" else nil
 	ui.batch(function()
 		update(k, function(file: File)
 			file.path = r.path
@@ -112,19 +124,25 @@ local function land(t: Target, r: any, force: boolean)
 				return
 			end
 			file.unreadable = nil
+			if old or body == nil then
+				return
+			end
+			local disk: string = body :: string
 			if clean or force then
-				local text = if r.status == "read" then r.text or "" else ""
-				file.loaded, file.text, file.hash = text, text, if r.status == "read" then r.hash else nil
-				file.conflict, file.keep, file.error = nil, nil, nil
-				if force then
+				if force or disk ~= file.loaded or r.hash ~= file.hash then
 					file.saved = nil
 				end
+				file.loaded, file.text, file.hash = disk, disk, r.hash
+				file.conflict, file.keep, file.error = nil, nil, nil
+			elseif disk == now then
+				file.loaded, file.hash = disk, r.hash
+				file.conflict, file.keep = nil, nil
 			end
 		end)
 		M.where:set_key({ t.id }, k)
 		M.read_error:set(nil)
 		M.fresh:set(true)
-		if M.key:peek() ~= k or clean or force then
+		if M.key:peek() ~= k or ((clean or force) and not old) then
 			M.key:set(k)
 			M.text:set(M.files:peek()[k].text)
 		end
@@ -133,25 +151,24 @@ end
 
 local function fetch(force: boolean)
 	local t = M.target:peek()
-	if not t or not M.host then
+	if not t or not t.claude or not M.host then
 		return
 	end
+	seq += 1
+	local n = seq
 	local mine = {}
 	current = mine
+	forcing = forcing or force
+	local forced = forcing
+	M.read_error:set(nil)
 	M.host.settings_read():after(function(r: any)
 		if mine == current then
-			land(t, r, force)
+			forcing = false
+			land(t, r, forced, n)
 		end
 	end, function(err: any)
-		if mine ~= current then
-			return
-		end
-		local k = M.key:peek()
-		if k then
-			update(k, function(f: File)
-				f.error = message(err)
-			end)
-		else
+		if mine == current then
+			forcing = false
 			M.read_error:set(message(err))
 		end
 	end)
@@ -171,13 +188,13 @@ function M.reload()
 	fetch(true)
 end
 
-function M.can_save(): boolean
+local function allowed(conflict_too: boolean): boolean
 	if not M.fresh:get() then
 		return false
 	end
 	local k = M.key:peek()
 	local f = if k then M.files:get()[k] else nil
-	if not k or not f or f.saving or f.unreadable or f.conflict then
+	if not k or not f or f.saving or f.unreadable or (conflict_too and f.conflict) then
 		return false
 	end
 	local text = M.text:get()
@@ -187,17 +204,21 @@ function M.can_save(): boolean
 	return not (M.view and (M.view:get() or {}).writing)
 end
 
+function M.can_save(): boolean
+	return allowed(true)
+end
+
 local function write(k: string, hash: string?)
 	local text = M.text_of(k)
-	current = {}
+	seq += 1
+	sent[k] = seq
 	update(k, function(f: File)
 		f.saving, f.error = true, nil
 	end)
 	M.host.settings_write({ text = text, hash = hash }):after(function(r: any)
-		current = {}
 		update(k, function(f: File)
 			f.saving = nil
-			if r.status == "written" then
+			if r.status == "written" or (r.status == "changed" and r.text == text) then
 				f.loaded, f.hash, f.conflict, f.keep = text, r.hash, nil, nil
 				f.saved = M.text_of(k) == text
 			elseif r.status == "changed" then
@@ -226,14 +247,14 @@ end
 function M.keep_mine()
 	local k = M.key:peek()
 	local f = if k then M.files:peek()[k] else nil
-	if not k or not f or not f.conflict or f.saving then
+	if not k or not f or not f.conflict or not allowed(false) or not M.host then
 		return
 	end
 	local hash = f.conflict.hash
 	update(k, function(file: File)
 		file.conflict, file.keep = nil, { hash = hash }
 	end)
-	M.save()
+	write(k, hash)
 end
 
 function M.discard()
@@ -291,6 +312,12 @@ local function status(): (string, boolean)
 	if f.error then
 		return f.error, true
 	end
+	local failed = M.read_error:get()
+	if failed then
+		return ui.t("chat.config_panel.settings_json.read_failed", { error = failed }):get(), true
+	elseif not M.fresh:get() then
+		return ui.t("chat.config_panel.settings_json.reading"):get(), false
+	end
 	if text == f.loaded then
 		if f.saved then
 			return ui.t("chat.config_panel.settings_json.saved"):get(), false
@@ -327,7 +354,7 @@ local function line(id: string, text: () -> string, retry: (() -> ())?): Node
 end
 
 function M.Pane(props: { on_leave: () -> (), selected: () -> boolean }): Node
-	if props.selected() and M.key:peek() == nil then
+	if props.selected() and not M.fresh:peek() then
 		ui.after(0, M.read)
 	end
 	ui.effect(function()
@@ -454,6 +481,19 @@ function M.Pane(props: { on_leave: () -> (), selected: () -> boolean }): Node
 					end,
 					wrap = true,
 				},
+				ui.show(function(): boolean
+					return M.read_error:get() ~= nil or not M.fresh:get()
+				end, function(): Node
+					return Button {
+						id = "claude-settings-again",
+						size = "sm",
+						tone = "secondary",
+						on_click = function()
+							M.read()
+						end,
+						ui.t("common.try_again"),
+					}
+				end),
 				ui.show(function(): boolean
 					local f = file()
 					return f ~= nil and M.text:get() ~= f.loaded
