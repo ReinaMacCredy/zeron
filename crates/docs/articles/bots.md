@@ -62,9 +62,10 @@ Zeron tells a Bot to run a job by its shape, and to say in one line which shape 
 
 - **One connected job.** The Bot does it itself, in its own chat: a fix, a change in one area, research or an audit of one thing, and parts that share files or build on each other. While it works that chat is busy, so a message you send it waits in the queue or steers the turn.
 - **Parts that touch different files and need nothing from each other.** One child chat per part, each told which paths are its own, run like a [Mission](zeron://docs/mission): the Bot writes a plan first, runs each part as a step on its own thread, checks each result and marks the step done, so the plan shows what is left. When a few quick edits finish all of it, the Bot does them itself instead.
-- **The best result a command can score**, such as the fastest version measured by tests, an eval or a benchmark, or a failure earlier tries did not fix. Three children do the same job at once, each in its own [worktree](zeron://docs/delegation); the Bot runs the command on each, keeps the best and merges its branch into its folder.
 - **A design you ask for and will build on, with nothing to check it against**, such as an architecture or a visual design. Three children on different models propose one answer each, three fresh children rank the proposals without knowing who wrote which, and the Bot merges the best ideas into the winner.
 - **A job you name a model for**, however small, and any job you tell it to hand over, goes to a child. A job you tell it to do itself, it does itself.
+
+When a command scores the job, such as tests, an eval or a benchmark, the Bot tries it itself first. If its second version still fails the command, or misses the target you set, three children do the same job at once, each in its own [worktree](zeron://docs/delegation); the Bot runs the command on each, keeps the best and merges its branch into its folder in place of its own attempt.
 
 After a change that is more than a small fix and that no test proves, a fresh child on another agent reads the result, changes nothing, and checks it against what you asked. After a large change, one across several areas or some hundreds of lines, four fresh children review it at once, each with one job: correctness, security, edge cases, simplicity. The Bot fixes what they find and runs at most one more round.
 
