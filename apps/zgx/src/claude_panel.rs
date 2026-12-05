@@ -55,6 +55,24 @@ pub fn install(host: &ScriptHost) {
     host.function("claude_panel.rows", move |args| h.rows_value(&args));
     let h = me.clone();
     host.function("claude_panel.status", move |args| h.status_value(&args));
+    let h = me.clone();
+    host.async_action("claude_panel.settings_read", move |_| {
+        settings(h.clone(), json!({ "action": "read" }))
+    });
+    let h = me.clone();
+    host.async_action("claude_panel.settings_write", move |args| {
+        let allowed = crate::plugins::preview::refuse("claude_panel.settings_write");
+        let mut request =
+            json!({ "action": "write", "text": args.field("text").map(text).unwrap_or_default() });
+        if let Some(hash) = args.field("hash").map(text).filter(|h| !h.is_empty()) {
+            request["expectedHash"] = json!(hash);
+        }
+        let h = h.clone();
+        async move {
+            allowed?;
+            settings(h, request).await
+        }
+    });
     let h = me;
     host.function("claude_panel.set", move |args| {
         if crate::plugins::preview::refuse("claude_panel.set").is_err() {
@@ -67,6 +85,29 @@ pub fn install(host: &ScriptHost) {
 async fn call_as<T: DeserializeOwned>(method: &str, params: Json) -> Result<T, String> {
     let answer = engine::get().call(method, params).await?;
     serde_json::from_value(answer).map_err(|e| e.to_string())
+}
+
+async fn settings(host: Rc<Host>, mut request: Json) -> Result<Value, String> {
+    let (generation, params) = {
+        let p = host.panel.borrow();
+        (p.generation, p.params.clone())
+    };
+    for key in ["chatId", "spaceId", "targetDeviceId"] {
+        if let Some(value) = params.get(key) {
+            request[key] = value.clone();
+        }
+    }
+    let reply = engine::get().call("ClaudeSettings", request).await?;
+    if reply["status"] == "written" && host.current(generation) {
+        engine::get().spawn(async move {
+            let snapshot = call_as::<ClaudeConfigSnapshot>("ReadClaudeConfig", params).await;
+            if host.current(generation) {
+                host.panel.borrow_mut().state.snapshot_arrived(snapshot);
+                host.publish();
+            }
+        });
+    }
+    Ok(json_value(&reply))
 }
 
 fn load_state<T>(load: &Load<T>) -> (&'static str, Option<&str>) {

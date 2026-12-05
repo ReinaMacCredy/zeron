@@ -107,6 +107,7 @@ pub const BLOCKED: &[&str] = &[
     // (A /config write runs Claude Code and rewrites its settings file.)
     "claude_panel.set",
     "claude_panel.close",
+    "claude_panel.settings_write",
     "chat.set_work_tree",
     "chat.queue_edit",
     "chat.queue_finish",
