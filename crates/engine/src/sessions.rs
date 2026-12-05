@@ -1001,7 +1001,7 @@ struct Inner {
     /// newer than the chat's last `SessionStarted`; the run that applies it
     /// retires both through its own `SessionStarted`.
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
-    memory_folders: Mutex<HashMap<String, Option<String>>>,
+    memory_folders: Mutex<HashMap<String, (String, Option<String>)>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
     /// Chats with a compaction in flight — one per chat, and the reservation
@@ -2469,30 +2469,22 @@ impl SessionsEngine {
         Ok((replay, rx))
     }
 
-    pub fn claude_memory_folder(&self, chat_id: &str) -> Option<String> {
+    pub fn claude_memory_folder(&self, chat_id: &str) -> Option<(String, Option<String>)> {
         if let Some(known) = lock(&self.inner.memory_folders).get(chat_id) {
-            return known.clone();
+            return Some(known.clone());
         }
-        let mut folder = None;
         for item in self.inner.journal.events_rev(chat_id).ok()? {
-            match item {
-                Ok((_, AgentEvent::MemoryFolder { path })) => {
-                    folder = path;
-                    break;
+            match item.ok()? {
+                (_, AgentEvent::MemoryFolder { path, config }) => {
+                    let found = (path?, config);
+                    lock(&self.inner.memory_folders).insert(chat_id.to_string(), found.clone());
+                    return Some(found);
                 }
-                Ok((_, AgentEvent::SessionStarted { harness, .. }))
-                    if harness != HarnessId::ClaudeCode =>
-                {
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) => return None,
+                (_, AgentEvent::SessionStarted { .. }) => return None,
+                _ => {}
             }
         }
-        lock(&self.inner.memory_folders)
-            .entry(chat_id.to_string())
-            .or_insert(folder)
-            .clone()
+        None
     }
 
     /// The full diff a tool result carried, read back from this host's run
@@ -10761,15 +10753,18 @@ async fn drive_run(
         // push the quiesce watchdog's window out.
         inner.touch_session(&chat_id);
         last_stream_activity = tokio::time::Instant::now();
-        if let AgentEvent::MemoryFolder { path } = &event {
-            lock(&inner.memory_folders).insert(chat_id.to_string(), path.clone());
+        if let AgentEvent::MemoryFolder { path, config } = &event {
+            let mut folders = lock(&inner.memory_folders);
+            match path {
+                Some(path) => folders.insert(chat_id.to_string(), (path.clone(), config.clone())),
+                None => folders.remove(&chat_id[..]),
+            };
+            drop(folders);
             inner.publish(&chat_id, &event);
             continue;
         }
-        if let AgentEvent::SessionStarted { harness, .. } = &event
-            && *harness != HarnessId::ClaudeCode
-        {
-            lock(&inner.memory_folders).insert(chat_id.to_string(), None);
+        if matches!(event, AgentEvent::SessionStarted { .. }) {
+            lock(&inner.memory_folders).remove(&chat_id[..]);
         }
         if let AgentEvent::BackgroundTasks { tasks } = &event {
             let was_busy = std::mem::replace(&mut background_busy, !tasks.is_empty());
@@ -12406,27 +12401,50 @@ mod tests {
         };
         let folder = |path: Option<&str>| AgentEvent::MemoryFolder {
             path: path.map(str::to_owned),
+            config: Some("/home/u/.claude".into()),
         };
-        for event in [
-            started(HarnessId::ClaudeCode),
-            folder(Some("/home/u/.claude/projects/-w/memory/")),
-            AgentEvent::TextDelta { text: "hi".into() },
-            started(HarnessId::ClaudeCode),
-            AgentEvent::TextDelta {
-                text: "again".into(),
-            },
-        ] {
-            journal.append("claude", &event).unwrap();
-        }
-        for event in [
-            started(HarnessId::ClaudeCode),
-            folder(Some("/home/u/.claude/projects/-w/memory/")),
-            started(HarnessId::Codex),
-        ] {
-            journal.append("switched", &event).unwrap();
-        }
-        for event in [started(HarnessId::ClaudeCode), folder(None)] {
-            journal.append("off", &event).unwrap();
+        let memory = "/home/u/.claude/projects/-w/memory/";
+        let cases: [(&str, Vec<AgentEvent>); 4] = [
+            (
+                "claude",
+                vec![
+                    started(HarnessId::ClaudeCode),
+                    folder(Some("/old/memory/")),
+                    started(HarnessId::ClaudeCode),
+                    folder(Some(memory)),
+                    AgentEvent::TextDelta { text: "hi".into() },
+                ],
+            ),
+            (
+                "switched",
+                vec![
+                    started(HarnessId::ClaudeCode),
+                    folder(Some(memory)),
+                    started(HarnessId::Codex),
+                ],
+            ),
+            (
+                "turned-off",
+                vec![
+                    started(HarnessId::ClaudeCode),
+                    folder(Some(memory)),
+                    started(HarnessId::ClaudeCode),
+                    folder(None),
+                ],
+            ),
+            (
+                "older-cli",
+                vec![
+                    started(HarnessId::ClaudeCode),
+                    folder(Some(memory)),
+                    started(HarnessId::ClaudeCode),
+                ],
+            ),
+        ];
+        for (chat, events) in &cases {
+            for event in events {
+                journal.append(chat, event).unwrap();
+            }
         }
         let sessions = SessionsEngine::new(
             "host".into(),
@@ -12434,12 +12452,13 @@ mod tests {
             Arc::new(HarnessRegistry::new()),
         );
         assert_eq!(
-            sessions.claude_memory_folder("claude").as_deref(),
-            Some("/home/u/.claude/projects/-w/memory/")
+            sessions.claude_memory_folder("claude"),
+            Some((memory.to_string(), Some("/home/u/.claude".to_string())))
         );
-        assert_eq!(sessions.claude_memory_folder("switched"), None);
-        assert_eq!(sessions.claude_memory_folder("off"), None);
-        assert_eq!(sessions.claude_memory_folder("never-ran"), None);
+        for chat in ["switched", "turned-off", "older-cli", "never-ran"] {
+            assert_eq!(sessions.claude_memory_folder(chat), None, "{chat}");
+        }
+        assert_eq!(lock(&sessions.inner.memory_folders).len(), 1);
     }
 
     #[test]

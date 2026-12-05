@@ -260,6 +260,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { f.stop_draft(arg).await }
     });
     let f = files.clone();
+    host.async_action("memory.count", move |arg| {
+        let f = f.clone();
+        async move { f.memory(arg, "count").await }
+    });
+    let f = files.clone();
     host.async_action("memory.list", move |arg| {
         let f = f.clone();
         async move { f.memory(arg, "list").await }

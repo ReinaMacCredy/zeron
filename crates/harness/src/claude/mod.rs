@@ -2060,6 +2060,13 @@ async fn run_session(session: Session) {
                         stdin.replay = None;
                     }
                     for ev in events {
+                        let ev = match ev {
+                            AgentEvent::MemoryFolder { path, .. } => AgentEvent::MemoryFolder {
+                                path,
+                                config: Some(claude_root.display().to_string()),
+                            },
+                            ev => ev,
+                        };
                         let is_done = matches!(ev, AgentEvent::Done { .. });
                         // A message queued behind a turn that just ended
                         // starts another: that result is a steer boundary,

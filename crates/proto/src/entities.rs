@@ -2106,6 +2106,7 @@ pub struct DraftedInstructions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ClaudeMemoryAction {
+    Count,
     List,
     Read,
     Write,
@@ -2144,6 +2145,10 @@ pub struct ClaudeMemoryNote {
 pub struct ClaudeMemoryListing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
+    pub count: usize,
     #[serde(default)]
     pub notes: Vec<ClaudeMemoryNote>,
 }

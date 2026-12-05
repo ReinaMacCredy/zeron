@@ -1537,16 +1537,16 @@ impl Normalizer {
                 }
                 self.saw_init = true;
                 self.session_id = Some(f.session_id.clone());
-                let memory = f
-                    .memory_paths
-                    .as_ref()
-                    .map(|paths| AgentEvent::MemoryFolder {
-                        path: paths
-                            .get("auto")
-                            .and_then(Value::as_str)
-                            .filter(|path| !path.trim().is_empty())
-                            .map(str::to_owned),
-                    });
+                let memory = AgentEvent::MemoryFolder {
+                    path: f
+                        .memory_paths
+                        .as_ref()
+                        .and_then(|paths| paths.get("auto"))
+                        .and_then(Value::as_str)
+                        .filter(|path| !path.trim().is_empty())
+                        .map(str::to_owned),
+                    config: None,
+                };
                 let started = AgentEvent::SessionStarted {
                     harness: HarnessId::ClaudeCode,
                     model: f.model,
@@ -1555,7 +1555,7 @@ impl Normalizer {
                     session_id: f.session_id,
                     assistant_message_id: self.assistant_message_id.clone(),
                 };
-                std::iter::once(started).chain(memory).collect()
+                vec![started, memory]
             }
 
             // Frames with `parent_tool_use_id` set belong to a SUBAGENT's
@@ -2797,7 +2797,10 @@ mod tests {
         assert!(matches!(
             feed(r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s1"}"#)
                 .as_slice(),
-            [AgentEvent::SessionStarted { .. }]
+            [
+                AgentEvent::SessionStarted { .. },
+                AgentEvent::MemoryFolder { path: None, .. }
+            ]
         ));
         assert_eq!(
             feed(r#"{"type":"system","subtype":"status","status":"compacting","session_id":"s1"}"#),
@@ -4631,7 +4634,11 @@ mod tests {
         let mut norm = Normalizer::new();
         let init = r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s1"}"#;
         let frame = crate::claude::wire::parse_frame(init).unwrap();
-        assert_eq!(norm.normalize(frame, false).len(), 1, "first init");
+        assert_eq!(
+            norm.normalize(frame, false).len(),
+            2,
+            "first init and its memory folder"
+        );
         let frame = crate::claude::wire::parse_frame(init).unwrap();
         assert!(
             norm.normalize(frame, false).is_empty(),

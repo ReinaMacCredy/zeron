@@ -2027,6 +2027,8 @@ pub enum AgentEvent {
     MemoryFolder {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        config: Option<String>,
     },
     Error {
         message: String,

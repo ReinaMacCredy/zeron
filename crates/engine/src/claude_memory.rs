@@ -18,20 +18,28 @@ enum Current {
     File(std::fs::Metadata, Vec<u8>),
 }
 
+pub(crate) struct Place<'a> {
+    pub folder: &'a str,
+    pub config: Option<&'a str>,
+    pub home: Option<&'a str>,
+}
+
 pub(crate) fn answer(
-    folder: Option<&str>,
-    home: Option<&str>,
+    place: Option<Place<'_>>,
     request: &ClaudeMemoryRequest,
 ) -> Result<serde_json::Value, String> {
-    let reply = match (request.action, folder) {
-        (ClaudeMemoryAction::List, None) => serde_json::to_value(ClaudeMemoryListing::default()),
-        (ClaudeMemoryAction::List, Some(folder)) => serde_json::to_value(list(folder, home)?),
+    let reply = match (request.action, place) {
+        (ClaudeMemoryAction::Count | ClaudeMemoryAction::List, None) => {
+            serde_json::to_value(ClaudeMemoryListing::default())
+        }
+        (ClaudeMemoryAction::Count, Some(place)) => serde_json::to_value(count(&place)?),
+        (ClaudeMemoryAction::List, Some(place)) => serde_json::to_value(list(&place)?),
         (_, None) => {
             return Err(
                 "This chat's Claude Code hasn't said where it keeps its memory yet.".into(),
             );
         }
-        (action, Some(folder)) => {
+        (action, Some(place)) => {
             let name = request
                 .name
                 .as_deref()
@@ -48,10 +56,10 @@ pub(crate) fn answer(
                         .body
                         .as_deref()
                         .ok_or("`body`: the note's new text")?;
-                    write(folder, home, name, body, expected()?)?
+                    write(&place, name, body, expected()?)?
                 }
-                ClaudeMemoryAction::Delete => delete(folder, home, name, expected()?)?,
-                _ => read(folder, home, name)?,
+                ClaudeMemoryAction::Delete => delete(&place, name, expected()?)?,
+                _ => read(&place, name)?,
             };
             serde_json::to_value(outcome)
         }
@@ -59,18 +67,66 @@ pub(crate) fn answer(
     reply.map_err(|error| error.to_string())
 }
 
-pub(crate) fn list(folder: &str, home: Option<&str>) -> Result<ClaudeMemoryListing, String> {
-    let shown = folder.trim_end_matches('/');
-    let mut listing = ClaudeMemoryListing {
-        folder: Some(zeron_proto::claude_panel::tilde(shown, home)),
+fn resolved(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return None;
+    }
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(mut real) = std::fs::canonicalize(at) {
+            for part in rest.iter().rev() {
+                real.push(part);
+            }
+            return Some(real);
+        }
+        rest.push(at.file_name()?);
+        at = at.parent()?;
+    }
+}
+
+fn own(place: &Place<'_>) -> bool {
+    let (Some(folder), Some(config)) = (
+        resolved(Path::new(place.folder)),
+        place.config.and_then(|c| resolved(Path::new(c))),
+    ) else {
+        return false;
+    };
+    let project = folder.parent();
+    folder.file_name() == Some("memory".as_ref())
+        && project.and_then(Path::file_name).is_some()
+        && project.and_then(Path::parent) == Some(config.join("projects").as_path())
+}
+
+fn changeable(place: &Place<'_>) -> Result<(), String> {
+    if own(place) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} isn't Claude's own project memory, so its notes can't be changed here.",
+        zeron_proto::claude_panel::tilde(place.folder.trim_end_matches('/'), place.home)
+    ))
+}
+
+fn listing(place: &Place<'_>) -> ClaudeMemoryListing {
+    ClaudeMemoryListing {
+        folder: Some(zeron_proto::claude_panel::tilde(
+            place.folder.trim_end_matches('/'),
+            place.home,
+        )),
+        own: own(place),
+        count: 0,
         notes: Vec::new(),
-    };
-    let Some(dir) = dir_of(folder)? else {
-        return Ok(listing);
-    };
-    let titles = index_titles(&dir);
+    }
+}
+
+fn note_names(dir: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir)
+    for entry in std::fs::read_dir(dir)
         .map_err(|error| error.to_string())?
         .flatten()
     {
@@ -78,10 +134,28 @@ pub(crate) fn list(folder: &str, home: Option<&str>) -> Result<ClaudeMemoryListi
             continue;
         };
         let is_file = std::fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_file());
-        if is_file && note_path(&dir, &name).is_ok() {
+        if is_file && note_path(dir, &name).is_ok() {
             names.push(name);
         }
     }
+    Ok(names)
+}
+
+pub(crate) fn count(place: &Place<'_>) -> Result<ClaudeMemoryListing, String> {
+    let mut out = listing(place);
+    if let Some(dir) = dir_of(place.folder)? {
+        out.count = note_names(&dir)?.len();
+    }
+    Ok(out)
+}
+
+pub(crate) fn list(place: &Place<'_>) -> Result<ClaudeMemoryListing, String> {
+    let mut out = listing(place);
+    let Some(dir) = dir_of(place.folder)? else {
+        return Ok(out);
+    };
+    let titles = index_titles(&dir);
+    let mut names = note_names(&dir)?;
     let rank = |name: &str| {
         titles
             .iter()
@@ -91,41 +165,35 @@ pub(crate) fn list(folder: &str, home: Option<&str>) -> Result<ClaudeMemoryListi
     names.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
     for name in names {
         let found = current(&dir.join(&name)).ok();
-        let mut listed = note(shown, home, &name, &titles, found.as_ref());
+        let mut listed = note(place, &name, &titles, found.as_ref());
         listed.body = None;
-        listing.notes.push(listed);
+        out.notes.push(listed);
     }
-    Ok(listing)
+    out.count = out.notes.len();
+    Ok(out)
 }
 
-pub(crate) fn read(
-    folder: &str,
-    home: Option<&str>,
-    name: &str,
-) -> Result<ClaudeMemoryOutcome, String> {
-    let dir = existing_dir(folder)?;
+pub(crate) fn read(place: &Place<'_>, name: &str) -> Result<ClaudeMemoryOutcome, String> {
+    let dir = existing_dir(place.folder)?;
     let path = note_path(&dir, name)?;
     Ok(match current(&path)? {
         Current::Missing => outcome(ClaudeMemoryStatus::Missing, None),
         found => outcome(
             ClaudeMemoryStatus::Read,
-            Some(note(folder, home, name, &index_titles(&dir), Some(&found))),
+            Some(note(place, name, &index_titles(&dir), Some(&found))),
         ),
     })
 }
 
 pub(crate) fn write(
-    folder: &str,
-    home: Option<&str>,
+    place: &Place<'_>,
     name: &str,
     body: &str,
     expected: &str,
 ) -> Result<ClaudeMemoryOutcome, String> {
-    let dir = existing_dir(folder)?;
+    changeable(place)?;
+    let dir = existing_dir(place.folder)?;
     let path = note_path(&dir, name)?;
-    if body.len() as u64 > MAX_BYTES {
-        return Err(format!("A note holds at most {} KB.", MAX_BYTES / 1024));
-    }
     let found = current(&path)?;
     let Current::File(meta, bytes) = &found else {
         return Ok(outcome(ClaudeMemoryStatus::Missing, None));
@@ -134,12 +202,18 @@ pub(crate) fn write(
     if hash_bytes(bytes) != expected {
         return Ok(outcome(
             ClaudeMemoryStatus::Changed,
-            Some(note(folder, home, name, &titles, Some(&found))),
+            Some(note(place, name, &titles, Some(&found))),
         ));
     }
     let text = std::str::from_utf8(bytes)
         .map_err(|_| format!("{name} isn't text, so it can't be edited here."))?;
     let next = compose(text, body);
+    if next.len() as u64 > MAX_BYTES {
+        return Err(format!(
+            "Nothing was saved: with its header the note would be over {} KB. Shorten it first.",
+            MAX_BYTES / 1024
+        ));
+    }
     let replaced = replace(&dir, &path, meta, expected, next.as_bytes())?;
     let now = current(&path)?;
     if let Current::Missing = now {
@@ -152,40 +226,85 @@ pub(crate) fn write(
     };
     Ok(outcome(
         status,
-        Some(note(folder, home, name, &titles, Some(&now))),
+        Some(note(place, name, &titles, Some(&now))),
     ))
 }
 
 pub(crate) fn delete(
-    folder: &str,
-    home: Option<&str>,
+    place: &Place<'_>,
     name: &str,
     expected: &str,
 ) -> Result<ClaudeMemoryOutcome, String> {
-    let dir = existing_dir(folder)?;
+    changeable(place)?;
+    let dir = existing_dir(place.folder)?;
     let path = note_path(&dir, name)?;
     let found = current(&path)?;
-    let Current::File(_, bytes) = &found else {
+    let Current::File(meta, bytes) = &found else {
         return Ok(outcome(ClaudeMemoryStatus::Missing, None));
     };
     if hash_bytes(bytes) != expected {
         return Ok(outcome(
             ClaudeMemoryStatus::Changed,
-            Some(note(folder, home, name, &index_titles(&dir), Some(&found))),
+            Some(note(place, name, &index_titles(&dir), Some(&found))),
         ));
     }
     let index = dir.join(INDEX);
-    if let Current::File(meta, bytes) = current(&index)? {
-        let kept = without_links(&bytes, name);
-        if kept.len() != bytes.len() && !replace(&dir, &index, &meta, &hash_bytes(&bytes), &kept)? {
-            return Err(format!(
-                "{INDEX} changed while the note was being deleted. Try again."
+    let unreadable = |why: String| {
+        format!("{name} wasn't deleted: its line in {INDEX} can't be removed, because {why}")
+    };
+    let mut rewritten = None;
+    if let Current::File(index_meta, old) = current(&index).map_err(unreadable)? {
+        let kept = without_links(&old, name);
+        if kept.len() != old.len() {
+            if !replace(&dir, &index, &index_meta, &hash_bytes(&old), &kept)? {
+                return Err(format!(
+                    "{name} wasn't deleted: {INDEX} changed meanwhile. Try again."
+                ));
+            }
+            rewritten = Some((old, kept));
+        }
+    }
+    let restore = || {
+        if let Some((old, kept)) = &rewritten
+            && let Ok(Current::File(now, _)) = current(&index)
+        {
+            let _ = replace(&dir, &index, &now, &hash_bytes(kept), old);
+        }
+    };
+    match unchanged(&path, meta, expected) {
+        Ok(None) => {}
+        Ok(Some(Current::Missing)) => return Ok(outcome(ClaudeMemoryStatus::Deleted, None)),
+        Ok(Some(found)) => {
+            restore();
+            return Ok(outcome(
+                ClaudeMemoryStatus::Changed,
+                Some(note(place, name, &index_titles(&dir), Some(&found))),
             ));
+        }
+        Err(error) => {
+            restore();
+            return Err(error);
         }
     }
     std::fs::remove_file(&path).map_err(|error| error.to_string())?;
     sync_parent_directory(&dir);
     Ok(outcome(ClaudeMemoryStatus::Deleted, None))
+}
+
+fn unchanged(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    expected: &str,
+) -> Result<Option<Current>, String> {
+    match current(path)? {
+        Current::File(after, bytes)
+            if hash_bytes(&bytes) == expected && same_file_revision(meta, &after) =>
+        {
+            Ok(None)
+        }
+        Current::Missing => Ok(Some(Current::Missing)),
+        found => Ok(Some(found)),
+    }
 }
 
 fn outcome(status: ClaudeMemoryStatus, note: Option<ClaudeMemoryNote>) -> ClaudeMemoryOutcome {
@@ -282,10 +401,8 @@ fn replace(
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all())
         .map_err(io)?;
-    match current(path)? {
-        Current::File(after, bytes)
-            if hash_bytes(&bytes) == expected && same_file_revision(meta, &after) => {}
-        _ => return Ok(false),
+    if unchanged(path, meta, expected)?.is_some() {
+        return Ok(false);
     }
     atomic_replace(&temp, path).map_err(io)?;
     guard.disarm();
@@ -327,9 +444,13 @@ fn split(text: &str) -> (&str, &str, &str) {
 
 fn compose(text: &str, body: &str) -> String {
     let (head, _, tail) = split(text);
-    let body = body.trim_end_matches(['\r', '\n']);
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let body = body
+        .trim_end_matches(['\r', '\n'])
+        .replace("\r\n", "\n")
+        .replace('\n', newline);
     let gap = if !head.is_empty() && !head.ends_with('\n') && !body.is_empty() {
-        "\n"
+        newline
     } else {
         ""
     };
@@ -350,8 +471,7 @@ fn description(head: &str) -> Option<String> {
 }
 
 fn note(
-    folder: &str,
-    home: Option<&str>,
+    place: &Place<'_>,
     name: &str,
     titles: &[(String, String)],
     found: Option<&Current>,
@@ -371,8 +491,8 @@ fn note(
         name: name.to_owned(),
         title,
         path: zeron_proto::claude_panel::tilde(
-            &format!("{}/{name}", folder.trim_end_matches('/')),
-            home,
+            &format!("{}/{name}", place.folder.trim_end_matches('/')),
+            place.home,
         ),
         modified_ms: file
             .and_then(|(meta, _, _)| meta.modified().ok())
@@ -426,9 +546,11 @@ fn without_links(index: &[u8], name: &str) -> Vec<u8> {
     index
         .split_inclusive(|byte| *byte == b'\n')
         .filter(|line| {
-            !links(&String::from_utf8_lossy(line))
-                .iter()
-                .any(|(_, target)| *target == name)
+            let found = links(&String::from_utf8_lossy(line))
+                .into_iter()
+                .map(|(_, target)| target.to_owned())
+                .collect::<Vec<_>>();
+            found.is_empty() || found.iter().any(|target| target != name)
         })
         .flatten()
         .copied()
@@ -441,12 +563,35 @@ mod tests {
 
     const NOTE: &str = "---\r\nname: prices\r\ndescription: \"Prices are stored in cents\"\r\ntype: project\r\n---\r\n\r\nPrices are integers in cents.\r\nConvert at the edge.\r\n";
 
-    fn folder() -> (tempfile::TempDir, String) {
+    struct Fixture {
+        dir: tempfile::TempDir,
+        folder: String,
+        config: String,
+    }
+
+    impl Fixture {
+        fn place(&self) -> Place<'_> {
+            Place {
+                folder: &self.folder,
+                config: Some(&self.config),
+                home: None,
+            }
+        }
+        fn memory(&self) -> &Path {
+            Path::new(&self.folder)
+        }
+    }
+
+    fn folder() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
-        let memory = dir.path().join("memory");
-        std::fs::create_dir(&memory).unwrap();
-        let folder = format!("{}/", memory.display());
-        (dir, folder)
+        let config = dir.path().join("cfg");
+        let memory = config.join("projects").join("-w").join("memory");
+        std::fs::create_dir_all(&memory).unwrap();
+        Fixture {
+            folder: format!("{}/", memory.display()),
+            config: config.display().to_string(),
+            dir,
+        }
     }
 
     fn hash_of(path: &Path) -> String {
@@ -455,14 +600,13 @@ mod tests {
 
     #[test]
     fn notes_stay_plain_md_files_inside_the_folder() {
-        let (dir, folder) = folder();
-        let memory = Path::new(&folder);
+        let f = folder();
+        let (dir, folder, memory) = (f.dir.path(), f.place(), f.memory());
         std::fs::write(memory.join("kept.md"), NOTE).unwrap();
-        std::fs::write(dir.path().join("outside.md"), "secret").unwrap();
+        std::fs::write(dir.join("outside.md"), "secret").unwrap();
         std::fs::write(memory.join("notes.txt"), "text").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(dir.path().join("outside.md"), memory.join("linked.md"))
-            .unwrap();
+        std::os::unix::fs::symlink(dir.join("outside.md"), memory.join("linked.md")).unwrap();
         let hash = hash_of(&memory.join("kept.md"));
         for bad in [
             "sub/kept.md",
@@ -476,33 +620,36 @@ mod tests {
             ".md",
             "a\\b.md",
         ] {
-            assert!(read(&folder, None, bad).is_err(), "read {bad}");
-            assert!(
-                write(&folder, None, bad, "x", &hash).is_err(),
-                "write {bad}"
-            );
-            assert!(delete(&folder, None, bad, &hash).is_err(), "delete {bad}");
+            assert!(read(&folder, bad).is_err(), "read {bad}");
+            assert!(write(&folder, bad, "x", &hash).is_err(), "write {bad}");
+            assert!(delete(&folder, bad, &hash).is_err(), "delete {bad}");
         }
         #[cfg(unix)]
         {
-            let linked = hash_of(&dir.path().join("outside.md"));
-            assert!(read(&folder, None, "linked.md").is_err());
-            assert!(write(&folder, None, "linked.md", "x", &linked).is_err());
-            assert!(delete(&folder, None, "linked.md", &linked).is_err());
+            let linked = hash_of(&dir.join("outside.md"));
+            assert!(read(&folder, "linked.md").is_err());
+            assert!(write(&folder, "linked.md", "x", &linked).is_err());
+            assert!(delete(&folder, "linked.md", &linked).is_err());
             assert!(memory.join("linked.md").symlink_metadata().is_ok());
         }
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("outside.md")).unwrap(),
+            std::fs::read_to_string(dir.join("outside.md")).unwrap(),
             "secret"
         );
-        let listed = list(&folder, None).unwrap();
+        let listed = list(&folder).unwrap();
         let names: Vec<&str> = listed.notes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["kept.md"]);
+        assert!(listed.own);
+        assert_eq!(listed.count, 1);
         assert_eq!(listed.notes[0].body, None);
         assert_eq!(listed.notes[0].hash.as_deref(), Some(hash.as_str()));
+        let counted = count(&folder).unwrap();
+        assert_eq!(
+            (counted.count, counted.own, counted.notes.len()),
+            (1, true, 0)
+        );
         assert!(
             answer(
-                None,
                 None,
                 &ClaudeMemoryRequest {
                     chat_id: "c".into(),
@@ -514,14 +661,93 @@ mod tests {
             )
             .is_err()
         );
+
+        let docs = dir.join("repo").join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("README.md"), NOTE).unwrap();
+        let readme = hash_of(&docs.join("README.md"));
+        let docs_folder = docs.display().to_string();
+        let other_config = dir.join("other").display().to_string();
+        let elsewhere = [
+            Place {
+                folder: &docs_folder,
+                config: Some(&f.config),
+                home: None,
+            },
+            Place {
+                folder: &f.folder,
+                config: Some(&other_config),
+                home: None,
+            },
+            Place {
+                folder: &f.folder,
+                config: None,
+                home: None,
+            },
+            Place {
+                folder: &f.config,
+                config: Some(&f.config),
+                home: None,
+            },
+        ];
+        for place in &elsewhere {
+            let listed = list(place).unwrap();
+            assert!(!listed.own, "{}", place.folder);
+            assert!(!count(place).unwrap().own, "{}", place.folder);
+            let name = if place.folder == docs_folder {
+                "README.md"
+            } else {
+                "kept.md"
+            };
+            let hash = if place.folder == docs_folder {
+                &readme
+            } else {
+                &hash
+            };
+            assert!(read(place, name).is_ok(), "{}", place.folder);
+            let refused = write(place, name, "x", hash).unwrap_err();
+            assert!(
+                refused.contains("isn't Claude's own project memory"),
+                "{refused}"
+            );
+            assert!(delete(place, name, hash).is_err(), "{}", place.folder);
+        }
+        assert_eq!(
+            std::fs::read_to_string(docs.join("README.md")).unwrap(),
+            NOTE
+        );
+        assert_eq!(
+            std::fs::read_to_string(memory.join("kept.md")).unwrap(),
+            NOTE
+        );
+        #[cfg(unix)]
+        {
+            let linked_config = dir.join("dotfiles-link");
+            std::os::unix::fs::symlink(&f.config, &linked_config).unwrap();
+            let linked_config = linked_config.display().to_string();
+            let through_link = Place {
+                folder: &f.folder,
+                config: Some(&linked_config),
+                home: None,
+            };
+            assert!(list(&through_link).unwrap().own);
+        }
     }
 
     #[test]
     fn a_body_edit_keeps_the_frontmatter_and_the_rest_byte_identical() {
-        let (_dir, folder) = folder();
-        let path = Path::new(&folder).join("prices.md");
+        let f = folder();
+        let (folder, memory) = (f.place(), f.memory());
+        let path = memory.join("prices.md");
         std::fs::write(&path, NOTE).unwrap();
-        let read_back = read(&folder, Some("/nowhere"), "prices.md").unwrap();
+        let read_back = read(
+            &Place {
+                home: Some("/nowhere"),
+                ..f.place()
+            },
+            "prices.md",
+        )
+        .unwrap();
         let note = read_back.note.unwrap();
         assert_eq!(
             note.body.as_deref(),
@@ -531,7 +757,6 @@ mod tests {
 
         let same = write(
             &folder,
-            None,
             "prices.md",
             note.body.as_deref().unwrap(),
             note.hash.as_deref().unwrap(),
@@ -541,39 +766,65 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), NOTE);
 
         let hash = hash_of(&path);
-        let wrote = write(&folder, None, "prices.md", "Prices are cents.\n", &hash).unwrap();
+        let wrote = write(
+            &folder,
+            "prices.md",
+            "Prices are cents.\nRound half up.\n",
+            &hash,
+        )
+        .unwrap();
         assert_eq!(wrote.status, ClaudeMemoryStatus::Written);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "---\r\nname: prices\r\ndescription: \"Prices are stored in cents\"\r\ntype: project\r\n---\r\n\r\nPrices are cents.\r\n"
+            "---\r\nname: prices\r\ndescription: \"Prices are stored in cents\"\r\ntype: project\r\n---\r\n\r\nPrices are cents.\r\nRound half up.\r\n"
         );
         assert_eq!(wrote.note.unwrap().hash.unwrap(), hash_of(&path));
 
         let before = std::fs::read(&path).unwrap();
-        let stale = write(&folder, None, "prices.md", "Older text.", &hash).unwrap();
+        let stale = write(&folder, "prices.md", "Older text.", &hash).unwrap();
         assert_eq!(stale.status, ClaudeMemoryStatus::Changed);
         assert_eq!(
             stale.note.unwrap().body.as_deref(),
-            Some("Prices are cents.")
+            Some("Prices are cents.\r\nRound half up.")
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
 
-        std::fs::write(Path::new(&folder).join("bare.md"), "No frontmatter.\n\n").unwrap();
-        let bare = hash_of(&Path::new(&folder).join("bare.md"));
-        write(&folder, None, "bare.md", "Changed.", &bare).unwrap();
+        let now = hash_of(&path);
+        let head = NOTE.len() - "Prices are integers in cents.\r\nConvert at the edge.\r\n".len();
+        let over = "x".repeat(MAX_BYTES as usize - head + 1);
+        let refused = write(&folder, "prices.md", &over, &now).unwrap_err();
+        assert!(refused.contains("Nothing was saved"), "{refused}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let fits = "x".repeat(MAX_BYTES as usize - head - 2);
         assert_eq!(
-            std::fs::read_to_string(Path::new(&folder).join("bare.md")).unwrap(),
+            write(&folder, "prices.md", &fits, &now).unwrap().status,
+            ClaudeMemoryStatus::Written
+        );
+        assert!(
+            read(&folder, "prices.md")
+                .unwrap()
+                .note
+                .unwrap()
+                .hash
+                .is_some()
+        );
+
+        std::fs::write(memory.join("bare.md"), "No frontmatter.\n\n").unwrap();
+        let bare = hash_of(&memory.join("bare.md"));
+        write(&folder, "bare.md", "Changed.", &bare).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(memory.join("bare.md")).unwrap(),
             "Changed.\n\n"
         );
-        let gone = write(&folder, None, "missing.md", "x", &bare).unwrap();
+        let gone = write(&folder, "missing.md", "x", &bare).unwrap();
         assert_eq!(gone.status, ClaudeMemoryStatus::Missing);
     }
 
     #[test]
     fn a_delete_removes_the_note_and_exactly_its_line_of_the_index() {
-        let (_dir, folder) = folder();
-        let memory = Path::new(&folder);
-        let index = "# Memory\n\n- [Prices are stored in cents](prices.md) — integers\r\n- [Tests use the fake payment server](./fake-payments.md)\n- [Product images](product-images.md)";
+        let f = folder();
+        let (folder, memory) = (f.place(), f.memory());
+        let index = "# Memory\n\n- [Prices are stored in cents](prices.md) — integers\r\n- [Tests use the fake payment server](./fake-payments.md)\n- [Money](prices.md) and [Images](product-images.md)\n- [Product images](product-images.md)";
         std::fs::write(memory.join(INDEX), index).unwrap();
         std::fs::write(memory.join("prices.md"), NOTE).unwrap();
         std::fs::write(
@@ -588,7 +839,7 @@ mod tests {
         )
         .unwrap();
 
-        let listed = list(&folder, None).unwrap();
+        let listed = list(&folder).unwrap();
         let titles: Vec<(&str, &str)> = listed
             .notes
             .iter()
@@ -599,32 +850,53 @@ mod tests {
             [
                 ("prices.md", "Prices are stored in cents"),
                 ("fake-payments.md", "Tests use the fake payment server"),
-                ("product-images.md", "Product images"),
+                ("product-images.md", "Images"),
                 ("loose.md", "Not in the index"),
             ]
         );
 
         let hash = hash_of(&memory.join("fake-payments.md"));
-        let wrong = delete(&folder, None, "fake-payments.md", "stale").unwrap();
+        let wrong = delete(&folder, "fake-payments.md", "stale").unwrap();
         assert_eq!(wrong.status, ClaudeMemoryStatus::Changed);
         assert!(memory.join("fake-payments.md").exists());
         assert_eq!(std::fs::read_to_string(memory.join(INDEX)).unwrap(), index);
 
-        let deleted = delete(&folder, None, "fake-payments.md", &hash).unwrap();
+        let deleted = delete(&folder, "fake-payments.md", &hash).unwrap();
         assert_eq!(deleted.status, ClaudeMemoryStatus::Deleted);
         assert!(!memory.join("fake-payments.md").exists());
+        let after = "# Memory\n\n- [Prices are stored in cents](prices.md) — integers\r\n- [Money](prices.md) and [Images](product-images.md)\n- [Product images](product-images.md)";
+        assert_eq!(std::fs::read_to_string(memory.join(INDEX)).unwrap(), after);
+
+        let prices = hash_of(&memory.join("prices.md"));
+        delete(&folder, "prices.md", &prices).unwrap();
         assert_eq!(
             std::fs::read_to_string(memory.join(INDEX)).unwrap(),
-            "# Memory\n\n- [Prices are stored in cents](prices.md) — integers\r\n- [Product images](product-images.md)"
+            "# Memory\n\n- [Money](prices.md) and [Images](product-images.md)\n- [Product images](product-images.md)"
         );
 
         let loose = hash_of(&memory.join("loose.md"));
-        delete(&folder, None, "loose.md", &loose).unwrap();
-        assert!(!memory.join("loose.md").exists());
-        assert_eq!(
-            std::fs::read_to_string(memory.join(INDEX)).unwrap(),
-            "# Memory\n\n- [Prices are stored in cents](prices.md) — integers\r\n- [Product images](product-images.md)"
+        let found = current(&memory.join("loose.md")).unwrap();
+        let Current::File(meta, _) = &found else {
+            panic!("loose.md is there")
+        };
+        assert!(
+            unchanged(&memory.join("loose.md"), meta, &loose)
+                .unwrap()
+                .is_none()
         );
+        std::fs::write(
+            memory.join("loose.md"),
+            "---\ndescription: Not in the index\n---\nnewer\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            unchanged(&memory.join("loose.md"), meta, &loose).unwrap(),
+            Some(Current::File(..))
+        ));
+        let newer = hash_of(&memory.join("loose.md"));
+        delete(&folder, "loose.md", &newer).unwrap();
+        assert!(!memory.join("loose.md").exists());
+
         let files: Vec<String> = std::fs::read_dir(memory)
             .unwrap()
             .flatten()
@@ -632,15 +904,59 @@ mod tests {
             .filter(|n| n.starts_with('.'))
             .collect();
         assert!(files.is_empty(), "{files:?}");
+
+        let images = hash_of(&memory.join("product-images.md"));
+        let index_now = std::fs::read(memory.join(INDEX)).unwrap();
+        std::fs::write(memory.join(INDEX), "x".repeat(MAX_BYTES as usize + 1)).unwrap();
+        let refused = delete(&folder, "product-images.md", &images).unwrap_err();
+        assert!(
+            refused.contains("can't be removed") && refused.contains("over"),
+            "{refused}"
+        );
+        assert!(memory.join("product-images.md").exists());
+        #[cfg(unix)]
+        {
+            std::fs::write(f.dir.path().join("index.md"), &index_now).unwrap();
+            std::fs::remove_file(memory.join(INDEX)).unwrap();
+            std::os::unix::fs::symlink(f.dir.path().join("index.md"), memory.join(INDEX)).unwrap();
+            let refused = delete(&folder, "product-images.md", &images).unwrap_err();
+            assert!(refused.contains("is a link"), "{refused}");
+            assert!(memory.join("product-images.md").exists());
+        }
     }
 
     #[test]
     fn a_folder_not_made_yet_lists_no_notes() {
         let dir = tempfile::tempdir().unwrap();
         let folder = format!("{}/memory/", dir.path().display());
-        let listed = list(&folder, Some(&dir.path().display().to_string())).unwrap();
+        let home = dir.path().display().to_string();
+        let listed = list(&Place {
+            folder: &folder,
+            config: None,
+            home: Some(&home),
+        })
+        .unwrap();
         assert_eq!(listed.folder.as_deref(), Some("~/memory"));
         assert!(listed.notes.is_empty());
-        assert!(list("relative/memory/", None).is_err());
+        assert!(
+            list(&Place {
+                folder: "relative/memory/",
+                config: None,
+                home: None
+            })
+            .is_err()
+        );
+        let config = dir.path().join("cfg").display().to_string();
+        std::fs::create_dir(&config).unwrap();
+        let unmade = format!("{config}/projects/-w/memory/");
+        assert!(
+            list(&Place {
+                folder: &unmade,
+                config: Some(&config),
+                home: None
+            })
+            .unwrap()
+            .own
+        );
     }
 }

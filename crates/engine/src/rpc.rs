@@ -8718,7 +8718,12 @@ impl EngineRpc {
                     .and_then(|home| home.to_str().map(str::to_owned));
                 let reply = tokio::task::spawn_blocking(move || {
                     let folder = sessions.claude_memory_folder(&request.chat_id);
-                    crate::claude_memory::answer(folder.as_deref(), home.as_deref(), &request)
+                    let place = folder.as_ref().map(|(folder, config)| crate::claude_memory::Place {
+                        folder,
+                        config: config.as_deref(),
+                        home: home.as_deref(),
+                    });
+                    crate::claude_memory::answer(place, &request)
                 })
                 .await
                 .map_err(|error| RpcError::Failed(error.to_string()))?
