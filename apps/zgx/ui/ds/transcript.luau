@@ -68,6 +68,7 @@ local locale = require("@self/locale")
 local Compaction = require("@self/compaction")
 local ContextCard = require("@self/compaction_context")
 local Threads = require("@self/transcript_threads")
+local Mentions = require("@self/chat_mentions")
 local Pills = require("@self/pills")
 local HtmlCard = require("@self/html_card")
 local Rows = require("@self/transcript_rows")
@@ -958,6 +959,9 @@ type View = {
 	on_computer_enable: (() -> ())?,
 	file_link: ((target: string) -> boolean)?,
 	file_cards: Markdown.FileCards?,
+	mentions: Mentions.Resolver?,
+	folds: ((ref: string) -> boolean)?,
+	folds_any: (() -> boolean)?,
 	open_file: ((path: string) -> ())?,
 	file_opens: ((path: string) -> boolean)?,
 	on_sign_in: (() -> ())?,
@@ -1094,7 +1098,7 @@ end
 
 -- (`aside`: the reply's blocks are the host's, its runs said by its row.)
 local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, draft: State<Draft>?, view: View?, aside: boolean?, top: boolean?): Node
-	local function block(b: Block, brow: State<Block>): Node
+	local function made(b: Block, brow: State<Block>): Node
 		if (b.kind == "tools" or b.kind == "work") and top and view and view.plan_call and view.threads then
 			local plan_call, threads = view.plan_call, view.threads
 			local function closed(): { [string]: any }
@@ -1160,6 +1164,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				threads = if view then view.threads else nil,
 				agent = if view and view.threads then view.threads.agent else nil,
 				plan = if view then view.plan_lookup else nil,
+				folds = if view then view.folds else nil,
 				-- (A long group builds only what's near the view, as a long
 				-- reply does.)
 				window = if view
@@ -1389,9 +1394,61 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			file_cards = if view then view.file_cards else nil,
+			mentions = if view then view.mentions else nil,
 			find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
 			wash = if view then view.wash else nil,
 			group = `reply:{m.id}`,
+		}
+	end
+	local function block(b: Block, brow: State<Block>): Node
+		local folds = if view then view.folds else nil
+		local any = if view then view.folds_any else nil
+		if not (folds and any and b.kind == "tools") then
+			return made(b, brow)
+		end
+		local limit = if view and view.threads then view.threads.limit else nil
+		local plan = if view then view.plan_lookup else nil
+		local gone = ui.computed(function(): boolean
+			if not any() then
+				return false
+			end
+			local tools = brow:get().tools or {}
+			if not Mentions.cards_only(tools) then
+				return false
+			end
+			if plan and plan() ~= nil then
+				for _, t in tools do
+					if t.kind == "delegate" then
+						return false
+					end
+				end
+			end
+			return Mentions.folded(tools, folds, limit)
+		end)
+		local tucked = ui.use_state(gone:peek())
+		local waiting: (() -> ())? = nil
+		ui.effect(function()
+			local now_gone = gone:get()
+			if waiting then
+				waiting()
+				waiting = nil
+			end
+			if not now_gone then
+				tucked:set(false)
+				return
+			end
+			waiting = ui.after(Mentions.FOLD_MS, function()
+				waiting = nil
+				tucked:set(true)
+			end)
+		end)
+		return ui.column {
+			w_full = true,
+			min_w = 0,
+			hidden = function(): boolean
+				return tucked:get()
+			end,
+			made(b, brow),
 		}
 	end
 	local function key(b: Block): string
@@ -1671,6 +1728,23 @@ local function reply(
 		end
 		return n.text
 	end
+	local mentions = if view then view.mentions else nil
+	if view and mentions then
+		local mentioned = ui.computed(function(): { [string]: boolean }
+			local n = now()
+			if n.streaming then
+				return {}
+			end
+			return Mentions.mentioned(Mentions.text_of(n), mentions)
+		end)
+		view = table.clone(view)
+		;(view :: View).folds = function(ref: string): boolean
+			return mentioned:get()[ref] == true
+		end
+		;(view :: View).folds_any = function(): boolean
+			return next(mentioned:get()) ~= nil
+		end
+	end
 	return ui.column {
 		role = "article",
 		label = locale.t("ds.transcript.reply"),
@@ -1717,6 +1791,7 @@ local function reply(
 				threads = if view then view.threads else nil,
 				agent = if view and view.threads then view.threads.agent else nil,
 				plan = if view then view.plan_lookup else nil,
+				folds = if view then view.folds else nil,
 				pictures = if view then view.shown_pictures else nil,
 				thought = thought_of(m, now, draft),
 				tools = function()
@@ -1743,6 +1818,7 @@ local function reply(
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
 			file_cards = if view then view.file_cards else nil,
+			mentions = if view then view.mentions else nil,
 			find = if view and view.find then view.find(`{m.id}:r`) else nil,
 			wash = if view then view.wash else nil,
 			group = `reply:{m.id}`,
@@ -1896,6 +1972,9 @@ local function Transcript(props: Props): Node
 		local c = if props.chat_of then props.chat_of(chat) else nil
 		return if c then c.mark else nil
 	end
+	local mentions = if threads
+		then Mentions.resolver { threads = threads, chat_of = props.chat_of, open_subagent = props.on_open_subagent }
+		else nil
 	local find_for: ((key: string) -> any)? = nil
 	local find = props.find
 	if find then
@@ -4106,7 +4185,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered, branch_actions(m, state)),
 						waiting_line(state, props.on_retry, props.working, compaction_wait, wait_since_of, props.turn_state),
 					})
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, file_cards = props.file_cards, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, threads = props.threads, plan_call = plan_call, plan = if plan_call then plan_card else nil, plan_lookup = if plan_call then plan_lookup else nil, plan_closed = if plan_call then plan_closed else nil, plan_ref = plan_ref, plan_place = function(step: string, ref: Ref, gone: boolean?)
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, file_cards = props.file_cards, mentions = mentions, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, threads = props.threads, plan_call = plan_call, plan = if plan_call then plan_card else nil, plan_lookup = if plan_call then plan_lookup else nil, plan_closed = if plan_call then plan_closed else nil, plan_ref = plan_ref, plan_place = function(step: string, ref: Ref, gone: boolean?)
 								if not gone then
 									step_refs[step] = ref
 								elseif step_refs[step] == ref then

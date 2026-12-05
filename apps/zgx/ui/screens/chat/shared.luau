@@ -30,6 +30,7 @@ local M = {}
 -- module's own: a template replacing any chat module (this one included)
 -- and every hot reload find them where they were.
 M.text = ui.shared("chat.composer.text", "")
+local published_subs = ui.shared("chat.subagents", {} :: { any })
 M.cargo = ui.shared("chat.composer.cargo", {} :: { any })
 M.quotes = ui.shared("chat.composer.quotes", {} :: { [string]: string })
 M.chosen = ui.shared("chat.composer.chosen", {} :: { [string]: boolean })
@@ -1736,6 +1737,14 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 		child = function(id: string): any
 			return listed(id)
 		end,
+		children = function(): { any }
+			local id = session()
+			return if id then (sessions.now:get().children or {})[id] or {} else {}
+		end,
+		subagents = function(): { any }
+			local s = live()
+			return if s and s.id == session() then published_subs:get() else {}
+		end,
 		chat = M.resolve_chat,
 		limit = function(id: string): any
 			local s = live()
@@ -1760,6 +1769,19 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 		end,
 		open_chat = function(id: string)
 			lanes.open_thread(id)
+		end,
+		open_beside = function(id: string)
+			local splits = require("@app/screens/shell/split") :: any
+			local Roster = require("@app/screens/chat/roster") :: any
+			local focused = splits.focused:peek()
+			if Roster.is_thread(lanes.child_row(id)) and focused and focused ~= id and splits.can_take(id) then
+				splits.drop(id, focused, "right", true)
+				return
+			end
+			local h = home()
+			if h then
+				lanes.open_child(h, id)
+			end
 		end,
 		limit_op = function(id: string, op: string)
 			local answer = require("@app/screens/chat/store").limit(id, op)

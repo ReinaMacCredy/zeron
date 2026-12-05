@@ -23,6 +23,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use zeron_proto::chat_mentions::chat_mention_link;
 use zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES;
 use zeron_proto::html_render;
 use zeron_proto::tools::ToolSettingsState;
@@ -270,6 +271,7 @@ fn thread_tool_list() -> Value {
             "device": { "type": "string", "description": "Another of the person's devices (id or name) to run it on; default this one." },
             "project": { "type": "string", "description": "Project id, path or name (on that device)." },
             "cwd": { "type": "string", "description": "An existing directory." },
+            "worktree": { "type": "boolean", "description": "Run the child in a new git worktree of its folder's repository, on its own zeron/<name> branch off the folder's last commit: uncommitted changes and untracked files (installed dependencies, .env) are not in it. For children that do the same job side by side; the result names its cwd and branch. For a child on this device." },
             "mode": { "type": "string", "enum": ["async", "wait"], "default": "async", "description": "async returns a taskId at once and wakes you with the result; wait blocks until the child's turn ends or timeoutMs passes, and returns the result." },
             "wake": { "type": "string", "enum": ["each", "all"], "default": "each", "description": "When the result wakes you: each as it settles (with whatever else settled by then), or once all the tasks this turn started have." },
             "timeoutMs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS * 1000, "description": "For mode wait; default 10 minutes. A wait that times out goes on in the background." },
@@ -1677,6 +1679,8 @@ impl ThreadTools {
             )
             .await?;
         row["threadId"] = json!(thread_id);
+        let title = row["title"].as_str().unwrap_or_default().to_owned();
+        row["link"] = json!(chat_mention_link(thread_id, &title));
         if args["wait"].as_bool() == Some(true) {
             row["turn"] = self.await_turn(thread_id, None, wait_timeout(args)).await?;
         }
@@ -1892,7 +1896,7 @@ impl ThreadTools {
             .collect();
         Ok(json!({
             "parentThreadId": caller.id,
-            "guidance": DELEGATION_GUIDANCE,
+            "guidance": format!("{DELEGATION_GUIDANCE} {}", zeron_proto::delegation::JOB_SHAPES),
             "routing": preview["rows"],
             "inheritedHarness": config.map(|c| c.harness),
             "inheritedModel": config.and_then(|c| c.model.as_deref()),
@@ -2009,6 +2013,9 @@ impl ThreadTools {
             if forward {
                 return Err("forward sends the person's message to a child on this device: drop device, or write the task in prompt".into());
             }
+            if args["worktree"] == true {
+                return Err("worktree makes the child's folder on this device: drop device, or worktree".into());
+            }
             let started = self
                 .create_remote_chat(
                     &caller,
@@ -2044,6 +2051,7 @@ impl ThreadTools {
         run["stepId"] = json!(args["stepId"].as_str().filter(|id| !id.is_empty()));
         run["spaceId"] = json!(space_id);
         run["cwd"] = json!(args["cwd"].as_str());
+        run["worktree"] = json!(args["worktree"] == true);
         run["chosen"] = json!(chosen_fields(args, &target));
         run["quotaChoice"] = json!(args["quotaChoice"].as_str());
         run["wait"] = json!(wait);
@@ -2060,8 +2068,10 @@ impl ThreadTools {
             .to_string();
         self.note_handed(index, &child, view["title"].as_str())
             .await;
+        let link = chat_mention_link(&child, view["title"].as_str().unwrap_or_default());
         if !wait {
             view["note"] = json!(BACKGROUND_NOTE);
+            view["link"] = json!(link);
             return Ok(view);
         }
         let task_id = view["taskId"].as_str().map(str::to_string);
@@ -2070,6 +2080,7 @@ impl ThreadTools {
             self.after_wait(&task_id, &mut waited).await;
             waited["taskId"] = json!(task_id);
         }
+        waited["link"] = json!(link);
         Ok(waited)
     }
 
@@ -2097,6 +2108,7 @@ impl ThreadTools {
             "target",
             "role",
             "stepId",
+            "worktree",
             "access",
             "permissionMode",
             "wake",
@@ -4666,7 +4678,7 @@ fn applied_profile(
     Ok(config)
 }
 
-const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. Search, reading and summarising under a few minutes: a native sub-agent on a small model; writing code, long steps and work that needs review: create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
+const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
 
 fn listed_models<'a>(models: &'a [Value], pinned: &[&str], terms: &[String]) -> Vec<&'a Value> {
     if !terms.is_empty() {
@@ -8910,12 +8922,15 @@ mod tests {
     async fn create_thread_resolves_a_project_on_this_device_and_passes_cwd() {
         let rig = rig(fixture());
         for (project, space) in [("DOCS", "s2"), ("/Users/r/app/", "s1"), ("s2", "s2")] {
-            rig.tools
+            let row = rig
+                .tools
                 .create_thread(&json!({
                     "prompt": "go", "project": project, "cwd": "/tmp/wt"
                 }))
                 .await
                 .unwrap();
+            let link = row["link"].as_str().unwrap_or_default();
+            assert!(link.ends_with(&format!("(zeron-chat:{})", row["threadId"].as_str().unwrap())), "{link}");
             let created = logged(&rig.calls, methods::CREATE_THREAD);
             let params = created.last().unwrap();
             assert_eq!(params["spaceId"], space, "{project}");

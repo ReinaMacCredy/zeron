@@ -29,6 +29,7 @@ local locale = require("@self/locale")
 local ReplyPicture = require("@self/reply_picture")
 local FoldButton = require("@self/fold_button")
 local Threads = require("@self/transcript_threads")
+local Mentions = require("@self/chat_mentions")
 local FileIcon = require("@self/file_icons")
 local Tooltip = require("@self/tooltip")
 
@@ -111,6 +112,7 @@ export type Props = {
 	threads: Threads.Threads?,
 	agent: (() -> any)?,
 	plan: (() -> any?)?,
+	folds: ((ref: string) -> boolean)?,
 	-- A thought being written: `words`, a thought's words as they arrive, by
 	-- its id (nil for one not being written: the reply's draft holds them,
 	-- so a tick of them doesn't build its rows again); `seeded`, whether what
@@ -185,6 +187,33 @@ local function card_of(now: () -> any, props: any): Node
 		}
 	end
 	return Threads.Spawn { now = now, threads = props.threads, open_subagent = props.open_subagent, agent = props.agent }
+end
+
+local FOLD_MS = Mentions.FOLD_MS
+local function folding(now: () -> any, props: any, entry: () -> Node): Node
+	local folds: ((ref: string) -> boolean)? = props.folds
+	local function gone(): boolean
+		local t = now()
+		local link = t.thread or t.delegate or t.subagent
+		return folds ~= nil and link ~= nil and link.ref ~= nil and folds(link.ref) == true
+	end
+	return ui.column {
+		w_full = true,
+		min_w = 0,
+		overflow = "hidden",
+		layout = "height",
+		layout_clip = true,
+		layout_duration = FOLD_MS,
+		layout_ease = "outCubic",
+		max_h = function(): number
+			return if gone() then 0 else 1e6
+		end,
+		ui.presence(function(): string?
+			return if gone() then nil else "card"
+		end, function(): Node
+			return ui.column { w_full = true, min_w = 0, pb = ui.raw(8, "transcript.rs CHIP_HEIGHT less its card"), entry() }
+		end, { w_full = true, min_w = 0, exit = { opacity = 0, duration = FOLD_MS, ease = "outCubic" } }),
+	}
 end
 
 
@@ -1111,16 +1140,17 @@ return ui.component(function(props: Props): Node
 			end
 			return out
 		end)
+		local folds = props.folds ~= nil
 		return ui.column {
 			class = "agent-cards",
 			w_full = true,
 			pt = ui.raw(2, "transcript.rs CHIPS_TOP_PAD"),
-			gap = ui.raw(8, "transcript.rs CHIP_HEIGHT less its card"),
+			gap = if folds then 0 else ui.raw(8, "transcript.rs CHIP_HEIGHT less its card"),
 			ui.each(entries, function(e: any)
 				local key = e.key
 				if e.steps then
 					local last = e.steps
-					return Threads.StepsStarted {
+					local steps = Threads.StepsStarted {
 						id = `steps-started-{string.sub(key, 7)}`,
 						steps = function(): { string }
 							for _, x in entries:get() do
@@ -1132,14 +1162,21 @@ return ui.component(function(props: Props): Node
 						end,
 						plan = props.plan :: () -> any,
 					}
+					return if folds then ui.column { w_full = true, min_w = 0, pb = ui.raw(8, "transcript.rs CHIP_HEIGHT less its card"), steps } else steps
 				end
 				local t = e.tool :: Tool
 				local now = ui.computed(function(): Tool
 					return by_id:get()[t.id] or t
 				end)
-				return card_of(function(): any
+				local function tool(): any
 					return now:get()
-				end, props)
+				end
+				if folds then
+					return folding(tool, props, function(): Node
+						return card_of(tool, props)
+					end)
+				end
+				return card_of(tool, props)
 			end, {
 				key = function(e: any): string
 					return e.key

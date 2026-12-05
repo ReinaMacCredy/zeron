@@ -58,6 +58,7 @@ local look = require("@self/look")
 local References = require("@self/references")
 local FileCard = require("@self/file_card")
 local PythonRun = require("@self/python_run")
+local Mentions = require("@self/chat_mentions")
 
 -- A link's context menu entry (ds/links, ds/context_menu's).
 export type LinkEntry = Links.Entry
@@ -93,6 +94,7 @@ export type Props = {
 	file_link: ((target: string) -> boolean)?,
 	-- A thread mention's agent mark, by its chat (`zeron-chat:<id>`).
 	chat_mark: ((chat: string) -> string?)?,
+	mentions: Mentions.Resolver?,
 	-- The chat's terminal: whether it can run a shell block now, and what
 	-- runs one (its text as it is to be typed). Without it, no Run.
 	run_code: RunCode?,
@@ -354,6 +356,7 @@ type Ctx = {
 	link_menu: ((target: string) -> { Links.Entry }?)?,
 	file_link: ((target: string) -> boolean)?,
 	chat_mark: ((chat: string) -> string?)?,
+	mentions: Mentions.Resolver?,
 	attachment_icon: ((target: string) -> string?)?,
 	invocations: boolean?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
@@ -506,7 +509,7 @@ end
 -- (transcript.rs `user_bubble_text`, composer/chip.rs `paint_chip`): its
 -- name in the body's ink on the composer chip's wash, corner 5, its file's
 -- icon (or a chat's) before it. Its click is the document's `open`.
-local function mention_chip(span: { [any]: any }, target: string, name: string, ctx: Ctx?)
+local function mention_chip(span: { [any]: any }, target: string, name: string, ctx: Ctx?, mention: Mentions.Mention?)
 	local chat = string.match(target, "^zeron%-chat:") ~= nil
 	local dir = string.sub(target, -1) == "/"
 	-- (Its icon by its file's own name: a reply's link may say it in other
@@ -525,14 +528,28 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 	-- pointer draws the focus ring round its words.)
 	span.hover = {}
 	span.bg = "$zeron.chip.bg"
-	span[1] = name
+	span[1] = if mention then Mentions.label(mention) else name
 	span.padding = chip_padding(span)
 	span.radius = CHIP_RADIUS
-	local mark = if chat and ctx and ctx.chat_mark then ctx.chat_mark(string.match(target, "^zeron%-chat:(.*)$") or "") else nil
-	local own = if chat then Mark.chip_icon(mark, 14, 3) else nil
+	if mention then
+		span.weight = nil
+		span.label = mention.title
+	end
+	local mark = if mention then mention.mark
+		elseif chat and ctx and ctx.chat_mark then ctx.chat_mark(string.match(target, "^zeron%-chat:(.*)$") or "")
+		else nil
+	local own = if chat or mention then Mark.chip_icon(mark, 14, 3) else nil
 	span.icon = if own then own
+		elseif mention and mention.kind == "subagent" then chip_icon { src = "assets/icons/ui/bot.svg", tint = "$zeron.chip.glyph" }
+		elseif mention and mention.kind == "thread" then chip_icon { src = "assets/icons/ui/chat-round-line.svg", tint = "$zeron.chip.glyph" }
 		elseif chat then chip_icon { src = "assets/icons/ui/side-chat.svg", tint = "$zeron.chip.glyph" }
 		else chip_icon { src = FileIcon.src(if string.find(file, ".", 1, true) or dir then file else name, dir, dark) }
+	if mention then
+		span.icon_end = Mentions.end_icon(mention)
+		span.tooltip = Mentions.preview(mention)
+		span.tooltip_interactive = true
+		span.tooltip_delay = 300
+	end
 end
 
 -- a command or skill picked in the composer has nothing to open, but reads
@@ -899,6 +916,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		-- its agent's skills.)
 		local pending = r.a == PENDING_LINK
 		local chip = if r.a and not pending and ctx and ctx.link_chip and not opens(r.a) then ctx.link_chip(r.a) else nil
+		local mention = if r.a and not pending and ctx and ctx.mentions then ctx.mentions.of(r.a) else nil
+		local stray = mention == nil and r.a ~= nil and string.match(r.a, "^zeron%-agent:") ~= nil
 		local named = (r :: any).attached
 		if named and ctx and ctx.attached and ctx.attached[named] then
 			attachment_chip(span, named, ctx.attached[named])
@@ -920,7 +939,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		elseif chip and chip.skill then
 			-- A skill's chip, by its name (opening nothing, as a picked one).
 			invocation_chip(span, "$" .. chip.skill)
-		elseif r.a then
+		elseif r.a and not stray then
 			-- (Its ink the accent with "Accent colour throughout", as the
 			-- shipping app's; else the text's own.)
 			span.color = accented_ink(span.color)
@@ -929,16 +948,28 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			span.hover = { underline = true, color = "$accent" }
 			if not pending then
 				if
-					string.match(r.a, "^zeron%-file:")
+					mention
+					or string.match(r.a, "^zeron%-file:")
 					or string.match(r.a, "^zeron%-chat:")
 					or (chip and chip.file)
 				then
-					mention_chip(span, r.a, r.x, ctx)
+					mention_chip(span, r.a, r.x, ctx, mention)
 				end
 				local target = r.a
 				local open = if ctx then ctx.open else nil
 				local asked = if ctx then ctx.link_menu else nil
-				if opens(target) then
+				if mention then
+					local go, beside = mention.open, mention.beside
+					span.href = target
+					span.on_click = function(keys: any?): boolean
+						if keys and keys.cmd and beside then
+							beside()
+						elseif go then
+							go()
+						end
+						return true
+					end
+				elseif opens(target) then
 					-- A link of its own (its cursor, role and menu); the app's
 					-- opener takes its click where it takes links (ds/links: its
 					-- browser tab), which keeps the href from opening outside.
@@ -966,7 +997,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 					end
 				end
 				-- Its menu, by its kind (ds/links), built as it opens.
-				if opens(target) or open or asked then
+				if (opens(target) or open or asked) and not (mention and mention.kind == "subagent") then
 					span.context_menu = Links.menu_for(target, function(): { Links.Entry }?
 						local own = if asked then asked(target) else nil
 						if own ~= nil or opens(target) then
@@ -1113,7 +1144,7 @@ local function chipped(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ct
 end
 
 -- A whole path written in a reply's words, to a file there: a link, as a web address is.
-local function runs(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
+local function linked_runs(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
 	local files = if ctx and ctx.file_link then ctx.file_cards else nil
 	local paths = if ctx and ctx.file_link and files then bare_paths(list, ctx.file_link) else {}
 	if not files or #paths == 0 then
@@ -1137,6 +1168,19 @@ local function runs(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?,
 		return table.concat(says)
 	end, function(): Node
 		return chipped(path_linked(list, found()), style, ctx, veil_id)
+	end)
+end
+
+local function runs(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
+	local mentions = if ctx and not (style and style.heading) then ctx.mentions else nil
+	if not (ctx and mentions and Mentions.may_name(list, mentions)) then
+		return linked_runs(list, style, ctx, veil_id)
+	end
+	local live = ctx.live
+	return ui.presence(function(): string
+		return Mentions.key(list, mentions, live)
+	end, function(): Node
+		return linked_runs(Mentions.runs(list, mentions, live), style, ctx, veil_id)
 	end)
 end
 
@@ -2117,6 +2161,21 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		-- (Its place, held until it's parsed: a frame or two.)
 		return ui.div { w_full = true, h = pending_height(b) }
 	end
+	if b.t == "p" and n and ctx and ctx.mentions and Mentions.may_be_card(b.s, ctx.mentions) then
+		local mine, mentions = ctx, ctx.mentions
+		return ui.presence(function(): string
+			return Mentions.card_target(b.s, mentions, mine.live) or ""
+		end, function(target: string): Node
+			if target == "" then
+				return block(b, ink, mine, veil_id)
+			end
+			local f = mine.find
+			if f then
+				f.n += #MarkdownFind.occurrences(MarkdownFind.words(b.s), f.q)
+			end
+			return Mentions.Card { target = target, mentions = mentions }
+		end, { w_full = true, min_w = 0 })
+	end
 	if b.t == "p" then
 		local style = if ink then { color = ink } else nil
 		-- Pictures among a reply's words that it can show: drawn, the words
@@ -2594,18 +2653,20 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small or props.invocations or props.run_code or props.file_cards
-		then { run_code = props.run_code, image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, file_link = props.file_link, chat_mark = props.chat_mark, attachment_icon = props.attachment_icon, invocations = props.invocations, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small or props.invocations or props.run_code or props.file_cards or props.mentions
+		then { run_code = props.run_code, image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, file_link = props.file_link, chat_mark = props.chat_mark, mentions = props.mentions, attachment_icon = props.attachment_icon, invocations = props.invocations, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
-	if ctx and props.file_cards then
-		ctx.file_cards = props.file_cards
-		ctx.chains = {}
+	if ctx and (props.file_cards or props.mentions) then
 		-- (A reply being written: its files stay words until it ends, so a paragraph turns to cards once.)
 		local always = props.veil == true
 		ctx.live = if props.window and props.window.live then props.window.live
 			else function(): boolean
 				return always
 			end
+	end
+	if ctx and props.file_cards then
+		ctx.file_cards = props.file_cards
+		ctx.chains = {}
 		local window = props.window
 		local at_end = if window then window.at_end else nil
 		-- A quick look opening at the transcript's end grows down from its file: off the end by a point, the list's follow lets the view be (ds/transcript's send glide steps off the same way).

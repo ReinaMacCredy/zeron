@@ -408,7 +408,7 @@ mod tests {
         assert!(told.contains("Their instructions for you follow."), "{told}");
         assert!(told.ends_with("Keep the build green."), "{told}");
         assert!(
-            told.contains("goes to a child chat with create_chat"),
+            told.contains("go to child chats with create_chat"),
             "{told}"
         );
         assert!(told.contains("Write the plan with the plan tool"), "{told}");
@@ -417,7 +417,7 @@ mod tests {
         let kid = core.sessions.instructions_for("kid");
         assert!(kid.contains("a Bot in Zeron"), "{kid}");
         assert!(
-            !kid.contains("goes to a child chat with create_chat"),
+            !kid.contains("go to child chats with create_chat"),
             "a Bot's delegated child does the work itself: {kid}"
         );
         assert_eq!(core.sessions.instructions_for("no-such-chat"), "");
