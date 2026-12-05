@@ -36,6 +36,36 @@ M.open = ui.state("instructions_open", nil :: string?)
 M.dismissed = ui.persist("instructions_nudge_dismissed", {} :: { [string]: boolean })
 local counter = ui.state("instructions_counter", 0)
 
+M.open:set(nil)
+do
+	local was = M.chats:peek()
+	local now: { [string]: Chat } = {}
+	local changed = false
+	for id, c in was do
+		local copy = c
+		for name, f in c.files do
+			if f.mode == "drafting" or c.saving then
+				if copy == c then
+					copy = table.clone(c)
+					copy.files = table.clone(c.files)
+					copy.saving = nil
+				end
+				if f.mode == "drafting" then
+					local g = table.clone(f)
+					g.mode = if #g.rows > 0 then "review" else "empty"
+					g.draft = nil
+					copy.files[name] = g
+				end
+			end
+		end
+		changed = changed or copy ~= c
+		now[id] = copy
+	end
+	if changed then
+		M.chats:set(now)
+	end
+end
+
 local function next_key(prefix: string): string
 	local n = counter:peek() + 1
 	counter:set(n)
