@@ -51,6 +51,7 @@ export type Child = {
 	delegated_end: number?,
 	route: any?,
 	status: string?,
+	preview: string?,
 }
 
 export type Threads = {

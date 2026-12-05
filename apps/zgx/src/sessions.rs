@@ -869,6 +869,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("route", crate::chat::route_value(&c["delegation"]["route"])),
         ("delegated_by", opt(c["delegation"]["delegatedByChatId"].as_str())),
         ("created_by", opt(c["createdByChatId"].as_str())),
+        ("preview", opt(c["lastMessagePreview"].as_str())),
         ("last_message", c["lastMessageAt"].as_str().and_then(unix_seconds).map_or(Value::Nil, |at| Value::from(at as f64))),
         ("expires", if c["sidechatSourceChatId"].is_string() {
             Value::from((created + zeron_proto::sidechat::SIDECHAT_LIFETIME_HOURS * 3600) as f64)
@@ -3294,6 +3295,7 @@ mod tests {
         assert_eq!(kid_ids, vec!["b", "a"]);
         // Its title, else what it said, else the shipping app's word.
         assert_eq!(kids[1].field("title").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
+        assert_eq!(kids[1].field("preview").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
         assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New side chat"));
         assert_eq!(kids[1].field("status").map(crate::auth::text).as_deref(), Some("working"));
         assert_eq!(kids[1].field("parent").map(crate::auth::text).as_deref(), Some("p"));
