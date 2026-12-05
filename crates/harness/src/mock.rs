@@ -137,9 +137,6 @@ fn compact_knob_run(
     .boxed()
 }
 
-/// The Auto access mode's check, scripted by the action's words:
-/// `auto-allow` ALLOW, `auto-garbage` neither word, `auto-hang` no answer
-/// at all; anything else ASK.
 fn mock_draft_source(prompt: &str) -> String {
     prompt
         .split("\"name\":\"")
@@ -149,6 +146,9 @@ fn mock_draft_source(prompt: &str) -> String {
         .to_owned()
 }
 
+/// The Auto access mode's check, scripted by the action's words:
+/// `auto-allow` ALLOW, `auto-garbage` neither word, `auto-hang` no answer
+/// at all; anything else ASK.
 fn auto_review_reply(prompt: &str) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
     if prompt.contains("auto-hang") {
         return futures::stream::pending().boxed();

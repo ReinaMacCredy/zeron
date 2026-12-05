@@ -11226,7 +11226,7 @@ mod tests {
         let stopped = through_the_wire(
             rpc.handle(
                 methods::CANCEL_INSTRUCTIONS_DRAFT,
-                serde_json::json!({ "draftId": "early" }),
+                serde_json::json!({ "draftId": "wire-early" }),
             )
             .await
             .unwrap(),
@@ -11235,7 +11235,7 @@ mod tests {
         let error = rpc
             .handle(
                 methods::DRAFT_INSTRUCTIONS,
-                serde_json::json!({ "spaceId": "space-shop", "file": "AGENTS.md", "draftId": "early" }),
+                serde_json::json!({ "spaceId": "space-shop", "file": "AGENTS.md", "draftId": "wire-early" }),
             )
             .await
             .err()
