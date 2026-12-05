@@ -960,6 +960,7 @@ type View = {
 	file_cards: Markdown.FileCards?,
 	mentions: Mentions.Resolver?,
 	folds: ((ref: string) -> boolean)?,
+	folds_any: (() -> boolean)?,
 	open_file: ((path: string) -> ())?,
 	file_opens: ((path: string) -> boolean)?,
 	on_sign_in: (() -> ())?,
@@ -1400,13 +1401,20 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 	end
 	local function block(b: Block, brow: State<Block>): Node
 		local folds = if view then view.folds else nil
-		if not (folds and b.kind == "tools" and Mentions.cards_only(b.tools or {})) then
+		local any = if view then view.folds_any else nil
+		if not (folds and any and b.kind == "tools") then
 			return made(b, brow)
 		end
 		local limit = if view and view.threads then view.threads.limit else nil
 		local plan = if view then view.plan_lookup else nil
 		local gone = ui.computed(function(): boolean
+			if not any() then
+				return false
+			end
 			local tools = brow:get().tools or {}
+			if not Mentions.cards_only(tools) then
+				return false
+			end
 			if plan and plan() ~= nil then
 				for _, t in tools do
 					if t.kind == "delegate" then
@@ -1732,6 +1740,9 @@ local function reply(
 		;(view :: View).folds = function(ref: string): boolean
 			return mentioned:get()[ref] == true
 		end
+		;(view :: View).folds_any = function(): boolean
+			return next(mentioned:get()) ~= nil
+		end
 	end
 	return ui.column {
 		role = "article",
@@ -1961,7 +1972,7 @@ local function Transcript(props: Props): Node
 		return if c then c.mark else nil
 	end
 	local mentions = if threads
-		then Mentions.resolver { messages = messages, threads = threads, chat_of = props.chat_of, open_subagent = props.on_open_subagent }
+		then Mentions.resolver { threads = threads, chat_of = props.chat_of, open_subagent = props.on_open_subagent }
 		else nil
 	local find_for: ((key: string) -> any)? = nil
 	local find = props.find

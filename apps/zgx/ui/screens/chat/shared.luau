@@ -30,6 +30,7 @@ local M = {}
 -- module's own: a template replacing any chat module (this one included)
 -- and every hot reload find them where they were.
 M.text = ui.shared("chat.composer.text", "")
+local published_subs = ui.shared("chat.subagents", {} :: { any })
 M.cargo = ui.shared("chat.composer.cargo", {} :: { any })
 M.quotes = ui.shared("chat.composer.quotes", {} :: { [string]: string })
 M.chosen = ui.shared("chat.composer.chosen", {} :: { [string]: boolean })
@@ -1735,6 +1736,14 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 	return {
 		child = function(id: string): any
 			return listed(id)
+		end,
+		children = function(): { any }
+			local id = session()
+			return if id then (sessions.now:get().children or {})[id] or {} else {}
+		end,
+		subagents = function(): { any }
+			local s = live()
+			return if s and s.id == session() then published_subs:get() else {}
 		end,
 		chat = M.resolve_chat,
 		limit = function(id: string): any

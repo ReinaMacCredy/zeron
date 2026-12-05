@@ -35,36 +35,19 @@ local function child(ref: string, kind: Kind, title: string?): Child
 	return { ref = ref, kind = kind, title = title }
 end
 
-local function add(out: { [string]: Child }, t: any)
-	if t.kind == "thread" and t.thread and t.thread.ref then
-		out[t.thread.ref] = child(t.thread.ref, "thread", t.thread.title or t.target)
-	elseif t.kind == "delegate" and t.delegate and t.delegate.ref then
-		out[t.delegate.ref] = child(t.delegate.ref, "child", t.delegate.title or t.target)
-	elseif t.subagent and t.subagent.ref then
-		local c = child(t.subagent.ref, "subagent", t.subagent.title or t.target)
-		c.sub, c.tag, c.failed = t.subagent, t.tag, t.failed
-		out[c.ref] = c
-	end
-end
-
-local function walk(blocks: { any }, out: { [string]: Child })
-	for _, b in blocks do
-		for _, t in b.tools or {} do
-			add(out, t)
-		end
-		if b.blocks then
-			walk(b.blocks, out)
-		end
-	end
-end
-
-local function children(messages: { any }): { [string]: Child }
+local function children(threads: Threads.Threads): { [string]: Child }
 	local out: { [string]: Child } = {}
-	for _, m in messages do
-		for _, t in m.tools or {} do
-			add(out, t)
+	for _, c in if threads.children then threads.children() else {} do
+		if c.id and not c.side and c.child_kind == nil then
+			out[c.id] = child(c.id, if c.delegation ~= nil or c.delegated_by ~= nil then "child" else "thread", c.title)
 		end
-		walk(m.blocks or {}, out)
+	end
+	for _, s in if threads.subagents then threads.subagents() else {} do
+		if s.ref then
+			local k = child(s.ref, "subagent", s.title)
+			k.sub, k.tag, k.failed = s, s.kind, s.status == "failed"
+			out[s.ref] = k
+		end
 	end
 	return out
 end
@@ -241,23 +224,7 @@ function M.card_target(list: { MarkdownRun }, r: Resolver, live: (() -> boolean)
 	end)
 end
 
-local function said(blocks: { any }, out: { string })
-	for _, b in blocks do
-		if b.text and (b.kind == nil or b.kind == "text") then
-			table.insert(out, b.text)
-		end
-		if b.blocks then
-			said(b.blocks, out)
-		end
-	end
-end
-
 function M.text_of(m: any): string
-	if m.blocks then
-		local out: { string } = {}
-		said(m.blocks, out)
-		return table.concat(out, "\n\n")
-	end
 	return m.text or ""
 end
 
@@ -267,6 +234,18 @@ function M.mentioned(text: string, r: Resolver): { [string]: boolean }
 		return out
 	end
 	local names = r.names()
+	local named = string.find(text, "zeron-chat:", 1, true) ~= nil or string.find(text, "zeron-agent:", 1, true) ~= nil
+	if not named then
+		for title in names do
+			if string.find(text, title, 1, true) then
+				named = true
+				break
+			end
+		end
+	end
+	if not named then
+		return out
+	end
 	local function runs(list: { MarkdownRun }, by_name: boolean)
 		for _, x in if by_name then M.named(list, names) else list do
 			if x.a then
@@ -361,10 +340,10 @@ local function joined(a: string?, b: string?): string?
 	return a or b
 end
 
-function M.resolver(p: { messages: State<{ any }>, threads: Threads.Threads, chat_of: ((id: string) -> any?)?, open_subagent: ((sub: any) -> ())? }): Resolver
+function M.resolver(p: { threads: Threads.Threads, chat_of: ((id: string) -> any?)?, open_subagent: ((sub: any) -> ())? }): Resolver
 	local threads = p.threads
 	local kids = ui.computed(function(): { [string]: Child }
-		return children(p.messages:get())
+		return children(threads)
 	end)
 	local function title_of(k: Child): string
 		if k.kind ~= "subagent" then

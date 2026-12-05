@@ -55,6 +55,8 @@ export type Child = {
 
 export type Threads = {
 	child: (id: string) -> Child?,
+	children: (() -> { any })?,
+	subagents: (() -> { any })?,
 	chat: (key: string) -> { id: string, title: string, mark: string? }?,
 	limit: ((id: string) -> any?)?,
 	is_open: ((id: string) -> boolean)?,
