@@ -29,6 +29,8 @@ A goal pauses in two cases, and the card says which:
 
 Any message starts a paused goal again. **Clear** removes it.
 
+A goal that paused after nine checks waits on you. Until you open the chat, its row in the sidebar reads **Goal paused**, and the tray under the titlebar pill lists it under **Needs you** as **Goal paused · 9 checks**, with **Dismiss** and **Open**. Cmd+Shift+J goes to it as it goes to a chat with a question. A goal you stopped yourself is not listed.
+
 ![A paused goal at the top of the Workspace card](goal-card.jpg)
 
 ## When a goal ends

@@ -44,8 +44,8 @@ visual = "goal-card"
 [[entry.features]]
 id = "jump-needs-you"
 title = "Jump to the next session that needs you with Cmd+Shift+J"
-description = "Press Cmd+Shift+J, or Ctrl+Shift+J on Windows and Linux, to open the next chat in the tray's Needs you list: one with a question, an approval or a plan waiting for you, or one that failed. Press it again for the one after; after the last it starts over. With nothing waiting, a toast says Nothing needs you."
-details = "The command is Next session that needs you, in the Go menu and in the Go group of Settings > General > Shortcuts, where you can change its keys. A walk keeps the order it began on: it skips a chat you answered since, and reaches one that started waiting since at the end. A plan waiting for your OK opens in the Waiting card. With the tray open, the keys close it and take one step, and in a split view the walk starts from the focused pane."
+description = "Press Cmd+Shift+J, or Ctrl+Shift+J on Windows and Linux, to open the next chat in the tray's Needs you list: one with a question, an approval or a plan waiting for you, one that failed, or a Claude Code chat whose goal paused after 9 checks without progress. Press it again for the one after; after the last it starts over. With nothing waiting, a toast says Nothing needs you."
+details = "The command is Next session that needs you, in the Go menu and in the Go group of Settings > General > Shortcuts, where you can change its keys. A walk keeps the order it began on: it skips a chat you answered since, and reaches one that started waiting since at the end. A plan waiting for your OK opens in the Waiting card. A chat whose goal paused after 9 checks reads Goal paused in the sidebar and has a Goal paused · 9 checks row in the tray until you open it or press Dismiss; landing on it opens the Goal card, or flashes the Goal section when the Workspace card is open. With the tray open, the keys close it and take one step, and in a split view the walk starts from the focused pane."
 visual = "jump-needs-you"
 
 [[entry.improvements]]

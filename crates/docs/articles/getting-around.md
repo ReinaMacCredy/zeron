@@ -44,14 +44,16 @@ Click it or press Cmd+I to open its tray:
 
 - The header says what needs you and what is running, once.
 - **Needs you** lists each thread that failed and each Task that waits on you, and shows only when there is one. **Open** opens it.
+- A Claude Code chat whose goal paused after nine checks without progress is listed there too, as **Goal paused · 9 checks**, until you open the chat or press **Dismiss**. Its row in the sidebar reads **Goal paused**. See [Goals in Claude Code](zeron://docs/goals).
 - **Running** lists each thread that works, with its agent's mark, its time on the right and its subagents under it.
 - **History** opens the Inbox and **Tasks** opens Tasks.
 
 Escape, a click outside or Cmd+I closes the tray. Change the shortcut in [Settings > General > Shortcuts](zeron://settings/shortcuts), under **Needs you and running**.
 
-Press Cmd+Shift+J (Ctrl+Shift+J on Windows and Linux) to go through what needs you without opening the tray. Each press opens the next chat that waits on you: one with a question, an approval or a plan waiting for your OK, or one that failed. After the last one it starts over.
+Press Cmd+Shift+J (Ctrl+Shift+J on Windows and Linux) to go through what needs you without opening the tray. Each press opens the next chat that waits on you: one with a question, an approval or a plan waiting for your OK, one that failed, or one whose goal paused after nine checks. After the last one it starts over.
 
 - A plan waiting for your OK opens in the **Waiting** card of the chat you land on.
+- Landing on a chat whose goal paused opens the **Goal** pill's card. With the **Workspace card** open, the **Goal** section there flashes once instead.
 - One walk keeps the order it began on. It skips a chat you answered since, and reaches a chat that started waiting since at the end.
 - When only the chat you are in waits on you, the press stays there.
 - With nothing waiting, a toast says **Nothing needs you**.
