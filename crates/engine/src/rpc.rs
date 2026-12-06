@@ -6926,13 +6926,6 @@ impl EngineRpc {
             }
             methods::QUEUE_MESSAGE => {
                 let p: QueueMessageParams = parse_params(params)?;
-                if p.attachments.is_empty() && self.sessions.running_goal_clear(&p.chat_id, &p.text) {
-                    let id = self
-                        .doc_host
-                        .queue_goal_clear(&self.sessions, &p.chat_id, &p.text)
-                        .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    return RpcReply::value(&serde_json::json!({ "id": id }));
-                }
                 let id = self
                     .doc_host
                     .queue_message_with_config(

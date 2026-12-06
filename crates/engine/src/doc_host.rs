@@ -598,6 +598,14 @@ enum QueueSend {
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
 const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open them to view):";
 
+fn typed_by_person(item: &QueuedMessage) -> bool {
+    item.from_chat_id.is_none()
+        && !item.engine_sent
+        && item.delegated_tasks.is_empty()
+        && item.task_steps.is_empty()
+        && item.attachments.is_empty()
+}
+
 /// What a harness receives for a message another thread sent: who sent it
 /// and how to answer, then the message itself.
 fn thread_message_prompt(from_chat_id: &str, from_title: Option<&str>, body: &str) -> String {
@@ -6066,6 +6074,7 @@ impl DocHost {
         // lock next re-reads the queue and the status, so a drain that became
         // unnecessary while it waited simply finds nothing to do.
         let _drain = handle.drain_lock.lock().await;
+        self.take_queued_goal_clears(&sessions, handle);
         self.thaw_recovered_queue(handle, &sessions);
         if handle.queue_paused.load(Ordering::Acquire) {
             return;
@@ -6346,6 +6355,14 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
+        if typed_by_person(item)
+            && self.take_goal_clear(&sessions, handle, Some(&item.id), &item.text, item.issued_at)
+        {
+            lock(&handle.held_sends).remove(&item.id);
+            lock(&handle.steered_rows).retain(|row| row != &item.id);
+            handle.publish_queue();
+            return Ok(());
+        }
         let chat_id = &handle.chat_id;
         // Keep the queue row's identity when it becomes a real user message.
         // The submitting viewport learns this id from QueueMessage and can
@@ -7724,14 +7741,14 @@ impl DocHost {
                 request,
                 message_id,
             } => {
-                if sessions.running_goal_clear(chat_id, &request.prompt) {
-                    return self.typed_goal_clear(
-                        sessions,
-                        handle,
-                        Some(message_id.as_str()),
-                        &request.prompt,
-                        entry.issued_at,
-                    );
+                if self.take_goal_clear(
+                    sessions,
+                    handle,
+                    Some(message_id.as_str()),
+                    &request.prompt,
+                    entry.issued_at,
+                ) {
+                    return Ok((SessionCommandStatus::Applied, Some("goal cleared".into())));
                 }
                 let mut request = request.clone();
                 request.computer_control = self.computer_control_for(
@@ -8210,26 +8227,43 @@ impl DocHost {
         Ok(sessions.finish_goal_clear(chat_id, running))
     }
 
-    pub fn queue_goal_clear(
-        &self,
-        sessions: &SessionsEngine,
-        chat_id: &str,
-        prompt: &str,
-    ) -> Result<String, EngineError> {
-        let handle = self.open(chat_id)?;
-        let id = new_id();
-        self.typed_goal_clear(sessions, &handle, Some(&id), prompt, now_ms())?;
-        Ok(id)
+    fn take_queued_goal_clears(&self, sessions: &SessionsEngine, handle: &Arc<ChatDocHandle>) {
+        let Ok(queue) = handle.doc.read_queue() else {
+            return;
+        };
+        let mut taken = 0;
+        for (index, row) in queue.into_iter().enumerate() {
+            if row.delivery_gate.is_some()
+                || !typed_by_person(&row)
+                || !sessions.running_goal_clear(&handle.chat_id, &row.text)
+            {
+                continue;
+            }
+            let Ok(Some(item)) = handle.doc.take_queued(&row.id) else {
+                continue;
+            };
+            if self.take_goal_clear(sessions, handle, Some(&item.id), &item.text, item.issued_at) {
+                lock(&handle.held_sends).remove(&item.id);
+                lock(&handle.steered_rows).retain(|row| row != &item.id);
+                taken += 1;
+            } else {
+                let _ = handle.doc.insert_queued(index - taken, &item);
+            }
+            handle.publish_queue();
+        }
     }
 
-    fn typed_goal_clear(
+    fn take_goal_clear(
         &self,
         sessions: &SessionsEngine,
         handle: &Arc<ChatDocHandle>,
         message_id: Option<&str>,
         prompt: &str,
         issued_at: i64,
-    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+    ) -> bool {
+        if !sessions.running_goal_clear(&handle.chat_id, prompt) {
+            return false;
+        }
         if let Some(message_id) = message_id
             && let Err(err) = handle.write_user_message(message_id, prompt, issued_at.min(now_ms()))
         {
@@ -8243,7 +8277,7 @@ impl DocHost {
                 tracing::warn!(chat = %chat, error = %err, "goal clear failed");
             }
         });
-        Ok((SessionCommandStatus::Applied, Some("goal cleared".into())))
+        true
     }
 
     /// Put a typed prompt in front of a live agent: steer it in, or — with no
@@ -8264,8 +8298,8 @@ impl DocHost {
         computer_generation: Option<u64>,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
-        if sessions.running_goal_clear(chat_id, prompt) {
-            return self.typed_goal_clear(sessions, handle, message_id.as_deref(), prompt, issued_at);
+        if self.take_goal_clear(sessions, handle, message_id.as_deref(), prompt, issued_at) {
+            return Ok((SessionCommandStatus::Applied, Some("goal cleared".into())));
         }
         // Explicit steering uses the run mailbox when the agent reads it
         // mid-turn. A turn-boundary agent would read it only after the turn,
