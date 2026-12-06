@@ -1630,9 +1630,10 @@ impl Normalizer {
                 }
                 if f.subtype == "notification"
                     && f.key.as_deref() == Some("stop-hook-block-cap")
-                    && f.text.as_ref().and_then(Value::as_str).is_some_and(|text| {
-                        text.starts_with("A hook blocked the turn from ending")
-                    })
+                    && f.text
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| text.starts_with("A hook blocked the turn from ending"))
                 {
                     return vec![AgentEvent::Goal {
                         reading: GoalReading::Cap,
@@ -5163,7 +5164,8 @@ mod tests {
             }
         }
         let (imp, _) = goal_readings(fixture("imp"));
-        let Some(Check { feedback: ninth }) = imp.iter().rfind(|r| matches!(r, Check { .. })) else {
+        let Some(Check { feedback: ninth }) = imp.iter().rfind(|r| matches!(r, Check { .. }))
+        else {
             panic!("imp: no check");
         };
         assert_eq!(
@@ -5172,19 +5174,34 @@ mod tests {
                 active: true,
                 condition: Some(never.to_owned()),
                 turns: Some(9),
-                last_reason: Some(ninth.strip_prefix(&format!("[{never}]: ")).unwrap().trim().to_owned()),
+                last_reason: Some(
+                    ninth
+                        .strip_prefix(&format!("[{never}]: "))
+                        .unwrap()
+                        .trim()
+                        .to_owned()
+                ),
             })
         );
         let (int, _) = goal_readings(fixture("int"));
-        assert!(matches!(&int[2], Status { turns: Some(1), condition: Some(c), last_reason: Some(_), .. } if c == lines));
+        assert!(
+            matches!(&int[2], Status { turns: Some(1), condition: Some(c), last_reason: Some(_), .. } if c == lines)
+        );
         let odd = "fix the (2 turns) parser\nand its tests";
         assert_eq!(
             super::goal_standing(&format!("{odd} (not yet evaluated)"), false),
-            Status { active: true, condition: Some(odd.to_owned()), turns: Some(0), last_reason: None }
+            Status {
+                active: true,
+                condition: Some(odd.to_owned()),
+                turns: Some(0),
+                last_reason: None
+            }
         );
         assert_eq!(
             super::goal_standing(
-                &format!("{odd} (3 turns)\nLast check: two still fail\nSend a message to continue, or run /goal clear.\nClaude's reason: needs your token"),
+                &format!(
+                    "{odd} (3 turns)\nLast check: two still fail\nSend a message to continue, or run /goal clear.\nClaude's reason: needs your token"
+                ),
                 true
             ),
             Status {
@@ -5200,12 +5217,16 @@ mod tests {
             ))
         };
         assert_eq!(
-            notice("A hook blocked the turn from ending 9 consecutive times—overriding and ending turn."),
+            notice(
+                "A hook blocked the turn from ending 9 consecutive times—overriding and ending turn."
+            ),
             vec![AgentEvent::Goal { reading: Cap }]
         );
         assert!(notice("A background hook woke Claude 9 consecutive times—holding its output for the next turn.").is_empty());
         let null_args = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Goal cleared: x"}]},"parent_tool_use_id":null,"local_command_run":{"command":"goal","args":null}}"#;
-        let super::super::wire::Frame::Assistant(answer) = super::super::wire::parse_frame(null_args).unwrap() else {
+        let super::super::wire::Frame::Assistant(answer) =
+            super::super::wire::parse_frame(null_args).unwrap()
+        else {
             panic!("not an assistant frame");
         };
         assert_eq!(super::goal_answer(&answer), Some(Some(Cleared)));
