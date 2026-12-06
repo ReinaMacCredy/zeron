@@ -7093,7 +7093,8 @@ impl EngineRpc {
                     .doc_host
                     .clear_goal(&self.sessions, &p.chat_id)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    == crate::doc_host::GoalClear::Cleared;
                 RpcReply::value(&serde_json::json!({ "cleared": cleared }))
             }
             methods::CLOSE_PICK_PAGE => {

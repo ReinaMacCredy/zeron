@@ -601,6 +601,13 @@ const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open th
 /// Past the Claude driver's 30 s hold on the stopped turn's status read.
 pub(crate) const GOAL_STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(40);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoalClear {
+    Cleared,
+    NoGoal,
+    TurnKept,
+}
+
 fn typed_by_person(item: &QueuedMessage) -> bool {
     item.from_chat_id.is_none()
         && !item.engine_sent
@@ -8204,9 +8211,9 @@ impl DocHost {
         &self,
         sessions: &SessionsEngine,
         chat_id: &str,
-    ) -> Result<bool, EngineError> {
+    ) -> Result<GoalClear, EngineError> {
         if sessions.goal(chat_id).is_none() {
-            return Ok(false);
+            return Ok(GoalClear::NoGoal);
         }
         let running = sessions.turn_in_flight(chat_id);
         if running {
@@ -8222,10 +8229,13 @@ impl DocHost {
             }
             if sessions.turn_in_flight(chat_id) {
                 tracing::warn!(chat = %chat_id, "the goal's turn did not stop: the goal stays");
-                return Ok(false);
+                return Ok(GoalClear::TurnKept);
             }
         }
-        Ok(sessions.finish_goal_clear(chat_id, running))
+        Ok(match sessions.finish_goal_clear(chat_id, running) {
+            true => GoalClear::Cleared,
+            false => GoalClear::NoGoal,
+        })
     }
 
     fn take_queued_goal_clears(&self, sessions: &SessionsEngine, handle: &Arc<ChatDocHandle>) {
@@ -8274,8 +8284,12 @@ impl DocHost {
         let sessions = sessions.clone();
         let chat = handle.chat_id.clone();
         tokio::spawn(async move {
-            if let Err(err) = host.clear_goal(&sessions, &chat).await {
-                tracing::warn!(chat = %chat, error = %err, "goal clear failed");
+            match host.clear_goal(&sessions, &chat).await {
+                Ok(GoalClear::TurnKept) => {
+                    sessions.write_system_note(&chat, "Goal not cleared: the turn did not stop.", None)
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!(chat = %chat, error = %err, "goal clear failed"),
             }
         });
         true
