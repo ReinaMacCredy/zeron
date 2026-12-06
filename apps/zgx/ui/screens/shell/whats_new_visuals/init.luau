@@ -36,6 +36,9 @@ local VISUALS: { [string]: Visual } = {
 	["bot-chats-hero"] = bot_chats.hero,
 	["bot-templates"] = require("@app/screens/shell/whats_new_visuals/bot_templates"),
 	["browser-agent"] = require("@app/screens/shell/whats_new_visuals/browser_agent"),
+	["instructions-dialog"] = require("@app/screens/shell/whats_new_visuals/instructions_dialog"),
+	["claude-memory"] = require("@app/screens/shell/whats_new_visuals/claude_memory"),
+	["claude-settings-json"] = require("@app/screens/shell/whats_new_visuals/claude_settings_json"),
 }
 
 function M.has(id: string?): boolean

@@ -2,6 +2,35 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.24"
+date = "Dec 6"
+hero = "instructions-dialog.jpg"
+
+[[entry.features]]
+id = "instructions-dialog"
+title = "Edit the folder's AGENTS.md and CLAUDE.md from the chat"
+description = "Open the chat's Workspace card with the first of the three buttons at the top right of the chat, then click Instructions. The dialog has a tab for AGENTS.md and one for CLAUDE.md, and opens on the tab for this chat's agent: CLAUDE.md for Claude Code unless the folder has only AGENTS.md, AGENTS.md for the others. Lines shows the file as rows you change, remove with × or add to with Add a line; Source shows the whole file. While a file is empty or not made yet, Draft for me writes lines from files such as the folder's README, Makefile and package files, each marked with the file it came from. Nothing is written until you click Save."
+details = "The row reads Add, the file's name, 2 files, or Unsaved while edits wait; they stay when you close the dialog. Lines rewrites only the rows you changed, and code blocks, tables and HTML stay as they are with Edit in Source. A new CLAUDE.md beside an AGENTS.md starts with a line that includes AGENTS.md, and its draft asks only for what AGENTS.md does not say. A file that changed on disk asks Keep mine or Reload, and a file that is a link to another file is edited there, not here. After a turn in a folder with neither file, a line under the reply offers Draft instructions. A chat in a worktree saves into its worktree."
+visual = "instructions-dialog"
+
+[[entry.features]]
+id = "claude-memory"
+title = "Read, edit and delete the notes Claude keeps about a project"
+description = "In a Claude Code chat, the Workspace card has a Memory row with the number of notes once Claude has reported its memory folder. Click it for what Claude saved about this project, in the order MEMORY.md lists it: choose a note to read it, Edit to change its text, or Delete to remove the note and its line in MEMORY.md."
+details = "Claude reads these notes at the start of every session here, and other Claude sessions in this folder or repository use them too, including the terminal. Saving changes the note's text and keeps its frontmatter. A note that changed on disk while you edited it asks Keep mine or Reload, and a note that changed after you asked to delete it is not deleted until you check it again. Notes outside Claude's own project memory are shown but can't be changed. Closing the dialog drops an edit you have not saved."
+visual = "claude-memory"
+
+[[entry.features]]
+id = "claude-settings-json"
+title = "Edit Claude Code's settings.json in /config"
+description = "Type /config in a Claude Code chat and choose the settings.json tab: it opens the settings file this chat's Claude Code uses, such as ~/.claude/settings.json, in a code editor. Save, or Cmd+S, works only when the text changed and is a JSON object; otherwise the footer says what is wrong."
+details = "Text you have not saved stays while Zeron runs, after you close the panel too, and puts a dot on the tab; Discard puts the file's text back. A file that changed on disk since you opened it asks Keep mine or Reload. A settings.json that is a link stays a link and the file it points to gets your text. A read-only file is not written, and a file the tab can't show, such as one with a byte-order mark or mixed line endings, says why. Escape leaves the editor, and a second Escape closes the panel."
+visual = "claude-settings-json"
+
+[[entry.improvements]]
+text = "Fixed: /config picked from the / menu was sent to Claude Code instead of opening its settings. It opens the settings panel now, from a side chat's composer too, and a command picked from the menu no longer carries the note about open pages."
+
+[[entry]]
 version = "0.3.23"
 date = "Dec 3"
 hero = "bots.jpg"
