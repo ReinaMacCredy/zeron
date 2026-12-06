@@ -9,6 +9,7 @@ pub const HAND_OFF_TO_PROJECT: &str = "Hand off to project";
 pub const CONTINUE_ON_ANOTHER_DEVICE: &str = "Continue on another device";
 pub const MOVE_QUESTION: &str = "Continue this chat on another device? Its conversation, branch and uncommitted changes go along once this turn ends.";
 pub const MOVE_STAY: &str = "Stay on this device";
+pub const MOVE_OFFLINE: &str = "Offline";
 pub const MOVE_STOPPED: &str = "Not continued on another device: the turn was stopped.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
