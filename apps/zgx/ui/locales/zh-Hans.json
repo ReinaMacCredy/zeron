@@ -549,6 +549,7 @@
       "drop_to_unpin": "拖到这里取消置顶",
       "by": "来自",
       "asking": "询问中",
+      "goal_paused": "目标已暂停",
       "queued": "排队中",
       "tree": {
         "ahead": "{n} 个提交不在 {base} 中",

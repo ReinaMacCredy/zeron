@@ -401,6 +401,10 @@ function M.clear_goal(id: string): any
 	return ui.call("chat.clear_goal", id)
 end
 
+function M.goal_waits(c: any): boolean
+	return c.status == "done" and c.goal ~= nil and c.goal.paused == "cap"
+end
+
 function M.place(places: Places)
 	ui.invoke("sessions.places", places)
 end

@@ -665,7 +665,9 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		local group = (c.project and by[c.project]) or loose
 		-- (Waiting on you beats working: an approval, then a question.)
-		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or (if c.status == "done" and c.goal and c.goal.paused == "cap" then "input" else c.status)
+		local asking = ASKED[asked[c.id] or ""] or asked_under(c, asked)
+		local goal_waits = asking == nil and sessions.goal_waits(c)
+		local status = asking or (if goal_waits then "input" else c.status)
 		-- (The Activity view's: woken from sleep and not looked at since, the
 		-- alarm, unless it's asking for you or under way. Which shelf it's
 		-- on, and its place; asleep, its corner says when it wakes. Off, none
@@ -704,8 +706,10 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
 			fan = Pills.foreign(Pills.fan_of(c.id, room.fan), room),
 			started = room.started,
-			ring = if tasks and (tasks.held and status == "working" or status == nil or status == "done") then tasks.agents + tasks.shells + tasks.others else nil,
+			ring = if tasks and (tasks.held and status == "working" or status == nil or status == "done" or goal_waits) then tasks.agents + tasks.shells + tasks.others else nil,
 			work_label = if tasks and tasks.held and status == "working" then work_words(tasks) else nil,
+			ask_label = if goal_waits then locale.s("ds.sidebar.goal_paused") else nil,
+			ask_icon = if goal_waits then "target" else nil,
 			marks = if room.marks and #room.marks > 0 then table.concat(room.marks, ",") else nil,
 			tree_kind = if room.tree then room.tree.kind else nil,
 			tree_commits = if room.tree then room.tree.commits else nil,

@@ -189,7 +189,7 @@ test("next session that needs you: a goal paused by the cap needs you until seen
 	app:set_state("fixture.chats", { a2 = { session = { id = "a2" } }, a3 = { session = { id = "a3" } } })
 	app:frames(10)
 	expect(app:text("#live-pill-count")).to_be("2")
-	expect(app:tree('#shell-sidebar >> role:button "Write the docs"')).to_contain("Asking")
+	expect(app:tree('#shell-sidebar >> role:button "Write the docs"')).to_contain("Goal paused")
 	press(app)
 	expect(at(app)).to_be("/session/a2")
 	expect(app:has(".pills-goal-panel")).to_be(true)
@@ -209,6 +209,9 @@ test("next session that needs you: a goal paused by the cap needs you until seen
 		app:frames(1)
 		expect(app:has(".pills-goal-panel")).to_be(false)
 	end
+	expect(app:tree("#chat-goal-flash")).never.to_contain("hidden")
+	app:frames(60)
+	expect(app:tree("#chat-goal-flash")).to_contain("hidden")
 	expect(at(app)).to_be("/session/a3")
 	expect(app:state("chat_goal_want")).to_be(nil)
 	expect(app:state("calls")).to_contain("seen:a3")

@@ -99,6 +99,8 @@ export type Session = {
 	remote: boolean?,
 	started: number?,
 	work_label: string?,
+	ask_label: string?,
+	ask_icon: string?,
 	ring: number?,
 	created_by: string?,
 	unsent: boolean?,
@@ -1634,7 +1636,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			if kind == "working" and c.work_label then
 				return c.work_label
 			elseif kind == "input" then
-				return locale.s("ds.sidebar.asking")
+				return c.ask_label or locale.s("ds.sidebar.asking")
 			end
 			local k = status.KINDS[kind :: any]
 			return if k then k.label else kind
@@ -1674,7 +1676,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					gap = "$space.1",
 					items = "center",
 					label = state_word(st),
-					ui.div { color = hue, Icon { name = (STATE_ICON[st] or "lucide-circle-dashed") :: any, size = 16 } },
+					ui.div { color = hue, Icon { name = ((if st == "input" then cur().ask_icon else nil) or STATE_ICON[st] or "lucide-circle-dashed") :: any, size = 16 } },
 					ui.text {
 						function(): string
 							return state_word(st)

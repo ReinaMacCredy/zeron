@@ -73,7 +73,7 @@ local board = ui.computed(function(): any
 			table.insert(out.needs, { id = c.id, kind = w.kind, chat = c, item = w })
 		elseif c.status == "input" then
 			table.insert(out.needs, { id = c.id, kind = "ask", chat = c })
-		elseif c.status == "done" and c.goal and c.goal.paused == "cap" then
+		elseif sessions.goal_waits(c) then
 			table.insert(out.needs, { id = c.id, kind = "goal", chat = c })
 		elseif c.status == "failed" then
 			table.insert(out.needs, { id = c.id, kind = "failed", chat = c })
@@ -122,7 +122,7 @@ ui.effect(function()
 	for _, c in now.chats or {} do
 		seen[c.id] = c.status or ""
 		local before = was and was[c.id]
-		if before and under_way(before) and (c.status == nil or c.status == "done") then
+		if before and under_way(before) and (c.status == nil or c.status == "done") and not sessions.goal_waits(c) then
 			local id = c.id
 			flash:set({ id = id, chat = c })
 			ui.after(FLASH_MS, function()

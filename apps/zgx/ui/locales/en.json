@@ -549,6 +549,7 @@
       "drop_to_unpin": "Drop here to unpin",
       "by": "by",
       "asking": "Asking",
+      "goal_paused": "Goal paused",
       "queued": "Queued",
       "tree": {
         "ahead": "{n, plural, one {# commit not in {base}} other {# commits not in {base}}}",

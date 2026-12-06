@@ -22,7 +22,7 @@ function M.needs(): { any }
 	end
 	local out = {}
 	for _, c in sessions.now:get().chats do
-		if (c.status == "input" and not asked[c.id]) or c.status == "failed" then
+		if (c.status == "input" and not asked[c.id]) or c.status == "failed" or (sessions.goal_waits(c) and not asked[c.id]) then
 			table.insert(out, { chat = c })
 		end
 	end
