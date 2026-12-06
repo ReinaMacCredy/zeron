@@ -4620,6 +4620,7 @@ fn forwardable(method: &str) -> bool {
             | methods::STOP_BACKGROUND_TASK
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
+            | methods::CLEAR_GOAL
             | methods::CLOSE_PICK_PAGE
             | methods::LIST_DELEGATED_TASKS
             // Checkout diffs are produced on the device holding the checkout.
@@ -7082,6 +7083,15 @@ impl EngineRpc {
                 let p: StopWaitingParams = parse_params(params)?;
                 let stopped = self.sessions.stop_waiting(&p.chat_id);
                 RpcReply::value(&serde_json::json!({ "stopped": stopped }))
+            }
+            methods::CLEAR_GOAL => {
+                let p: StopWaitingParams = parse_params(params)?;
+                let cleared = self
+                    .sessions
+                    .clear_goal(&p.chat_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "cleared": cleared }))
             }
             methods::CLOSE_PICK_PAGE => {
                 let p: zeron_proto::html_render::ClosePickPageParams = parse_params(params)?;

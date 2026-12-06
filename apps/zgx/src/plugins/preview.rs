@@ -78,6 +78,7 @@ pub const BLOCKED: &[&str] = &[
     "playbooks.open",
     "playbooks.trash",
     "chat.send",
+    "chat.clear_goal",
     "tasks.create",
     "tasks.update",
     "tasks.delete",

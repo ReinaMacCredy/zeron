@@ -474,6 +474,9 @@ pub mod methods {
     /// agent said it waits on no longer hold the chat (its background agents
     /// still do). Relay-forwardable, to the chat's host.
     pub const STOP_WAITING: &str = "StopWaiting";
+    /// `{chatId}` → `{cleared}`: the person's Clear (or Stop and clear) of
+    /// the chat's Claude Code goal. Relay-forwardable, to the chat's host.
+    pub const CLEAR_GOAL: &str = "ClearGoal";
     /// Delegated work (`zeron_proto::delegation`), kept by the parent's host.
     /// `{chatId, childChatId, messageId, mode?, completionWake?, title?}` →
     /// `DelegatedTask`: the parent `chatId` is about to send its child this

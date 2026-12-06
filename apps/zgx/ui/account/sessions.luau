@@ -99,7 +99,9 @@ export type Chat = {
 	-- the "finished" chime rings on moving (screens/settings/chimes).
 	turn: string?,
 	turn_fresh: boolean?,
+	goal: Goal?,
 }
+export type Goal = { condition: string, turns: number, last_reason: string?, paused: string? }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
@@ -123,6 +125,7 @@ export type Child = {
 	model: string?,
 	-- At work (or asking): since when, in Unix seconds.
 	since: number?,
+	goal: Goal?,
 }
 -- `github`: its GitHub repository (`owner/name`), the one a Cloud chat of it
 -- clones.
@@ -379,6 +382,10 @@ end
 
 function M.stop_waiting(id: string): any
 	return ui.call("chat.stop_waiting", id)
+end
+
+function M.clear_goal(id: string): any
+	return ui.call("chat.clear_goal", id)
 end
 
 function M.place(places: Places)

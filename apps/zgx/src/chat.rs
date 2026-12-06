@@ -1521,6 +1521,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // app's `stop_background_task`): whether it's stopping.
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.clear_goal", move |id| {
+        let allowed = crate::plugins::preview::refuse("chat.clear_goal");
+        async move {
+            allowed?;
+            clear_goal(text(&id)).await.map_err(String::from)
+        }
+    });
     host.async_action("chat.close_page", move |args| async move { close_page(args).await.map_err(String::from) });
     // A new chat's agent, started before its first message (screens/chat/warm).
     host.async_action("chat.warm", move |args| async move { warm(args).await.map_err(String::from) });
@@ -5340,6 +5347,22 @@ async fn stop_waiting(id: String) -> Result<Value, Outcome> {
         .await
         .map_err(|e| engine::outcome(&e))?;
     Ok(Value::Bool(answer["stopped"].as_bool() == Some(true)))
+}
+
+async fn clear_goal(id: String) -> Result<Value, Outcome> {
+    if id.is_empty() {
+        return Err("missing");
+    }
+    let chats = CHATS.with(Rc::clone);
+    let mut params = json!({ "chatId": id });
+    if let Some(t) = chats.chat(&id).and_then(|c| chats.target(&c)) {
+        params["targetDeviceId"] = json!(t);
+    }
+    let answer = engine::get()
+        .call("ClearGoal", params)
+        .await
+        .map_err(|e| engine::outcome(&e))?;
+    Ok(Value::Bool(answer["cleared"].as_bool() == Some(true)))
 }
 
 async fn close_page(args: Value) -> Result<Value, Outcome> {

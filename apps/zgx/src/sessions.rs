@@ -222,6 +222,7 @@ struct RowWith {
     /// Its sleep: asleep until (`true`), or woke at (`false`), in Unix seconds.
     sleep: Option<(bool, i64)>,
     running_subagents: u32,
+    goal: Option<zeron_proto::SessionGoal>,
     side_chats: usize,
     working_side_chats: u32,
     known_project: bool,
@@ -811,6 +812,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
             .map(|since| since.timestamp()),
         sleep: None,
         running_subagents: 0,
+        goal: session.and_then(|s| s.goal.clone()),
         side_chats: 0,
         working_side_chats: 0,
         known_project: false,
@@ -848,6 +850,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("status", status.map_or(Value::Nil, Value::from)),
         ("errored", Value::Bool(with.errored)),
         ("stopped", Value::Bool(with.stopped)),
+        ("goal", with.goal.as_ref().map_or(Value::Nil, goal_value)),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
         ("harness", opt(harness)),
@@ -926,6 +929,7 @@ fn top_row(
             .map(|since| since.timestamp()),
         sleep: sleep_of(c, marks, at),
         running_subagents: zeron_proto::view::running_subagents(session, at),
+        goal: session.and_then(|s| s.goal.clone()),
         side_chats,
         working_side_chats,
         known_project: project.is_some(),
@@ -1001,6 +1005,7 @@ fn top_row(
         // Its subagents streaming now (the sidebar's pill), and its side
         // chats: how many, how many working.
         ("running_subagents", Value::from(with.running_subagents as f64)),
+        ("goal", with.goal.as_ref().map_or(Value::Nil, goal_value)),
         ("side_chats", Value::from(with.side_chats as f64)),
         ("working_side_chats", Value::from(with.working_side_chats as f64)),
         ("fan", fan_value(&with.fan)),
@@ -2597,6 +2602,19 @@ fn sleep_of(chat: &Json, marks: SeenMarks, now: chrono::DateTime<chrono::Utc>) -
         SleepState::Asleep { until } => Some((true, until.timestamp())),
         SleepState::Woke { at } => Some((false, at.timestamp())),
     }
+}
+
+fn goal_value(goal: &zeron_proto::SessionGoal) -> Value {
+    let paused = goal.paused.map(|paused| match paused {
+        zeron_proto::GoalPause::Stopped => "stopped",
+        zeron_proto::GoalPause::Cap => "cap",
+    });
+    Value::record([
+        ("condition", Value::from(goal.condition.as_str())),
+        ("turns", Value::from(goal.turns as f64)),
+        ("last_reason", goal.last_reason.as_deref().map_or(Value::Nil, Value::from)),
+        ("paused", paused.map_or(Value::Nil, Value::from)),
+    ])
 }
 
 /// What a chat's agent waits on, as scripts read it.
