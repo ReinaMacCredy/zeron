@@ -255,6 +255,7 @@ return function(): Node
 		end
 		local r = by[to or here or ""]
 		if not r then
+			ds.toast.show { title = ui.t("shell.live.nothing_needs_you"), tone = "neutral", duration = 2400, key = "shell.nothing_needs_you" }
 			return
 		end
 		needed_at = r.id

@@ -4682,7 +4682,8 @@
       "done": "Done",
       "agents": "{n, plural, one {# agent} other {# agents}}",
       "shells": "Background shells",
-      "failed_named": "Couldn't retry {name}"
+      "failed_named": "Couldn't retry {name}",
+      "nothing_needs_you": "Nothing needs you"
     },
     "activity": {
       "wake": "Wake",

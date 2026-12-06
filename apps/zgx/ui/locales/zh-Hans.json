@@ -4682,7 +4682,8 @@
       "done": "完成",
       "agents": "{n} 个智能体",
       "shells": "后台 shell",
-      "failed_named": "无法重试 {name}"
+      "failed_named": "无法重试 {name}",
+      "nothing_needs_you": "没有需要你处理的"
     },
     "activity": {
       "wake": "唤醒",
