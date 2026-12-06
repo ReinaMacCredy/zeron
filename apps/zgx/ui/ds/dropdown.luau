@@ -1,16 +1,3 @@
--- A dropdown: a compact trigger (an icon, the chosen item, a chevron) that
--- opens a frosted panel: a search field, the items it filters (each with a
--- letter tile, the chosen one in the selected state), then actions below a
--- rule. Items
--- may carry an icon and a line saying what they do (a mode's), the search
--- may be left out (`search = false`, for a few choices), and `head` and
--- `extra` put something of the caller's at the panel's top and foot, a
--- rule between (a setting beside the choice: where to work, a switch).
---
--- `Dropdown { value = state, items = { { value = "zgx", label = "zgx" }, … },
--- actions = { { label = "New project", icon = "plus", on_click = … } },
--- icon = "folder", placeholder = "No project", search = "Search projects…" }`
-
 local Icon = require("@self/icon")
 local motion = require("@self/motion")
 local Mark = require("@self/mark")
@@ -28,40 +15,20 @@ local control = require("@self/control")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 
--- An item: its name, and the harness mark or icon it shows in place of its
--- letter tile (a model's, a mode's), what it does (under its name), a muted
--- tag at its end ("You"), and a warning that it is out of reach (a device
--- offline).
 export type Item = {
 	value: string,
 	label: string,
 	mark: Mark.Name?,
-	-- An agent from the ACP registry's SVG, in a mark's place, in the
-	-- agent's colours (ds.AgentMark: `svg_seed`, the agent's id, its hue).
 	svg: string?,
 	svg_seed: string?,
 	icon: Icon.Name?,
-	-- Its tile on a palette hue (a project's: its initial in the hue's 50 on
-	-- its 500), in place of the plain letter tile.
 	hue: string?,
-	-- A project's id, where the item is one: its tile is then
-	-- `.project-icon` (ds/tile).
 	project: string?,
-	-- Its own artwork (a project's favicon), in place of its hue's tile.
 	src: string?,
-	-- A picture chosen for it (a project's emoji), on its hue's wash.
 	emoji: string?,
 	description: string?,
-	-- Quiet words beside its name, in the name's size and on its line (a
-	-- model's provider, telling it from a namesake), searched as its name
-	-- is. The name gives way first: it fades, the hint stays whole. With
-	-- `hint_when_found`, they show only while a search found the row by
-	-- them (its name alone doesn't hold what was typed). A row whose hint
-	-- changes is built again (its key holds them).
 	hint: string?,
 	hint_when_found: boolean?,
-	-- Its label is an email address: drawn as ds.PrivateText draws one, its
-	-- tile no letter of it (`seed`'s avatar).
 	private: boolean?,
 	tag: string?,
 	-- A heading over it, where a section of the list starts.
@@ -69,8 +36,6 @@ export type Item = {
 	-- Its glyph's and name's ink, when not the menu's (a warning).
 	ink: string?,
 	warn: boolean?,
-	-- Shown but not to be picked (a device out of reach): dimmed, passed
-	-- over by the keys, its `description` saying why.
 	disabled: boolean?,
 	-- Shown and highlighted, but a press does nothing (a model off the
 	-- catalog that the chat still runs).
@@ -78,10 +43,6 @@ export type Item = {
 	-- What it says under the pointer, a moment on.
 	tip: string?,
 }
--- What a caller's own trigger is given: whether the panel is open, and how
--- to open or close it. A submenu trigger forwards its hover, pointer-move,
--- mount and press events so the hover corridor can keep it open across gaps
--- and sibling rows.
 export type Menu = {
 	open: State<boolean>,
 	toggle: () -> (),
@@ -90,10 +51,6 @@ export type Menu = {
 	on_pointer_move: ((ev: PointerEvent) -> ())?,
 	on_click: (() -> ())?,
 }
--- (The panel's own words, an action's, an empty list's, the placeholder,
--- the search's and the detail, may be messages, `ui.t`. An item's label
--- stays a string: the search reads it, and its tile its first letter.)
--- `shown`: whether it's offered now (followed as it changes); none, always.
 export type Action = { label: string | Message | () -> string, icon: Icon.Name, on_click: (() -> ())?, shown: (() -> boolean)? }
 -- What an empty list shows: what is missing, and how to fill it (a button doing
 -- it, `action`). `skeleton`: its rows are on their way, their shapes held.
@@ -109,18 +66,12 @@ export type Empty = {
 export type Tone = "filled" | "ghost" | "chip" | "model_chip" | "model" | "access"
 export type Props = {
 	value: State<string?>,
-	-- The items: a list, or a state or function of one (items that come
-	-- and go, followed in place).
 	items: { Item } | State<{ Item }> | () -> { Item },
 	actions: { Action }?,
 	tone: Tone?,
-	-- The trigger's leading icon (or the chosen item's mark, with `mark`;
-	-- with neither, the chosen item's icon, if items have them), and what it
-	-- says with nothing chosen.
 	icon: (Icon.Name | () -> Icon.Name)?,
 	mark: boolean?,
 	placeholder: (string | Message)?,
-	-- A muted second half to the trigger's label (a model's effort).
 	detail: (string | Message | () -> string)?,
 	-- The most the chosen name takes, given: it ends in "…" past it, and the
 	-- detail stays whole (the model chip's effort). Not given, the detail
@@ -128,8 +79,6 @@ export type Props = {
 	name_max: (() -> number)?,
 	-- After the detail, at the trigger's end (the model chip's usage ring).
 	trail: Node?,
-	-- The label and detail roll only for a change made in the open panel; one
-	-- from elsewhere (another chat's own choice shown) is there at once.
 	roll_in_panel: boolean?,
 	-- With `roll_in_panel`, true for a change made with the panel shut that
 	-- rolls all the same (the effort stepped with ⌘− ⌘=).
@@ -137,12 +86,8 @@ export type Props = {
 	-- The search field's placeholder (a function follows what it names);
 	-- `false`, no search.
 	search: (string | Message | boolean | () -> string)?,
-	-- Which items show at all (a tab's), before the search narrows them.
 	filter: ((item: Item) -> boolean)?,
-	-- Called as the panel opens.
 	on_open: (() -> ())?,
-	-- Bumped, the panel opens, as a press on its trigger opens it (a
-	-- shortcut that opens this menu).
 	open_with: State<number>?,
 	-- Bumped, the panel closes (a pick answered in a dialog).
 	close_with: State<number>?,
@@ -157,15 +102,8 @@ export type Props = {
 	cap_words: ((shown: number, total: number) -> string)?,
 	-- Whether `extra` (and its rule) shows; always, by default.
 	extra_when: (() -> boolean)?,
-	-- A row's own control at its end (a star to favourite it), given the
-	-- item and whether its row is highlighted (under the pointer or the
-	-- keys); and what an empty list shows, given what is searched for.
 	trailing_item: ((item: Item, lit: () -> boolean) -> Node?)?,
-	-- A row wrapped in something of the caller's (a submenu opening beside
-	-- it as the pointer rests there), given the item and its row.
 	wrap_item: ((item: Item, row: Node) -> Node)?,
-	-- While false, no search and no list (and no rules for them): the head
-	-- alone, in place (the panel stays open as it turns).
 	list_when: (() -> boolean)?,
 	-- While true, a ghost bar in its name's place and a spinner in its mark's:
 	-- what it runs is still coming.
@@ -179,8 +117,6 @@ export type Props = {
 	-- What the trigger says instead of the chosen item, while it says
 	-- anything (a chip with nothing to choose: "No project").
 	say: (() -> (string | Message)?)?,
-	-- With `mark`: the mark the trigger shows while no item is chosen (the
-	-- model chip naming a model its catalog doesn't list: its agent's).
 	say_mark: (() -> Mark.Name?)?,
 	empty: ((query: string) -> Empty)?,
 	-- What it lists is still on its way: its chosen item's name and its rows
@@ -225,42 +161,25 @@ export type Props = {
 	mark_when: (() -> boolean)?,
 	-- The panel's width (232 by default).
 	width: number?,
-	-- The caller's own trigger in place of the chip (a row of another
-	-- panel opening this one beside it, as a submenu).
 	trigger: ((menu: Menu) -> Node)?,
 	-- What the trigger says on hover, once folded to its glyph.
 	tip: (() -> string?)?,
 	-- A side-opening menu whose parent stays reachable by the pointer.
 	submenu: boolean?,
-	-- Shared hover-intent corridor coordinating a parent panel and its submenus.
 	corridor: Menu.Corridor?,
-	-- How far the trigger folds (a footer short of room): 0, all of it; 1,
-	-- without its detail; 2, its leading icon alone. And while `accent` is
-	-- true, that icon is in the accent (a mode on).
 	fold: (() -> number)?,
 	accent: (() -> boolean)?,
 	-- Its ink there, when it isn't the accent (a warning).
 	accent_ink: string?,
 	-- What assistive technology calls it.
 	label: Label?,
-	-- Where the panel opens (zgx's popover placement); below, from the
-	-- trigger's start, by default.
 	placement: { side: string?, align: string?, offset: number? }?,
-	-- The panel read bottom up (opening above its trigger): the head nearest
-	-- the trigger, the search, then the list.
 	bottom_up: boolean?,
 }
 
--- A row of the panel: compact, full width. Actions wash under the pointer;
--- items wash where the highlight is (the pointer's or the keys'), so the
--- two never disagree.
--- (ROW is the menus' row, `zeron.menu.row`, here as a number: the list's
--- geometry is worked out from it.)
 local ROW = 28
 local function row(props: Merge<ContainerProps, { tall: boolean? }>, hover: boolean?): Node
 	local p = table.clone(props)
-	-- A row with a description grows to hold it, its tile on its title's
-	-- line (the tile is a line high) and its check centred.
 	local tall = p.tall == true
 	p.tall = nil
 	if hover == false then
@@ -270,9 +189,6 @@ local function row(props: Merge<ContainerProps, { tall: boolean? }>, hover: bool
 	return ui.row(p)
 end
 
--- The list's geometry: its height before it scrolls, the inset above its
--- first row, and the room kept between the highlight and either edge as
--- the keys move it (a row: what comes next always shows).
 local VIEW, INSET, GUTTER = 220, 4, ROW
 -- Between rows: the theme's list gap (`zeron.list.gap`, read as the list
 -- lays out: the themes load after this module).
@@ -291,7 +207,6 @@ local function text(label: string | Message | () -> string, tone: string?): Node
 	}
 end
 
--- An item's tile: the first letter of its name, or its mark or icon.
 local function tile(item: Item): Node
 	if item.private then
 		return Avatar { seed = item.label, size = 18, label = locale.t("ds.provider_card.account") }
@@ -369,16 +284,11 @@ local TRIGGER = {
 		glyph = 16,
 	},
 	chip = {
-		-- (The composer's footer chips: its 24 and 8, its glyph 6 in all
-		-- round.)
 		h = 24,
 		px = "$zeron.space.tight",
 		gap = "$zeron.space.tight",
 		rounded = "$radius.lg",
 		text_size = "$font.size.sm",
-		-- Its words lifted a point: centred by their capitals, their
-		-- lowercase (most of what a chip says) reads low beside its glyph.
-		-- (A margin under them of twice that.)
 		lift = "$zeron.space.hair",
 		bg = "#00000000",
 		color = "$text.secondary",
@@ -437,8 +347,6 @@ local TRIGGER = {
 	},
 }
 
--- A chip's label: how wide it may grow, and how long its end fades when
--- it is longer.
 local CHIP_LABEL, CHIP_FADE = 160, 24
 
 -- A rule across the whole panel, edge to edge: the menus'.
@@ -447,8 +355,6 @@ local function rule(): Node
 end
 
 return ui.component(function(props: Props): Node
-	-- The items now, however they were given (read where they're shown, so
-	-- what shows them follows them).
 	local function items(): { Item }
 		local given: any = props.items
 		if type(given) == "function" then
@@ -506,16 +412,11 @@ return ui.component(function(props: Props): Node
 		return control.text(props.placeholder) or locale.s("ds.dropdown.placeholder")
 	end
 
-	-- Whether a search finds an item: by its name, else by its hint from the
-	-- start of one of its words ("code" finds OpenCode's, "ai" not OpenAI's),
-	-- or by its name and hint read together ("gpt-5.5 codex").
 	local function word_start(text: string, q: string): boolean
 		local low = string.lower(text)
 		local at = string.find(low, q, 1, true)
 		while at do
 			local before = if at > 1 then string.sub(text, at - 1, at - 1) else " "
-			-- A word starts after a space or a mark, or at a capital inside
-			-- one (Open|Code).
 			if not string.match(before, "%w") or (string.match(before, "%l") and string.match(string.sub(text, at, at), "%u")) then
 				return true
 			end
@@ -537,8 +438,6 @@ return ui.component(function(props: Props): Node
 		if word_start(hint, q) then
 			return true
 		end
-		-- Read together, the search runs from the name on into the hint,
-		-- reaching it at a word's start (its first).
 		local label = string.lower(item.label)
 		local together = label .. " " .. string.lower(hint)
 		local from, to = string.find(together, q, 1, true)
@@ -550,22 +449,14 @@ return ui.component(function(props: Props): Node
 		end
 		return false
 	end
-	-- Whether an item's hint shows now (`hint_when_found`: while a search
-	-- found it by its hint, not its name).
 	local function hint_shown(now: Item): boolean
 		return now.hint ~= nil and (not now.hint_when_found or not by_name(now, string.lower(query:get())))
 	end
-	-- A name with its hint beside it, read as one line: where it runs past
-	-- the row, its right edge fades (as FadeText's does), and while the row
-	-- is highlighted (`lit`: under the pointer, or the keys') the line glides
-	-- left until its end shows, rests, and glides back, over and over. With
-	-- motion reduced it stays put, faded.
 	local NAMED_FADE = 24
 	local function named(item: Item, lit: () -> boolean): Node
 		local clip, line = ui.ref(), ui.ref()
 		local el: any = nil
 		local run: any = nil
-		-- How far the line runs past its row.
 		local function over(): number
 			return math.max(0, (line.width or 0) - (clip.width or 0))
 		end
@@ -591,7 +482,6 @@ return ui.component(function(props: Props): Node
 			local travel = past + NAMED_FADE
 			run = anime.animate(el, {
 				x = { 0, -travel },
-				-- (About 40 points a second: read as it passes, not a jump.)
 				duration = math.max(900, travel * 25),
 				delay = 700,
 				loopDelay = 1000,
@@ -609,7 +499,6 @@ return ui.component(function(props: Props): Node
 			items = "center",
 			fade_x = function()
 				local past = (line.width or 0) > (clip.width or 0) + 0.5
-				-- (Gliding, its start runs off the left too.)
 				local moving = past and lit() and not motion.reduced()
 				return { if moving then NAMED_FADE else 0, if past then NAMED_FADE else 0 }
 			end,
@@ -702,7 +591,6 @@ return ui.component(function(props: Props): Node
 		end
 	end
 	local actions: { Action } = props.actions or {}
-	-- Every row the keys stop at, in order: the items shown, then the actions.
 	local function stops(): { string }
 		local out: { string } = {}
 		for _, item in shown:peek() do
@@ -731,11 +619,9 @@ return ui.component(function(props: Props): Node
 		if at == 0 then
 			at = if by > 0 then 0 else #list + 1
 		end
-		-- Round the ends: past the last, the first; before the first, the last.
 		local i = (at + by - 1) % #list + 1
 		hi:set(list[i])
 		local n = #shown:peek()
-		-- Into the actions: the list at its end, so the order reads on.
 		reveal(math.min(i, math.max(n, 1)))
 	end
 	local function run(n: number)
@@ -751,7 +637,6 @@ return ui.component(function(props: Props): Node
 			run(tonumber(n) :: number)
 			return
 		end
-		-- (One not to be picked stays as it is.)
 		for _, item in shown:peek() do
 			if item.value == v and (item.disabled or item.inert) then
 				return
@@ -769,8 +654,6 @@ return ui.component(function(props: Props): Node
 			end
 		end)
 	end
-	-- A search: the first match highlighted, the list at its top. No search
-	-- (as it opens): the chosen item highlighted, in view.
 	local function settle(list: { Item })
 		local chosen_at = if query:peek() == "" then index_of(value:peek()) else nil
 		offset:set(0)
@@ -806,7 +689,6 @@ return ui.component(function(props: Props): Node
 		end
 		return if props.say_mark then props.say_mark() else nil
 	end
-	-- (A registry agent's icon, in the mark's place: its seed, then the SVG.)
 	local function chosen_svg(): string
 		local v = value:get()
 		for _, item in items() do
@@ -816,7 +698,6 @@ return ui.component(function(props: Props): Node
 		end
 		return ""
 	end
-	-- Open, the trigger keeps the wash it has under the pointer.
 	local trigger_props = table.clone(TRIGGER[tone]) :: any
 	trigger_props.bg = function()
 		return if open:get() then TRIGGER[tone].hover.bg else TRIGGER[tone].bg
@@ -906,8 +787,6 @@ return ui.component(function(props: Props): Node
 			return open:peek() or (roll_also ~= nil and roll_also())
 		end
 		else nil
-	-- The detail, shown only while it says something (an empty one would
-	-- still take the trigger's gap) and the trigger hasn't folded it away.
 	local detail: Child = nil
 	if props.detail then
 		local d = props.detail
@@ -929,8 +808,6 @@ return ui.component(function(props: Props): Node
 			shrink = if whole then 0 else 1000,
 		})
 	end
-	-- The chosen item's name. A chip's is held to a width and, past it, fades
-	-- out at its end rather than cutting to "…" (only while it overflows).
 	local label_node: Node
 	if TRIGGER[tone].lift then
 		if props.name_max then
@@ -981,9 +858,6 @@ return ui.component(function(props: Props): Node
 	local corridor = props.corridor
 	local corridor_item: Menu.CorridorItem? = nil
 
-	-- Opening: the search cleared, on the chosen item, in view. (Open
-	-- already, it stays as it is: asked again, by its shortcut or its
-	-- trigger, it was put back folded, the search and tab lost.)
 	local function show_panel()
 		if open:peek() then
 			return
@@ -1062,10 +936,6 @@ return ui.component(function(props: Props): Node
 			show_panel()
 		end
 	end
-	-- A hover-opened submenu stays open across the gap between its row
-	-- and panel. When coordinated by a `corridor`, the corridor owns the
-	-- hover-intent cone and closing timers; otherwise leaving both starts
-	-- a short, cancellable closing grace.
 	local over_trigger = false
 	local over_panel = false
 	local cancel_close: (() -> ())? = nil
@@ -1222,7 +1092,6 @@ return ui.component(function(props: Props): Node
 		color = trigger_props.color,
 		hover = trigger_props.hover,
 		active = trigger_props.active,
-		-- (Open, a press on it closes it, as a menu's trigger does.)
 		on_click = toggle,
 		-- (A trigger's tooltip is fixed once made; this one comes and goes with its fold.)
 		if props.tip
@@ -1256,11 +1125,7 @@ return ui.component(function(props: Props): Node
 		if tone == "filled" then Icon { name = "alt-arrow-down", size = 12 } else nil,
 	}
 
-	-- The menus' glass (frosted: a light tint over the platform's own
-	-- popover material; opaque: a solid panel). No padding of its own: its
-	-- rules run edge to edge; each section insets itself.
 	local panel = Menu.panel {
-		-- (Named for tests.)
 		class = "dropdown-panel",
 		open = open,
 		anchor = trigger,
@@ -1336,18 +1201,10 @@ return ui.component(function(props: Props): Node
 				end
 				return false
 			end
-			-- What a search browses: the head, the search, the list, the
-			-- actions.
 			local function browse(): { Node }
 				local rows: { Node } = {}
-				-- The head and the search, folding together: above the list,
-				-- each over its rule; opening upward, below it (the search,
-				-- then the head, by the trigger), each under its rule.
 				local top: { Node } = {}
-				-- No list at all (no search, nothing to list, nothing to say
-				-- for it): the head alone, no rule under it.
 				local listless = props.search == false and #items() == 0 and props.empty == nil
-				-- Behind `list_when`: all but the head.
 				local function gated(node: Node): Node
 					return if props.list_when then ui.show(props.list_when, node) else node
 				end
@@ -1376,7 +1233,6 @@ return ui.component(function(props: Props): Node
 				if head and not bottom_up then
 					section(head, true)
 				end
-				-- The search, filtering as it is typed.
 				if props.search ~= false then
 					local given: any = props.search
 					local named = type(given) == "string" or control.is_message(given)
@@ -1392,8 +1248,6 @@ return ui.component(function(props: Props): Node
 						Icon { name = "search", size = 14 },
 						ui.input(EditorMenu.on({
 							value = query,
-							-- (A function's search is named "Search": the tests
-							-- and assistive technology find it by that name.)
 							label = if named or type(given) ~= "function" then search else locale.t("common.search"),
 							placeholder = search,
 							grow = 1,
@@ -1401,14 +1255,9 @@ return ui.component(function(props: Props): Node
 							px = 0,
 							border = 0,
 							bg = "#00000000",
-							-- No ring or border of its own: the panel shows where
-							-- focus is.
 							focus = { border = 0, outline = 0 },
 							text_size = "$font.size.md",
 							on_key = keys,
-							-- Typing filters as the panel opens, whatever is
-							-- above the search (a head's rows): focused after
-							-- the popover gives focus to its first row.
 							on_mount = function(el)
 								ui.after(0, function()
 									el:focus()
@@ -1421,7 +1270,6 @@ return ui.component(function(props: Props): Node
 				if head and bottom_up then
 					section(head, true)
 				end
-				-- Put in place above the list (or, upward, below it).
 				local function place_top()
 					for _, node in top do
 						table.insert(rows, node)
@@ -1681,7 +1529,6 @@ return ui.component(function(props: Props): Node
 				-- actions stay put. Without a search there are only a few: they
 				-- sit as they are.
 				if listless then
-					-- (Nothing to list.)
 				elseif props.search == false then
 					table.insert(rows, gated(ui.column { w_full = true, p = "$space.1", gap = "$zeron.list.gap", table.unpack(items) }))
 				else
@@ -1718,9 +1565,6 @@ return ui.component(function(props: Props): Node
 				end
 				if props.actions and #props.actions > 0 then
 					local all = props.actions
-					-- (The rule and the actions' inset only while an action
-					-- shows: a menu whose every action is hidden ends at its
-					-- last item, with no line or gap under it.)
 					local function any_shown(): boolean
 						for _, action in all do
 							if not action.shown or action.shown() then
@@ -1823,14 +1667,9 @@ return ui.component(function(props: Props): Node
 				return ui.column(col)
 			end
 			if props.search == false then
-				-- No field to type in: the panel itself takes the keys, focused
-				-- as it opens.
 				return finish {
-					-- The panel's full width, so its rules reach both edges
-					-- (not the width of its widest row).
 					w_full = true,
 					gap = 0,
-					-- (It has the keys: what it is, for assistive technology.)
 					role = "listbox",
 					label = props.label,
 					focusable = true,
@@ -1842,16 +1681,11 @@ return ui.component(function(props: Props): Node
 					table.unpack(rows),
 				}
 			end
-			-- A list that can go (`list_when`): the panel itself holds the focus
-			-- when it does, as the search it was in goes with it (a popover
-			-- loses its focus, and closes, otherwise), and takes the keys.
 			if props.list_when then
 				local list_when = props.list_when
 				local root: any = nil
 				ui.effect(function()
 					if not list_when() and root then
-						-- At once (before the search can take the focus with it),
-						-- and again once the list has gone.
 						local el = root
 						el:focus()
 						ui.after(0, function()
@@ -1881,10 +1715,6 @@ return ui.component(function(props: Props): Node
 					table.unpack(rows),
 				}
 			end
-			-- Escape from whatever in it has the keys (the slider, a tab, a
-			-- star, not only the search) is the panel's first: opened out,
-			-- it folds it back, rather than reaching the popover, which
-			-- closes.
 			local on_escape = props.on_escape
 			return finish {
 				w_full = true,

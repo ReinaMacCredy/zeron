@@ -35,7 +35,6 @@ end
 
 export type Props = Merge<ContainerProps, { [number]: Child }>
 
--- A card: a column in the frame.
 function M.Card(props: Props): Node
 	return ui.column(M.frame(table.clone(props), "card"))
 end

@@ -147,7 +147,6 @@ private fun SessionsSearchBar(
                 ZIcon(ZIcons.PullRequest, "Pull requests", Modifier.size(22.dp))
             }
             actions()
-            // The account, Settings behind it (Google apps' avatar).
             Box(
                 Modifier
                     .padding(start = 4.dp, end = 8.dp)
@@ -170,7 +169,6 @@ private fun SessionsSearchBar(
 
 private enum class Filter(val label: String) { All("All"), NeedsYou("Needs you"), Working("Working"), Pinned("Pinned") }
 
-/** "2 working · 1 needs you" — the live summary beside New session. */
 fun liveSummary(ws: WorkspaceSnapshot): String? {
     val (working, awaiting) = liveCounts(ws)
     val parts = listOfNotNull(
@@ -214,7 +212,6 @@ fun SessionsScreen(
     selected: String? = null,
     onSearch: () -> Unit = {},
     onSettings: () -> Unit = {},
-    /** Inside the search bar, before the avatar (voice, when a host can take a call). */
     searchActions: @Composable RowScope.() -> Unit = {},
     onOpenRoute: (String) -> Unit = {},
 ) {
@@ -251,12 +248,9 @@ fun SessionsScreen(
         connectivity?.state == ConnectivityState.OFFLINE -> "Offline"
         connectivity?.state == ConnectivityState.RECONNECTING -> "Reconnecting…"
         model.isDemo -> "Demo workspace"
-        // Who's signed in belongs in Settings, not over the list.
         else -> null
     }
 
-    // "New section…" from a row's Move menu files that row into it. Remembered: every row
-    // takes `actions`, so a fresh instance per recomposition re-composes every visible row.
     val userSections = ws?.front?.sections
     val actions = remember(model, onOpen, selected, userSections, organization, icons, ws) {
         RowActions(
@@ -275,7 +269,6 @@ fun SessionsScreen(
 
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    // The search bar slides away while the list scrolls down and comes back on the way up (Gmail's).
     val barSpace = with(density) { (SEARCH_BAR_HEIGHT + 16.dp).toPx() + WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
     var barHidden by remember { mutableFloatStateOf(0f) }
     val barScroll = remember(barSpace) {
@@ -286,7 +279,6 @@ fun SessionsScreen(
             }
         }
     }
-    // Back at the top it's always there.
     val atTop by remember { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 8 } }
     LaunchedEffect(atTop) { if (atTop) barHidden = 0f }
     Box(Modifier.fillMaxSize().nestedScroll(barScroll)) {
@@ -322,7 +314,6 @@ fun SessionsScreen(
                 contentPadding = PaddingValues(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + SEARCH_BAR_HEIGHT + 16.dp, bottom = 112.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                // Only when there's something to say: offline, reconnecting, the demo.
                 if (subtitle != null) {
                     item("status") {
                         val offline = connectivity?.state == ConnectivityState.OFFLINE
@@ -582,16 +573,12 @@ private fun OptionsMenu(
     }
 }
 
-/** What a session row can do, shared by every group on the page. */
 class RowActions(
     val model: AppModel,
     val onOpen: (String) -> Unit,
     val archive: (SessionRow) -> Unit,
-    /** User sections a row can move to (id, name). */
     val sections: List<Pair<String, String>>,
-    /** Prompt for a new section, filing `chatId` into it (null: just create). */
     val newSection: (String?) -> Unit,
-    /** The chat open beside the list (large screens). */
     val selected: String? = null,
     val inbox: Boolean = false,
     val icon: (SessionRow) -> ImageBitmap? = { null },
@@ -696,7 +683,6 @@ private fun PullRequestAttention(pulls: TodayPullRequests, onOpen: () -> Unit) {
     }
 }
 
-/** Swipe right to pin (or unpin), left to archive. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SwipeableSessionRow(entry: ListEntry, index: Int, count: Int, actions: RowActions) {
@@ -740,7 +726,6 @@ private fun SwipeableSessionRow(entry: ListEntry, index: Int, count: Int, action
     }
 }
 
-/** The list card colour: paper-white in light, raised in dark. */
 @Composable
 fun cardColor() = if (LocalDarkTheme.current) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest
 
@@ -907,7 +892,6 @@ private fun RowStatus(row: SessionRow) {
     }
 }
 
-/** The harness mark on a tile toned by the session's project. */
 @Composable
 fun HarnessTile(row: SessionRow, icon: ImageBitmap? = null) {
     val tone = ProjectColors.color(row.colorIndex(), LocalDarkTheme.current)
@@ -923,20 +907,14 @@ fun HarnessTile(row: SessionRow, icon: ImageBitmap? = null) {
     ) { HarnessMarks(marksOf(row), 24.dp, MaterialTheme.colorScheme.onSurface, icon) }
 }
 
-/**
- * What a waiting chat waits on, in a line (the desktop hover card's): the
- * first of it ("Codex · Build box · Audit the parser") and how many more.
- */
 internal fun waitingLine(row: SessionRow): String? = waitingParts(row)?.let { (first, more) -> first + more }
 
-/** [waitingLine] in two: what it waits on first (cut short when it must) and how many more (never cut). */
 internal fun waitingParts(row: SessionRow): Pair<String, String>? {
     val first = row.waitingOn.firstOrNull() ?: return null
     val more = row.waitingOn.size - 1
     return "Waiting on $first" to if (more > 0) " (+$more more)" else ""
 }
 
-/** Project monogram + name, then the branch — the desktop sidebar subline; a waiting chat's says what it waits on. */
 @Composable
 private fun Subline(row: SessionRow) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -947,7 +925,6 @@ private fun Subline(row: SessionRow) {
             ProjectTile(project.name, project.colorIndex.toInt(), 16.dp)
             Spacer(Modifier.width(6.dp))
         }
-        // (The project's tile still says whose it is.)
         if (waiting != null) {
             val (first, more) = waiting
             Text(first, style = MaterialTheme.typography.bodyMedium, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -1034,7 +1011,6 @@ private fun WhatsNewFloatingCard(card: WhatsNewCard, onOpen: () -> Unit, onDismi
 fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (String) -> Unit) =
     TextPromptDialog("Rename session", current, "Rename", ZIcons.Rename, onDismiss, onRename)
 
-/** A one-field dialog (rename a session, name or rename a section). */
 @Composable
 fun TextPromptDialog(title: String, current: String, confirm: String, icon: Int, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var text by remember { mutableStateOf(current) }
@@ -1059,7 +1035,6 @@ fun TextPromptDialog(title: String, current: String, confirm: String, icon: Int,
     )
 }
 
-/** Pins are an ordered list (synced to the desktop): move them up and down. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ReorderPinsSheet(model: AppModel, pinned: List<SessionRow>, onDismiss: () -> Unit) {

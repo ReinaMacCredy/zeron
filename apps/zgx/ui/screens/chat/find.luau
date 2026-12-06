@@ -71,8 +71,6 @@ local function sources(m: any, plan: Plan?): { { key: string, text: string, brea
 	if m.role ~= "assistant" then
 		return {}
 	end
-	-- (A long reply's blocks set aside by the host: asked for as a find
-	-- reads them.)
 	local blocks = m.blocks
 	if blocks == nil and m.runs ~= nil then
 		local ok, list = pcall(ui.call_sync, "chat.reply_blocks", m.id)
@@ -116,11 +114,9 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 
 	M.shown = ui.shared(`{name}.shown`, false)
 	M.query = ui.shared(`{name}.query`, "")
-	-- Which match is current (its place among them, from 1; 0 before any).
 	M.at = ui.shared(`{name}.at`, 0)
 	local focus = ui.shared(`{name}.focus`, 0)
 
-	-- Each text's blocks, parsed once while its text stays the same.
 	local parsed: { [string]: { text: string, blocks: { MarkdownBlock } } } = {}
 	local function blocks_of(key: string, text: string, breaks: boolean?, plain: boolean?): { MarkdownBlock }
 		local hit = parsed[key]
@@ -132,7 +128,6 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		return list
 	end
 
-	-- Every match, in the conversation's order.
 	M.matches = ui.computed(function(): { Match }
 		local out: { Match } = {}
 		local q = string.lower(M.query:get())
@@ -153,7 +148,6 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		return out
 	end)
 
-	-- A new search starts at the newest match.
 	ui.effect(function()
 		local list = M.matches:get()
 		local at = M.at:peek()
@@ -180,7 +174,6 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		return M.matches:get()[at]
 	end
 
-	-- To the next match (`by` 1) or the one before (-1), round the ends.
 	function M.step(by: number)
 		local n = #M.matches:peek()
 		if n == 0 then
@@ -203,7 +196,6 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		M.shown:set(false)
 	end
 
-	-- What ds.Transcript's `find` reads.
 	function M.marks(): any
 		return {
 			query = function(): string
@@ -215,7 +207,6 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		}
 	end
 
-	-- What the tally says: "3 of 12", "No results", or nothing yet.
 	local function tally(): string
 		if M.query:get() == "" then
 			return ""
@@ -231,12 +222,10 @@ local function bind(name: string, messages: any, can_open: () -> boolean, bar_id
 		return #M.matches:get() == 0
 	end
 
-	-- (`label`: a catalog key, its name and its tooltip.)
 	local function glyph(label: string, icon: string, run: () -> (), disabled: (() -> boolean)?): Node
 		return ds.IconButton { icon = icon :: any, label = ui.t(label), tooltip = locale.s(label), size = "sm", tooltip_side = "bottom", disabled = disabled, on_click = run }
 	end
 
-	-- The bar, over the conversation's top end: shown while open.
 	function M.Bar(): Node
 		local input = ui.ref()
 		ui.effect(function()

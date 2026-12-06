@@ -1,10 +1,3 @@
--- Mention tokens, in words alone (no part of the window, so the tests can
--- hold them to account): the token the caret is in, what a pick puts in
--- its place, how a list is filtered, a file's shortest own name, and the
--- draft's highlight. ds/composer_mentions wires these to the composer.
-
--- (By the `@ds` alias, not `@self`: the test runner resolves the one and
--- not the other.)
 local markdown = require("@ds/markdown_edit")
 local Icon = require("@ds/icon")
 
@@ -12,12 +5,9 @@ local M = {}
 
 export type Trigger = "@" | "/" | "$"
 export type Item = {
-	-- What goes into the draft after the trigger (a path, a name).
 	value: string,
 	label: string,
-	-- A line after the name: a file's folder, what a command does.
 	detail: string?,
-	-- A file's (its icon by its name), a folder's, or an icon of its own.
 	file: boolean?,
 	dir: boolean?,
 	icon: Icon.Name?,
@@ -31,25 +21,13 @@ export type Item = {
 	blocked: string?,
 	terminal_only: boolean?,
 }
--- The items each trigger lists; nil while they load.
 export type Sources = { [string]: { Item }? }
--- The token at the caret: its trigger, what has been typed after it, and
--- where it runs, in bytes from 0 (an input's selection's).
 export type Token = { trigger: Trigger, query: string, from: number, to: number }
 
--- What a token is made of after its trigger.
 local WORD = "[%w%./_:%-]"
 
--- How far from the caret a token is looked for, each way. A token never
--- crosses a line and none runs this long, so only the caret's line, this
--- much of it at most, is read: a keystroke in a draft of 30,000 lines costs
--- what one in a draft of a line does. (The whole draft was copied and
--- matched against at every keystroke: 9 ms of each, at 30,000 lines.)
 local REACH = 1024
 
--- Whether the `upto` bytes of `text` leave it in a fenced block: an odd
--- number of its lines start with ``` (after blanks). Found with a plain
--- search, which skips the lines between fences rather than matching each.
 local function fenced(text: string, upto: number): boolean
 	local fences, from = 0, 1
 	while true do
@@ -57,7 +35,6 @@ local function fenced(text: string, upto: number): boolean
 		if s == nil or s + 2 > upto then
 			break
 		end
-		-- Only blanks (`%s`) between its line's start and it.
 		local i = s - 1
 		while i >= 1 do
 			local c = string.byte(text, i)
@@ -69,7 +46,6 @@ local function fenced(text: string, upto: number): boolean
 		if i < 1 or string.byte(text, i) == 10 then
 			fences += 1
 		end
-		-- (A line counts once, however many it holds.)
 		local nl = string.find(text, "\n", s + 3, true)
 		if nl == nil then
 			break
@@ -79,15 +55,7 @@ local function fenced(text: string, upto: number): boolean
 	return fences % 2 == 1
 end
 
--- The token the caret is in, if any: its trigger, what has been typed
--- before the caret (the query), and where the whole token runs, to its
--- end past the caret too, so a pick replaces all of it (a caret in the
--- middle of `@queue.rs` picking another file leaves no tail behind). A
--- trigger starts a token only at a start, after a space, or after an
--- opening bracket.
 function M.token(text: string, caret: number): Token?
-	-- The caret's line before it (`REACH` of it at most), which starts
-	-- `base` bytes into the text.
 	local lo = math.max(1, caret - REACH + 1)
 	local near = string.sub(text, lo, caret)
 	local line = string.match(near, "^.*\n()")
@@ -97,8 +65,6 @@ function M.token(text: string, caret: number): Token?
 		local prev = if at > 1 then string.sub(before, at - 1, at - 1) else ""
 		return prev == "" or string.match(prev, "[%s%(%[{>]") ~= nil
 	end
-	-- Where the token ends: over its characters after the caret (a
-	-- command's never cross a slash).
 	local function ends(chars: string): number
 		local rest = string.match(string.sub(text, caret + 1, caret + REACH), "^" .. chars .. "*") or ""
 		return caret + #rest
@@ -133,14 +99,11 @@ function M.token(text: string, caret: number): Token?
 				return nil
 			end
 		end
-		-- Inside a fenced block, nothing.
 		if fenced(text, base + at) then
 			return nil
 		end
 		return { trigger = trigger :: Trigger, query = query, from = base + at - 1, to = to }
 	end
-	-- `/`: the run after the last slash, where that slash starts a word (a
-	-- path's slashes never do), with no slash in the run.
 	local s = string.find(before, "/[%w%._:%-]*$")
 	if s and starts(s) and not fenced(text, base + s) then
 		return { trigger = "/", query = string.sub(before, s + 1), from = base + s - 1, to = ends("[%w%._:%-]") }
@@ -148,16 +111,11 @@ function M.token(text: string, caret: number): Token?
 	return nil
 end
 
--- What a pick puts in the draft: the token's whole run replaced by the
--- item's token and one space (none added where a space already follows).
--- Pure, for the tests: `(from, to, text)`, bytes from 0 as a field's
--- selection counts them, and the token written (a file by its name).
 function M.pick(text: string, caret: number, item: Item, sources: Sources): (number?, number?, string?, string?)
 	local t = M.token(text, caret)
 	if not t then
 		return nil, nil, nil, nil
 	end
-	-- (An action, as Zeron's own `/model`: taken, its token goes.)
 	if (item :: any).consume then
 		return t.from, t.to, "", ""
 	end
@@ -178,8 +136,6 @@ function M.pick(text: string, caret: number, item: Item, sources: Sources): (num
 	return t.from, t.to, replacement, token
 end
 
--- The items that match what was typed: those whose name or value holds it,
--- the ones starting with it first.
 function M.filter(items: { Item }, query: string): { Item }
 	local q = string.lower(query)
 	if q == "" then
@@ -283,7 +239,6 @@ function M.highlight(line: string, state: number, files_only: boolean?): ({ { an
 			ok = false
 		end
 		if ok then
-			-- A token ending in punctuation gives it back to the sentence.
 			local last = e
 			while last > from and string.match(string.sub(line, last, last), "[%.:,]") do
 				last -= 1

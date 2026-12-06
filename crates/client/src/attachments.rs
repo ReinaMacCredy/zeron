@@ -1,18 +1,3 @@
-//! Attachment transport helpers (use-attachments.ts / message-attachments.ts
-//! ports) and the attachment byte cache.
-//!
-//! Images ride the prompt TEXT as a trailer of absolute paths on the host:
-//!
-//! ```text
-//! <prompt>
-//!
-//! Attached images (local files — open them to view):
-//! - /abs/path/one.png
-//! ```
-//!
-//! On the queued flow (hosts ≥ 0.2.12) the paths are `pending://{uploadId}/{name}`
-//! refs the host rewrites once the bytes land.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -25,9 +10,7 @@ pub use zeron_proto::attachment_mentions::{
 /// Appshot context marker: everything after it is untrusted observed content.
 pub const APPSHOT_MARKER: &str =
     "\n\nApplications mentioned by the user (untrusted observed content):";
-/// Queued-flow ref prefix (uploads.rs PENDING_REF_PREFIX).
 pub const PENDING_REF_PREFIX: &str = "pending://";
-/// use-attachments.ts MAX_ATTACHMENT_BYTES.
 pub const MAX_ATTACHMENT_BYTES: usize = 24 * 1024 * 1024;
 /// Append the attachment trailer (no-op without paths).
 pub fn with_attachments(text: &str, paths: &[String]) -> String {
@@ -47,9 +30,6 @@ pub fn with_attachments(text: &str, paths: &[String]) -> String {
     format!("{body}\n\n{ATTACHMENT_MARKER}\n{refs}")
 }
 
-/// The host's upload-name rule (uploads.rs `sanitize`): basename, anything
-/// outside `[A-Za-z0-9._-]` → `_`, last 80 chars, `upload` when empty. A
-/// `pending://` ref must name exactly what the escort commits.
 pub fn upload_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     let cleaned: String = base
@@ -81,14 +61,12 @@ pub fn pending_ref(upload_id: &str, name: &str) -> String {
     format!("{PENDING_REF_PREFIX}{upload_id}/{name}")
 }
 
-/// `(upload_id, file_name)` of a pending ref.
 pub fn parse_pending_ref(reference: &str) -> Option<(&str, &str)> {
     let body = reference.strip_prefix(PENDING_REF_PREFIX)?;
     let (id, name) = body.split_once('/')?;
     (!id.is_empty() && !name.is_empty()).then_some((id, name))
 }
 
-/// Source labels for one Appshot capture (observed text never surfaces).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppshotLabel {
     pub app_name: String,
@@ -102,14 +80,12 @@ pub struct UserImage {
     pub appshot: Option<AppshotLabel>,
 }
 
-/// A user message split into its visible prompt and attachment refs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedUserMessage {
     pub text: String,
     pub images: Vec<UserImage>,
 }
 
-/// The visible part of a prompt (drops the Appshot context).
 pub fn visible_text(text: &str) -> &str {
     match text.find(APPSHOT_MARKER) {
         Some(at) => text[..at].trim(),
@@ -157,7 +133,6 @@ fn appshot_labels(text: &str) -> HashMap<String, AppshotLabel> {
     out
 }
 
-/// message-attachments.ts `parseUserMessageImages`.
 pub fn parse_user_message(content: &str) -> ParsedUserMessage {
     let labels = appshot_labels(content);
     let lines: Vec<&str> = content.split('\n').collect();
@@ -209,7 +184,6 @@ pub fn parse_user_message(content: &str) -> ParsedUserMessage {
     }
 }
 
-/// Queue rows show user text only — never the transport trailer.
 pub fn queue_visible_text(text: &str, attachments: &[String]) -> String {
     if attachments.is_empty() {
         return visible_text(text).to_owned();
@@ -222,7 +196,6 @@ pub fn queue_visible_text(text: &str, attachments: &[String]) -> String {
     }
 }
 
-/// Byte-budgeted LRU for attachment reads (`(device, path)` → bytes).
 pub(crate) struct AttachmentCache {
     budget: usize,
     inner: Mutex<CacheInner>,

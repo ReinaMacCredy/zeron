@@ -1,8 +1,5 @@
--- A project's file or folder as Zeron mentions it in a prompt
--- (crates/proto file_mentions.rs `local_file_link`): `[name](zeron-file:path)`,
--- the name's brackets escaped, the path's other characters encoded, a
--- folder's ending in `/`. The engine rewrites it for the agent as a plain
--- relative link; the transcript shows its name.
+-- A project's file or folder as Zeron mentions it in a prompt (crates/proto file_mentions.rs `local_file_link`): `[name](zeron-file:path)`, the name's brackets es
+
 local M = {}
 
 function M.link(path: string, dir: boolean?): string
@@ -17,8 +14,6 @@ function M.link(path: string, dir: boolean?): string
 	return `[{label}](zeron-file:{target})`
 end
 
--- The project path a mention link stands for (a folder's with its `/`), or
--- nil for any other link (or one going outside the project).
 function M.path_of(link: string): string?
 	local target = string.match(link, "^zeron%-file:(.+)$")
 	if not target then
@@ -76,8 +71,6 @@ local function encode(path: string): string
 	end))
 end
 
--- No `\`, `?` or control characters; no empty, `.` or `..` part (but a
--- leading `/`).
 local function clean(path: string): boolean
 	if string.find(path, "[\\%?%z\1-\31\127]") then
 		return false
@@ -101,7 +94,6 @@ local function positive(v: string): number?
 	return if n and n > 0 then n else nil
 end
 
--- `12` or `12C5`.
 local function line_column(v: string): (number?, number?)
 	local line, column = string.match(v, "^(%d+)C(%d+)$")
 	if line then
@@ -113,7 +105,6 @@ local function line_column(v: string): (number?, number?)
 	return nil, nil
 end
 
--- A `#…` fragment: the path before it and its line, or false (not a link).
 local function fragment(target: string): (string | false, number?, number?, number?)
 	local path_, frag_ = string.match(target, "^(.*)#([^#]*)$")
 	if not path_ or not frag_ then
@@ -152,7 +143,6 @@ local function fragment(target: string): (string | false, number?, number?, numb
 	return path, line, column, nil
 end
 
--- A `:12`, `:12:5` or `:12-20` suffix, as `fragment`.
 local function suffix(target: string): (string | false, number?, number?, number?)
 	local before_ = string.match(target, "^(.*):[^:]*$") :: string?
 	if not before_ then
@@ -193,7 +183,6 @@ local function suffix(target: string): (string | false, number?, number?, number
 	return before, n, nil, nil
 end
 
--- `path` inside `root`: its relative rest, or nil.
 local function inside(path: string, root: string?): string?
 	if not root or root == "" then
 		return nil

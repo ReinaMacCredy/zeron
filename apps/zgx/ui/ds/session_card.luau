@@ -137,7 +137,6 @@ return function(props: Props): Node
 				local secs = status.since(t)
 				return if secs < 60 then locale.s("time.just_now") else locale.s("ds.session_card.ago", { when = status.ago(secs) })
 			end),
-			-- Waiting on work that will wake it: on what, and for how long.
 			ui.show(function(): boolean
 				return read(props.waiting) ~= nil
 			end, line("side-chat", function(): string

@@ -1,35 +1,3 @@
--- A reply's markdown, set for reading, from what Zeron's transcript draws
--- (crates/ui/src/markdown/render.rs) and a step past it.
---
--- `Markdown { text }`: `text` a string, or a function of the text as it
--- grows. With `key`, a reply streaming in parses only its new end
--- (`ui.markdown`'s `key`): its earlier blocks stay the very tables they
--- were, so only the block being written is built again, and a marker left
--- open (`**bold`, a link half there) shows closed until it closes, so the
--- text doesn't restyle and reflow as it arrives. `breaks`: single newlines
--- break lines (what a person typed).
---
--- The rhythm:
--- - Blocks sit a paragraph's gap apart (16, two thirds of a line).
--- - A heading has more room above it than below: it belongs to what it
---   heads. Three steps of size, all semibold, the largest a touch tight.
--- - List items sit closer than paragraphs; their markers hang in a gutter
---   of their own (a small dot, or the number in figures one width), so the
---   items' text lines up on its left edge, wrapped lines too.
--- - Inline code is a chip of the code wash in mono at the prose's x-height;
---   links are the text's own ink, underlined clear of descenders.
--- - A code block is a quiet panel: its language and Copy in a strip that
---   shares its fill (no rule under it), comfortable padding, lines that
---   never wrap (a long one scrolls sideways, fading at the edge it runs
---   past).
--- - A table sits in a hairline frame, its header quieter than its cells,
---   fitted to the reply's width with its prose wrapping; only what can't fit
---   scrolls sideways (`table_block`).
--- - A quote is set back by a soft bar, in the secondary ink.
---
--- The text is selectable through whatever holds it (a transcript puts
--- `selectable` on its list): this draws it, nothing more.
-
 local control = require("@self/control")
 local token = require("@self/token")
 local Icon = require("@self/icon")
@@ -38,8 +6,6 @@ local ReplyPicture = require("@self/reply_picture")
 local Checkbox = require("@self/checkbox")
 local ToggleButton = require("@self/toggle_button")
 local Syntax = require("@self/syntax")
--- (By the alias the shell uses too: a module is one instance per resolved
--- path, and the opener the shell sets must be the one markdown reads.)
 local Motion = require("@self/motion")
 local Links = require("@ds/links")
 local Rail = require("@self/rail")
@@ -47,7 +13,6 @@ local FileIcon = require("@self/file_icons")
 local Mark = require("@self/mark")
 -- LaTeX math: `$$…$$` and `$…$` read before markdown is (ds/math).
 local Math = require("@self/math")
--- ```mermaid fences drawn as their diagrams (ds/mermaid).
 local Mermaid = require("@self/mermaid")
 local MarkdownFind = require("@self/markdown_find")
 local AnnotationLayer = require("@self/annotation_layer")
@@ -60,7 +25,6 @@ local FileCard = require("@self/file_card")
 local PythonRun = require("@self/python_run")
 local Mentions = require("@self/chat_mentions")
 
--- A link's context menu entry (ds/links, ds/context_menu's).
 export type LinkEntry = Links.Entry
 export type FileCards = FileCard.Files
 export type Props = {
@@ -69,26 +33,10 @@ export type Props = {
 	text: string | () -> string,
 	key: string?,
 	breaks: boolean?,
-	-- Told each top-level block's box (a paragraph, a list, a code block)
-	-- as it is made, and given back what lets it go: for a reader keeping
-	-- its place by the block it is on (a transcript as its width changes).
 	track: ((block: Ref) -> () -> ())?,
-	-- A document's own (a file's preview): what a picture's `src` shows
-	-- from (a file `ui.image` loads), or nil while it can't (its alt text
-	-- shows); a picture opens in the lightbox. Without it, pictures are
-	-- their alt text (a reply's).
 	image: ((src: string) -> string?)?,
-	-- The size a picture is asked to show at, in points (an HTML `<img>`'s
-	-- width and height, a 2x picture's half): never larger than that, the
-	-- column still the limit. Without it, a picture's own size.
 	image_size: ((src: string) -> (number?, number?))?,
-	-- A link that isn't the web's (a path in the document's folder, `#a`):
-	-- what opens it, or nil to leave it styled only.
 	open: ((target: string) -> ())?,
-	-- A link's context menu where it isn't the web's (a file, a chat): its
-	-- entries (ds/links `file`, `chat`), asked as the menu opens; nil for
-	-- the kind's own (a web link's: Open, the other place, Copy link; any
-	-- other: Open with `open`, Copy link).
 	link_menu: ((target: string) -> { Links.Entry }?)?,
 	-- Whether a link's target is a file `open` opens (gpui's `with_file_link_glyphs`).
 	file_link: ((target: string) -> boolean)?,
@@ -110,34 +58,10 @@ export type Props = {
 	-- naming one of them is drawn as that one's chip. (Only a prompt's:
 	-- words that say so of nothing it carries stay words.)
 	attached: { [string]: { kind: string, icon: string? } }?,
-	-- A task list's box ticked or cleared: the `k`th task in the text (in
-	-- the order they're written, from 1), and whether it's done now. With
-	-- it, tasks are boxes; without, their ☐ and ☑.
 	task: ((k: number, done: boolean) -> ())?,
-	-- Windowed (a long reply in a transcript): each top-level block built
-	-- only while it's near the view, held at its last height (or a guess)
-	-- while it's away, so a reply of hundreds of blocks costs what shows of
-	-- it. `key` names the text (its blocks' heights are kept by it), `view`
-	-- is the scroll it shows in, `offset` its scroll: a block above the
-	-- view's top that comes in at another height than it was held at moves
-	-- the scroll by the difference, so what shows stays put.
-	-- (`live`: whether the text is being written, its last run then always
-	-- built; `at_end`: whether the view rests at its end, which it then
-	-- holds rather than a returning run's place; `row`: the list's row holding
-	-- the text, if the view is a list, which keeps what shows itself as a row
-	-- wholly above it changes.)
 	window: { key: string, view: Ref, offset: State<number>, live: (() -> boolean)?, at_end: State<boolean>?, row: Ref? }?,
-	-- A reply's own pictures (screens/chat/reply_images): each drawn as
-	-- Zeron's reply image row (ds/reply_picture), read as it is asked for;
-	-- `group` names the reply, whose pictures open together in the
-	-- lightbox (← →).
 	pictures: ReplyPicture.Pictures?,
 	group: string?,
-	-- A find over the text (a chat's): its matches marked, the current one
-	-- strongly, as the editor's find marks them. `key` names this text
-	-- among the chat's; the current match is the `k`th in its top-level
-	-- block (ds/markdown_find counts them the same way). The block holding
-	-- it is built (if windowed) and handed to `reveal` once laid out.
 	find: Find?,
 	-- The text an open annotation input washes here (ds/annotation_layer),
 	-- nil for none: the blocks holding it are made again as it comes and goes.
@@ -145,7 +69,6 @@ export type Props = {
 	-- A step smaller (a thought's words in the work tree): the prose's small
 	-- size and line, headings at it too, blocks a little closer.
 	small: boolean?,
-	-- Its words' ink, where not the primary (a thought's, in the secondary).
 	ink: string?,
 }
 export type FindAt = { key: string, block: number, k: number }
@@ -156,11 +79,6 @@ export type Find = {
 	reveal: ((block: Ref) -> ())?,
 }
 
--- What a document's links and pictures resolve by (Props' `image`, `open`).
--- The streaming veil: text arriving is laid out at once and fades in, colour only, so
--- nothing moves or wraps for it (as Zeron's crates/veil). Each paragraph remembers what
--- it has shown; what's new is a chunk, fading exactly once, its time following how fast
--- text is coming. Kept by the reply's key, so a row made again doesn't fade again.
 local VEIL_MIN, VEIL_MAX, VEIL_EMA_SEED, VEIL_GAP_MAX = 120, 400, 160, 1000
 type VeilChunk = { from: number, to: number, started: number, ms: number, boost: number }
 type VeilElem = { text: string, chunks: { VeilChunk }, ema: number, last: number? }
@@ -178,8 +96,6 @@ local function veil_of(key: string, seeding: boolean): Veil
 	if not v then
 		v = { elems = {}, seeding = seeding }
 	end
-	-- (Two generations, as `kept`: active streaming keys are promoted and never
-	-- wiped in a lump when the cache fills.)
 	if veil_count >= VEIL_MOST then
 		veils_now, veils_old, veil_count = {}, veils_now, 0
 	end
@@ -192,9 +108,6 @@ end
 local function is_md_syntax(b: number): boolean
 	return b == 42 or b == 95 or b == 126 or b == 96 or b == 91 or b == 93 or b == 92
 end
--- When `new` diverges from `old` before `#old` only because unclosed inline
--- markdown markers (like `2**3` or `[INFO`) appeared or vanished as a block
--- settled, return the byte index in `new` up to which `old` was already shown.
 local function syntax_covered(old: string, new: string, p: number): number?
 	local i, j = p + 1, p + 1
 	local olen, nlen = #old, #new
@@ -234,9 +147,6 @@ local function syntax_covered(old: string, new: string, p: number): number?
 	end
 	return covered
 end
--- What of `text` is still fading, after what's newly arrived is added.
--- `id` identifies the element by its stable tree path, independent of deferred
--- mount order (`ui.presence`, `TableBlock`).
 local function veil_chunks(v: Veil, id: string, text: string, seed: boolean?): { VeilChunk }
 	local e = v.elems[id]
 	if not e then
@@ -250,7 +160,6 @@ local function veil_chunks(v: Veil, id: string, text: string, seed: boolean?): {
 		while p < most and string.byte(text, p + 1) == string.byte(e.text, p + 1) do
 			p += 1
 		end
-		-- (Back to a whole character.)
 		while p > 0 and p < #text and bit32.band(string.byte(text, p + 1), 0xC0) == 0x80 do
 			p -= 1
 		end
@@ -307,8 +216,6 @@ local function veil_chunks(v: Veil, id: string, text: string, seed: boolean?): {
 		end
 	end
 	e.chunks = going
-	-- (A stream backed up, three or more at once: a little faster; never
-	-- slower than a chunk has already run, so a fade never steps backward.)
 	local boost = 1 + 0.3 * math.max(#going - 2, 0)
 	for _, c in going do
 		if boost > c.boost then
@@ -317,15 +224,12 @@ local function veil_chunks(v: Veil, id: string, text: string, seed: boolean?): {
 	end
 	return going
 end
--- A link's or inline code's ink (ds/look).
 local accented_ink = look.accented_ink
 
 -- A chunk's fade, as a span takes it (`fade_in`): zgx draws it, to the span's own colour.
 local function veil_fade(c: VeilChunk): { start: number, ms: number, power: number }
 	return { start = c.started, ms = c.ms / c.boost, power = 1.6 }
 end
--- The bytes `from` to `to` of a text, cut where a fading chunk starts and ends: each
--- piece handed on with its chunk, nil for what's already shown.
 local function veil_pieces(fading: { VeilChunk }, from: number, to: number, piece: (s: number, e: number, c: VeilChunk?) -> ())
 	local at = from
 	for _, c in fading do
@@ -370,23 +274,16 @@ type Ctx = {
 	tasks: { [any]: number },
 	pictures: ReplyPicture.Pictures?,
 	group: string?,
-	-- A find marking this block (`q` lower case): the current match's place
-	-- in it (0: none), and how many it has counted so far.
 	find: { q: string, cur: number, n: number }?,
 	-- An open annotation's lines to wash, each once (ds/annotation_layer).
 	wash: Wash?,
 	-- Set a step smaller (Props' `small`).
 	small: boolean?,
-	-- The whole text now: a ```mermaid fence reads its end to know whether
-	-- it's still being written (ds/mermaid).
 	source: (() -> string)?,
 }
 
--- A reply's pictures in the order it wrote them, by its group (each of its
--- blocks a Markdown of its own): the set its lightbox pages through.
 local orders: { [string]: { ReplyPicture.Entry } } = {}
 
--- `b` (a picture) among its reply's, in the order written.
 local function enlist(group: string, b: { src: string, alt: string })
 	local order = orders[group] or {}
 	orders[group] = order
@@ -398,17 +295,12 @@ local function enlist(group: string, b: { src: string, alt: string })
 	table.insert(order, { src = b.src, alt = b.alt })
 end
 
--- A text parsed as it's drawn: by ds/markdown_find's parse (its math read
--- first, pictures together one block), so a find counts the blocks drawn.
 local function parse(text: string, opts: MarkdownOptions): { MarkdownBlock }
 	return MarkdownFind.parse(text, opts)
 end
 
--- What ui.markdown makes of a task's `[ ]` and `[x]`: its text's start.
 local OPEN_BOX, DONE_BOX = "☐ ", "☑ "
 
--- Whether a list item is a task, and done: its first paragraph starts with
--- the parser's box.
 local function task_of(item: { MarkdownBlock }): boolean?
 	local first = item[1]
 	if not first or first.t ~= "p" or not first.s[1] then
@@ -423,7 +315,6 @@ local function task_of(item: { MarkdownBlock }): boolean?
 	return nil
 end
 
--- The item without its box: the paragraph's first run cut.
 local function without_box(item: { MarkdownBlock }): { MarkdownBlock }
 	local first = item[1] :: any
 	local runs_ = table.clone(first.s)
@@ -441,7 +332,6 @@ local function without_box(item: { MarkdownBlock }): { MarkdownBlock }
 	return out
 end
 
--- Each task item's place among the text's tasks, in the order written.
 local function number_tasks(list: { MarkdownBlock }, into: { [any]: number })
 	local n = 0
 	local function walk(bs: { MarkdownBlock })
@@ -465,11 +355,9 @@ end
 
 local SIZE = "$zeron.prose.size"
 local LINE = "$zeron.prose.line"
--- The small setting's (`small`).
 local SMALL_SIZE = "$zeron.prose.small.size"
 local SMALL_LINE = "$zeron.prose.small.line"
 
--- The text's size and line as the context sets them.
 local function size_of(ctx: Ctx?): (string, string)
 	if ctx and ctx.small then
 		return SMALL_SIZE, SMALL_LINE
@@ -477,18 +365,10 @@ local function size_of(ctx: Ctx?): (string, string)
 	return SIZE, LINE
 end
 
--- A web link opens; anything else (a path, a link still arriving) is only
--- styled as one.
 local function opens(a: string): boolean
 	return string.match(a, "^https?://") ~= nil or string.match(a, "^mailto:") ~= nil
 end
 
--- A chip's look: its pill hugs its name with corner 5, and its icon well
--- (13px icon + 2pt pad = 17pt square, concentric corner 3) sits with equal
--- 2pt spacing on left, top, bottom, and between the well and the label.
--- Code-styled chips (`span.text_size` set to inline code size, 13.5pt) get
--- 3pt vertical padding so the pill height matches prose chips (~21.4pt)
--- instead of cramping the upper/lower gap around the well.
 local CHIP_PADDING = { 2, 7, 2 }
 local CHIP_PADDING_TIGHT = { 2, 7, 3 }
 local CHIP_RADIUS = ui.raw(5, "Zeron's inline chip corner (chip.rs)")
@@ -512,11 +392,8 @@ end
 local function mention_chip(span: { [any]: any }, target: string, name: string, ctx: Ctx?, mention: Mentions.Mention?)
 	local chat = string.match(target, "^zeron%-chat:") ~= nil
 	local dir = string.sub(target, -1) == "/"
-	-- (Its icon by its file's own name: a reply's link may say it in other
-	-- words, `[the config](src/config.rs:12)`.)
 	local file = string.match(string.match(target, "^[^#]*") or target, "([^/]+)/?$") or name
 	file = string.match(file, "^(.-):%d") or file
-	-- (In the body's ink, whatever a link's is.)
 	span.color = nil
 	local dark = string.find(ui.theme.kind(), "dark", 1, true) ~= nil
 	-- (One pill, zgx d6582b32: icon, gap, name and padding on one wash,
@@ -524,8 +401,6 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 	-- across it copies the name.)
 	span.underline = false
 	span.underline_offset = nil
-	-- (A hover of its own, which changes nothing: without one, a link's
-	-- pointer draws the focus ring round its words.)
 	span.hover = {}
 	span.bg = "$zeron.chip.bg"
 	span[1] = if mention then Mentions.label(mention) else name
@@ -552,12 +427,6 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 	end
 end
 
--- a command or skill picked in the composer has nothing to open, but reads
--- as the same pill a mention does, as zeron's sent bubble and mobile draw it
--- What a prompt carries, named in its words: "(attachment: <name>)", the
--- words the send writes for an `@` reference (screens/chat/carried
--- `refs`). Drawn as that one's chip (its kind's icon, its name), where it
--- carries one by that name.
 local ATTACHED = "%(attachment: ([^%)\n]+)%)"
 local function attached_runs(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
 	local carried = if ctx then ctx.attached else nil
@@ -568,8 +437,6 @@ local function attached_runs(list: { MarkdownRun }, ctx: Ctx?): { MarkdownRun }
 	for i, r in list do
 		local pieces: { MarkdownRun }? = nil
 		if not r.a and not r.c and not r.img and type(r.x) == "string" and string.find(r.x, "(attachment: ", 1, true) then
-			-- (`at`: where the search goes on; `copied`: the words before it
-			-- already in a piece.)
 			local at, copied = 1, 1
 			while true do
 				local s, e, name = string.find(r.x, ATTACHED, at)
@@ -629,16 +496,12 @@ end
 
 local function invocation_chip(span: { [any]: any }, name: string)
 	local glyph = if string.sub(name, 1, 1) == "/" then "command" else "magic-stick"
-	-- (A skill by its name alone, `frontend-design`, its icon saying it's
-	-- one; a command keeps its `/`.)
 	if string.sub(name, 1, 1) == "$" then
 		name = string.sub(name, 2)
 	end
 	span.color = nil
 	span.underline = false
 	span.underline_offset = nil
-	-- (A hover of its own, which changes nothing: without one, a link's
-	-- pointer draws the focus ring round its words.)
 	span.hover = {}
 	span.bg = "$zeron.chip.bg"
 	span[1] = name
@@ -647,10 +510,6 @@ local function invocation_chip(span: { [any]: any }, name: string)
 	span.icon = chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = "$zeron.chip.glyph" }
 end
 
--- A web address written bare in a run's words (not in code, not a link
--- already): a link of its own, as GitHub's autolinks make one, keeping the
--- run's bold, italic and strike. Punctuation that ends the sentence stays
--- out of it, and a closing bracket too unless the address opened one.
 local URL = "https?://[%w%-%._~:/%?#%[%]@!%$&'%(%)%*%+,;=%%]+"
 local function trimmed(url: string): string
 	while true do
@@ -670,8 +529,6 @@ local function autolinked(list: { MarkdownRun }): { MarkdownRun }
 		local pieces: { MarkdownRun }? = nil
 		if not r.a and not r.c and not r.img and type(r.x) == "string" and string.find(r.x, "https?://") then
 			pieces = {}
-			-- (`at`: where the search goes on; `copied`: words before it
-			-- already in a piece.)
 			local at, copied = 1, 1
 			while true do
 				local s, e = string.find(r.x, URL, at)
@@ -758,8 +615,6 @@ end
 -- arriving: styled as a link, never clickable and never resolved as a chip.
 local PENDING_LINK = "zgx:pending-link"
 
--- A paragraph's runs as one paragraph of spans; `style` sets the
--- paragraph's own (a heading's size, a quote's ink).
 local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: Ctx?, veil_id: string?): Node
 	list = attached_runs(autolinked(list), ctx)
 	local size, line = size_of(ctx)
@@ -775,8 +630,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		end
 	end
 	local inline = ui.theme.get("zeron.prose.code.inline")
-	-- A find's matches in the paragraph's words, numbered on from the
-	-- block's count so far; each span cut where one starts or ends.
 	local f = if ctx then ctx.find else nil
 	local found: { { number } } = if f then MarkdownFind.occurrences(MarkdownFind.words(list), f.q) else {}
 	local base = if f then f.n else 0
@@ -812,7 +665,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		end)
 	end
 	local pos = 0
-	-- What's still fading in the paragraph (the streaming veil).
 	local veil = if ctx then ctx.veil else nil
 	local fading: { VeilChunk } = {}
 	if veil and veil_id then
@@ -825,8 +677,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 	local function emit(span: { [any]: any }, text: string)
 		local from, to = pos + 1, pos + #text
 		pos = to
-		-- A chip (its icon before its name) is one piece, one wash: never cut
-		-- by a fade or a find. A match in it washes the whole chip.
 		if span.icon then
 			for i, m in marks do
 				if m[1] <= to and m[2] >= from then
@@ -836,7 +686,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			table.insert(props, ui.span(span))
 			return
 		end
-		-- Cut where a fading chunk starts and ends; its words' colour fading.
 		if #fading > 0 and #marks == 0 and span[1] == text and veil then
 			veil_pieces(fading, from, to, function(s: number, e: number, c: VeilChunk?)
 				local piece = table.clone(span)
@@ -889,7 +738,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		end
 		local span: { [any]: any } = { r.x, literal = true }
 		if r.b then
-			-- (A number: a span's `weight` takes no token.)
 			span.weight = ui.raw(600, "semibold; a span's weight takes no token")
 		end
 		if r.i then
@@ -899,21 +747,13 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			span.strike = true
 		end
 		if r.c then
-			-- In code's font (Settings → Appearance; a span takes a family,
-			-- not a token), as code blocks are.
 			span.font = look.code_family()
 			span.bg = "$zeron.prose.code_wash"
-			-- (Its ink the accent with "Accent colour throughout", as the
-			-- shipping app's; else the text's own.)
 			span.color = accented_ink(span.color)
 			span.padding = { 4, 1 }
-			-- Zeron's inline code corner (markdown/render.rs's 4.5), each
-			-- line's piece of a wrapped span rounded on its own.
 			span.radius = ui.raw(4.5, "Zeron's inline code corner")
 			span.text_size = inline
 		end
-		-- (What the page says a link is: one of the chat's files, or one of
-		-- its agent's skills.)
 		local pending = r.a == PENDING_LINK
 		local chip = if r.a and not pending and ctx and ctx.link_chip and not opens(r.a) then ctx.link_chip(r.a) else nil
 		local mention = if r.a and not pending and ctx and ctx.mentions then ctx.mentions.of(r.a) else nil
@@ -924,8 +764,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 		elseif r.a and string.match(r.a, "^zeron%-invoke:") then
 			invocation_chip(span, r.x)
 		elseif r.a and (string.match(r.a, "^zeron%-image:%d+$") or string.match(r.a, "^zeron%-attachment:%d+$")) then
-			-- What it carries, mentioned by its number (ds/attachment_mentions):
-			-- its chip, a picture's glyph or a file's icon, by its name.
 			local is_image = string.match(r.a, "^zeron%-image:") ~= nil
 				or AttachmentMentions.is_image_name(r.x)
 				or (ctx ~= nil and ctx.attached ~= nil and ctx.attached[r.x] ~= nil and ctx.attached[r.x].kind == "image")
@@ -934,10 +772,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				thumb = if ctx and ctx.attachment_icon then ctx.attachment_icon(r.a) else nil,
 			})
 		elseif r.a and string.match(r.a, "^zeron%-annotation:") then
-			-- A browser pick, mentioned (its token): its chip.
 			attachment_chip(span, r.x, { kind = "file", icon = "cursor" })
 		elseif chip and chip.skill then
-			-- A skill's chip, by its name (opening nothing, as a picked one).
 			invocation_chip(span, "$" .. chip.skill)
 		elseif r.a and not stray then
 			-- (Its ink the accent with "Accent colour throughout", as the
@@ -983,10 +819,6 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 						return Links.take(target)
 					end
 				elseif open then
-					-- A link too (its role, as a reader hears it), going where
-					-- the page opens it: zgx makes a run that only acts a button.
-					-- (Its click handled here, so a web address doesn't open
-					-- outside as well; zgx opens no other scheme.)
 					span.href = target
 					-- (⌘-click on a file opens nothing, as gpui's `activate_session_link` refuses External.)
 					span.on_click = function(keys: any?): boolean
@@ -1031,24 +863,8 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 	return ui.rich(props)
 end
 
--- A table: as wide as the reply, with each column sized by what it holds, as
--- a CSS grid's `auto` tracks share room: each starts at the least it can be,
--- and what's left goes evenly to those that still want more. So short
--- columns are whole first and a long one takes the rest, its prose wrapping.
---
--- - A short column (`TABLE_SHORT`) never wraps: a label broken in two reads
---   worse than the prose beside it being a line longer.
--- - A long one is never narrower than `TABLE_FLOOR`, or than its longest
---   word: past that, a word a line helps nobody, and the table scrolls.
--- - Numbers sit on their right edge, as the source says (`---:`) or, as
---   replies rarely say, when every cell in a column is one.
---
--- It scrolls only when those minimums can't fit (many columns, code that
--- can't break). `wheel_across`: a mouse wheel moves it then; the page keeps
--- its own scrolling otherwise (zgx's `View::wheel_across` has the rules).
 local TABLE_SHORT = 20
 local TABLE_FLOOR = 144
--- The most characters a long column counts for when the room is shared.
 local TABLE_SHARE = 40
 
 -- A run of words, its links that the page may draw as chips (a reply's
@@ -1192,7 +1008,6 @@ local function cell_text(cell: { MarkdownRun }): string
 	return table.concat(flat)
 end
 
--- A number, with a sign or currency before it and a short unit after it.
 local function is_number(text: string): boolean
 	local body = string.match(text, "^%s*[~≈<>+%-−$€£]*([%d.,]*%d[%d.,]*)%s*[%a%%/°]*%s*$")
 	if not body then
@@ -1202,13 +1017,6 @@ local function is_number(text: string): boolean
 	return #unit <= 4
 end
 
--- The width each table was last laid out at, by what it says: one built
--- again (its run of a long reply coming back into view) lays its first
--- frame out at that width, wrapped as it was, rather than at its widest
--- with nothing wrapped and a frame later at its height. (That frame's
--- shorter reply took the transcript's end down past the view, and the view
--- went to the end: Nov 25, "I can't scroll up, it keeps scrolling me
--- down".) Forgotten wholesale past `TABLE_WIDTHS_MAX` tables.
 local TABLE_WIDTHS_MAX = 256
 local table_widths: { [string]: number } = {}
 local table_widths_n = 0
@@ -1220,9 +1028,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 	local aligns: { string } = {}
 	local any_long = false
 	local long: { boolean } = {}
-	-- Keyed by header texts (one entry per column, fixed once body rows
-	-- stream in) so building the key does no per-cell work and does not
-	-- churn `table_widths` while a table streams.
 	local heads: { string } = {}
 	for c, head in b.head do
 		local htext = cell_text(head)
@@ -1242,25 +1047,18 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 		if longest <= TABLE_SHORT or (numbers and filled > 0) then
 			tracks[c] = "max-content"
 		else
-			-- A share of the view by what the column says (up to
-			-- `TABLE_SHARE` characters' worth), never less than its
-			-- words need: `auto` tracks let a wide column's wrapped
-			-- text size the grid past the view.
 			tracks[c] = `minmax(min-content, {math.clamp(longest, TABLE_SHORT, TABLE_SHARE)}fr)`
 			long[c] = true
 			any_long = true
 		end
 	end
 	local key = table.concat(heads, "\31")
-	-- All short: the last takes what's left, so the hairlines reach the edge.
 	if not any_long then
 		tracks[count] = "minmax(max-content, 1fr)"
 	end
 	local function cell(content: { MarkdownRun }, c: number, head: boolean, last_row: boolean, cell_id: string?): Node
 		local text: { [string]: any } = {
 			class = "md-text",
-			-- (Not wrapping by a rounding, a short column's track being as wide
-			-- as its words.)
 			wrap = long[c] == true,
 			text_size = "$zeron.prose.small.size",
 			line_height = "$zeron.prose.small.line",
@@ -1271,8 +1069,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 		end
 		return ui.column {
 			class = "md-cell",
-			-- (A column's floor, held by its header: the others' longest words
-			-- still count.)
 			min_w = if head and long[c] then ui.raw(TABLE_FLOOR, "a long column's least width") else nil,
 			items = aligns[c],
 			pl = if c == 1 then "$space.4" else "$space.3",
@@ -1292,9 +1088,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 			table.insert(cells, cell(row[c] or {}, c, false, r == #b.rows, if veil_id then `{veil_id}.r{r}.{c}` else nil))
 		end
 	end
-	-- (As wide as the view, or what the grid's minimums need if that's more:
-	-- a view lays its content out with no limit, so the width to share has
-	-- to come from here.)
 	local box, content = ui.ref(), ui.ref()
 	local offset = ui.use_state(0)
 	local over = ui.use_state(false)
@@ -1313,8 +1106,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 			rounded = "$radius.xl",
 			border = 1,
 			border_color = "$border",
-			-- Each edge fades as far as there's more past it, up to its width:
-			-- nothing at rest on a table that fits.
 			fade_x = function(): { number }
 				local at = offset:get()
 				local more = (content.width or 0) - math.max(0, (box.width or 0) - 2) - at
@@ -1324,8 +1115,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 				ref = content,
 				grid = true,
 				cols = function(): string
-					-- (Inside its border. Before it's been laid out, the width
-					-- it had when it was last built; never built, its widest.)
 					local width = box.width
 					if width and width > 2 then
 						if table_widths[key] ~= width then
@@ -1345,8 +1134,6 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 				ui.div {
 					class = "md-table-grid",
 					grid = true,
-					-- (Its `auto` columns share what's left past their words, as
-					-- CSS's grid stretches them: the rules reach the frame.)
 					justify = "stretch",
 					cols = table.concat(tracks, " "),
 					cells,
@@ -1369,17 +1156,8 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 	}
 end)
 
--- A code block's lines, coloured by the design system's highlighter
--- (`ds/syntax`, as Files colours a file) when its fence names a language it
--- knows: one paragraph of runs, a line a break, so it lays out and selects
--- as one text and copies as the code.
--- Code blocks fitted to their width, long lines wrapping, rather than
--- scrolling sideways: one choice for them all, kept (the shipping app's
--- `code_fences_fit_content`, render.rs's Fit content).
 local fit = ui.persist("markdown_code_fit", false)
 
--- (`find`: a find's matches to mark in it, numbered on from `from`, the
--- current one `cur`.)
 type CodeFind = { q: string, from: number, cur: number }
 -- (`veil`, `fading`: what of it is still fading in, as it's written.)
 type CodeVeil = { fading: { VeilChunk } }
@@ -1403,7 +1181,6 @@ local function code_text(text: string, lang: string, wrap: boolean?, find: CodeF
 		props[1] = text
 		return ui.text(props)
 	end
-	-- Each piece of the text, cut where a match starts or ends.
 	local pos = 0
 	local function cut(t: string, color: any, fade: any)
 		local from, to = pos + 1, pos + #t
@@ -1429,7 +1206,6 @@ local function code_text(text: string, lang: string, wrap: boolean?, find: CodeF
 			table.insert(props, ui.span { string.sub(t, at - from + 1), color = color, literal = true, fade_in = fade })
 		end
 	end
-	-- And where what's fading starts or ends, its colour fading.
 	local function piece(t: string, color: string?)
 		if #fading == 0 then
 			cut(t, color)
@@ -1455,8 +1231,6 @@ local function code_text(text: string, lang: string, wrap: boolean?, find: CodeF
 	return ui.rich(props)
 end
 
--- A code block's text as it's shown: without its trailing newline (a paste into a
--- terminal shouldn't run it), tabs as four spaces (a tab's eight read as a gap).
 local function code_shown(text: string): string
 	local shown = string.gsub(string.gsub(text, "\n$", ""), "\t", "    ")
 	return shown
@@ -1531,17 +1305,12 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 		ui.row {
 			h = 34,
 			pl = "$space.4",
-			-- Copy as far from the end as from the top and foot.
 			pr = ui.raw(5, "even with Copy's room in the 34 strip"),
 			items = "center",
 			gap = "$space.1",
 			selectable = false,
-			-- (Fit and Copy one Tab stop, ← → between them: a reply of many
-			-- blocks isn't two stops each.)
 			focus_group = "horizontal",
 			ui.text {
-				-- The language by its name ("Rust", "TypeScript"), or the
-				-- fence's own tag for one the highlighter doesn't know.
 				if Syntax.highlighter(props.lang) then Syntax.name(props.lang) elseif props.lang == "" then "text" else props.lang,
 				literal = true,
 				text_size = "$font.size.xs",
@@ -1641,11 +1410,6 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 	}
 end)
 
--- A document's picture: its own size, never wider than the column (its
--- height following), and a click looks at it whole in the lightbox. Its
--- size is its file's header's (`ui.image_size`); a picture from the web
--- says it as it loads (`on_load`, a point-sized stand-in), and zgx asks
--- for one that failed again by itself.
 local Picture = ui.component(function(props: { src: string, name: string, w: number?, h: number? }): Node
 	local ok, iw, ih = pcall(ui.image_size, props.src)
 	local header = ok and type(iw) == "number" and type(ih) == "number" and iw > 0 and ih > 0
@@ -1685,8 +1449,6 @@ local Picture = ui.component(function(props: { src: string, name: string, w: num
 				w_full = true,
 				max_w = function(): number
 					local n = natural:get()
-					-- (The width it was asked to show at; or the height's, at
-					-- its own proportions.)
 					if props.w then
 						return props.w
 					elseif props.h and n.h > 0 then
@@ -1699,9 +1461,6 @@ local Picture = ui.component(function(props: { src: string, name: string, w: num
 					return if n.h > 0 then n.w / n.h else 1
 				end,
 				cursor = "zoom_in",
-				-- (A button by the keys too, Enter or Space, and to
-				-- assistive technology: what it does, the picture's name in
-				-- it. The lightbox gives the keyboard back here.)
 				role = "button",
 				label = locale.t("ds.markdown.view_named", { name = props.name }),
 				focusable = true,
@@ -1725,7 +1484,6 @@ end)
 
 local blocks: (list: { MarkdownBlock }, ink: string?, ctx: Ctx?, prefix: string?, top: boolean?) -> { Node }
 
--- A list item's marker, hanging in its gutter, on the first line's middle.
 local function marker(ordered: boolean, n: number, ctx: Ctx?): Node
 	local size, line = size_of(ctx)
 	if ordered then
@@ -1751,10 +1509,6 @@ local function marker(ordered: boolean, n: number, ctx: Ctx?): Node
 	}
 end
 
--- A block ui.markdown hasn't parsed yet (`lazy`: a long text that landed
--- whole is parsed over the next frames, its end first): how tall it will
--- likely be, by what its first line says it is (`hint`), its source lines
--- and its bytes.
 local function pending_height(b: any): number
 	local lines = math.max(1, b.lines or 1)
 	local hint = b.hint
@@ -2158,7 +1912,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		end, { w_full = true, min_w = 0, hidden = in_run(b, n, ctx) })
 	end
 	if (b :: any).t == "pending" then
-		-- (Its place, held until it's parsed: a frame or two.)
 		return ui.div { w_full = true, h = pending_height(b) }
 	end
 	if b.t == "p" and n and ctx and ctx.mentions and Mentions.may_be_card(b.s, ctx.mentions) then
@@ -2178,11 +1931,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 	end
 	if b.t == "p" then
 		local style = if ink then { color = ink } else nil
-		-- Pictures among a reply's words that it can show: drawn, the words
-		-- around them lines of their own above and below, as Zeron's
-		-- markdown draws a picture its host takes (render.rs
-		-- `text_element`); those with only spaces between on one tray. One
-		-- it won't show stays its link (`runs`).
 		local pictures = if ctx then ctx.pictures else nil
 		if pictures then
 			local pieces: { Node } = {}
@@ -2276,8 +2024,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 	elseif b.t == "h" then
 		local level = math.min(b.l, 3)
 		local key = `zeron.prose.h{level}`
-		-- (Set small, a heading keeps the prose's size: a thought's heading
-		-- is a title in the margin, not a chapter's.)
 		local small = ctx ~= nil and ctx.small == true
 		return runs(b.s, {
 			heading = b.l,
@@ -2286,18 +2032,11 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 			line_height = if small then SMALL_LINE else `${key}.line`,
 			letter_spacing = if level == 1 then -0.3 else nil,
 			color = ink,
-			-- More room above than the blocks keep, less below: a heading
-			-- belongs to what follows it.
 			pt = if level < 3 then "$space.3" else "$space.1",
 			mb = ui.raw(-6, "a heading sits closer to what it heads"),
 			class = "md-heading",
 		}, ctx, veil_id)
 	elseif b.t == "code" and b.lang == "math" then
-		-- Display math (`$$…$$`, or a ```math fence): the formula, else its
-		-- source as the code block it is.
-		-- (What it gives is above it: a plugin replacing `.md-math` reads
-		-- `tex` there, where the node it replaces stood; as a token, read
-		-- through what the plugin may read, ds/token.)
 		return ui.div {
 			provide = { tex = token.block(b.text) },
 			w_full = true,
@@ -2307,24 +2046,16 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 			end),
 		}
 	elseif b.t == "code" then
-		-- Plugins place by `.md-code` and `.md-code.lang-<language>` (a
-		-- renderer of its own: `.md-code.lang-mermaid`), reading `code`.
-		-- (What it gives is above it, so a plugin replacing the block reads
-		-- it where the block stood.)
 		local lang = string.gsub(string.lower(b.lang or ""), "[^%w_-]", "-")
-		-- (A find's matches in its lines, numbered on from the block's.)
 		local f = if ctx then ctx.find else nil
 		local find: CodeFind? = nil
 		if f then
 			find = { q = f.q, from = f.n, cur = f.cur }
 			f.n += #MarkdownFind.occurrences(b.text, f.q)
 		end
-		-- (Its fade kept here, by its stable path.)
 		local veil = if ctx then ctx.veil else nil
 		local code_veil = if veil and veil_id then { fading = veil_chunks(veil, veil_id, code_shown(b.text), if ctx then ctx.veil_seed else nil) } else nil
 		if lang == "mermaid" then
-			-- Its diagram once the fence has closed and the host has drawn
-			-- it; the code until then, or if it can't be (ds/mermaid).
 			local source = if ctx then ctx.source else nil
 			local code = b.text
 			return ui.div {
@@ -2376,8 +2107,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		local ordered = b.t == "ol"
 		local start = if b.t == "ol" then b.start else 1
 		for i, item in b.items do
-			-- A task (a document's, where its box can be ticked): the box in
-			-- the marker's gutter.
 			local done = if ctx and ctx.task then task_of(item) else nil
 			local k = if done ~= nil and ctx then ctx.tasks[item] else nil
 			local lead = marker(ordered, start + i - 1, ctx)
@@ -2427,9 +2156,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 	elseif b.t == "table" then
 		return TableBlock { b = b, ctx = ctx, veil_id = veil_id }
 	elseif (b.t == "img" or b.t == "pics") and ctx and ctx.pictures then
-		-- A reply's pictures (ds/reply_picture): one alone, or several that
-		-- follow one another together on a tray. One it won't draw (a URL, a
-		-- home path, a GIF) is the link the reply wrote, as Zeron keeps it.
 		local pictures = ctx.pictures :: ReplyPicture.Pictures
 		local group = ctx.group or "reply"
 		local function set(): { ReplyPicture.Entry }
@@ -2472,8 +2198,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		end
 		return ui.column { w_full = true, min_w = 0, gap = "$space.3", out }
 	elseif b.t == "pics" then
-		-- (Pictures together where a text has none of a reply's: each as a
-		-- document's, one under another.)
 		local out: { Node } = {}
 		for _, it in (b :: any).list do
 			table.insert(out, block(it, ink, ctx, nil))
@@ -2484,8 +2208,6 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		if not (ctx and ctx.image) then
 			return alt
 		end
-		-- A document's picture: at its own size, never past the column; a
-		-- click looks at it whole.
 		local resolve, wanted = ctx.image, b.src
 		return ui.div {
 			class = "md-image",
@@ -2518,11 +2240,6 @@ function blocks(list: { MarkdownBlock }, ink: string?, ctx: Ctx?, prefix: string
 	return out
 end
 
--- What windowed texts keep by a text's key and a run's place in it: plain tables
--- here, read and written a key at a time, as each run is judged and laid out while
--- a chat scrolls. (A keyed state would copy every text's on each write, and make all
--- of them a table again on the next read.) Keyed state carries them across a reload
--- alone. The oldest half goes as they fill, so a long day's chats don't add up.
 local KEPT_MOST = 8192
 local function kept<T>(key: string): { get: (string) -> T?, set: (string, T) -> () }
 	local carried = ui.state(key, {} :: { [string]: T })
@@ -2562,21 +2279,11 @@ local function kept<T>(key: string): { get: (string) -> T?, set: (string, T) -> 
 		set = set,
 	}
 end
--- A windowed text's blocks' heights, as last laid out: a reply scrolled back holds
--- each block at the height it had, not a guess.
 local HEIGHTS = kept("markdown_window_heights") :: { get: (string) -> number?, set: (string, number) -> () }
--- Whether each run was built (near the view) when last judged: a reload builds the
--- same runs, so nothing moves.
 local NEAR = kept("markdown_window_near") :: { get: (string) -> boolean?, set: (string, boolean) -> () }
--- How far past the view a windowed block is built ahead of coming in.
 local OVERSCAN = 600
--- How many blocks a windowed run holds (a long reply away from the view
--- is a box a run, not a box a block).
 local CHUNK = 16
 
--- How tall a block will likely be, before it has been laid out: its words
--- at a reply's width (about 85 characters a line), a code block by its
--- lines, a list by its items.
 local function estimate(b: any): number
 	local function chars(runs: any): number
 		local n = 0
@@ -2613,8 +2320,6 @@ local function estimate(b: any): number
 		end
 		return math.max(h, 22)
 	elseif t == "table" then
-		-- (A line for each 64 characters its longest cell runs to, about
-		-- what a share of the reply's width holds.)
 		local h = 37
 		for _, row in b.rows or {} do
 			local longest = 0
@@ -2625,7 +2330,6 @@ local function estimate(b: any): number
 		end
 		return h
 	elseif t == "img" then
-		-- (A picture held at its placeholder's height: the column at 16:10.)
 		return 412
 	elseif t == "pics" then
 		return 240 * math.ceil(#((b :: any).list or {}) / 3)
@@ -2633,9 +2337,6 @@ local function estimate(b: any): number
 	return 24
 end
 
--- A list state of a text's own: a component's, or, built at a script's top
--- level (where there is none), the script's under a name of its own, emptied
--- as it's made (a reload makes the same names again).
 local top_lists = 0
 local function own_list(): State<{ any }>
 	local ok, made = pcall(function(): State<{ any }>
@@ -2685,8 +2386,6 @@ return function(props: Props): Node
 		ctx = ctx or { tasks = {} }
 		;(ctx :: Ctx).source = text
 	end
-	-- Fading in as it streams (`veil`, with `key`), unless motion is reduced. `veil_seed`:
-	-- what's there as it's first built stays as it is (a chat opened mid-reply).
 	if props.veil and props.key and not Motion.reduced_now() then
 		local v = veil_of(props.key, props.veil_seed == true)
 		if v.seeding then
@@ -2697,10 +2396,8 @@ return function(props: Props): Node
 		ctx = ctx or ({ tasks = {} } :: any)
 		;(ctx :: any).veil = v
 	end
-	-- Its words' ink, where the caller sets it (a thought's secondary).
 	local ink = props.ink
 	local column: { [any]: any } = { w_full = true, min_w = 0, gap = if props.small then "$space.3" else "$space.4" }
-	-- A block, in a box its tracker is told of (when there is one).
 	local track = props.track
 	local function boxed(node: Node, hide: (() -> boolean)?): Node
 		if not track then
@@ -2710,10 +2407,6 @@ return function(props: Props): Node
 		ui.on_cleanup(track(r))
 		return ui.div { ref = r, w_full = true, min_w = 0, hidden = hide, node }
 	end
-	-- A top-level block, the `n`th: with a find, made again as its matches
-	-- change (the query, or the current match coming or going), its marks
-	-- numbered from its first part; holding the current match, handed to
-	-- `reveal` once laid out.
 	local find = props.find
 	local wash = props.wash
 	-- A wash's text as a key's tail ("" for none), and back.
@@ -2771,9 +2464,6 @@ return function(props: Props): Node
 			node,
 		}, hide)
 	end
-	-- A windowed run's find, as its key: "" without one, else
-	-- `|<block>:<k>|<query>` (the current match's block and place, if it's in
-	-- this run, else 0:0).
 	local function run_find(at: number): string
 		if not find then
 			return ""
@@ -2829,16 +2519,7 @@ return function(props: Props): Node
 			end, { w_full = true, min_w = 0 }),
 		}, hide)
 	end
-	-- Windowed (`window`): the blocks in runs of CHUNK, each run built while
-	-- its reach (the run and OVERSCAN either side) touches the view; away, a
-	-- box of its last height. Inside a run each block is drawn once and kept
-	-- while its table is the same, so the one being written rebuilds alone.
 	local window = props.window
-	-- Each run's judge, by its place (registered as it's made): the text's
-	-- runs judged again all at once when what holds one built changes (a
-	-- find's current match, the text's writing, its runs), and each judging
-	-- itself as it comes near the view or goes. Each says whether it's
-	-- built now.
 	local judges: { [number]: () -> boolean } = {}
 	local function windowed(run: State<{ MarkdownBlock }>, at: number, after: () -> number): Node
 		local w = window :: {
@@ -2850,11 +2531,6 @@ return function(props: Props): Node
 			row: Ref?,
 		}
 		local k = `{w.key}:{at}`
-		-- Built as it was last judged. One never judged is built if it's
-		-- among the text's last runs (where a transcript opens: its end),
-		-- else held at a guess and built a tick on if it's near. (Built all
-		-- at first, a long reply cost its whole height once, and the memory
-		-- it took stayed.)
 		local function last(): boolean
 			return after() == 0
 		end
@@ -2869,25 +2545,13 @@ return function(props: Props): Node
 		end
 		local held = ui.use_state(HEIGHTS.get(k) or guess())
 		local r = ui.ref()
-		-- Built again after being held: its first layout may come in at
-		-- another height than it was held at (the width changed meanwhile).
-		-- Only then does the scroll make up the difference; a rewrap of a
-		-- run already built is the reading place's to keep (ds/transcript).
 		local returning = false
-		-- Near the view: its box within OVERSCAN of the view's, as zgx tells
-		-- it (`on_visible`, its box grown by `visible_margin`): heard only as
-		-- it comes near or goes, at its first layout and as layout or a
-		-- scroll moves it across, so a scroll's frames run nothing here.
-		-- Nil until then.
 		local seen: boolean? = nil
 		local function judge(): boolean
 			if seen == nil then
 				return near:peek()
 			end
-			-- (While the text is written its last run is always built: where
-			-- the words arrive, and the end the view holds to.)
 			local live = w.live
-			-- (And the run holding a find's current match, so it can show.)
 			local c = if find then find.current() else nil
 			local holds = c ~= nil and find ~= nil and c.key == w.key and (c.block - 1) // CHUNK + 1 == at
 			local shows = (live ~= nil and live() and last()) or holds or seen :: boolean
@@ -2911,9 +2575,6 @@ return function(props: Props): Node
 				judge()
 			end,
 			on_resize = function(size: { w: number, h: number })
-				-- (Heard even when it was just judged away: it was laid out
-				-- built, and this is the height to hold it at. Held, it's the
-				-- height it already has.)
 				local was = held:peek()
 				local back = returning
 				returning = false
@@ -2928,10 +2589,6 @@ return function(props: Props): Node
 				if not back or (w.at_end and w.at_end:peek()) then
 					return
 				end
-				-- Above the view's top (it came in from there): the view moves
-				-- with it, so what shows doesn't. (Its row wholly above the top,
-				-- the list has already kept what shows, as it does for any row
-				-- there: moved again, the view would slip by the difference.)
 				local el, view = r:peek(), w.view:peek()
 				local row = if w.row then w.row:peek() else nil
 				local row_above = row ~= nil
@@ -2944,8 +2601,6 @@ return function(props: Props): Node
 					w.offset:set(math.max(0, w.offset:peek() + size.h - was))
 				end
 			end,
-			-- (Built, it's made again as a find's marks in it change: the
-			-- query, or the current match coming into it or leaving.)
 			ui.presence(function(): string
 				return if near:get() then "built" .. run_find(at) .. wash_key() else "held"
 			end, function(full: string): Node
@@ -2976,26 +2631,12 @@ return function(props: Props): Node
 		}
 	end
 
-	-- A windowed text (a reply in a transcript) is parsed lazily: one that
-	-- lands whole and long comes back at once, its blocks not parsed yet
-	-- held in place (`pending`) and parsed over the next frames, its end
-	-- first, so no frame parses all of it. (By a key, which lazy parsing
-	-- needs: the caller's, else the window's.) A find's current match in
-	-- it has its block parsed first.
 	if window and type(text) == "function" then
 		opts.key = opts.key or `md:{window.key}`
 		opts.lazy = true
 	end
 	if type(text) == "function" then
-		-- A text that changes: its blocks as a state, each drawn once and kept
-		-- while its table is the same (all but the one being written). The
-		-- state is written a block at a time, only where the parse changed:
-		-- a whole list handed back each time (a computed's) is converted
-		-- whole, so a reply streaming in cost each chunk all its blocks. A
-		-- windowed text holds its runs of CHUNK blocks the same way, each run
-		-- a row of its own.
 		local items = own_list()
-		-- What the state holds, as written (blocks, or runs `{ at, blocks }`).
 		local shown: { any } = {}
 		local shown_blocks: { MarkdownBlock } = {}
 		ui.effect(function()
@@ -3023,7 +2664,6 @@ return function(props: Props): Node
 			local wanted: { any } = if window then {} else list
 			local first = from
 			if window then
-				-- (The runs from the one holding the first block changed.)
 				local at = (from - 1) // CHUNK + 1
 				first = at
 				for n = (at - 1) * CHUNK + 1, #list do
@@ -3060,13 +2700,6 @@ return function(props: Props): Node
 		end)
 		if window then
 			local runs = items
-			-- The runs judged again, all of them, as what holds one built
-			-- changes: a find stepping to another match (its run is built,
-			-- however far from the view), the text's writing ending (its last
-			-- run let go if away), its runs coming or going. Not as the view
-			-- scrolls: each run hears itself come near or go (`on_visible`),
-			-- so a scroll runs nothing here. (What it hears read here, not
-			-- left to the judges: a run not laid out yet reads none of it.)
 			local live = (window :: any).live :: (() -> boolean)?
 			ui.effect(function()
 				if find then

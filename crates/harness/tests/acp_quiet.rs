@@ -1,6 +1,3 @@
-//! Regression tests for #296: quiet output never relinquishes a pending prompt.
-//! The retired env knob stays set so reintroducing its old behavior fails fast.
-
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -20,8 +17,6 @@ const QUIET_MS: u64 = 1200;
 fn init_env() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        // SAFETY: set before any harness runs in this test process; all
-        // tests in this binary share the one value.
         unsafe { std::env::set_var("ZERON_ACP_QUIET_SETTLE_MS", QUIET_MS.to_string()) };
     });
 }
@@ -140,9 +135,6 @@ async fn delayed_turn(scenario: &str) {
     let (controls, steer, token) = controls();
     let mut stream = harness.run(request(scenario), controls).await.unwrap();
     let mut early = Vec::new();
-    // Observe the scenario before steering. Grok re-sends a prompt cancelled
-    // before any progress, so queuing immediately after run() races that path
-    // instead of exercising the intended text/tool/usage/reasoning state.
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             let event = stream
@@ -170,7 +162,6 @@ async fn delayed_turn(scenario: &str) {
     })
     .await
     .expect("scenario must start before steering");
-    // Queue multiple follow-ups while the first prompt remains outstanding.
     steer
         .send(SteerMessage {
             message_id: None,
@@ -224,7 +215,6 @@ async fn delayed_turn(scenario: &str) {
         assert_eq!(steered(&first), 2, "{first:?}");
         assert!(together(&first), "{first:?}");
     }
-    // A fresh user message after completion also reuses the same session.
     steer
         .send(SteerMessage {
             message_id: None,

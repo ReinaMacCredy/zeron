@@ -88,30 +88,20 @@ import uniffi.zeron_core.SubagentState
 import uniffi.zeron_core.TerminalPhase
 import uniffi.zeron_core.UserInputAnswer
 
-/** The companions sheet's sections (each chip opens its own). */
 enum class CompanionSection(val title: String) { Agents("Agents"), SideChats("Side chats"), Terminals("Terminals") }
 
-/** What's working alongside one session: its subagents, side chats and terminals. */
 @Stable
 class Companions(val agents: List<SubagentRow>, val sideChats: List<SessionRow>, val terminals: List<TerminalTab>) {
     val runningAgents: Int get() = agents.count { it.state == SubagentState.RUNNING }
-    /** Chats it delegated to that ask the person something (answered on their rows). */
     val askingAgents: Int get() = agents.count { it.asks }
     val liveTerminals: Int get() = terminals.count { it.isLive }
     val isEmpty: Boolean get() = askingAgents == 0 && sideChats.isEmpty() && terminals.isEmpty()
 }
 
-/** A chat its parent's agent delegated to (a chat of its own, not a spawn in the parent's runtime). */
 val SubagentRow.isDelegated: Boolean get() = chatId != null
 
-/** A session's side chats among its children: the chats it delegated to are its subagents instead. */
 internal fun sideChatsOf(children: List<SessionRow>): List<SessionRow> = children.filter { !it.archived && !it.delegated }
 
-/**
- * The Agents section's order: its own spawns (live first, then newest), then
- * the chats it delegated to (any that ask first, then live ones, oldest first
- * as the core lists them).
- */
 internal fun orderedAgents(agents: List<SubagentRow>): List<SubagentRow> {
     val (delegated, native) = agents.partition { it.isDelegated }
     val live = compareByDescending<IndexedValue<SubagentRow>> { it.value.state == SubagentState.RUNNING }
@@ -119,24 +109,16 @@ internal fun orderedAgents(agents: List<SubagentRow>): List<SubagentRow> {
         delegated.withIndex().sortedWith(compareByDescending<IndexedValue<SubagentRow>> { it.value.asks }.then(live).thenBy { it.index }).map { it.value }
 }
 
-/** A delegated row's word on it: its agent and, when it isn't the parent's, its device ("Codex · Build box"). */
 internal fun delegatedDetail(a: SubagentRow): String = listOfNotNull(a.kind, a.deviceName).joinToString(" · ")
 
-/** What an approval would run: its fenced or backticked part, if it has one (the desktop's ask card shows it as code). */
 internal fun askCommand(question: String): String? {
     Regex("```[^\\n]*\\n([\\s\\S]*?)```").find(question)?.let { return it.groupValues[1].trim().ifEmpty { null } }
     return Regex("`([^`]+)`").find(question)?.groupValues?.get(1)?.trim()?.ifEmpty { null }
 }
 
-/** A question answered in place: one question, a single pick, a handful of options. */
 internal fun answersInPlace(input: InputRequest): Boolean =
     !input.isApproval && input.questions.size == 1 && input.questions[0].let { !it.multiSelect && it.options.size in 1..5 }
 
-/**
- * A session's companions, re-read as it changes. Streaming changes the
- * session every frame; this settles a few times a second (a subagent count
- * doesn't need 120 Hz). A side chat's own siblings live with its parent.
- */
 @Composable
 fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolean = true): Companions {
     fun load() = Companions(
@@ -192,7 +174,6 @@ private fun CompanionChip(@DrawableRes icon: Int?, text: String, label: String, 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(50),
-        // Needs you: the transcript's "Needs you" ink, as a tint.
         color = when {
             attention -> attentionContainer()
             spinning -> scheme.primaryContainer
@@ -218,11 +199,6 @@ private fun CompanionChip(@DrawableRes icon: Int?, text: String, label: String, 
     }
 }
 
-/**
- * Everything working alongside one session (iOS `CompanionsViewController`):
- * the subagents its agent spawned (live first), its side chats, and its
- * terminals — each opens in place, and each section can start another.
- */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CompanionsSheet(
@@ -253,11 +229,6 @@ fun CompanionsSheet(
     }
 }
 
-/**
- * The companions list itself: in the sheet on phones, in the inspector beside
- * the session on large screens. `dismissThen` puts the sheet away (if any)
- * before opening what was picked.
- */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CompanionsContent(
@@ -270,7 +241,6 @@ fun CompanionsContent(
     onOpenSideChat: (String) -> Unit,
     onOpenTerminal: (TerminalTab?) -> Unit,
     modifier: Modifier = Modifier,
-    /** Shown in place of the big title (the inspector's own header). */
     showTitle: Boolean = true,
 ) {
     val c = rememberCompanions(model, chatId)
@@ -315,7 +285,6 @@ fun CompanionsContent(
     }
 
     val agents = remember(c.agents) { orderedAgents(c.agents) }
-    // What delegated chats ask, read from their own composers while they ask.
     val asks = rememberChildAsks(model, remember(c.agents) { c.agents.filter { it.asks }.mapNotNull { it.chatId } })
     val listed = runs.map { it.taskId }.toSet()
     val segments: List<Any> = runs.flatMap { r -> listOfNotNull(r, asks[r.taskId]) } +
@@ -468,7 +437,6 @@ private fun LazyListScope.empty(key: String, text: String) {
     }
 }
 
-/** A status tile: the session row's harness tile, toned for what it shows. */
 @Composable
 private fun Tile(container: Color, content: @Composable () -> Unit) {
     Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(container), contentAlignment = Alignment.Center) { content() }
@@ -514,7 +482,6 @@ private fun RunRow(
     }
 }
 
-/** The companions title's second line: who needs the person, else how many work. */
 @Composable
 fun CompanionsSubtitle(c: Companions) {
     val running = c.runningAgents
@@ -535,17 +502,11 @@ fun CompanionsSubtitle(c: Companions) {
     )
 }
 
-/** Behind something that needs the person: the transcript's "Needs you" ink as a wash. */
 @Composable
 fun attentionContainer(): Color = warningColor().copy(alpha = if (sh.zeron.android.design.LocalDarkTheme.current) 0.18f else 0.13f)
 
-/**
- * What one delegated chat asks: its own session, held only while it asks,
- * and its composer's open input, re-read as that chat changes.
- */
 @Stable
 class ChildAsk(val chatId: String, private val handle: SessionHandle) {
-    /** Null until its composer has the question (or once it's answered). */
     var input by mutableStateOf(runCatching { handle.composer().openInput }.getOrNull())
         private set
 
@@ -557,11 +518,6 @@ class ChildAsk(val chatId: String, private val handle: SessionHandle) {
         input?.let { i -> runCatching { handle.respondInput(i.requestId, listOf(UserInputAnswer(questionId, listOf(label)))) }.isSuccess } ?: false
 }
 
-/**
- * The asks of the delegated chats in `chatIds` (those whose rows say they
- * ask). Each chat's session opens while it's listed and is let go after;
- * nothing opens on its own (the person answers on the row, or opens it).
- */
 @Composable
 fun rememberChildAsks(model: AppModel, chatIds: List<String>): Map<String, ChildAsk> {
     val client by model.client.collectAsState()
@@ -574,7 +530,6 @@ fun rememberChildAsks(model: AppModel, chatIds: List<String>): Map<String, Child
             DisposableEffect(handle) {
                 onDispose {
                     handle.close()
-                    // Warm only while someone looks at it (its own screen keeps it).
                     if (id !in model.openChats) runCatching { core.closeSession(id) }
                 }
             }
@@ -591,11 +546,6 @@ fun rememberChildAsks(model: AppModel, chatIds: List<String>): Map<String, Child
     return out
 }
 
-/**
- * A chat the session's agent delegated to (the desktop's subagent tray row):
- * how it stands, its agent's mark, its title, its agent and device, and while
- * it runs how long and Stop. The whole row opens it, a chat of its own.
- */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun DelegatedRow(a: SubagentRow, input: InputRequest?, index: Int, count: Int, now: Long, modifier: Modifier, onStop: () -> Unit, onOpen: () -> Unit) {
@@ -621,7 +571,6 @@ private fun DelegatedRow(a: SubagentRow, input: InputRequest?, index: Int, count
         },
         leadingContent = {
             when {
-                // Its ask, as the desktop marks it: an approval in the "Needs you" ink, a question in the accent.
                 a.asks && approval -> Tile(attentionContainer()) { ZIcon(ZIcons.StatusApproval, null, Modifier.size(22.dp), tint = warningColor()) }
                 a.asks -> Tile(scheme.primaryContainer) { ZIcon(ZIcons.StatusInput, null, Modifier.size(22.dp), tint = scheme.primary) }
                 running -> Tile(scheme.primaryContainer) { LoadingIndicator(Modifier.size(30.dp)) }
@@ -647,7 +596,6 @@ private fun DelegatedRow(a: SubagentRow, input: InputRequest?, index: Int, count
             {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(SubagentFormat.elapsedSince(a.startedAtMs, now), style = MaterialTheme.typography.labelLarge, color = if (a.asks) scheme.onSurfaceVariant else scheme.primary)
-                    // A chat of its own: its host stops it (the desktop row's Stop).
                     IconButton(onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                         onStop()
@@ -662,21 +610,14 @@ private fun DelegatedRow(a: SubagentRow, input: InputRequest?, index: Int, count
     ) { Text(a.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
-/** How long a pressed answer holds (the others out of reach) when its chat hasn't moved on (the desktop's ASK_HOLD). */
 private const val ASK_HOLD_MS = 4_000L
 
-/**
- * What a delegated chat asks, joined under its row (the desktop's ask card):
- * an approval's command as code, then Deny and Allow once at the end; a
- * question's words and its options, and its chat a tap away.
- */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val view = LocalView.current
     val input = ask.input
-    // An answer pressed holds until the ask clears (a new one is a new card) or a moment passes.
     var held by remember(input?.requestId) { mutableStateOf<String?>(null) }
     LaunchedEffect(held) {
         if (held == null) return@LaunchedEffect
@@ -698,7 +639,6 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
         modifier = modifier.fillMaxWidth().padding(bottom = ListItemDefaults.SegmentedGap),
     ) {
         Column(
-            // Under the row's words: past its tile.
             Modifier.padding(start = ASK_INSET, end = 16.dp, top = 12.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -752,10 +692,6 @@ private fun AskCard(ask: ChildAsk, index: Int, count: Int, modifier: Modifier, o
     }
 }
 
-/**
- * An answer's label, with a spinner while it's the one pressed (the
- * desktop's busy answer): it keeps its look while the others step back.
- */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Busy(busy: Boolean, label: String) {
@@ -766,7 +702,6 @@ private fun Busy(busy: Boolean, label: String) {
     Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** A list item's leading inset to its words: its padding, its 44 dp tile and the gap. */
 private val ASK_INSET = 76.dp
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -834,7 +769,6 @@ private fun ActionRow(@DrawableRes icon: Int, text: String, index: Int, count: I
     ) { Text(text, style = MaterialTheme.typography.titleMediumEmphasized, color = scheme.primary) }
 }
 
-/** Swipe left for the row's one action (archive a side chat, close a terminal). */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Swipeable(

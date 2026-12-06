@@ -1,10 +1,3 @@
--- Every link's context menu, by its kind (ds/links, screens/chat/link_menu),
--- shown by the window's one host (ds/menu_at); and a web link keeping its
--- href (its cursor, role and menu) while the app takes its click. On
--- ui/chat_fixture.luau's link turn: a prompt mentioning a file, a chat and
--- the web; a reply linking files (one outside the chat's /work/atlas) and
--- the web.
-
 local function setup(): any
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -16,9 +9,6 @@ local function setup(): any
 	return app
 end
 
--- (`has` sees a closed menu's rows too: what shows is read from the tree,
--- whose closed rows say `hidden`. The menu opens, and a choice acts, a
--- moment later: time passed for it, a frame's wait at a time.)
 local function item(name: string): string
 	return `menuitem "{name}"`
 end
@@ -84,7 +74,6 @@ end
 
 test("a web link: Open where the setting says, the other place, Copy link", function()
 	local app = setup()
-	-- "Open links in" Zeron: Open is the panel's, the other place outside.
 	menu(app, 'role:link "the docs"')
 	expect(shows(app, "Open")).to_be(true)
 	expect(shows(app, "Open in default browser")).to_be(true)
@@ -101,7 +90,6 @@ test("a web link: Open where the setting says, the other place, Copy link", func
 	pick(app, "Open in default browser")
 	expect(app:state("links_last")).to_be("system:https://example.com/a.rs")
 
-	-- In the default browser: Open goes outside, the panel's the other place.
 	app:set_state("test_open_links", "external")
 	app:frames(5)
 	menu(app, 'role:link "the docs"')
@@ -115,7 +103,6 @@ test("a web link: Open where the setting says, the other place, Copy link", func
 	local _, after = string.gsub(app:state("calls"), "panel:https://example.com/a.rs", "")
 	expect(after).to_be(before + 1)
 
-	-- A prompt's link and an address written bare have the same menu.
 	menu(app, 'role:link "the site"')
 	expect(shows(app, "Open in browser panel")).to_be(true)
 	expect(shows(app, "Copy link")).to_be(true)
@@ -128,13 +115,11 @@ end)
 
 test("a web link keeps its href: the app takes the click, else zgx opens it", function()
 	local app = setup()
-	-- A link still (its role), whose click the panel took: nothing opened outside.
 	expect(app:has('role:link "the docs"')).to_be(true)
 	app:click('role:link "the docs"')
 	app:frames(5)
 	expect(app:state("calls")).to_contain("panel:https://example.com/a.rs")
 	expect(#app:opened()).to_be(0)
-	-- With links in the default browser, the href opens it.
 	app:set_state("test_open_links", "external")
 	app:frames(5)
 	app:click('role:link "the docs"')
@@ -145,8 +130,6 @@ end)
 
 test("external links bypass an internal opener, including pull requests", function()
 	local app = setup()
-	-- A plugin can claim a link before the shell's browser fallback. The
-	-- shared link handler must honor the preference before asking it.
 	app:command("set_opener")
 	app:set_state("test_open_links", "external")
 	app:frames(5)
@@ -167,12 +150,10 @@ test("external links bypass an internal opener, including pull requests", functi
 	expect(app:state("calls")).to_be(before)
 	expect(app:state("links_last")).to_be(`system:{url}`)
 
-	-- An explicit choice of the panel still works with this preference.
 	menu(app, target)
 	pick(app, "Open in browser panel")
 	expect(app:state("calls")).to_contain(`panel:{url}`)
 
-	-- Switching back lets the internal opener take the same link again.
 	app:set_state("test_open_links", "zeron")
 	app:frames(5)
 	app:click(target)
@@ -196,7 +177,6 @@ test("a file link: Open, Reveal in Finder on this computer, Copy path; a page al
 	menu(app, 'role:link "the parser"')
 	pick(app, "Open")
 	expect(app:state("calls")).to_contain("open_file:s2:src/parse.rs")
-	-- A prompt's file mention, the same.
 	menu(app, 'role:link ~"chat.rs"')
 	pick(app, "Copy path")
 	expect(app:clipboard()).to_be("/work/atlas/src/chat.rs")
@@ -289,7 +269,6 @@ test("a settings link (About's rows): Open, as its click, and Copy link", functi
 	app:frames(4)
 	menu(app, '#settings-page >> role:button "Website"')
 	expect(shows(app, "Open")).to_be(true)
-	-- Settings' own links always open outside: no other place to offer.
 	expect(shows(app, "Open in browser panel")).to_be(false)
 	expect(shows(app, "Open in default browser")).to_be(false)
 	pick(app, "Copy link")

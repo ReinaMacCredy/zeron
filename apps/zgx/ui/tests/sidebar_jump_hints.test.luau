@@ -1,11 +1,3 @@
--- ⌘ held alone: the sidebar's first nine sessions, as ⌘1–9 go (what the
--- list shows: a group's sessions past "Show N more" left out), wear their
--- keys in place of their corner, at once; let go, they're gone at once.
--- When they show (zgx's `ui.modifiers`, a key pressed meanwhile, the
--- palette, the window) is src/shortcut_tests.rs's `jump_hints_*`: a Luau
--- test can't hold a modifier alone, so here the sidebar's own state is
--- set as the hold sets it. On the shell in ui/shell_fixture.luau.
-
 local SIDE = "#shell-sidebar"
 
 -- Whether keys are written macOS's way here: the sidebar's own Search
@@ -25,13 +17,10 @@ local function open(): any
 	return app
 end
 
--- A jump's keys as this platform writes them: ⌘3 on macOS, Ctrl+3
--- elsewhere.
 local function keys(n: number): string
 	return if mac then `⌘{n}` else `Ctrl+{n}`
 end
 
--- The jump a row wears (keys(3)), or "" for none.
 local function wears(app: any, title: string): string
 	local row = app:tree(`{SIDE} >> role:button "{title}"`)
 	for n = 1, 9 do
@@ -52,11 +41,9 @@ test("⌘ held alone shows the first nine rows' jumps, skipping those past Show 
 	app:frames(30)
 	expect(wears(app, "Fix the build")).to_be("")
 
-	-- At once: no beat before them.
 	hold(app, true)
 	app:frames(2)
 	expect(app:has(".jump-hint")).to_be(true)
-	-- Atlas's five, then Borealis's two; Atlas 3–6 are folded away.
 	local want = {
 		["Fix the build"] = keys(1),
 		["Write the docs"] = keys(2),
@@ -71,7 +58,6 @@ test("⌘ held alone shows the first nine rows' jumps, skipping those past Show 
 	end
 	expect(app:has(`{SIDE} >> role:button "Atlas 3"`)).to_be(false)
 
-	-- Shown, Atlas's rest take their places; Borealis's go past nine.
 	app:click(`{SIDE} >> role:button "Show 4 more"`)
 	app:frames(40)
 	expect(wears(app, "Atlas 3")).to_be(keys(6))
@@ -79,14 +65,12 @@ test("⌘ held alone shows the first nine rows' jumps, skipping those past Show 
 	expect(wears(app, "Ship the release")).to_be("")
 	expect(wears(app, "Answer the review")).to_be("")
 
-	-- Let go: gone at once, the corners back.
 	hold(app, false)
 	app:frames(2)
 	expect(wears(app, "Fix the build")).to_be("")
 	expect(app:has(".jump-hint")).to_be(false)
 end)
 
--- The box of the first node `sel` names, from the tree's "x,y wxh".
 local function box(app: any, sel: string): (number, number, number, number)
 	local line = app:tree(sel):match("[^\n]+") or ""
 	local x, y, w, h = line:match(" (%-?[%d.]+),(%-?[%d.]+) ([%d.]+)x([%d.]+)")

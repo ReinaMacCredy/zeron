@@ -1,12 +1,3 @@
-//! The desktop app's own updates, for whichever interface it has (the GPUI
-//! app's `crates/ui/src/app_update.rs`, the zgx interface's `src/about.rs`):
-//! what both do the same, apart from how they draw it.
-//!
-//! The lifecycle around these (Sparkle's, VS Code's): a found release
-//! downloads in the background ([`stage_offer`]), "Restart to update" installs
-//! it and relaunches ([`InstallKind::apply_desktop`] with `relaunch`), and one
-//! nobody restarted for installs when the app quits (without).
-
 use std::path::{Path, PathBuf};
 
 use crate::{
@@ -58,9 +49,6 @@ pub async fn stage_offer(data_dir: &Path, install: &InstallKind) -> anyhow::Resu
     Ok((manifest.version, staged))
 }
 
-/// "Get beta updates" on or off: the beta channel needs a macOS app install
-/// on [`channel::BETA_MINIMUM_MACOS`] or later (the refusal says why, for the
-/// person); leaving it is always allowed. The channel chosen.
 pub fn choose_channel(data_dir: &Path, beta: bool) -> Result<Channel, String> {
     if beta && let Some(why) = channel::beta_unavailable() {
         return Err(why);
@@ -82,7 +70,6 @@ mod tests {
         assert_eq!(channel::read(dir.path()).channel, Channel::Stable);
     }
 
-    /// A test binary isn't a macOS app install: beta is refused, in words.
     #[test]
     fn beta_needs_an_app_install() {
         let dir = tempfile::tempdir().unwrap();

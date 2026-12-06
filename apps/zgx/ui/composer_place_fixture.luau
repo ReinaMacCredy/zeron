@@ -28,9 +28,6 @@ ui.theme.strict("warn")
 local ds = require("@ds")
 local Composer = require("@ds/composer")
 ds.setup()
--- (`test_place_radii` = "hot": the Hot Pink template's radii, the pill's 36
--- and the trays' 24, read as the fixture loads: set it, then reload.)
--- (A test sets the shared `test_place_hot_radii` before the fixture loads.)
 if ui.state("test_place_radii", "default"):peek() == "hot" or ui.shared("test_place_hot_radii", false):peek() == true then
 	ui.theme.tokens { zeron = { composer = { radius = 36, tray = { radius = 24 } } } }
 end
@@ -42,7 +39,6 @@ local width = ui.state("test_place_w", 640)
 local card = ui.state("test_place_card", false)
 local menu_specimen = ui.state("test_place_menu_specimen", false)
 local bare = ui.state("test_place_bare", false)
--- (The picture: "plate-1-night" dark, "plate-3-sunrise" bright.)
 local picture = ui.state("test_place_picture", "plate-1-night")
 local usage = ui.state("test_place_usage", { tokens = 408389, window = 1000000 } :: Composer.Usage?)
 local stats = ui.state("test_place_stats", nil :: any)
@@ -58,15 +54,11 @@ local reach_default = ui.state("test_place_reach_default", "devices" :: string?)
 local fixed = ui.state("test_place_fixed", nil :: Composer.Fixed?)
 local reach_picked = ui.state("test_place_reach_picked", nil :: string?)
 
--- The theme, as the app sets it (the window's, global), so what reads the
--- theme's values follows it too.
 ui.effect(function()
 	ui.theme.follow_system(false)
 	ui.theme.current:set(if dark:get() then "zeron-dark" else "zeron-light")
 end)
 
--- (For tests: what zgx's own menu tokens resolve to beside ours, as the
--- theme changes.)
 local menu_tokens = ui.state("test_place_menu_tokens", {} :: { [string]: any })
 ui.effect(function()
 	local _ = ui.theme.current:get()
@@ -114,7 +106,6 @@ return ui.column {
 	theme = function(): string
 		return if dark:get() then "zeron-dark" else "zeron-light"
 	end,
-	-- (Opaque: a capture of the window's glass comes out white.)
 	bg = function(): any
 		return ui.raw(if dark:get() then "#111113" else "#f4f4f5", "a capture's backdrop: the window's glass snapshots white")
 	end,
@@ -122,8 +113,6 @@ return ui.column {
 	justify = "center",
 	ds.Wallpaper {
 		effect = effect,
-		-- (`test_place_bare`: the art hidden, its backings kept: a plain
-		-- ground to measure the chips' ink on.)
 		shown = function(): boolean
 			return art:get() and not bare:get()
 		end,
@@ -135,7 +124,6 @@ return ui.column {
 			return picture:get()
 		end,
 		content = function(): Node
-			-- (Named for tests: which picture stands there.)
 			return ui.div {
 				id = `wall-{picture:peek()}`,
 				absolute = true,
@@ -147,10 +135,7 @@ return ui.column {
 			}
 		end,
 	},
-	-- (The window's menu host, as the shell mounts it: what opens the text
-	-- menus, ds/menu_at's.)
 	require("@ds/menu_at").Host {},
-	-- (What a capture takes: the composer and some of the art round it.)
 	ui.column {
 		id = "place-shot",
 		p = "$space.6",
@@ -159,9 +144,6 @@ return ui.column {
 		w = function(): number
 			return width:get()
 		end :: any,
-		-- The draft's text menu (ds/editor_menu), drawn in place as the
-		-- menus' specimen (`still`): a menu is a window of its own, which a
-		-- snapshot of the page doesn't hold. For captures.
 		ui.show(function(): boolean
 			return menu_specimen:get()
 		end, ui.row {
@@ -181,8 +163,6 @@ return ui.column {
 				end,
 			},
 		}),
-		-- The ring's card, drawn in place (a popover is a window of its own,
-		-- which a snapshot of the page doesn't hold): for captures.
 		ui.show(function(): boolean
 			return card:get()
 		end, ui.row {
@@ -229,7 +209,6 @@ return ui.column {
 			on_reach = function(r: string)
 				reach_picked:set(r)
 			end,
-			-- (The fraction too: a composer before `usage` reads it.)
 			context = function(): number
 				local u = usage:get()
 				return if u and u.tokens and u.window then u.tokens / u.window else 0

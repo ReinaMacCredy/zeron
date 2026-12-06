@@ -1,9 +1,3 @@
--- A queued message's files in the composer (ui/chat_fixture.luau, the host
--- stubbed): editing it shows them as chips, saving names them again (by
--- their paths on the host, not sent up a second time), one taken off goes,
--- and the draft's own chips come back as the edit ends. A queued message
--- that doesn't go when it's steered says so.
-
 local function settle(app: any)
 	app:frames(30)
 end
@@ -92,7 +86,6 @@ test("a file added while editing goes with the message, sent up as new", functio
 	expect(app:has('role:button "Remove Image 3.png"')).to_be(true)
 	app:click('role:button "Save to queue"')
 	settle(app)
-	-- (The new ones by their own paths, not marked as on the host yet.)
 	expect(app:state("calls")).to_contain(FILES)
 	expect(app:state("calls")).to_contain("assets/favicons/zgx.png")
 	expect(app:state("calls")).never.to_contain("assets/favicons/zgx.png@host")

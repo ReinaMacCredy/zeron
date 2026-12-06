@@ -1,9 +1,3 @@
--- Settings → General → Language: the window's words follow the language
--- chosen at once (no reload), it's kept as chosen, and "System" follows the
--- Mac's again. Settings search finds it by its Chinese name too. On the
--- shell in ui/shell_fixture.luau. (The words themselves: ui/locales, whose
--- keys `zgx lint` and src/i18n_tests.rs check.)
-
 local function shows(app: any, scope: string, text: string): boolean
 	return app:tree(scope):find(text, 1, true) ~= nil
 end
@@ -40,7 +34,6 @@ test("choosing 简体中文 changes the page's words at once, and English brings
 	app:click('role:menuitem "简体中文"')
 	app:frames(20)
 	expect(app:state("settings_language")).to_be("zh-Hans")
-	-- The same page, now in Chinese: none of its English is left.
 	expect(app:state("shell_route_path")).to_be("/settings/general")
 	expect(shows(app, PAGE, "Close the panel with its last tab")).to_be(false)
 	expect(shows(app, PAGE, "Hide email addresses")).to_be(false)

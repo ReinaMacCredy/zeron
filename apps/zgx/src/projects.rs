@@ -117,7 +117,6 @@ pub fn install(host: &ScriptHost) {
     } });
 }
 
-/// `method` on the device `arg` names: through the relay when it's another.
 async fn call(method: &str, mut params: Json, arg: &Value) -> Result<Json, String> {
     if arg.field("remote").is_some_and(Value::truthy)
         && let Some(device) = field(arg, "device")
@@ -137,7 +136,6 @@ fn value(json: &Json) -> Value {
 
 #[cfg(test)]
 mod tests {
-    /// A remote device's calls go through the relay, this one's don't.
     #[test]
     fn another_devices_calls_name_it() {
         let arg = |remote: bool| zgx_script::Value::from_json(&format!(r#"{{"device":"box","remote":{remote}}}"#)).unwrap();

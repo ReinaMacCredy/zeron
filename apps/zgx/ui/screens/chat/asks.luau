@@ -48,7 +48,6 @@ export type Edits = {
 }
 
 local chips = 0
--- A queued message's files (the host's `queued_attachment`s) as chips.
 local function chips_of(attachments: { any }?): { any }
 	local out = {}
 	for _, a in attachments or {} do
@@ -66,7 +65,6 @@ local function chips_of(attachments: { any }?): { any }
 end
 
 function M.queue_edits(e: Edits): { [string]: any }
-	-- ("commit" saves what's in the draft, "cancel" leaves it as it was.)
 	local function finish(action: string)
 		local now = e.editing:peek()
 		local id = if now then now.chat or e.id() else nil
@@ -149,9 +147,6 @@ export type Bind = {
 	saving: (() -> string?)?,
 	-- A notice, when a queued message's send or steer doesn't go.
 	say: ((tone: string, key: string) -> ())?,
-	-- Its transcript's name (ds/transcript's: a side chat's); none, the
-	-- chat page's. (A function: the one it names as it steers, the window's
-	-- composer's following the pane at its foot.)
 	name: (string | () -> string?)?,
 }
 

@@ -1,8 +1,3 @@
--- What the chat page asks of the host (ui/chat_fixture.luau's stubs note
--- each call in `calls`): sending to a session, starting a new chat and
--- landing on it, answering an approval, a model chosen reaching the
--- session, and Stop.
-
 local function settle(app: any)
 	app:frames(30)
 end
@@ -19,8 +14,6 @@ test("a message typed in a session goes to it, and shows at once", function()
 	app:type("role:textbox", "Ship it")
 	app:key("Enter")
 	settle(app)
-	-- (It joins the transcript a frame on, as its glide starts, and goes to
-	-- the host then.)
 	expect(app:wait('~"Ship it"', { timeout_ms = 1000 })).to_be(true)
 	expect(app:state("calls")).to_contain("send:s2:Ship it")
 	expect(app:text("role:textbox")).to_be("")
@@ -38,8 +31,6 @@ test("a new chat is made in the project, sent its first message, and opened", fu
 	expect(calls).to_contain("create:atlas:")
 	expect(calls).to_contain("send:new1:Start the release")
 	expect(calls).to_contain("open:new1")
-	-- Opened before it's sent: the host shows the prompt at once only for
-	-- the chat it has open, so the new page never starts empty.
 	expect(calls:find("open:new1", 1, true) < calls:find("send:new1", 1, true)).to_be(true)
 	expect(app:wait('~"Start the release"', { timeout_ms = 2000 })).to_be(true)
 end)
@@ -51,7 +42,6 @@ test("an approval shows in the composer, allowed once", function()
 	app:command("ask_approval")
 	settle(app)
 	expect(app:has('~"rm -rf build"')).to_be(true)
-	-- The engine allows once: there's no for-good.
 	expect(app:has('role:button "Always allow"')).to_be(false)
 	app:click('role:button "Allow"')
 	settle(app)
@@ -59,7 +49,6 @@ test("an approval shows in the composer, allowed once", function()
 	expect(app:wait('~"rm -rf build"', { gone = true, timeout_ms = 2000 })).to_be(true)
 end)
 
--- The session as the page has it: its agent and model.
 local function running_with(app: any): string
 	local s = app:state("chat.session") or {}
 	return `{s.harness or "-"}|{s.model or "-"}`
@@ -72,7 +61,6 @@ end
 test("a model picked in a session lands on it at once", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
-	-- (Codex's models join the catalog.)
 	app:command("catalog_grows")
 	settle(app)
 	open(app, "s2")
@@ -358,10 +346,8 @@ test("an @ pick goes out as Zeron's file mention", function()
 	expect(app:text('role:textbox "Message"')).to_contain(`{string.rep("\u{a0}", 6)}chat.rs{string.rep("\u{a0}", 2)}`)
 	app:key("Enter")
 	settle(app)
-	-- (It goes to the host as its glide starts.)
 	expect(app:wait('~"Look at"', { timeout_ms = 1000 })).to_be(true)
 	app:wait("#never-shown", { timeout_ms = 100 })
-	-- (As crates/proto file_mentions.rs `local_file_link` writes it.)
 	expect(app:state("calls")).to_contain("send:s2:Look at [chat.rs](zeron-file:src/chat.rs)")
 end)
 
@@ -453,7 +439,6 @@ test("opening a session never hands it the new chat's model", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	settle(app)
-	-- A new chat's choice, then a session that has no model of its own.
 	app:set_state("chat_model", "opus")
 	settle(app)
 	app:command("model_less")
@@ -486,8 +471,6 @@ test("a session with no model on an agent not listed yet shows no other chat's m
 	expect(app:state("calls")).never.to_contain("configure:s3")
 end)
 
--- Settings' composer and transcript preferences (screens/settings/prefs).
-
 test("⌘↩ sends under \"mod_enter\", where ↩ breaks the line", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -500,11 +483,9 @@ test("⌘↩ sends under \"mod_enter\", where ↩ breaks the line", function()
 	expect(app:state("calls")).never.to_contain("send:s2")
 	expect(app:text("role:textbox")).to_contain("\n")
 	app:key("cmd+Enter")
-	-- (A send glides first, then reaches the host.)
 	app:wait("#never-shown", { timeout_ms = 400 })
 	settle(app)
 	expect(app:state("calls")).to_contain("send:s2:Line one")
-	-- Back to "enter": ↩ sends.
 	app:set_state("settings_send_with", "enter")
 	settle(app)
 	app:type("role:textbox", "Two")
@@ -525,8 +506,6 @@ test("Escape stops the running agent only with the setting on", function()
 	app:key("Escape")
 	settle(app)
 	expect(app:state("calls")).never.to_contain("interrupt:s1")
-	-- With the setting off, Escape gives the keyboard back instead (the
-	-- window's bare letters work again, I to come back).
 	expect(app:tree():find('textbox "[^"\n]*" focused')).to_be(nil)
 	app:set_state("settings_escape_stops", true)
 	settle(app)
@@ -547,7 +526,6 @@ test("a compact transcript folds each reply's work into one group, its reply sho
 	expect(app:has('role:button "Worked for 12s"')).to_be(true)
 	expect(app:has('~"First I\'ll look around the tests."')).to_be(false)
 	expect(app:has('~"It passes now"')).to_be(true)
-	-- Opened, its work shows: what it said, and its tools' group.
 	app:click('role:button "Worked for 12s"')
 	settle(app)
 	expect(app:wait('~"First I\'ll look around the tests."', { timeout_ms = 1000 })).to_be(true)
@@ -557,9 +535,6 @@ test("a compact transcript folds each reply's work into one group, its reply sho
 	expect(app:has('role:button "Worked for 12s"')).to_be(false)
 end)
 
--- The model chip's label rolls as the model changes: frame by frame, its
--- box eases once from the old name's width to the new's, and the roll ends
--- exactly where the settled text stands (no shrink, no shift on hand-back).
 local function chip(app: any): (number?, { [string]: number })
 	local tree = app:tree('role:button "Model"')
 	local w: number? = nil
@@ -580,7 +555,6 @@ test("a model's name rolls into place: the chip eases once, and nothing moves as
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s2")
-	-- (Picked in its panel: a change from elsewhere is there at once.)
 	app:click('role:button "Model"')
 	app:frames(30)
 	local before = chip(app)
@@ -596,15 +570,12 @@ test("a model's name rolls into place: the chip eases once, and nothing moves as
 			last_rolling = texts
 		elseif texts["Opus"] and last_rolling and not settled_at then
 			settled_at = f
-			-- Handed back: the settled name stands where its rolled letters
-			-- ended.
 			expect(texts["Opus"]).to_be(last_rolling["O"])
 		end
 	end
 	expect(settled_at ~= nil).to_be(true)
 	local final = widths[#widths]
 	expect(final ~= before).to_be(true)
-	-- From the frame it first reaches its final width, it stays there.
 	local reached: number? = nil
 	for i, w in widths do
 		if not reached and math.abs(w - final) <= 1 then
@@ -614,7 +585,6 @@ test("a model's name rolls into place: the chip eases once, and nothing moves as
 			expect(math.abs(w - final) <= 1).to_be(true)
 		end
 	end
-	-- And it went there one way: never past it and back.
 	local grows = final > (before :: number)
 	for i = 2, #widths do
 		if grows then
@@ -628,12 +598,6 @@ end)
 -- A passage selected in the conversation: tests/chat_annotations (Zeron's
 -- annotation pill took the old Mention and Attach's place).
 
--- A tool's line holds to its row: a command of five lines (its newlines
--- left in, as the host once sent them) is one line in a row one line tall,
--- nothing of it below the row, the next tool right under it. Opened, the
--- whole command shows in its own block, all five lines, as tall as they are.
-
--- A node's box, from the tree: x, y, w, h of the first line matching.
 local function box_of(app: any, sel: string, pattern: string): { x: number, y: number, w: number, h: number }?
 	for line in app:tree(sel):gmatch("[^\n]+") do
 		if line:find(pattern, 1, true) then
@@ -657,13 +621,10 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	local used = box_of(app, "#transcript", "button \"Used github.search_issues\"") :: any
 	expect(ran ~= nil and words ~= nil and used ~= nil).to_be(true)
 	expect(ran.h).to_be(28)
-	-- Its words: one line, inside the row.
 	expect(words.h < 24).to_be(true)
 	expect(words.y >= ran.y and words.y + words.h <= ran.y + ran.h).to_be(true)
-	-- The next tool, right under it.
 	expect(used.y).to_be(ran.y + ran.h)
 
-	-- The host's shape: the line one line, the whole command its call.
 	app:command("script_turn")
 	settle(app)
 	local rows = {}
@@ -676,7 +637,6 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	expect(#rows).to_be(2)
 	app:click(rows[2])
 	settle(app)
-	-- The block: the command's words taller than a line.
 	local block = nil :: any
 	for line in app:tree("#transcript"):gmatch("[^\n]+") do
 		if line:find("text \"echo '--- extension-ish", 1, true) then
@@ -687,11 +647,9 @@ test("a command of five lines is one line in its row, and opened shows them all"
 		end
 	end
 	expect(block ~= nil).to_be(true)
-	-- Five lines of the call's line height (xs: 14), and nothing cut.
 	local full = app:text(block.id)
 	expect(string.find(full, "--- issues", 1, true) ~= nil).to_be(true)
 	expect(block.h >= 5 * 13 and block.h <= 5 * 18).to_be(true)
-	-- The rows under it moved down by it, not under it.
 	local ran2 = box_of(app, "#transcript", rows[2]) :: any
 	local after = nil :: any
 	local seen = false
@@ -706,7 +664,6 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	end
 	expect(after ~= nil and after >= block.y + block.h).to_be(true)
 	expect(ran2.h).to_be(28)
-	-- Closed again: the block goes.
 	app:click(rows[2])
 	settle(app)
 	local tall = false
@@ -719,9 +676,6 @@ test("a command of five lines is one line in its row, and opened shows them all"
 	expect(tall).to_be(false)
 end)
 
--- The files pane's files, added to the chat (its "Add to chat", or a drag):
--- chips like files from outside, once each, sent by their path on the
--- session's computer rather than uploaded.
 test("project files added to the chat are chips, sent where they are", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -741,9 +695,6 @@ test("project files added to the chat are chips, sent where they are", function(
 	expect(calls).to_contain("att:/tmp/atlas/docs/notes.md|host")
 end)
 
--- The model picker opens folded on the chosen model's reasoning, the list
--- (its tabs, its search) a press away; Escape folds it back, then closes
--- it (Zeron's compact picker, the only one).
 local function searching(app: any): boolean
 	for line in app:tree():gmatch("[^\n]+") do
 		if line:find('textbox "Search', 1, true) and not line:find(" hidden", 1, true) then
@@ -791,9 +742,6 @@ test("the model picker opens on its panel, the list a press away", function()
 	expect(listed(app)).to_be(false)
 end)
 
--- A model's options (Devin Fusion's lead and sidekick) are rows under it in
--- the picker; a choice made there is the chat's pick (sent with the next
--- message, as the model and effort are).
 test("a model's options are picked under it in the composer's picker", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -820,9 +768,6 @@ test("a model's options are picked under it in the composer's picker", function(
 	expect(app:error()).to_be(nil)
 end)
 
--- A picture from a project on this computer is a picture chip (its
--- thumbnail read from where it is); one from a project elsewhere, a file
--- chip (the picture isn't here to show).
 test("a project's picture shows as one when the project is on this computer", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -847,15 +792,12 @@ test("a project's picture shows as one when the project is on this computer", fu
 	expect(app:error()).to_be(nil)
 end)
 
--- The shell's ⌘/ opens the composer's model picker (chat.open_model_picker),
--- saying it did.
 test("the model picker opens from a shortcut", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s2")
 	local function listed(): boolean
 		for line in app:tree():gmatch("[^\n]+") do
-			-- (Its panel: folded on the reasoning, it lists nothing yet.)
 			if line:find(" dialog ", 1, true) and not line:find(" hidden", 1, true) then
 				return true
 			end
@@ -873,12 +815,6 @@ test("the model picker opens from a shortcut", function()
 	expect(app:has('role:button "Low · Sonnet · Change model"')).to_be(true)
 end)
 
--- A composer that replaced another still takes the shortcut: a page that
--- swaps its composer mounts the new one before the old one's cleanup runs,
--- and a flag that cleanup cleared left ⌘/ doing nothing under the new one
--- (seen on Windows, on the new chat page). screens/chat/shared counts the
--- composers mounted instead; a template's composer from before the count
--- (true or false) still reads as one or none.
 test("the model picker opens from a shortcut after the composer is swapped", function()
 	local app = mount("composer_count_fixture.luau")
 	app:command("overlap")
@@ -890,15 +826,10 @@ test("the model picker opens from a shortcut after the composer is swapped", fun
 	expect(app:error()).to_be(nil)
 end)
 
--- An agent's completion settings (Settings → Providers): "Use $ for skills"
--- off makes `$` ordinary text; "Separate / commands" off lists the skills
--- under `/` with the commands (Zeron's composer.rs `completion_trigger`).
 test("an agent's completion settings decide what $ and / open", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s2")
-	-- (The agent's commands and skills: the fixture's stubbed list, a
-	-- command `/review` and a skill "Code Review".)
 	local function popup(): boolean
 		for line in app:tree():gmatch("[^\n]+") do
 			if line:find("mention-popover", 1, true) and not line:find(" hidden", 1, true) then
@@ -921,14 +852,12 @@ test("an agent's completion settings decide what $ and / open", function()
 		app:type('role:textbox "Message"', text)
 		settle(app)
 	end
-	-- Both on (the default): `$` opens the skills; `/` the commands alone.
 	typed("$")
 	expect(popup()).to_be(true)
 	expect(lists("Code Review")).to_be(true)
 	typed("/")
 	expect(lists("/review")).to_be(true)
 	expect(lists("Code Review")).to_be(false)
-	-- This agent's (Claude Code's) both off.
 	app:set_state("settings_skill_completion", { ["claude-code"] = { dollar = false, separate = false } })
 	settle(app)
 	typed("$")
@@ -936,15 +865,12 @@ test("an agent's completion settings decide what $ and / open", function()
 	typed("/")
 	expect(lists("/review")).to_be(true)
 	expect(lists("Code Review")).to_be(true)
-	-- Another agent's settings leave this one alone.
 	app:set_state("settings_skill_completion", { codex = { dollar = false } })
 	settle(app)
 	typed("$")
 	expect(popup()).to_be(true)
 end)
 
--- A GIF or HEIC dropped is a file chip (zgx can't draw either yet), so
--- nothing fails drawing a thumbnail; a PNG is a picture chip.
 test("a dropped GIF or HEIC is a file chip, with no script error", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -966,9 +892,6 @@ test("a dropped GIF or HEIC is a file chip, with no script error", function()
 	expect(app:error()).to_be(nil)
 end)
 
--- Review comments left on files (the files pane's): chips on the composer,
--- sent after the words as Zeron's review-comments block, each its file and
--- line; with no words, Zeron's own line for them.
 test("review comments go with the message as Zeron's block", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -984,7 +907,6 @@ test("review comments go with the message as Zeron's block", function()
 	expect(app:state("calls")).to_contain(
 		"send:s2:Address the review comments below.\n\nReview comments (each cites the workspace file and line it belongs to):\n- src/app.rs:12: Rename this.\n  It reads badly.\n- docs/guide.md:3: Typo here.\n  And here."
 	)
-	-- Sent: one chip for them on the message.
 	expect(app:has('#transcript >> ~"2 comments"')).to_be(true)
 end)
 
@@ -1004,17 +926,12 @@ test("a chat mentioned (a session dropped from the sidebar) goes as production's
 	settle(app)
 	app:wait("#never-shown", { timeout_ms = 100 })
 	local calls = app:state("calls")
-	-- (In its block after the words, as an attachment: carried.luau.)
 	expect(calls).to_contain("send:s2:Compare with\n\nChats attached:\n- [")
 	expect(calls).to_contain("](zeron-chat:s1)")
-	-- (Once, though mentioned twice.)
 	local _, n = string.gsub(calls, "zeron%-chat:s1", "")
 	expect(n).to_be(1)
 end)
 
--- An existing chat's footer says where it works, live, and opens nothing:
--- the branch git has checked out in its folder (not the one the chat began
--- on), with a worktree's icon. Only a new chat picks where to work.
 test("a chat's footer shows its own branch, fixed, not the new chat's picker", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
@@ -1033,7 +950,6 @@ test("a chat's footer shows its own branch, fixed, not the new chat's picker", f
 	app:frames(30)
 	-- No picker: nothing called Branch to open.
 	expect(app:has('role:button "Branch"')).to_be(false)
-	-- A new chat still has it.
 	app:command("go_home")
 	app:frames(30)
 	expect(app:has('role:button "Branch"')).to_be(true)

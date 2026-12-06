@@ -1,12 +1,3 @@
--- The panel home's side chats are drawn as the sidebar draws sessions, for
--- every one of its view options: each option on and off, in both
--- densities and each way of grouping, a side chat's row matches a sidebar
--- row with the same data (Tidy the tests: on this computer, in Atlas, no
--- branch), and its group's header matches the sidebar's: height, where
--- its title starts (its mark, its project's tile, its tree's gutter), its
--- second line's words, its header's tile. On the shell in
--- ui/shell_fixture.luau, the sidebar's view as the shell publishes it.
-
 local SIDE = "#shell-sidebar"
 local PANEL = "#panel-home-side-list"
 local KEY = "screens/shell/sidebar.luau::"
@@ -29,11 +20,6 @@ local function open(): any
 	return app
 end
 
--- A row as the tree draws it, by its label under `scope`: its height, and
--- what's in it, each where it stands from the row's left edge: its glyphs
--- (`img`) and its words, all but its title and its corner's time (what
--- differs between two sessions). (A sidebar row's title is its label, which
--- the tree doesn't repeat; where its words start shows in its second line.)
 type Row = { h: number, inside: string }
 local function row(app: any, scope: string, label: string, title: string?): Row?
 	local tree = app:tree(`{scope} >> role:button "{label}"`)
@@ -82,8 +68,6 @@ test("every sidebar view option groups the side chats as the sidebar's, with the
 	local app = open()
 	local checked = 0
 	for _, compact in { true, false } do
-		-- (Organize's every setting: one level, either, both in either
-		-- order, none.)
 		for _, organize in { { "project" }, { "device" }, {}, { "project", "device" }, { "device", "project" } } do
 			for _, off in { "", "harness", "project_icon", "location", "branch" } do
 				set(app, compact, organize, if off == "" then nil else off)
@@ -117,11 +101,9 @@ test("side chats follow the sidebar's sort: last updated, or created", function(
 		local _ = a and b
 		return if tonumber(ay) < tonumber(by) then "flake" else "changelog"
 	end
-	-- Last updated: the flake (moved 30 s ago) first.
 	app:set_state(`{KEY}shell_sidebar_sort`, "updated")
 	app:frames(30)
 	expect(first()).to_be("flake")
-	-- Created: the changelog (made an hour ago, the flake five) first.
 	app:set_state(`{KEY}shell_sidebar_sort`, "created")
 	app:frames(30)
 	expect(first()).to_be("changelog")

@@ -24,7 +24,6 @@ pub(crate) fn valid_chat_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-/// One line, so the chip and the agent's text read as a single phrase.
 fn clean_title(title: &str) -> String {
     let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
@@ -34,7 +33,6 @@ fn clean_title(title: &str) -> String {
     }
 }
 
-/// `[title](zeron-chat:<id>)`, or `None` for an id that isn't a plain chat id.
 pub fn chat_mention_link(chat_id: &str, title: &str) -> Option<String> {
     valid_chat_id(chat_id).then(|| {
         format!(
@@ -44,7 +42,6 @@ pub fn chat_mention_link(chat_id: &str, title: &str) -> Option<String> {
     })
 }
 
-/// Only decode canonical chip links, never escaped text or code examples.
 pub fn chat_mention_links(text: &str) -> Vec<ChatMentionLink> {
     canonical_links(text, CHAT_MENTION_SCHEME, chat_mention_link)
         .into_iter()
@@ -106,8 +103,6 @@ pub(crate) fn canonical_links(
     links
 }
 
-/// Replace each chat chip with text any agent can act on. The durable
-/// transcript keeps the chip; only outgoing text changes.
 pub fn chat_mention_prompt(text: &str) -> String {
     let mut out = String::new();
     let mut at = 0;
@@ -202,7 +197,6 @@ mod tests {
             "Compare the Zeron chat \"Brief Hello Interaction\" (chat id 0fd51606-ab; \
              read it with the Zeron read_thread tool) with this one"
         );
-        // Markup in a title stays text.
         let marked = chat_mention_link("a1", "[x](y) `z`").unwrap();
         assert_eq!(chat_mention_links(&marked)[0].title, "[x](y) `z`");
     }

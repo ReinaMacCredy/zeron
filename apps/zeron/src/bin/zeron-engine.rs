@@ -27,13 +27,10 @@ fn main() -> anyhow::Result<()> {
             println!("zeron-engine {}", zeron_update::current_version());
             Ok(())
         }
-        // Which build this binary is (`EngineInfo.build` of an engine it
-        // starts): a client compares it with the one running.
         Some("--build-id") => {
             println!("{}", zeron_engine::build_id());
             Ok(())
         }
-        // How the app starts it: the background engine.
         None => zeron_app::background::run(),
         Some(_) => match zeron_cli::run(zeron_update::current_version(), Engines::InProcess) {
             Launch::Done(result) => result,

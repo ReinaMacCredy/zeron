@@ -49,7 +49,6 @@ local last_snap = ui.state("appshots_last_snap", nil :: any)
 -- The capture last taken in (kept: a reload takes none twice).
 local taken = ui.state("appshots_taken", 0)
 
--- The staged Appshots' limit (the shipping app's MAX_STAGED_APPSHOT_BYTES).
 M.MAX_STAGED = 96 * 1024 * 1024
 -- Synara's APPSNAP_RECENT_TARGET_WINDOW_MS.
 M.RECENT_MS = 60 * 1000
@@ -143,7 +142,6 @@ ui.effect(function()
 	seen(route.current:peek())
 end)
 
--- A capture as the composer carries it.
 function M.chip(shot: any, id: string): any
 	return {
 		id = id,
@@ -164,8 +162,6 @@ function M.chip(shot: any, id: string): any
 	}
 end
 
--- What a send carries of its Appshots: one each, its picture's path here
--- and what the host writes of it.
 function M.of_cargo(items: { any }): { any }
 	local out = {}
 	for _, item in items do
@@ -177,7 +173,6 @@ function M.of_cargo(items: { any }): { any }
 	return out
 end
 
--- How many bytes of Appshots are staged.
 local function staged(): number
 	local n = 0
 	for _, item in shared.cargo:peek() do
@@ -189,8 +184,6 @@ local function staged(): number
 end
 
 local chips = 0
--- A capture landing: to its destination's composer, unless that would pass
--- the limit.
 function M.land(shot: any)
 	if staged() + (shot.bytes or 0) > M.MAX_STAGED then
 		toast.show { title = ui.t("chat.appshots.limit"):get(), tone = "warning" }
@@ -227,7 +220,6 @@ function M.land(shot: any)
 	shared.focus:add(1)
 end
 
--- Each capture the host takes, once.
 ui.effect(function()
 	local c = captured:get()
 	if type(c) ~= "table" or not c.n or c.n <= taken:peek() then
@@ -236,7 +228,6 @@ ui.effect(function()
 	taken:set(c.n)
 	M.land(c.shot)
 end)
--- Each that couldn't be taken, said once.
 local said = ui.state("appshots_said", 0)
 ui.effect(function()
 	local f = failed:get()

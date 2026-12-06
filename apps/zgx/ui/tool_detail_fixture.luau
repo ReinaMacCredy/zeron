@@ -80,7 +80,6 @@ for i = 1, 300 do
 end
 local WHOLE = table.concat(THREE_HUNDRED, "\n")
 
--- Reads held until `test_tool_release` moves.
 local held: { () -> () } = {}
 ui.effect(function()
 	if release:get() == 0 then

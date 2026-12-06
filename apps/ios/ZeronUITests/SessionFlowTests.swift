@@ -1,7 +1,5 @@
 import XCTest
 
-/// End-to-end flows over the Rust core's demo workspace (real registry,
-/// session docs, command ledger and simulated host — no network).
 final class SessionFlowTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -27,13 +25,11 @@ final class SessionFlowTests: XCTestCase {
         let pinned = app.cells["section-pinned"]
         XCTAssertTrue(pinned.exists)
         snapshot(app, "front-page")
-        // Sections fold in place, like the desktop sidebar.
         let wasCollapsed = pinned.value as? String == "Collapsed"
         pinned.tap()
         XCTAssertEqual(pinned.value as? String, wasCollapsed ? "Expanded" : "Collapsed")
         pinned.tap()
         XCTAssertEqual(pinned.value as? String, wasCollapsed ? "Collapsed" : "Expanded")
-        // Long-press → Open drills into the folder (reorder lives there).
         pinned.press(forDuration: 0.8)
         app.buttons["Open"].tap()
         XCTAssertTrue(app.navigationBars["Pinned"].waitForExistence(timeout: 5))
@@ -48,20 +44,15 @@ final class SessionFlowTests: XCTestCase {
         input.typeText("Summarize the launch post in three bullets.")
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "keyboard dismissed on send")
-        // Optimistic echo appears immediately, then the host streams a reply.
         let echo = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You: Summarize the launch post'")).firstMatch
         XCTAssertTrue(echo.waitForExistence(timeout: 3))
         snapshot(app, "streaming")
-        // The host's reply lands after the echo and the turn settles.
         let reply = app.staticTexts.matching(identifier: "row-markdown").element(boundBy: 0)
         XCTAssertTrue(reply.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["Send message"].waitForExistence(timeout: 30))
         snapshot(app, "reply-complete")
     }
 
-    /// Leaving a session with a long draft and coming back rests the
-    /// composer as a preview of whole lines (ending in "…"), not a scrolled
-    /// box with the next line sliced through the bottom edge.
     func testLongDraftRestsAsWholeLinePreview() {
         let app = launch(["-route", "chat:chat-deploy"])
         let input = app.textViews["composer-input"]
@@ -77,7 +68,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3))
         snapshot(app, "draft-resting")
-        // Two whole lines plus the capsule's insets — never a third.
         XCTAssertLessThan(input.frame.height, 90)
         input.tap()
         XCTAssertGreaterThan(input.frame.height, 90, "focusing restores the full draft")
@@ -112,11 +102,9 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["Queue message"].tap()
         XCTAssertTrue(app.buttons["More queue actions"].waitForExistence(timeout: 5))
         snapshot(app, "queued")
-        // A second queued message, then the composer put away.
         input.tap()
         input.typeText("And link the docs, with a much longer follow-up line that has to wrap or fade somewhere.")
         app.buttons["Queue message"].tap()
-        // Regression: a long queued message pushed its row's buttons off the card.
         let second = app.buttons.matching(NSPredicate(format: "label == 'More queue actions'")).element(boundBy: 1)
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         XCTAssertTrue(second.isHittable, "the long row's actions stay on the card")
@@ -165,7 +153,6 @@ final class SessionFlowTests: XCTestCase {
         }
     }
 
-    /// Tapping a link in the transcript opens it (in-app Safari for web).
     func testTappingLinkOpensIt() {
         let app = launch(["-route", "chat:chat-cjk"])
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
@@ -173,17 +160,11 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 10), "link exposed")
         for _ in 0..<4 where !link.isHittable { app.scrollViews["transcript"].swipeUp() }
         link.tap()
-        // SFSafariViewController's toolbar.
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 8) || app.buttons["Close"].waitForExistence(timeout: 1), "link opened")
         snapshot(app, "link-opened")
     }
 
-    /// Settings turns notifications on (system prompt), and tapping a
-    /// session notification opens that session. The notification is sent
-    /// from the host (`xcrun simctl push`, same payload as the edge) once the
-    /// test signals it's in the background via /tmp/zeron-push-ready.
     func testNotificationTapOpensSession() throws {
-        // Needs a host-side sender (see the comment above); skip without one.
         try XCTSkipUnless(FileManager.default.fileExists(atPath: "/tmp/zeron-push-host"), "no host push sender")
         let ready = "/tmp/zeron-push-ready"
         try? FileManager.default.removeItem(atPath: ready)
@@ -212,11 +193,6 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "notification-opened")
     }
 
-    /// An unknown chat stays on Sessions and reports the failed open.
-    /// `-route` calls the same AppRouter.openSession entry point as a push
-    /// tap, without needing APNs or a host-side sender. This reproduces the
-    /// failed-open path, not the original notification's delivery or
-    /// the sync timing that may have made its chat unavailable.
     func testUnknownChatRouteReturnsToSessions() {
         let chatId = "missing-notification-chat-\(UUID().uuidString)"
         let app = launch(["-route", "chat:\(chatId)"])
@@ -249,8 +225,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
     }
 
-    /// Render Math toggles the Math Font row; the font picks from a sheet of
-    /// every face.
     func testMathSettings() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
@@ -302,8 +276,6 @@ final class SessionFlowTests: XCTestCase {
         input.typeText("Add a dark mode toggle to settings")
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10), "hands off into the new session")
-        // Sending puts the keyboard away; the handoff ends with the sheet gone
-        // and the message in the transcript.
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "keyboard dismissed on send")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'You: Add a dark mode toggle'")).firstMatch.waitForExistence(timeout: 5))
         sleep(1)
@@ -342,8 +314,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.cells["session-chat-deploy"].waitForExistence(timeout: 5), "unarchived session returns")
     }
 
-    /// The ⋯ menu is headed by the session's title and where it runs, and
-    /// deletes after a confirmation; the list's long-press menu deletes too.
     func testSessionMenuHeaderAndDelete() {
         let app = launch()
         let cell = app.cells["session-chat-cjk"]
@@ -361,7 +331,6 @@ final class SessionFlowTests: XCTestCase {
 
         cell.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        // On iPhone Duo's vertical bar the session menu is the system ⋯.
         let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-menu', 'BottomOverflowBarButtonItem'}")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         snapshot(app, "session-bar")
@@ -377,7 +346,6 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testNewProjectFolderBrowser() {
-        // New projects are created from the new-session project picker.
         let app = launch(["-route", "new"])
         let chip = app.buttons["composer-chip-project"]
         XCTAssertTrue(chip.waitForExistence(timeout: 10))
@@ -397,8 +365,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(use.exists)
     }
 
-    /// Clones of one repository are one project; the host chip then picks
-    /// which checkout runs the session.
     func testProjectPickerGroupsClonesAndHostPicksCheckout() {
         let app = launch(["-route", "new"])
         let project = app.buttons["composer-chip-project"]
@@ -443,14 +409,12 @@ final class SessionFlowTests: XCTestCase {
         let detail = app.buttons["Show details"].firstMatch
         XCTAssertTrue(detail.waitForExistence(timeout: 5))
         snapshot(app, "tools-expanded")
-        // Details open inline under the row, like desktop.
         detail.tap()
         XCTAssertTrue(app.buttons["Hide details"].firstMatch.waitForExistence(timeout: 5))
         sleep(1)
         snapshot(app, "tool-detail")
     }
 
-    /// Regression: picking a reasoning effort from the composer chip crashed.
     func testEffortPickerInSession() {
         let app = launch(["-route", "chat:chat-deploy"])
         let input = app.textViews["composer-input"]
@@ -470,8 +434,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// Regression: the model chip read "Claude Code" (the harness) until the
-    /// host's model list came back over the relay.
     func testModelChipNamesAModelAtOnce() {
         let app = launch(["-route", "new"])
         let chip = app.buttons["composer-chip-model"]
@@ -479,8 +441,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(chip.label.contains("Claude Code"), "chip shows a model, got \(chip.label)")
     }
 
-    /// Closing the new-session page keeps what was typed and the options
-    /// picked; sending clears the text for next time.
     func testNewSessionRemembersDraftWhenClosed() {
         let app = launch()
         let accessory = app.buttons["new-session"]
@@ -494,7 +454,6 @@ final class SessionFlowTests: XCTestCase {
         effort.tap()
         app.buttons["Low"].firstMatch.tap()
         XCTAssertTrue(effort.label.contains("Low"))
-        // Drag the sheet away by its top edge.
         let bar = app.navigationBars["New Session"]
         let top = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         top.press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
@@ -505,7 +464,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "Half-written idea", "typed text comes back")
         XCTAssertTrue(app.buttons["composer-chip-effort"].label.contains("Low"), "picked effort comes back")
 
-        // Sending uses it up: the next page starts empty.
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -527,8 +485,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// Regression: "+" in the resting capsule did nothing (the focus tap
-    /// morphed the composer under the finger and cancelled the menu).
     func testAttachMenuOpens() {
         for route in [["-route", "chat:chat-deploy"], ["-route", "new"]] {
             let app = launch(route)
@@ -539,7 +495,6 @@ final class SessionFlowTests: XCTestCase {
             snapshot(app, "attach-menu")
             app.terminate()
         }
-        // Card state (focused, with a draft): the toolbar row must not cover "+".
         let app = launch(["-route", "chat:chat-deploy"])
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
@@ -695,8 +650,6 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "scrolled-up-streaming")
     }
 
-    /// Desktop tool rows: file badges, inline stats/diff detail, thoughts,
-    /// and a live group streaming in.
     func testToolGroupsRenderLikeDesktop() {
         let app = launch(["-route", "chat:chat-veil", "-big"])
         let transcript = app.scrollViews["transcript"]
@@ -727,9 +680,6 @@ final class SessionFlowTests: XCTestCase {
         }
     }
 
-    /// Regression: a half swipe-back (cancelled) detached the session, so the
-    /// streaming reply froze until you left and came back; the cancelled pop
-    /// could also leave "New session" showing over the session.
     func testCancelledSwipeBackKeepsStreaming() {
         let app = launch(["-route", "chat:chat-deploy"], fast: false)
         let input = app.textViews["composer-input"]
@@ -738,7 +688,6 @@ final class SessionFlowTests: XCTestCase {
         input.typeText("Summarize the launch post in three bullets.")
         app.buttons["composer-send"].tap()
         sleep(1)
-        // Drag from the left edge a third of the way and let go: the pop cancels.
         let window = app.windows.firstMatch
         let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
@@ -750,8 +699,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Send message"].waitForExistence(timeout: 40), "turn settles (updates still arriving)")
     }
 
-    /// Tapping the transcript dismisses the keyboard and the composer rests
-    /// as the capsule again (a draft stays in it).
     func testTapOutsideMinimizesComposer() {
         let app = launch(["-route", "chat:chat-deploy"])
         let input = app.textViews["composer-input"]
@@ -764,13 +711,10 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "keyboard dismissed")
         sleep(1)
         XCTAssertFalse(app.buttons["composer-chip-model"].isHittable, "composer rests as the capsule")
-        // (The sim keyboard's autocorrect may append to the typed text.)
         XCTAssertTrue((input.value as? String ?? "").hasPrefix("Half-written"), "draft kept")
         snapshot(app, "composer-minimized")
     }
 
-    /// Regression: leaving a session with a queue and coming back showed no
-    /// queue (the panel's glass never re-materialized on first render).
     func testQueueSurvivesNavigatingAway() {
         let app = launch(["-route", "chat:chat-home", "-longreply"], fast: false)
         let input = app.textViews["composer-input"]
@@ -796,7 +740,6 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "queue-after-return")
     }
 
-    /// Wallpaper controls in Settings: effect + remove appear once one is set.
     func testWallpaperSettings() throws {
         let path = "/tmp/wall-test.png"
         try XCTSkipUnless(FileManager.default.fileExists(atPath: path), "needs a host image at \(path)")
@@ -827,7 +770,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Effect"].exists)
     }
 
-    /// The new-session headline stays above the composer, keyboard up.
     func testNewSessionHeadlineStaysAboveComposer() {
         let app = launch(["-route", "new"])
         let hero = app.staticTexts["What are we building?"]
@@ -840,8 +782,6 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "new-session-headline")
     }
 
-    /// Sending images shows upload progress as a ring + percentage on the
-    /// thumbnails, never a banner above the composer.
     func testImageUploadShowsRingOnThumbnail() {
         let size = CGSize(width: 240, height: 180)
         UIPasteboard.general.image = UIGraphicsImageRenderer(size: size).image { ctx in
@@ -867,8 +807,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(identifier: "row-markdown").element(boundBy: 0).waitForExistence(timeout: 20), "the turn runs once uploaded")
     }
 
-    /// Desktop runway: an immediate send glides the prompt to the top and the
-    /// reply streams into the reserved space below it.
     func testSendGlidesPromptToTopWithRunway() {
         let app = launch(["-route", "chat:chat-veil", "-big"], fast: false)
         let input = app.textViews["composer-input"]
@@ -885,8 +823,6 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["jump-to-latest"].isHittable, "held runway is 'the bottom'")
     }
 
-    /// Regression: pull to refresh on the front page spun forever (the list
-    /// stayed pushed down by the spinner).
     func testPullToRefreshEnds() {
         let app = launch()
         let list = app.collectionViews.firstMatch

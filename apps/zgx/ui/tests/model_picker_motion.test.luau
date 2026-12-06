@@ -26,7 +26,6 @@ end
 local function watch(app: any)
 	app:set_state("test_picker_alpha", { panel = 1 })
 end
--- Whether the panel shows (not only laid out, hidden, as a closed one is).
 local function listed(app: any): boolean
 	for line in app:tree():gmatch("[^\n]+") do
 		if line:find(" dialog ", 1, true) and not line:find(" hidden", 1, true) and not line:find('"Tooltip"', 1, true) then
@@ -122,9 +121,6 @@ test("the chip of an open picker closes it", function()
 	expect(listed(app)).to_be(true)
 end)
 
--- Dragged, the thumb is where the pointer is (set as it moves, not sprung
--- after the level), and the value is the level it is let go over, set as
--- it is let go.
 test("the reasoning thumb follows the pointer, the frame it moves", function()
 	local app = mount("picker_fixture.luau")
 	app:set_state("test_picker_effort", "low")
@@ -147,9 +143,6 @@ test("the reasoning thumb follows the pointer, the frame it moves", function()
 	expect(app:state("test_picker_thumb")).to_be(at(0.5))
 end)
 
--- A new chat's composer, mid-page, grows down as its draft grows: its chip
--- held while its model picker is open (and the picker hanging from it, still),
--- it goes to its place as the picker closes. (On ui/chat_fixture.luau.)
 test("a new chat's composer holds still under its open model picker", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(960, 760)
@@ -169,7 +162,6 @@ test("a new chat's composer holds still under its open model picker", function()
 	expect(chip_y()).to_be(before)
 	local _, panel_now = box(app, ".dropdown-panel")
 	expect(panel_now).to_be(panel_y)
-	-- Closed: to its place (lower, as it grew down).
 	app:key("Escape")
 	settle(app)
 	expect(listed(app)).to_be(false)

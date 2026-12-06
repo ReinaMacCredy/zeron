@@ -41,7 +41,6 @@ local M = {}
 
 export type Message = Transcript.Message
 export type Draft = Transcript.Draft
--- What the agent asks, waiting on an answer: an approval, or a question.
 export type Ask = {
 	request: string,
 	kind: "approval" | "question",
@@ -50,24 +49,17 @@ export type Ask = {
 }
 export type Session = {
 	id: string,
-	-- "loading" while its transcript comes; "ready"; "missing" (gone, or
-	-- never there); "offline" (nothing to ask).
 	state: string,
 	title: string?,
 	project: string?,
 	device: string?,
-	-- Its folder on that device.
 	cwd: string?,
 	harness: string?,
-	-- The agent its config records (nil until that's known): whose `/` list
-	-- its composer reads when the catalog doesn't name its model.
 	agent: string?,
 	model: string?,
-	-- Its model's name: its catalog's, else its id (chat.rs `session_value`).
 	model_label: string?,
 	effort: string?,
 	fast: boolean?,
-	-- The choices made of the model's options (option id to choice id).
 	options: { [string]: string }?,
 	access: string?,
 	plan: boolean?,
@@ -76,8 +68,6 @@ export type Session = {
 	planned: boolean?,
 	-- A turn is running.
 	running: boolean?,
-	-- How much of the model's context is used, 0 to 1; and what it holds,
-	-- as the agent reports it (tokens in it, the window's size).
 	context: number?,
 	context_tokens: number?,
 	context_window: number?,
@@ -90,15 +80,10 @@ export type Session = {
 }
 export type Catalog = { state: string, complete: boolean?, harnesses: { ds.Harness }, models: { ds.Model } }
 export type Request = {
-	-- The session it goes to; nil for a new chat.
 	session: string?,
 	text: string,
-	-- Files and images it carries, by path.
 	attachments: { { kind: string, path: string, name: string } }?,
-	-- The Appshots among them (screens/chat/appshots): what the host writes
-	-- of each after the words.
 	appshots: { any }?,
-	-- A new chat's: where and how it runs.
 	project: string?,
 	device: string?,
 	checkout: string?,
@@ -120,7 +105,6 @@ export type Request = {
 	fresh: boolean?,
 	cwd: string?,
 	worktree: boolean?,
-	-- Its id (store.new_id), when the page shows it before it's sent.
 	message_id: string?,
 }
 
@@ -162,16 +146,10 @@ function M.offers_auto(model: string?): boolean
 	end
 	return true
 end
--- A call nothing waits on: its failure lands in the session's notice (the
--- host sets it), so the script needn't hear it.
 local function quietly(p: any)
 	p:after(function() end, function() end)
 end
 
--- The chat the host is watching for this window ("" for none). Shared, so
--- it outlives a reload as the host's watch does: a page made again asks
--- the host nothing, and only a move to another chat (or letting go, as
--- "Try again" does before asking again) reaches it.
 local watching = ui.shared("chat.watching", "")
 function M.open(id: string?)
 	local key = id or ""
@@ -181,17 +159,10 @@ function M.open(id: string?)
 	watching:set(key)
 	ui.invoke("chat.open", id)
 end
--- A session opened by the route: watched in the same step as the route
--- moves to it (screens/shell/route `opening`), as the page would a moment
--- later. (Looked up as it's called: what stands in for `open` then is what's told.)
 route.opening = function(id: string)
 	M.open(id)
 end
 
--- A new chat on Cloud, opened before Cloud has made it (`req`: the send it
--- will get, its `session` the id it's made with): known to the host as a chat
--- on Cloud, its first message showing, sending. `created` once Cloud has made
--- it (the host watches it then); `create_failed` if Cloud didn't.
 function M.creating(req: Request)
 	ui.invoke("chat.creating", req)
 end
@@ -202,17 +173,15 @@ function M.create_failed(id: string)
 	ui.invoke("chat.create_failed", id)
 end
 
--- A message's id, made here so its prompt shows the moment it's sent
--- (`T.send`) and stays the same row when the engine's copy arrives.
 function M.new_id(): string
 	local hex = "0123456789abcdef"
 	local out = {}
 	for i = 1, 32 do
 		local n = math.random(1, 16)
 		if i == 13 then
-			n = 5 -- version 4
+			n = 5
 		elseif i == 17 then
-			n = 9 + (n % 4) -- variant 10xx
+			n = 9 + (n % 4)
 		end
 		table.insert(out, string.sub(hex, n, n))
 	end
@@ -236,43 +205,30 @@ function M.warm(id: string, req: Request, typed: boolean): any
 	quietly(p)
 	return p
 end
--- Stop that agent.
 function M.unwarm(id: string)
 	quietly(ui.call("chat.unwarm", { id = id }))
 end
--- Its draft was cleared: the host stops it if it stays so.
 function M.warm_cleared(id: string)
 	quietly(ui.call("chat.warm_cleared", { id = id }))
 end
--- Its send took it: a start or stop still on its way for it is moot.
 function M.warm_taken(id: string)
 	ui.invoke("chat.warm_taken", id)
 end
 
--- A project's branch, as git where it lives has it: whether it's the
--- folder's current one, and the worktree it's checked out in.
 export type Ref = { name: string, current: boolean, worktree: string? }
 
--- A project's branches (the folder at `path`, on `device` when that isn't
--- this one): a promise of its refs, the current first.
 function M.refs(path: string, device: string?): any
 	return ui.call("chat.refs", { path = path, device = device })
 end
 
--- The clipboard's picture written out as a PNG to send (src/pasted.rs): a
--- promise of its path, nil when the clipboard holds none.
 function M.paste_image(): any
 	return ui.call("chat.paste_image", nil)
 end
 
--- A send in this device's outbox (still uploading, or stopped) taken out for
--- good, with its prompt shown as on its way: a promise of whether it was
--- still there. An engine from before it can refuses it "unsupported".
 function M.remove_held(id: string, item: string, message: string?): any
 	return ui.call("chat.remove_held", { id = id, item = item, message = message })
 end
 
--- A prompt that wasn't delivered, sent again.
 function M.retry(id: string, message: string)
 	quietly(ui.call("chat.retry", { id = id, message = message }))
 end
@@ -337,16 +293,10 @@ function M.configure(id: string, patch: { [string]: any })
 	quietly(ui.call("chat.configure", args))
 end
 
--- A queued message taken to be edited here (its text comes back, its row
--- says it's being edited); then saved over ("commit") or left ("cancel").
--- Promises: a message being edited elsewhere rejects with "locked", one
--- changed meanwhile with "conflict".
 function M.queue_edit(id: string, item: string): any
 	return ui.call("chat.queue_edit", { id = id, item = item })
 end
 
--- (`attachments`: on a commit, the files it carries now, as the composer's
--- chips pack them; nil keeps the ones it had.)
 function M.queue_finish(id: string, item: string, action: string, text: string?, attachments: { any }?): any
 	return ui.call("chat.queue_finish", { id = id, item = item, action = action, text = text, attachments = attachments })
 end
@@ -368,9 +318,6 @@ function M.steer_all(id: string, items: { string }, message_id: string): any
 	return ui.call("chat.steer_all", { id = id, items = items, message_id = message_id })
 end
 
--- Words put into the composer's draft (a plugin's `zeron.compose.insert`,
--- a shortcut): at its end, on a line of their own unless `inline`, and
--- the composer given the keys.
 function M.insert(text: string, inline: boolean?)
 	local now = shared.text:peek()
 	local sep = if now == "" or inline or string.sub(now, -1) == "\n" then "" else "\n"
@@ -382,14 +329,10 @@ function M.load_catalog()
 	ui.invoke("chat.catalog")
 end
 
--- What a child asks, answered on the chat that delegated to it (an approval
--- "once" or "deny"; a question by an "option" of its own): a promise.
 function M.respond_child(chat: string, request: string, decision: string, option: string?): any
 	return ui.call("chat.respond_child", { chat = chat, request = request, decision = decision, option = option })
 end
 
--- A background process of `session` stopped on its host: a promise of
--- whether it's stopping (false: it had ended already).
 function M.stop_task(session: string, task: string): any
 	return ui.call("chat.stop_task", { session = session, task = task })
 end

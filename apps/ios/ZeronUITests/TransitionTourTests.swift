@@ -10,7 +10,6 @@ final class TransitionTourTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
         sleep(1)
-        // Push a session, then pop.
         app.cells.matching(identifier: "session-chat-cjk").firstMatch.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 5))
         sleep(2)
@@ -27,7 +26,6 @@ final class TransitionTourTests: XCTestCase {
         sleep(1)
         list.swipeDown(velocity: .slow)
         sleep(1)
-        // New-session sheet in and out.
         app.buttons["new-session"].tap()
         sleep(2)
         app.navigationBars["New Session"].buttons.firstMatch.tap()

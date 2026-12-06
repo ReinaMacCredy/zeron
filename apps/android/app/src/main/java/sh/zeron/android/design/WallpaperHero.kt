@@ -34,12 +34,6 @@ import sh.zeron.android.core.WallpaperStore
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * The wallpaper hero: aspect-filled artwork at the top of a page that fades
- * out downward (alpha, never a tinted overlay — the page shows through), at
- * the opacity the contrast guard allows. An optional cutout (the new-session
- * composer, in root coordinates) softens the artwork behind it.
- */
 @Composable
 fun WallpaperHero(
     store: WallpaperStore,
@@ -52,7 +46,6 @@ fun WallpaperHero(
     val dark = LocalDarkTheme.current
     val render by produceState<WallpaperStore.Render?>(null, state.generation, dark) { value = store.render(dark) }
     val r = render ?: return
-    // Artwork arriving late fades in (desktop: 120 ms).
     val appear = remember(r) { Animatable(0f) }
     LaunchedEffect(r) { appear.animateTo(1f, tween(120)) }
     val full = chat?.placement == WallpaperStore.Placement.FULL

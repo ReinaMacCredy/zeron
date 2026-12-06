@@ -13,7 +13,6 @@
 
 use std::ffi::OsString;
 
-/// The development switches, by name.
 pub const SWITCHES: &[&str] = &[
     "ZERON_ZGX_DEV_PLUGINS",
     "ZERON_ZGX_DEV_GITHUB",
@@ -37,25 +36,20 @@ pub const SMOKE_SWITCHES: &[&str] = &[
     "ZERON_ZGX_CUA_DRIVER",
 ];
 
-/// Whether this build reads `SWITCHES`.
 pub const ON: bool = cfg!(debug_assertions);
 
-/// The switch `name`'s value, in a debug build.
 pub fn switch(name: &str) -> Option<OsString> {
     switch_in(ON, name)
 }
 
-/// The smoke switch `name`'s value, in any build but the beta.
 pub fn smoke_switch(name: &str) -> Option<OsString> {
     switch_in(!cfg!(feature = "beta"), name)
 }
 
-/// `switch`, in a build that does (`on`) or doesn't read them.
 fn switch_in(on: bool, name: &str) -> Option<OsString> {
     on.then(|| std::env::var_os(name)).flatten().filter(|v| !v.is_empty())
 }
 
-/// `ZGX_INSPECT_SOCKET=1`, as zgx reads it (`inspect::asked`).
 pub fn inspect_asked() -> bool {
     switch("ZGX_INSPECT_SOCKET").is_some_and(|v| v != "0")
 }
@@ -64,8 +58,6 @@ pub fn inspect_asked() -> bool {
 mod tests {
     use super::*;
 
-    /// R28: a release build (or the beta) reads no development switch, set
-    /// or not. (`PATH` is set in every test run: read as if it were one.)
     #[test]
     fn a_release_build_reads_no_development_switch() {
         assert!(std::env::var_os("PATH").is_some());
@@ -73,11 +65,6 @@ mod tests {
         assert!(switch_in(true, "PATH").is_some());
     }
 
-    /// R28: nothing else in the app reads a development switch, or asks zgx
-    /// whether the environment asks for devtools (`inspect::asked` reads
-    /// `ZGX_INSPECT_SOCKET` itself, in any build): each read is `switch`'s,
-    /// so a release build honours none (`ZERON_ZGX_DEV_PLUGINS` once
-    /// loaded unsigned plugins with all they asked in the shipped app).
     #[test]
     fn every_development_switch_is_read_through_switch() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

@@ -1,9 +1,3 @@
-//! Live mode against an in-process edge (tests/support/mock_edge.rs): the
-//! registry through zeron-sync's mock server (the production merge fn) and a
-//! chat2 room speaking the real frame protocol. The test plays the host
-//! engine: it seeds registry rows through its own `RegistryClient` and
-//! answers commands by injecting Loro updates into the room.
-
 mod support;
 
 use std::sync::{Arc, Mutex};
@@ -120,7 +114,6 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
     (device, space, chat)
 }
 
-/// The "host engine" side of the registry.
 struct HostRegistry {
     doc: Arc<Mutex<RegistryDoc>>,
     client: RegistryClient,
@@ -188,7 +181,6 @@ async fn registry_mirrors_writes_both_ways_and_persists() {
     assert_eq!(row.room_gen, 2);
     assert_eq!(ws.front.recent[0].id, CHAT);
     assert!(ws.device(HOST).unwrap().is_execution_host);
-    // The host's presence beat reached the phone.
     tokio::task::spawn_blocking({
         let client = client.clone();
         move || {
@@ -201,7 +193,6 @@ async fn registry_mirrors_writes_both_ways_and_persists() {
     .unwrap();
     assert_eq!(client.connectivity().state, ConnectivityState::Connected);
 
-    // Phone writes reach the host.
     client.pin_session(CHAT).unwrap();
     client.rename_session(CHAT, "Renamed on phone").unwrap();
     let doc = host.doc.clone();
@@ -221,7 +212,6 @@ async fn registry_mirrors_writes_both_ways_and_persists() {
     .await
     .unwrap();
 
-    // Host writes reach the phone.
     {
         let mut doc = host.doc.lock().unwrap();
         doc.set_chat_archived(CHAT, true).unwrap();
@@ -240,7 +230,6 @@ async fn registry_mirrors_writes_both_ways_and_persists() {
     .await
     .unwrap();
 
-    // Restart offline: the cached replica renders instantly.
     client.on_background();
     client.shutdown();
     drop(client);
@@ -262,8 +251,6 @@ async fn registry_mirrors_writes_both_ways_and_persists() {
     offline.shutdown();
 }
 
-/// Host side of one turn: adopt the phone's run command, write the user
-/// entry under the client-minted id and a finished assistant reply.
 fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
     for row in edge.rows(CHAT) {
         let _ = host_doc.import(&row.bytes);
@@ -366,7 +353,6 @@ async fn session_send_round_trips_through_the_chat_room() {
         ChatIndicator::Working
     );
 
-    // The command row reaches the room; the host answers.
     let host_doc = LoroDoc::new();
     let start = Instant::now();
     let answered = loop {
@@ -400,7 +386,6 @@ async fn session_send_round_trips_through_the_chat_room() {
     assert!(composer.room.connected);
     assert_eq!(composer.live.indicator, ChatIndicator::Idle);
 
-    // Reopen offline: the persisted snapshot renders instantly.
     client.on_background();
     client.shutdown();
     drop(session);
@@ -461,8 +446,6 @@ async fn sends_survive_a_room_outage_and_deliver_on_rejoin() {
     );
     assert_eq!(edge.last_nudge_row_count(CHAT), Some(0));
 
-    // The room comes back: the join loop retries (never one-shot) and the
-    // outbox delivers.
     edge.refuse_chat_joins(false);
     let start = Instant::now();
     while edge.rows(CHAT).is_empty() {
@@ -503,8 +486,6 @@ async fn sends_survive_a_room_outage_and_deliver_on_rejoin() {
     .unwrap();
     client.shutdown();
 }
-
-// ── device relay ─────────────────────────────────────────────────────────
 
 fn b64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -558,7 +539,6 @@ fn unb64(input: &str) -> Vec<u8> {
     out
 }
 
-/// The host engine's relay surface (shapes from crates/engine/src/rpc.rs).
 #[derive(Default)]
 struct HostService {
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
@@ -768,7 +748,6 @@ async fn host_rpcs_ride_the_device_relay() {
     assert_eq!(committed.2, data);
     assert_eq!(progress.lock().unwrap().last().copied(), Some(1.0));
 
-    // Chunked attachment read.
     let c = client.clone();
     let image =
         zeron_client::runtime::run(async move { c.read_attachment(HOST, HOST_IMAGE).await })
@@ -797,7 +776,6 @@ async fn host_rpcs_ride_the_device_relay() {
             .unwrap();
     assert!(unchanged.is_none());
 
-    // PR status streams in for the chat's checkout.
     let start = Instant::now();
     loop {
         let pr = client
@@ -816,8 +794,6 @@ async fn host_rpcs_ride_the_device_relay() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // A send with an image: `pending://` ref in the command, bytes escorted
-    // to the host under the same upload id + name.
     let session = client.open_session(CHAT).unwrap();
     let start = Instant::now();
     while !session.composer().host.capabilities.queued_attachments {
@@ -859,7 +835,6 @@ async fn host_rpcs_ride_the_device_relay() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    // New project: asked of the owning host (Mutate createSpace).
     let c = client.clone();
     let space_id =
         zeron_client::runtime::run(
@@ -871,11 +846,6 @@ async fn host_rpcs_ride_the_device_relay() {
     client.shutdown();
 }
 
-/// A chat on a branch keeps a PR-status watch on its host. With the host offline that
-/// watch used to dial its device room every few seconds for as long as the app was in
-/// front, and a phone with several such chats never stopped. It waits on presence now:
-/// no dial while the host is away, a dial the moment it beats, and the PR it last
-/// showed stays on screen after the host goes again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     async fn until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
@@ -894,7 +864,6 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     };
 
     let edge = MockEdge::start().await;
-    // The host's rows are in the registry, but it never beats and has no engine up.
     let doc = Arc::new(Mutex::new(RegistryDoc::new(HOST)));
     {
         let (device, space, chat) = host_rows(Utc::now());
@@ -913,7 +882,6 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(edge.relay_client_dials(HOST), 0, "dialed a host with no presence");
 
-    // The host comes up and beats: the watch dials straight away.
     let relay = zeron_rpc::HostRelay::spawn(
         zeron_rpc::HostRelayConfig::new(
             edge.edge_url(),
@@ -933,7 +901,6 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
         beat.elapsed()
     );
 
-    // The host goes away: its engine stops, and its last beat ages past fresh.
     drop(relay);
     host.set_presence(zeron_client_now() - 60_000);
     until("the host to read offline", 10, || {
@@ -952,15 +919,11 @@ async fn a_pr_watch_waits_for_its_hosts_presence_instead_of_dialing() {
     client.shutdown();
 }
 
-/// Launched with no network, a phone used to dial its registry and its warm rooms before
-/// the OS's first path report parked them: 22 refused dials and pulls in 120 ms on a real
-/// iPhone in airplane mode. It waits for that first report now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_launch_with_no_network_dials_nothing_until_the_network_comes_back() {
     let edge = MockEdge::start().await;
     let dir = tempfile::tempdir().unwrap();
     let client = phone(&edge, dir.path());
-    // The OS's first report lands a moment after launch: no network.
     tokio::time::sleep(Duration::from_millis(50)).await;
     client.set_network_online(false);
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -975,9 +938,6 @@ async fn a_launch_with_no_network_dials_nothing_until_the_network_comes_back() {
     client.shutdown();
 }
 
-/// The wait on the first path report mustn't slow an online launch: it dials as soon as
-/// the report says there's a network, and a platform that never reports loses at most
-/// the patience.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_online_launch_dials_as_soon_as_the_network_is_reported() {
     let edge = MockEdge::start().await;
@@ -1037,7 +997,6 @@ async fn phone_born_sessions_reach_the_host_before_their_first_command() {
         .unwrap();
     let session = client.open_session(&chat_id).unwrap();
     session.send(SendRequest::text("first words")).unwrap();
-    // The host learns about the chat (born on chat2) …
     let start = Instant::now();
     loop {
         let row = host.doc.lock().unwrap().chat(&chat_id).unwrap();
@@ -1053,7 +1012,6 @@ async fn phone_born_sessions_reach_the_host_before_their_first_command() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // … and the first command lands in its chat2 room.
     let start = Instant::now();
     while edge.rows(&chat_id).is_empty() {
         assert!(
@@ -1066,8 +1024,6 @@ async fn phone_born_sessions_reach_the_host_before_their_first_command() {
     client.shutdown();
 }
 
-// The wake must survive independently of the chat row ACK: the host may have
-// no room open yet, even though the edge already holds every command byte.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn acked_command_recovers_failed_host_wake_without_opening_the_chat() {
     let edge = MockEdge::start().await;
@@ -1086,7 +1042,6 @@ async fn acked_command_recovers_failed_host_wake_without_opening_the_chat() {
         assert!(start.elapsed() < Duration::from_secs(10));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    // A 500 used to silently abandon the wake after the first attempt.
     let start = Instant::now();
     while edge.nudges(CHAT) < 2 {
         assert!(
@@ -1107,7 +1062,6 @@ async fn acked_command_recovers_failed_host_wake_without_opening_the_chat() {
     let before = edge.nudges(CHAT);
     edge.nudge_status(200);
     let restarted = phone(&edge, dir.path());
-    // No open_session, viewport attach or preload: recovery discovers the job.
     let start = Instant::now();
     while edge.nudges(CHAT) <= before
         || store
@@ -1128,7 +1082,6 @@ async fn acked_command_recovers_failed_host_wake_without_opening_the_chat() {
 async fn a_refused_host_wake_settles_instead_of_retrying_forever() {
     let edge = MockEdge::start().await;
     let _host = HostRegistry::start(&edge).await;
-    // Another owner's device: no retry can change a 403.
     edge.nudge_status(403);
     let dir = tempfile::tempdir().unwrap();
     let client = phone(&edge, dir.path());
@@ -1215,7 +1168,6 @@ async fn immediate_exit_after_first_send_recovers_new_chat_on_each_host_platform
         else {
             panic!()
         };
-        // No background flush, debounce sleep, or incoming host acknowledgement.
         let store = zeron_sync::DocsStore::open(dir.path()).unwrap();
         let bytes = store
             .load_snapshot(zeron_doc::REGISTRY_DOC_ID)

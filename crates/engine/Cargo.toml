@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 zeron-launch.workspace = true
-# Host-side answers to terminal queries (terminals/replies.rs).
 alacritty_terminal.workspace = true
 zeron-preview.workspace = true
 zeron-proto.workspace = true
@@ -20,8 +19,6 @@ zeron-rpc.workspace = true
 zeron-update.workspace = true
 zeron-notify.workspace = true
 zeron-visual.workspace = true
-# Plugin services (plugins/service): a headless Luau VM per plugin, the
-# same mlua and Luau zeron-visual already links (no new crate).
 mlua = { version = "0.12", features = ["luau"] }
 loro.workspace = true
 tokio.workspace = true
@@ -40,7 +37,6 @@ chrono.workspace = true
 notify.workspace = true
 portable-pty.workspace = true
 base64 = "0.22"
-# Cloud runner identity: Ed25519 device key (already in the tree via rustls).
 ring = "0.17"
 toml = "0.8"
 libc.workspace = true
@@ -52,10 +48,8 @@ reqwest.workspace = true
 tokio-tungstenite.workspace = true
 # A large chat2 checkpoint sent in parts, sliced from one buffer.
 bytes = "1"
-# External MCP loopback gateway (`ExternalMcpProxy` response streaming).
 hyper = { version = "1", features = ["http1"] }
 http-body-util = "0.1"
-# The rules plugins are held to (paths, programs, network), shared with apps/zgx.
 zeron-plugin-guard.workspace = true
 ignore.workspace = true
 regex = "1"
@@ -85,11 +79,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 dunce = "1"
 tracing-subscriber.workspace = true
 zeron-harness = { workspace = true, features = ["installer-fixture"] }
-# Paused-clock tests (the 30-minute idle reaper).
 tokio = { workspace = true, features = ["test-util"] }
 zip.workspace = true
 # A registry build of the fake ACP agent (tests/acp_registry_rpc.rs).
 tar = "0.4"
 flate2 = "1"
-# In-process registry server for the two-engine workspace integration tests.
 zeron-sync = { workspace = true, features = ["mock-server"] }

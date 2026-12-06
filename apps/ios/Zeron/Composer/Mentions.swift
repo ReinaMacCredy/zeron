@@ -5,7 +5,6 @@ import UIKit
 struct MentionIndex {
     private(set) var tokens: [String: String] = [:]
 
-    /// Token for a file, disambiguated by parent folder on basename clashes.
     mutating func token(for file: FileMatch) -> String {
         let link = fileMentionLink(path: file.path, isDir: file.isDir)
         let parts = file.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).split(separator: "/")
@@ -23,7 +22,6 @@ struct MentionIndex {
         return token
     }
 
-    /// Replace live tokens with canonical links; forget tokens no longer present.
     func encode(_ text: String) -> String {
         var out = text
         for (token, link) in tokens.sorted(by: { $0.key.count > $1.key.count }) where out.contains(token) {

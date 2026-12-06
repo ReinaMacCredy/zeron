@@ -23,14 +23,11 @@ use std::future::Future;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Caller {
-    /// Full-token local IPC (the app, the CLI) or an in-process client.
     Local,
     /// Local IPC with the agent-scoped token. Reaching the engine's dispatch,
     /// `chat` is the chat the connection proved with `BindRun`; at the guard
     /// it's the `x-zeron-chat` claim, for the record only.
     Agent { chat: Option<String> },
-    /// Another device through the device-room relay. The relay doesn't say
-    /// which device yet, so `device` is `None` until it does.
     Peer { device: Option<String> },
 }
 
@@ -39,8 +36,6 @@ impl Caller {
         matches!(self, Caller::Local)
     }
 
-    /// `{chat}` / `{device}` for a record of who asked; `None` for the
-    /// device's own app.
     pub fn record(&self) -> Option<serde_json::Value> {
         match self {
             Caller::Local => None,
@@ -54,12 +49,10 @@ tokio::task_local! {
     static CALLER: Caller;
 }
 
-/// The caller of the request this task serves (`Local` when none was set).
 pub fn caller() -> Caller {
     CALLER.try_with(Clone::clone).unwrap_or(Caller::Local)
 }
 
-/// Run `f` as `caller`.
 pub async fn with_caller<F: Future>(caller: Caller, f: F) -> F::Output {
     CALLER.scope(caller, f).await
 }

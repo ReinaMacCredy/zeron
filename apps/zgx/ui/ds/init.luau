@@ -1,14 +1,3 @@
--- Zeron's design system, on zgx's primitives. Three layers, as zgx's
--- design guide has them: the theme (tokens.luau, themes/*.json) holds every
--- value; the components here turn tokens into styles with `ui.variants`;
--- the design lint (`ui.theme.strict`, on in every entry but the intro)
--- keeps screens from going around them.
---
--- Screens take what they need from here:
---   local ds = require("@ds")
---   ds.Text { "Welcome", style = "display" }
-
--- (First: the words' catalog, before any module makes a message.)
 local locale = require("@self/locale")
 local tokens = require("@self/tokens")
 local mark = require("@self/mark")

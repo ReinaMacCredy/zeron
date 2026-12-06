@@ -19,7 +19,6 @@ fn ui_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
 }
 
-/// What a tooltip may be built with: the hover card, and what is made of it.
 const FRAMED: &[&str] = &["HoverCard.Card", "HoverCard.Tip", "Tooltip", "context_usage.Card"];
 
 /// The files built on the hover card's frame: none paints a surface of its
@@ -32,7 +31,6 @@ fn luau_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if path.is_dir() {
-            // (Generated types, and the tests' own fixtures of what's wrong.)
             if name != ".zgx" && name != "tests" {
                 luau_files(&path, out);
             }
@@ -42,7 +40,6 @@ fn luau_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The code of a line, its comment cut.
 fn code(line: &str) -> &str {
     match line.find("--") {
         Some(at) => &line[..at],
@@ -50,8 +47,6 @@ fn code(line: &str) -> &str {
     }
 }
 
-/// The node constructors in `rhs` (a dotted name followed by `{`, or by `(`
-/// where it is `ui.…` or capitalised): `Some(name)` for each.
 fn constructors(rhs: &str) -> Vec<String> {
     let bytes = rhs.as_bytes();
     let mut out = Vec::new();
@@ -116,7 +111,6 @@ fn every_node_tooltip_is_a_hover_card() {
 fn a_hover_card_wears_the_menus_surface_and_nothing_else_frames_it() {
     let root = ui_dir();
     let mut wrong = Vec::new();
-    // The frame: the menus' glass, as ds/menu's panels take it.
     let frame = std::fs::read_to_string(root.join("ds/hover_card.luau")).expect("ds/hover_card.luau");
     let code: String = frame.lines().map(code).collect::<Vec<_>>().join("\n");
     if !code.contains("glass.style(") || !code.contains("\"popup\"") {
@@ -129,7 +123,6 @@ fn a_hover_card_wears_the_menus_surface_and_nothing_else_frames_it() {
             }
         }
     }
-    // What's built on it adds no surface of its own.
     for file in ON_FRAME {
         let path = root.join(file);
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -144,7 +137,6 @@ fn a_hover_card_wears_the_menus_surface_and_nothing_else_frames_it() {
     assert!(wrong.is_empty(), "a hover card is the menus' surface, framed once:\n{}", wrong.join("\n"));
 }
 
-/// Whether `line`'s code (its comment cut) sets `needle`.
 fn code_has(line: &str, needle: &str) -> bool {
     code(line).contains(needle)
 }

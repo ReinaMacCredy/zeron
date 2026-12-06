@@ -1,7 +1,3 @@
-//! M2 end-to-end tests: doc-queued commands → host executor → harness stream →
-//! journal + broadcast + folded doc entries, plus interrupt/recovery/idempotence
-//! and the RPC surface over the in-memory transport.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -95,8 +91,6 @@ fn mock_script() -> Vec<AgentEvent> {
     ]
 }
 
-/// Scripted harness with a per-event delay; optionally hangs after the script until its
-/// interrupt token cancels, then ends with `Done{interrupted}`.
 struct ScriptedHarness {
     script: Vec<AgentEvent>,
     step_delay: Duration,
@@ -152,10 +146,6 @@ impl Harness for ScriptedHarness {
     }
 }
 
-/// Two-run harness for interrupt isolation. Run B stays parked until the test
-/// releases it, then records whether its own token was cancelled before it
-/// completes. This makes a cross-chat cancellation observable even if B has
-/// not yet had a chance to publish `Done` when A's interrupt returns.
 struct InterruptIsolationHarness {
     release_b: Arc<tokio::sync::Notify>,
 }
@@ -399,7 +389,6 @@ async fn update_deferred_steering_preserves_the_active_turn_and_queued_prompt() 
             .iter()
             .any(|row| row.id == "follow-up")
     );
-    // Explicit queued-row steering must also preserve the row and active turn.
     assert!(
         core.doc_host
             .steer_queued_now(CHAT, "follow-up")
@@ -480,8 +469,6 @@ async fn pending_update_does_not_block_dispatch_or_other_harnesses() {
         EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode, None).unwrap();
     let active_turn = registry.execution_lease(HarnessId::ClaudeCode).await;
     registry.begin_update(HarnessId::ClaudeCode);
-    // These awaits model the shared queue watcher's serial dispatch calls.
-    // Neither a waiting writer nor an active installation may block dispatch.
     tokio::time::timeout(
         Duration::from_secs(1),
         core.sessions.dispatch(
@@ -533,8 +520,6 @@ async fn pending_update_does_not_block_dispatch_or_other_harnesses() {
     core.shutdown().await;
 }
 
-/// Queue a command into the chat doc the way a REMOTE viewer device would: an immutable
-/// pending entry appended under the viewer's device id (ledger rule 1).
 fn queue_as_viewer(doc: &SessionDoc, id: &str, payload: SessionCommandPayload) {
     let now = chrono::Utc::now().timestamp_millis();
     let based_on =
@@ -589,9 +574,6 @@ fn entries_for(core: &EngineCore, chat_id: &str) -> Vec<SessionMessageEntry> {
         .expect("read entries")
 }
 
-/// Tolerant read for hot-polling predicates: a snapshot taken between a
-/// segment writer's `push_container` and its field writes deserializes with
-/// fields missing — treat that instant as "not yet" instead of panicking.
 fn entries_now(core: &EngineCore) -> Vec<SessionMessageEntry> {
     core.doc_host
         .open(CHAT)
@@ -623,11 +605,9 @@ async fn queued_run_command_executes_end_to_end() {
     );
     let handle = core.doc_host.open(CHAT).unwrap();
 
-    // Live event subscription (journal replay + broadcast) before anything runs.
     let (replayed, mut live) = core.sessions.subscribe(CHAT, 0).unwrap();
     assert!(replayed.is_empty());
 
-    // A viewer device queues the run command into the doc.
     queue_as_viewer(
         handle.doc(),
         "cmd-run-1",
@@ -637,7 +617,6 @@ async fn queued_run_command_executes_end_to_end() {
         },
     );
 
-    // The host executor picks it up, runs the harness, and the doc settles.
     wait_for(
         || {
             entries(&core).iter().any(|e| {
@@ -650,7 +629,6 @@ async fn queued_run_command_executes_end_to_end() {
 
     let all = entries(&core);
     assert_eq!(all.len(), 2, "user + assistant entries, got {all:#?}");
-    // User entry carries the command's client-minted message id.
     assert_eq!(all[0].id, "msg-user-1");
     assert_eq!(all[0].role, MessageRole::User);
     assert_eq!(
@@ -660,8 +638,6 @@ async fn queued_run_command_executes_end_to_end() {
             text: "do the thing".into()
         }]
     );
-    // Assistant entry: folded parts — merged text, then the resolved tool call with the
-    // render-parts privacy policy applied (WriteFile content stripped).
     let assistant = &all[1];
     assert_eq!(assistant.status, Some(MessageStatus::Complete));
     assert_eq!(assistant.parts.len(), 2);
@@ -689,13 +665,11 @@ async fn queued_run_command_executes_end_to_end() {
         other => panic!("unexpected second part {other:?}"),
     }
 
-    // Command outcome written by the host (sole outcome writer).
     assert_eq!(
         command_status(&core, "cmd-run-1"),
         Some((SessionCommandStatus::Applied, None))
     );
 
-    // Journal replay: the full script in order, terminal Done last.
     let replay = core.sessions.subscribe(CHAT, 0).unwrap().0;
     assert_eq!(replay.len(), mock_script().len());
     assert!(matches!(
@@ -708,7 +682,6 @@ async fn queued_run_command_executes_end_to_end() {
     let seqs: Vec<u64> = replay.iter().map(|j| j.seq).collect();
     assert_eq!(seqs, (1..=mock_script().len() as u64).collect::<Vec<_>>());
 
-    // The live broadcast delivered the same events.
     let mut broadcast_count = 0usize;
     while let Ok(event) = live.try_recv() {
         assert!(event.seq >= 1);
@@ -716,7 +689,6 @@ async fn queued_run_command_executes_end_to_end() {
     }
     assert_eq!(broadcast_count, mock_script().len());
 
-    // Final session status: Idle.
     assert_eq!(
         core.sessions.session_status(CHAT).map(|s| s.status),
         Some(SessionStatus::Idle)
@@ -790,8 +762,6 @@ async fn interrupt_stamps_streaming_entry_aborted() {
         },
     );
 
-    // Wait until the streaming entry is visibly in the doc, then interrupt via a
-    // viewer-queued durable command (based_on = the streaming entry = current turn).
     wait_for(
         || {
             entries(&core)
@@ -840,7 +810,6 @@ async fn interrupt_stamps_streaming_entry_aborted() {
         command_status(&core, "cmd-int-1"),
         Some((SessionCommandStatus::Applied, None))
     );
-    // Journal closed with a Done — nothing left to recover.
     let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
     assert!(journal.stale_sessions().unwrap().is_empty());
     assert_eq!(
@@ -926,9 +895,6 @@ async fn interrupt_is_scoped_to_the_target_chat() {
         "a settled chat must report that there is no live run to interrupt"
     );
 
-    // B has not observed any completion signal yet. Release it through its
-    // independent test control; it checks its own token before completing, so
-    // a cancellation leaked from A cannot hide behind an early status read.
     assert_eq!(
         core.sessions.session_status(CHAT_B).map(|s| s.status),
         Some(SessionStatus::Working),
@@ -992,8 +958,6 @@ async fn steer_with_no_live_run_falls_back_to_new_turn() {
     )
     .await;
 
-    // No live run anymore (mock finishes instantly): a steer command must fall back to
-    // dispatch-as-next-turn, per zeron's executor.
     queue_as_viewer(
         handle.doc(),
         "cmd-steer-1",
@@ -1029,7 +993,6 @@ async fn steer_with_no_live_run_falls_back_to_new_turn() {
         "second assistant entry",
     )
     .await;
-    // The steer prompt became a user entry with its client-minted id.
     assert!(
         entries(&core)
             .iter()
@@ -1037,8 +1000,6 @@ async fn steer_with_no_live_run_falls_back_to_new_turn() {
     );
 }
 
-/// A live turn with no steering mailbox. Hangs until interrupted, recording
-/// whether that ever happened.
 struct UnsteerableHarness {
     interrupted: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -1088,9 +1049,6 @@ impl Harness for UnsteerableHarness {
     }
 }
 
-/// Steering must never kill the turn it steers (a mobile steer used to reach
-/// an interrupting dispatch — a Codex app-server takes its subagents down
-/// with it). A live turn with no mailbox holds the steer for the boundary.
 #[tokio::test]
 async fn steer_into_unsteerable_live_turn_holds_instead_of_interrupting() {
     let dir = tempfile::tempdir().unwrap();
@@ -1153,8 +1111,6 @@ async fn steer_into_unsteerable_live_turn_holds_instead_of_interrupting() {
 async fn processed_commands_are_skipped_on_redelivery() {
     let dir = tempfile::tempdir().unwrap();
 
-    // Simulate a crash AFTER mark-processed but BEFORE execute/outcome: the ledger has
-    // the id, the doc still says pending.
     {
         let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
         assert!(store.mark_processed("cmd-crashed").unwrap());
@@ -1176,11 +1132,6 @@ async fn processed_commands_are_skipped_on_redelivery() {
         },
     );
 
-    // Give the drain a moment: the command must not EXECUTE — no user entry,
-    // no run. But it must not stay a forever-Pending ghost either (v0.2.12
-    // swallowed-send: "Sending…" forever, retry a no-op): the dead-command
-    // sweep terminalizes it as Rejected so the doc tells the truth and a
-    // retry can mint a fresh attempt.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         entries(&core).is_empty(),
@@ -1198,7 +1149,6 @@ async fn processed_commands_are_skipped_on_redelivery() {
     .await;
     assert!(core.sessions.session_status(CHAT).is_none());
 
-    // Direct ledger-evaluation check: re-evaluating a processed command = Skip.
     let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
     let commands = handle.doc().read_commands().unwrap();
     let entry = commands.iter().find(|c| c.id == "cmd-crashed").unwrap();
@@ -1217,10 +1167,6 @@ async fn processed_commands_are_skipped_on_redelivery() {
     assert_eq!(verdict, zeron_doc::CommandDisposition::Skip);
 }
 
-/// The v0.2.12 field report: a send whose command was consumed by the ledger
-/// but never executed (crash between mark and resolve) was invisible to
-/// every retry — the drain filters processed ids, so the session was dead
-/// forever while new sessions worked. Retry must mint a FRESH attempt.
 #[tokio::test]
 async fn retry_reissues_a_swallowed_send() {
     let dir = tempfile::tempdir().unwrap();
@@ -1243,7 +1189,6 @@ async fn retry_reissues_a_swallowed_send() {
             message_id: "m-retry".into(),
         },
     );
-    // The sweep terminalizes the dead attempt without executing it…
     wait_for(
         || {
             matches!(
@@ -1256,7 +1201,6 @@ async fn retry_reissues_a_swallowed_send() {
     .await;
     assert!(entries(&core).is_empty(), "dead attempt must not execute");
 
-    // …and the user's retry mints a fresh attempt that actually runs.
     core.doc_host.retry_delivery(CHAT).unwrap();
     wait_for(
         || {
@@ -1289,7 +1233,6 @@ async fn retry_reissues_a_swallowed_send() {
         2,
         "original + exactly one re-issue"
     );
-    // A delivered message must never re-issue: retry while healthy is a no-op.
     core.doc_host.retry_delivery(CHAT).unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(
@@ -1306,8 +1249,6 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
     std::fs::create_dir_all(dir.path()).unwrap();
     std::fs::write(dir.path().join("device-id"), device_id).unwrap();
 
-    // Craft the crash state: a journal without a terminal Done + a doc snapshot whose
-    // assistant entry is still `streaming`.
     {
         let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
         journal
@@ -1344,14 +1285,12 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
                 text: "doomed".into(),
             }])
             .unwrap();
-        // No finish — the "process" dies here with the entry still streaming.
         let store = DocsStore::open(dir.path().join("orgs/dev-org/dev-user")).unwrap();
         store
             .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
             .unwrap();
     }
 
-    // Boot: EngineCore::assemble runs recover_stale.
     let core = assemble(
         dir.path(),
         Arc::new(MockHarness {
@@ -1368,7 +1307,6 @@ async fn recover_stale_journal_stamps_aborted_on_boot() {
         other => panic!("unexpected part {other:?}"),
     }
 
-    // Journal closed with a synthetic Done{interrupted}; no longer stale.
     let journal = RunJournal::open(dir.path().join("orgs/dev-org/dev-user/journals")).unwrap();
     assert!(journal.stale_sessions().unwrap().is_empty());
     let (_, last) = journal.last_event(CHAT).unwrap().unwrap();
@@ -1567,7 +1505,6 @@ async fn rpc_surface_over_in_memory_transport() {
     );
     let client = zeron_rpc::memory_client(core.rpc_service());
 
-    // ListHarnesses + ListModels.
     let harnesses = client
         .call(zeron_rpc::methods::LIST_HARNESSES, serde_json::Value::Null)
         .await
@@ -1582,7 +1519,6 @@ async fn rpc_surface_over_in_memory_transport() {
         .unwrap();
     assert_eq!(models["models"][0]["id"], "mock-1");
 
-    // WatchSessions + WatchDocMessages streams.
     let mut sessions_stream = client
         .subscribe(zeron_rpc::methods::WATCH_SESSIONS, serde_json::Value::Null)
         .await
@@ -1604,7 +1540,6 @@ async fn rpc_surface_over_in_memory_transport() {
         .await
         .unwrap()
         .unwrap();
-    // Delta protocol: the stream opens with a full reset frame.
     assert_eq!(
         initial,
         serde_json::json!({
@@ -1615,7 +1550,6 @@ async fn rpc_surface_over_in_memory_transport() {
         })
     );
 
-    // QueueCommand (as this device's composer would over IPC).
     let command = serde_json::to_value(SessionCommandPayload::Run {
         request: run_request("via rpc"),
         message_id: "m-rpc-1".into(),
@@ -1630,9 +1564,6 @@ async fn rpc_surface_over_in_memory_transport() {
         .unwrap();
     assert!(queued["commandId"].is_string());
 
-    // The doc-messages stream emits delta frames until the transcript settles:
-    // user entry + completed assistant entry with the folded parts. Applying
-    // each frame client-side mirrors what both viewports do.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut materialized: Vec<SessionMessageEntry> = vec![];
     let settled = loop {
@@ -1653,7 +1584,6 @@ async fn rpc_surface_over_in_memory_transport() {
         other => panic!("unexpected part {other:?}"),
     }
 
-    // WatchSessions eventually reports the settled Idle session.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let item = tokio::time::timeout_at(deadline, sessions_stream.recv())
@@ -1667,8 +1597,6 @@ async fn rpc_surface_over_in_memory_transport() {
     }
 }
 
-/// Harness that asks one question through RunControls and echoes the answer —
-/// "picked none" when the question closed without one.
 struct EchoAnswerHarness;
 #[async_trait]
 impl Harness for EchoAnswerHarness {
@@ -1733,8 +1661,6 @@ impl Harness for EchoAnswerHarness {
     }
 }
 
-/// The input part a settled transcript records for [`EchoAnswerHarness`]'s
-/// question.
 fn recorded_answers(core: &EngineCore) -> Option<Vec<zeron_proto::UserInputAnswer>> {
     entries(core).iter().find_map(|e| {
         e.parts.iter().find_map(|p| match p {
@@ -1786,8 +1712,6 @@ async fn closing_a_question_unanswered_declines_and_records_it() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
 
-    // Closing the panel sends no answers: the run unblocks with nothing
-    // picked, and the chip records the question closed, not pending.
     queue_as_viewer(
         handle.doc(),
         "cmd-close",
@@ -1820,8 +1744,6 @@ async fn closing_a_question_unanswered_declines_and_records_it() {
     .await;
 }
 
-/// A question whose run already died, closed without an answer: the chip
-/// records it closed, and no turn starts just to say so.
 #[tokio::test]
 async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
     let dir = tempfile::tempdir().unwrap();
@@ -1832,8 +1754,6 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
         }),
     );
     let handle = core.doc_host.open(CHAT).unwrap();
-    // The orphan: a settled entry still holding an open question, with no
-    // live resolver behind it.
     handle
         .doc()
         .push_message(&SessionMessageEntry {
@@ -1897,7 +1817,6 @@ async fn closing_a_dead_runs_question_records_it_without_a_new_turn() {
         ))
     );
     assert_eq!(recorded_answers(&core), Some(vec![]));
-    // Nothing was dispatched: no turn follows the old entry.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(entries(&core).len(), 1);
     core.shutdown().await;
@@ -1917,7 +1836,6 @@ async fn respond_input_resolves_pending_question() {
         },
     );
 
-    // The input request surfaces: status AwaitingInput + an unresolved input part.
     wait_for(
         || {
             core.sessions.session_status(CHAT).map(|s| s.status)
@@ -1944,7 +1862,6 @@ async fn respond_input_resolves_pending_question() {
     )
     .await;
 
-    // A viewer answers through the durable command queue.
     let request_id = entries(&core)
         .iter()
         .find_map(|e| {
@@ -2005,8 +1922,6 @@ async fn respond_input_resolves_pending_question() {
             note: None,
         }])
     );
-    // The run task writes the Complete entry BEFORE settling the status row —
-    // wait for the transition instead of asserting the instant in between.
     wait_for(
         || core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Idle),
         "session to settle idle",
@@ -2014,10 +1929,6 @@ async fn respond_input_resolves_pending_question() {
     .await;
 }
 
-/// Resilience: a RespondInput whose id matches no pending request is REJECTED
-/// with a resolution (never silently dropped), the question stays live (the
-/// panel persists), and a subsequent correct answer still resumes the run —
-/// a wrong answer can never brick the session.
 #[tokio::test(flavor = "multi_thread")]
 async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
     struct AskingHarness;
@@ -2121,7 +2032,6 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
     )
     .await;
 
-    // A wrong-id answer: rejected with a resolution, question still live.
     queue_as_viewer(
         handle.doc(),
         "cmd-answer-bogus",
@@ -2149,8 +2059,6 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
             Some("no pending input request".into())
         ))
     );
-    // The run is still waiting and the part is still unresolved — the
-    // QuestionPanel keeps presenting the real request.
     assert_eq!(
         core.sessions.session_status(CHAT).map(|s| s.status),
         Some(SessionStatus::AwaitingInput)
@@ -2169,7 +2077,6 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
         })
         .expect("question still live after rejected answer");
 
-    // The correct answer still resumes and completes the run.
     queue_as_viewer(
         handle.doc(),
         "cmd-answer-right",
@@ -2200,11 +2107,6 @@ async fn wrong_id_respond_is_rejected_and_correct_answer_still_resumes() {
     );
 }
 
-/// Resilience: interrupting a run that is BLOCKED on a question unparks the
-/// harness immediately (the pending resolver is failed with empty answers),
-/// the entry settles `aborted`, the chip flips terminal (never dangles
-/// unresolved), and the next run works — a blocked question can never brick
-/// the session.
 #[tokio::test(flavor = "multi_thread")]
 async fn interrupt_unblocks_a_run_awaiting_input() {
     struct BlockingHarness;
@@ -2235,7 +2137,6 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
         ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
             let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(16);
             if request.prompt == "second run" {
-                // The post-interrupt turn: completes immediately.
                 tokio::spawn(async move {
                     let _ = tx
                         .send(Ok(AgentEvent::TextDelta {
@@ -2247,9 +2148,6 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
             } else {
                 let interrupt = controls.interrupt.clone();
                 tokio::spawn(async move {
-                    // Blocks on the question; an interrupt fails the resolver
-                    // (empty answers) and cancels the token — like a real CLI
-                    // being torn down, the stream then ends WITHOUT a Done.
                     let _ = (controls.request_input)(vec![zeron_proto::UserInputQuestion {
                         approval: false,
                         note: None,
@@ -2315,8 +2213,6 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
     )
     .await;
 
-    // Interrupt while blocked: settles promptly (well under the 3s grace —
-    // the unparked resolver lets the harness wind down on its own).
     let start = std::time::Instant::now();
     core.sessions.interrupt(CHAT).await.unwrap();
     assert!(
@@ -2332,7 +2228,6 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
         "entry stamped aborted",
     )
     .await;
-    // The chip is terminal — no dangling unresolved question survives the run.
     assert!(entries(&core).iter().all(|e| {
         e.parts.iter().all(|p| {
             !matches!(
@@ -2345,7 +2240,6 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
         })
     }));
 
-    // And the session is usable: the next run completes.
     queue_as_viewer(
         handle.doc(),
         "cmd-run-second",
@@ -2368,14 +2262,6 @@ async fn interrupt_unblocks_a_run_awaiting_input() {
     .await;
 }
 
-/// Regression (the "nothing happened after I answered" bug): a harness that
-/// emits its OWN `InputRequested` (keyed by its internal id — Claude's
-/// control-request id) *and* asks through `RunControls::request_input` used to
-/// fold TWO input parts into the doc. The UI answers the LAST unresolved part;
-/// the harness-emitted twin's id was unknown to `respond_input`'s pending map,
-/// so the RespondInput doc command was rejected and the run never resumed.
-/// The engine now drops harness-emitted `InputRequested` events (the input
-/// bridge is the sole authority), so exactly one — answerable — part folds.
 #[tokio::test(flavor = "multi_thread")]
 async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
     struct DoubleEmitHarness;
@@ -2422,8 +2308,6 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
                     allow_note: false,
                     quick: false,
                 };
-                // The pre-fix Claude/Codex shape: surface the question under
-                // the harness's own id BEFORE asking through the bridge.
                 let _ = tx
                     .send(Ok(AgentEvent::InputRequested {
                         request_id: "claude-ctrl-1".into(),
@@ -2489,7 +2373,6 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
     )
     .await;
 
-    // Exactly ONE input part folded, and not under the harness's own id.
     let input_ids: Vec<String> = entries(&core)
         .iter()
         .flat_map(|e| {
@@ -2502,7 +2385,6 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
     assert_eq!(input_ids.len(), 1, "one chip, not a twin: {input_ids:?}");
     assert_ne!(input_ids[0], "claude-ctrl-1");
 
-    // Answer the LAST unresolved part — exactly what the QuestionPanel does.
     let request_id = entries(&core)
         .iter()
         .rev()
@@ -2530,7 +2412,6 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
         },
     );
 
-    // The run resumes and completes; the chip flips to resolved.
     wait_for(
         || {
             entries_now(&core).iter().any(|e| {
@@ -2552,8 +2433,6 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
             .iter()
             .any(|p| matches!(p, MessagePart::Input { resolved: true, .. }))
     }));
-    // The run task writes the Complete entry BEFORE settling the status row —
-    // wait for the transition instead of asserting the instant in between.
     wait_for(
         || core.sessions.session_status(CHAT).map(|s| s.status) == Some(SessionStatus::Idle),
         "session to settle idle",
@@ -2561,14 +2440,6 @@ async fn harness_emitted_input_twin_is_dropped_and_answer_resumes() {
     .await;
 }
 
-// ---------------------------------------------------------------------------
-// Attachments (round 17): chunked upload → durable path → Run carrying both
-// the prompt-embedded refs (the persisted transport) and the staged paths.
-// ---------------------------------------------------------------------------
-
-/// Delegates to a scripted mock but records every RunRequest the engine hands
-/// over (the chat run AND the auto-title run share the harness) — proves
-/// `attachments` survives doc-queue → executor → harness.
 struct CapturingHarness {
     script: Vec<AgentEvent>,
     seen: Arc<std::sync::Mutex<Vec<RunRequest>>>,
@@ -2623,8 +2494,6 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
     );
     let client = zeron_rpc::memory_client(core.rpc_service());
 
-    // Chunked upload exactly as the composer sends it: base64 split across
-    // positional UploadChunk slots, then UploadCommit → the durable path.
     let payload: Vec<u8> = (0..=255u8).cycle().take(9_001).collect();
     let encoded = b64.encode(&payload);
     let (first, second) = encoded.split_at(encoded.len() / 2);
@@ -2651,8 +2520,6 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
         "committed file holds the exact reassembled bytes"
     );
 
-    // Run with the zeron `withAttachments` transport: refs embedded in the
-    // prompt text (this is what persists), paths on the additive field.
     let prompt = format!(
         "what color is this?\n\nAttached images (local files — open them to view):\n- {path}"
     );
@@ -2677,8 +2544,6 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
     )
     .await;
 
-    // Doc user entry: the message text carries the refs verbatim (render-back
-    // parses them into thumbnails).
     let all = entries(&core);
     assert_eq!(all[0].id, "msg-att-1");
     assert_eq!(all[0].role, MessageRole::User);
@@ -2690,9 +2555,6 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
         other => panic!("unexpected user part {other:?}"),
     }
 
-    // The harness saw the staged paths on the request itself (the chat run —
-    // NOT the auto-title run, which fires at dispatch now, embeds the user
-    // prompt in its wrapper, and legitimately carries no attachments).
     let requests = seen.lock().unwrap().clone();
     let chat_run = requests
         .iter()
@@ -2701,7 +2563,6 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
     assert_eq!(chat_run.attachments, vec![path.clone()]);
     assert!(chat_run.prompt.contains(&path));
 
-    // Read-back over the same RPC surface the transcript uses.
     let chunk = client
         .call(
             zeron_rpc::methods::READ_ATTACHMENT_CHUNK,
@@ -2713,13 +2574,6 @@ async fn attachment_upload_then_run_threads_refs_and_paths() {
     assert_eq!(chunk["name"], "e2e-att-red.png");
 }
 
-/// Real-CLI proof of the image pipeline: upload a tiny solid-red PNG through
-/// the chunked RPC path, run claude (haiku) with the staged path on
-/// `attachments` + the refs in the prompt, and check the reply names the
-/// color — it can only know it by SEEING the inline image block (the sandbox
-/// prompt forbids opening the file). Ignored by default: needs an installed,
-/// authenticated `claude` CLI and spends real tokens.
-/// Run with: `cargo test -p zeron-engine --test e2e -- --ignored`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires installed+authenticated claude CLI; spends tokens"]
 async fn real_claude_sees_uploaded_image_inline() {
@@ -2737,7 +2591,6 @@ async fn real_claude_sees_uploaded_image_inline() {
         None,
     )
     .expect("engine core assembles");
-    // Pre-title the chat so the auto-titler doesn't spend a second model call.
     core.workspace
         .create_chat(CHAT, None, Some(&core.device_id), None, Some("/tmp".into()))
         .expect("create chat row");
@@ -2745,7 +2598,6 @@ async fn real_claude_sees_uploaded_image_inline() {
         .rename_chat(CHAT, "Pre-titled")
         .expect("rename chat");
 
-    // 8×8 solid-red PNG, uploaded exactly as the composer does.
     const RED_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAB+GTG2wAAJP0GeGuMDBnAAAAAElFTkSuQmCC";
     let client = zeron_rpc::memory_client(core.rpc_service());
     client
@@ -2851,11 +2703,6 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Liveness heartbeats: empty reasoning deltas keep the session fresh but
-// never reach the journal (redacted thinking + tool-input-generation noise).
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn empty_reasoning_deltas_are_heartbeats_not_journal_noise() {
     let mut script = vec![AgentEvent::SessionStarted {
@@ -2866,8 +2713,6 @@ async fn empty_reasoning_deltas_are_heartbeats_not_journal_noise() {
         session_id: "hs-hb".into(),
         assistant_message_id: "a-hb".into(),
     }];
-    // A long "silent" stretch: redacted thinking / input_json_delta windows
-    // stream as empty reasoning deltas.
     for _ in 0..40 {
         script.push(AgentEvent::ReasoningDelta {
             text: String::new(),
@@ -2905,7 +2750,6 @@ async fn empty_reasoning_deltas_are_heartbeats_not_journal_noise() {
         "run completes",
     )
     .await;
-    // Journal replay: the 40 empties were filtered; real content survived.
     let replay = core.sessions.subscribe(CHAT, 0).unwrap().0;
     let empties = replay
         .iter()
@@ -2927,10 +2771,6 @@ async fn empty_reasoning_deltas_are_heartbeats_not_journal_noise() {
 
 #[tokio::test]
 async fn parked_session_ignores_trailing_frames_and_stays_idle() {
-    // ACP children keep forwarding session/update frames after a turn's Done
-    // (late tool_call_updates, flushed text). A parked session must treat
-    // them as inert: no Working re-arm (the eternally-running-session bug),
-    // no phantom assistant entry.
     let mut script = mock_script();
     script.push(AgentEvent::ToolCall {
         id: "tool-1".into(),
@@ -2941,7 +2781,6 @@ async fn parked_session_ignores_trailing_frames_and_stays_idle() {
     script.push(AgentEvent::TextDelta {
         text: "trailing flush".into(),
     });
-    // Retiring the parked runtime does not cancel the already completed turn.
     script.push(done(DoneStatus::Interrupted));
     let dir = tempfile::tempdir().unwrap();
     let core = assemble(dir.path(), Arc::new(MockHarness { script }));
@@ -2960,9 +2799,6 @@ async fn parked_session_ignores_trailing_frames_and_stays_idle() {
         "session to complete",
     )
     .await;
-    // The trailing frames land right after the park; hold the assertion open
-    // past the 120ms flush window to catch a phantom segment or a Working
-    // re-arm (both are what the old code did).
     let deadline = tokio::time::Instant::now() + Duration::from_millis(600);
     while tokio::time::Instant::now() < deadline {
         assert_eq!(
@@ -2989,10 +2825,6 @@ async fn parked_session_ignores_trailing_frames_and_stays_idle() {
 
 #[tokio::test]
 async fn stale_tool_echo_after_steer_boundary_does_not_split_text() {
-    // Adapters re-emit shape-bearing tool_call_updates as full ToolCall
-    // events. Once a steer boundary reset the fold, such an echo for a
-    // PRIOR segment's tool must not mint a chip mid-text in the new segment
-    // (the mid-word transcript splits).
     let script = vec![
         AgentEvent::SessionStarted {
             harness: HarnessId::Mock,
@@ -3018,8 +2850,6 @@ async fn stale_tool_echo_after_steer_boundary_does_not_split_text() {
         AgentEvent::TextDelta {
             text: "part ".into(),
         },
-        // The long-running exec from segment one completes mid-stream of the
-        // next segment: a shape-bearing echo plus its result.
         AgentEvent::ToolCall {
             id: "tool-long".into(),
             call: ToolCall::Exec {
@@ -3059,9 +2889,7 @@ async fn stale_tool_echo_after_steer_boundary_does_not_split_text() {
     )
     .await;
     let all = entries(&core);
-    // Segment one: text + the (unresolved-at-boundary) tool chip.
     assert_eq!(all[1].parts.len(), 2, "{:#?}", all[1].parts);
-    // Segment two: ONE contiguous text part, no spliced chip.
     assert_eq!(
         all[2].parts,
         vec![MessagePart::Text {
@@ -3072,14 +2900,8 @@ async fn stale_tool_echo_after_steer_boundary_does_not_split_text() {
     );
 }
 
-/// The elapsed timer's base (`started_at`) is per user message: a settled
-/// session drops it (no reader can resurrect the previous turn's elapsed —
-/// the "timer opens at 30:00 on send" bug), and a steer into a PARKED
-/// persistent session restamps it fresh for the new turn.
 #[tokio::test]
 async fn parked_steer_restamps_started_at_and_idle_clears_it() {
-    // Steerable harness whose stream stays open after the turn's Done — the
-    // engine parks the session — and whose steering mailbox drives turn two.
     struct ParkingHarness;
     #[async_trait]
     impl Harness for ParkingHarness {
@@ -3114,7 +2936,6 @@ async fn parked_steer_restamps_started_at_and_idle_clears_it() {
                     }))
                     .await;
                 let _ = tx.send(Ok(done(DoneStatus::Completed))).await;
-                // Parked. The next steer is turn two.
                 if let Some(_msg) = controls.steering.recv().await {
                     let _ = tx
                         .send(Ok(AgentEvent::Steered {
@@ -3127,8 +2948,6 @@ async fn parked_steer_restamps_started_at_and_idle_clears_it() {
                             text: "turn two".into(),
                         }))
                         .await;
-                    // Hold the turn open so the test's poll observes Working
-                    // (the transition is otherwise sub-millisecond).
                     tokio::time::sleep(Duration::from_millis(400)).await;
                     let _ = tx.send(Ok(done(DoneStatus::Completed))).await;
                 }
@@ -4422,7 +4241,6 @@ async fn pending_steer_handoff_does_not_publish_a_completion() {
             "real completion",
         )
         .await;
-        // A duplicate terminal frame from a parked runtime cannot ring twice.
         let (_, mut events) = core.sessions.subscribe(CHAT, 0).unwrap();
         tx.send(done(DoneStatus::Completed)).unwrap();
         let duplicate = tokio::time::timeout(Duration::from_secs(2), events.recv())
@@ -4430,7 +4248,6 @@ async fn pending_steer_handoff_does_not_publish_a_completion() {
             .unwrap()
             .unwrap();
         assert!(matches!(duplicate.event, AgentEvent::Done { .. }));
-        // drive_run publishes and settles synchronously before polling again.
         tokio::task::yield_now().await;
         drop(tx);
         assert_eq!(
@@ -4445,7 +4262,6 @@ async fn pending_steer_handoff_does_not_publish_a_completion() {
     }
 }
 
-/// Real drive_run + journal + Loro, with an isolated Codex source root.
 #[tokio::test]
 async fn generated_image_is_materialized_before_publication_and_survives_reopen() {
     use zeron_engine::{DocHost, DocHostConfig, SessionsEngine, Uploads};
@@ -4524,8 +4340,6 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
         })
         .collect();
     assert_eq!(images.len(), 1);
-    // Materialization canonicalizes the uploads dir; macOS temp dirs sit
-    // behind the /var -> /private/var symlink.
     assert!(std::path::Path::new(&images[0]).starts_with(uploads.dir().canonicalize().unwrap()));
     let serialized = serde_json::to_string(&journal.replay(CHAT, 0).unwrap()).unwrap();
     assert!(!serialized.contains(source.to_str().unwrap()));
@@ -4543,7 +4357,6 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
         SessionDoc::from_doc(imported).read_entries().unwrap(),
         entries
     );
-    // Resume echoes the successful completed item after Codex removed its source.
     sessions
         .dispatch(CHAT, HarnessId::Mock, run_request("resume"), None)
         .await
@@ -4580,7 +4393,6 @@ async fn generated_image_is_materialized_before_publication_and_survives_reopen(
     sessions.shutdown().await;
 }
 
-/// Real provider + engine smoke, opt-in because it consumes image quota.
 #[tokio::test]
 #[ignore = "requires authenticated Codex with image generation; consumes quota"]
 async fn real_image_generation_profile_smoke() {
@@ -4633,9 +4445,6 @@ async fn real_image_generation_profile_smoke() {
     core.sessions.shutdown().await;
 }
 
-/// A harness that fails before streaming (an OpenCode server that never
-/// booted) must leave its reason in the transcript, not only a bare
-/// "Run failed" status.
 #[tokio::test(flavor = "multi_thread")]
 async fn start_failure_lands_in_the_transcript() {
     struct FailsToStart;
@@ -4697,8 +4506,6 @@ async fn start_failure_lands_in_the_transcript() {
     core.sessions.shutdown().await;
 }
 
-/// The session row carries how many subagents are streaming, so sidebars on
-/// every device can badge a chat they have not opened.
 #[tokio::test(flavor = "multi_thread")]
 async fn session_row_counts_running_subagents_until_the_run_ends() {
     fn spawn(id: &str) -> AgentEvent {
@@ -4840,8 +4647,6 @@ async fn session_row_counts_running_subagents_until_the_run_ends() {
     .await;
 }
 
-/// A harness whose first turn streams whatever the test sends, so the turn
-/// stays live while the test publishes into it; later turns run the mock.
 struct HoldsTurn {
     events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
 }
@@ -4888,10 +4693,6 @@ impl Harness for HoldsTurn {
     }
 }
 
-/// `show_visual` end to end below the MCP server: the RPC checks the script,
-/// stores it, and folds a visual part into the chat's live turn, after what
-/// the harness streamed; a broken script or no live turn is refused and
-/// stores nothing.
 #[tokio::test]
 async fn publish_visual_lands_in_the_live_turn() {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -4982,11 +4783,6 @@ async fn publish_visual_lands_in_the_live_turn() {
     core.shutdown().await;
 }
 
-/// `show_image` end to end below the MCP server: the RPC checks the bytes are
-/// an image, stores them in uploads, and folds an image part into the chat's
-/// live turn, after what the harness streamed (not through the generated-image
-/// intake, whose root the stored copy is outside); a non-image or no live turn
-/// is refused and stores nothing.
 #[tokio::test]
 async fn publish_image_lands_in_the_live_turn() {
     use base64::Engine as _;
@@ -5099,9 +4895,6 @@ async fn publish_image_lands_in_the_live_turn() {
     core.shutdown().await;
 }
 
-/// An image a reply names in Markdown reads only from inside that one chat's
-/// working folder, and never through a folder that would open too much:
-/// home or above, Zeron's own data, a chat another device runs.
 #[tokio::test]
 async fn chat_images_come_only_from_their_chats_own_folder() {
     use base64::Engine as _;
@@ -5130,7 +4923,6 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
     for (chat, device, cwd) in [
         ("ours", here.as_str(), folder(ours.path())),
         ("theirs", here.as_str(), folder(theirs.path())),
-        // `/`, or a drive (`C:\`) on Windows, where `/` isn't absolute.
         (
             "root",
             here.as_str(),
@@ -5164,7 +4956,6 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
     );
     assert_eq!(chunk["mimeType"], "image/png");
     assert!(read("theirs", &after).await.is_ok());
-    // A projectless chat's scratch folder is named, never created, by a read.
     let scratch = dir.path().join("scratch").join("2026-10-25-a1b2c3d4");
     let refused = read("scratch", &scratch.join("x.png")).await.unwrap_err();
     assert!(refused.to_string().contains("doesn't exist"), "{refused}");
@@ -5186,10 +4977,6 @@ async fn chat_images_come_only_from_their_chats_own_folder() {
     core.shutdown().await;
 }
 
-/// A command's whole output comes from the host's run journal on request
-/// (`ReadToolOutput`), redacted as the doc's ten-line tail is; the doc says
-/// how many lines there are. Only the chat's host answers, and only for a
-/// command.
 #[tokio::test]
 async fn a_commands_whole_output_is_read_from_its_hosts_journal() {
     let dir = tempfile::tempdir().unwrap();
@@ -5294,7 +5081,6 @@ async fn a_commands_whole_output_is_read_from_its_hosts_journal() {
     assert!(chunk.text.starts_with("test case_1 ... ok\n"));
     assert!(chunk.text.contains("test case_300 ... ok"));
     assert!(!chunk.text.contains("ghp_abcdef"), "{}", chunk.text);
-    // Its last lines are the doc's tail, word for word.
     assert!(chunk.text.ends_with(tail.as_str()));
     for (chat, tool, why) in [
         (CHAT, "r1", "Only a command's output"),

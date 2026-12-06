@@ -36,8 +36,6 @@ return ui.component(function(props: { pr: () -> Pr?, on_open: () -> (), words: a
 			hovered:set(inside)
 		end,
 		on_click = props.on_open,
-		-- Its state and number followed: the badge drawn again as they move,
-		-- the link round it kept.
 		ui.presence(function(): string
 			local now = props.pr()
 			return `{state()}:{if now then now.number else ""}`

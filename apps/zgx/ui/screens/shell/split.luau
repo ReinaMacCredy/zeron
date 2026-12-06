@@ -1,39 +1,4 @@
--- Split chats: chats laid out together in the page, side by side and above
--- one another, one of them focused. The focused one is the route's session:
--- the whole chat page (its composer, its panel at the right); the others
--- show their transcripts and composers beside it, dimmed, each watched by
--- the host in a lane slot of its own (screens/chat/lanes). A click on one
--- focuses it: the route moves to it, and the panel with it.
---
--- A split is a tree: a chat (`leaf`), or a `row` (side by side) or `col`
--- (one above another) of splits, each of a node's parts as large as the
--- others. Splits are kept across launches; a chat is in one at most. A
--- split shows while one of its chats is open: opening a chat that's in no
--- split shows it alone, and opening one of a split's again brings it back.
---
---   split.shown:get()       the split showing now (its tree), or nil
---   split.members:get()     its chats, in reading order ({} for none)
---   split.focused:get()     the focused chat (the route's session), or nil
---   split.frames:get()      each chat's box in the page ({ [id]: Box }),
---                           as edges that don't depend on the page's size
---   split.across:get()      how many panes wide the page must be for the
---                           narrowest to have its least (1 for none)
---   split.place(props, box) a node placed at `box()` by its insets
---   split.can_take(id)      whether a drop of `id` can join what shows
---   split.drop(id, target, side, focus)  `id` put at `target`'s side
---                           ("left", "right", "top" or "bottom"), moved
---                           there if it's in the split already; focused
---                           when `focus`
---   split.close(id)         taken out of its split (its neighbour focused
---                           if it was); a split of one is no split
---   split.dragging          a chat being dragged (the sidebar's rows, a
---                           pane's head): the panes' drop zones show then
---   split.MAX               the most chats in a split
---
--- Resizing the window or sliding the sidebar runs none of this: a box's
--- edges are each a percentage of the page plus points (zgx's terminal
--- example's way), which zgx resolves at every size; they're worked out
--- again only when the split's shape changes.
+-- Split chats: chats laid out together in the page, side by side and above one another, one of them focused.
 
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
@@ -47,20 +12,11 @@ M.NEW = "new-chat"
 -- The window's gap between the chats (`zeron.inset.gap`, ds/tokens).
 M.GAP = (ui.theme.get("zeron.inset.gap") :: number?) or 4
 
--- (`shares`: how a row or a column divides among its parts, a share each, summing
--- to 1; none: equally. A divider dragged sets them.)
 export type Node = { kind: string, id: string?, children: { Node }?, shares: { number }?, key: string? }
--- An edge: `p` of the page's length, plus `q` points.
 export type Edge = { p: number, q: number }
 export type Box = { left: Edge, right: Edge, top: Edge, bottom: Edge }
 
--- Every tab of chats, in the top bar's order, kept across launches: each a tree
--- of its panes (a chat alone, a leaf), and a chat is in one tab at a time. `key`,
--- a tab's own: without one, its first chat's. (Its key is the one the Inset template
--- kept splits under before this was Zeron's, so the splits of anyone who used it are
--- still theirs, with it or without.)
 local trees = ui.persist("inset_split_trees", {} :: { Node })
--- (A tab closed used to be kept, to come back with its chats: those are gone.)
 do
 	local open_tabs: { Node } = {}
 	for _, t in trees:peek() do
@@ -76,13 +32,9 @@ local new_draft = ui.persist("split_new_draft", "")
 -- (The tabs' order before a tab was a thing of its own: `trees` held only splits.)
 local old_order = ui.persist("shell_session_tabs", {} :: { string })
 
--- A chat being dragged (shared with the sidebar's rows, which set it).
 M.dragging = ui.shared("split.dragging", false)
 M.carried = ui.shared("split.carried", "")
 
--- The ids of the chats in the split showing, for the sidebar (its rows
--- strong for each) and the panel (one for them all): set below as the
--- split showing changes.
 M.grouped = ui.shared("split.grouped", {} :: { string })
 
 local function leaf(id: string): Node
@@ -104,8 +56,6 @@ local function leaves(node: Node?, out: { string }?): { string }
 	return list
 end
 
--- A tree tidied: a part with none left goes, a part of one is that one,
--- and a row in a row (a column in a column) is its parts in its place.
 local function normalize(node: Node?): Node?
 	if not node then
 		return nil
@@ -135,7 +85,6 @@ local function normalize(node: Node?): Node?
 	return { kind = node.kind, children = kids, shares = if shares and #shares == #kids then shares else nil }
 end
 
--- The tree less the chat `id`, tidied.
 local function without(node: Node?, id: string): Node?
 	if not node then
 		return nil
@@ -153,9 +102,6 @@ local function without(node: Node?, id: string): Node?
 	return normalize({ kind = node.kind, children = kids, shares = node.shares })
 end
 
--- The tree with `id` put at `target`'s side: beside it in its row (above
--- or below it in its column) when it's in one that way, else `target`
--- split in two that way.
 local function insert(node: Node, target: string, id: string, side: string): Node?
 	local want = if side == "left" or side == "right" then "row" else "col"
 	local before = side == "left" or side == "top"
@@ -184,7 +130,6 @@ local function insert(node: Node, target: string, id: string, side: string): Nod
 	return normalize(walk(node))
 end
 
--- Two values the same, all the way down.
 local function same(a: any, b: any): boolean
 	if type(a) ~= "table" or type(b) ~= "table" then
 		return a == b
@@ -202,9 +147,6 @@ local function same(a: any, b: any): boolean
 	return true
 end
 
--- A computed that tells only a real change: `f`'s answer the same as the
--- last, what reads it isn't woken. (The sessions list changes as any chat
--- streams; what's worked out from it here rarely does.)
 local function steady<T>(f: () -> T): any
 	local last: any = nil
 	return ui.computed(function(): T
@@ -222,14 +164,8 @@ local function edge(p: number, q: number): Edge
 end
 M.WHOLE = { left = edge(0, 0), right = edge(1, 0), top = edge(0, 0), bottom = edge(1, 0) } :: Box
 
--- A divider: the gap between two parts of a row or a column, which dragged moves
--- their shares. `length`: what its row or column shares out. `path`: its row or
--- column, by the child at each level; `at`: the part before it.
 export type Divider = Box & { id: string, axis: string, length: Edge, path: { number }, at: number }
 
--- Each chat's box in the page, `gap` points apart, and the dividers: a node's
--- parts share its span less the gaps between them. Independent of the page's size
--- (see `Edge`).
 local function arrange(tree: Node?, gap: number): ({ [string]: Box }, { Divider })
 	local out: { [string]: Box } = {}
 	local dividers: { Divider } = {}
@@ -243,7 +179,6 @@ local function arrange(tree: Node?, gap: number): ({ [string]: Box }, { Divider 
 		local row = n.kind == "row"
 		local first = if row then box.left else box.top
 		local last = if row then box.right else box.bottom
-		-- What the parts share: the span less the gaps.
 		local p = last.p - first.p
 		local q = last.q - first.q - (count - 1) * gap
 		local function along(from: Edge, to: Edge): Box
@@ -263,8 +198,6 @@ local function arrange(tree: Node?, gap: number): ({ [string]: Box }, { Divider 
 			place(c, along(from, to), deeper)
 			if i < count then
 				local d: any = along(to, edge(to.p, to.q + gap))
-				-- (Its way round in its name: a split turned from a row to a column has
-				-- another divider, not this one going the wrong way.)
 				d.id = `{n.kind}:{table.concat(path, ".")}/{i}`
 				d.axis = if row then "row" else "col"
 				d.length = edge(p, q)
@@ -284,10 +217,6 @@ local function frames_of(tree: Node?, gap: number): { [string]: Box }
 	return out
 end
 
--- `props` placed at `box()`: absolute, its insets a percentage of what
--- it's in from each side plus points (margins), for zgx to place at every
--- size, its edges on whole points (`snap`) so a 1-point edge stays crisp.
--- `box` is read only as the split's shape changes.
 local WHY = "a split's edge: a share of the page, plus points"
 function M.place(props: { [any]: any }, box: () -> Box)
 	local function percent(p: number): string
@@ -321,7 +250,6 @@ function M.place(props: { [any]: any }, box: () -> Box)
 	end
 end
 
--- Whether a box meets the page's top at its left end, and at its right.
 function M.top_left(box: Box): boolean
 	return box.top.p == 0 and box.top.q == 0 and box.left.p == 0 and box.left.q == 0
 end
@@ -329,9 +257,6 @@ function M.top_right(box: Box): boolean
 	return box.top.p == 0 and box.top.q == 0 and box.right.p == 1 and box.right.q == 0
 end
 
--- How many panes wide the page must be for the narrowest of them to have
--- one pane's width: a row's parts share its width equally, each needing the
--- widest any of them needs; a column's are each as wide as it.
 local function across_of(node: Node?): number
 	if not node or node.kind == "leaf" then
 		return 1
@@ -343,12 +268,8 @@ local function across_of(node: Node?): number
 	return if node.kind == "row" then most * #(node.children or {}) else most
 end
 
--- The tree's own workings, for any split of things (the panel's tabs too:
--- screens/panel), and its boxes.
 M.tree = { leaf = leaf, leaves = leaves, normalize = normalize, without = without, insert = insert, frames = frames_of, steady = steady }
 
--- The chats there are (not deleted): archived ones stay. (Read only for a
--- split's chats, and only as the sessions list changes.)
 local known = steady(function(): { [string]: boolean }?
 	local now = sessions.now:get()
 	if now.state ~= "ready" then
@@ -381,7 +302,6 @@ local function tab_with_key(list: { Node }, key: string?): Node?
 	return nil
 end
 
--- A key no other tab has: its first chat's, numbered past any that has it.
 local function fresh_key(first: string, list: { Node }): string
 	local key, n = first, 1
 	while tab_with_key(list, key) do
@@ -442,8 +362,6 @@ M.current = steady(function(): Node?
 	return nil
 end)
 
--- The tabs with `id` taken out of all but the tab `except`: one left with no
--- chats goes.
 local function taken_out(list: { Node }, id: string, except: string?): { Node }
 	local out: { Node } = {}
 	for _, t in list do
@@ -460,7 +378,6 @@ local function taken_out(list: { Node }, id: string, except: string?): { Node }
 	return out
 end
 
--- (Tabs kept from when only splits were kept: their order, once.)
 ui.effect(function()
 	local old = old_order:get()
 	if #old == 0 then
@@ -492,8 +409,6 @@ ui.effect(function()
 	trees:set(list)
 	old_order:set({})
 end)
--- A chat in more than one tab stays in the first that's open. (A chat may have
--- been kept in several.)
 ui.effect(function()
 	local list = trees:get()
 	local owner: { [string]: string } = {}
@@ -548,7 +463,6 @@ ui.effect(function()
 	trees:set(list)
 end)
 
--- The tabs open, in their order, by key.
 M.tabs = steady(function(): { string }
 	local out: { string } = {}
 	for _, t in trees:get() do
@@ -557,20 +471,16 @@ M.tabs = steady(function(): { string }
 	return out
 end)
 
--- A tab's chats (none: no such tab).
 function M.panes(key: string): { string }
 	local t = tab_with_key(trees:get(), key)
 	return if t then leaves(t) else {}
 end
 
--- The key of the tab showing.
 function M.current_key(): string?
 	local t = M.current:get()
 	return if t then key_of(t) else nil
 end
 
--- Those tabs closed, and forgotten: a chat of theirs opened again gets a tab of its
--- own.
 function M.close_tabs(keys: { string })
 	local list: { Node } = {}
 	for _, t in trees:peek() do
@@ -769,7 +679,6 @@ M.shown = steady(function(): Node?
 	if not id or not current then
 		return nil
 	end
-	-- (Its chats deleted since are left out.)
 	local t: Node? = current
 	local there = known:get()
 	if there then
@@ -789,13 +698,11 @@ end)
 M.frames = ui.computed(function(): { [string]: Box }
 	return frames_of(M.shown:get(), M.GAP)
 end)
--- The dividers of the split, as it is.
 M.dividers = ui.computed(function(): { Divider }
 	local _, list = arrange(M.shown:get(), M.GAP)
 	return list
 end)
 
--- The tree with its node at `path` changed by `change`.
 local function at_path(node: Node, path: { number }, depth: number, change: (n: Node) -> Node): Node
 	if depth > #path then
 		return change(node)
@@ -805,7 +712,6 @@ local function at_path(node: Node, path: { number }, depth: number, change: (n: 
 	return { kind = node.kind, children = kids, shares = node.shares }
 end
 
--- The row or column at `path` given the shares `change` makes of its own.
 local function set_shares(path: { number }, change: (n: Node) -> { number })
 	local current = M.current:peek()
 	if not current then
@@ -821,15 +727,10 @@ local function set_shares(path: { number }, change: (n: Node) -> { number })
 	end
 	trees:set(list)
 end
--- The page's least either side of a divider, as a share of what's shared out
--- (`least`), and where the part before it is held between.
 function M.bounds(start: { number }, at: number, least: number): (number, number)
 	local both = start[at] + start[at + 1]
 	return math.min(least, both / 2), math.max(both - least, both / 2)
 end
--- A divider dragged: the part before it to `share` of what the row or column
--- shares out, the part after it taking up the difference, each at least `least`.
--- `over`: a share past that as the divider bounces at its limit (ds/seam).
 function M.resize(path: { number }, at: number, start: { number }, moved: number, least: number, over: number?)
 	set_shares(path, function(): { number }
 		local shares = table.clone(start)
@@ -840,7 +741,6 @@ function M.resize(path: { number }, at: number, start: { number }, moved: number
 		return shares
 	end)
 end
--- A divider's row or column's shares now.
 function M.shares_at(path: { number }): { number }
 	local current = M.current:peek()
 	local n = current
@@ -858,9 +758,6 @@ function M.shares_at(path: { number }): { number }
 	return out
 end
 
--- A change of structure (a pane come, gone or moved) eases each pane to its new
--- place; a divider dragged moves them at once, and the same
--- tab's panes only: another tab lands at once.
 local function shape_of(t: Node?): string
 	if not t then
 		return ""
@@ -882,16 +779,10 @@ local area_element: any = nil
 function M.set_area(element: any)
 	area_element = element
 end
--- The page's room now, in points (read when needed, not followed).
 function M.area(): { w: number, h: number }
 	local el = area_element
 	return { w = if el then el.width or 0 else 0, h = if el then el.height or 0 else 0 }
 end
--- Where each chat's box shows: `frames`, but as the shape of the tab showing changes,
--- easing there from where each stood. In shares of the page, as `frames` is, so they
--- keep to each other and to the page as it moves too (the sidebar stepping aside for
--- a pane just added). A pane just added opens out of the gap it comes in at, as its
--- neighbours make room, at its full size all along (`opening_size`).
 local settle = ui.state("split.settle", 1)
 local SETTLE_MS, SETTLE_EASE = 280, "outQuint"
 local settle_from: { [string]: Box } = {}
@@ -903,7 +794,6 @@ local function mix(a: Box, b: Box, t: number): Box
 	end
 	return { left = at(a.left, b.left), right = at(a.right, b.right), top = at(a.top, b.top), bottom = at(a.bottom, b.bottom) }
 end
--- `node` with the panes in `old` keeping their shares and the others taking none.
 local function with_new_shut(node: Node, old: { [string]: Box }): (Node, boolean)
 	if node.kind == "leaf" then
 		return node, old[node.id :: string] == nil
@@ -943,7 +833,6 @@ M.shown_frames = ui.computed(function(): { [string]: Box }
 end)
 local seen_frames = M.frames:peek()
 local seen_shape = M.shape:peek()
--- The chat the tab showing holds, when it holds one: it has no frame, the page is its.
 local function lone_of(tree: Node?): string?
 	local ids = leaves(tree)
 	return if #ids == 1 then ids[1] else nil
@@ -956,7 +845,6 @@ ui.effect(function()
 	if was_shape == shape then
 		return
 	end
-	-- (A chat that stood alone stood on the whole page.)
 	if next(was) == nil and was_lone then
 		was = frames_of(leaf(was_lone), M.GAP)
 	end
@@ -964,17 +852,14 @@ ui.effect(function()
 		settling:cancel()
 		settling = nil
 	end
-	-- (None of them there before, so nothing to ease from: as for another tab.)
 	local any_stays = false
 	for id in to do
 		any_stays = any_stays or was[id] ~= nil
 	end
-	-- (Another tab, or no motion: there at once.)
 	if string.match(was_shape, "^[^#]*") ~= string.match(shape, "^[^#]*") or motion.reduced_now() or (next(to) ~= nil and not any_stays) then
 		settle:set(1)
 		return
 	end
-	-- From where each shows now, a step under way included.
 	local t = settle:peek()
 	local from: { [string]: Box } = {}
 	for id, b in was do
@@ -1004,8 +889,6 @@ ui.effect(function()
 	settling = anime.animate(settle, { value = 1, duration = SETTLE_MS, ease = SETTLE_EASE })
 end)
 
--- A divider double-clicked: the panes of its row or column at equal shares
--- again, easing there from where they show, as a pane coming or going does.
 function M.even(path: { number })
 	local count = #M.shares_at(path)
 	if count < 2 then
@@ -1030,8 +913,6 @@ function M.even(path: { number })
 	settling = anime.animate(settle, { value = 1, duration = SETTLE_MS, ease = SETTLE_EASE })
 end
 
--- The size a pane just added is opening to, while it opens (what it holds stays at
--- that size, its edge revealing it); else nil.
 function M.opening_size(id: string): { w: number, h: number }?
 	if settle:get() >= 1 or not settle_new[id] then
 		return nil
@@ -1047,8 +928,6 @@ function M.opening_size(id: string): { w: number, h: number }?
 	}
 end
 
--- Whether a pane was just added and is opening out of its gap (its
--- content's fade in, ds/motion `content`): false once it's open.
 function M.just_added(id: string): boolean
 	return settle:peek() < 1 and settle_new[id] == true and settle_from[id] ~= nil
 end
@@ -1077,7 +956,6 @@ function M.can_take(id: string): boolean
 	if #members == 0 then
 		members = { focused }
 	end
-	-- (One already in it moves; a new one needs room.)
 	return table.find(members, id) ~= nil or #members < M.MAX
 end
 
@@ -1105,8 +983,6 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	if not tree then
 		return
 	end
-	-- The tab as it now is, in place of the one it was; the chat taken out of the
-	-- tab it was in, which goes if that was its last.
 	local current = M.current:peek()
 	local key = if current then key_of(current) else focused
 	local list: { Node } = {}
@@ -1128,15 +1004,11 @@ function M.drop(id: string, target: string, side: string, focus: boolean)
 	end
 end
 
--- Whether a chat dragged over a tab can join it: not one already in it, and with
--- room there.
 function M.can_join(id: string, key: string): boolean
 	local t = tab_with_key(trees:peek(), key)
 	return t ~= nil and not holds(t, id) and #leaves(t) < M.MAX and table.find(pinned:peek(), key) == nil
 end
 
--- A chat dragged onto a tab: at the end of it, and out of the tab it was in, which
--- goes if that was its last. That tab shows, the chat focused.
 function M.join_tab(id: string, key: string)
 	if not M.can_join(id, key) then
 		return
@@ -1187,7 +1059,6 @@ function M.close(id: string)
 	end
 	trees:set(list)
 	if focused == id then
-		-- Its neighbour (the one after it, or before at the end) focused.
 		local next_id = order[at + 1] or order[at - 1]
 		if next_id then
 			M.focus(next_id)
@@ -1208,8 +1079,6 @@ function M.focus(id: string)
 	end
 end
 
--- A chat's title and agent, as the sidebar lists it: a computed that wakes
--- what reads it only when they change.
 function M.chat(id: string): any
 	return steady(function(): { title: string, agent: string? }
 		local now = sessions.now:get()
@@ -1228,8 +1097,6 @@ function M.chat(id: string): any
 	end)
 end
 
--- What a drag carries that can join the split: a sidebar row's session,
--- or a pane's own head.
 function M.dragged(payload: any): string?
 	if type(payload) ~= "table" then
 		return nil

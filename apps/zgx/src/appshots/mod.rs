@@ -63,7 +63,6 @@ impl AccessibilitySnapshot {
     }
 }
 
-/// What a capture hands back, before it is staged.
 pub struct Captured {
     pub app_name: String,
     pub bundle_identifier: Option<String>,
@@ -147,7 +146,6 @@ pub fn validate_capture_dimensions(width: u32, height: u32) -> Result<usize, Cap
     Ok(rgba as usize)
 }
 
-/// A PNG's size from its header, without decoding it.
 pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" || &bytes[12..16] != b"IHDR" {
         return None;
@@ -157,7 +155,6 @@ pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-/// An app's name as one safe file name part (the shipping app's).
 pub fn safe_app_name(value: &str) -> String {
     let mut safe = String::new();
     for ch in value.chars().take(100) {
@@ -168,9 +165,6 @@ pub fn safe_app_name(value: &str) -> String {
     if safe.is_empty() { "Application".into() } else { safe.into() }
 }
 
-/// The picture without rows and columns that are wholly transparent (a
-/// capture's backing surface can be wider than its window), as RGBA8.
-/// None when there's nothing to trim, or it isn't an RGBA picture.
 fn trim_padding(bytes: &[u8]) -> Result<Option<Vec<u8>>, CaptureError> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -213,8 +207,6 @@ fn trim_padding(bytes: &[u8]) -> Result<Option<Vec<u8>>, CaptureError> {
     Ok(Some(png_out))
 }
 
-/// A capture, staged: its picture trimmed and kept as `{App} Appshot.png` in
-/// a folder of its own under `dir`, its app's icon beside it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Staged {
     pub id: String,
@@ -262,7 +254,6 @@ pub fn stage(captured: Captured, dir: &std::path::Path) -> Result<Staged, Captur
     })
 }
 
-/// Where Appshots are kept: the system's temporary folder.
 fn appshot_dir() -> PathBuf {
     std::env::temp_dir().join("zeron-zgx-appshots")
 }
@@ -286,9 +277,6 @@ pub fn xml_escape(value: &str) -> String {
     out
 }
 
-/// What a message says of the apps it carries Appshots of (the shipping
-/// app's `with_appshots`): the words, then the marker and one `<appshot>`
-/// each, its picture by the path it was sent as.
 pub struct Context {
     pub app: String,
     pub bundle: Option<String>,
@@ -321,9 +309,6 @@ pub fn with_appshots(text: &str, shots: &[Context]) -> String {
     out
 }
 
-/// A sent message's words without its Appshots' context (the shipping
-/// app's `strip_context_for_display`), and each Appshot it names: its
-/// picture's path, app, window title and bundle.
 pub fn split_appshots(words: &str) -> (String, Vec<Shown>) {
     let marker = format!("\n\n{CONTEXT_MARKER}");
     let (body, block) = match words.find(&marker) {
@@ -342,7 +327,6 @@ pub fn split_appshots(words: &str) -> (String, Vec<Shown>) {
             Some(xml_unescape(&attrs[from..to]))
         };
         let (Some(app), Some(image)) = (get("app"), get("image")) else { continue };
-        // (One picture, one Appshot: a repeat is dropped, as the shipping app's.)
         if image.is_empty() || shots.iter().any(|s| s.image == image) {
             continue;
         }
@@ -351,7 +335,6 @@ pub fn split_appshots(words: &str) -> (String, Vec<Shown>) {
     (body.to_owned(), shots)
 }
 
-/// An Appshot as a sent message shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shown {
     pub image: String,
@@ -372,8 +355,6 @@ fn xml_unescape(value: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// A sent message's attachments, each picture that is an Appshot saying so
-/// (`appshot = { app, title?, bundle? }`): its card names the app.
 pub fn tag_attachments(list: Value, shots: &[Shown]) -> Value {
     if shots.is_empty() {
         return list;
@@ -401,7 +382,6 @@ pub fn tag_attachments(list: Value, shots: &[Shown]) -> Value {
     Value::List(tagged.into())
 }
 
-/// What captures: the platform's, or a test's.
 pub type Capturer = Arc<dyn Fn() -> Result<Captured, CaptureError> + Send + Sync>;
 
 fn platform_capturer() -> Capturer {
@@ -415,7 +395,6 @@ fn platform_capturer() -> Capturer {
     }
 }
 
-/// Captures with `capturer` and stages it in `dir`, off the calling thread.
 pub async fn capture_off_thread(capturer: Capturer, dir: PathBuf) -> Result<Staged, CaptureError> {
     let (tx, mut rx) = zgx::task::latest();
     std::thread::spawn(move || {
@@ -655,8 +634,6 @@ pub(crate) fn play_sound() {
     std::thread::spawn(|| crate::settings::play(SOUND));
 }
 
-/// Whether one of the app's windows is in front (a press then is ignored:
-/// the shipping app never captures itself).
 #[allow(unexpected_cfgs)]
 fn app_is_active() -> bool {
     #[cfg(target_os = "macos")]
@@ -791,7 +768,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
 mod tests {
     use super::*;
 
-    /// A future run to its end on this thread (its waker unparks it).
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         struct Unpark(std::thread::Thread);
         impl std::task::Wake for Unpark {
@@ -842,7 +818,6 @@ mod tests {
     #[test]
     fn a_capture_is_trimmed_and_kept_with_its_icon_off_the_calling_thread() {
         let dir = std::env::temp_dir().join(format!("zgx-appshot-test-{}", std::process::id()));
-        // A 40×30 surface whose window is the 20×10 middle.
         let png = rgba_png(40, 30, |x, y| (10..30).contains(&x) && (10..20).contains(&y));
         let staged = block_on(capture_off_thread(stub(png), dir.clone())).unwrap();
         assert_eq!(staged.size, (20, 10));

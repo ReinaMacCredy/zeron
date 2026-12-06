@@ -26,7 +26,6 @@
 
 local M = {}
 
--- Where the files are: a chat's folder, or a project's, on its device.
 export type Target = { chat: string?, space: string?, device: string?, root: string? }
 
 export type Entry = {
@@ -47,13 +46,10 @@ export type File = {
 	text: string?,
 	hash: string?,
 	size: number?,
-	-- "utf8", "utf8Bom", "binary", "unsupported".
 	encoding: string?,
 	line_ending: string?,
-	-- Why it can't be saved: "binary", "tooLarge", "mixedLineEndings", …
 	readonly: string?,
 	truncated: boolean?,
-	-- On this Mac (an image shows from its path).
 	here: boolean?,
 }
 
@@ -62,17 +58,12 @@ export type Frame = { n: number, key: string, sequence: number?, resync: boolean
 export type Events = { [string]: number }
 
 M.events = ui.shared("files.events", {} :: Events)
--- Git's statuses for each watched folder, `{ [key] = { [path] = status } }`
--- (src/files.rs, beside its watch).
 M.git = ui.shared("files.git", {} :: { [string]: { [string]: string } })
 
 function M.frames(key: string, since: number): { Frame }
 	return ui.call_sync("files.frames", { key = key, since = since }) or {}
 end
 
--- Lines holding `query` in the folder (the palette's "In Files"): `{
--- matches = { { path, line, column, text, ranges } }, truncated, indexing
--- }`, best first. A newer search rejects an older one's ("superseded").
 function M.search_content(target: Target, query: string, opts: { limit: number?, per_file: number? }?): any
 	return ui.call("files.search_content", {
 		target = target,
@@ -111,19 +102,14 @@ function M.delete(target: Target, request: Delete): any
 	return ui.call("files.delete", arg)
 end
 
--- Paths whose names match `query`, best first (folders not read yet too).
 function M.search(target: Target, query: string): any
 	return ui.call("files.search", { target = target, query = query })
 end
 
--- `{ status = "applied" }` or `{ status = "rejected", message }`.
 function M.create(target: Target, path: string, dir: boolean, checkout: string): any
 	return ui.call("files.create", { target = target, path = path, dir = dir, checkout = checkout })
 end
 
--- On this Mac only: shown in Finder, or opened in the app it opens in.
--- An image on another device, its bytes read from there: `{ src, size }`,
--- `src` a file of them here (src/files.rs).
 function M.image(target: Target, path: string, checkout: string): any
 	return ui.call("files.image", { target = target, path = path, checkout = checkout })
 end

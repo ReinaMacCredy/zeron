@@ -1,11 +1,3 @@
-//! Canonical attachment chips shared by the editor, transcript and harness
-//! delivery.
-//!
-//! A composer attachment is referenced from the prompt by a strict local
-//! Markdown link carrying only its per-draft number, never a path. Images read
-//! `[Image N]`; other files carry their file name. The editor projects either
-//! to a chip; providers receive the plain label, which pairs with the upload of
-//! the same name.
 use std::ops::Range;
 
 pub const IMAGE_MENTION_SCHEME: &str = "zeron-image:";
@@ -16,15 +8,11 @@ pub const ATTACHMENT_MENTION_SCHEME: &str = "zeron-attachment:";
 pub struct AttachmentMention {
     pub range: Range<usize>,
     pub index: u32,
-    /// `Image N` for images, the file name for other attachments.
     pub label: String,
     pub is_image: bool,
 }
 
 impl AttachmentMention {
-    /// Whether this chip names the attachment at `path`. Images match by
-    /// draft number (`Image 2` ↔ `ab12cd34-Image_2.png`), files by name as
-    /// the engine sanitizes it.
     pub fn names_attachment(&self, path: &str) -> bool {
         if self.is_image {
             return image_index_from_name(path) == Some(self.index);
@@ -44,12 +32,10 @@ impl AttachmentMention {
     }
 }
 
-/// The user-visible name of the `index`th image of a draft.
 pub fn image_label(index: u32) -> String {
     format!("Image {index}")
 }
 
-/// The chip link for attachment `index`: an image when `file_name` is `None`.
 pub fn attachment_mention_link(index: u32, file_name: Option<&str>) -> String {
     match file_name {
         None => format!("[{}]({IMAGE_MENTION_SCHEME}{index})", image_label(index)),
@@ -60,8 +46,6 @@ pub fn attachment_mention_link(index: u32, file_name: Option<&str>) -> String {
     }
 }
 
-/// Recover the draft number from an upload or staged image name such as
-/// `Image 2.png` / `ab12cd34-Image_2.png` (uploads sanitize spaces).
 pub fn image_index_from_name(name: &str) -> Option<u32> {
     let name = name.rsplit(['/', '\\']).next()?;
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
@@ -176,8 +160,6 @@ pub fn attachment_display_name(name: &str) -> &str {
     }
 }
 
-/// Undo [`crate::file_mentions::escape_mention_label`], rejecting any label
-/// that is not exactly what escaping produces.
 fn unescape_label(raw: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = raw.chars();
@@ -195,7 +177,6 @@ fn unescape_label(raw: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Only canonical chip links are decoded, never escaped text or code examples.
 pub fn attachment_mentions(text: &str) -> Vec<AttachmentMention> {
     if !text.contains(IMAGE_MENTION_SCHEME) && !text.contains(ATTACHMENT_MENTION_SCHEME) {
         return Vec::new();
@@ -247,8 +228,6 @@ pub fn attachment_mentions(text: &str) -> Vec<AttachmentMention> {
         .collect()
 }
 
-/// The attachment numbers a draft mentions, in order of appearance, without
-/// repeats.
 pub fn attachment_mention_indices(text: &str) -> Vec<u32> {
     let mut seen = Vec::new();
     for mention in attachment_mentions(text) {
@@ -259,14 +238,10 @@ pub fn attachment_mention_indices(text: &str) -> Vec<u32> {
     seen
 }
 
-/// Replace chips with their plain label. Providers read prose, and the label
-/// pairs with the attached upload.
 pub fn attachment_mention_prompt(text: &str) -> String {
     replace_mentions(text, |_| true)
 }
 
-/// Replace chips whose attachment is not attached by plain text, so a dangling
-/// reference never leaves the composer as a link.
 pub fn demote_unattached_mentions(text: &str, attached: &[u32]) -> String {
     replace_mentions(text, |index| !attached.contains(&index))
 }

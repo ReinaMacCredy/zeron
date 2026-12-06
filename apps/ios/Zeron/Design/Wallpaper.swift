@@ -4,9 +4,6 @@ import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The chat wallpaper (desktop "new thread background"): one image plus an
-/// effect, stored locally. Effects and the contrast guard run in the Rust core
-/// (`wallpaper.rs`) off the main thread; renders are cached per appearance.
 enum WallpaperStore {
     static let didChange = Notification.Name("ZeronWallpaperChanged")
 
@@ -139,7 +136,6 @@ enum WallpaperStore {
 
     static let allEffects: [WallpaperEffect] = [.none, .dither, .ascii, .halftone, .scanlines]
 
-    /// Desktop labels / descriptions.
     static func label(_ e: WallpaperEffect) -> String {
         switch e {
         case .none: "None"
@@ -160,7 +156,6 @@ enum WallpaperStore {
         }
     }
 
-    /// Store a picked image (long side ≤ 1600 px) and notify.
     static func set(_ image: UIImage, name: String) {
         let scale = min(1, 1600 / max(image.size.width * image.scale, image.size.height * image.scale))
         let size = CGSize(width: (image.size.width * image.scale * scale).rounded(), height: (image.size.height * image.scale * scale).rounded())
@@ -172,9 +167,6 @@ enum WallpaperStore {
         changed()
     }
 
-    /// Store a picked photo straight from its file, downsampled while it's
-    /// decoded (a 48MP photo never becomes a full-size bitmap), off the main
-    /// thread; notifies on main.
     static func set(fileURL: URL, name: String) {
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(fileURL as CFURL, options),
@@ -206,14 +198,11 @@ enum WallpaperStore {
         NotificationCenter.default.post(name: didChange, object: nil)
     }
 
-    /// A rendered wallpaper and the highest opacity that keeps text readable.
     struct Render {
         let image: UIImage
         let opacity: CGFloat
     }
 
-    /// `render` blurred heavily (off the main thread): its colours without
-    /// its detail. Delivered on the main queue.
     static func soften(_ render: Render, done: @escaping (Render) -> Void) {
         queue.async {
             let soft = blurred(render.image).map { Render(image: $0, opacity: render.opacity) } ?? render
@@ -222,7 +211,6 @@ enum WallpaperStore {
     }
 
     private static func blurred(_ image: UIImage) -> UIImage? {
-        // Small first: a heavy blur needs no detail, and it's cheap.
         let width: CGFloat = 240
         let size = CGSize(width: width, height: (width * image.size.height / max(1, image.size.width)).rounded())
         let format = UIGraphicsImageRendererFormat()
@@ -264,8 +252,6 @@ enum WallpaperStore {
                   let (pixels, w, h) = rgba(source, maxSide: 1200)
             else { return DispatchQueue.main.async { completion(nil) } }
             let out = wallpaperRender(rgba: pixels, width: UInt32(w), height: UInt32(h), effect: effect, light: !dark)
-            // Text sits over the top of the artwork: primary text keeps 4.5:1,
-            // secondary 3:1 against the artwork's worst pixels there.
             let region: Float = 0.6
             let primary = wallpaperSafeOpacity(rgba: out, width: UInt32(w), height: UInt32(h), textRgb: text, backgroundRgb: background, region: region, minContrast: 4.5, maxOpacity: 1)
             let muted = wallpaperSafeOpacity(rgba: out, width: UInt32(w), height: UInt32(h), textRgb: secondary, backgroundRgb: background, region: region, minContrast: 3, maxOpacity: 1)
@@ -355,11 +341,8 @@ final class WallpaperView: UIView {
     private var chat = WallpaperStore.ChatBackground()
     private var maskKey: (CGSize, CGRect?)?
     private var observer: NSObjectProtocol?
-    /// Extra fade applied by the host (e.g. scrolling the list away).
     var scrollFade: CGFloat = 1 { didSet { applyAlpha() } }
-    /// A rect (in this view's coordinates) to soften — the composer.
     var cutout: CGRect? { didSet { if cutout != oldValue { setNeedsLayout() } } }
-    /// Blurred to a wash of its colours, for pages whose text runs over it.
     var softened = false { didSet { if softened != oldValue { reload() } } }
     /// Fills its host and draws the desktop's chat background inside.
     var behindChat = false
@@ -456,8 +439,6 @@ final class WallpaperView: UIView {
         CATransaction.commit()
     }
 
-    /// Alpha mask: full at the top fading to clear at the bottom (eased, over
-    /// the full height as on desktop), halved inside a feathered cutout.
     private static func mask(size: CGSize, cutout: CGRect?) -> CGImage? {
         guard size.width > 0, size.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
@@ -470,7 +451,6 @@ final class WallpaperView: UIView {
             var locations: [CGFloat] = []
             for i in 0...steps {
                 let t = CGFloat(i) / CGFloat(steps)
-                // Smoothstep-ish ease so the fade has no visible band.
                 let a = 1 - (t * t * (3 - 2 * t))
                 colors.append(UIColor(white: 0, alpha: a).cgColor)
                 locations.append(t)
@@ -489,7 +469,6 @@ final class WallpaperView: UIView {
     }
 }
 
-/// Picks a wallpaper image from Photos.
 final class WallpaperPicker: NSObject, PHPickerViewControllerDelegate {
     private var retainSelf: WallpaperPicker?
 
@@ -511,7 +490,6 @@ final class WallpaperPicker: NSObject, PHPickerViewControllerDelegate {
             return
         }
         let name = provider.suggestedName ?? "Photo"
-        // The file, not a decoded UIImage: it's downsampled as it's read.
         provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] url, _ in
             if let url { WallpaperStore.set(fileURL: url, name: name) }
             self?.retainSelf = nil

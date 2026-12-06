@@ -1,7 +1,5 @@
 import UIKit
 
-/// Draws one layer of a row model. Plain `draw(_:)` into a layer CoreAnimation
-/// renders asynchronously; no Auto Layout, no text measurement.
 final class RowCanvas: UIView {
     var model: RowModel? { didSet { setNeedsDisplay() } }
     var layerIndex = 0
@@ -39,7 +37,6 @@ protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, perform action: CardAction)
     /// The live view for an agent visual (kept across row reuse).
     func rowView(_ view: RowView, visualFor id: String) -> UIView?
-    /// A row's button (`sign-in` on an error card).
     func rowView(_ view: RowView, perform action: String)
     func rowView(_ view: RowView, pageFor id: String, deviceId: String, path: String) -> UIView?
     func rowView(_ view: RowView, expandPage title: String, deviceId: String, path: String)
@@ -48,11 +45,9 @@ protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, openSubagent docId: String, title: String, running: Bool)
 }
 
-/// A reusable transcript row: canvas + horizontal scrollers + native widgets.
 final class RowView: UIView {
     private(set) var model: RowModel?
     private let canvas = RowCanvas()
-    /// Freshly streamed text, fading in over the settled canvas (the veil).
     private let fresh = RowCanvas()
     private var scrollers: [UIScrollView] = []
     private var widgetViews: [UIView] = []
@@ -70,8 +65,6 @@ final class RowView: UIView {
         set {}
     }
 
-    /// One element per link fragment (links are painted text, invisible to
-    /// VoiceOver otherwise). Held here: accessibility doesn't retain them.
     private var linkElements: [(element: UIAccessibilityElement, hit: LinkHit)] = []
 
     private func rebuildLinkElements(_ d: RowDisplay) {
@@ -87,7 +80,6 @@ final class RowView: UIView {
         }
     }
 
-    /// Link elements where they're painted now (code/table scrollers move).
     private func positionedLinkElements() -> [UIAccessibilityElement] {
         linkElements.compactMap { e, l in
             var r = CGRect(x: CGFloat(l.x), y: CGFloat(l.y), width: CGFloat(l.w), height: CGFloat(l.h))
@@ -101,12 +93,10 @@ final class RowView: UIView {
         }
     }
     weak var delegate: RowViewDelegate?
-    /// Rings over thumbnails still uploading (`pending://` refs).
     private var uploadRings: [UploadRingView] = []
     var uploadProgress: Double? {
         didSet { if uploadProgress != oldValue { uploadRings.forEach { $0.progress = uploadProgress } } }
     }
-    /// Pooled rows stay in the list, hidden: their visuals pause.
     override var isHidden: Bool {
         didSet { if isHidden != oldValue { updateVisuals() } }
     }
@@ -132,7 +122,6 @@ final class RowView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(_ model: RowModel, kind: RowKind) {
-        // Same row grew (streaming append): veil the new text in.
         let previous = self.model?.display
         let grew = previous.map { $0.key == model.display.key && model.display.text.hasPrefix($0.text) && model.display.text.count > $0.text.count } ?? false
         let veilFrom = grew ? UInt32((previous?.text ?? "").utf16.count) : 0
@@ -162,8 +151,6 @@ final class RowView: UIView {
             fresh.isHidden = true
         }
         canvas.model = model
-        // Painted text is invisible to accessibility: one text element per
-        // row, followed by the row's native widgets (copy, disclosure…).
         let element = UIAccessibilityElement(accessibilityContainer: self)
         element.accessibilityLabel = kind == .user ? "You: \(d.copyText)" : (d.copyText.isEmpty ? d.text : d.copyText)
         element.accessibilityIdentifier = switch kind {
@@ -182,7 +169,6 @@ final class RowView: UIView {
         element.accessibilityFrameInContainerSpace = bounds
         textElement = element
         rebuildLinkElements(d)
-        // Scrollers: reuse views in order.
         while scrollers.count < d.scrollers.count {
             let s = FadingScrollView()
             s.showsHorizontalScrollIndicator = false
@@ -219,8 +205,6 @@ final class RowView: UIView {
 
     private func layoutWidgets(_ d: RowDisplay) {
         uploadRings.removeAll()
-        // Only views still here: a visual's view moves between rows, and a
-        // row reused later mustn't pull it out of the one showing it now.
         for v in widgetViews where v.superview === self || scrollers.contains(where: { $0 === v.superview }) {
             v.removeFromSuperview()
         }
@@ -253,8 +237,6 @@ final class RowView: UIView {
                 iv.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(openImage(_:))))
                 delegate?.rowView(self, imageFor: reference, into: iv)
                 if reference.hasPrefix("pending://") {
-                    // Size the thumbnail first: autoresizing from a zero frame
-                    // would double the ring when the widget frame lands.
                     iv.frame = rect
                     let ring = UploadRingView(frame: CGRect(origin: .zero, size: rect.size))
                     ring.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -280,7 +262,6 @@ final class RowView: UIView {
                 }, for: .touchUpInside)
                 view = b
             case let .icon(name, color):
-                // Desktop icon assets (tool-*, fileicon-*), else an SF symbol.
                 let iv: UIImageView
                 if name.hasPrefix("mark-") {
                     iv = UIImageView(image: BrandMarks.image(for: String(name.dropFirst(5)), side: rect.height))
@@ -382,8 +363,6 @@ final class RowView: UIView {
 
     static func asset(_ name: String) -> UIImage? {
         if let hit = assets[name] { return hit }
-        // `brand:<harness>`: a provider's logo (a switch seam's), drawn large
-        // and scaled down; tinted marks keep their colour.
         if name.hasPrefix("brand:") {
             let image = BrandMarks.image(for: String(name.dropFirst("brand:".count)), side: 32)
             assets[name] = image
@@ -399,7 +378,6 @@ final class RowView: UIView {
         vc.present(ImageViewer(image: image, source: iv), animated: true)
     }
 
-    /// Link at a point in row coordinates.
     func link(at point: CGPoint) -> URL? {
         guard let d = model?.display else { return nil }
         for l in d.links {
@@ -415,7 +393,6 @@ final class RowView: UIView {
     }
 }
 
-/// Code-block copy button with a checkmark confirmation.
 final class CopyButton: UIButton {
     private let payload: String
 
@@ -444,7 +421,6 @@ final class CopyButton: UIButton {
     }
 }
 
-/// Invisible tap target; tool groups also show a rotating chevron.
 final class DisclosureControl: UIControl {
     init(expanded: Bool, chevron: Bool) {
         super.init(frame: .zero)
@@ -577,8 +553,6 @@ final class ToolStatusView: UIView {
     }
 }
 
-/// Tail-of-turn indicator, as the desktop transcript trailer: the 3×3
-/// gradient spinner + "Working…" in muted text, elapsed time fainter.
 final class WorkingIndicatorView: UIView {
     private let grid: StatusGlyph
     private let label = UILabel()
@@ -657,8 +631,6 @@ final class WorkingIndicatorView: UIView {
     }
 }
 
-/// Upload progress over a pending thumbnail: a light scrim, a ring that fills
-/// with the transfer, and the percentage. Fades away when the upload ends.
 final class UploadRingView: UIView {
     private let track = CAShapeLayer()
     private let arc = CAShapeLayer()

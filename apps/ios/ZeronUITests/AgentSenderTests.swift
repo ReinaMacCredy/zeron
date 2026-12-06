@@ -1,7 +1,5 @@
 import XCTest
 
-/// A message another chat sent: its sender rides over the bubble and opens
-/// that chat.
 final class AgentSenderTests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -30,7 +28,6 @@ final class AgentSenderTests: XCTestCase {
         let body = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH 'You: Keeping the power curve'")).firstMatch
         XCTAssertTrue(body.waitForExistence(timeout: 15))
-        // The routing header left the bubble.
         XCTAssertFalse(body.label.contains("send_message"))
         snapshot(app, "sender-caption")
 

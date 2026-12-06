@@ -103,10 +103,6 @@ pub use sidebar_pins::*;
 pub use source_control::*;
 pub use workspace::*;
 
-/// Parse "0.2.12" (tolerating a `-suffix`/`+build` tail on the last part)
-/// into a comparable triple — the fleet feature-gate primitive (device rows
-/// stamp `Device::version` at boot). `None` for anything that doesn't lead
-/// with three dotted integers, and gates treat `None` as "too old".
 pub fn version_triple(version: &str) -> Option<(u64, u64, u64)> {
     let mut parts = version.trim().splitn(3, '.');
     let major: u64 = parts.next()?.parse().ok()?;

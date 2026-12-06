@@ -2,7 +2,6 @@
 # written per worktree by scripts/seed-worktree-target.sh
 /.cargo/config.toml
 **/*.rs.bk
-# Local-only scratch space — holds signing/notary credentials, never commit.
 /ignore/
 *.pdb
 .DS_Store
@@ -14,7 +13,6 @@ build/
 edge/dist/
 xcuserdata/
 apps/admin-web/dist/
-# the card and admin pages' static files, copied in by edge scripts
 edge/public/
 .agents
 .claude

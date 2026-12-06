@@ -83,8 +83,7 @@ impl WorkspaceStore {
         }
     }
 
-    /// The shared replica (handed to `RegistryClient` in live mode).
-    #[allow(dead_code)] // live registry client
+    #[allow(dead_code)]
     pub(crate) fn doc(&self) -> &Arc<Mutex<RegistryDoc>> {
         &self.doc
     }
@@ -93,8 +92,6 @@ impl WorkspaceStore {
         f(&mut lock(&self.doc))
     }
 
-    /// Materialized rows + sidebar prefs, re-read only when the replica's
-    /// generation moved.
     pub(crate) fn state(&self) -> (Arc<WorkspaceState>, Option<SidebarPreferences>) {
         let doc = lock(&self.doc);
         let generation = doc.generation();
@@ -155,7 +152,7 @@ impl WorkspaceStore {
         lock(&self.presence).insert(device_id.to_owned(), at_ms);
     }
 
-    #[allow(dead_code)] // live registry client
+    #[allow(dead_code)]
     pub(crate) fn replace_presence(&self, presence: HashMap<String, i64>) {
         *lock(&self.presence) = presence;
     }
@@ -164,7 +161,6 @@ impl WorkspaceStore {
         lock(&self.presence).clone()
     }
 
-    /// Latest-wins upsert of one checkout's PR resolution.
     pub(crate) fn put_change_request(&self, status: CheckoutChangeRequestStatus) {
         let mut all = lock(&self.change_requests);
         all.retain(|s| {
@@ -259,7 +255,6 @@ impl WorkspaceStore {
         read(&self.snapshot).clone()
     }
 
-    /// Re-derive; returns the new revision when content changed.
     pub(crate) fn recompute(
         &self,
         self_device_id: &str,

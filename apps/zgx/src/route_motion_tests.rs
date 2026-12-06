@@ -99,15 +99,6 @@ fn the_composer_travels_between_a_new_chat_and_a_session_and_is_at_once_between_
     );
 }
 
-/// What comes and goes with the panel stands still and only fades a little
-/// (ds/motion `content`), never popping: the panel's tabs as it opens and
-/// closes, the page as the panel expands over it and gives it back. Over
-/// each, it stays where it's laid out (no drift: a hundredth of a point at
-/// most), its opacity passes through between, a step at a time, never
-/// under the fade's floor (0.3) as it shows, and ends where it goes (the
-/// page under the panel expanded, hidden; the panel's content, closed, at
-/// the floor in a panel that shows none of it); settled, the layout warns
-/// of nothing new. (ui/tests/shell_route_motion.test.luau has their widths.)
 #[test]
 fn the_panel_s_content_and_the_page_only_fade_as_they_come_and_go() {
     const FLOOR: f32 = 0.3;
@@ -118,16 +109,12 @@ fn the_panel_s_content_and_the_page_only_fade_as_they_come_and_go() {
         app.ui.prepare_frame();
         zgx::inspect::layout_warnings(&app.ui).iter().map(|w| w.to_string()).collect()
     };
-    // (Where its right edge is painted: it stands at its column's side by
-    // the window's edge, the panel's content at the window's right, the
-    // page at its left.)
     let edge = |app: &mut TestApp, id: &str| -> f32 {
         let node = app.find(&format!("#{id}")).expect("it");
         app.ui.prepare_frame();
         let b = app.ui.scene.borrow().transformed_bounds(node);
         if id == "shell-page-room" { b.x } else { b.x + b.width }
     };
-    // (What the fixture has before the panel ever opens.)
     let before = warnings(&mut app);
     let mut fade = |click: &str, id: &str, to: f32, what: &str| {
         app.click(click);
@@ -161,13 +148,6 @@ fn the_panel_s_content_and_the_page_only_fade_as_they_come_and_go() {
     assert!(app.opacity("shell-files") < 0.01, "closed, the panel shows none of it");
 }
 
-/// The sidebar folds and comes back as the panel opens and closes: its
-/// card's left edge and what's in it stand still as its right edge sweeps
-/// over them (no slide: the window's gap before it goes only with its last
-/// 5 points), what's in it only fades a little, from 0.3 (ds/motion
-/// `content`), and the page beside it keeps the gap between cards (4) as
-/// it follows the edge. (It used to slide 5 points with the gap closing on
-/// its own clock, the page's gap easing from 4 to 5 beside it.)
 #[test]
 fn the_sidebar_s_content_stands_still_and_only_fades_as_it_folds() {
     const FLOOR: f32 = 0.3;

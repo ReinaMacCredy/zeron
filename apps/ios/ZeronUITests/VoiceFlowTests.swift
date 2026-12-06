@@ -1,6 +1,5 @@
 import XCTest
 
-/// Voice controls around a scripted call (`-voice-preview`: no audio, host or relay).
 final class VoiceFlowTests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -42,7 +41,6 @@ final class VoiceFlowTests: XCTestCase {
         XCTAssertTrue(stage.waitForExistence(timeout: 5))
     }
 
-    /// Settings → Voice lists hosts and call tips; the voice is a pop-up menu.
     func testVoiceSettings() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-remote-voice", "-route", "more"]

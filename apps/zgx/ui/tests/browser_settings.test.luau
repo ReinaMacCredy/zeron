@@ -20,7 +20,6 @@ local function shows(app: any, scope: string, text: string): boolean
 	return app:tree(scope):find(text, 1, true) ~= nil
 end
 
--- A node's identity by what it's called: `@id`.
 local function node(app: any, scope: string, label: string): string?
 	for line in app:tree(scope):gmatch("[^\n]+") do
 		if line:find(`"{label}"`, 1, true) then
@@ -77,7 +76,6 @@ test("Browser settings: a heading of its own, one Browser page with History as i
 	app:click(`{NAV} >> role:tab "General"`)
 	app:frames(20)
 	expect(shows(app, PAGE, "Open links in")).to_be(false)
-	-- (Where a pull request opens is the GitHub plugin's setting.)
 	expect(shows(app, PAGE, "Open pull requests in")).to_be(false)
 end)
 
@@ -104,7 +102,6 @@ test("Browser settings: history lists, filters, and lets one page go in place", 
 	-- One let go: the others stay the same rows.
 	local zeron = node(app, HISTORY, "Zeron")
 	expect(zeron).never.to_be_nil()
-	-- (Its × shows as the row is pointed at, in its time's place.)
 	local remove = `{PAGE} >> role:button "Remove Example Domain from history"`
 	expect(app:tree(remove)).to_contain("hidden")
 	app:hover(`{PAGE} >> "Example Domain"`)
@@ -121,7 +118,6 @@ end)
 test("Browser settings: Clear history clears the span chosen, then all of it", function()
 	local app = settings()
 	seed(app)
-	-- The last hour: the two recent go, the one three days back stays.
 	app:set_state("settings_browser_span", "hour")
 	app:frames(10)
 	app:click("#settings-browser-clear")
@@ -147,11 +143,9 @@ test("Browser settings: a search of your own, checked for where its words go", f
 	app:type("#settings-browser-custom-engine", "https://search.example/%s")
 	app:key("Enter")
 	app:frames(10)
-	-- (%s in the path is fine; one in the host is not.)
 	expect(app:state("browser_custom_search")).to_be("https://search.example/%s")
 	app:set_state("browser_custom_search", "https://%s.example/")
 	app:frames(10)
-	-- (The tree cuts a long line short: its start.)
 	expect(shows(app, PAGE, "Use a web address with %s after the site")).to_be(true)
 end)
 
@@ -162,7 +156,6 @@ test("Browser settings: sites with their own zoom, reset", function()
 	app:frames(20)
 	expect(shows(app, PAGE, "2 sites with their own zoom")).to_be(true)
 	expect(shows(app, PAGE, "125%")).to_be(true)
-	-- One back to the default, in place; then all of them.
 	app:click(`{PAGE} >> role:button "Reset zoom for zeron.sh"`)
 	app:frames(20)
 	expect(shows(app, PAGE, "1 site with its own zoom")).to_be(true)
@@ -171,8 +164,6 @@ test("Browser settings: sites with their own zoom, reset", function()
 	app:frames(20)
 	expect(app:has("#settings-browser-reset-zoom")).to_be(false)
 end)
-
--- The tab ------------------------------------------------------------------
 
 local FIELD_ROLE = 'role:combobox "Address"'
 
@@ -197,10 +188,7 @@ local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
 	return ok()
 end
 
--- An address typed and taken; once the page answers, the field shows its
--- address (so the next typed replaces it), and the page's title has come.
 local function go(app: any, text: string, lands: string?)
-	-- (What the field holds, replaced: it selects all as it takes the keyboard.)
 	app:click("#outside")
 	app:frames(2)
 	app:type('role:combobox "Address"', text)
@@ -208,7 +196,6 @@ local function go(app: any, text: string, lands: string?)
 	app:frames(10)
 	if lands then
 		expect(eventually(app, function(): boolean
-			-- (The tree cuts a long value short: its start.)
 			return app:tree('role:combobox "Address"'):find(`="{string.sub(lands, 1, 36)}`, 1, true) ~= nil
 		end)).to_be(true)
 		app:frames(5)
@@ -231,7 +218,6 @@ test("browser tab: words search on the engine chosen; an address loads", functio
 	go(app, "zeron", "https://duckduckgo.com/?q=zeron")
 	go(app, "example.com", "https://example.com/")
 	go(app, "localhost:3000", "http://localhost:3000/")
-	-- (A path stays refused: there's no search a file should become.)
 	go(app, "/etc/hosts")
 	expect(calls(app)).never.to_contain("hosts")
 	expect(calls(app)).never.to_contain("zoom")
@@ -251,7 +237,6 @@ test("browser tab: pages reached are kept as the account's history, with their t
 		return h ~= nil and h[1].url == "https://zeron.sh/"
 	end)).to_be(true)
 	expect((history(app) :: any)[2].url).to_be("https://example.com/")
-	-- Off, nothing more is kept.
 	app:set_state("browser_keep_history", false)
 	go(app, "react.dev", "https://react.dev/")
 	app:wait('"never shown, only waited past"', { timeout_ms = 300 })
@@ -274,7 +259,6 @@ test("browser tab: a site's zoom goes on its page, its percentage in the field p
 	expect(calls(app)).to_contain("zoom:100")
 	expect(app:has(pill)).to_be(false)
 	expect((app:state("browser_site_zoom") :: any)["example.com"]).to_be_nil()
-	-- ⌘+ is the page's while it has the keyboard, and kept for the site.
 	app:set_state(`test_web_focused_{id}`, true)
 	app:command("panel.zoom_in")
 	app:frames(10)
@@ -282,7 +266,6 @@ test("browser tab: a site's zoom goes on its page, its percentage in the field p
 	app:command("panel.zoom_reset")
 	app:frames(10)
 	expect((app:state("browser_site_zoom") :: any)["example.com"]).to_be_nil()
-	-- Not while the keyboard is elsewhere.
 	app:set_state(`test_web_focused_{id}`, false)
 	app:command("panel.zoom_in")
 	app:frames(10)
@@ -294,15 +277,12 @@ test("browser tab: the ⋯ menu opens the inspector and zooms", function()
 	go(app, "example.com", "https://example.com/")
 	app:click('role:button "More"')
 	expect(app:wait('role:menuitem "Inspect Page"', { timeout_ms = 3000 })).to_be(true)
-	-- (A menu takes no pick in its first moments: time passes.)
 	app:wait('"nothing"', { timeout_ms = 400 })
 	app:click('role:menuitem "Inspect Page"')
-	-- (It blinks, the menu closes, then it runs: real time.)
 	expect(eventually(app, function(): boolean
 		return string.find(calls(app), "devtools", 1, true) ~= nil
 	end, 3000)).to_be(true)
 	app:wait('"nothing"', { timeout_ms = 300 })
-	-- Inspecting off: no such item. Zoom keeps the menu open.
 	app:set_state("browser_inspectable", false)
 	app:click('role:button "More"')
 	expect(app:wait('role:menuitem "Zoom In"', { timeout_ms = 3000 })).to_be(true)
@@ -367,8 +347,6 @@ test("browser tab: a file the page can't show says so, and opens in the default 
 	expect(calls(app)).to_contain("external:https://example.com/archive.zip")
 end)
 
--- Suggestions ----------------------------------------------------------------
-
 local FIELD = 'role:combobox "Address"'
 
 local function seeded(): any
@@ -386,7 +364,6 @@ local function seeded(): any
 	return app
 end
 
--- The rows the list shows, in order, by what each is called.
 local function rows(app: any): { string }
 	local out = {}
 	for name in app:tree():gmatch('option "([^"]+)"') do
@@ -399,9 +376,6 @@ local function field(app: any): string
 	return app:text(FIELD) or ""
 end
 
--- Typed into the field (what it held replaced: it selects all as it takes
--- the keyboard). The test host inserts text, not key by key, so Backspace's
--- own editing is checked in a real window (zgx inspect), not here.
 local function keys(app: any, text: string)
 	app:click("#outside")
 	app:type(FIELD, text)
@@ -410,20 +384,16 @@ end
 
 test("suggestions: the field finishes the site you visit, the list under it ranked", function()
 	local app = seeded()
-	-- Taking the keyboard opens nothing.
 	app:click("#outside")
 	app:click(FIELD)
 	app:frames(10)
 	expect(#rows(app)).to_be(0)
 	keys(app, "rea")
-	-- The site finished in the field, the rest selected (typing on replaces it).
 	expect(field(app)).to_be("react.dev")
 	local list = rows(app)
 	expect(list[1]).to_be("react.dev")
-	-- Then the pages, the ones whose address starts with it first.
 	expect(list[2]).to_be("useEffect – React")
 	expect(table.find(list, "WebKit | Apple Developer")).to_be_nil()
-	-- Enter: the site.
 	app:key("Enter")
 	app:frames(10)
 	expect(calls(app)).to_contain("load:https://react.dev/")
@@ -438,7 +408,6 @@ test("suggestions: ↓ fills the field with the row lit; Escape puts back what w
 	app:key("ArrowDown")
 	app:frames(5)
 	expect(field(app)).to_be("github.com/zeronsh/zeron/pull/1187")
-	-- ↑ back to the first: the site finished again.
 	app:key("ArrowUp")
 	app:frames(5)
 	expect(field(app)).to_be("github.com")
@@ -446,7 +415,6 @@ test("suggestions: ↓ fills the field with the row lit; Escape puts back what w
 	app:frames(5)
 	expect(field(app)).to_be("git")
 	expect(#rows(app)).to_be(0)
-	-- Escape again: the field's own, the page's address back.
 	app:key("Escape")
 	app:frames(5)
 	expect(field(app)).to_be("")

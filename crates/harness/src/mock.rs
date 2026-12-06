@@ -1,5 +1,3 @@
-//! Mock harness for engine/UI tests: replays a scripted event sequence.
-
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
@@ -200,10 +198,6 @@ fn longthread_count(prompt: &str) -> Option<usize> {
     Some(count.clamp(1, 20_000))
 }
 
-/// The `/longthread` reply: ademark's A11 thread (bench/replay's
-/// `long-2000`), `count` steps each a short text (one in five with a code
-/// block) and a call reading one small file, the last text holding
-/// `LONGTHREAD-END`. Streamed unpaced, as the replay is.
 fn longthread_events(count: usize) -> Vec<AgentEvent> {
     let mut events = Vec::with_capacity(count * 3 + 2);
     for n in 1..=count {
@@ -250,7 +244,6 @@ fn longthread_events(count: usize) -> Vec<AgentEvent> {
     events
 }
 
-/// The seconds a `/stream [SECONDS]` prompt asks for (180 when bare).
 fn stream_seconds(prompt: &str) -> Option<u64> {
     let rest = prompt.trim().strip_prefix("/stream")?;
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
@@ -260,15 +253,9 @@ fn stream_seconds(prompt: &str) -> Option<u64> {
     Some(seconds.clamp(1, 3600))
 }
 
-/// How often a `/stream` reply's chunks come, and how many characters each
-/// holds: ademark's A7 replay, 80 tokens a second in 50 ms chunks (four
-/// tokens of about four characters).
 const STREAM_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 const STREAM_CHARS: usize = 16;
 
-/// The `/stream` reply's text: ademark's A7 stream (bench/replay's
-/// `stream-1`), one reply of text, code blocks and a diff block, as long as
-/// `seconds` of chunks at its pace.
 fn stream_text(seconds: u64) -> String {
     let want = seconds as usize * (1000 / STREAM_EVERY.as_millis() as usize) * STREAM_CHARS;
     let mut text = String::with_capacity(want + 512);
@@ -303,8 +290,6 @@ fn stream_text(seconds: u64) -> String {
     text
 }
 
-/// The `/stream` reply, paced: `STREAM_CHARS` characters every
-/// `STREAM_EVERY`, then the end of the turn.
 fn stream_events(seconds: u64) -> BoxStream<'static, Result<AgentEvent, HarnessError>> {
     let chars: Vec<char> = stream_text(seconds).chars().collect();
     let chunks: Vec<String> = chars
@@ -327,7 +312,6 @@ fn stream_events(seconds: u64) -> BoxStream<'static, Result<AgentEvent, HarnessE
         .boxed()
 }
 
-/// The message a `/error <message>` prompt fails the run with.
 fn scripted_error(prompt: &str) -> Option<&str> {
     let message = prompt.trim().strip_prefix("/error ")?.trim();
     (!message.is_empty()).then_some(message)
@@ -400,13 +384,9 @@ impl Harness for MockHarness {
     fn steering_mode(&self) -> SteeringMode {
         SteeringMode::StepBoundary
     }
-    /// Only the long-tool runtime (`ZERON_MOCK_LONG_TOOL`) stops a turn in
-    /// place, as Claude's and Codex's do.
     fn stops_turn_in_place(&self) -> bool {
         long_tool_mode()
     }
-    /// (`ZERON_MOCK_STEER_WAITS=1`: a steer waits for the command instead,
-    /// as every steer did before, for timing one against the other.)
     fn steer_stops_tool(&self) -> bool {
         long_tool_mode()
             && !std::env::var("ZERON_MOCK_STEER_WAITS")
@@ -462,8 +442,6 @@ impl Harness for MockHarness {
                 reasoning_levels: vec![ReasoningLevel::Medium],
                 options: vec![],
             },
-            // Claude-mirroring demo model: lets scripted runs carry the same
-            // chip labels ("Fable 5 · High") as a real Claude session.
             Model {
                 default: false,
                 id: "mock-fable-5".into(),
@@ -570,11 +548,6 @@ impl MockHarness {
         // observable. Unset (the default, and in tests) streams instantly.
         let delay = mock_delay();
 
-        // Dev/testing knob: `ZERON_MOCK_QUESTION=1` swaps in a run that asks
-        // the user questions mid-stream via `controls.request_input` (the
-        // engine mints the request id, emits `InputRequested`, and resolves it
-        // from the `RespondInput` doc command) — the only data-side way to put
-        // the QuestionPanel on screen.
         let question_mode = std::env::var("ZERON_MOCK_QUESTION")
             .ok()
             .is_some_and(|v| !v.is_empty() && v != "0");
@@ -627,9 +600,6 @@ impl MockHarness {
             return Ok(stream.boxed());
         }
 
-        // Plan mode proposes and changes nothing; a mode short of full access
-        // asks before the script's command, the way a real agent's approval
-        // reaches the person.
         if request.plan || !request.access.is_full_access() {
             let request_input = controls.request_input;
             let plan = request.plan;
@@ -684,11 +654,6 @@ impl MockHarness {
             return Ok(stream.boxed());
         }
 
-        // Dev/testing knob: `ZERON_MOCK_BACKGROUND=1` starts three background
-        // processes that outlive the turn — the only data-side way to fill the
-        // background tray. The runtime parks like a real agent's: the
-        // processes print output, a host stop ends one, later messages are
-        // answered in place, and a teardown takes them all.
         if std::env::var("ZERON_MOCK_BACKGROUND")
             .ok()
             .is_some_and(|v| !v.is_empty() && v != "0")
@@ -696,8 +661,6 @@ impl MockHarness {
             return Ok(background_run(controls, delay));
         }
 
-        // Dev/testing knob: `ZERON_MOCK_LONG_TOOL=1` is a runtime with real
-        // processes, for timing steers against a blocking command.
         if long_tool_mode() {
             return Ok(long_tool_run(
                 request.prompt.clone(),
@@ -714,9 +677,6 @@ impl MockHarness {
             let events = longthread_events(count).into_iter().map(Ok);
             return Ok(futures::stream::iter(events).boxed());
         }
-        // `/stream [SECONDS]`: ademark's A7 stream, one reply of text, code
-        // and a diff at 80 tokens a second in 50 ms chunks, for SECONDS (180
-        // when bare), for what a window spends while agents stream.
         if let Some(seconds) = stream_seconds(&request.prompt) {
             return Ok(stream_events(seconds));
         }
@@ -743,16 +703,9 @@ impl MockHarness {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(1)
             .max(1);
-        // Dev/testing knob: `ZERON_MOCK_ERROR=1` appends a scripted error
-        // before the terminal Done — the only data-side way to put the
-        // transcript ErrorChip on screen with the mock harness.
         let mock_error = std::env::var("ZERON_MOCK_ERROR")
             .ok()
             .is_some_and(|v| !v.is_empty() && v != "0");
-        // Dev/testing knob: `ZERON_MOCK_TABLE=1` appends scripted GFM tables
-        // before the terminal Done — a plain 3-column grid plus a wide/uneven
-        // one (long prose cell beside short cells, mixed alignment) for
-        // table-styling checks against the reference app.
         let mock_table = std::env::var("ZERON_MOCK_TABLE")
             .ok()
             .is_some_and(|v| !v.is_empty() && v != "0");
@@ -836,10 +789,6 @@ impl MockHarness {
                 | Sync | Session-room fan-out | 18ms |\n\n"
                 .into(),
         });
-        // Dev/testing knob: `ZERON_MOCK_MEND=1` appends a link/list-heavy
-        // passage — bold-led list items, inline links, emphasis, strikethrough
-        // — the shapes whose half-streamed markers the display mend
-        // (crates/ui markdown/mend.rs) must hold steady while streaming.
         let mock_mend = std::env::var("ZERON_MOCK_MEND")
             .ok()
             .is_some_and(|v| !v.is_empty() && v != "0");
@@ -855,10 +804,6 @@ impl MockHarness {
             )
             .into(),
         });
-        // Dev/testing knob: `ZERON_MOCK_THINKING=1` appends a markdown-heavy
-        // reasoning stream plus a command — the thought-process chip inside a
-        // tool-group accordion, for checking that thinking renders styled
-        // (bold/lists/inline code) instead of literal `**` markers.
         let mock_thinking = std::env::var("ZERON_MOCK_THINKING")
             .ok()
             .is_some_and(|v| !v.is_empty() && v != "0");
@@ -1054,8 +999,6 @@ impl MockHarness {
                 };
                 let spawn = |id: &str, description: &str, prompt: &str| AgentEvent::ToolCall {
                     id: id.into(),
-                    // The claude-driver spawn shape: `Agent: {description}`
-                    // with the task in the input (names the chip AND the tab).
                     call: zeron_proto::ToolCall::Unknown {
                         name: format!("Agent: {description}"),
                         input: Some(serde_json::json!({
@@ -1093,8 +1036,6 @@ impl MockHarness {
                         "Verify the commit cadence",
                         "Measure the 120ms coalesced commit cadence under a scripted delta burst.",
                     ),
-                    // The spawn prompts seed each subagent's opening user
-                    // entry (like the claude driver's Task-prompt seeding).
                     tag(
                         "mock-sub-1",
                         AgentEvent::UserMessage {
@@ -1145,9 +1086,6 @@ impl MockHarness {
                     ),
                     resolve("mock-sub-1"),
                     tag("mock-sub-1", done.clone()),
-                    // A steer AFTER the subagent settled (claude's queued
-                    // SendMessage shape): resurrects the chip and reopens
-                    // the frozen transcript for the resumed segment.
                     tag(
                         "mock-sub-1",
                         AgentEvent::UserMessage {
@@ -1186,9 +1124,6 @@ impl MockHarness {
                             text: "Commits land on the 120ms cadence; no commit carried more than one burst.".into(),
                         },
                     ),
-                    // A parent→subagent steer: splits the transcript into a
-                    // user entry + fresh assistant segment (like the claude
-                    // driver's tagged user text blocks).
                     tag(
                         "mock-sub-2",
                         AgentEvent::UserMessage {
@@ -1234,9 +1169,6 @@ impl MockHarness {
             })
             .into_iter()
             .flatten();
-        // With the code knob, also exercise a MULTILINE Exec command — the
-        // round-9 chip breaker shape ("set -e\nfixture_in_original=0"): the
-        // Run chip must stay one 30px line.
         let code_tool_events = mock_code
             .then(|| {
                 [
@@ -1395,7 +1327,6 @@ impl MockHarness {
                 let mut events = vec![AgentEvent::TextDelta {
                     text: "\n### Todo check\n\nWorking through the checklist.\n\n".into(),
                 }];
-                // Steps 0..=8: the last write has every item completed.
                 for active in 0..=STEPS.len() {
                     events.push(AgentEvent::ToolCall {
                         id: "mock-todo".into(),
@@ -1458,12 +1389,6 @@ impl MockHarness {
                 })
                 .collect(),
         };
-        // Dev/testing knob: `ZERON_MOCK_SUBAGENT_DELAY_MS` paces TAGGED
-        // (subagent) events on their own clock — the parent turn settles at
-        // `ZERON_MOCK_DELAY_MS` speed while the background subagents stream
-        // on slowly, which is exactly the eager-done shape live tabs are
-        // observed under (and the only way a rig click can reliably land
-        // inside a subagent's streaming window).
         let sub_delay_ms = std::env::var("ZERON_MOCK_SUBAGENT_DELAY_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok());
@@ -1758,9 +1683,6 @@ const BACKGROUND_PROCESSES: [(&str, &str, &str, i64, &[&str]); 3] = [
     ),
 ];
 
-/// `ZERON_MOCK_BACKGROUND`: one turn that starts [`BACKGROUND_PROCESSES`],
-/// then a parked runtime that keeps them running (each prints its script
-/// once, a line per tick).
 fn background_run(
     controls: RunControls,
     delay: std::time::Duration,
@@ -1824,8 +1746,6 @@ fn background_run(
         });
         let _ = tx.send(done());
 
-        // Parked: the processes print, stop when asked, and the runtime
-        // answers whatever comes next.
         let mut printed: Vec<usize> = BACKGROUND_PROCESSES
             .iter()
             .map(|(.., lines)| lines.len() / 2)
@@ -1884,9 +1804,6 @@ fn background_run(
     .boxed()
 }
 
-/// What the long-tool runtime answers a prompt: its words, and the files it
-/// came with as attachments (the images among them by name), so a test can
-/// see what reached the agent as an attachment and not only as text.
 fn heard(words: &str, attached: &[String]) -> String {
     if attached.is_empty() {
         return format!("Heard: {words}\n\n");
@@ -1912,7 +1829,6 @@ fn heard(words: &str, attached: &[String]) -> String {
     )
 }
 
-/// `ZERON_MOCK_LONG_TOOL=1` (Unix: it runs `sleep`).
 fn long_tool_mode() -> bool {
     cfg!(unix)
         && std::env::var("ZERON_MOCK_LONG_TOOL")
@@ -1950,7 +1866,6 @@ fn long_tool_run(
         .ok()
         .is_some_and(|v| !v.is_empty() && v != "0");
     let pid_dir = std::env::var_os("ZERON_MOCK_PID_DIR").map(std::path::PathBuf::from);
-    // (Named for the runtime's first prompt, so runtimes don't share files.)
     let slug: String = first
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -1975,7 +1890,6 @@ fn long_tool_run(
         let mut prompt = Some((first, first_attachments));
         let mut first_turn = true;
         'turns: loop {
-            // Parked between turns: the next prompt comes by the mailbox.
             let (words, attached) = match prompt.take() {
                 Some(next) => next,
                 None => {
@@ -2053,7 +1967,6 @@ fn long_tool_run(
                 continue;
             };
             note_pid("fg.pid", child.id());
-            // Steers that come while the command runs wait for it.
             let mut held: Vec<(String, Vec<String>)> = Vec::new();
             let stopped = loop {
                 tokio::select! {
@@ -2089,8 +2002,6 @@ fn long_tool_run(
                 exit_code: (!stopped).then_some(0),
             });
             if stopped {
-                // Steers the stopped turn held are cancelled with it, as
-                // Claude's `cancel_queued` does.
                 let _ = tx.send(done(DoneStatus::Interrupted));
                 continue;
             }
@@ -2200,7 +2111,6 @@ mod tests {
         assert_eq!(stream_seconds(" /stream 30 "), Some(30));
         assert_eq!(stream_seconds("/streams"), None);
         let text = stream_text(10);
-        // 10 s of 16-character chunks every 50 ms, and a paragraph more.
         assert!((3200..3800).contains(&text.len()), "{}", text.len());
         assert!(text.contains("```ts") && text.contains("```diff"));
     }

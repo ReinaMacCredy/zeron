@@ -1,12 +1,4 @@
 --!strict
--- The panel home's branch row, Git's part of it: what the branch adds over
--- its base, `+N −M`, at the row's end (core's `slot:zeron.panel.branch`,
--- which provides `panel_branch`: { session, device, cwd, branch }). A
--- click opens the Changes tab at the Branch scope. Asked of the service on
--- the session's device (`branch_totals`) as the home shows the session, and
--- again as its folder, branch or work moves (a turn ending). Nothing to say
--- (no base, nothing added), or the device not answering: nothing shows,
--- and the row keeps its branch's name alone, as it does with Git off.
 
 local PanelHome = require("@ds/panel_home")
 local Tooltip = require("@ds/tooltip")
@@ -62,7 +54,6 @@ return function(zeron: any, Repo: any)
 				heard:set(now)
 				asking:set(false)
 			end, function(err: any)
-				-- (Not known: the row keeps its branch alone.)
 				print(`git: branch totals: {err}`)
 				if asked == key then
 					local was = heard:peek()[slot]
@@ -110,7 +101,6 @@ return function(zeron: any, Repo: any)
 			px = "$space.1",
 			gap = "$space.1",
 			items = "center",
-			-- (6 in from the row's edge, top and bottom.)
 			rounded = PanelHome.inner(6),
 			hover = { bg = "$hover" },
 			focus = control.ring,

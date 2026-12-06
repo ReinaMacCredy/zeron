@@ -26,7 +26,6 @@ use super::seams::{ChatRef, Chats, brand_icon, model_label, route_badge, route_d
 use super::strip::{blob_link, chat_link, limit_link, linked, skill_link};
 use super::style::{Family, Weight, baseline};
 
-/// Desktop → phone scale (12pt tool text → 13.5pt).
 const T: f32 = 1.125;
 const HEADER_H: f32 = 26.0;
 const TOP_PAD: f32 = 2.0;
@@ -57,7 +56,6 @@ pub(crate) struct ToolLine {
     pub icon: String,
     pub label: PText,
     pub detail: Option<PText>,
-    /// File calls show a badge: (file-icon asset, basename).
     pub badge: Option<(String, PText)>,
     /// A file change's `+N −M` after the badge.
     pub stats: Option<(PText, PText)>,
@@ -94,16 +92,12 @@ pub(crate) struct ToolGroup {
     pub summary: PText,
     pub lines: Vec<ToolLine>,
     pub expanded: bool,
-    /// Auto-open live tail (drives the title shimmer).
     pub live: bool,
-    /// Subagent spawns: bordered cards, no header, no rail.
     pub agents: bool,
 }
 
 pub(crate) enum DetailBlock {
-    /// Mono lines (invocation / output), single-line each, scrolling sideways.
     Lines { lines: Vec<PText>, more: Option<PText> },
-    /// Thought markdown flattened to styled lines, wrapped at width.
     Thought(Arc<ThoughtBody>),
     Stats(Vec<StatRow>),
     Diff { rows: Vec<DiffRowP>, notice: Option<PText>, digits: usize },
@@ -233,7 +227,6 @@ fn wrap_cols(line: &str, cols: usize) -> Vec<String> {
     line.chars().collect::<Vec<_>>().chunks(cols).map(|c| c.iter().collect()).collect()
 }
 
-/// The full invocation the header truncates (desktop `call_block`).
 fn call_text(call: &ToolCall) -> String {
     match call {
         ToolCall::Exec { command } => command.clone(),
@@ -274,7 +267,6 @@ struct Styles {
     label: super::style::Resolved,
     mono: super::style::Resolved,
     mono_small: super::style::Resolved,
-    /// Detail type size in points (pre-text-scale), for thought run faces.
     size: f32,
     lh: f32,
     out_lh: f32,
@@ -310,8 +302,6 @@ fn capped_lines(ctx: &mut Ctx, st: &Styles, text: &str, wrap: Option<usize>, max
 
 fn diff_block(ctx: &mut Ctx, st: &Styles, diff: &zeron_proto::ToolDiff) -> Option<DetailBlock> {
     let old = diff.old_text.as_deref().unwrap_or("");
-    // Bounded: a huge rewrite falls back to a coarser diff instead of
-    // stalling the layout worker (the transcript would stop updating).
     let text_diff = similar::TextDiff::configure()
         .timeout(std::time::Duration::from_millis(100))
         .diff_lines(old, &diff.new_text);
@@ -440,7 +430,6 @@ fn thought_lines(tree: &BlockTree, cap: Option<usize>) -> (Vec<Vec<InlineRun>>, 
     let mut out: Vec<Vec<InlineRun>> = Vec::new();
     for top in &tree.blocks {
         if !out.is_empty() {
-            // One blank separator line between top-level blocks.
             out.push(Vec::new());
         }
         thought_block_lines(&top.block, 0, &mut out);
@@ -460,13 +449,8 @@ fn thought_lines(tree: &BlockTree, cap: Option<usize>) -> (Vec<Vec<InlineRun>>, 
     (out, more)
 }
 
-/// Text budget for a thought's visible lines: [`MAX_LINES`] wrapped lines of
-/// real text hold well under this even at the widest iPad column, so the clip
-/// only drops text that's past the fade anyway.
 const THOUGHT_BYTES: usize = MAX_LINES * 512;
 
-/// Keep at most `budget` bytes of run text (cut at a char boundary); `true`
-/// when anything was dropped.
 fn clip_bytes(lines: &mut Vec<Vec<InlineRun>>, budget: usize) -> bool {
     let mut left = budget;
     for li in 0..lines.len() {
@@ -489,13 +473,10 @@ fn clip_bytes(lines: &mut Vec<Vec<InlineRun>>, budget: usize) -> bool {
     false
 }
 
-/// The indent run every line opens with; list/quote handlers rewrite it to
-/// plant markers/bars, so it exists even at zero indent.
 fn indent_run(indent: usize) -> Vec<InlineRun> {
     vec![InlineRun { text: " ".repeat(indent), style: InlineStyle::default() }]
 }
 
-/// Append text to a line, merging into the tail run when styles match.
 fn push_styled(line: &mut Vec<InlineRun>, text: &str, style: &InlineStyle) {
     if text.is_empty() {
         return;
@@ -506,15 +487,12 @@ fn push_styled(line: &mut Vec<InlineRun>, text: &str, style: &InlineStyle) {
     }
 }
 
-/// Close a line: the indent run in front (see [`indent_run`]).
 fn finish_line(indent: usize, mut line: Vec<InlineRun>) -> Vec<InlineRun> {
     let mut full = indent_run(indent);
     full.append(&mut line);
     full
 }
 
-/// One segment (between hard `\n`s) into an output line; whitespace-only
-/// segments are dropped, exactly as desktop's token wrap drops them.
 fn flush_segment(indent: usize, line: &mut Vec<InlineRun>, out: &mut Vec<Vec<InlineRun>>) {
     if line.iter().any(|r| !r.text.trim().is_empty()) {
         out.push(finish_line(indent, std::mem::take(line)));
@@ -523,7 +501,6 @@ fn flush_segment(indent: usize, line: &mut Vec<InlineRun>, out: &mut Vec<Vec<Inl
     }
 }
 
-/// Runs into logical lines: hard `\n`s break, wrapping is the engine's.
 fn push_runs(runs: &[InlineRun], indent: usize, out: &mut Vec<Vec<InlineRun>>) {
     let mut line: Vec<InlineRun> = Vec::new();
     for run in runs {
@@ -539,12 +516,10 @@ fn push_runs(runs: &[InlineRun], indent: usize, out: &mut Vec<Vec<InlineRun>>) {
     flush_segment(indent, &mut line, out);
 }
 
-/// One markdown block into thought detail lines, `indent` spaces deep.
 fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun>>) {
     match block {
         Block::Paragraph { runs } => push_runs(runs, indent, out),
         Block::Heading { runs, .. } => {
-            // Headings keep the detail's single type size — bold is the cue.
             let bold: Vec<InlineRun> = runs
                 .iter()
                 .map(|r| {
@@ -555,7 +530,6 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 .collect();
             push_runs(&bold, indent, out);
         }
-        // Thoughts stay source text: display math reads like a code block.
         Block::CodeBlock { code, .. } | Block::Math { tex: code } => {
             let style = InlineStyle { code: true, ..InlineStyle::default() };
             for line in code.lines() {
@@ -567,7 +541,6 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
             }
         }
         Block::List { ordered_start, items } => {
-            // Tight rendering: no blank lines inside a list.
             for (ix, item) in items.iter().enumerate() {
                 let marker = match ordered_start {
                     Some(start) => format!("{}. ", start + ix as u64),
@@ -579,10 +552,8 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                     thought_block_lines(child, inner, out);
                 }
                 if out.len() == mark {
-                    // An empty item still shows its marker.
                     out.push(indent_run(inner));
                 }
-                // The item's first line trades its indent spaces for the marker.
                 if let Some(first) = out[mark].first_mut() {
                     first.text = format!("{}{marker}", " ".repeat(indent));
                 }
@@ -596,8 +567,6 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
                 }
                 thought_block_lines(child, indent + 2, out);
             }
-            // Trade the two quote-indent spaces for the bar on every quoted
-            // line — nested list markers sit after their own deeper indent.
             for line in &mut out[mark..] {
                 if let Some(first) = line.first_mut()
                     && first.text.len() >= indent + 2
@@ -607,8 +576,6 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
             }
         }
         Block::Table { header, rows, .. } => {
-            // A thought is a record, not a layout surface: cells joined with
-            // a dot separator, header bold — no column machinery.
             let join = |cells: &[Vec<InlineRun>], bold: bool| -> Vec<InlineRun> {
                 let mut line: Vec<InlineRun> = Vec::new();
                 for (ix, cell) in cells.iter().enumerate() {
@@ -636,23 +603,13 @@ fn thought_block_lines(block: &Block, indent: usize, out: &mut Vec<Vec<InlineRun
     }
 }
 
-/// One flattened thought line, split at its slot-0 run: the gutter (indent,
-/// list marker, quote bars) and the body the text engine wraps beside it. A
-/// wrapped body hangs under its own first word and keeps its quote bars —
-/// what desktop's re-indented char wrap draws.
 pub(crate) struct ThoughtLine {
-    /// Gutter width: the body's x offset on every visual line.
     indent: f32,
-    /// The gutter on the first visual line (None when it's only spaces).
     gutter: Option<PText>,
-    /// Quote bars repeated on wrapped continuation lines.
     bars: Option<PText>,
-    /// None for a blank line (still one line box).
     body: Option<PText>,
 }
 
-/// A thought's prepared detail: at most [`MAX_LINES`] logical lines (only
-/// those can show); `more` = content past them.
 pub(crate) struct ThoughtBody {
     lines: Vec<ThoughtLine>,
     more: bool,
@@ -660,14 +617,9 @@ pub(crate) struct ThoughtBody {
     lh: f32,
 }
 
-/// One reasoning part's parse and prepared detail. The parse is incremental
-/// like text parts' (the mended display tree while the part is the streaming
-/// tail, the canonical tree once settled); the prepared body is reused while
-/// its visible lines are unchanged.
 #[derive(Default)]
 pub(crate) struct ThoughtState {
     parser: IncrementalParser,
-    /// (len, hash, live) of the last source fed to the parser.
     source: Option<(usize, u64, bool)>,
     lines: Vec<Vec<InlineRun>>,
     body: Option<Arc<ThoughtBody>>,
@@ -688,7 +640,6 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
             prepared.push(ThoughtLine { indent: 0.0, gutter: None, bars: None, body: None });
             continue;
         };
-        // `Pre`: the gutter's trailing spaces are content, so they count.
         let gutter = (!head.text.is_empty()).then(|| prepare_plain(ctx, &head.text, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Pre));
         let indent = gutter.as_ref().map_or(0.0, |g| g.p.max_content_width());
         let gutter = gutter.filter(|_| !head.text.trim().is_empty());
@@ -708,7 +659,6 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
                 continue;
             }
             let s = &run.style;
-            // Inline math, too, shows its source: `$…$` in the code face.
             let style = if s.code || s.math {
                 if s.italic { mono_italic } else { st.mono }
             } else if s.bold {
@@ -747,8 +697,6 @@ fn prepare_thought(ctx: &mut Ctx, st: &Styles, lines: &[Vec<InlineRun>], more: b
                 chip: false,
             });
         }
-        // Code lines are verbatim (indentation, aligned spaces); prose
-        // collapses whitespace like the transcript's markdown does.
         let verbatim = runs.iter().all(|r| r.style.code);
         let p = zeron_text::prepare(
             &ctx.typo.book,
@@ -822,15 +770,12 @@ fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuil
         row += n;
     }
     if cut {
-        // Drop the overflow of a wrapped line straddling the cap.
         let limit = by + shown as f32 * t.lh;
         let kept: Vec<_> = o.runs.drain(runs_before..).filter(|r| r.baseline < limit).collect();
         o.runs.extend(kept);
         o.fade(bx, limit - t.lh, bw, t.lh, FadeEdge::Bottom);
     }
 }
-
-// MARK: - Building
 
 impl RowBuilder {
     fn full_result(&self, ctx: &mut Ctx, st: &Styles, part: &MessagePart) -> (Option<DetailBlock>, Option<DetailBlock>) {
@@ -978,7 +923,7 @@ impl RowBuilder {
             } else if self.collapsed.contains(&key) {
                 false
             } else {
-                live // Auto-open while it's the live tail, like desktop.
+                live
             };
         let size = 12.0 * T;
         let st = Styles {
@@ -1023,9 +968,6 @@ impl RowBuilder {
                             }
                         };
                         let agent_title = detail.clone();
-                        // Subagent lifecycle is distinct from `resolved`: under
-                        // eager-done the spawn call resolves while the subagent
-                        // still runs (desktop transcript.rs `running`/`failed`).
                         let (running, is_error) = if agents {
                             let spawned = subagent_ref.is_some();
                             (
@@ -1107,16 +1049,9 @@ impl RowBuilder {
                         });
                     }
                     MessagePart::Reasoning { text, .. } => {
-                        // A streaming thought opens by default (desktop). Live
-                        // only while it is the tail of a streaming reply:
-                        // once anything follows, the thought is finished even
-                        // though the entry still streams.
                         let tail = live && i == last;
                         let open = self.detail_open.get(&dkey).copied().unwrap_or(tail);
                         let body = if open && !text.trim().is_empty() {
-                            // Same parse wiring as text parts: incremental while
-                            // streaming, inline markers mended for display, the
-                            // canonical tree once settled.
                             vec![DetailBlock::Thought(self.thought_body(ctx, &st, &format!("{entry_id}#{}", part.id()), text, tail))]
                         } else {
                             Vec::new()
@@ -1346,8 +1281,6 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
     }
 }
 
-/// Inline detail under a row: blocks in the text column, each preceded by a
-/// (transparent) 1pt separator.
 fn place_body(line: &ToolLine, px: Px, bx: f32, by: f32, bw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
     if !line.open || line.body.is_empty() {
         return 0.0;

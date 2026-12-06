@@ -1,16 +1,4 @@
--- The main window's page, beside the sidebar: where the route is (a new
--- chat over its wallpaper, a session, settings), the window's one composer
--- over it, travelling between a new chat and a session (the chat page's),
--- and a session's files beside it (the files pane's), shown and hidden by
--- the title bar's toggle.
---
--- `Page { files = state, width = fn }`: `files` whether a session's files
--- show, `width` the window's (the wallpaper is laid at it, so it holds
--- still as the sidebar comes and goes).
---
--- The chat page and the files pane are other screens' (`@app/screens/chat`,
--- `@app/screens/files`), each loaded on its own: one that fails to load
--- shows what went wrong in its place, and the rest of the window works.
+-- The main window's page, beside the sidebar: where the route is (a new chat over its wallpaper, a session, settings), the window's one composer over it, travelli
 
 local ds = require("@ds")
 local motion = require("@ds/motion")
@@ -51,41 +39,21 @@ export type Props = {
 	width: () -> number,
 }
 
--- The title bar's height (Zeron's): the pages start under it, the
--- wallpaper runs under it to the window's top.
 local TITLE_H = 38
--- The top bar over the cards: a tab on the bar's line, the window's gap over
--- and under it.
 local TOP_BAR = 42
 local WINDOW_EDGE = 5
--- The window's gap before the sidebar's card, part of the sidebar's move
--- (screens/shell/sidebar `before`).
 local SIDEBAR_GAP = 5
--- The panel's Expand on the top bar (the bar's controls' size).
 local EXPAND = 24
--- What the title line's right end keeps for the bar's controls there. (The
--- line itself is the bar's: `ds.TitleBar.middle`.)
 local TITLE_RIGHT = 64
--- Of that room, what lies past the controls' row (ds/title_bar's ROW_PAD),
--- which `TitleBar.actions_right` gives as it is now.
 local TITLE_ROW_PAD = 10
--- How wide a session's files stand beside it: at least, and by default
--- (room for the tree beside a file, ds/files_pane's 288 + 360).
--- The panel's least (Zeron's surface host's: screens/shell/fit) and its
--- width until it's first split or dragged.
 local FILES_MIN, FILES_W = fit.RIGHT_PANE_MIN, 660
--- The page and its panel are cards set into the window under the
--- title bar, the window showing this much round and between them
--- (`zeron.inset.gap`, ds/tokens).
 local INSET = (ui.theme.get("zeron.inset.gap") :: number?) or 4
--- A split pane's ×: its size.
 local CLOSE = 22
 local SEAM_H = 20
 local CARD_LIFT = { y = 6, blur = 20, color = "#00000059" }
 -- Whether the panel's tabs show in groups (screens/panel sets it).
 -- How far up from a split pane's foot a click is on its composer.
 local COMPOSER_ROOM = 130
--- What the page wants beside the columns: its panes, each at its least.
 fit.page_holds(function(): number
 	return fit.floor_of(splits.across:get(), splits.GAP)
 end)
@@ -101,22 +69,16 @@ return function(props: Props): Node
 	local function in_session(): boolean
 		return route.chat:get().name == "session"
 	end
-	-- A plugin's page open: a page of its own, the chat's kept under it as
-	-- it was but not seen (its wallpaper, its view, the composer).
 	local function on_plugin(): boolean
 		return route.current:get().name == "plugin"
 	end
 
-	-- What the chat route shows, under the title bar: a new chat, or a
-	-- session (a page swap; another session is the same page, showing it,
-	-- in place).
 	local view = ui.presence(function(): string
 		if route.chat:get().name == "plugin" then
 			return "none"
 		end
 		return if in_session() then "session" else "home"
 	end, function(kind: string): Node
-		-- (A plugin's page is a route of its own: no chat under it.)
 		if kind == "none" then
 			return ui.div {}
 		end
@@ -141,14 +103,6 @@ return function(props: Props): Node
 		end)
 	end, { w_full = true, h_full = true, exit = motion.transition({ opacity = 0, duration = 110 }) })
 
-	-- Split chats (screens/shell/split): the chats of the split showing laid
-	-- out in the page, side by side and above one another, the window's gap
-	-- between them; with none, the one chat (or a new chat, a plugin's page)
-	-- fills it. The page's own card stands where the focused one is. (Each
-	-- placed by edges that are a share of the page plus points: resizing
-	-- the window or sliding the sidebar runs no script.)
-	-- The chats in the page now: the split's, else the one open (so a chat
-	-- dragged over it can split it); none off a session.
 	local members = ui.computed(function(): { string }
 		local list = splits.members:get()
 		if #list > 0 then
@@ -172,27 +126,18 @@ return function(props: Props): Node
 		local b = if id then splits.shown_frames:get()[id] else nil
 		return b or splits.WHOLE
 	end
-	-- Whether a pane's top meets the page's top at its left end or its
-	-- right (where the title bar's controls stand over it).
 	local function at_top_left(id: string?): boolean
 		return splits.top_left(box_of(id))
 	end
 	local function at_top_right(id: string?): boolean
 		return splits.top_right(box_of(id))
 	end
-	-- Whether the session's panel is open (known further down).
 	local panel_open: () -> boolean = function(): boolean
 		return false
 	end
-	-- What the panel takes beside the page's card, its gap included (known
-	-- further down): the wallpaper holds still as it opens and closes.
 	local panel_beside: () -> number = function(): number
 		return 0
 	end
-	-- Where a pane's × stands from its card's right: clear of the title
-	-- bar's panel toggle over the page's top right while the panel is shut
-	-- (10 in and 24 wide; past the window's own buttons and the divider
-	-- where they stand at the right: `TitleBar.actions_right`).
 	local function close_right(id: string?): number
 		return 8
 	end
@@ -225,9 +170,6 @@ return function(props: Props): Node
 	pane.hook = "shell.page"
 	pane.min_w = 0
 	pane.overflow = "hidden"
-	-- (Alone, all of the page. In a split, over the focused chat's pane, as
-	-- the panes are placed: a composer docked at its foot is at that pane's
-	-- foot from the first frame, a launch included.)
 	splits.place(pane, function(): any
 		return if grouped() then box_of(splits.focused:get()) else splits.WHOLE
 	end)
@@ -246,10 +188,6 @@ return function(props: Props): Node
 	pane.pointer_events = function(): any
 		return if paged() then "auto" else "none"
 	end
-	-- No `on_navigate`: a trackpad's swipe over the page scrolls and never
-	-- steps the history (that's the title bar's arrows, the mouse's buttons,
-	-- ⌘[ and ⌘]).
-	-- Whether it shows, for what stands over it (screens/shell/art).
 	ui.effect(function()
 		local on = home() and not on_plugin() and appearance.showing:get() ~= "none"
 		if art.showing:peek() ~= on then
@@ -260,25 +198,18 @@ return function(props: Props): Node
 		absolute = true,
 		left = 0,
 		right = 0,
-		-- (In a split, empty over the focused pane: the pointer goes to it.)
 		pointer_events = function(): any
 			return if paged() then "auto" else "none"
 		end,
 		top = 0,
 		bottom = 0,
-		-- (Under a plugin's page, kept and unseen: it comes back as it was.)
 		opacity = function(): number
 			return if on_plugin() then 0 else 1
 		end,
 		-- (In a split, the panes show the chats: the chat page isn't made.)
 		ui.show(paged, view),
 	})
-	-- (In a split, the chat page isn't made: the window still watches the
-	-- focused chat, for the composer and the focused pane's transcript.)
 	local chat_store = require("@app/screens/chat/store")
-	-- (The transcript at the window's composer's foot, whose "Jump to
-	-- latest" its pill pairs with: the chat page's, or the focused pane's.
-	-- Its lane is `split-<chat>`: the panes', below.)
 	ui.effect(function()
 		local key = if paged() then "page" else `lane.split-{splits.focused:get()}`
 		if chat_shared.at_foot:peek() ~= key then
@@ -355,10 +286,6 @@ return function(props: Props): Node
 	-- The one composer, over whatever shows (it hides itself on settings).
 	local chat_screen = boundary.load("@app/screens/chat")
 	if chat_screen and chat_screen.Composer then
-		-- (Not while a new chat has nowhere to work: its page asks for a
-		-- project instead, as Zeron's. The composer hides itself then: a
-		-- `ui.show` round it would be a box over the whole pane, taking the
-		-- pointer and the wheel from the page, as boundary's pass explains.)
 		table.insert(pane, boundary.screen(boundary.named("shell.boundary.screen.composer"), "@app/screens/chat", function(c): Node
 			return c.Composer()
 		end, { pass = true }))
@@ -420,31 +347,18 @@ return function(props: Props): Node
 		return if c then c.title else ""
 	end)
 	local inset = (ui.theme.get("space.4") :: number?) or 16
-	-- (Collapsed, past the bar's controls by as much as Zeron's title
-	-- stands past its last control's glyph.)
-	-- Where a pane's title starts in its card: past the title bar's
-	-- controls when they stand over it (the sidebar collapsed, the pane at
-	-- the inset's top left), else the page's inset.
-	-- (`full`, `tracked`: as ds.TitleBar's `controls_end`, the bar's
-	-- controls in full screen or out of it.)
 	local function title_left(id: string?, full: boolean?, tracked: boolean?): number
 		return inset
 	end
-	-- How far a title past the bar's controls moves with them as the window
-	-- goes in or out of full screen (macOS hides the traffic lights there).
 	local function full_screen_shift(id: string?, full: boolean?, tracked: boolean?): number
 		return title_left(id, full, tracked) - title_left(id, false, tracked)
 	end
-	-- (Kept by the title bar's `follow`: gliding with its controls as the
-	-- window goes in or out of full screen, eased as the sidebar's moves
-	-- otherwise, as its `left` is.)
 	local header_ref = ui.ref()
 	ds.TitleBar.follow(header_ref, {
 		x = function(full: boolean): number
 			return full_screen_shift(splits.focused:get(), full)
 		end,
 	}, motion.sidebar)
-	-- A chat being dragged: what follows the pointer.
 	local function head_preview(id: string?, card: any): Node
 		local el = if card then card:peek() else nil
 		local cw, ch = if el then el.width or 0 else 0, if el then el.height or 0 else 0
@@ -476,10 +390,6 @@ return function(props: Props): Node
 		card_props.rounded = "$radius.md"
 		return ui.row(card_props)
 	end
-	-- What a pane is dragged by: two rows of dots on the composer's fill, centred at
-	-- the pane's top, there while the pointer is near it and the pane has
-	-- somewhere to go (beside another, or into another tab). While dragged, only
-	-- the dragged pane's. (Unseen, not gone: hiding the source would end the drag.)
 	local function pane_grip(chat: () -> string?, near: () -> boolean, card: any): Node
 		local held = ui.use_state(false)
 		local function show(): boolean
@@ -538,7 +448,6 @@ return function(props: Props): Node
 			ui.column(face),
 		}
 	end
-	-- Whether a pointer moving over a pane is near enough its top for the grip.
 	local NEAR_TOP = 32
 	local function tracks_near(props: { [any]: any }, near: any)
 		local was_move = props.on_pointer_move
@@ -561,7 +470,6 @@ return function(props: Props): Node
 			end
 		end
 	end
-	-- A lone chat's grip: near its card's top.
 	local lone_near = ui.use_state(false)
 	tracks_near(pane, lone_near)
 	table.insert(pane, ui.show(function(): boolean
@@ -576,12 +484,8 @@ return function(props: Props): Node
 		pane,
 		ui.show(
 			function(): boolean
-				-- (Not over a plugin's page: it's a page of its own, not the chat.)
-				-- (In a split, each pane's head says its own.)
 				return has_chat:get() and not on_plugin() and not grouped()
 			end,
-			-- (`#session-header`: what plugins place on a session's head by,
-			-- the session under them; `#page-title`, its name.)
 			ui.row {
 				id = "session-header",
 				provide = {
@@ -593,20 +497,11 @@ return function(props: Props): Node
 				absolute = true,
 				top = 0,
 				h = Dock.head(),
-				-- (Collapsed, the bar's controls stand over the card's start:
-				-- past them, less the gap the card is set in by.)
-				-- (In a split, only the leftmost pane's is under them.)
-				-- (Out of full screen's place, eased as the sidebar comes and
-				-- goes; full screen's shift on top, gliding with the bar's
-				-- controls as the window goes in or out.)
 				ref = header_ref,
 				left = motion.tween(ui.computed(function(): number
 					return title_left(splits.focused:get(), false, true)
 				end), motion.sidebar),
 				x = full_screen_shift(splits.focused:peek(), ds.TitleBar.full_screen_now(), false),
-				-- (Clear of the bar's own controls at its right, and of the
-				-- window's buttons where they stand there; in a split, of its
-				-- pane's ×.)
 				right = function(): number
 					if grouped() then
 						return ui.raw(close_right(splits.focused:get()) + CLOSE + 6, "its pane's × at its right")
@@ -618,7 +513,6 @@ return function(props: Props): Node
 				pointer_events = "none",
 				ui.row {
 					id = "page-title",
-					-- (The session's tab on the top bar says its name.)
 					hidden = true,
 					ds.FadeText {
 						function(): string
@@ -637,8 +531,6 @@ return function(props: Props): Node
 	-- the tree's own width, so that as the tree goes to float over the file
 	-- the panel narrows by just that, and the file stays where it was.
 	local TREE = fit.TREE
-	-- The width it would take, its tree docked: as last split (opening, a
-	-- neighbour opening or closing) or dragged. Kept across launches.
 	local files_w = ui.persist("shell_files_width", FILES_W)
 	-- Whether a width was chosen (its edge dragged, or keyed): from then on
 	-- it opens at that width (closed and opened again, another chat's panel,
@@ -646,26 +538,13 @@ return function(props: Props): Node
 	-- opening splits, and it keeps to its share as the window is resized.
 	local chosen = ui.persist("shell_panel_width_chosen", false)
 	local from_x, from_w, resizing = 0, 0, false
-	-- Its edge being dragged: whether its tree was docked at the press (kept
-	-- until release: a drag across the line docks or floats it then, not as
-	-- it goes). Its content follows the edge as it moves, filling the panel.
-	-- (It used to keep its width from the press, which left it against the
-	-- left with room beside it as the panel widened.) nil while not dragged.
 	local drag_held = ui.use_state(nil :: { w: number }?)
-	-- The pointer over its edge (its hairline stronger, as the sidebar's).
 	local edge_over = ui.use_state(false)
-	-- Its edge's drag: a bounce past its least or most, added to its width.
 	local edge_drag = seam.drag()
-	-- Whether a step (opening, closing, expanding, a column beside it going
-	-- or coming) is under way: its edge is out of reach until it lands.
 	local stepping = ui.use_state(false)
-	-- (Open for this session, and the window has room for it: hidden for
-	-- room, it stays open, and comes back as the window widens.)
-	-- (A plugin's page has a panel of its own too: its plugin's tabs.)
 	local shown = ui.computed(function(): boolean
 		return props.files:get() and (in_session() or on_plugin() or home()) and fit.current:get().right
 	end)
-	-- Where the sidebar settles in the window's fit (its width, or none).
 	local function sidebar_settled(): number
 		local f = fit.current:get()
 		return if f.sidebar and not shell_view.collapsed:get() then f.sidebar_limit else 0
@@ -673,47 +552,21 @@ return function(props: Props): Node
 	local function tree_part(): number
 		return if fit.current:get().files then TREE else 0
 	end
-	-- The window `v` wide less its gaps round the cards beside a sidebar `sd`
-	-- wide (none: the window's edge before the page; one: its gap before
-	-- the sidebar's card and the gap between cards after it; then the gap
-	-- before the panel's card and the window's edge after it): what the
-	-- chat's card and the panel split 50/50. Zeron's columns had no gaps;
-	-- left in, they all came off the chat, its card 18 points short of the
-	-- panel at "half" each. (The leasts count them already: the chat's 300
-	-- and a split's floor are its column's, gaps and all, as Wing set them.)
 	local function less_gaps(v: number, sd: number): number
 		-- (Folded, our rail stands before the page: the gap between cards, as the row's `pl` has it.)
 		local before = if sd > 0 then SIDEBAR_GAP + INSET else INSET
 		return v - before - INSET - WINDOW_EDGE
 	end
-	-- (Expanded over the session (the panel's Expand): all of the page's
-	-- room, the chat's column narrowing to nothing.)
 	local row_ref = ui.ref()
 	local function expanded(): boolean
 		return shown:get() and shell_view.expanded:get()
 	end
-	-- A drag ends however it ends: its edge hidden (the panel closed or
-	-- expanded mid-drag) never hears its release, and a drag left on
-	-- would hold the panel's content and width where they were.
 	ui.effect(function()
 		if (not shown:get() or expanded()) and (resizing or drag_held:peek() ~= nil) then
 			resizing = false
 			drag_held:set(nil)
 		end
 	end)
-	-- Its part beside the tree as it stands. A window resize shares its
-	-- change between the chat and this equally, as Zeron's does, so a panel
-	-- at its share stays at half of the room (each keeping its least; a
-	-- column the fit hides or shows is shared out too). Its width dragged
-	-- since its toggle, it holds instead, moving only when it must:
-	-- narrowing, the chat gives up its room first, down to its least, and
-	-- then this; widening, while the chat is at its least, this takes the
-	-- room back first, up to what it would take, then the chat grows.
-	-- The tree's room inside `files_w`: a session's panel keeps it for its
-	-- tree (docked, or floating with the panel narrowed by it); a plugin's
-	-- page has no tree, so its panel is the whole width. (It took TREE off
-	-- there too, opening a tree's width narrower than a session's, often
-	-- under its least.)
 	local function reserve(): number
 		return if on_plugin() then 0 else TREE
 	end
@@ -726,18 +579,11 @@ return function(props: Props): Node
 		local vw, side, tree, pref, floor = fit.viewport:get(), sidebar_settled(), tree_part(), right_pref(), fit.page_floor:get()
 		local was = alloc
 		alloc = { vw = vw, side = side, tree = tree, pref = pref, floor = floor }
-		-- (Hidden (another chat with none, a new chat), its width holds as
-		-- it was: what it shows at again is worked out as it opens (`split`).
-		-- Followed while hidden, the fit took its tree away there, and the
-		-- least below pushed a width chosen narrow up to the least without
-		-- a tree, so a chat with its panel open arrived wide, then eased
-		-- back to its width.)
 		if vw <= 0 or not shown:get() then
 			return
 		end
 		local allowed = fit.panel_room(vw, side, tree, floor)
 		local r = right_w:peek()
-		-- (Its share of a window `v` wide beside a sidebar `sd` wide.)
 		local function share(v: number, sd: number): number
 			return fit.content_split(math.max(less_gaps(v, sd) - sd - reserve(), 0), floor)
 		end
@@ -745,9 +591,6 @@ return function(props: Props): Node
 			-- Split or dragged: what it would take, as far as there's room.
 			r = math.min(pref, allowed)
 		elseif not chosen:peek() and floor <= fit.CHAT_PANEL_MIN and floor == was.floor and vw ~= was.vw then
-			-- At its share: the change shared out, at once (the window's edge is
-			-- under the hand). What it would take moves with it, so a sidebar
-			-- coming or going gives it back what it gave.
 			local by = share(vw, side) - share(was.vw, was.side)
 			r = math.min(r + by, allowed)
 			local moved_pref = math.max(pref + by, 0)
@@ -756,15 +599,10 @@ return function(props: Props): Node
 				files_w:set(reserve() + moved_pref)
 			end
 		elseif r > allowed then
-			-- No room left for the chat's least: it gives way. (Beside a split, as
-			-- below: all the window's narrowing, the panes keeping theirs.)
 			r = if floor > fit.CHAT_PANEL_MIN and vw < was.vw
 				then math.max(math.min(allowed, r - (was.vw - vw)), fit.RIGHT_PANE_MIN - tree)
 				else allowed
 		elseif floor > fit.CHAT_PANEL_MIN then
-			-- A split's panes keep their size: the panel never grows by
-			-- itself, all new room is theirs, and it gives up its own first:
-			-- as the window narrows, and as a pane comes beside it.
 			local least = fit.RIGHT_PANE_MIN - tree
 			if floor > was.floor then
 				r = least
@@ -772,31 +610,19 @@ return function(props: Props): Node
 				r = math.max(r - (was.vw - vw), least)
 			end
 		elseif vw > was.vw and r < pref then
-			-- Widening while it gave way: back first, the chat at its least.
 			local was_allowed = fit.panel_room(was.vw, was.side, was.tree, was.floor)
 			if r >= was_allowed - 0.5 then
 				r = math.min(pref, allowed)
 			end
 		elseif (side < was.side or floor < was.floor) and r < pref then
-			-- The sidebar gone that it gave way to, or a pane: back to its own
-			-- width, as far as there's room. (Not its tree floating: the file
-			-- holds.)
 			r = math.min(pref, allowed)
 		end
-		-- Never under the panel's least as it shows: a width dragged narrow
-		-- beside a docked tree (the tree floating over the file) was left
-		-- as it was when the fit then took the tree away for room, so the
-		-- panel stood a tree's width under its least.
 		r = math.max(r, math.min(fit.RIGHT_PANE_MIN - tree, allowed))
 		r = math.max(r, 0)
 		if r ~= right_w:peek() then
 			right_w:set(r)
 		end
 	end)
-	-- Its share, as Zeron's: its tree's allowance and half of what the
-	-- sidebar and the tree leave the chat and it. Beside a split, its least:
-	-- the room is the panes'. (Dragged wider there, it stays so until it
-	-- closes; the width chosen is kept for a chat alone.)
 	local function resplit()
 		local vw = fit.viewport:peek()
 		if vw <= 0 then
@@ -830,8 +656,6 @@ return function(props: Props): Node
 			if fit.page_floor:peek() > fit.CHAT_PANEL_MIN or not chosen:peek() then
 				resplit()
 			else
-				-- (The width chosen, as far as there's room: not what it had
-				-- given way to before it closed.)
 				local allowed = fit.panel_room(vw, side, tree_part(), fit.page_floor:peek())
 				local r = math.max(math.min(math.max(right_pref(), fit.RIGHT_PANE_MIN - tree_part()), allowed), 0)
 				if r ~= right_w:peek() then
@@ -840,9 +664,6 @@ return function(props: Props): Node
 			end
 		end
 	end)
-	-- The sidebar's edge double-clicked (its width put back): the chat and
-	-- this split again, the width chosen forgotten, as Zeron's
-	-- `reset_panel_widths` (a seam's reset restores the whole layout).
 	local resets = shell_view.seam_reset:peek()
 	ui.effect(function()
 		local n = shell_view.seam_reset:get()
@@ -858,9 +679,6 @@ return function(props: Props): Node
 		end
 		resplit()
 	end)
-	-- (Before what follows, so a panel arriving with the route lands where this puts it.)
-	-- The width it rests at, open; closing, the last it rested at (its
-	-- content keeps that as its edge clips it).
 	local held_rest: number? = nil
 	local rest_w = ui.computed(function(): number
 		if shown:get() then
@@ -871,13 +689,7 @@ return function(props: Props): Node
 		return held_rest or files_w:get()
 	end)
 	local function target(): number
-		-- (The page's room read only while expanded: otherwise the sidebar
-		-- moving would wake this every frame.)
 		if expanded() then
-			-- (The row's room inside its padding, the window round the cards:
-			-- the gap before the page's card and the window's edge at its
-			-- right, where the panel's card ends unexpanded too. The page's
-			-- card gone, there's no gap before the panel's.)
 			local before = if fit.current:get().sidebar then INSET else WINDOW_EDGE
 			local room: number = (row_ref.width or 0) - before - WINDOW_EDGE
 			if room > 0 then
@@ -899,35 +711,16 @@ return function(props: Props): Node
 	-- under the hand.) (The build's own, as the animation is.)
 	local goal = ui.use_state(open_w:peek())
 	local holding = ui.use_state(false)
-	-- (The width its content showed at as it began to close, and its
-	-- content's width as each frame laid it out: `inner_w`'s.)
 	local left_at: number? = nil
 	local showing_w = 0
-	-- What's in it (its tabs and what they show) and the page's own content
-	-- (held under the panel expanded over it: `page_hold`), for their drift
-	-- and fade as they come and go (ds/motion `content`).
 	local content_el: any = nil
 	local page_el: any = nil
-	-- The page's content width while the panel expands over it or gives it
-	-- back: it keeps the width it had (expanding) or takes the one it's
-	-- going to (coming back), clipped by its edge, never squeezed to nothing
-	-- or growing from it. nil: the page's own.
 	local page_hold = ui.use_state(nil :: number?)
-	-- (Its width as the panel expanded, with the window's and the panel's.)
 	local held_from: { w: number, vw: number, panel: number }? = nil
-	-- Its width is where it's going (`base`, which a window resize moves at
-	-- once) and, after a step (opened, closed, expanded, a column going or
-	-- coming beside it, a neighbour's share), what's left of that step
-	-- (`off`), easing to nothing on its own clock (Zeron's column motion,
-	-- ds/motion). So a step glides whatever the window does meanwhile, and
-	-- is over in its time; nothing lags the window's edge.
 	local base = open_w:peek()
 	local off = ui.use_state(0)
 	local easing: any = nil
 	local steps = 0
-	-- Whose panel shows (the session's, a plugin page's; none on a new
-	-- chat): another one is the route moving, not the person opening or
-	-- closing this one, and the panel lands at once, as it is there.
 	local function owner(peek: boolean): string
 		local c: any = if peek then route.chat:peek() else route.chat:get()
 		if c.name == "plugin" then
@@ -966,21 +759,13 @@ return function(props: Props): Node
 		local moved = now.owner ~= seen.owner
 		local was = seen
 		seen = now
-		-- What comes or goes with it stands still under its edge and only
-		-- fades a little (ds/motion `content`): its content as it opens or
-		-- closes, the page's as the panel expands over it. The route moving
-		-- shows each as it is there, at once.
 		if now.shown ~= was.shown and content_el then
 			anime.animate(content_el, motion.content(now.shown, moved))
 		end
 		if now.expanded ~= was.expanded then
 			if page_el then
-				-- (Given back from rest, where it stood hidden under the panel, it
-				-- comes from the floor, not from nothing.)
 				anime.animate(page_el, motion.content(not now.expanded, moved, not now.expanded and easing == nil))
 			end
-			-- (Measured before this step changes anything: the page's room now,
-			-- and the row it shares with the panel.)
 			local area = splits.area().w
 			if moved and not now.expanded then
 				page_hold:set(nil)
@@ -988,11 +773,8 @@ return function(props: Props): Node
 				page_hold:set(area)
 				held_from = { w = area, vw = now.vw, panel = base + off:peek() }
 			elseif held_from and held_from.vw == now.vw and held_from.panel == to then
-				-- (Back to where it was: the width it had.)
 				page_hold:set(held_from.w)
 			else
-				-- (The row less where the panel goes and the gap before it; none
-				-- while it stood expanded.)
 				local whole = area + base + off:peek()
 				page_hold:set(math.max(whole - to - (if to > 0 then INSET else 0), 0))
 			end
@@ -1001,8 +783,6 @@ return function(props: Props): Node
 			return
 		end
 		if moved then
-			-- Another session (or a new chat, a plugin's page): the panel as
-			-- it is there, at once: shown at its width or gone, no step.
 			if easing then
 				easing:cancel()
 				easing = nil
@@ -1011,7 +791,6 @@ return function(props: Props): Node
 			off:set(0)
 			base = to
 		elseif resizing then
-			-- Its edge dragged: under the pointer, no step left.
 			if easing then
 				easing:cancel()
 				easing = nil
@@ -1020,20 +799,13 @@ return function(props: Props): Node
 			off:set(0)
 			base = to
 		elseif flipped or not (resized or (now.expanded and not opened)) then
-			-- A step: from where it shows now, gliding to where it goes.
 			local showing = base + off:peek()
 			base = to
 			if easing then
 				easing:cancel()
 				easing = nil
 			end
-			-- (Opening or closing, what's in it holds still under its edge. Between
-			-- two open widths (expanding, collapsing), it follows its edge, as
-			-- Zeron's `panel_content_tween` eases it: laid out at the far width
-			-- from the first frame, a home centred in it jumped half the way at
-			-- once, and collapsing left the card empty beside it.)
 			if now.shown ~= was.shown then
-				-- (Closing, at the width it shows now: expanded, the wide one.)
 				left_at = if now.shown then nil else showing_w
 				holding:set(true)
 			elseif opened then
@@ -1049,7 +821,6 @@ return function(props: Props): Node
 				elseif now.expanded ~= was.expanded and now.shown and was.shown
 				then { value = 0, duration = motion.ms(zoom_ms(showing - to)), ease = ZOOM_EASE }
 				else motion.panel(0)
-			-- (By number: a callback holding its own clip would keep both for good.)
 			steps += 1
 			local this = steps
 			params.onComplete = function()
@@ -1057,13 +828,9 @@ return function(props: Props): Node
 					easing = nil
 					stepping:set(false)
 					holding:set(false)
-					-- (The page under the panel expanded: hidden, not left at the
-					-- fade's floor as a sliver of its edge.)
 					if page_el and shown:peek() and shell_view.expanded:peek() then
 						anime.animate(page_el, { opacity = 0, duration = 0 } :: any)
 					end
-					-- (The page given back: its own width again, the one it was
-					-- held at.)
 					if not (shown:peek() and shell_view.expanded:peek()) and page_hold:peek() ~= nil then
 						page_hold:set(nil)
 					end
@@ -1071,8 +838,6 @@ return function(props: Props): Node
 			end
 			easing = anime.animate(off, params)
 		else
-			-- The window resized (or the room it fills while expanded moved):
-			-- where it goes moves at once; a step under way goes on.
 			base = to
 		end
 		if not easing and not now.expanded and page_hold:peek() ~= nil then
@@ -1086,7 +851,6 @@ return function(props: Props): Node
 		end
 		open_w:set(base + off:peek() + edge_drag.nudge:peek())
 	end)
-	-- (Following the step as it eases, and its edge's bounce.)
 	ui.effect(function()
 		local o = off:get()
 		local w = base + o + edge_drag.nudge:get()
@@ -1094,11 +858,6 @@ return function(props: Props): Node
 			open_w:set(w)
 		end
 	end)
-	-- The panel's content width: opening, where its width is going, from
-	-- the step's first frame, its edge sweeping over it as it gets there;
-	-- closing and shut, the width it rested at. Otherwise its own: under the
-	-- hand as it's dragged or the window is resized, following its edge as
-	-- it expands or collapses.
 	local function inner_w(): number
 		local w: number
 		if not holding:get() and shown:get() then
@@ -1110,7 +869,6 @@ return function(props: Props): Node
 		showing_w = w
 		return w
 	end
-	-- The widest it may be asked to be: what leaves the page what it wants.
 	local function most_w(): number
 		return math.max(FILES_MIN, fit.viewport:peek() - sidebar_settled() - fit.page_floor:peek())
 	end
@@ -1200,37 +958,18 @@ return function(props: Props): Node
 		h_full = true,
 		overflow = "hidden",
 		relative = true,
-		-- (A card of its own beside the page's, the window between
-		-- them as it opens; its hairline stronger under the pointer at its
-		-- edge and as it's dragged. Shut, nothing of it shows.)
-		-- (Expanded over the page, the page's card is gone: no gap before
-		-- it, so it stands the window's gap in from the sidebar, as every
-		-- card does.)
 		ml = function(): number
 			return ui.raw(gap_before:get(), "the gap before the panel's card, closing with it")
 		end,
-		-- (Its tabs split into groups, each a card of its own on the window
-		-- as the chat panes are: its own card goes, but for its edge under
-		-- the pointer.)
 		opacity = function(): number
 			return if panel_seen:get() then 1 else 0
 		end,
-		-- (From the window's top: the panel's own band is the title strip
-		-- over it, its tabs in it, a window-drag region of its own, room
-		-- left at its right for the title bar's Panel toggle.)
-		-- (Its card is its box, as the sidebar's is; what's in it stands at
-		-- its right, the side it's attached to, at `inner_w`: the edge
-		-- sweeping in from the left reveals it and covers it again. Shut, and
-		-- its width run out, out of layout until it opens: kept as it was,
-		-- not laid out at its width in a box of none.)
 		ui.column {
 			w_full = true,
 			h_full = true,
 			hidden = function(): boolean
 				return not shown:get() and not panel_seen:get()
 			end,
-			-- The session's panel (its tabs: the files, a terminal), or, until
-			-- that screen is there, the files pane alone.
 			if boundary.load("@app/screens/panel")
 				then boundary.screen(boundary.named("shell.boundary.screen.panel"), "@app/screens/panel", function(panel): Node
 					return panel.Panel {
@@ -1244,9 +983,6 @@ return function(props: Props): Node
 						content = {
 							id = "shell-files-content",
 							w = inner_w,
-							-- (At the card's right, out of its flow: laid out at its
-							-- width while the card's edge sweeps over it, a clip
-							-- meant, not content overflowing the card.)
 							absolute = true,
 							right = 0,
 							top = 0,
@@ -1274,16 +1010,6 @@ return function(props: Props): Node
 	panel_beside = function(): number
 		return open_w:get() + gap_before:get()
 	end
-	-- (No hairline down its left; its card's edge is that.)
-	-- Its edge, dragged: wider or narrower (the page keeps its least),
-	-- bouncing past either; double-clicked, back to its share, easing there,
-	-- the width chosen forgotten. The gap before its card, taking the pointer
-	-- `seam.REACH` each side of the gap's middle: the gap is where a hand goes
-	-- for it, and the card clips what's its own, so this stands beside it.
-	-- (Pressed itself, so it keeps the pointer as it's dragged. Not while
-	-- expanded: it's as wide as it goes. While the panel moves a press there
-	-- does nothing, as Zeron's handle; the pointer stays its own all along,
-	-- so a hand resting on it finds it lit once the panel lands.)
 	local panel_edge = ui.div {
 			absolute = true,
 			right = function(): number
@@ -1299,10 +1025,6 @@ return function(props: Props): Node
 			on_hover = function(inside: boolean)
 				edge_over:set(inside)
 			end,
-			-- (From the keys too: ← wider, → narrower, a step each, ⇧ four.
-			-- To assistive technology a slider of its width (zgx has no
-			-- separator role); what it's set to is kept within the chat's
-			-- least, as a drag is.)
 			role = "slider",
 			min = FILES_MIN,
 			max = 8192,
@@ -1317,12 +1039,9 @@ return function(props: Props): Node
 				set_width(v)
 			end,
 			focusable = true,
-			-- (Only while there's an edge to move: closed or expanded, it's
-			-- not there, and Tab passes it by.)
 			hidden = function(): boolean
 				return not shown:get() or expanded()
 			end,
-			-- (Focused from the keys: the edge itself, strong.)
 			focus = { outline = 0, bg = "$border.strong" },
 			on_key = function(e): boolean
 				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then
@@ -1343,7 +1062,6 @@ return function(props: Props): Node
 					resplit()
 					return
 				end
-				-- (From where it stands.)
 				from_x, from_w, resizing = e.x, open_w:peek(), true
 				drag_held:set({ w = inner_w() })
 			end,
@@ -1359,7 +1077,6 @@ return function(props: Props): Node
 				drag_held:set(nil)
 				edge_drag.release()
 			end,
-			-- What lights: the gap, as between two panes.
 			ui.div {
 				absolute = true,
 				left = function(): number
@@ -1377,11 +1094,6 @@ return function(props: Props): Node
 			},
 	}
 
-	-- Split chats: what stands over the page's panes. A chat dragged over a
-	-- pane (a sidebar row, or another pane's head) lands at the edge it's
-	-- held over: left or right, beside it; top or bottom, above or below it.
-	-- A preview of where shows as it's held there; the pane's middle stays
-	-- the chat page's own (a chat dropped there is mentioned).
 	local over = ui.use_state(nil :: { id: string, side: string }?)
 	local drag_pane = ui.use_state(nil :: string?)
 	-- (A drag that ended anywhere leaves no preview.)
@@ -1436,8 +1148,6 @@ return function(props: Props): Node
 	local BAND, LEAST = "25%", 48
 	local ZONES: { [string]: { [string]: any } } = {
 		top = { left = BAND, right = BAND, top = 0, h = BAND, min_h = LEAST },
-		-- (From where it starts over a composer at rest: a taller one takes from it,
-		-- rather than pushing it up the pane into the middle.)
 		bottom = { left = BAND, right = BAND, top = "75%", mt = ui.raw(-(Dock.GAP + Dock.REST), "over a composer at rest"), min_h = LEAST },
 		left = { left = 0, top = 0, w = BAND, min_w = LEAST },
 		right = { right = 0, top = 0, w = BAND, min_w = LEAST },
@@ -1514,19 +1224,12 @@ return function(props: Props): Node
 		end
 		return ui.div(props)
 	end
-	-- Where a chat held over a pane's edge would land: that half of it.
 	local HALF: { [string]: { [string]: any } } = {
 		left = { left = 0, top = 0, bottom = 0, right = "50%" },
 		right = { left = "50%", top = 0, bottom = 0, right = 0 },
 		top = { left = 0, right = 0, top = 0, bottom = "50%" },
 		bottom = { left = 0, right = 0, top = "50%", bottom = 0 },
 	}
-	-- One chat's place in the page. The focused one's card is the page's
-	-- (`pane`, under these); each other's is its transcript, watched in a
-	-- lane of its own, dimmed, a click on it focusing it. Its grip moves it; ⌘W
-	-- takes the focused one out of the split.
-	-- (None while expanded or while a chat is carried. Not a `ui.show` round
-	-- them: its box would lie over the page and take the pointer from it.)
 	local divider_ids = ui.computed(function(): { string }
 		local out: { string } = {}
 		if expanded() or splits.dragging:get() then
@@ -1679,11 +1382,6 @@ return function(props: Props): Node
 		local hovered = ui.use_state(false)
 		local near = ui.use_state(false)
 		local card_ref = ui.ref()
-		-- Files (and the files pane's, and a sidebar chat) carried over it,
-		-- dropped anywhere on it, as on the chat page: attached to its draft
-		-- (a chat, mentioned). Focused, the chat page's own drop, its
-		-- overlay over this pane; not, focused first, then dropped, its
-		-- overlay its own meanwhile.
 		local files_zone = chat_shared.drop_zone(`split-{id}`)
 		local carrying = ui.use_state(nil :: string?)
 		local function after_focus(f: () -> ())
@@ -1707,7 +1405,6 @@ return function(props: Props): Node
 			right = 0,
 			top = 0,
 			bottom = 0,
-			-- (Opening, at the size it's opening to: its pane's edge reveals it.)
 			min_w = function(): number
 				local size = splits.opening_size(id)
 				return if size then ui.raw(size.w, "the size it's opening to") else 0
@@ -1773,10 +1470,6 @@ return function(props: Props): Node
 					end)
 				end
 			end,
-			-- (The keyboard landing in a pane that isn't focused (Tab into
-			-- its composer): it's focused, and the window's composer, its
-			-- chat's draft in it, takes the keys. Only the window's composer
-			-- types: one writer for each chat's draft.)
 			on_focus = function()
 				if not focused() then
 					splits.focus(id)
@@ -1824,8 +1517,6 @@ return function(props: Props): Node
 						return near:get()
 					end, card_ref),
 				}
-				-- (Made as it's added to the split: it stands where it lands as
-				-- the gap it opens out of reveals it, only fading in a little.)
 				lane.on_mount = function(el: any)
 					if splits.just_added(id) then
 						anime.animate(el, motion.content(true, false, true))
@@ -1857,13 +1548,10 @@ return function(props: Props): Node
 			end, size_veil(id, card_ref)),
 		}, focused))
 		local item: { [any]: any } = {
-			-- (`#split-pane-<session>`, `.split-pane`: a chat's pane, the
-			-- session under it.)
 			id = `split-pane-{id}`,
 			class = "split-pane",
 			provide = { session = id },
 			pointer_events = "none",
-			-- (Opening, its edge clips its card, in the card's corners.)
 			rounded = "$zeron.inset.radius",
 			overflow = function(): string
 				return if splits.opening_size(id) then "hidden" else "visible"
@@ -1875,11 +1563,6 @@ return function(props: Props): Node
 		end)
 		return ui.column(item)
 	end
-	-- Where a chat dragged over a pane would land, over everything (the
-	-- page's card included: a drop goes to what's on top), while a chat is
-	-- dragged: its edges, each taking the drop, and the half it would
-	-- take, lit as it's held there. Its middle is left to the chat page (a
-	-- chat dropped there is mentioned).
 	local function landing(id: string): Node
 		local function held(): string
 			local o = over:get()
@@ -1956,10 +1639,6 @@ return function(props: Props): Node
 		end)
 		return ui.column(item)
 	end
-	-- A divider between two panes: dragging it moves their split, at once,
-	-- bouncing at either pane's least; double-clicked, its panes take equal
-	-- shares again, easing there. It takes the pointer `seam.REACH` each side
-	-- of the gap's middle, its gap lit under it.
 	local PANE_LEAST_WIDE, PANE_LEAST_TALL = 288, 160
 	local SPLIT_SNAP = 14
 	local DIVIDER_REACH = seam.REACH - splits.GAP / 2
@@ -1980,8 +1659,6 @@ return function(props: Props): Node
 		local lit = ui.use_state(false)
 		local held = ui.use_state(false)
 		local drag = seam.drag()
-		-- The press, and the last move (`moved`, `least`): what its bounce
-		-- goes past, after the drag too.
 		local start: any = nil
 		local last: any = nil
 		local function apply(s: any)
@@ -2042,7 +1719,6 @@ return function(props: Props): Node
 				resizing_split:set(false)
 				drag.release()
 			end,
-			-- What lights: the gap itself.
 			ui.div {
 				absolute = true,
 				left = if row then DIVIDER_REACH else 0,
@@ -2057,8 +1733,6 @@ return function(props: Props): Node
 				end, drag),
 			},
 		}
-		-- Placed at its gap's insets, reaching a little past it each side to take the
-		-- pointer.
 		local WHY = "a divider's place: a share of the page, plus points"
 		local along = if row then DIVIDER_REACH else 0
 		local across = if row then 0 else DIVIDER_REACH
@@ -2090,8 +1764,6 @@ return function(props: Props): Node
 		end
 		return ui.div(item)
 	end
-	-- (Each pane's landing, only while a chat is carried. Not a `ui.show` round them:
-	-- its box would lie over the page and keep a drop from the chat under it.)
 	local landing_ids = ui.computed(function(): { string }
 		if not splits.dragging:get() or expanded() then
 			return {}
@@ -2170,14 +1842,9 @@ return function(props: Props): Node
 		on_mount = function(el: any)
 			splits.set_area(el)
 		end,
-		-- (In a split, the frame of the window's composer alone, over the
-		-- panes: the pointer goes through to them, but for the composer.)
 		pointer_events = function(): any
 			return if grouped() then "none" else "auto"
 		end,
-		-- (While the panel expands over the page or gives it back, what's in
-		-- it is held at a width (`page_hold`) and this clips it, in the cards'
-		-- corners: its edge reads as the page's card's own.)
 		overflow = function(): string
 			return if page_hold:get() then "hidden" else "visible"
 		end,
@@ -2195,15 +1862,10 @@ return function(props: Props): Node
 			pointer_events = function(): any
 				return if grouped() then "none" else "auto"
 			end,
-			-- (Its fade as the panel expands over it: ds/motion `content`.
-			-- Gone, it takes no clicks.)
 			on_mount = function(el: any)
 				page_el = el
 				anime.animate(el, { opacity = if expanded() then 0 else 1, duration = 0 } :: any)
 			end,
-			-- (The split's panes, under the page's card: in a split, their cards
-			-- are the chats, and the page's card is the composer's frame over
-			-- the focused one's.)
 			ui.div {
 				absolute = true,
 				left = 0,
@@ -2222,8 +1884,6 @@ return function(props: Props): Node
 					relative = true,
 				}),
 			},
-			-- (The page's card, placed by its box in a split: there the frame of
-			-- the window's composer alone, over the panes.)
 			ui.column(pane),
 			ui.div {
 				absolute = true,
@@ -2338,8 +1998,6 @@ return function(props: Props): Node
 		session_tabs.Strip {
 			hidden = expanded,
 			window_x = function(): number
-				-- (The row ends at the window's right: where it starts is what its
-				-- width leaves, followed as the sidebar moves.)
 				return props.width() - (row_ref.width or props.width())
 			end,
 			start = function(): number
@@ -2373,7 +2031,6 @@ return function(props: Props): Node
 				return ds.TitleBar.middle() - EXPAND / 2
 			end,
 			pointer_events = "auto",
-			-- (Its name, glyph and tooltip swap as it flips: two buttons.)
 			ui.presence(function(): string
 				return if expanded() then "collapse" else "expand"
 			end, function(which: string): Node
@@ -2383,7 +2040,6 @@ return function(props: Props): Node
 					tooltip_side = "bottom",
 					w = EXPAND,
 					h = EXPAND,
-					-- (One of the title bar's: its glyph held under the pointer.)
 					tone = "bar",
 					on_click = function()
 						shell_view.toggle_expanded()

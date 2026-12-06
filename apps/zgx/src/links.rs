@@ -20,7 +20,6 @@ use std::cell::{Cell, RefCell};
 
 use zgx_script::{ScriptHost, Shared, Value};
 
-/// Where a link goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Chat(String),
@@ -28,8 +27,6 @@ pub enum Target {
     Notice(&'static str, Option<String>),
 }
 
-/// What `url` asks for: the target and, for a conversation link, the
-/// workspace it belongs to. None for anything else.
 pub fn parse(url: &str) -> Option<(Target, Option<String>)> {
     if let Some(target) = zeron_notify::link_target(url) {
         return Some(if target == zeron_notify::AGENT_UPDATES_TARGET {
@@ -48,7 +45,6 @@ thread_local! {
     static LAST: RefCell<Value> = RefCell::new(Value::record([("seq", Value::from(0.0))]));
 }
 
-/// A window's `app.link`.
 pub fn install(host: &ScriptHost) {
     let last = LAST.with(|l| l.borrow().clone());
     WINDOWS.with(|w| w.borrow_mut().push(host.shared("app.link", last)));
@@ -91,12 +87,6 @@ pub fn open(url: &str) {
     });
 }
 
-/// Banner clicks, taken in this process. The engine posts Zeron's banners,
-/// but macOS hands a click to the app its bundle names (Zeron.app's
-/// interface, this process), never to the engine that posted it, so the
-/// engine's own route (`open -a … zeron://notification/…`) never runs. As
-/// Zeron.app's interface always has (crates/ui `notify::on_click`), the
-/// click is answered here: Zeron comes forward, on the banner's chat.
 pub fn take_banner_clicks() {
     zeron_notify::on_click(|target| {
         activate();
@@ -104,14 +94,10 @@ pub fn take_banner_clicks() {
     });
 }
 
-/// A clicked banner's target (a chat, or agent updates), opened as its
-/// `zeron://notification/` link is.
 fn clicked(target: &str) {
     open(&zeron_notify::link(target));
 }
 
-/// This app to the front: a banner was clicked. (Main thread: the click
-/// comes through the AppKit delegate.)
 #[cfg(target_os = "macos")]
 fn activate() {
     use objc::{class, msg_send, sel, sel_impl};
@@ -181,8 +167,6 @@ mod tests {
         })
     }
 
-    /// A banner clicked in this process (macOS hands the click to the app,
-    /// not the engine that posted it) opens its chat as its link would.
     #[test]
     fn a_clicked_banner_opens_its_chat() {
         clicked("chat-42");

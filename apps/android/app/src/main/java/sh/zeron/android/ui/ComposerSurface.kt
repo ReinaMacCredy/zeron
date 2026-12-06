@@ -68,7 +68,6 @@ import androidx.compose.ui.unit.dp
 /** What the composer's trailing button does right now. */
 enum class ComposerAction { Send, Queue, Stop, Resume }
 
-/** Send / queue / stop: one control whose shape morphs on press. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
@@ -101,8 +100,6 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
                 enabled = enabled && (hasText || action == ComposerAction.Resume),
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    // White on the accent in both appearances, like iOS (the
-                    // dark scheme's on-primary is a navy that muddies the arrow).
                     contentColor = Color.White,
                     disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                     disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
@@ -119,7 +116,6 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
     }
 }
 
-/** A context chip in the composer toolbar; `menu` is its (lazily built) choice menu. */
 @Composable
 fun ContextChip(
     label: String,
@@ -163,17 +159,14 @@ class MenuAction(
     val label: String,
     @androidx.annotation.DrawableRes val icon: Int,
     val destructive: Boolean = false,
-    /** A toggle's state (a trailing check), or null for a plain action. */
     val checked: Boolean? = null,
     val onClick: () -> Unit,
 )
 
-/** An expressive action menu (one segmented group). */
 @Composable
 fun ActionMenu(expanded: Boolean, onDismiss: () -> Unit, actions: List<MenuAction>) =
     GroupedActionMenu(expanded, onDismiss, listOf(actions))
 
-/** An expressive action menu in separate groups (iOS inline menus), optionally headed by a label. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun GroupedActionMenu(expanded: Boolean, onDismiss: () -> Unit, groups: List<List<MenuAction>>, header: String? = null) {

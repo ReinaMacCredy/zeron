@@ -33,27 +33,16 @@ use sha2::{Digest, Sha256};
 use zgx::issues::IssueKind;
 use zgx_script::ScriptHost;
 
-/// Maximum live events queued in memory before new ones are dropped.
 const QUEUE_CAPACITY: usize = 32;
-/// Maximum breadcrumbs kept per process.
 const MAX_BREADCRUMBS: usize = 20;
-/// Suppress identical `(kind, location, headline)` repeats within this window.
 const DEDUP_WINDOW: Duration = Duration::from_secs(60);
-/// Cap on crash spool files kept on disk if offline.
 const MAX_SPOOL_FILES: usize = 50;
-/// Discard spooled crash files older than 7 days.
 const MAX_SPOOL_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// HTTP timeout for background telemetry uploads.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(6);
-/// Maximum events per batch upload.
 const MAX_BATCH: usize = 10;
-/// Stack size for the short-lived on-demand uploader thread (256 KiB).
 const UPLOADER_STACK_BYTES: usize = 256 * 1024;
-/// Maximum `.ips` files harvested per launch.
 const MAX_IPS_PER_LAUNCH: usize = 5;
-/// Skip pathological `.ips` files larger than 2 MiB.
 const MAX_IPS_BYTES: u64 = 2 * 1024 * 1024;
-/// Initial `.ips` lookback window on first run (1 hour).
 const INITIAL_IPS_LOOKBACK_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Clone)]
@@ -148,9 +137,6 @@ fn generate_id() -> String {
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Initialize the global error reporter and install the Rust panic hook.
-/// Safe to call multiple times (only initializes once). Spawns zero threads
-/// unless pending crash reports already exist on disk.
 pub fn init() {
     if disabled() {
         return;
@@ -232,7 +218,6 @@ fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// Report a handled desktop error without blocking the caller.
 #[allow(dead_code)]
 pub fn capture_error(
     kind: &str,
@@ -246,8 +231,6 @@ pub fn capture_error(
     }
 }
 
-/// Attach `ScriptHost::on_error` (Luau runtime errors) and `ScriptHost::on_issue`
-/// (`zgx` renderer/layout issues) for a window's script host.
 pub fn attach_host(host: &ScriptHost, entry: &str) {
     set_screen(entry);
     record_breadcrumb("nav", &format!("opened {entry}"));
@@ -288,7 +271,6 @@ pub fn attach_host(host: &ScriptHost, entry: &str) {
     });
 }
 
-/// Update the cached WorkOS bearer token used to attribute telemetry uploads.
 pub fn set_bearer(token: Option<String>) {
     let Some(reporter) = REPORTER.get() else {
         return;
@@ -305,7 +287,6 @@ pub fn set_bearer(token: Option<String>) {
     }
 }
 
-/// Record the connected engine version for inclusion in error reports.
 pub fn set_engine_version(version: Option<String>) {
     if let Some(reporter) = REPORTER.get()
         && let Ok(mut state) = reporter.state.lock()
@@ -314,7 +295,6 @@ pub fn set_engine_version(version: Option<String>) {
     }
 }
 
-/// Update the active screen/entry name.
 pub fn set_screen(screen: &str) {
     if let Some(reporter) = REPORTER.get()
         && let Ok(mut state) = reporter.state.lock()
@@ -323,7 +303,6 @@ pub fn set_screen(screen: &str) {
     }
 }
 
-/// Record a lightweight privacy-safe breadcrumb.
 pub fn record_breadcrumb(category: &str, message: &str) {
     if let Some(reporter) = REPORTER.get()
         && reporter.reports_on()
@@ -468,8 +447,6 @@ impl Reporter {
     }
 }
 
-/// Short-lived worker: drains all pending deliveries, reclaims queue & expired
-/// dedup allocations, marks `worker_running = false`, and exits immediately.
 fn drain_queue_and_exit(reporter: Arc<Reporter>, initial_delay: Option<Duration>) {
     if let Some(delay) = initial_delay {
         std::thread::sleep(delay);
@@ -520,8 +497,6 @@ fn drain_queue_and_exit(reporter: Arc<Reporter>, initial_delay: Option<Duration>
     }
 }
 
-/// Fast synchronous check (no allocations, no network, no threads) to decide
-/// whether startup needs to spawn a one-shot uploader thread at all.
 fn has_pending_crash_reports(reporter: &Reporter) -> bool {
     if !reporter.reports_on() {
         return false;
@@ -564,7 +539,6 @@ fn drain_spool_dir(reporter: &Reporter) {
         .collect();
     files.sort();
 
-    // Enforce disk cap: drop oldest files beyond MAX_SPOOL_FILES.
     if files.len() > MAX_SPOOL_FILES {
         let excess = files.len() - MAX_SPOOL_FILES;
         for old in files.drain(..excess) {
@@ -593,7 +567,6 @@ fn drain_spool_dir(reporter: &Reporter) {
     }
 }
 
-/// Returns `true` if the batch was delivered (or rejected as 4xx) and files were cleaned up.
 fn upload_spool_files(reporter: &Reporter, paths: &[PathBuf]) -> bool {
     let mut events = Vec::with_capacity(paths.len());
     let mut valid_paths = Vec::with_capacity(paths.len());
@@ -611,7 +584,6 @@ fn upload_spool_files(reporter: &Reporter, paths: &[PathBuf]) -> bool {
                 valid_paths.push(path.clone());
             }
             Err(_) => {
-                // Corrupt file: remove so it never blocks future drains.
                 let _ = fs::remove_file(path);
             }
         }
@@ -629,8 +601,6 @@ fn upload_spool_files(reporter: &Reporter, paths: &[PathBuf]) -> bool {
         UploadOutcome::RetryLater => false,
     }
 }
-
-// ── macOS native crash reports (~/Library/Logs/DiagnosticReports/*.ips) ──────
 
 #[cfg(target_os = "macos")]
 fn macos_diagnostic_reports_dir() -> Option<PathBuf> {
@@ -792,7 +762,6 @@ pub(crate) fn parse_macos_ips(raw: &str, install_id: &str, fallback_ts_ms: i64) 
     let header: Json = serde_json::from_str(header_line.trim()).ok()?;
     let body: Json = serde_json::from_str(body_str.trim()).ok()?;
 
-    // Only harvest actual crash reports (bug_type 309 or explicit exception block).
     let bug_type = header.get("bug_type").and_then(|v| v.as_str()).unwrap_or("");
     let exception = body.get("exception");
     if bug_type != "309" && exception.is_none() {
@@ -970,7 +939,6 @@ fn post_events(edge_url: &str, bearer: Option<&str>, events: &[Json]) -> UploadO
     } else {
         json!({ "events": events })
     };
-    // Ephemeral agent dropped right after send so no idle sockets/TLS state stay resident.
     let agent = ureq::AgentBuilder::new().timeout(UPLOAD_TIMEOUT).build();
     let mut req = agent
         .post(&url)
@@ -1003,7 +971,6 @@ fn truncate(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Extract the first `something.luau:<line>` token from a Luau error message.
 pub(crate) fn extract_luau_location(text: &str) -> Option<String> {
     let idx = text.find(".luau:")?;
     let after = &text[idx + ".luau:".len()..];
@@ -1017,8 +984,6 @@ pub(crate) fn extract_luau_location(text: &str) -> Option<String> {
     Some(text[start..idx + ".luau:".len() + digits_len].to_string())
 }
 
-/// Scrub home-directory usernames and obvious bearer/API tokens from text
-/// before it leaves the machine.
 pub(crate) fn scrub_text(input: &str) -> String {
     let mut out = scrub_path_prefix(input, "/Users/", '/');
     out = scrub_path_prefix(&out, "/home/", '/');

@@ -1,6 +1,3 @@
-//! CodexHarness integration tests against the fake app server in
-//! `tests/fixtures/fake-codex.sh` (no real `codex` binary involved).
-
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -90,7 +87,6 @@ async fn execution_lease_outlives_dropped_run_and_title_streams_until_child_is_r
         let _writer = tokio::time::timeout(Duration::from_secs(30), gate.write_owned())
             .await
             .expect("child shutdown releases the lease");
-        // SAFETY: signal 0 only checks the fixture PID; it sends no signal.
         assert_eq!(
             unsafe { libc::kill(pid, 0) },
             -1,
@@ -132,7 +128,6 @@ fn request(prompt: &str) -> RunRequest {
     }
 }
 
-/// Controls whose `request_input` answers every question with `answer_label`.
 fn controls(
     answer_label: &'static str,
 ) -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
@@ -212,7 +207,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
     );
     let events = run_to_end(&harness(), req, controls).await;
 
-    // SessionStarted from thread/start's thread id.
     let starts: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
@@ -233,7 +227,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
     assert_eq!(cwd, "/tmp");
     assert_eq!(session_id, "th-1");
 
-    // Deltas — both wire spellings accepted.
     assert!(events.contains(&AgentEvent::TextDelta {
         text: "Hello".into()
     }));
@@ -244,7 +237,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         text: "summary".into()
     }));
 
-    // commandExecution: ToolCall at started only, exit code 1 => error result.
     assert_eq!(
         events
             .iter()
@@ -268,7 +260,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         exit_code: Some(1),
     }));
 
-    // fileChange (single add): WriteFile, refreshed at completion.
     assert_eq!(
         events
             .iter()
@@ -293,7 +284,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         exit_code: None,
     }));
 
-    // mcpToolCall with failed status.
     assert!(events.contains(&AgentEvent::ToolCall {
         id: "mcp1".into(),
         call: ToolCall::Mcp {
@@ -312,7 +302,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         exit_code: None,
     }));
 
-    // webSearch lifecycle.
     assert!(events.contains(&AgentEvent::ToolCall {
         id: "w1".into(),
         call: ToolCall::WebSearch {
@@ -329,7 +318,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         exit_code: None,
     }));
 
-    // Completion-only todoList still opens and closes the lifecycle.
     assert!(events.contains(&AgentEvent::ToolCall {
         id: "td1".into(),
         call: ToolCall::Todo {
@@ -349,14 +337,12 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         exit_code: None,
     }));
 
-    // Streamed agentMessage must not re-emit its completed text…
     assert!(
         !events
             .iter()
             .any(|e| matches!(e, AgentEvent::TextDelta { text } if text == "Hello world")),
         "streamed message text re-emitted: {events:?}"
     );
-    // …but a never-streamed one falls back to the completed text.
     assert!(events.contains(&AgentEvent::TextDelta {
         text: "unstreamed tail".into()
     }));
@@ -368,7 +354,6 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
         2
     );
 
-    // Usage rides just before the terminal Done.
     let usage_pos = events
         .iter()
         .position(|e| {
@@ -427,7 +412,6 @@ async fn steering_uses_turn_steer_with_expected_turn_id() {
     assert!(steered.0.is_some() && steered.1.is_some());
     assert_ne!(steered.0, steered.1);
 
-    // The fake only emits this delta after verifying expectedTurnId + text.
     assert!(events.contains(&AgentEvent::TextDelta {
         text: "steered".into()
     }));
@@ -442,9 +426,6 @@ async fn steering_uses_turn_steer_with_expected_turn_id() {
     );
 }
 
-/// An accepted steer joins the turn when its userMessage item lands, after
-/// the reply streaming ahead of it — `Steered` must split there, not at the
-/// `turn/steer` response (which moved the old reply's tail below the steer).
 #[tokio::test]
 async fn a_steer_splits_the_reply_where_its_message_joins_the_turn() {
     let (controls, steer, _token) = controls("Yes");
@@ -480,8 +461,6 @@ async fn a_steer_splits_the_reply_where_its_message_joins_the_turn() {
     ));
 }
 
-/// Only the turn in flight settles: a stale or duplicate `turn/completed`
-/// marked the running turn done mid-way (sound, notification, park).
 #[tokio::test]
 async fn a_stale_turn_completion_never_settles_the_running_turn() {
     let (controls, _steer, _token) = controls("Yes");
@@ -499,9 +478,6 @@ async fn a_stale_turn_completion_never_settles_the_running_turn() {
     assert!(dones[0].0 > after, "{events:?}");
 }
 
-/// A stop issued before the app-server announces the turn waits for
-/// `turn/started`: an earlier `turn/interrupt` is rejected, the turn runs to
-/// its end, and the host's fallback tore the whole runtime down.
 #[tokio::test]
 async fn a_stop_before_the_turn_is_announced_still_interrupts_it() {
     use zeron_harness::TurnControl;
@@ -527,9 +503,6 @@ async fn a_stop_before_the_turn_is_announced_still_interrupts_it() {
     assert_eq!(status, DoneStatus::Interrupted);
 }
 
-/// A command still running after its turn (a dev server) holds the parked
-/// runtime against the idle reaper; an interrupted turn's killed foreground
-/// command — which never gets an `item/completed` — does not.
 #[tokio::test]
 async fn open_commands_report_background_work_and_killed_ones_do_not() {
     use zeron_harness::TurnControl;
@@ -572,7 +545,6 @@ async fn open_commands_report_background_work_and_killed_ones_do_not() {
     })
     .await;
     assert_eq!(status, DoneStatus::Interrupted);
-    // The killed foreground command's process is gone once the grace passes.
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert!(turn.background_live(), "the dev server still runs");
 
@@ -584,8 +556,6 @@ async fn open_commands_report_background_work_and_killed_ones_do_not() {
     assert!(!turn.background_live(), "nothing left running");
 }
 
-/// A command that outlived its turn is listed as the person typed it, with
-/// its output; stopping it terminates its exec session.
 #[tokio::test]
 async fn a_background_command_is_listed_read_and_terminated() {
     use zeron_harness::TurnControl;
@@ -650,7 +620,6 @@ async fn rejected_steer_falls_back_to_a_follow_up_turn() {
         .expect("steer queued");
     let events = run_to_end(&harness(), request("scenario:steer-race"), controls).await;
 
-    // Two turns: the raced one completes, then the fallback carries the steer.
     let dones: Vec<_> = events
         .iter()
         .filter_map(|e| match e {
@@ -675,7 +644,6 @@ async fn rejected_steer_falls_back_to_a_follow_up_turn() {
         first_done_pos < steered_pos,
         "fallback turn starts after the raced turn ends: {events:?}"
     );
-    // Only emitted by the fake when the fallback turn/start carried the text.
     assert!(events.contains(&AgentEvent::TextDelta {
         text: "fallback".into()
     }));
@@ -710,11 +678,6 @@ async fn codex_tool_approvals_accept_only_zeron_computer_tools_on_a_computer_run
 
 #[tokio::test]
 async fn approvals_round_trip_as_input_requests() {
-    // Approvals must reach the ENGINE's input bridge (`request_input`) — and
-    // the harness must NOT emit its own `InputRequested`/`InputResolved`
-    // twins: the bridge owns that lifecycle (it mints the request id the
-    // resolver is parked under; a harness-emitted copy folded an unanswerable
-    // duplicate chip into the doc).
     let asked: Arc<Mutex<Vec<UserInputQuestion>>> = Arc::new(Mutex::new(Vec::new()));
     let (steer_tx, steer_rx) = mpsc::channel(8);
     let _steer = steer_tx;
@@ -763,7 +726,6 @@ async fn approvals_round_trip_as_input_requests() {
         "harness must not emit input lifecycle events itself: {events:?}"
     );
 
-    // The fake only completes the turn after seeing BOTH accept decisions.
     assert_eq!(
         events.last(),
         Some(&AgentEvent::Done {
@@ -783,7 +745,6 @@ async fn approval_no_answer_becomes_decline() {
     req.access = AccessMode::Supervised;
     let events = run_to_end(&harness(), req, controls).await;
 
-    // The fake only completes the turn after seeing the decline decision.
     assert!(
         matches!(
             events.last(),
@@ -796,8 +757,6 @@ async fn approval_no_answer_becomes_decline() {
     );
 }
 
-/// Controls whose `request_input` answers `answer_label` and records what
-/// it was asked.
 fn recording_controls(
     answer_label: &'static str,
 ) -> (
@@ -834,8 +793,6 @@ async fn auto_accept_edits_applies_file_changes_and_asks_before_the_rest() {
     req.access = AccessMode::AutoAcceptEdits;
     let events = run_to_end(&harness(), req, controls).await;
 
-    // The fake checks the untrusted / workspace-write wire and completes
-    // only after the file change is accepted and the rest declined.
     assert!(
         matches!(
             events.last(),
@@ -936,7 +893,7 @@ async fn interrupt_sends_turn_interrupt_and_maps_aborted() {
         while let Some(ev) = stream.next().await {
             let ev = ev.expect("stream event");
             if matches!(&ev, AgentEvent::TextDelta { text } if text == "working") {
-                token.cancel(); // interrupt mid-turn
+                token.cancel();
             }
             events.push(ev);
         }
@@ -1007,8 +964,6 @@ async fn turn_failed_maps_to_errored_done() {
     );
 }
 
-/// A missing rollout, and an empty one (unreadable for good), both resume
-/// as a fresh thread with a plain-words notice.
 #[tokio::test]
 async fn resume_falls_back_to_fresh_thread() {
     for (resume, reason) in [
@@ -1027,7 +982,6 @@ async fn resume_falls_back_to_fresh_thread() {
             )),
             "fresh thread expected: {events:?}"
         );
-        // The lost context is said out loud, once, in the new reply.
         let notices: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -1075,8 +1029,6 @@ async fn an_archived_thread_is_unarchived_and_resumed() {
     );
 }
 
-/// A resume failure a fresh thread would share (bad configuration, a dead
-/// process) fails the run instead of silently dropping the conversation.
 #[tokio::test]
 async fn a_resume_refusal_fails_the_run_instead_of_starting_fresh() {
     let (controls, _steer, _token) = controls("Yes");
@@ -1099,8 +1051,6 @@ async fn a_resume_refusal_fails_the_run_instead_of_starting_fresh() {
     }
 }
 
-/// An app-server that dies under `thread/start` reports its exit and what it
-/// printed, not a bare "exited before responding".
 #[tokio::test]
 async fn a_crash_during_thread_setup_reports_its_stderr() {
     let dir = tempfile::tempdir().unwrap();
@@ -1123,9 +1073,6 @@ async fn a_crash_during_thread_setup_reports_its_stderr() {
     }
 }
 
-/// Codex's own retries ("Reconnecting… 2/5") are progress, not transcript
-/// errors, and the final error is reported once — by the Done — in the
-/// sign-in/limit vocabulary the UI acts on.
 #[tokio::test]
 async fn retry_notices_stay_out_of_the_transcript_and_the_final_error_lands_once() {
     let (controls, _steer, _token) = controls("Yes");
@@ -1155,9 +1102,6 @@ async fn retry_notices_stay_out_of_the_transcript_and_the_final_error_lands_once
     );
 }
 
-/// A final error the app-server reported before dying mid-turn is not lost
-/// with the turn's end: the crash Done carries it, ahead of the exit and
-/// the stderr it printed.
 #[tokio::test]
 async fn a_crash_after_a_final_error_reports_both() {
     let (controls, _steer, _token) = controls("Yes");
@@ -1207,9 +1151,6 @@ async fn a_turn_interrupted_elsewhere_is_not_a_completed_answer() {
     );
 }
 
-/// Permission approvals grant what was asked; MCP elicitations are asked
-/// (a flat form) or declined (a URL flow) — never refused with a JSON-RPC
-/// error, which failed the MCP tool call. Unknown requests still are.
 #[tokio::test]
 async fn permission_and_elicitation_requests_get_valid_replies() {
     let (controls, _steer, _token) = controls("Yes");
@@ -1226,8 +1167,6 @@ async fn permission_and_elicitation_requests_get_valid_replies() {
     );
 }
 
-/// An app-server that predates notification opt-outs refuses the handshake
-/// capability; the run asks again without it instead of failing.
 #[tokio::test]
 async fn a_refused_notification_opt_out_is_retried_without_it() {
     let (controls, _steer, _token) = controls("Yes");
@@ -1321,7 +1260,6 @@ async fn models_discovers_visible_catalog_with_pagination() {
     assert_eq!(tier.choices[1].id, "fast");
     assert_eq!(tier.choices.len(), 2, "priority and fast dedupe");
 
-    // A failed probe stays useful and includes the new model in the fallback.
     let failed_probe = tempfile::tempdir().unwrap();
     let failed_exe = failed_probe.path().join("failed-codex");
     std::fs::write(&failed_exe, "#!/bin/sh\nexit 1\n").unwrap();
@@ -1336,12 +1274,7 @@ async fn models_discovers_visible_catalog_with_pagination() {
     assert_eq!(fallback[0].id, "gpt-6.1-sol");
 
     let missing = CodexHarness::new().with_executable("/nonexistent/codex-nowhere");
-    // models() requires a resolvable binary… but with_executable trusts the
-    // caller's path, so only the default resolution can report NotInstalled —
-    // exercise the harness identity surface instead.
     assert_eq!(missing.id(), HarnessId::Codex);
-    // "Codex" — comet composer/defaults.ts HARNESS_LABEL (and the registry's
-    // lazy descriptor must stay in lockstep).
     assert_eq!(missing.display_name(), "Codex");
     assert_eq!(missing.reasoning_levels().len(), 7);
 }
@@ -1534,8 +1467,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
     let (controls, _steer, _token) = controls("Yes");
     let events = run_to_end(&harness(), request("scenario:subagent"), controls).await;
 
-    // Exactly one Done — the child's turn/completed must NOT settle the
-    // parent turn (the swallowed-catch-all bug class this table exists for).
     let dones: Vec<usize> = events
         .iter()
         .enumerate()
@@ -1543,15 +1474,12 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
         .collect();
     assert_eq!(dones.len(), 1, "one parent Done only: {events:?}");
 
-    // Parent output that follows the child's turn/completed still streams.
     let late_parent = events
         .iter()
         .position(|e| matches!(e, AgentEvent::TextDelta { text } if text == "parent still going"))
         .expect("parent delta after child turn end");
     assert!(late_parent < dones[0]);
 
-    // The spawn chip lives on the parent feed, named from the agent path,
-    // and resolves when the activity completes.
     assert!(events.iter().any(|e| matches!(
         e,
         AgentEvent::ToolCall { id, call: ToolCall::Unknown { name, .. } }
@@ -1560,7 +1488,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
     assert!(events.iter().any(
         |e| matches!(e, AgentEvent::ToolResult { id, is_error: false, .. } if id == "call_alpha")
     ));
-    // The root's own subAgentActivity produces no chip.
     assert!(
         !events
             .iter()
@@ -1568,8 +1495,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
         "root self-activity must not register or render: {events:?}"
     );
 
-    // Child deltas and items arrive tagged with the spawn call id — never
-    // bare (child threads stream deltas on this wire; live-verified 0.146.1).
     assert!(events.contains(&AgentEvent::Subagent {
         parent_tool_use_id: "call_alpha".into(),
         event: Box::new(AgentEvent::TextDelta {
@@ -1597,9 +1522,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
             exit_code: Some(0),
         }),
     }));
-    // The parent's steer (a userMessage item on the CHILD thread) arrives as
-    // exactly one tagged UserMessage — completed only, never doubled by the
-    // started lifecycle event, never leaked untagged.
     assert_eq!(
         events
             .iter()
@@ -1626,9 +1548,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
         "child tool call leaked into the parent feed: {events:?}"
     );
 
-    // The child's turn/completed (and later thread/closed) become tagged
-    // terminal events — real fan-outs never call close_agent, so the turn
-    // end is what flips the chip off "running".
     assert!(
         events
             .iter()
@@ -1642,8 +1561,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
             >= 1,
         "{events:?}"
     );
-    // The tagged terminal must arrive from turn/completed — BEFORE the
-    // parent delta that follows it in the script (not only at thread/closed).
     let child_done = events
         .iter()
         .position(|e| {
@@ -1662,10 +1579,6 @@ async fn child_thread_routing_tags_and_never_settles_parent() {
     assert!(child_done < late_parent_delta, "{events:?}");
 }
 
-/// Run once per multi-agent mode using a wrapper supplied via
-/// CODEX_SUBAGENT_TEST_EXECUTABLE. The wrapper can set feature flags for its
-/// process without changing the user's config. This deliberately consumes
-/// model calls and is never part of the offline suite.
 #[tokio::test]
 #[ignore = "real Codex spawn, followup and resume; needs install, auth and network"]
 async fn live_subagent_spawn_and_followup_keep_one_transcript() {
@@ -1697,8 +1610,6 @@ async fn live_subagent_spawn_and_followup_keep_one_transcript() {
             }).await.unwrap();
         }
         if turn == 2 {
-            // End the first app-server process while idle, then resume the
-            // parent in a fresh process and address its already-known child.
             interrupt.cancel();
             tokio::time::timeout(Duration::from_secs(10), async {
                 while stream.next().await.is_some() {}
@@ -1798,9 +1709,6 @@ async fn live_subagent_spawn_and_followup_keep_one_transcript() {
     assert_eq!(terminals, 3, "one child completion per assignment");
 }
 
-/// Live smoke against the REAL codex app-server (installed + authed):
-/// one trivial turn, ending on turn/completed.
-/// `cargo test -p zeron-harness --test codex -- --ignored`.
 #[tokio::test]
 #[ignore = "spawns the real codex app-server; needs install + auth + network"]
 async fn live_real_app_server_single_turn() {
@@ -1809,8 +1717,6 @@ async fn live_real_app_server_single_turn() {
     req.cwd = std::env::temp_dir().display().to_string();
     let (controls, _steer, _token) = controls("Yes");
     let mut stream = harness.run(req, controls).await.expect("run starts");
-    // The session parks after the turn (steering mailbox open) — collect up
-    // to the first Done, not stream end.
     let events = tokio::time::timeout(Duration::from_secs(120), async {
         let mut events = Vec::new();
         while let Some(ev) = stream.next().await {
@@ -1839,10 +1745,6 @@ async fn live_real_app_server_single_turn() {
         })
     ));
 }
-
-// ---------------------------------------------------------------------------
-// Slash-command discovery
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn skills_are_not_advertised_as_commands() {
@@ -2230,9 +2132,6 @@ async fn image_generation_fake_lifecycle_reaches_done_without_inline_payload() {
     }
 }
 
-/// `view_image` used to leave no trace: the model saw the image, the
-/// transcript showed nothing between its messages (#962). It reads as a
-/// file read, so the chip opens and previews the image.
 #[tokio::test]
 async fn view_image_reads_as_a_file_read() {
     let (controls, _steer, _token) = controls("Yes");
@@ -2281,8 +2180,6 @@ async fn view_image_reads_as_a_file_read() {
     )));
 }
 
-/// Opt-in provider smoke; the engine integration test verifies the subsequent
-/// import lands under profile uploads. See docs/generated-images-validation.md.
 #[tokio::test]
 #[ignore = "consumes image quota; requires real Codex auth and image generation access"]
 async fn real_image_generation_smoke() {
@@ -2721,8 +2618,6 @@ async fn idle_voice_runtime_has_no_initial_turn_and_preserves_mcp() {
     drop(stream);
 }
 
-/// A run whose Zeron server is side-chats-only starts its thread without
-/// Codex's agent tools, as a title run does; any other run keeps them.
 #[tokio::test]
 async fn a_side_chats_only_thread_starts_without_agent_tools() {
     let fixture =
@@ -2784,8 +2679,6 @@ async fn a_side_chats_only_thread_starts_without_agent_tools() {
     }
 }
 
-/// A Codex run with Code Mode enabled passes `features.code_mode = true` on
-/// `thread/start`; off, the key is omitted so older CLIs stay untouched.
 #[tokio::test]
 async fn code_mode_thread_starts_with_feature_flag() {
     let fixture =
@@ -2834,10 +2727,6 @@ async fn code_mode_thread_starts_with_feature_flag() {
     }
 }
 
-/// "Only Zeron's MCP servers": the thread starts with ChatGPT's apps off
-/// and each of the user's configured servers (as the run's folder sees
-/// them) switched off by name, never a server Zeron itself passes (even one
-/// named alike). Off, none of that is sent.
 #[tokio::test]
 async fn zeron_mcp_only_hides_apps_and_configured_servers() {
     let fixture =
@@ -2852,8 +2741,6 @@ async fn zeron_mcp_only_hides_apps_and_configured_servers() {
             r#"{"config": {"mcp_servers": {"github": {"url": "https://x"}, "linear": {"command": "npx"}}}}"#,
         )
         .unwrap();
-        // Codex's plugins: one bringing a server, one only skills, one
-        // turned off, and a remote one whose catalog never answers.
         std::fs::write(
             dir.path().join("plugins-installed.json"),
             r#"{"marketplaces": [
@@ -2871,7 +2758,6 @@ async fn zeron_mcp_only_hides_apps_and_configured_servers() {
         let mut req = request("only zeron's");
         req.cwd = dir.path().display().to_string();
         req.zeron_mcp_only = only;
-        // Zeron's own managed Linear, named as the user's is.
         req.extra_mcp = vec![zeron_proto::McpServer {
             name: "linear".into(),
             command: "zeron".into(),
@@ -2904,14 +2790,11 @@ async fn zeron_mcp_only_hides_apps_and_configured_servers() {
             assert_eq!(config["features.apps"], false, "{start}");
             assert_eq!(config["mcp_servers.github.enabled"], false, "{start}");
             assert!(config.get("mcp_servers.linear.enabled").is_none(), "{start}");
-            // Read as the run's folder sees it.
             let read = frames
                 .iter()
                 .find(|frame| frame["method"] == "config/read")
                 .expect("the config is read");
             assert_eq!(read["params"]["cwd"], dir.path().display().to_string());
-            // A plugin's servers alone, overlaid on the user's `plugins`
-            // table; the remote catalog that never answered held nothing up.
             assert_eq!(
                 config["plugins"],
                 serde_json::json!({"computer@bundled": {"mcp_servers": {"cua_repl": {"enabled": false}}}}),
@@ -2997,7 +2880,6 @@ async fn external_voice_keeps_canonical_events_without_any_local_helper() {
             .expose(),
         "fixture-answer"
     );
-    // Re-emission occurs after negotiation has completed, when there is no NativeHost.
     std::fs::write(dir.path().join("replay-transcripts"), "true").unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
@@ -3018,8 +2900,6 @@ async fn external_voice_keeps_canonical_events_without_any_local_helper() {
     pump.abort();
 }
 
-/// A wrapper around the fake app-server that dies (printing `reason`) on its
-/// first `fail` launches, then runs the fake. Counts launches in `count`.
 fn flaky_app_server(dir: &std::path::Path, fail: u32, reason: &str) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let count = dir.join("launches");
@@ -3044,7 +2924,6 @@ async fn an_app_server_that_dies_before_answering_is_relaunched() {
     let (script, count) = flaky_app_server(dir.path(), 1, "cold start: not ready");
     let (controls, _steer, _token) = controls("Yes");
     let harness = CodexHarness::new().with_executable(script);
-    // As the happy-path test asks for it (the fake checks both).
     let mut req = request("scenario:happy");
     req.cwd = "/tmp".into();
     req.model_options.insert(
@@ -3082,7 +2961,6 @@ async fn an_app_server_that_keeps_dying_reports_what_it_printed() {
         .run(request("scenario:happy"), controls)
         .await
         .expect("run starts");
-    // Three relaunches, 1 + 3 + 8 s apart.
     let events = tokio::time::timeout(
         Duration::from_secs(30),
         stream.map(|r| r.expect("stream event")).collect::<Vec<_>>(),

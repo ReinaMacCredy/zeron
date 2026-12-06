@@ -32,13 +32,8 @@ use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, manager};
 
-/// The capability an engine serving this interface advertises
-/// (crates/proto `capabilities::ZGX_INTERFACE_V1`).
 const INTERFACE: &str = "zgx-interface-v1";
 
-/// Whether an engine advertising `capabilities` serves this interface. Only
-/// the beta asks: a development build's staging engine is whatever the
-/// checkout built.
 fn serves_interface(capabilities: &serde_json::Value) -> bool {
     !cfg!(feature = "beta")
         || capabilities
@@ -46,16 +41,12 @@ fn serves_interface(capabilities: &serde_json::Value) -> bool {
             .is_some_and(|all| all.iter().any(|c| c.as_str() == Some(INTERFACE)))
 }
 
-/// What's known of the engine's build: stale, and whether it's this app's.
 fn record(stale: bool, ours: bool) -> Value {
     Value::record([("stale", Value::Bool(stale)), ("ours", Value::Bool(ours))])
 }
 
-/// Whether an engine reporting `running` is stale against the binary's
-/// `on_disk` build, and whether it's the one this app `started`.
 pub fn judge(running: Option<&str>, on_disk: Option<&str>, started: Option<&str>) -> (bool, bool) {
     let stale = match on_disk {
-        // (No binary to start: nothing newer to start.)
         None => false,
         Some(disk) => running != Some(disk),
     };
@@ -63,9 +54,6 @@ pub fn judge(running: Option<&str>, on_disk: Option<&str>, started: Option<&str>
     (stale, ours)
 }
 
-/// What tells one build of a binary from another without running it: its
-/// path, size, modification time and inode. Unchanged, its build is the one
-/// asked last.
 type Stamp = (std::path::PathBuf, u64, Option<std::time::SystemTime>, u64);
 
 fn stamp_of(bin: &std::path::Path) -> Option<Stamp> {
@@ -78,12 +66,9 @@ fn stamp_of(bin: &std::path::Path) -> Option<Stamp> {
 }
 
 thread_local! {
-    /// The binary's build as last asked, by its stamp.
     static ASKED: RefCell<Option<(Stamp, Option<String>)>> = const { RefCell::new(None) };
 }
 
-/// `bin`'s build: the one asked last while the file is unchanged, else asked
-/// of the binary off this thread (it runs it), the task woken by the answer.
 async fn build_of(bin: std::path::PathBuf) -> Option<String> {
     let stamp = stamp_of(&bin);
     if let Some(stamp) = &stamp
@@ -102,17 +87,12 @@ async fn build_of(bin: std::path::PathBuf) -> Option<String> {
     id
 }
 
-/// How often a connected engine's build is checked against the binary on
-/// disk again (a rebuild while the app runs).
 const RECHECK: Duration = Duration::from_secs(60);
 
 thread_local! {
-    /// Every window's `engine.update`, and what it says now: one checker for
-    /// the process, however many windows.
     static WINDOWS: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
     static SAID: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     static CHECKING: Cell<bool> = const { Cell::new(false) };
-    /// Every window's `engine.interface`, and what it says now.
     static INTERFACES: RefCell<Vec<Shared>> = const { RefCell::new(Vec::new()) };
     static SUPPORTED: Cell<bool> = const { Cell::new(true) };
 }
@@ -154,7 +134,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     if CHECKING.with(|c| c.replace(true)) {
         return;
     }
-    // (Each connection's checks stop when a newer connection starts.)
     let generation = std::rc::Rc::new(std::cell::Cell::new(0u64));
     engine::get().on_connect(move |rpc| {
         let (rpc, generation) = (rpc.clone(), generation.clone());
@@ -226,9 +205,6 @@ fn install_restart(host: &ScriptHost) {
 mod tests {
     use super::judge;
 
-    /// The beta serves only an engine with the interface's capability (the
-    /// stable engine from before the beta has none); a development build
-    /// takes whatever its checkout built.
     #[test]
     fn the_beta_asks_for_the_interface_s_capability() {
         let with = serde_json::json!(["message-queue-v1", "zgx-interface-v1"]);
@@ -238,7 +214,6 @@ mod tests {
         assert_eq!(super::serves_interface(&serde_json::Value::Null), !cfg!(feature = "beta"));
     }
 
-    /// The engine's own name for it (zgx doesn't link crates/proto).
     #[test]
     fn the_capability_is_the_engine_s() {
         let proto = include_str!("../../../crates/proto/src/workspace.rs");
@@ -254,7 +229,6 @@ mod tests {
         std::fs::write(&bin, b"one").unwrap();
         let first = super::stamp_of(&bin).expect("a stamp");
         assert_eq!(super::stamp_of(&bin), Some(first.clone()), "unchanged: the same stamp");
-        // Rebuilt (written aside and moved in, as a build does): another.
         let next = dir.join("next");
         std::fs::write(&next, b"two, longer").unwrap();
         std::fs::rename(&next, &bin).unwrap();
@@ -265,15 +239,10 @@ mod tests {
 
     #[test]
     fn stale_and_ours_follow_the_builds() {
-        // Current, this app's.
         assert_eq!(judge(Some("a.1"), Some("a.1"), Some("a.1")), (false, true));
-        // Rebuilt since it started: stale, and this app's to restart.
         assert_eq!(judge(Some("a.1"), Some("a.2"), Some("a.1")), (true, true));
-        // From before build ids: unknown, so stale; never this app's.
         assert_eq!(judge(None, Some("a.2"), Some("a.1")), (true, false));
-        // Someone else's engine (another build than the one this app started).
         assert_eq!(judge(Some("b.9"), Some("a.2"), Some("a.1")), (true, false));
-        // No binary to start: nothing newer.
         assert_eq!(judge(Some("a.1"), None, None), (false, false));
     }
 }

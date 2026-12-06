@@ -30,20 +30,14 @@ const CHAT: &str = "chat-steer-now";
 struct Ledger {
     spawns: AtomicUsize,
     kills: AtomicUsize,
-    /// Turn stops the runtime took in place.
     stops: AtomicUsize,
-    /// Every prompt the agent read, in order.
     read: Mutex<Vec<String>>,
     turn: Mutex<Option<TurnControl>>,
-    /// Ends the open command.
     release: tokio::sync::Notify,
     /// Never takes a turn stop, as a CLI whose event loop is blocked.
     ignores_stop: AtomicBool,
 }
 
-/// One persistent agent process per `run()`, reading steers at step
-/// boundaries. A prompt containing `tool` runs a command that stays open
-/// until released or stopped; steers that arrive meanwhile wait for it.
 struct StepAgent {
     ledger: Arc<Ledger>,
     stops_tool: bool,
@@ -116,7 +110,6 @@ impl Harness for StepAgent {
             loop {
                 let prompt = match next.take() {
                     Some(prompt) => prompt,
-                    // Parked: the next prompt comes by the mailbox.
                     None => tokio::select! {
                         _ = controls.interrupt.cancelled() => {
                             ledger.kills.fetch_add(1, Ordering::SeqCst);
@@ -184,7 +177,6 @@ impl Harness for StepAgent {
                 })
                 .await;
                 if stopped {
-                    // Steers held by the stopped turn are cancelled with it.
                     ledger.stops.fetch_add(1, Ordering::SeqCst);
                     if !send(done(DoneStatus::Interrupted)).await {
                         return;
@@ -295,7 +287,6 @@ fn steer(rig: &Rig, prompt: &str, id: &str) {
         .unwrap();
 }
 
-/// A turn running its command, with a background process held.
 async fn running_a_command(rig: &Rig) -> TurnControl {
     rig.core
         .sessions
@@ -369,7 +360,6 @@ async fn steers_waiting_for_the_command_go_again_first() {
         "the command to be open",
     )
     .await;
-    // An earlier steer, sent the step-boundary way: it waits for the command.
     rig.core
         .sessions
         .steer(CHAT, "first: earlier thought", &[], Some("m-1".into()))

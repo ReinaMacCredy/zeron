@@ -12,9 +12,6 @@ pub use zeron_proto::model_catalog::claude::static_models;
 pub(crate) use zeron_proto::model_catalog::claude::{FULL_LADDER, context_window};
 use zeron_proto::{Model, ReasoningLevel};
 
-/// The ultrathink directive rides every user message as a prompt prefix — that
-/// is how the mode actually works in Claude Code (a prompt convention, not an
-/// effort flag). Applied to the initial prompt AND every steer.
 pub(crate) const ULTRATHINK_PREFIX: &str = "Ultrathink:\n";
 
 pub(crate) fn apply_ultrathink(reasoning: Option<ReasoningLevel>, text: &str) -> String {
@@ -31,9 +28,6 @@ fn contains_any(hay: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| hay.contains(n))
 }
 
-/// Models whose CLI accepts `xhigh` natively; elsewhere it clamps to `max`
-/// (mirroring Claude Code's own normalization). Substring port of claude.ts's
-/// `/fable-5|opus-4-[7-9]|opus-[5-9]|sonnet-[5-9]/`.
 pub(crate) fn supports_xhigh(model: &str) -> bool {
     contains_any(
         model,
@@ -44,10 +38,6 @@ pub(crate) fn supports_xhigh(model: &str) -> bool {
     )
 }
 
-/// Map the unified level to the `--effort` flag value the CLI accepts for this
-/// model. The special modes don't translate directly: `ultrathink` is a prompt
-/// prefix (no flag), `ultracode` runs as `xhigh` plus the ultracode setting,
-/// and `ultra` is a Codex-only tier (Claude tops out at `max`).
 pub(crate) fn to_effort(
     reasoning: Option<ReasoningLevel>,
     model: Option<&str>,
@@ -166,8 +156,6 @@ pub(crate) fn fallback_models(config_dir: &std::path::Path, cli: Option<&str>) -
     models
 }
 
-/// The oldest Claude Code that lists each curated model (T3 Code's model
-/// manifest, Nov 2026). An older CLI doesn't report the model at all.
 const MIN_CLI: &[(&str, &str)] = &[
     ("claude-fable-5-2", "2.1.290"),
     ("claude-fable-5-1", "2.1.257"),
@@ -179,8 +167,6 @@ const MIN_CLI: &[(&str, &str)] = &[
     ("claude-haiku-5-5", "2.1.293"),
 ];
 
-/// Whether `cli` (a Claude Code version) is known and older than the one
-/// `id` needs. An unknown or unparsable version is never too old.
 fn too_old_for(id: &str, cli: Option<&str>) -> bool {
     let Some(cli) = cli.and_then(|v| semver::Version::parse(v.trim()).ok()) else {
         return false;
@@ -215,8 +201,6 @@ fn models_with_settings(path: &std::path::Path) -> Vec<Model> {
         .filter_map(|v| v.as_str())
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        // `"model": "sonnet"` names whatever the CLI resolves that alias to;
-        // the alias itself is no row (discovery drops it the same way).
         .filter(|id| !is_alias(id))
     {
         if !models.iter().any(|m| m.id == id) {
@@ -235,8 +219,6 @@ fn models_with_settings(path: &std::path::Path) -> Vec<Model> {
     models
 }
 
-/// The CLI's bare aliases (`sonnet`, `opus[1m]`, …): they resolve per account
-/// and per CLI release, so they can't be a row or a persisted selection.
 fn is_alias(id: &str) -> bool {
     matches!(
         id.strip_suffix("[1m]").unwrap_or(id),
@@ -244,12 +226,8 @@ fn is_alias(id: &str) -> bool {
     )
 }
 
-/// Families best-first; ids of any other family sort after them.
 const FAMILIES: &[&str] = &["fable", "opus", "sonnet", "haiku"];
 
-/// `claude-fable-5-2[1m]` -> (0, [5, 2]); `claude-haiku-4-5-20251001` -> (3, [4, 5]).
-/// The family is any `-`-separated token, so the older `claude-3-5-sonnet`
-/// spelling ranks too; dated snapshot suffixes are not version parts.
 fn family_and_version(id: &str) -> (usize, Vec<u32>) {
     let id = id.strip_suffix("[1m]").unwrap_or(id);
     let mut family = FAMILIES.len();
@@ -269,9 +247,6 @@ fn family_and_version(id: &str) -> (usize, Vec<u32>) {
     (family, version)
 }
 
-/// Best first: by family (Fable, Opus, Sonnet, Haiku, then the rest), newest
-/// version first within one. Stable, so other ids keep their order and a
-/// `[1m]` row stays next to its base.
 fn sort_best_first(models: &mut [Model]) {
     models.sort_by_cached_key(|model| {
         let (family, version) = family_and_version(&model.id);
@@ -297,7 +272,6 @@ fn settings_models_keep_manifest_and_full_ladder() {
     .unwrap();
     let models = models_with_settings(&path);
     assert_eq!(&models[..static_models().len()], static_models());
-    // gateway/model, fast and gateway/astra; the opus/sonnet/haiku aliases are no rows.
     assert_eq!(models.len(), static_models().len() + 3);
     assert!(models.iter().any(|model| model.id == "gateway/astra"));
     for alias in ["opus", "sonnet", "haiku"] {
@@ -319,9 +293,6 @@ pub(super) fn with_discovered_models(
     with_discovered_models_for(models, response, None)
 }
 
-/// Append new concrete model IDs and fill ID-only labels on existing rows;
-/// curated metadata remains authoritative. A curated row this Claude Code
-/// (`cli`, its version) is too old for is dropped unless the CLI reports it.
 pub(super) fn with_discovered_models_for(
     mut models: Vec<Model>,
     response: &serde_json::Value,
@@ -343,8 +314,6 @@ pub(super) fn with_discovered_models_for(
         .ok_or_else(|| {
             crate::HarnessError::Protocol("Claude returned an empty model catalog".into())
         })?;
-    // Alias rows can precede the concrete row and carry generic names such as
-    // "Default (recommended)". Prefer concrete names regardless of entry order.
     let mut concrete_labels = std::collections::HashMap::new();
     for entry in entries {
         if let Some(id) = entry_text(entry, "value")
@@ -366,13 +335,10 @@ pub(super) fn with_discovered_models_for(
             .get(id)
             .copied()
             .or_else(|| text("displayName"));
-        // Bare aliases cannot become persisted selections. Prefer resolvedModel.
         if is_alias(id) {
             continue;
         }
         valid = true;
-        // The CLI lists some models by dated snapshot ("claude-haiku-4-5-20251001");
-        // fold those into the curated undated row instead of duplicating it.
         let id = snapshot_base(id)
             .filter(|base| models.iter().any(|model| model.id == *base))
             .unwrap_or(id);
@@ -430,9 +396,6 @@ pub(super) fn with_discovered_models_for(
         reported.contains(model.id.strip_suffix("[1m]").unwrap_or(&model.id))
             || !too_old_for(&model.id, cli)
     });
-    // The CLI's default is marked, not moved: rows stay best-first and
-    // clients preselect the marked row. Pickers fold a long-context row into
-    // its listed base, so a `[1m]` default marks that base.
     let default = default.map(|id| match id.strip_suffix("[1m]") {
         Some(base) if models.iter().any(|m| m.id == base) => base.to_owned(),
         _ => id,
@@ -448,7 +411,6 @@ pub(super) fn with_discovered_models_for(
     Ok(models)
 }
 
-/// `claude-haiku-4-5-20251001` -> `claude-haiku-4-5`.
 fn snapshot_base(id: &str) -> Option<&str> {
     let (base, date) = id.rsplit_once('-')?;
     (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).then_some(base)
@@ -571,7 +533,6 @@ mod tests {
                 assert_eq!(models[0].label, "GPT Sol");
             }
         }
-        // An alias still provides a fallback name when no concrete name exists.
         let response = serde_json::json!({"response":{"models":[
             alias,
             {"value":"gateway/sol", "displayName":"  "}
@@ -602,7 +563,6 @@ mod tests {
         }
     }
 
-    /// The models of a real `initialize` answer (CLI 2.1.322, Nov 2026).
     fn initialize_2_1_322() -> serde_json::Value {
         serde_json::from_str(include_str!("testdata/initialize-models-2.1.322.json")).unwrap()
     }
@@ -642,7 +602,6 @@ mod tests {
             .map(|m| &*m.id)
             .collect();
         assert_eq!(defaults, ["claude-opus-5-5"]);
-        // Curated rows keep their curated metadata.
         let fable = &models[0];
         assert_eq!(fable.label, "Fable 5.2");
         assert_eq!(fable.reasoning_levels, FULL_LADDER);
@@ -685,19 +644,16 @@ mod tests {
         assert_eq!(
             ids(&models),
             [
-                // A future release sorts first with no curated row.
                 "claude-fable-5-3",
                 "claude-fable-5-2",
                 "claude-fable-5",
                 "claude-opus-10",
-                // A long-context row stays beside its base, in list order.
                 "claude-opus-5-5[1m]",
                 "claude-opus-5-5",
                 "claude-sonnet-5-5",
                 "claude-sonnet-5",
                 "claude-3-5-sonnet-20241022",
                 "claude-haiku-4-5-20251001",
-                // Unknown families keep their relative order, last.
                 "gateway/sol",
                 "custom-model",
             ]
@@ -718,7 +674,6 @@ mod tests {
             .unwrap();
             assert_eq!(models_with_settings(&path), static_models(), "{alias}");
         }
-        // A concrete id from settings is a row, in its best-first place.
         std::fs::write(&path, r#"{"model":"claude-opus-4-1"}"#).unwrap();
         let models = models_with_settings(&path);
         let at = |id: &str| models.iter().position(|m| m.id == id).unwrap();
@@ -742,7 +697,6 @@ mod tests {
         assert_eq!(defaults, ["claude-opus-5-5"]);
         let at = |id: &str| models.iter().position(|m| m.id == id).unwrap();
         assert_eq!(at("claude-opus-5-5") + 1, at("claude-opus-5-5[1m]"));
-        // With no base listed, the long-context row itself is the default.
         let models = with_discovered_models(vec![], &response).unwrap();
         let defaults: Vec<_> = models
             .iter()
@@ -759,7 +713,6 @@ mod tests {
             {"value":"claude-opus-4-8", "displayName":"Opus 4.8"},
         ]}});
         let live = |cli| with_discovered_models_for(static_models(), &response, cli).unwrap();
-        // 2.1.200: older than Opus 5 (2.1.219) and everything after it.
         let old = live(Some("2.1.200"));
         assert_eq!(
             ids(&old),
@@ -773,7 +726,6 @@ mod tests {
         );
         let defaults: Vec<_> = old.iter().filter(|m| m.default).map(|m| &*m.id).collect();
         assert_eq!(defaults, ["claude-opus-4-8"]);
-        // Each model at exactly its minimum stays, one patch below goes.
         for (id, min) in MIN_CLI {
             let min = semver::Version::parse(min).unwrap();
             let below = semver::Version::new(min.major, min.minor, min.patch - 1).to_string();
@@ -808,9 +760,6 @@ mod tests {
 
     #[test]
     fn a_model_the_cli_reports_stays_whatever_its_version() {
-        // A CLI below Fable 5.2's 2.1.290 that lists it anyway (a gateway, a
-        // backport): its curated row stays, and so does a long-context or
-        // dated spelling of a reported model.
         let response = serde_json::json!({"response":{"models":[
             {"value":"fable", "resolvedModel":"claude-fable-5-2", "displayName":"Fable 5.2"},
             {"value":"claude-haiku-5-5-20261001", "displayName":"Haiku 5.5"},
@@ -823,7 +772,6 @@ mod tests {
         for id in ["claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-5[1m]"] {
             assert!(models.iter().any(|m| m.id == id), "{id}");
         }
-        // Not reported and too old: gone. Not reported but old enough: kept.
         for id in ["claude-fable-5-1", "claude-sonnet-5-5"] {
             assert!(models.iter().all(|m| m.id != id), "{id}");
         }
@@ -842,12 +790,10 @@ mod tests {
             to_effort(Some(ReasoningLevel::Ultra), Some("claude-fable-5")),
             Some("max")
         );
-        // ultracode -> xhigh where supported…
         assert_eq!(
             to_effort(Some(ReasoningLevel::Ultracode), Some("claude-fable-5")),
             Some("xhigh")
         );
-        // …and xhigh clamps to max elsewhere.
         assert_eq!(
             to_effort(Some(ReasoningLevel::XHigh), Some("claude-opus-4-5")),
             Some("max")
@@ -864,7 +810,6 @@ mod tests {
         ]}});
         let models = with_discovered_models(static_models(), &response).unwrap();
         assert_eq!(models.iter().filter(|m| m.label == "Haiku 4.5").count(), 1);
-        // Snapshots with no curated base still surface as-is.
         assert!(models.iter().any(|m| m.id == "claude-haiku-9-9-20990101"));
     }
 

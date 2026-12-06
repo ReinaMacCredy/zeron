@@ -17,8 +17,6 @@ local function open(app: any, title: string)
 	app:frames(30)
 end
 
--- A tab for each chat, each composed with a partner (a chat alone has none), the
--- last showing.
 local function all_open(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 800)
@@ -35,7 +33,6 @@ local function all_open(): any
 	return app
 end
 
--- Wholly in the strip's room.
 local function in_view(app: any, id: string)
 	local room, tab = box(app, "#session-tabs-scroll"), box(app, `#session-tab-{id}`)
 	expect(tab.x >= room.x - 0.5).to_be(true)
@@ -84,8 +81,6 @@ test("the sidebar's menu still takes a click with the tabs along the top bar", f
 	expect(app:error()).to_be_nil()
 end)
 
--- Nothing laid over the page takes its clicks: the composer takes the keyboard, the
--- model picker opens.
 local function page_takes_clicks(app: any)
 	app:click('#chat-composer-dock >> role:textbox "Message"')
 	app:frames(10)
@@ -114,8 +109,6 @@ test("the page takes clicks: a new chat, a chat alone, and panes side by side", 
 	app:set_state("inset_split_trees", { { kind = "row", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "a2" } } } })
 	app:frames(30)
 	page_takes_clicks(app)
-	-- (Each pane, under the same layers, takes the focus at a click: the composer
-	-- goes to it.)
 	app:click("#split-pane-a1")
 	app:frames(30)
 	local at_a1 = box(app, "#chat-composer-dock").x
@@ -234,7 +227,6 @@ test("each tab opened is in view, with the panel open and the strip narrow", fun
 			in_view(app, id)
 		end
 	end
-	-- Back along them, each hidden in turn by the one before.
 	for i = #IDS, 1, -1 do
 		go(IDS[i])
 		in_view(app, IDS[i])
@@ -257,7 +249,6 @@ test("a new chat's page stays a card with the sidebar closed", function()
 	app:frames(30)
 	local before = box(app, "#shell-page")
 	app:click('#titlebar >> "Toggle sidebar"')
-	-- (No flat page on the way: the same set in throughout its slide.)
 	for _ = 1, 8 do
 		app:frames(5)
 		expect(box(app, "#shell-page").y).to_be(before.y)
@@ -268,7 +259,6 @@ test("a new chat's page stays a card with the sidebar closed", function()
 	expect(app:error()).to_be_nil()
 end)
 
--- The tabs as they stand, by chat.
 local function tabs_shown(app: any): { [string]: boolean }
 	local out: { [string]: boolean } = {}
 	for id in app:tree("#session-tabs"):gmatch("#session%-tab%-([%w_]+)") do
@@ -354,7 +344,6 @@ test("a tab still opens its chat on a click, and reorders by a drag, with its me
 	expect(app:error()).to_be_nil()
 end)
 
--- Those chats split side by side, the focus on the first.
 local function split(app: any, chats: { string })
 	local children = {}
 	for _, id in chats do
@@ -589,7 +578,6 @@ test("a tab's panes stack, three at most, the pane focused at the far left", fun
 	expect(app:wait("#session-tab-a1-tile-4", { timeout_ms = 200 })).to_be(false)
 	app:frames(30)
 	local front, middle, back = box(app, "#session-tab-a1-tile-1"), box(app, "#session-tab-a1-tile-2"), box(app, "#session-tab-a1-tile-3")
-	-- (The pane focused at the far left, the others behind it to the right.)
 	expect(middle.x > front.x).to_be(true)
 	expect(back.x > middle.x).to_be(true)
 	expect(front.x < box(app, "#session-tab-a1").x + 12).to_be(true)
@@ -634,7 +622,6 @@ local function panes_of(app: any, key: string): { string }
 	return {}
 end
 
--- A chat alone in a tab, and two in another.
 local function two_tabs(app: any)
 	app:set_state("inset_split_trees", {
 		{ kind = "leaf", id = "a1", key = "solo" },
@@ -703,12 +690,10 @@ test("a tab's corner says a chat awaits you over one at work, and its × comes u
 	app:resize(1400, 800)
 	app:frames(30)
 	open(app, "Fix the build")
-	-- (Fix the build is at work; Ship the release awaits you; Write the docs, neither.)
 	split(app, { "a1", "a2" })
 	expect(has(app, "#session-tab-a1-state")).to_be(true)
 	expect(app:tree("#session-tab-a1-state"):find("Working", 1, true) ~= nil).to_be(true)
 
-	-- In a split with one awaiting you, that's what it says.
 	split(app, { "a1", "b1" })
 	expect(has(app, "#session-tab-a1-state")).to_be(true)
 	local both = app:tree("#session-tab-a1-state") :: string

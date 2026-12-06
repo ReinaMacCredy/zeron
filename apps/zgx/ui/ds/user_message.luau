@@ -1,22 +1,3 @@
--- What a person sent, as Zeron's transcript shows it (transcript.rs,
--- `render_user_body`): a bubble of the soft wash at the right, no wider than
--- four fifths of the column, its text the reply's size.
---
--- A long message folds to five lines. Its foot fades out over the last line
--- and a half rather than cutting a line in two (Zeron's #1089), and "Show
--- more" under it opens it: the bubble's height eases to the whole text,
--- which is laid out all along behind the clip, so nothing rewraps as it
--- opens. Whether it folds is measured, not guessed from its length: a
--- message folds when its text, at the bubble's width, runs past five lines.
--- Until it is measured it stands folded (a short one is shorter than the
--- fold, so that changes nothing for it), so a long message never shows its
--- whole height first and then closes: the fold's height is there from the
--- first frame, and only a person's own Show more and Show less ease.
--- Opened, it stays open by its `id` (kept apart from the view): a row
--- scrolled away and back, a reload, the chat opened again.
---
--- `UserMessage { id = "…", text = "…" }`.
-
 local Icon = require("@self/icon")
 local HoverCard = require("@self/hover_card")
 local Mark = require("@self/mark")
@@ -56,7 +37,6 @@ export type Props = {
 	-- A thread mention's agent mark, by its chat.
 	chat_mark: ((chat: string) -> string?)?,
 	open: ((target: string) -> ())?,
-	-- Their context menus where they aren't the web's (ds/markdown's).
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
 	pictures: ReplyPicture.Pictures?,
 	find: any?,
@@ -76,10 +56,6 @@ export type Props = {
 	rise: number?,
 }
 
--- What a prompt carries, by the name its words give each (an `@`
--- reference: "(attachment: <name>)", ds/markdown `attached`): each chip's
--- name, and each review comment's place (its chip names how many, its
--- places in `meta`).
 local function attached_by_name(list: { Attachment }?): { [string]: { kind: string, icon: string? } }?
 	if not list or #list == 0 then
 		return nil
@@ -99,22 +75,9 @@ local function attached_by_name(list: { Attachment }?): { [string]: { kind: stri
 	return out
 end
 
--- The messages opened, by id: every bubble's, outside any of them.
 local OPENED = ui.state("user_message_opened", {} :: { [string]: boolean })
 
--- An image, as a thumbnail cropped to Zeron's size, in a hairline frame
--- (a light image on a light window would otherwise lose its edge). The box
--- clips it to its corners, not the image: zgx's image drops its own rounded
--- clip when `cover` crops it top and bottom (a portrait image). A click (or
--- Enter) opens it in the lightbox, growing from here; ← → go through the
--- message's other pictures.
 local function thumb(a: Attachment, source: () -> (string, boolean), group: string, images: () -> { Lightbox.Item }, index: number, pictures: ReplyPicture.Pictures?): Node
-	-- Where it shows from (read from the chat's device first, there): the
-	-- frame holds its place meanwhile; one that can't be read says so.
-	-- This Mac's own file (a prompt on its way) shows as it is: the chat's
-	-- device never had it.
-	-- (Its file gone since it was sent, or not a picture: `ui.image`'s
-	-- `on_error` says so, and that file shows as one that can't be.)
 	local broken = ui.use_state("")
 	local function picture(): ReplyPicture.Picture
 		local src, own = source()
@@ -184,7 +147,6 @@ local function thumb(a: Attachment, source: () -> (string, boolean), group: stri
 	}
 end
 
--- Bubbles without an id: lightbox groups of their own.
 local unnamed = 0
 
 -- A file: its glyph on a small tile, its name over what it is. A chat
@@ -328,26 +290,17 @@ local One = ui.component(function(props: Props): Node
 	local body = ui.ref()
 	local line = ui.theme.get("zeron.prose.line") :: number
 	local folded_h = LINES * line
-	-- Folds when the whole text is taller than five lines (half a point
-	-- over for rounding); `long` once measured so.
 	local long = ui.computed(function(): boolean
 		return (body.height or 0) > folded_h + 0.5
 	end)
-	-- Held at the fold until measured, then only while long and closed.
 	local function folded(): boolean
 		if is_open() then
 			return false
 		end
-		-- (A ref reads 0, or nothing, before its first layout.)
 		return (body.height or 0) <= 0 or long:get()
 	end
 	local attachments: { Node } = {}
-	-- The pictures it carries, a set in the lightbox (named by its id).
-	-- (Where each shows from as it opens: a picture read from another
-	-- device is its file here.)
 	local pictures = props.pictures
-	-- Where its `n`th picture shows from now, and whether that's this
-	-- Mac's own file (`now`'s): as drawn, without it.
 	local function source(n: number, a: Attachment): (string, boolean)
 		local m = if props.now then props.now() else nil
 		if not m then
@@ -374,7 +327,6 @@ local One = ui.component(function(props: Props): Node
 				local at, own = source(n, a)
 				local p = if pictures and not own then pictures.resolve(at) else nil
 				local src = if p and p.state == "ready" and p.src then p.src else at
-				-- (A file here by its whole path: a Mac's `/…` or Windows' `C:\…`.)
 				local whole = string.sub(src, 1, 1) == "/" or string.match(src, "^%a:[\\/]") ~= nil
 				table.insert(out, { src = src, name = a.name, path = if whole then src else nil })
 			end
@@ -473,8 +425,6 @@ local One = ui.component(function(props: Props): Node
 			end
 			local shot = a.appshot
 			if shot then
-				-- An Appshot: its picture over "{App} · Appshot" and the
-				-- window's title (the shipping app's card).
 				table.insert(attachments, ui.column {
 					w = "$zeron.prose.thumb.w",
 					gap = "$zeron.space.hair",
@@ -509,8 +459,6 @@ local One = ui.component(function(props: Props): Node
 			py = "$zeron.space.snug",
 			rounded = "$zeron.prose.bubble.radius",
 			bg = "$zeron.prose.bubble.bg",
-			-- The clip over the whole text: five lines while folded, fading at
-			-- its foot; open, as tall as the text, the space easing between.
 			ui.column {
 				w_full = true,
 				overflow = "hidden",
@@ -542,8 +490,6 @@ local One = ui.component(function(props: Props): Node
 					end, { w_full = true }),
 				},
 			},
-			-- The way to open it: a plain link under the text, at its left
-			-- edge, no pill or wash.
 			ui.show(
 				long,
 				ui.button {

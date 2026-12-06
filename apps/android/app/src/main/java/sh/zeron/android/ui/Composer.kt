@@ -144,7 +144,6 @@ fun Composer(
     quotes: kotlinx.coroutines.flow.Flow<String> = kotlinx.coroutines.flow.emptyFlow(),
 ) {
     val scope = rememberCoroutineScope()
-    // The model picker lives here, not in the chips: those leave with the expanded card.
     var picker by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (openModelPicker) {
@@ -175,7 +174,6 @@ fun Composer(
         }
     }
 
-    // Queue editing: the row being edited, its lease, and the user's own draft parked meanwhile.
     var editingId by remember { mutableStateOf<String?>(null) }
     var lease by remember { mutableStateOf<QueueEditLease?>(null) }
     var editBase by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -199,7 +197,6 @@ fun Composer(
         lease = null
         editBase = null
         editingId = null
-        // Unchanged: release the row as it was (a commit would drop what the composer never showed).
         val body = if (text != null && base != null) {
             if (text == base.second) null else replacingVisible(base.first, base.second, text)
         } else {
@@ -322,8 +319,6 @@ fun Composer(
         }
     }
 
-    // The user's own draft (never a queued message being edited) is kept
-    // across navigation, the question panel, and the app going away.
     fun saveDraft() = model.drafts.save(c.chatId, stash?.first ?: draft.text)
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(c.chatId, lifecycle) {
@@ -334,7 +329,6 @@ fun Composer(
         onDispose {
             lifecycle.removeObserver(observer)
             saveDraft()
-            // Leaving the session gives an edited row straight back.
             if (editingId != null) {
                 finishEdit(null)
                 restoreStash()
@@ -416,12 +410,10 @@ fun Composer(
     }
 }
 
-/** The row's raw text with its visible part replaced, keeping the hidden context after it. */
 private fun replacingVisible(raw: String, visible: String, edited: String): String {
     if (edited.isBlank() || raw == visible) return edited
     val body = raw.trimStart()
     if (body.startsWith(visible)) return edited + body.substring(visible.length)
-    // Attachment-only rows show a placeholder: all of the raw text is context.
     return if (body.isEmpty()) edited else edited + "\n\n" + body
 }
 
@@ -599,7 +591,6 @@ private fun SessionChips(client: CoreClient, handle: SessionHandle, c: ComposerS
     }
     val current = models?.let { list -> list.firstOrNull { it.id == row?.model } ?: list.firstOrNull() }
 
-    // No model of its own: it runs the provider's default, so that's the one named.
     val fallback = remember(harness) { fallbackModels(harness).firstOrNull() }
     val modelLabel = row?.modelLabel ?: models?.firstOrNull()?.label ?: fallback?.label ?: row?.harnessLabel
     if (modelLabel != null) {

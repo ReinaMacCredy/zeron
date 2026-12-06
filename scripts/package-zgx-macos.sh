@@ -55,7 +55,6 @@ ENTITLEMENTS="$ROOT/dist/macos/Zeron.entitlements"
 read -r -a CARGO_EXTRA <<<"${CARGO_FLAGS:-}"
 mkdir -p "$OUT_DIR"
 
-# The engine: the binary given, or the one in a bundle or tarball.
 ENGINE_SRC="${ZGX_ENGINE:-}"
 [[ -n "$ENGINE_SRC" ]] || die "ZGX_ENGINE: a built engine, a Zeron.app, its app tarball or its Zeron Engine"
 ENGINE_BIN="$ENGINE_SRC"
@@ -69,38 +68,23 @@ fi
 [[ -x "$ENGINE_BIN" ]] || die "no engine at $ENGINE_BIN"
 ENGINE_VERSION="$("$ENGINE_BIN" --version | sed -n 's/^zeron-engine //p')"
 [[ "$ENGINE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$ ]] || die "$ENGINE_BIN didn't say its version"
-# The interface hands `zeron headless`, `zeron login` and the engine's other
-# subcommands to this engine, which must parse them with the same command
-# line (crates/cli). An engine from before that runs the background engine
-# for any argument instead. (Read, not run: running an old one starts it.)
 LC_ALL=C grep -aq "Multi-device controller for coding agents" "$ENGINE_BIN" ||
   die "the $ENGINE_VERSION engine predates the shared command line"
-# Its Luau (visuals, plugin services) without its asserts: with them, each
-# LUAU_ASSERT keeps its Luau source file's path (Luau/Common.h's __FILE__),
-# VM/src/l*.cpp; with NDEBUG, none.
 ! LC_ALL=C grep -aqE 'VM[\\/]src[\\/]l[a-z]+\.cpp' "$ENGINE_BIN" ||
   die "$ENGINE_BIN was built with Luau's asserts: build it with LUAU_CXXFLAGS=-DNDEBUG"
 
-# The interface: apps/zgx is a workspace of its own (its own lock, patches).
 ZGX_BIN="${ZGX_BIN:-}"
 if [[ -z "$ZGX_BIN" ]]; then
   target_dir="${ZGX_TARGET_DIR:-$ROOT/apps/zgx/target}"
   [[ "$target_dir" == /* ]] || target_dir="$PWD/$target_dir"
-  # (From its folder: cargo reads .cargo/config.toml by where it runs, not by
-  # the manifest, and the build's flags are there.)
   (cd "$ROOT/apps/zgx" && ZERON_BETA_VERSION="$VERSION" cargo build --release ${CARGO_EXTRA[@]+"${CARGO_EXTRA[@]}"} \
     --features cutover --target-dir "$target_dir")
   ZGX_BIN="$target_dir/release/zeron-zgx"
 fi
-# Only an app build of this version may go in: the updater stages it by
-# `zeron --version`, and a development build is staging's.
 [[ "$("$ZGX_BIN" --version)" == "zeron $VERSION" ]] ||
   die "$ZGX_BIN isn't the $VERSION app (it says '$("$ZGX_BIN" --version)')"
-# Luau without its asserts (a fifth of script time): zgx-script compiles its
-# warning about them in only when they're on (cfg luau_asserts).
 ! LC_ALL=C grep -aq "Luau was built with its asserts" "$ZGX_BIN" ||
   die "$ZGX_BIN was built with Luau's asserts: LUAU_CXXFLAGS=-DNDEBUG (apps/zgx/.cargo/config.toml) didn't reach it"
-# Production's only: neither binary may carry staging's edge or sign-in.
 STAGING_MARKS='staging\.zeron\.sh|zeron-edge-staging|client_01KWD0E9SYPV2WE4QN9TP9DP0W'
 for bin in "$ZGX_BIN" "$ENGINE_BIN"; do
   if LC_ALL=C grep -aqE "$STAGING_MARKS" "$bin"; then
@@ -146,14 +130,10 @@ plutil -replace ZeronInterface -string zgx "$PLIST"
 plutil -convert xml1 "$PLIST"
 plutil -lint "$PLIST" >/dev/null
 
-# The scripts and Zeron's own plugins (read where they lie: templates and
-# plugins live in the data dir). Not zgx's generated types or the tests.
 rsync -a --exclude '.zgx/' --exclude '/tests/' --exclude '.lock' --exclude '.DS_Store' \
   "$ROOT/apps/zgx/ui/" "$APP/Contents/Resources/ui/"
 rsync -a --exclude '.zgx/' --exclude '.DS_Store' \
   "$ROOT/apps/zgx/plugins-builtin/" "$APP/Contents/Resources/plugins-builtin/"
-# Each ships the canonical SDK, whatever copy sits in its folder (examples_tests
-# `sdk_copies_match_canonical` keeps those equal too).
 for dir in "$APP/Contents/Resources/plugins-builtin/"*/; do
   cp "$ROOT/apps/zgx/plugins-sdk/zeron.luau" "$dir/zeron.luau"
 done
@@ -163,7 +143,6 @@ cp "$ROOT/assets/fonts/licenses/"* "$ROOT/apps/zgx/fonts/"*-OFL.txt "$APP/Conten
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$ROOT/LICENSE" "$APP/Contents/Resources/licenses/"
 cp "$ROOT/crates/voice/NOTICE.md" "$APP/Contents/Resources/licenses/speech-models.txt"
 
-# Zeron's icon.
 "$ROOT/scripts/macos-app-icon.sh" "$APP/Contents/Resources"
 
 # Signed inside out: the engine (its identifier), then the bundle that seals
@@ -203,7 +182,6 @@ if $NOTARIZE; then
   xcrun stapler staple "$APP"
 fi
 
-# The updater's artifact (crates/update `stage_mac_app` unpacks Zeron.app).
 tar -czf "$APP_TARBALL" -C "$OUT_DIR" Zeron.app
 echo "packaged: $APP_TARBALL"
 echo "size: $(du -sh "$APP" | cut -f1) ($(du -sk "$APP" | cut -f1) KB) · interface $(du -h "$APP/Contents/MacOS/zeron" | cut -f1) · engine $(du -h "$APP/Contents/MacOS/Zeron Engine" | cut -f1)"

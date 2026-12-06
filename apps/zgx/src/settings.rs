@@ -85,7 +85,6 @@ use crate::plugins::{json_value, value_json};
 
 type Outcome = &'static str;
 
-/// The engine's methods Settings may call: this Mac's own settings.
 const ENGINE_METHODS: &[&str] = &[
     "GetCommitCredit",
     "SetCommitCredit",
@@ -117,13 +116,10 @@ const ENGINE_METHODS: &[&str] = &[
     "SetAutoResumeLimits",
     "GetCodeMode",
     "SetCodeMode",
-    // Which agents run with only Zeron's MCP servers (their own hidden).
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
-    // Whether this device's agents delegate in the background.
     "GetAsyncDelegation",
     "SetAsyncDelegation",
-    // "Keep Zeron running after you quit" (src/quit_prompt.rs).
     "GetBackgroundSettings",
     "SetBackgroundSettings",
     "GetPrivacySettings",
@@ -184,9 +180,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             })
         } }
     });
-    // An image for something of yours (a project's icon): the square cut
-    // as a photo's is, smaller (a tile is never past 128 points), kept by
-    // the edge beside the photos; its public URL.
     host.async_action("account.upload_image", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
@@ -196,15 +189,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             match edge_bytes("PUT", "/auth/me/images".into(), png, "image/png").await? {
                 (200, body) => body["url"].as_str().map(Value::from).ok_or_else(|| "failed".to_string()),
                 (413, _) => Err("too_large".into()),
-                // An edge without images of yours yet (production, before
-                // its deploy): said plainly, so an emoji or a color is chosen.
                 (404 | 405, _) => Err("unavailable".into()),
                 (status, body) => Err(outcome(status, &body).into()),
             }
         } }
     });
-    // One of those let go of (replaced): only an image of the edge's own,
-    // by its key; anything else is left alone.
     host.async_action("account.delete_image", |args| {
         let url = args.field("url").map(text).unwrap_or_default();
         { let allowed = crate::plugins::preview::refuse("account.delete_image"); async move { allowed?;
@@ -223,8 +212,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             (status, body) => Err(outcome(status, &body).into()),
         }
     } });
-    // Deleting the account is the engine's, with the ticket of a sign-in
-    // made just now (R16): the bearer alone can't, so no local agent can.
     host.async_action("account.delete", |args| {
         let confirm = args.field("confirm").map(text).unwrap_or_default();
         { let allowed = crate::plugins::preview::refuse("account.delete"); async move {
@@ -295,12 +282,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let body = json!({ "name": args.field("name").map(text).unwrap_or_default() });
         { let allowed = crate::plugins::preview::refuse("account.rename_org"); async move { allowed?; done("PATCH", path, Some(body)).await } }
     });
-    // Banners are the engine's (crates/engine desktop_notify): it reads
-    // these three from `ui-settings.json` in its data folder whenever one
-    // is due, so a change here applies to the next.
     host.async_action("notifications.get", |_| async {
-        // None yet: the engine's defaults (all on). There but unreadable:
-        // said, not answered with defaults that aren't what it holds.
         let prefs = match ui_settings_path().map(|path| read_settings_at(&path)) {
             Some(Ok(Some(prefs))) => prefs,
             Some(Ok(None)) => json!({}),
@@ -349,9 +331,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         };
         std::thread::spawn(move || play(data));
     });
-    // A new chat's background image, as the shipping app keeps it
-    // (settings.rs `install_new_thread_composer_background`): a copy of its
-    // own, so moving or deleting the original leaves the wallpaper as it is.
     host.async_action("wallpaper.keep", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         async move {
@@ -461,7 +440,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                     json_value(&answer)
                 })
                 .map_err(|error| {
-                    // An engine too old for the method: said as what to do.
                     if error.to_ascii_lowercase().contains("unknown method") {
                         "outdated".into()
                     } else {
@@ -591,7 +569,6 @@ const WALLPAPER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Where the kept copies are, in the engine's data folder.
 pub(crate) const WALLPAPER_DIR: &str = "new-chat-backgrounds";
 
-/// A background image kept: its copy, the original's name, its size in pixels.
 #[derive(Debug)]
 struct KeptWallpaper {
     path: String,
@@ -601,9 +578,6 @@ struct KeptWallpaper {
     color: Option<String>,
 }
 
-/// The largest screen here, in pixels (its current mode's, not its
-/// points): what a background needs to cover at most. None where it can't
-/// be asked.
 fn screen_pixels() -> Option<(u32, u32)> {
     #[cfg(target_os = "macos")]
     {
@@ -618,9 +592,6 @@ fn screen_pixels() -> Option<(u32, u32)> {
     None
 }
 
-/// The size a `w` by `h` picture is kept at to cover a `screen` (both
-/// ways, any shape of window inside it), or none when it's no larger than
-/// that already.
 fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
     let (sw, sh) = screen?;
     let scale = (sw as f64 / w.max(1) as f64).max(sh as f64 / h.max(1) as f64);
@@ -714,7 +685,6 @@ pub(crate) fn keep_wallpaper_at_its_size(path: &str, dir: &std::path::Path) -> O
     Some((kept.path, kept.w, kept.h))
 }
 
-/// `keep_wallpaper` for another module's test: its path and size.
 #[cfg(test)]
 pub(crate) fn keep_wallpaper_for_tests(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> (String, u32, u32) {
     let kept = keep_wallpaper(path, dir, screen).unwrap();
@@ -773,8 +743,6 @@ fn forget_wallpaper(path: &str, dir: &std::path::Path) {
     }
 }
 
-/// `work` on a thread of its own, its answer awaited here (None only if it
-/// panicked), as images.rs's.
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tx, mut rx) = zgx::task::latest();
     std::thread::spawn(move || {
@@ -824,9 +792,6 @@ pub(crate) fn read_settings_at(path: &std::path::Path) -> Result<Option<Json>, (
     }
 }
 
-/// `changes` merged into the file, every other key kept as it was; written
-/// whole to a file of its own beside it (unique to this write), then moved
-/// over it. A file that can't be read as settings is left alone.
 fn write_ui_settings(changes: serde_json::Map<String, Json>) -> Result<(), ()> {
     write_settings_at(&ui_settings_path().ok_or(())?, changes)
 }
@@ -847,16 +812,10 @@ pub(crate) fn write_settings_at(path: &std::path::Path, changes: serde_json::Map
     })
 }
 
-/// A chime, from a file of its own that goes once it has played: on macOS
-/// through the System Sound server (src/system_sound.rs says why not
-/// `afplay`), on Linux through `paplay`; on Windows, `PlaySound` straight
-/// from memory. It returns once the sound has played.
 pub fn play(data: &[u8]) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
-        // SAFETY: with SND_MEMORY the first argument is the WAV's bytes,
-        // which `data` keeps alive for the whole (synchronous) play.
         unsafe { PlaySoundW(data.as_ptr().cast(), std::ptr::null_mut(), SND_MEMORY | SND_SYNC | SND_NODEFAULT) };
     }
     #[cfg(not(windows))]
@@ -881,7 +840,6 @@ fn play_file(data: &[u8]) {
     let _ = std::fs::remove_file(&path);
 }
 
-/// `data` in a temp file of its own, named for this process.
 #[cfg(not(windows))]
 fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -891,7 +849,6 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// `/auth/orgs/{organization_id}/{kind}/{id}[/{then}]`.
 fn item(args: &Value, kind: &str, then: Option<&str>) -> String {
     let org = args.field("organization_id").map(text).unwrap_or_default();
     let id = args.field("id").map(text).unwrap_or_default();
@@ -904,29 +861,20 @@ fn item(args: &Value, kind: &str, then: Option<&str>) -> String {
 }
 
 thread_local! {
-    /// Which wait for a sign-in again is the live one: cancelling moves it on.
     static STEP_UP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// How long a sign-in again is waited for (the engine keeps its ticket 10
-/// minutes at most), and how often the deletion is tried meanwhile (each try
-/// is the engine's alone until the ticket lands: it asks the edge nothing).
 const STEP_UP_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const STEP_UP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The engine's `DeleteAccount`, once.
 async fn delete_account(confirm: &str) -> Result<(), Outcome> {
     let answer = engine::get()
         .call("DeleteAccount", json!({ "confirm": confirm }))
         .await
-        // (An RPC error: the engine itself didn't answer.)
         .map_err(|error| engine::outcome(&error))?;
     delete_answer(&answer)
 }
 
-/// Signs in again (the engine's `StepUp` page, in the browser), then deletes
-/// once that sign-in lands: tried every second until it does, it's
-/// cancelled, or ten minutes pass.
 async fn delete_signed_in(confirm: &str) -> Result<(), Outcome> {
     let live = STEP_UP.with(|n| {
         n.set(n.get() + 1);
@@ -955,8 +903,6 @@ async fn delete_signed_in(confirm: &str) -> Result<(), Outcome> {
     }
 }
 
-/// `DeleteAccount`'s answer: `{ok: true}`, or `{ok: false, error}` with the
-/// engine's code, as the word the page says.
 fn delete_answer(answer: &Json) -> Result<(), Outcome> {
     if answer["ok"].as_bool() == Some(true) {
         return Ok(());
@@ -968,14 +914,11 @@ fn delete_answer(answer: &Json) -> Result<(), Outcome> {
         "invalid" => "invalid",
         "last_admin" => "last_admin",
         "busy" => "busy",
-        // Anything else on the edge: nothing was deleted, and the same
-        // ticket still works.
         "upstream" => "try_again",
         _ => "failed",
     })
 }
 
-/// What a refusal says, by its status and the edge's word.
 fn outcome(status: u16, body: &Json) -> Outcome {
     match (status, body["error"].as_str()) {
         (400, Some("self")) => "self",
@@ -989,7 +932,6 @@ fn outcome(status: u16, body: &Json) -> Outcome {
     }
 }
 
-/// The account's profile, read or changed.
 async fn me(method: &'static str, body: Option<Json>) -> Result<Value, String> {
     match edge(method, "/auth/me".into(), body).await? {
         (200, me) => Ok(me_value(&me)),
@@ -997,7 +939,6 @@ async fn me(method: &'static str, body: Option<Json>) -> Result<Value, String> {
     }
 }
 
-/// The edge's `Me` as the scripts read it.
 fn me_value(me: &Json) -> Value {
     let str = |key: &str| me[key].as_str().map_or(Value::Nil, Value::from);
     Value::record([
@@ -1010,13 +951,10 @@ fn me_value(me: &Json) -> Value {
     ])
 }
 
-/// The largest picture read for a photo.
 const PHOTO_MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// A photo's side, at most, in pixels; and the edge's largest.
 const PHOTO_SIDE: u32 = 512;
 const PHOTO_MAX_UPLOAD: usize = 1_000_000;
 
-/// A picture's size and straight RGBA pixels.
 fn picture(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
     if !std::path::Path::new(path).is_absolute() {
         return Err("invalid".into());
@@ -1030,21 +968,15 @@ fn picture(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
     Ok((image.width(), image.height(), image.pixels().to_vec()))
 }
 
-/// An uploaded image's side, at most (a tile's largest, 64 points, at 2x
-/// and some).
 const IMAGE_SIDE: u32 = 256;
 
-/// The edge's key in one of its image URLs (`…/auth/avatars/<32 hex>`).
 fn image_key(url: &str) -> Option<&str> {
     let key = url.strip_prefix("https://")?.split_once("/auth/avatars/")?.1;
     (key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(key)
 }
 
-/// The largest photo fetched.
 const PHOTO_FETCH_MAX: u64 = 4 * 1024 * 1024;
 
-/// `url`'s photo as a file under `dir`: kept by the URL's hash (a photo's URL
-/// never changes what it shows), fetched the first time. https only.
 fn photo_file(dir: &std::path::Path, url: &str) -> Result<std::path::PathBuf, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
@@ -1071,21 +1003,16 @@ fn photo_file(dir: &std::path::Path, url: &str) -> Result<std::path::PathBuf, St
         return Err("too_large".into());
     }
     std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
-    // (Whole or not at all: written beside, then moved into place.)
     let part = path.with_extension("part");
     std::fs::write(&part, &bytes).map_err(|_| "failed".to_string())?;
     std::fs::rename(&part, &path).map_err(|_| "failed".to_string())?;
     Ok(path)
 }
 
-/// The square at `x`, `y` (`side` pixels, kept inside the picture) cut from
-/// the picture, made `PHOTO_SIDE` at most, as a PNG; smaller again if that's
-/// past what the edge takes.
 fn square_png(path: &str, x: f64, y: f64, side: f64) -> Result<Vec<u8>, String> {
     square_png_at(path, x, y, side, &[PHOTO_SIDE, 384, 256])
 }
 
-/// The same, made the first of `sides` (pixels) it fits the edge at.
 fn square_png_at(path: &str, x: f64, y: f64, side: f64, sides: &[u32]) -> Result<Vec<u8>, String> {
     let (w, h, pixels) = picture(path)?;
     let rgba = image::RgbaImage::from_raw(w, h, pixels).ok_or("invalid")?;
@@ -1118,8 +1045,6 @@ fn square_png_at(path: &str, x: f64, y: f64, side: f64, sides: &[u32]) -> Result
     Err("too_large".into())
 }
 
-/// A list the edge answers under `key`, its fields as the scripts read them
-/// (snake_case).
 async fn list(path: String, key: &str) -> Result<Value, String> {
     match edge("GET", path, None).await? {
         (200, body) => {
@@ -1133,7 +1058,6 @@ async fn list(path: String, key: &str) -> Result<Value, String> {
     }
 }
 
-/// A change: nil once made.
 async fn done(method: &'static str, path: String, body: Option<Json>) -> Result<Value, String> {
     match edge(method, path, body).await? {
         (200, _) => Ok(Value::Nil),
@@ -1141,9 +1065,6 @@ async fn done(method: &'static str, path: String, body: Option<Json>) -> Result<
     }
 }
 
-/// `PluginSigningKey {keys: true}`'s answer as the scripts read it: each
-/// key's row in snake_case with its times in seconds (the engine's are ms),
-/// and `new_keys` as the keys alone.
 fn signing_keys(answer: &Json) -> Json {
     let seconds = |ms: &Json| ms.as_f64().map_or(Json::Null, |ms| json!(ms / 1000.0));
     let keys: Vec<Json> = answer["keys"]
@@ -1166,7 +1087,6 @@ fn signing_keys(answer: &Json) -> Json {
     json!({ "keys": keys, "new_keys": new_keys })
 }
 
-/// An object's keys in snake_case (`joinedAt` → `joined_at`), one level.
 fn snake(item: &Json) -> Json {
     let Some(map) = item.as_object() else {
         return item.clone();
@@ -1191,9 +1111,6 @@ fn snake(item: &Json) -> Json {
 mod tests {
     use super::*;
 
-    // Registering is everything short of sounding: the System Sound server
-    // opens and accepts every sound zgx plays, from the file it's played
-    // from. (A test can't listen for it.)
     #[cfg(target_os = "macos")]
     #[test]
     fn every_sound_registers_with_the_system_sound_server() {
@@ -1205,10 +1122,6 @@ mod tests {
         }
     }
 
-    // Sounds a chime, the app's own way, for checking by hand who holds the
-    // audio assertion: `log stream --process runningboardd` should name
-    // systemsoundserverd, not this process. Returns once it has played and
-    // its file is gone.
     #[test]
     #[ignore = "plays a sound"]
     fn a_chime_plays_and_its_file_goes() {
@@ -1371,14 +1284,11 @@ mod tests {
         let path = dir.join("ui-settings.json");
         let mut changes = serde_json::Map::new();
         changes.insert("notificationsEnabled".into(), Json::Bool(false));
-        // None yet: made, with ours.
         write_settings_at(&path, changes.clone()).unwrap();
         assert_eq!(read_settings_at(&path).unwrap(), Some(json!({ "notificationsEnabled": false })));
-        // The shipping app's keys stay.
         std::fs::write(&path, r#"{"theme":"dark","notificationsEnabled":true}"#).unwrap();
         write_settings_at(&path, changes.clone()).unwrap();
         assert_eq!(read_settings_at(&path).unwrap(), Some(json!({ "theme": "dark", "notificationsEnabled": false })));
-        // Not settings (half written, or another shape): refused, untouched.
         std::fs::write(&path, "{\"theme\": ").unwrap();
         assert!(write_settings_at(&path, changes.clone()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"theme\": ");
@@ -1426,12 +1336,10 @@ mod tests {
         assert_eq!((kept.name.as_str(), kept.w, kept.h), ("Orange.PNG", 200, 90));
         assert!(kept.path.ends_with(".png") && kept.path.starts_with(kept_dir.to_str().unwrap()));
         assert_eq!(std::fs::read(&kept.path).unwrap(), png);
-        // Not a picture, or not there: refused, nothing kept.
         std::fs::write(dir.join("notes.txt"), "hello").unwrap();
         assert_eq!(keep_wallpaper(dir.join("notes.txt").to_str().unwrap(), &kept_dir, None).unwrap_err(), "invalid");
         assert_eq!(keep_wallpaper(dir.join("gone.png").to_str().unwrap(), &kept_dir, None).unwrap_err(), "not_found");
         assert_eq!(std::fs::read_dir(&kept_dir).unwrap().count(), 1);
-        // Larger than the screen needs: kept just covering it, as a PNG.
         let small = keep_wallpaper(path.to_str().unwrap(), &kept_dir, Some((100, 30))).unwrap();
         assert_eq!((small.w, small.h), (100, 45), "200 × 90 covering 100 × 30");
         assert!(small.path.ends_with(".png"));
@@ -1439,10 +1347,8 @@ mod tests {
         assert_eq!((shrunk.width(), shrunk.height()), (100, 45));
         assert_eq!(&shrunk.pixels()[..4], &[230, 100, 25, 255], "its colours kept");
         forget_wallpaper(&small.path, &kept_dir);
-        // No larger than it: kept as it is.
         assert_eq!(kept_size(200, 90, Some((400, 300))), None);
         assert_eq!(kept_size(4000, 3000, Some((3456, 2234))), Some((3456, 2592)));
-        // Forgetting touches only a kept copy: the original stays.
         forget_wallpaper(path.to_str().unwrap(), &kept_dir);
         assert!(path.is_file());
         let blurred = blurred_wallpaper(&kept.path, 24., &kept_dir).unwrap();
@@ -1496,7 +1402,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("zgx-photo-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("wide.png");
-        // 1200 × 700: left half red, right half blue.
         let (w, h) = (1200u32, 700u32);
         let mut raw = Vec::with_capacity((w * h * 4) as usize);
         for _ in 0..h {
@@ -1514,20 +1419,16 @@ mod tests {
         std::fs::write(&path, file).unwrap();
         let path = path.to_str().unwrap();
         assert_eq!(picture(path).map(|(w, h, _)| (w, h)), Ok((1200, 700)));
-        // Asked past the right and top edges: moved back inside (x 500,
-        // y 0), so it starts in the red and ends in the blue; made 512.
         let png = square_png(path, 900.0, -40.0, 700.0).unwrap();
         let image = zgx_gpu::assets::decode_image(&png).unwrap();
         assert_eq!((image.width(), image.height()), (512, 512));
         assert_eq!(&image.pixels()[..4], &[220, 30, 30, 255]);
         let last = image.pixels().len() - 4;
         assert_eq!(&image.pixels()[last..], &[30, 30, 220, 255]);
-        // A small square stays its size.
         let small = zgx_gpu::assets::decode_image(&square_png(path, 0.0, 0.0, 100.0).unwrap()).unwrap();
         assert_eq!((small.width(), small.height()), (100, 100));
         assert_eq!(&small.pixels()[..4], &[220, 30, 30, 255]);
         assert_eq!(square_png("relative.png", 0.0, 0.0, 10.0), Err("invalid".into()));
-        // Only https photos are fetched; one already kept is the file.
         assert_eq!(photo_file(&dir, "http://example.net/a.png"), Err("invalid".into()));
         assert_eq!(photo_file(&dir, "file:///etc/passwd"), Err("invalid".into()));
         let kept_url = "https://example.net/kept.png";

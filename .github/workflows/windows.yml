@@ -48,9 +48,6 @@ defaults:
     shell: pwsh
 
 jobs:
-  # Every Windows crate suite in ONE build: separate `cargo test` invocations
-  # with different package sets each recompiled the shared dependency graph
-  # (they used to be three jobs, ~20 min each, almost all of it compiling).
   tests:
     if: ${{ !contains(fromJSON(inputs.skip || '[]'), 'tests') }}
     runs-on: windows-2022
@@ -69,11 +66,6 @@ jobs:
           --test codex_availability --test windows_native --test opencode --test cursor_shim --test pi_rpc
           --test background_engine --test noop_browser
           --test worktree_on_run --test codex_catalog --test codex_login_resolution --test auth
-      # Same selection as the old commands:
-      #   native harness security/integration + portable driver suites (OpenCode HTTP/SSE,
-      #     the Cursor shim, Pi RPC; the shell- and python-fixture suites are unix-only)
-      #   the `zeron` binary and updater, worktree paths, engine unit/catalog/login/auth
-      #   voice-media (runtime resolution; used to be its own build in voice-tests.yml)
       - name: Harness, command line, updater and engine tests
         env:
           RUST_BACKTRACE: '1'
@@ -100,8 +92,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/windows-ci-setup
       - name: Build the zeron binary
-        # (Luau without its asserts, as scripts/package-windows.ps1 builds it
-        # next: the same flags, so it doesn't build it again.)
         env:
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron
@@ -111,8 +101,6 @@ jobs:
         run: ./scripts/test-windows-installer.ps1
       - name: CLI startup without HOME
         run: |
-          # Exercise real path resolution without touching the runner's account.
-          # Port zero cannot connect to another running engine.
           $env:HOME = $null
           $env:ZERON_DATA_DIR = $null
           $env:ZERON_EDGE_TOKEN = $null

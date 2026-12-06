@@ -11,8 +11,6 @@
 
 local M = {}
 
--- A host without the call (one from before them, a fixture's) refuses it
--- as an engine from before run actions does: "unsupported".
 local function call(name: string, arg: any): any
 	local ok, promise = pcall(ui.call, name, arg)
 	if ok then

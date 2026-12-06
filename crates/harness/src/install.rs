@@ -1,4 +1,3 @@
-//! Explicit, user-requested CLI installation. Catalog probes never call this module's executor.
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -43,15 +42,6 @@ enum Method {
     Brew,
 }
 
-// Commands verified against these vendor pages with curl -fsSL on 2026-09-21.
-// https://code.claude.com/docs/en/setup
-// https://github.com/openai/codex/blob/main/README.md
-// https://cursor.com/docs/cli/installation
-// https://opencode.ai/docs/
-// https://pi.dev/docs/latest
-// https://docs.x.ai/developers/release-notes and https://docs.x.ai/build/enterprise
-// https://hermes-agent.nousresearch.com/docs/getting-started/installation
-// https://cli.devin.ai/
 fn methods(id: HarnessId, platform: Platform) -> Vec<Method> {
     use HarnessId::*;
     use Method::*;
@@ -158,7 +148,6 @@ pub fn can_install(id: HarnessId) -> bool {
     selected(id).is_some()
 }
 
-/// Portable documented fallback for viewers of a device without installer prerequisites.
 pub fn manual_command(id: HarnessId) -> Option<&'static str> {
     use HarnessId::*;
     Some(match id {
@@ -234,12 +223,6 @@ fn post_install(id: HarnessId) -> Result<(), HarnessError> {
     )))
 }
 
-/// Take out of the installer's PATH every directory where `cli` is a sandbox
-/// image's lazy-installer stand-in ([`crate::executable::is_lazy_installer`]):
-/// an agent's installer that finds it takes the agent for installed (OpenCode's
-/// "already installed", the stand-in answering `--version`) or reinstalls it
-/// where the image put it (Pi's npm under a root-owned `/usr/local`), and the
-/// real CLI never lands where Zeron looks for it.
 fn hide_stand_ins(command: &mut Command, cli: &str) {
     let std = command.as_std_mut();
     let path = std
@@ -268,9 +251,6 @@ fn configure(command: &mut Command) {
             command.env_remove(key);
         }
     }
-    // Preserve explicit PATH additions and include the user's login-shell
-    // toolchains; a preferred Node (a Cloud machine's newest) first, so an
-    // installer's npm installs with the Node the agent will run on.
     let mut paths: Vec<_> = crate::preferred_node_dir()
         .map(std::path::Path::to_path_buf)
         .into_iter()
@@ -283,7 +263,6 @@ fn configure(command: &mut Command) {
     if let Some(path) = crate::shell_env::user_path() {
         paths.extend(std::env::split_paths(&path));
     }
-    // npm can be found in a managed toolchain even when shell startup was disabled.
     if let Some(npm) =
         crate::adapter_install::find_npm().and_then(|p| p.parent().map(PathBuf::from))
     {
@@ -349,8 +328,6 @@ fn shell_command(script: &str) -> Result<Command, HarnessError> {
     Ok(cmd)
 }
 
-/// One install of an agent at a time, whoever asks (Settings' Install, a
-/// sign-in installing its agent first): a second waits for the first.
 fn install_lock(id: HarnessId) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<HarnessId, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     LOCKS
@@ -362,10 +339,6 @@ fn install_lock(id: HarnessId) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
-/// Only the explicit Install RPC (and a sign-in installing its agent first)
-/// may call this; dropping the future also kills its process group. An
-/// install of the same agent under way is waited for, and one that leaves it
-/// installed is all this one does.
 pub async fn install_harness(id: HarnessId, cancel: CancellationToken) -> Result<(), HarnessError> {
     let lock = install_lock(id);
     let waited = lock.try_lock().is_err();
@@ -398,7 +371,6 @@ pub async fn install_harness(id: HarnessId, cancel: CancellationToken) -> Result
     post_install(id)
 }
 
-/// Injection seam for integration tests; unavailable in production builds.
 #[cfg(feature = "installer-fixture")]
 pub async fn install_with_command(
     id: HarnessId,
@@ -414,9 +386,6 @@ pub async fn install_with_command(
 }
 
 async fn capture(mut pipe: impl AsyncRead + Unpin, tail: StderrTail) {
-    // Fixed-size chunks also bound memory for installers emitting an enormous line.
-    // Retain a partial line until newline, and discard overflow until that newline so
-    // a credential split across reads can never leak as an unmarked continuation.
     let mut chunk = [0; 1024];
     let mut line = Vec::new();
     loop {
@@ -512,7 +481,6 @@ mod tests {
             .and_then(|(_, v)| v.map(|v| v.to_os_string()))
             .unwrap();
         assert_eq!(std::env::split_paths(&kept).collect::<Vec<_>>(), vec![tools.clone()]);
-        // Another agent's installer keeps that directory.
         let mut other = Command::new("sh");
         other.env("PATH", &path);
         hide_stand_ins(&mut other, "opencode");
@@ -520,12 +488,6 @@ mod tests {
         assert_eq!(kept, path);
     }
 
-    /// A vendor script runs under the shell it's written for, the one its
-    /// method requires: `sh` is dash on Linux (a Cloud machine's), and a
-    /// bash script piped to it fails on its first bashism (Muse Code's
-    /// `set -o pipefail`), though macOS's `sh` is bash and runs it. Muse's,
-    /// Claude Code's, Cursor's, OpenCode's, Grok's, Hermes', Devin's and fx's
-    /// are bash scripts; only Codex's and Pi's are POSIX `sh`.
     #[test]
     fn each_script_is_piped_to_the_shell_it_requires() {
         for id in IDS {
@@ -547,12 +509,8 @@ mod tests {
         }
     }
 
-    /// A second install of the same agent waits for the first, and does no
-    /// more once it left the agent installed; a cancel while waiting stops
-    /// it at once.
     #[tokio::test]
     async fn one_install_of_an_agent_at_a_time() {
-        // (An agent no other test installs.)
         let id = HarnessId::Fx;
         let held = install_lock(id).lock_owned().await;
         let cancel = CancellationToken::new();

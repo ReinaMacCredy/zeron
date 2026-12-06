@@ -1,11 +1,3 @@
--- A model picker on models made up here, for
--- tests/model_picker_in_place.test.luau: two with reasoning (one with Fast
--- mode), one without, and one configured in place (Devin Fusion's shape:
--- its lead and sidekick are options, so it has a card). The model chosen
--- is `test_picker_model`, its options' picks `test_picker_options`. Here,
--- beside app.luau, as a mounted script loads modules from its own
--- directory down.
-
 ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
@@ -68,8 +60,6 @@ ui.every(16, function()
 		alpha:set({ panel = panel })
 	end
 end)
--- Where the reasoning thumb is drawn (its offset along the groove), each
--- frame.
 local thumb = ui.state("test_picker_thumb", -1)
 ui.every(16, function()
 	local x = tonumber(anime.utils.get(".effort-thumb", "x"))

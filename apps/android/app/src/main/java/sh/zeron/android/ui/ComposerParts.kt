@@ -374,7 +374,6 @@ private fun AttachToggle(open: Boolean, enabled: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** An expressive choice menu: one group, inline section labels, a trailing check on the choice. */
 @Composable
 fun ChoiceMenu(expanded: Boolean, onDismiss: () -> Unit, sections: List<MenuSection>) {
     DropdownMenuPopup(expanded = expanded, onDismissRequest = onDismiss) {

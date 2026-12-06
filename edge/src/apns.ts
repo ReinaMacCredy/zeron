@@ -1,17 +1,9 @@
-/**
- * Apple Push Notification service client: token-based (ES256 provider JWT
- * from a `.p8` auth key) over HTTP/2 — a deployed Worker's `fetch` speaks
- * HTTP/2 to api.push.apple.com (workerd running locally on macOS does not,
- * so this path is only exercised deployed).
- */
 import { SignJWT, importPKCS8 } from "jose";
 
 export interface ApnsConfig {
-  /** Contents of the AuthKey_XXXX.p8 file. */
   keyP8: string;
   keyId: string;
   teamId: string;
-  /** The app's bundle id. */
   topic: string;
 }
 
@@ -19,7 +11,6 @@ export type ApnsEnvironment = "production" | "sandbox";
 
 export interface ApnsResult {
   status: number;
-  /** APNs `reason` on failure (BadDeviceToken, Unregistered, …). */
   reason?: string;
 }
 
@@ -28,8 +19,6 @@ const HOSTS: Record<ApnsEnvironment, string> = {
   sandbox: "https://api.sandbox.push.apple.com"
 };
 
-/** Provider tokens are valid for an hour and APNs rejects refreshing them
- * more than every 20 minutes: reuse one for 50. Per isolate. */
 let cached: { keyId: string; jwt: string; at: number } | undefined;
 const JWT_TTL_MS = 50 * 60 * 1000;
 
@@ -45,7 +34,6 @@ export const providerToken = async (cfg: ApnsConfig, now = Date.now()): Promise<
   return jwt;
 };
 
-/** Tokens APNs says are gone for good — drop them. */
 export const isDeadToken = (r: ApnsResult): boolean =>
   r.status === 410 || r.reason === "BadDeviceToken" || r.reason === "Unregistered" || r.reason === "DeviceTokenNotForTopic";
 

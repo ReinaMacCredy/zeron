@@ -48,26 +48,17 @@ export type Page = {
 	module: string?,
 	-- Put ahead of this page (an id), else after the rest.
 	before: string?,
-	-- Out of plugins' reach (an account's, anything that spends or
-	-- deletes).
 	private: boolean?,
-	-- The heading it's listed under ("Personal", "Devices", …): a heading
-	-- shows where the group changes, down the list's order.
 	group: string?,
-	-- In the icon's place in the list: a tile (a plugin's, as its row on
-	-- the Plugins page has it).
 	tile: { label: string, hue: string? }?,
 	-- Listed, found and opened only while this says so (a built-in's page, while it's on).
 	shown: (() -> boolean)?,
 }
 
--- The pages: their ids in order (a state, so the list follows them), and
--- each by id (a view is a function: state holds data alone).
 local order = ui.state("shell_settings_pages", {} :: { string })
 local pages: { [string]: Page } = {}
 M.pages = order
 
--- Pages that come and go, by who lists them (`M.extra`).
 local extras: { [string]: () -> { Page } } = {}
 local extra_names: { string } = {}
 
@@ -78,7 +69,6 @@ function M.extra(name: string, list: () -> { Page })
 	extras[name] = list
 end
 
--- Every page that comes and goes, now (followed where it's read).
 local function extra_pages(): { Page }
 	local out: { Page } = {}
 	for _, name in extra_names do
@@ -108,9 +98,6 @@ function M.page(id: string): Page?
 	return nil
 end
 
--- What heads the list, under "Back to chats" and over the pages (the
--- settings search's field), built with the list; while `opts.replaces()`,
--- the pages are put away (its results, drawn in it, stand in their place).
 local head: (() -> Node)? = nil
 local replaces: (() -> boolean)? = nil
 function M.head(build: () -> Node, opts: { replaces: (() -> boolean)? }?)
@@ -118,8 +105,6 @@ function M.head(build: () -> Node, opts: { replaces: (() -> boolean)? }?)
 	replaces = if opts then opts.replaces else nil
 end
 
--- Where the open page is scrolled (a search's hit sets it, to land on its
--- row); a page chosen in the list opens at its top.
 M.scroll = ui.state("shell_settings_scroll", 0)
 
 local modules: { [string]: any } = {}
@@ -170,19 +155,13 @@ function M.add(page: Page)
 	order:set(ids)
 end
 
--- The list's width (the sidebar's least), and the title bar's strip over
--- the window (Zeron's: the window's buttons sit in it).
 local TITLE_H = 38
--- The group the pages that come and go list ahead of.
 local EXTRAS_BEFORE = "Zeron"
 
--- Archived: sessions put away (screens/settings/archived), last.
 M.add {
 	id = "archived",
 	title = "Archived",
 	icon = "archive-minimalistic",
-	-- (Under a heading of its own, last: Zeron keeps it in its last run of
-	-- pages, apart from the account's and the organization's.)
 	group = "Workspace",
 	module = "@app/screens/settings/archived",
 }
@@ -256,11 +235,6 @@ end)
 -- What "Back to chats" is among the list's values.
 local BACK = "::back"
 
--- The list's names in the language shown, looked up as it's drawn: a
--- page's title and a group's stay English where they're kept and compared.
--- A page by its id, and only while it's called what the app calls it (a
--- page another adds, or one in a page's place under another name, keeps
--- the name it was given); a heading by its English.
 local TITLE_KEYS: { [string]: { string } } = {
 	general = { "General", "settings.general.title" },
 	appearance = { "Appearance", "settings.appearance.title" },
@@ -314,9 +288,6 @@ local function group_of(group: string): string
 	return if key then ui.t(key):get() else group
 end
 
--- A page's title in the locale shown, read now (tracked in a function or
--- computed): the page added by that id, else `fallback` (its English), as
--- the list draws it.
 function M.title_of(id: string, fallback: string?): string
 	local page = M.page(id)
 	return title_of(id, if page then page.title else (fallback or id))
@@ -426,8 +397,6 @@ function M.View(props: { panel: boolean? }?): Node
 				lead = if panel then nil else { { value = BACK, label = ui.t("settings.shell.back") :: any, icon = "arrow-left" } },
 				items = function(): { any }
 					local out: { any } = {}
-					-- (Under one heading, "Settings", while no page has a group
-					-- of its own; else each group's, where the group changes.)
 					local grouped = false
 					for _, id in order:get() do
 						grouped = grouped or (pages[id] ~= nil and pages[id].group ~= nil)
@@ -436,9 +405,6 @@ function M.View(props: { panel: boolean? }?): Node
 						table.insert(out, { heading = ui.t("settings.shell.heading"):get() })
 					end
 					local last: string? = nil
-					-- Those that come and go (plugins' pages), under their own
-					-- headings: ahead of the "Zeron" group (About and updates
-					-- stay last), or at the end where there's none.
 					local extras_in = false
 					local function add_extras()
 						if extras_in then
@@ -493,8 +459,6 @@ function M.View(props: { panel: boolean? }?): Node
 			-- Its strip, with the window's buttons in it, moves the window.
 			if panel then nil else ui.div { id = "settings-nav-drag", absolute = true, left = 0, right = 0, top = 0, h = TITLE_H, window_drag = true },
 		},
-		-- The page open, under its own strip (another page is another page:
-		-- it swaps).
 		ui.column {
 			grow = 1,
 			min_w = 0,
@@ -515,8 +479,6 @@ function M.View(props: { panel: boolean? }?): Node
 					id = "settings-page",
 					ref = column,
 					hook = "settings.page",
-					-- (Laid out, as tall as it is: where it was scrolled again, the
-					-- scroll's room known now.)
 					on_resize = function(size)
 						laid_out(size.h)
 					end,
@@ -533,9 +495,6 @@ function M.View(props: { panel: boolean? }?): Node
 							return ui.div {}
 						end
 						local page = M.page(id) :: Page
-						-- Every page centred in the room beside the list, however
-						-- it's built (the presence's own `items` doesn't reach
-						-- inside a page's node); a private one out of plugins' reach.
 						return ui.column {
 							hook = if page.private then false else nil,
 							w_full = true,

@@ -1,8 +1,3 @@
-//! A Cloud machine updates before it answers (`wake_update`), and the message always
-//! gets answered. Real engines over real chats: only the release's arrival, its
-//! install and the restart are scripted. What those steps do themselves is tested in
-//! `crates/update`, with real downloads and real processes for a bad new version.
-
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,10 +22,8 @@ use zeron_sync::DocsStore;
 const CHAT: &str = "chat-wake-update";
 const DEVICE: &str = "dev-cloud";
 
-/// `ARMED` is the process's: only one engine here boots at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Answers at once, except a prompt with "hold" in it, until `release`.
 struct Agent {
     release: Arc<Notify>,
     runs: Arc<Mutex<Vec<RunRequest>>>,
@@ -116,7 +109,6 @@ impl Rig {
         self.dir.join("orgs/dev-org/dev-user")
     }
 
-    /// One start of the engine on this machine's disk.
     fn boot(&self) -> EngineCore {
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Agent {
@@ -128,7 +120,6 @@ impl Rig {
         core
     }
 
-    /// A machine's boot: work held from assembly, as `Engine::run` arms it.
     async fn boot_held(&self) -> EngineCore {
         wake_update::force_armed(true);
         let core = self.boot();
@@ -215,7 +206,6 @@ async fn wait_for(mut what: impl FnMut() -> bool, label: &str) {
     }
 }
 
-/// Long enough for a run that was going to start to have started.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 }
@@ -302,8 +292,6 @@ async fn no_update_answers_straight_away_and_held_until_the_check_says_so() {
     core.shutdown().await;
 }
 
-/// The whole road: the old engine installs and restarts without starting the
-/// message; the next start of the engine, on the same disk, answers it, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_answers_from_the_new_start_and_only_once() {
     let _serial = SERIAL.lock().await;
@@ -335,7 +323,6 @@ async fn an_update_answers_from_the_new_start_and_only_once() {
         "work stays held until the process stops"
     );
 
-    // The restart: this process stops, gracefully, as SIGTERM has it do.
     gate.abort();
     old.shutdown().await;
     drop(old);
@@ -344,7 +331,6 @@ async fn an_update_answers_from_the_new_start_and_only_once() {
     let _ = new.doc_host.open(CHAT);
     settle().await;
     assert_eq!(rig.answers(), 0, "held again, as a trial holds it");
-    // Its trial commits (`update_trial`), which is what lifts this.
     let after = Script::finding(Found::Current);
     wake_update::gate_then_release(&new, &after, wake_update::LIMITS).await;
     wait_for(
@@ -401,9 +387,6 @@ async fn a_failed_download_answers_on_this_version_and_marks_it_for_later() {
     core.shutdown().await;
 }
 
-/// After a bad new version's rollback the old one boots here again. It finds the
-/// rollback (`zeron_update::boot_skip_reason`, with real processes in
-/// `update_transaction.rs`) and answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_new_versions_rollback_ends_with_the_message_answered() {
     let _serial = SERIAL.lock().await;
@@ -425,8 +408,6 @@ async fn a_bad_new_versions_rollback_ends_with_the_message_answered() {
     core.shutdown().await;
 }
 
-/// An update arriving mid-turn: the wake's attempt steps aside, and the background
-/// path's check says no until the turn is over and nothing is waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_update_arriving_mid_turn_waits_for_it() {
     let _serial = SERIAL.lock().await;
@@ -460,7 +441,6 @@ async fn an_update_arriving_mid_turn_waits_for_it() {
     core.shutdown().await;
 }
 
-/// Only a Cloud machine counts a message waiting: nothing else changes elsewhere.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_waiting_holds_a_restart_on_a_cloud_machine_only() {
     let _serial = SERIAL.lock().await;
@@ -479,8 +459,6 @@ async fn a_message_waiting_holds_a_restart_on_a_cloud_machine_only() {
     core.shutdown().await;
 }
 
-/// A turn a dying machine left: an update would cut off its revival, so it waits
-/// with everything else, and resumes once work may start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_turn_waits_for_the_check_too() {
     let _serial = SERIAL.lock().await;

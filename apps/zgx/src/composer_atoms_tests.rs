@@ -27,7 +27,6 @@ fn lightbox_morph_to_rest_handoff_never_blanks_a_frame() {
     run_cmd(&app, "test.lightbox_snapshots");
     app.frames(6);
 
-    // Click the first thumbnail to trigger a morph-in open.
     app.click("\"Open shell.png\"");
 
     let count_visible_lightbox_images = |app: &mut TestApp| -> (usize, usize) {
@@ -57,7 +56,6 @@ fn lightbox_morph_to_rest_handoff_never_blanks_a_frame() {
 
     let mut saw_prewarm = false;
     let mut blank_frames = 0usize;
-    // Step through the entire morph (280ms ~ 17 frames) plus the 180ms handoff grace (~45 frames).
     for frame in 0..45 {
         app.frames(1);
         let (visible, prewarm) = count_visible_lightbox_images(&mut app);

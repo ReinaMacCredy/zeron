@@ -26,8 +26,6 @@ fn ui_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
 }
 
-/// The colour of every shown text node in the sidebar reading exactly
-/// `words` (not the hover card a row under the pointer opens).
 fn inks(app: &mut TestApp, words: &str) -> Vec<Color> {
     let sidebar = app
         .find("sidebar")
@@ -47,8 +45,6 @@ fn inks(app: &mut TestApp, words: &str) -> Vec<Color> {
     out
 }
 
-/// The scheme picked as setup and Settings pick it (screens/onboarding
-/// actions `apply_scheme`): a theme, or the system's, here dark.
 fn scheme(app: &mut TestApp, which: &str) {
     let themes = app.ui.theme().clone();
     match which {
@@ -85,7 +81,6 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
     app.hover("#shell-sidebar >> \"Answer the review\"");
     app.frames(30);
     let mut fix_the_build = "working";
-    // Every miss, each switch's and state's, said at the end.
     let mut wrong: Vec<String> = vec![];
     for (i, which) in ["Light", "Dark", "Light", "System", "Dark", "Light"]
         .into_iter()

@@ -46,9 +46,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The Linux Rust tests: one build, one nextest run (see
-  # scripts/ci/test-core.sh), including the voice protocol and transport tests
-  # and zeron-voice's dictation tests (fake microphones and models).
   core-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -58,7 +55,6 @@ jobs:
         with:
           rust-cache: core
           save-rust-cache: 'true'
-          # zeron-voice builds transcribe.cpp (CMake) and CPAL (ALSA).
           apt-cache: core
           apt-packages: libasound2-dev pkg-config cmake
       - name: Harness, engine, sync, update, doc, preview, MCP and voice tests

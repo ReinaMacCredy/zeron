@@ -1,31 +1,4 @@
--- The main window, after setup: Zeron's shell. The sidebar (your sessions,
--- grouped, sorted, pinned, in your sections) runs to the window's top; the
--- page beside it shows where the route is (a new chat, a session, settings)
--- with the window's one composer travelling between a new chat and a
--- session; the title bar lies over both. Collapsed, the sidebar folds away
--- entirely (its rail, floating at the window's bottom left, is kept behind
--- `view.rail`, off).
---
--- Every part is its own module, required as `@app/screens/shell/…`, so a
--- trusted plugin can replace one whole: `route` (where the window is),
--- `sidebar`, `title_bar`, `page`, `settings`, `appearance`, `boundary`.
--- Each screen loads through `boundary`: one that fails shows so in its
--- place and the window goes on. Where the window is lives outside them
--- (the route, @account/sessions, named states), so a screen made again,
--- its module saved or replaced, comes back where it was. Plugins add at
--- the declared hooks: `shell.sidebar`, `sidebar.actions`, `rail.actions`,
--- `titlebar.actions`, `shell.page`, `shell.files`, `settings.nav`,
--- `settings.page`, and the slots `shell.page` and `settings.nav`. You (the
--- sidebar's foot) and Account are out of their reach.
---
--- The keys: ⌘N a new chat, ⌘K the palette, ⌘, settings, ⇧⌘P pin the
--- session open, ⌘B the sidebar, ⌘R a session's panel, ⌘1–9 the sidebar's
--- sessions, ⌃Tab and ⌃⇧Tab the next and previous, ⌘⇧A archive the one open,
--- ⌘E its files, ⌘J its terminal, ⌘/ the model picker, ⌘U a wallpaper at
--- random, ⌘W its active
--- tab (while the panel has the keyboard; else the window); ⌘[ and ⌘] back
--- and forward
--- (the router's own commands).
+-- The main window, after setup: Zeron's shell.
 
 local ds = require("@ds")
 local material = require("@ds/material")
@@ -43,7 +16,6 @@ local prefs = require("@app/screens/settings/prefs")
 local fit = require("@app/screens/shell/fit")
 local keys = require("@app/screens/shell/keys")
 local host = require("@app/screens/settings/host")
--- (The look chosen, applied as it loads.)
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
 local arrival = require("@app/screens/shell/arrival")
@@ -54,11 +26,6 @@ local Memory = require("@app/screens/memory/dialog")
 
 local TITLE_H = 38
 
--- The shell's screens (and the others' it shows), loaded with the script,
--- so what they make as they load (the sidebar's sync with the engine, its
--- computeds) is the script's for as long as it runs, not the first
--- screen's that asked for them. (Each still loads through the boundary:
--- one that fails shows so in its place.)
 for _, module in {
 	"@app/screens/shell/sidebar",
 	"@app/screens/shell/page",
@@ -74,21 +41,13 @@ for _, module in {
 	boundary.load(module)
 end
 
--- The finished session last marked seen (kept across the shell being made
--- again).
 local seen_told: string? = nil
 
 local top_bar = require("@app/screens/shell/top_bar")
 
 return function(): Node
-	-- The window's router (screens/shell/route): made with the shell, so
-	-- each load makes it anew where the window was.
 	route.make()
-	-- Kept across launches: the sidebar collapsed, a session's files shown.
 	local files = view.files
-	-- The sidebar as it shows: folded by its toggle, or hidden by the
-	-- window's fit for room (screens/shell/fit: still open, back as the
-	-- window widens), and the most it may take.
 	local collapsed = ui.computed(function(): boolean
 		return view.collapsed:get() or not fit.current:get().sidebar
 	end)
@@ -96,9 +55,6 @@ return function(): Node
 local function sidebar_limit(): number
 		return fit.sidebar_room:get()
 	end
-	-- Whether the sidebar's width changing now follows the window at once:
-	-- the window's width moved since the sidebar last asked (it asks every
-	-- time it moves, reading the width, so this is never stale).
 	local sidebar_seen_vw = fit.viewport:peek()
 	local function sidebar_direct(): boolean
 		local vw = fit.viewport:get()
@@ -107,26 +63,12 @@ local function sidebar_limit(): number
 		return moved
 	end
 
-	-- The window's commands, in the menu bar with their shortcuts (src/main.rs
-	-- `serve_commands`): a shortcut reaches the app only as its menu item's,
-	-- after whatever has focus leaves the key alone (a field keeps its own
-	-- ⌘F). Each is made from its line in screens/shell/keys (its title, its
-	-- key, its menu; Settings → Shortcuts lists the same), with what it does
-	-- here, in the order keys lists them.
 	local runs: { [string]: () -> ...unknown } = {}
-	-- ⌘F: the app's own Find, so zgx adds no find in page of its own (it
-	-- does unless the menus bind ⌘F). Whatever has focus has it first (the
-	-- code editor's Find, a field); with nothing taking it, settings' search
-	-- on the settings page, then a chat's find bar on the chat page
-	-- (screens/chat/find), else nothing.
 	runs["shell.find"] = function()
-		-- (A browser tab with the keyboard keeps ⌘F for its page, as the
-		-- editor keeps its own: screens/panel/browser's find bar.)
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.find_in_browser and (panel.find_in_browser :: any)() == true then
 			return true
 		end
-		-- (So does a chat's lane with it: its own transcript's.)
 		if panel and panel.find_in_lane and (panel.find_in_lane :: any)() == true then
 			return true
 		end
@@ -137,9 +79,6 @@ local function sidebar_limit(): number
 		local find: any = boundary.load("@app/screens/chat/find")
 		return find ~= nil and find.open ~= nil and (find.open :: any)() == true
 	end
-	-- ⌘N: the new chat, its composer given the keys in the same step (one
-	-- composer, its draft now the new chat's), so a key typed straight after
-	-- is the new chat's, never the one left.
 	runs["shell.new_chat"] = function()
 		route.new_chat()
 		local shared: any = boundary.load("@app/screens/chat/shared")
@@ -225,7 +164,6 @@ local function sidebar_limit(): number
 	local stepped_to: string? = nil
 	local stepped_on: string? = nil
 	local function step(by: number)
-		-- (While the panel has the keyboard, its tabs, as Zeron's right pane.)
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.step_tab and (panel.step_tab :: any)(by) then
 			return
@@ -353,8 +291,6 @@ local function sidebar_limit(): number
 		end
 		return (Links.panel :: (string) -> boolean)(url)
 	end
-	-- ⌘E, ⌘J: the session's panel on its files, on its terminal (open there,
-	-- or closed if that's what it shows). (Zeron's Files and terminal.)
 	local function panel_call(name: string): () -> ()
 		return function()
 			local panel: any = boundary.load("@app/screens/panel")
@@ -366,10 +302,7 @@ local function sidebar_limit(): number
 	end
 	runs["shell.toggle_files_tab"] = panel_call("toggle_files")
 	runs["shell.toggle_terminal"] = panel_call("toggle_terminal")
-	-- ⌘/: the composer's model picker (a focused code editor keeps ⌘/ for
-	-- its comments: it takes the key first).
 	runs["shell.model_picker"] = function()
-		-- (A side chat with the keyboard: its own.)
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.model_in_lane and (panel.model_in_lane :: any)() == true then
 			return
@@ -379,8 +312,6 @@ local function sidebar_limit(): number
 			(chat.open_model_picker :: any)()
 		end
 	end
-	-- ⌘⇧A: the session open archived (never unarchived; not while its
-	-- agent works, as its menu has it). (⌘A is a field's Select all.)
 	runs["shell.archive"] = function()
 		local id = route.current:peek().session
 		if not id then
@@ -395,9 +326,6 @@ local function sidebar_limit(): number
 			end
 		end
 	end
-	-- ⌘1–9: the sidebar's first nine sessions, as it shows them (Zeron's
-	-- jumps, shell.rs), its hints kept up through them (screens/shell/sidebar
-	-- `jump_hints`).
 	for i = 1, 9 do
 		runs[`shell.session_{i}`] = function()
 			-- (The palette open: its scopes, as Zeron's ⌘1–4 outrank the jumps.)
@@ -411,8 +339,6 @@ local function sidebar_limit(): number
 			end
 		end
 	end
-	-- ⌘⇧N: New project's palette, or closed if it's open (not on settings,
-	-- as Zeron's).
 	runs["shell.new_project"] = function()
 		if route.current:peek().name == "settings" then
 			return
@@ -449,9 +375,6 @@ local function sidebar_limit(): number
 			sidebar.pin(s)
 		end
 	end
-	-- Each on its key now (Settings → Shortcuts rebinds it at once). A
-	-- command's key goes to its menu item before any `on_key` hears it, so
-	-- each but ⌘1–9 tells the sidebar's ⌘ hints a key went down itself.
 	for _, k in keys.LIST do
 		local run = runs[k.id]
 		if run then
@@ -476,10 +399,6 @@ local function sidebar_limit(): number
 		end
 	end
 
-	-- A session open that finished since it was last seen: seen now, on
-	-- every device (its "done" goes).
-	-- (Told once per finish: the computed holds while it says the same,
-	-- so the chats changing meanwhile ask nothing more of the engine.)
 	local finished = ui.computed(function(): string?
 		local s = route.session:get()
 		if not s then
@@ -494,8 +413,6 @@ local function sidebar_limit(): number
 	end)
 	ui.effect(function()
 		local id = finished:get()
-		-- (Told once a finish: the shell made again doesn't tell it again;
-		-- finished once more later, it does.)
 		if id == seen_told then
 			return
 		end
@@ -504,8 +421,6 @@ local function sidebar_limit(): number
 			sessions.seen(id)
 		end
 	end)
-	-- Signed out here (Settings, or the session ending): setup again. (A
-	-- window opened without an account stays: signing out is a change.)
 	local was_signed_in = auth.signed_in:peek()
 	ui.effect(function()
 		local state = auth.state:get()
@@ -526,7 +441,6 @@ local function sidebar_limit(): number
 	end)
 	return ui.column {
 		ref = root,
-		-- (The window's width: the columns fit it.)
 		on_resize = function(size)
 			fit.set_viewport(size.w - rail.W)
 			local win = art.window:peek()
@@ -535,18 +449,10 @@ local function sidebar_limit(): number
 			end
 		end,
 		id = "shell",
-		-- The mouse's back and forward buttons, anywhere not taken by a
-		-- node with its own (a session's tab, which hands them on).
 		on_aux_click = route.aux_click,
-		-- The accent chosen (Settings → Appearance, setup's Make it yours), as
-		-- setup's frame wears it, and the interface's text size (ds.look):
-		-- nothing for the theme's own.
 		theme = function()
 			return ds.look.window_theme()
 		end,
-		-- What plugins anywhere in the window read (plain values, never
-		-- records): the look, where the window is. (Not who's signed in:
-		-- your account is "profile.read"'s, its id in `zeron.profile_id`.)
 		provide = {
 			appearance = ui.computed(function(): string
 				local kind = ui.theme.kind()
@@ -560,14 +466,7 @@ local function sidebar_limit(): number
 		w_full = true,
 		h_full = true,
 		relative = true,
-		-- A bare Escape nothing took (nothing focused): the chat's, which
-		-- stops its turn when settings say Escape does (and does nothing
-		-- otherwise). Menus and dialogs have it first, holding focus. Keys
-		-- bubble here from whatever has focus, too.
 		on_key = function(e): boolean
-			-- Any key down while ⌘ is held: the sidebar's hints go (⌘C), but
-			-- for the ⌘1–9 they offer. (`cmd` is Ctrl or Command, as the
-			-- platform has it: both down, the other is held too.)
 			local sidebar: any = boundary.load("@app/screens/shell/sidebar")
 			if sidebar and sidebar.key_pressed then
 				sidebar.key_pressed(string.match(e.key, "^[1-9]$") ~= nil and not (e.shift or e.alt or (e.ctrl and e.meta)))
@@ -632,7 +531,6 @@ local function sidebar_limit(): number
 				(panel.focus_moved :: any)()
 			end
 		end,
-		-- The window's glass, or (opaque) its colour.
 		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
 		-- The chats: the sidebar, the page (its composer, a session's files),
 		-- the rail and the title bar, still there under settings' panel.
@@ -664,8 +562,6 @@ local function sidebar_limit(): number
 					return Page { files = files, width = window_w }
 				end, { pass = true }),
 			},
-			-- The rail, while the sidebar is collapsed: floating over the page at
-			-- the window's bottom left. (Not mounted while `view.rail` is off.)
 			if view.rail
 				then ui.div {
 					id = "shell-rail",
@@ -734,7 +630,6 @@ local function sidebar_limit(): number
 				end
 				local function chat(): any
 					local now = sessions.now:get()
-					-- (An archived one's too, from its shelf.)
 					for _, list in { now.chats, now.archived or {} } do
 						for _, c in list do
 							if c.id == id then
@@ -869,14 +764,9 @@ local function sidebar_limit(): number
 		-- A link's context menu (ds/menu_at: a span has no box to hang
 		-- one from), once for the window.
 		MenuAt.Host {},
-		-- The engine's updates watched, whatever shows (C's
-		-- screens/engine/update: an idle engine of this app's that's out of
-		-- date restarted on the spot; it draws nothing).
 		boundary.screen(boundary.named("shell.boundary.screen.update_watch"), "@app/screens/engine/update", function(update): Node
 			return update.Watch()
 		end, { pass = true }),
-		-- The palette (⌘K, or the sidebar's Search): over everything, taking
-		-- no room of its own.
 		ui.div {
 			absolute = true,
 			left = 0,
@@ -884,7 +774,6 @@ local function sidebar_limit(): number
 			boundary.screen(boundary.named("shell.boundary.screen.search"), "@app/screens/shell/palette", function(Palette): Node
 				return Palette()
 			end),
-			-- New project's (⌘⇧N, its "New project"s).
 			boundary.screen(boundary.named("shell.boundary.screen.new_project"), "@app/screens/shell/add_project", function(AddProject): Node
 				return AddProject()
 			end),

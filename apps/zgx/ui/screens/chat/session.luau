@@ -1,12 +1,4 @@
--- A session's page: its conversation, virtualized (ds/transcript), a reply
--- streaming into it in place, and room at its foot for the composer, which
--- docks there (screens/chat/composer: one composer for the window, its
--- height reported in `chat_dock_h`).
---
--- The session shown follows `id` (a string, a function or a state) or,
--- without one, the route's. Moving to another session watches that one
--- instead: its transcript comes, loading meanwhile, then shows from its
--- end. The page itself stays: only what shows a session's words changes.
+-- A session's page: its conversation, virtualized (ds/transcript), a reply streaming into it in place, and room at its foot for the composer, which docks there (s
 
 local ds = require("@ds")
 local T = require("@ds/transcript")
@@ -31,12 +23,10 @@ local MessageRail = require("@ds/message_rail")
 local Branch = require("@app/screens/chat/branch")
 local Nudge = require("@app/screens/instructions/nudge")
 
--- The pictures replies show, read from the open chat's folder on its device.
 local pictures = ReplyImages.for_session(function(): any
 	local s = store.session:get()
 	return if s and s.state ~= "missing" then s else nil
 end)
--- The pictures sent with its messages: on another device, read from there.
 local sessions = require("@account/sessions")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local sent_pictures = ReplyImages.for_attachments(function(): any
@@ -49,8 +39,6 @@ end)
 
 export type Id = string | () -> string? | State<string?> | nil
 
--- The docked composer's geometry and the room the transcript keeps under
--- it (screens/chat/dock: a side chat's tab docks its composer the same).
 local Dock = require("@app/screens/chat/dock")
 local BotChat = require("@app/screens/bots/chat")
 local Card = require("@app/screens/chat/card")
@@ -80,11 +68,7 @@ local function resolve(id: Id): () -> string?
 	end
 end
 
--- Placeholder rows while a transcript comes: a prompt, a reply's lines.
--- How long a chat being read shows nothing before its skeleton: a chat
--- kept here has come by then.
 local SKELETON_AFTER = 400
--- How many session pages have been made, naming each one's own state.
 local made = 0
 
 local function loading(): Node
@@ -161,8 +145,6 @@ local function Session(id: Id?): Node
 	ui.effect(function()
 		store.open(which())
 	end)
-	-- Let go only once the route has left sessions: a page made again (a
-	-- reload, a template saved) keeps watching, mid-reply included.
 	ui.on_cleanup(function()
 		ui.after(0, function()
 			if route.current:peek().name ~= "session" then
@@ -174,12 +156,6 @@ local function Session(id: Id?): Node
 	local room = Dock.room(function(): number
 		return shared.dock_h:get()
 	end)
-	-- Another session opened: where it was left (its place kept as the
-	-- reader left it), else its latest; the one left keeps its place for
-	-- coming back. (Only when the id moves: what the route reads changes as
-	-- sessions do, and a page made again by a reload stays where it was.)
-	-- The transcript stays; its rows' list is made anew for it (its
-	-- `session`, `shown`, below), which puts the view there.
 	local entering: { id: string, at_end: boolean }? = nil
 	ui.effect(function()
 		local s = which()
@@ -199,12 +175,6 @@ local function Session(id: Id?): Node
 			end)
 		end
 	end)
-	-- A chat still being read, for long enough to say so (`SKELETON_AFTER`):
-	-- before then nothing shows at all. One kept on this device comes in a
-	-- frame or two from its copy here (the engine reads it first, whatever
-	-- its host's state), and shows no skeleton on its way.
-	-- (A state of its own each page, made at the top level too: a page
-	-- built outside a component.)
 	made += 1
 	local waited = ui.state(`chat_session_waited_{made}`, "")
 	ui.effect(function()
@@ -218,8 +188,6 @@ local function Session(id: Id?): Node
 			end)
 		end
 	end)
-	-- What shows: the transcript once its session is the one asked for and
-	-- has come; a word when it can't be had.
 	local kind = ui.computed(function(): string
 		local s = store.session:get()
 		local want = which()
@@ -231,13 +199,9 @@ local function Session(id: Id?): Node
 		end
 		return s.state
 	end)
-	-- The session it shows, for what lands inside the page (the transcript,
-	-- the composer; a plugin's node): its id, which the host resolves.
 	local session = ui.computed(function(): string?
 		return which()
 	end)
-	-- Files carried over the page (the transcript, under the composer)
-	-- attach to the composer, as a drop on it does.
 	local zone = shared.drop_zone("session")
 	return ui.column {
 		id = "chat-session",
@@ -305,7 +269,6 @@ local function Session(id: Id?): Node
 				w_full = true,
 				h_full = true,
 				min_h = 0,
-				-- Under the composer, to its footer's line.
 				pb = Dock.page_pad(),
 				pr = Card.shift,
 				ui.show(function(): boolean
@@ -319,7 +282,6 @@ local function Session(id: Id?): Node
 					w_full = true,
 					grow = 1,
 					min_h = 0,
-					-- (The find bar floats over its top end.)
 					relative = true,
 					-- Made anew for each session shown (`shown`, which the switch
 					-- sets with its place): a chat switched to opens where it was

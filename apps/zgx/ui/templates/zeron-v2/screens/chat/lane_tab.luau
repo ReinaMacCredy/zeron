@@ -1,12 +1,4 @@
 --!strict
--- A lane in a chat's panel (screens/panel): a side chat, or a subagent, as
--- the shipping app's right-pane tabs show them (RightSurface::SideChat,
--- ::Subagent). The host watches its chat beside the open one, in a slot of
--- its own (the tab's id: `chat.open_lane`, let go as the tab goes). A side
--- chat is its transcript and a composer of its own (its draft its own, not
--- the chat page's); a subagent's is its transcript alone, to read.
---
---   LaneTab { tab = { id, kind = "side_chat" | "subagent", chat, title } }
 
 local ds = require("@ds")
 local Dictation = require("@app/screens/chat/dictation")
@@ -44,11 +36,9 @@ local Asks = require("@app/screens/chat/asks")
 local DropOverlay = require("@ds/drop_overlay")
 local MessageRail = require("@ds/message_rail")
 
--- What its tab says, and its icon, as the shipping app's.
 local M = {}
 
 function M.title(tab: any): string
-	-- (Its chat's name as it's named or renamed; before that, as it was opened.)
 	if tab.kind == "side_chat" then
 		for _, list in sessions.now:get().children or {} do
 			for _, c in list do
@@ -285,9 +275,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return Shared.refs_key(chat)
 		end,
 	}
-	-- A tab closed mid-edit lets go of the edit, and made again finds its row
-	-- no longer held: the draft it set aside back. (A row gone is another
-	-- matter: it keeps the words, and saving says so.)
 	ui.effect(function()
 		local e = editing:get()
 		local s = session:get()
@@ -310,8 +297,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local s = session:get()
 		return s ~= nil and s.running == true
 	end)
-	-- (Kept by the chat, outside the view: a pick stays across a switch of
-	-- tabs and a reload.)
 	local model = ui.state(`chat_lane_model_{chat}`, nil :: string?)
 	local effort = ui.state(`chat_lane_effort_{chat}`, nil :: string?)
 	local fast = ui.state(`chat_lane_fast_{chat}`, false)
@@ -322,14 +307,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local checkout = ui.state(`chat_lane_checkout_{chat}`, nil :: string?)
 	local plan = ui.state(`chat_lane_plan_{chat}`, false)
 	local branch = ui.state(`chat_lane_branch_{chat}`, nil :: string?)
-	-- Where it was seeded from (its parent's place), so a send can tell
-	-- whether the person moved it.
 	local seed = ui.state(`chat_lane_place_{chat}`, nil :: { [string]: any }?)
 	local function unsent(): boolean
 		return lanes.unsent:get()[chat] ~= nil
 	end
-	-- Its parent: the open chat's record when that's it (its access is
-	-- there), else its row in the sidebar's list.
 	local function parent_of(): (any?, any?)
 		local parent = lanes.unsent:get()[chat]
 		if not parent then
@@ -344,8 +325,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local open = store.session:get()
 		return row, if open and open.id == parent then open else nil
 	end
-	-- What it runs as its chat (or its parent) has it: the agent, the
-	-- model's picker value, the effort, the access.
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
 		if s and s.harness then
@@ -364,9 +343,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return nil, nil, nil, nil
 	end
-	-- (What was put in the pickers last from the chat: a pick that differs
-	-- is the person's, and stays. Kept by the chat too, so a tab made again,
-	-- or a reload, tells the person's pick from the chat's.)
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
@@ -381,7 +357,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		acc = acc or "full"
 		local was = seeded:peek()
 		local now = table.clone(was)
-		-- (Never seeded: whatever stands is the chat's to replace.)
 		local first = next(was) == nil
 		if want then
 			if (first or model:peek() == was.model) and model:peek() ~= want then
@@ -425,7 +400,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local changed = now.model ~= was.model or now.effort ~= was.effort or now.access ~= was.access or now.fast ~= was.fast or not Shared.same_pick(now.options, was.options)
 		for key, st in (if s then { plan = plan } else { fast = fast, options = options, plan = plan }) :: { [string]: any } do
 			local v = if made then made[key] else nil
-			-- (Off is what one with none set runs with.)
 			local before = if was[key] ~= nil then was[key] elseif key == "options" then nil else false
 			if v ~= nil and (first or Shared.same_pick(st:peek(), before)) and not Shared.same_pick(st:peek(), v) then
 				st:set(v)
@@ -565,9 +539,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			checkout = "local",
 			branch = row.branch,
 		}
-		-- (Started elsewhere, the panel home's group "+": that project or
-		-- device instead, its branch the project's own. The seed stays the
-		-- parent's, so the send carries the place.)
 		local at = lanes.starts:peek()[chat]
 		local start_project = if at and at.project then at.project elseif at and at.device and at.device ~= place.device then nil else place.project
 		local start_device = if at and at.device then at.device else place.device
@@ -587,7 +558,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		slot = `lane.{chat}`,
 		remember = false,
 	}
-	-- (No Cloud machine of its own for a side chat.)
 	local devices = ui.computed(function(): { any }
 		local out = {}
 		for _, d in where.devices:get() do
@@ -597,7 +567,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return out
 	end)
-	-- Once made: where it works, said.
 	local function branch_fixed(): any
 		if unsent() then
 			return nil
@@ -612,7 +581,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return nil
 		end
 		if not s or s.harness == nil then
-			-- (Just made, its chat not heard yet: where it was made.)
 			local p = project_row(project:get())
 			return {
 				name = branch:get(),
@@ -640,7 +608,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			emoji = if p then (route.look(p.id) or {}).emoji else nil,
 		}
 	end
-	-- What a message goes with: the pick, its agent, the effort, the access.
 	local function picks(): { [string]: any }
 		local m = model:peek()
 		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
@@ -696,7 +663,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local s = session:get()
 		return if s then s.device else nil
 	end)
-	-- A new side chat's composer takes the keys as it's made.
 	if lanes.take_keys:peek()[chat] then
 		ui.on_mount(function()
 			local left = table.clone(lanes.take_keys:peek())
@@ -737,7 +703,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return not unsent()
 		end,
 		run = run_command,
-		-- (`@` lists what the draft carries, and the other chats.)
 		cargo = function(): { any }
 			return carried:get()
 		end,
@@ -995,8 +960,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		account_group = accounts.account_group,
 		on_account = accounts.on_account,
 		on_accounts_open = accounts.on_accounts_open,
-		-- What its context holds: the chat page's ring and card, from the
-		-- side chat's own numbers (once it has run and they're reported).
 		usage = function(): any
 			local s = session:get()
 			if not s or (s.context_tokens == nil and s.context_window == nil) then
@@ -1026,7 +989,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		branches = where.branches,
 		branches_empty = where.branches_empty,
 		branch_fixed = branch_fixed,
-		-- (Work in's "New project": the shell's New project palette.)
 		on_new_project = function()
 			local add: any = boundary.load("@app/screens/shell/add_project")
 			if add then
@@ -1046,7 +1008,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_stop = function()
 			store.interrupt(chat)
 		end,
-		-- (Its chat's own.)
 		question = asks.question,
 		chosen = asks.chosen,
 		on_pick = asks.on_pick,
@@ -1113,8 +1074,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}) }
 end
 
--- A fork's tab while the engine copies it, or once it couldn't: the
--- shipping app's words, and Retry (the same fork again).
 local function forking(chat: string): Node
 	return ui.presence(function(): string?
 		local f = lanes.forks:get()[chat]
@@ -1567,9 +1526,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 	local slot, chat = tab.id, tab.chat
 	local data = tab.data or {}
 	local view = lanes.view(slot)
-	-- Files, and the files pane's, carried over it, dropped anywhere on it, as
-	-- on the chat page: chips on its own draft (a sidebar chat, mentioned), its
-	-- composer taking the keys.
 	local focus = ui.use_state(0)
 	local zone, carrying, carrying_session = Shared.own_drop_zone(`lane.{slot}`, chat, function()
 		focus:add(1)
@@ -1583,9 +1539,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		end
 		return if lanes.unsent:get()[chat] then "unsent" else "chat"
 	end)
-	-- Watched once there's a chat to watch, while its tab is open: the
-	-- panel lets it go as the tab closes. (A reload asks for the same chat
-	-- again, which the host already has: nothing more happens.)
 	ui.effect(function()
 		if kind:get() == "chat" then
 			lanes.watch(slot, chat, data.frozen == true, data.parent)
@@ -1622,8 +1575,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		local s = folder()
 		return if s then { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() } else nil
 	end)
-	-- The session whose panel it's in (the page's): where a file it links
-	-- opens, and a subagent it spawned.
 	local function home_session(): string?
 		local s = route.session:peek()
 		return if s then s.id else nil
@@ -1755,7 +1706,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		link_menu = LinkMenu(open_link, function(): any
 			return RowProps.folder(chat, view.session:peek())
 		end),
-		-- (A reply's link to one of its files or its agent's skills: a chip.)
 		link_chip = LinkChips(function(): any
 			return RowProps.folder(chat, view.session:peek())
 		end),
@@ -1797,15 +1747,12 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		grow = 1,
 		w_full = true,
 		min_h = 0,
-		-- (A real swap: the fork's word, then its chat.)
 		ui.presence(function(): string
 			return if kind:get() == "fork" then "fork" else "chat"
 		end, function(k: string): Node
 			if k == "fork" then
 				return forking(chat)
 			end
-			-- As the chat page: the transcript to the composer's footer line,
-			-- running on behind the composer, which floats at the foot.
 			local body: { [any]: any } = {
 				grow = 1,
 				w_full = true,

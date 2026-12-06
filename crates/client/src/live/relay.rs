@@ -1,7 +1,3 @@
-//! Host RPCs over the device-room relay (`zeron_rpc::LinkCache`: one cached,
-//! self-evicting link per target device, dark-peer fast-fail, dial cooldown),
-//! plus the multi-call transfers built on it and the PR-status watches.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -18,7 +14,6 @@ use crate::error::{ClientError, Result};
 use crate::rpc::ProgressFn;
 use crate::{lock, now_ms};
 
-/// Default unary deadline (engine forward DEFAULT); long ones below.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
 const UPLOAD_SLICE_BYTES: usize = 120_000;
@@ -28,7 +23,6 @@ const UPLOAD_SLICE_TRIES: u32 = 3;
 /// registry has been live long enough to have heard its beats.
 const DARK_AFTER_MS: i64 = 5 * 60_000;
 const LIVENESS_WARMUP_MS: i64 = 60_000;
-/// A PR-status watch retries a host that presence says is up from this.
 const WATCH_RETRY_MIN: Duration = Duration::from_millis(500);
 
 pub(crate) fn deadline(method: &str) -> Duration {
@@ -197,8 +191,6 @@ pub(crate) struct Relay {
     limit_watches: Mutex<HashMap<String, CancellationToken>>,
     /// Bumped whenever presence says a device came back: wakes parked watches.
     alive: tokio::sync::watch::Sender<u64>,
-    /// Devices whose engine lacks WatchCheckoutChangeRequest (cleared on
-    /// registry reconnect).
     unsupported: Mutex<HashSet<String>>,
     host_sessions: Mutex<HashMap<String, CancellationToken>>,
 }
@@ -265,7 +257,6 @@ impl Relay {
         }
     }
 
-    /// Let go of every host's socket until something next calls one.
     pub(crate) fn release(&self) {
         self.stop_watches();
         self.links.close_all();
@@ -276,14 +267,11 @@ impl Relay {
         self.stop_watches();
     }
 
-    /// Presence says `device_id` is alive again: dial immediately next time.
     pub(crate) fn peer_alive(&self, device_id: &str) {
         self.links.reset_cooldown(device_id);
         self.alive.send_modify(|beats| *beats = beats.wrapping_add(1));
     }
 
-    /// One unary call with a deadline; a stale cached link is retried once
-    /// on a fresh dial.
     pub(crate) async fn call(&self, device_id: &str, method: &str, params: Value) -> Result<Value> {
         let timeout = deadline(method);
         for attempt in 0..2 {
@@ -362,8 +350,6 @@ impl Relay {
         }
     }
 
-    /// Chunked upload (`UploadChunk` ×N with `seq`, then `UploadCommit`).
-    /// Returns the durable host path. Idempotent per `upload_id`.
     pub(crate) async fn upload(
         &self,
         device_id: &str,
@@ -410,7 +396,6 @@ impl Relay {
             .ok_or_else(|| ClientError::HostError("UploadCommit returned no path".into()))
     }
 
-    /// `ReadAttachmentChunk` until done.
     pub(crate) async fn read_attachment(&self, device_id: &str, path: &str) -> Result<Vec<u8>> {
         read_chunks(|offset| {
             self.call(
@@ -426,7 +411,6 @@ impl Relay {
         lock(&self.unsupported).clear();
     }
 
-    /// Converge the running PR-status streams onto `targets`.
     pub(crate) fn reconcile_watches(&self, inner: &Arc<ClientInner>, targets: HashSet<WatchKey>) {
         let unsupported = lock(&self.unsupported).clone();
         let mut watches = lock(&self.watches);
@@ -616,20 +600,12 @@ async fn watch_host(weak: Weak<ClientInner>, device_id: &str, cancel: Cancellati
     }
 }
 
-/// The longest a change request watch waits between tries, for when presence is
-/// wrong: a host that beats but doesn't answer. One watch per open checkout.
 const WATCH_RETRY_MAX: Duration = Duration::from_secs(120);
 
 fn next_watch_retry(wait: Duration) -> Duration {
     (wait * 2).min(WATCH_RETRY_MAX)
 }
 
-/// One `WatchCheckoutChangeRequest` stream for as long as the chat is listed. It only
-/// dials a host whose presence is fresh: an offline host parks it, with no traffic,
-/// until a beat says the host is back, and then it dials at once. A host that beats
-/// but doesn't answer is retried 0.5s→2min. The last status stays in the workspace
-/// through all of it, so a chat on an offline host keeps showing its PR. An engine
-/// without the method marks the device unsupported.
 fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken) {
     let Some(inner) = weak.upgrade() else { return };
     let Some(live) = inner.live() else { return };
@@ -764,7 +740,6 @@ fn follow(
             tokio::select! {
                 _ = cancel.cancelled() => return,
                 _ = tokio::time::sleep(backoff) => {}
-                // The host came back from being stale: try now, from the start of the curve.
                 _ = alive.changed() => backoff = WATCH_RETRY_MIN / 2,
             }
             backoff = next_watch_retry(backoff);

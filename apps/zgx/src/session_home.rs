@@ -57,7 +57,6 @@ pub fn install(host: &ScriptHost) {
         let space = field(&arg, "space").ok_or("no project")?;
         let chat = field(&arg, "chat").ok_or("no session")?;
         let id = field(&arg, "id").ok_or("no action")?;
-        // (The shipping app's size: the terminal's tab resizes it as it shows.)
         let params = json!({ "spaceId": space, "chatId": chat, "actionId": id, "cols": 80, "rows": 24 });
         let run = call("RunProjectAction", params, &arg).await?;
         let terminal = run["terminal"]["id"].as_str().ok_or("The action's terminal didn't open.")?;
@@ -79,7 +78,6 @@ fn comparison_for_script(comparison: &Json) -> Value {
     ])
 }
 
-/// `method` on the session's device (through the relay when it's another).
 async fn call(method: &str, mut params: Json, arg: &Value) -> Result<Json, String> {
     if let Some(device) = crate::files::route_to(field(arg, "device")).await {
         params["targetDeviceId"] = Json::from(device);
@@ -87,7 +85,6 @@ async fn call(method: &str, mut params: Json, arg: &Value) -> Result<Json, Strin
     engine::get().call(method, params).await.map_err(said)
 }
 
-/// An engine from before the call: "unsupported"; else its own words.
 fn said(error: String) -> String {
     let lower = error.to_ascii_lowercase();
     if lower.contains("unknown method") || lower.contains("unknownmethod") {
@@ -97,8 +94,6 @@ fn said(error: String) -> String {
     }
 }
 
-/// The engine's snapshot in the script's words (snake case, `setup` for
-/// "run on worktree creation").
 fn snapshot_for_script(snapshot: &Json) -> Json {
     let action = |a: &Json, with_id: bool| {
         let mut out = Map::new();

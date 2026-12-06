@@ -1,12 +1,4 @@
 --!strict
--- A lane in a chat's panel (screens/panel): a side chat, or a subagent, as
--- the shipping app's right-pane tabs show them (RightSurface::SideChat,
--- ::Subagent). The host watches its chat beside the open one, in a slot of
--- its own (the tab's id: `chat.open_lane`, let go as the tab goes). A side
--- chat is its transcript and a composer of its own (its draft its own, not
--- the chat page's); a subagent's is its transcript alone, to read.
---
---   LaneTab { tab = { id, kind = "side_chat" | "subagent", chat, title } }
 
 local ds = require("@ds")
 local Dictation = require("@app/screens/chat/dictation")
@@ -49,7 +41,6 @@ local DropOverlay = require("@ds/drop_overlay")
 local MessageRail = require("@ds/message_rail")
 local takeover = require("@app/screens/shell/takeover")
 
--- Two places in a transcript (ds/transcript's `keep`), the same.
 local function same(a: any, b: any): boolean
 	if a == b then
 		return true
@@ -70,7 +61,6 @@ local function same(a: any, b: any): boolean
 	return true
 end
 
--- What its tab says, and its icon, as the shipping app's.
 local M = {}
 
 function M.title(tab: any): string
@@ -227,8 +217,6 @@ function M.tile(tab: any): Node
 	end, { w = 20, h = 20, shrink = 0 })
 end
 
--- What a side chat's tab says at its end: whether it awaits a person or is at
--- work (what a chat's tab on the top bar says).
 local TAB_STATES: { [string]: boolean } = { approval = true, input = true, working = true, connecting = true }
 function M.state(tab: any): string?
 	local row = lanes.child_row(tab.chat)
@@ -236,7 +224,6 @@ function M.state(tab: any): string?
 	return if kind and TAB_STATES[kind] then kind else nil
 end
 
--- Each tab's find bar and model picker, by its slot, while it's made.
 local finders: { [string]: any } = {}
 local pickers: { [string]: State<number> } = {}
 local steppers: { [string]: State<{ n: number, by: number }> } = {}
@@ -361,7 +348,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 		end)
 	end
-	-- A chip taken off its draft, wherever the draft is now.
 	local function remove_carried(cid: string)
 		Shared.remove_cargo_of(chat, cid)
 	end
@@ -502,9 +488,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return Shared.refs_key(chat)
 		end,
 	}
-	-- A tab closed mid-edit lets go of the edit, and made again finds its row
-	-- no longer held: the draft it set aside back. (A row gone is another
-	-- matter: it keeps the words, and saving says so.)
 	if not split then
 		ui.effect(function()
 			local e = editing:get()
@@ -529,8 +512,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local s = session:get()
 		return s ~= nil and s.running == true
 	end)
-	-- (Kept by the chat, outside the view: a pick stays across a switch of
-	-- tabs and a reload.)
 	local model = ui.state(`chat_lane_model_{chat}`, nil :: string?)
 	local effort = ui.state(`chat_lane_effort_{chat}`, nil :: string?)
 	local fast = ui.state(`chat_lane_fast_{chat}`, false)
@@ -541,14 +522,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	local checkout = ui.state(`chat_lane_checkout_{chat}`, nil :: string?)
 	local plan = ui.state(`chat_lane_plan_{chat}`, false)
 	local branch = ui.state(`chat_lane_branch_{chat}`, nil :: string?)
-	-- Where it was seeded from (its parent's place), so a send can tell
-	-- whether the person moved it.
 	local seed = ui.state(`chat_lane_place_{chat}`, nil :: { [string]: any }?)
 	local function unsent(): boolean
 		return lanes.unsent:get()[chat] ~= nil
 	end
-	-- Its parent: the open chat's record when that's it (its access is
-	-- there), else its row in the sidebar's list.
 	local function parent_of(): (any?, any?)
 		local parent = lanes.unsent:get()[chat]
 		if not parent then
@@ -563,8 +540,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local open = store.session:get()
 		return row, if open and open.id == parent then open else nil
 	end
-	-- What it runs as its chat (or its parent) has it: the agent, the
-	-- model's picker value, the effort, the access.
 	local function as_made(): (string?, string?, string?, string?)
 		local s = session:get()
 		if s and s.harness then
@@ -583,9 +558,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return nil, nil, nil, nil
 	end
-	-- (What was put in the pickers last from the chat: a pick that differs
-	-- is the person's, and stays. Kept by the chat too, so a tab made again,
-	-- or a reload, tells the person's pick from the chat's.)
 	local seeded = ui.state(`chat_lane_seeded_{chat}`, {} :: { [string]: any })
 	ui.effect(function()
 		local harness, want, eff, acc = as_made()
@@ -600,7 +572,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		acc = acc or "full"
 		local was = seeded:peek()
 		local now = table.clone(was)
-		-- (Never seeded: whatever stands is the chat's to replace.)
 		local first = next(was) == nil
 		if want then
 			if (first or model:peek() == was.model) and model:peek() ~= want then
@@ -643,7 +614,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		for key, st in (if s then { plan = plan } else { fast = fast, options = options, plan = plan }) :: { [string]: any } do
 			local v = if made then made[key] else nil
-			-- (Off is what one with none set runs with.)
 			local before = if was[key] ~= nil then was[key] elseif key == "options" then nil else false
 			if v ~= nil and (first or Shared.same_pick(st:peek(), before)) and not Shared.same_pick(st:peek(), v) then
 				st:set(v)
@@ -780,9 +750,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			checkout = "local",
 			branch = row.branch,
 		}
-		-- (Started elsewhere, the panel home's group "+": that project or
-		-- device instead, its branch the project's own. The seed stays the
-		-- parent's, so the send carries the place.)
 		local at = lanes.starts:peek()[chat]
 		local start_project = if at and at.project then at.project elseif at and at.device and at.device ~= place.device then nil else place.project
 		local start_device = if at and at.device then at.device else place.device
@@ -802,7 +769,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		slot = `lane.{chat}`,
 		remember = false,
 	}
-	-- (No Cloud machine of its own for a side chat.)
 	local devices = ui.computed(function(): { any }
 		local out = {}
 		for _, d in where.devices:get() do
@@ -812,7 +778,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return out
 	end)
-	-- Once made: where it works, said.
 	local function branch_fixed(): any
 		if unsent() then
 			return nil
@@ -827,7 +792,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			return nil
 		end
 		if not s or s.harness == nil then
-			-- (Just made, its chat not heard yet: where it was made.)
 			local p = project_row(project:get())
 			return {
 				name = branch:get(),
@@ -855,7 +819,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			emoji = if p then (route.look(p.id) or {}).emoji else nil,
 		}
 	end
-	-- What a message goes with: the pick, its agent, the effort, the access.
 	local function picks(): { [string]: any }
 		local m = model:peek()
 		local out: { [string]: any } = { model = m, effort = effort:peek(), access = access:peek(), fast = fast:peek(), options = options:peek(), plan = plan:peek() }
@@ -901,7 +864,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end
 		return where.plan() :: any
 	end
-	-- A new side chat's composer takes the keys as it's made.
 	if lanes.take_keys:peek()[chat] then
 		ui.on_mount(function()
 			local left = table.clone(lanes.take_keys:peek())
@@ -910,9 +872,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			focus:add(1)
 		end)
 	end
-	-- (A chat sent already has its host in the session: `device` is only
-	-- seeded while it's unsent, so reading it alone asked this computer's
-	-- engine for a chat running on another's.)
 	local accounts = Shared.model_accounts(function(): string?
 		if unsent() then
 			return device:get()
@@ -920,8 +879,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		local s = session:get()
 		return if s then s.device else nil
 	end)
-	-- What `@`, `/` and `$` offer, as the chat page's. (A split's pane: the
-	-- window's composer types, a press focusing it.)
 	local function run_command(command: string)
 		if command == "model" then
 			open_model:add(1)
@@ -957,7 +914,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				return not unsent()
 			end,
 			run = run_command,
-			-- (`@` lists what the draft carries, and the other chats.)
 			cargo = function(): { any }
 				return carried:get()
 			end,
@@ -1116,15 +1072,11 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		dictation = dictation,
 		value = draft,
 		snap = if split then snap else nil,
-		-- (Its transcript's "Jump to latest", while it shows: its trays'
-		-- pill moves aside, the two a centred pair. By the lane's name, its
-		-- transcript's: screens/chat/shared's `pill_width_of`.)
 		aside = function(): number?
 			return Shared.pill_width_of("jump", name):get()
 		end,
 		on_pill_width = Shared.pill_teller("waiting", name),
 		cargo = carried,
-		-- (Its chips' × under the pointer, as the chat page's.)
 		on_remove_cargo = remove_carried,
 		on_paste_text = cargo_props.on_paste_text,
 		on_open_pasted = cargo_props.on_open_pasted,
@@ -1232,8 +1184,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		account_group = accounts.account_group,
 		on_account = accounts.on_account,
 		on_accounts_open = accounts.on_accounts_open,
-		-- What its context holds: the chat page's ring and card, from the
-		-- side chat's own numbers (once it has run and they're reported).
 		usage = function(): any
 			local s = session:get()
 			if not s or (s.context_tokens == nil and s.context_window == nil) then
@@ -1263,7 +1213,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		branches = where.branches,
 		branches_empty = where.branches_empty,
 		branch_fixed = branch_fixed,
-		-- (Work in's "New project": the shell's New project palette.)
 		on_new_project = function()
 			local add: any = boundary.load("@app/screens/shell/add_project")
 			if add then
@@ -1283,15 +1232,12 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_stop = function()
 			store.interrupt(chat)
 		end,
-		-- (Hidden while focused, its draft shown by the window's composer: only that
-		-- one's menus open, or a trigger typed there opens a second here.)
 		mention_enabled = if split and focused
 			then function(_trigger: string): boolean
 				return not focused()
 			end
 			elseif completions then completions.enabled
 			else nil,
-		-- (Its chat's own.)
 		question = asks.question,
 		chosen = asks.chosen,
 		on_pick = asks.on_pick,
@@ -1351,8 +1297,6 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}) }
 end
 
--- A fork's tab while the engine copies it, or once it couldn't: the
--- shipping app's words, and Retry (the same fork again).
 local function forking(chat: string): Node
 	return ui.presence(function(): string?
 		local f = lanes.forks:get()[chat]
@@ -1380,7 +1324,6 @@ local function forking(chat: string): Node
 	end, { grow = 1, w_full = true })
 end
 
--- A lane's composer's height as measured, by its slot.
 function M.dock_height(slot: string): State<number>
 	return ui.state(`chat_lane_dock_h_{slot}`, Dock.REST)
 end
@@ -1745,8 +1688,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 	local slot, chat = tab.id, tab.chat
 	local data = tab.data or {}
 	local view = lanes.view(slot)
-	-- What the tab is now: a fork under way or failed, or its chat (a new
-	-- side chat's not yet made, until its first message).
 	local kind = ui.computed(function(): string
 		local f = lanes.forks:get()[chat]
 		if f then
@@ -1754,11 +1695,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		end
 		return if lanes.unsent:get()[chat] then "unsent" else "chat"
 	end)
-	-- Files, and the files pane's, carried over it, dropped anywhere on it, as
-	-- on the chat page: chips on its own draft (a sidebar chat, mentioned), its
-	-- composer taking the keys. (A split's pane is the page's to take: its card.)
 	local focus = ui.use_state(0)
-	-- Bumped, its model picker opens (⌘/, /model), as the chat page's.
 	local open_model = ui.use_state(0)
 	local step_effort = ui.use_state({ n = 0, by = 0 })
 	-- ⌘F's own, over its own transcript.
@@ -1780,11 +1717,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 			focus:add(1)
 		end)
 	end
-	-- Watched once there's a chat to watch, while its tab is open: the
-	-- panel lets it go as the tab closes. (A reload asks for the same chat
-	-- again, which the host already has: nothing more happens.)
-	-- (A split's pane is watched by the page, for as long as it's in the
-	-- split, focused or not.)
 	local split = data.split == true
 	ui.effect(function()
 		if kind:get() == "chat" and not split then
@@ -1802,13 +1734,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 	-- from its own folder, links, quotes into its own draft.
 	local offset = ui.state(if split then `chat_split_offset_{chat}` else `chat_lane_offset_{slot}`, T.PAST_END)
 	local anchor = ui.state(if split then `chat_split_anchor_{chat}` else `chat_lane_anchor_{slot}`, nil :: any)
-	-- (A split's pane. Its transcript is its own chat's, from its own
-	-- lane, focused or not, and made once for as long as it's in the
-	-- split: the focus moving changes nothing it shows. Only what stands
-	-- at its foot follows the focus: the window's composer over the
-	-- focused one, its own composer over another. It's made once there's
-	-- something to show, opening where the chat was last read
-	-- (`shared.places`).)
 	local function focused_now(): boolean
 		local f = data.focused
 		return f ~= nil and f() == true
@@ -1819,17 +1744,12 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 	end)
 	local messages: any = view.messages
 	local reply: any = view.draft
-	-- Where the chat was left: as the chat page last showed it (its place
-	-- now, if that's this chat), else its place kept for it.
 	local function place_of(): any
 		if Shared.shown:peek() == chat then
 			return Shared.anchor:peek()
 		end
 		return Shared.places:peek()[chat]
 	end
-	-- Where it's read here, kept the same way, once it has settled: the
-	-- chat page, a pane made again (the split shown again, the chat opened
-	-- alone) open there.
 	local settled = false
 	if split then
 		ui.effect(function()
@@ -1876,11 +1796,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		local s = folder()
 		return if s then { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() } else nil
 	end)
-	-- The session whose panel it's in (the page's): where a file it links
-	-- opens, and a subagent it spawned.
 	local function home_session(): string?
-		-- (A split's pane: its own chat's panel, which shows as it's
-		-- focused.)
 		if split then
 			return chat
 		end
@@ -1935,8 +1851,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		return T.Transcript(RowProps.add({
 		-- (Its own glide, runway and place: never the chat page's.)
 		name = `lane.{slot}`,
-		-- (A split's pane reads as the chat page: a little wider than its
-		-- composer, running under its head and past its foot, faded.)
 		measure = function(): number
 			return prefs.conversation_width:get() + (if split then 24 else 0)
 		end,
@@ -1975,7 +1889,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 			return if s and s.id == chat then s.compaction_wait else nil
 		end,
 		find = if split then nil else find.marks(),
-		-- (A subagent's liveness is its own doc's: no session of its own.)
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any
 			return view.session:get()
 		end),
@@ -2025,12 +1938,9 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		link_menu = LinkMenu(open_link, function(): any
 			return RowProps.folder(chat, view.session:peek())
 		end),
-		-- (A reply's link to one of its files or its agent's skills: a chip.)
 		link_chip = LinkChips(function(): any
 			return RowProps.folder(chat, view.session:peek())
 		end),
-		-- (A split's pane, made again at the place taken up: whether
-		-- that was its end.)
 		was_at_end = if split then anchor:peek() == nil else nil,
 		working = {
 			rate = function(): number?
@@ -2061,8 +1971,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 				anchor:set(place_of())
 			end)
 			settled = false
-			-- (Its place put back over its first frames: not said again
-			-- until it has settled there.)
 			ui.after(400, function()
 				settled = true
 			end)
@@ -2091,15 +1999,12 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		grow = 1,
 		w_full = true,
 		min_h = 0,
-		-- (A real swap: the fork's word, then its chat.)
 		ui.presence(function(): string
 			return if kind:get() == "fork" then "fork" else "chat"
 		end, function(k: string): Node
 			if k == "fork" then
 				return forking(chat)
 			end
-			-- As the chat page: the transcript to the composer's footer line,
-			-- running on behind the composer, which floats at the foot.
 			local body: { [any]: any } = {
 				grow = 1,
 				w_full = true,
@@ -2126,10 +2031,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 					}),
 					ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, if split then nil else find.Bar() },
 				},
-				-- (A split's pane, focused: the window's composer stands over
-				-- this one, which is kept, unseen and out of Tab's way, rather
-				-- than made again as the focus leaves, which would grow it
-				-- from nothing each time.)
 				ui.div {
 					absolute = true,
 					left = 0,
@@ -2152,8 +2053,6 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 				end
 				table.insert(body, DropOverlay { shown = carrying, id = `lane-drop-{slot}` })
 				table.insert(body, DropOverlay { shown = carrying_session, id = `lane-drop-mention-{slot}`, label = ui.t("chat.composer.drop_to_mention") :: any })
-				-- A bare Escape that reached it (nothing inside took it): the
-				-- setting's "Escape stops the agent", as the chat page's.
 				body.on_key = function(e: any): boolean
 					if e.key == "Escape" and not e.shift and not e.cmd and not e.alt then
 						local s = view.session:peek()

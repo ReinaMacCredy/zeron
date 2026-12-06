@@ -75,8 +75,6 @@ end
 
 local later = ds.Settings.Later
 
--- The fonts installed on this computer (src/fonts.rs: `{ { family, mono }
--- }`, by name), asked for once a font picker opens; nil until they come.
 local installed = ui.state("settings_installed_fonts", nil :: { { family: string, mono: boolean } }?)
 local asked = false
 local function ask_fonts()
@@ -87,17 +85,11 @@ local function ask_fonts()
 	host.call("fonts.list"):after(function(list: any)
 		installed:set(if type(list) == "table" then list else {})
 	end, function()
-		-- (Asked again as a picker next opens.)
 		asked = false
 		installed:set({})
 	end)
 end
 
--- A font picker (the interface's, or code's, which lists monospaced fonts
--- alone: a terminal's grid and code's columns need every letter one width):
--- the theme's own first ("Default (Geist)", its value ""), then this
--- computer's, searched by name. One chosen but no longer installed stays
--- listed, so the picker still says what's chosen (the theme's own draws).
 local function font_picker(kind: "interface" | "code", value: State<string>, label: Message): Node
 	local token = if kind == "code" then "font.mono" else "font.sans"
 	local fallback = if kind == "code" then "Geist Mono" else "Geist"
@@ -376,14 +368,10 @@ local function thumbnail(): Node
 	})
 end
 
--- Adjust: the picture as a new chat frames it, dragged to place and zoomed
--- (the slider, or the wheel), kept on Done. The frame has the window's
--- shape, as the shipping app's.
 local FRAME_W, FRAME_H = 360, 225
 local function adjust_dialog(): Node
 	local from: { x: number, y: number, fx: number, fy: number }? = nil
 	local zoom = ui.state("wallpaper_adjust_zoom", 1)
-	-- (The slider's own state, kept with the draft both ways.)
 	ui.effect(function()
 		local z = wallpaper.draft:get().zoom
 		if zoom:peek() ~= z then
@@ -449,8 +437,6 @@ local function adjust_dialog(): Node
 					if not f then
 						return
 					end
-					-- (The overflow moves with the pointer: dragging right shows
-					-- more of the left.)
 					local a = at()
 					local over_x, over_y = math.max(1, a.w - FRAME_W), math.max(1, a.h - FRAME_H)
 					local d = table.clone(wallpaper.draft:peek())
@@ -550,9 +536,6 @@ local function adjust_dialog(): Node
 	}
 end
 
--- A scheme's theme, picked from every theme that has a variant for it,
--- grouped as the Themes page's tabs are. Its label says which scheme while
--- following the system ("Light theme"), else just "Theme".
 local GROUPS = { builtin = "themes.page.builtin", template = "themes.page.from_templates", imported = "themes.page.yours" }
 local function theme_row(kind: string): Node
 	local chosen = ui.state(`settings_theme_{kind}`, themes.worn(kind))
@@ -581,8 +564,6 @@ local function theme_row(kind: string): Node
 					for _, id in e.variants do
 						local p = themes.palette(id)
 						if p and p.kind == kind then
-							-- A built-in theme by its name (Gruvbox, not Gruvbox
-							-- Dark); one of several variants of yours by both.
 							local name = if e.source == "builtin" or #e.variants == 1 or p.name == e.name then e.name else `{e.name} {p.name}`
 							table.insert(out, { value = id, label = name, group = ui.t(GROUPS[e.source] or GROUPS.builtin):get() })
 						end
@@ -594,8 +575,6 @@ local function theme_row(kind: string): Node
 	})
 end
 
--- The quick picks: one for each scheme showing (both, following the
--- system), and the way to every theme.
 local function theme_rows(): Node
 	local scheme = appearance.scheme
 	return ui.column {
@@ -620,8 +599,6 @@ local function theme_rows(): Node
 	}
 end
 
--- What the Wallpaper select shows: Appearance's choice, or nothing while a
--- plugin's wallpaper is used (picking one then takes it back).
 local pick = ui.state("settings_wallpaper_pick", nil :: string?)
 ui.effect(function()
 	local now = if appearance.provider:get() then nil else appearance.wallpaper:get()
@@ -673,8 +650,6 @@ function M.view(): Node
 					control = ds.AppearancePicker.Schemes { value = appearance.scheme, accent = ds.look.accent },
 				}),
 				theme_rows(),
-				-- The accent: the theme's own, or one of Zeron's presets, the
-				-- whole window wearing it (ds.look).
 				row("accent", {
 					label = ui.t("settings.appearance.accent.label"),
 					description = function(): string
@@ -690,7 +665,6 @@ function M.view(): Node
 					description = ui.t("settings.appearance.match_colors.description"),
 					control = ds.Switch { value = ds.look.wallpaper_colors, label = ui.t("settings.appearance.match_colors.label") },
 				}),
-				-- The accent in more places (ds.look `accented`).
 				row("accented", {
 					label = ui.t("settings.appearance.accented.label"),
 					description = ui.t("settings.appearance.accented.description"),
@@ -702,16 +676,11 @@ function M.view(): Node
 		ds.Settings.Section {
 			title = ui.t("settings.appearance.fonts"),
 			ds.Settings.Group {
-				-- The interface's font and code's (ds.look), as the shipping
-				-- app's Interface font and Code font: the window's font tokens,
-				-- so everything set in them follows at once.
 				row("interface_font", {
 					label = ui.t("settings.appearance.interface_font.label"),
 					description = ui.t("settings.appearance.interface_font.description"),
 					control = font_picker("interface", ds.look.interface_font, ui.t("settings.appearance.interface_font.label")),
 				}),
-				-- The interface's text: menus, settings, conversations, every
-				-- size and line height scaled from the body's (ds.look).
 				row("text_size", {
 					label = ui.t("settings.appearance.text_size.label"),
 					description = ui.t("settings.appearance.text_size.description"),
@@ -719,7 +688,6 @@ function M.view(): Node
 						value = ds.look.text_size,
 						name = ui.t("settings.appearance.text_size.label"),
 						w = 132,
-						-- (Read in the locale shown: they follow it.)
 						options = function(): { any }
 							local out = {}
 							for _, n in ds.look.TEXT_SIZES do
@@ -734,8 +702,6 @@ function M.view(): Node
 					description = ui.t("settings.appearance.code_font.description"),
 					control = font_picker("code", ds.look.code_font, ui.t("settings.appearance.code_font.label")),
 				}),
-				-- Code's size: the editor, markdown's code and diffs (not
-				-- terminals), as the shipping app's Code & diff font.
 				row("code_font_size", {
 					label = ui.t("settings.appearance.code_font_size.label"),
 					description = ui.t("settings.appearance.code_font_size.description"),
@@ -841,8 +807,6 @@ function M.view(): Node
 							control = ui.row {
 								gap = "$space.2",
 								items = "center",
-								-- (While a plugin's wallpaper is used: its settings, where
-								-- it's chosen and let go.)
 								ui.div {
 									hidden = function(): boolean
 										return appearance.provider:get() == nil
@@ -862,9 +826,6 @@ function M.view(): Node
 										end,
 									},
 								},
-								-- None or your picture: picking either takes the wallpaper
-								-- back from a plugin. (Blank while a plugin's is used: the
-								-- plugin's name stands in it.)
 								ds.Select {
 									value = pick,
 									name = ui.t("settings.appearance.wallpaper.label"),
@@ -883,7 +844,6 @@ function M.view(): Node
 								},
 							},
 						}),
-						-- Your picture: its name, and what can be done with it.
 						later(function(): boolean
 							return appearance.provider:get() == nil and appearance.wallpaper:get() == "image"
 						end, row("wallpaper_image", {
@@ -928,8 +888,6 @@ function M.view(): Node
 								},
 							},
 						})),
-						-- Zeron's effect over your picture (production's list, each
-						-- saying what it does). A plugin's has its own, on its page.
 						later(function(): boolean
 							return appearance.provider:get() == nil and appearance.wallpaper:get() == "image"
 						end, row("effect", {

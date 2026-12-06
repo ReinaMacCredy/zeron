@@ -1,8 +1,3 @@
--- A side chat's composer shows what the chat page's does of its session, from
--- its own: a message sent while it works waits in its queue (never in its
--- transcript), steers from there, edits in its composer; what it asks shows
--- and is answered; its todos show. On the page in ui/lanes_fixture.luau.
-
 local BOX = ".side-chat-tab >> role:textbox"
 local ROW = '.side-chat-tab >> role:listitem "1. Queued words"'
 
@@ -68,14 +63,12 @@ test("a side chat's queue shows, and a row steers mid-turn", function()
 	expect(calls(app)).to_contain("queue:side-a:send:q1")
 end)
 
--- A node's y in the tree, by its id (its first line), or nil.
 local function y_of_id(app: any, id: string): number?
 	return tonumber((app:tree("#" .. id):match("[^\n]+") or ""):match(" %-?%d+,(%-?%d+) "))
 end
 
 test("a side chat's steered prompt rises to its top, its runway under it, as a send's does", function()
 	local app = open()
-	-- A prompt sent in it first: it holds its runway.
 	app:type(BOX, "first words")
 	app:key("Enter")
 	app:frames(60)
@@ -103,9 +96,6 @@ test("a side chat's steered prompt rises to its top, its runway under it, as a s
 			lowest = was
 		end
 	end
-	-- The prompt sent never falls back (its runway dropped; only the
-	-- glide's one-point step clear of the end, as a send's); the steered
-	-- one rises from the foot, a frame at a time, to where the sent one stood.
 	expect(lowest - top <= 1).to_be(true)
 	expect(#ys > 10).to_be(true)
 	expect(ys[1] - ys[#ys] > 100).to_be(true)

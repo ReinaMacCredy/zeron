@@ -31,13 +31,10 @@ local M = {}
 local update = ui.shared("engine.update", { stale = false, ours = false })
 local interface = ui.shared("engine.interface", { supported = true })
 
--- An engine that doesn't serve this interface (the beta's check).
 local function unsupported(): boolean
 	local i = interface:get()
 	return i ~= nil and i.supported == false
 end
--- A restart asked of this stale engine already (once each: the engine that
--- comes back is a new one, and says again).
 local asked = ui.state("engine_update_asked", false)
 -- (Its module loads the first time it's asked for, from a timer: nothing more at launch. The flag
 -- starts over with the script, as the module it says is loaded does: a build never loads it.)
@@ -52,7 +49,6 @@ function M.show_prompt(prompt: any)
 	prompt_here:set(prompt_here:peek() + 1)
 end
 
--- Whether anything runs in the engine now.
 local function busy(): boolean
 	local now = sessions.now:get()
 	for _, c in now.chats or {} do
@@ -85,7 +81,6 @@ local function ours(): boolean
 	return u ~= nil and u.ours == true
 end
 
--- The host's restart (a test stands in for it).
 function M.call_restart(): any
 	return ui.call("engine.restart", {})
 end
@@ -99,7 +94,6 @@ local function restart()
 end
 
 M.Watch = ui.component(function(): Node
-	-- Idle and this app's: started again at once, nothing shown.
 	ui.effect(function()
 		if not stale() then
 			if asked:peek() then

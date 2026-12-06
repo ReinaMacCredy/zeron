@@ -1,40 +1,3 @@
--- The command palette (⌘K): one field that finds anything, a session, an
--- action, a place, a setting, and does it. A card of the menus' glass over
--- the window, opening with a short scale and fade, its top held still so
--- only its foot moves (easing) as the results grow and shrink.
---
--- What it lists comes in pages: the root, and the pages its rows open
--- ("Switch model ›"), each a chip in the field, Backspace going back. A
--- page may load its items (a branch list from a device): it shows their
--- rows' shapes while it waits. Typing narrows a page by a fuzzy match: the
--- kind of match first (a word's start, then an acronym, a run inside a
--- word, letters scattered through a title), then the field (title over
--- project, branch, device), every word somewhere in the row, the letters it
--- matched marked. With nothing typed, pinned and recently used things come
--- first. At the root, scopes (All, Sessions, Commands, Settings) narrow it
--- to one kind, each saying how many it holds.
---
--- Everything is on the keys, from the field: ↑ ↓ move (round the ends),
--- Enter does the row, ⌘Enter its second action, Tab the next scope, → or
--- Tab opens a row's page, Backspace on an empty field goes back a page (or
--- out of a scope), Escape clears the field, then goes back, then closes;
--- ⌘L types a page's path (a folder's), to edit, and Tab completes what's
--- typed where the page can. A row clicked leaves the keys with the field.
--- The highlight slides from row to row. A row under a moving pointer is the
--- one highlighted; a row scrolled under a resting one is not, so the keys
--- keep their place.
---
--- One grid: every row's glyph sits in the same slot (an icon, a mark, a
--- project's tile, or nothing at all), so every label starts on one line,
--- with the field's text; the section titles sit on the glyphs' edge.
---
--- The list is virtual (`ui.list`, each row's height known, each row keyed
--- by its item): only the rows in view are built, rows follow their items as
--- a search reorders them, and a search narrowing the last one looks only
--- at what that one found, so thousands of sessions cost what dozens do.
---
--- `CommandPalette { open = state, root = { id = "root", title = "Zeron", items = { … } } }`
-
 local motion = require("@self/motion")
 local control = require("@self/control")
 local Icon = require("@self/icon")
@@ -51,15 +14,11 @@ local material = require("@self/material")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 
--- A session, as its row in the sidebar's regular density shows it: its
--- agent, its state (or when it last moved), its pull request, its project,
--- branch and device.
 export type Session = {
 	status: status.Kind?,
 	time: (number | string)?,
 	agent: Mark.Name?,
 	project: string?,
-	-- Its project's id (its tile then `.project-icon`).
 	project_id: string?,
 	hue: string?,
 	src: string?,
@@ -69,44 +28,26 @@ export type Session = {
 	pr: { number: number, state: ("open" | "merged" | "closed" | "draft")? }?,
 	archived: boolean?,
 }
--- Its second action (⌘Enter): what the footer calls it, and what it does.
 export type Alt = { label: string, run: () -> () }
 export type Item = {
 	id: string,
 	label: string,
-	-- The section it lists under, by title ("Actions", "Sessions").
 	section: string,
-	-- Which scope holds it; by default a session's "sessions", a toggle's
-	-- "settings", anything else's "commands".
 	scope: string?,
-	-- Its glyph: an icon, a harness mark, or a project's tile (its hue or
-	-- artwork). A session shows its agent. With none, the slot stays empty.
 	icon: Icon.Name?,
 	mark: Mark.Name?,
 	hue: string?,
 	src: string?,
 	emoji: string?,
-	-- A project's id, where it is one (its tile then `.project-icon`).
 	project: string?,
-	-- Other words it answers to ("dark" for Appearance), matched as its
-	-- label is but weighing less, and never marked.
 	keywords: string?,
-	-- A muted word at its end (a setting's current value), and the keys
-	-- that do it elsewhere ("cmd+n").
 	hint: (string | () -> string)?,
 	shortcut: string?,
 	session: Session?,
-	-- A setting, flipped in place (the palette stays open).
 	toggle: State<boolean>?,
-	-- The page it opens.
 	page: (() -> Page)?,
-	-- The current choice on its page (a check at its end; highlighted as
-	-- the page opens).
 	checked: (() -> boolean)?,
-	-- Listed first while nothing is typed.
 	pinned: boolean?,
-	-- What Enter does (the palette closes first), and what the footer calls
-	-- it ("Open", "Run"); ⌘Enter's.
 	run: (() -> ())?,
 	verb: string?,
 	alt: Alt?,
@@ -146,25 +87,12 @@ export type Page = {
 	title: string,
 	placeholder: string?,
 	items: ({ Item } | () -> { Item })?,
-	-- Its items, loaded: `done` is called with them (once). Until then the
-	-- page shows its rows' shapes under `loading`'s title.
 	load: ((done: ({ Item }) -> ()) -> ())?,
 	loading: Note?,
 	empty: Note?,
-	-- What it finds that it can't list ahead (files in a workspace, a
-	-- folder's clone): asked with the search (two letters or more, once
-	-- typing pauses), a promise of items, best first (told again as more
-	-- comes); and with nothing typed, at once, for what it lists then (its
-	-- recent files). The root with one has a Files scope.
 	search: ((query: string) -> any)?,
-	-- Where it is, as a path to type from (a folder's): ⌘L puts it in the
-	-- search, to edit into another (Zeron's address bar).
 	path: (() -> string?)?,
-	-- What's typed that goes somewhere at once (a folder's `name/`, a path
-	-- ending in its separator): the page it opens, the search cleared
-	-- behind it.
 	typed: ((query: string) -> Page?)?,
-	-- Tab: what's typed, completed (a folder's name, its separator after).
 	complete: ((query: string) -> string?)?,
 	on_show: ((nav: Nav) -> ())?,
 	enter: (() -> { Page }?)?,
@@ -204,22 +132,15 @@ export type Page = {
 export type Props = {
 	open: State<boolean>,
 	root: Page,
-	-- What was used lately, by id, most recent first: listed first while
-	-- nothing is typed, and a little ahead in a search. Its own by default.
 	recent: State<{ string }>?,
 	rises: boolean?,
 }
 
--- The card's width, and the geometry of what it holds: the search's row,
--- the scopes', the footer's; a command's row, a session's (two lines), a
--- section's title (the first a little shorter: nothing above it to keep
--- from); the inset at the list's ends; a glyph's slot.
 local typing_paths: { () -> boolean }
 local scope_keys: { (n: number) -> boolean }
 local W = 640
 local SEARCH_H, SCOPES_H, FOOT_H = 52, 38, 40
 local ROW, SESSION, HEAD, HEAD_FIRST, INSET, SLOT = 36, 52, 32, 26, 6, 18
--- The list's height at most, and an empty one's.
 local VIEW_MAX, NOTE_H = 440, 196
 local BAR_H = 36
 -- Where a window of no known size puts the card's top.
@@ -257,32 +178,23 @@ local function view_max(most: number?, chrome: number?, foot: number?): number
 	local room = h - card_top(h) - BOTTOM_CLEAR - SEARCH_H - (chrome or SCOPES_H) - (foot or FOOT_H)
 	return math.max(VIEW_MIN, math.min(most or VIEW_MAX, room))
 end
--- With nothing typed, how many sessions All shows before "Show all"; and
--- how many recent things.
 local ALL_SESSIONS, RECENT = 6, 5
--- How things move: the card opening, the list's height, the highlight
--- sliding between rows.
 local OPEN = { duration = 180, ease = "out(4)" }
 local RISE = 180
 local GROW: TweenOptions = { duration = 140, ease = "out(3)" }
 local SLIDE_MS, SLIDE_EASE = 140, "outQuint"
 local HOVER_FADE = 150
 
--- Between rows: the theme's list gap (read as the list lays out: the
--- themes load after this module).
 local function gap(): number
 	return (ui.theme.get("zeron.list.gap") :: number?) or 2
 end
 
--- The scopes, in Tab's order (each name its message's key).
 local SCOPES = {
 	{ id = "all", label = "ds.command_palette.scope.all" },
 	{ id = "sessions", label = "ds.command_palette.scope.sessions" },
 	{ id = "commands", label = "ds.command_palette.scope.commands" },
 	{ id = "settings", label = "ds.command_palette.scope.settings" },
 }
--- With a search (Zeron's palette: All, Threads, Commands, Files, ⌘1–4),
--- Files in its place, settings after.
 local SCOPES_SEARCHED = {
 	{ id = "all", label = "ds.command_palette.scope.all" },
 	{ id = "sessions", label = "ds.command_palette.scope.sessions" },
@@ -291,8 +203,6 @@ local SCOPES_SEARCHED = {
 	{ id = "settings", label = "ds.command_palette.scope.settings" },
 }
 
--- The sections the palette names itself (the rows keep these names, as
--- data), each drawn in the locale's words; the rest are their callers'.
 local OWN_TITLES: { [string]: string } = {
 	Pinned = "ds.command_palette.pinned",
 	Recent = "ds.command_palette.recent",
@@ -302,8 +212,6 @@ local function title_text(title: string): string
 	local key = OWN_TITLES[title]
 	return if key then locale.s(key) else title
 end
--- A search's wait once typing pauses, the letters it needs, and how many of
--- its finds All shows before "Show all" (its own scope, more).
 local SEARCH_WAIT, SEARCH_MIN, SEARCH_ALL, SEARCH_MOST = 80, 2, 5, 150
 
 local function scope_of(item: Item): string
@@ -316,7 +224,6 @@ local function scope_of(item: Item): string
 	return if item.toggle then "settings" else "commands"
 end
 
--- A count as it reads: 3,012.
 local function count(n: number): string
 	local s = tostring(math.floor(n))
 	while true do
@@ -328,14 +235,11 @@ local function count(n: number): string
 	end
 end
 
--- When a session last moved, for ties (a time as text sorts as now).
 local function moved(item: Item): number
 	local t = if item.session then item.session.time else nil
 	return if type(t) == "number" then t else 0
 end
 
--- Matching. A field's words start after anything that isn't a letter or a
--- digit (bytes past ASCII are letters: they belong to a UTF-8 character).
 local function is_start(s: string, i: number): boolean
 	if i == 1 then
 		return true
@@ -347,8 +251,6 @@ local function is_start(s: string, i: number): boolean
 	return not ((b >= 48 and b <= 57) or (b >= 97 and b <= 122))
 end
 
--- Each letter of `term` at the next word's start that has it, in order;
--- nil if some letter starts no word after the last.
 local function acronym(field: string, term: string): { number }?
 	local out = table.create(#term, 0)
 	local from = 1
@@ -376,13 +278,6 @@ local function acronym(field: string, term: string): { number }?
 	return out
 end
 
--- How well `term` matches `field` (lowercased both), as a multiple of the
--- field's weight, and the bytes it matched: a run of the letters starting a
--- word (1.5, and a little more starting the field); every letter a word's
--- start, as an acronym ("nc", New chat: 1.3); a run inside a word (up to 1,
--- less for a short one: "nc" inside "branch" is chance); then the letters
--- in order, scattered (at most 0.8: words' starts and runs count, a
--- spread-out match is none). One letter matches only a word's start.
 local function match(field: string, term: string): (number, { number }?)
 	local n = #term
 	local at, best = 1, 0
@@ -417,7 +312,6 @@ local function match(field: string, term: string): (number, { number }?)
 	if n < 2 then
 		return 0, nil
 	end
-	-- Scattered: plainly in order, each letter at the next place it is.
 	local out = table.create(n, 0)
 	local from = 1
 	for k = 1, n do
@@ -428,7 +322,6 @@ local function match(field: string, term: string): (number, { number }?)
 		out[k] = i
 		from = i + 1
 	end
-	-- Spread out: noise, not a match.
 	if out[n] - out[1] + 1 > n * 4 then
 		return 0, nil
 	end
@@ -443,8 +336,6 @@ local function match(field: string, term: string): (number, { number }?)
 	return 0.3 + 0.5 * math.min(1, (starts + runs * 0.6) / n), out
 end
 
--- A match's kind, as a score that outranks any field's weight: a run at a
--- word's start, an acronym, a run inside a word, letters scattered.
 local function class(m: number): number
 	if m >= 1.5 then
 		return 600
@@ -456,10 +347,6 @@ local function class(m: number): number
 	return 0
 end
 
--- What a row is searched by: each field lowercased and its weight (a title
--- outweighs the rest put together); all of them in one string, the title
--- alone, and the letters starting their words, for a quick look before
--- matching.
 type Field = { key: string, text: string, weight: number }
 type Prepared = { fields: { Field }, all: string, label: string, initials: string }
 local prepared: { [Item]: Prepared } = setmetatable({}, { __mode = "k" }) :: any
@@ -485,8 +372,6 @@ local function prepare(item: Item): Prepared
 	if item.keywords then
 		table.insert(f, { key = "keywords", text = string.lower(item.keywords), weight = 50 })
 	end
-	-- Its section's title too ("settings" finds every setting), but not a
-	-- session's: every session would answer to "s".
 	if not s then
 		table.insert(f, { key = "section", text = string.lower(item.section), weight = 12 })
 	end
@@ -504,9 +389,6 @@ local function prepare(item: Item): Prepared
 	return p
 end
 
--- A word of the query, with the pattern finding its letters in order (for
--- the quick look: a word neither in the row nor scattered through its title
--- can't match).
 type Term = { text: string, scattered: string, starts: string? }
 local function terms_of(q: string): { Term }
 	local out: { Term } = {}
@@ -516,16 +398,12 @@ local function terms_of(q: string): { Term }
 			local c = string.sub(word, k, k)
 			table.insert(parts, if string.find(c, "%p") then "%" .. c else c)
 		end
-		-- (One letter matches only a word's start: looked for among the
-		-- words' first letters.)
 		local starts = if #word == 1 then word else nil
 		table.insert(out, { text = word, scattered = table.concat(parts, ".-"), starts = starts })
 	end
 	return out
 end
 
--- An item's score for the query's words (nil: some word matches nothing),
--- and the bytes matched in each field.
 local function score(item: Item, terms: { Term }): (number?, { [string]: { number } }?)
 	local p = prepare(item)
 	for _, term in terms do
@@ -543,13 +421,9 @@ local function score(item: Item, terms: { Term }): (number?, { [string]: { numbe
 		local best, best_key, best_at = 0, nil, nil
 		for _, field in p.fields do
 			local m, at = match(field.text, term.text)
-			-- Letters scattered, or two inside a word, count in the title
-			-- alone: elsewhere (a branch, keywords) they are chance.
 			if field.key ~= "label" and (m <= 0.8 or (m < 1.3 and #term.text < 3)) then
 				m = 0
 			end
-			-- The kind of match first (a run at a word's start in any field
-			-- beats letters scattered through the title), then the field.
 			local v = if m > 0 then class(m) + m * field.weight else 0
 			if v > best then
 				best, best_key, best_at = v, field.key, at
@@ -570,9 +444,6 @@ local function score(item: Item, terms: { Term }): (number?, { [string]: { numbe
 	return total, hits
 end
 
--- A page's items: where each stands in it, and all of them most recently
--- moved first (the rest in its order), each worked out once a list (kept across
--- openings: the list is the caller's).
 local orders: { [any]: { [Item]: number } } = setmetatable({}, { __mode = "k" }) :: any
 local recency: { [any]: { Item } } = setmetatable({}, { __mode = "k" }) :: any
 local function order_of(items: { Item }): { [Item]: number }
@@ -603,12 +474,8 @@ local function by_recency(items: { Item }): { Item }
 	return r
 end
 
--- How a marked text is set: its size and ink (tokens), and its box's give.
 type TextStyle = { text_size: string, color: string, grow: number?, shrink: number?, weight: string? }
 
--- A text with the bytes at `at` marked: runs of them a weight up, on a
--- faint wash of the accent. Fading at its end when it doesn't fit, as
--- FadeText does.
 local function marked(text: string, at: { number }?, style: TextStyle): Node
 	if not at or #at == 0 then
 		return FadeText {
@@ -646,8 +513,6 @@ local function marked(text: string, at: { number }?, style: TextStyle): Node
 				piece,
 				literal = true,
 				color = "$zeron.match.ink",
-				-- (A theme token, which a span takes: zgx's definitions allow
-				-- a span's weight numbers only.)
 				weight = "$font.weight.semibold" :: any,
 				bg = "$zeron.match.wash",
 				radius = 3,
@@ -673,9 +538,6 @@ local function marked(text: string, at: { number }?, style: TextStyle): Node
 	}
 end
 
--- A row of the list as laid out: padding, a section's title, an item, a
--- loading row's shape, or "Show all" (into a scope). `key` is its identity:
--- an item's row follows it as searches reorder the list.
 type Row = {
 	kind: "pad" | "head" | "item" | "more" | "ghost" | "inline",
 	key: string,
@@ -689,9 +551,6 @@ type Row = {
 	px: any?,
 }
 
--- A scope's chip: chosen, the menus' selected wash, kept under the pointer
--- and the press (a hover wash in its place would dim it); otherwise a wash
--- only as it is touched.
 local scope_chip = ui.variants {
 	variants = {
 		chosen = {
@@ -712,11 +571,8 @@ local scope_chip = ui.variants {
 	defaults = { chosen = false },
 }
 
--- A rule across the whole card, edge to edge: a menu's.
 local rule = Menu.Rule
 
--- A pull request's badge, as the sidebar's: its glyph and number in its
--- state's colour, on a wash of it.
 local function pr_badge(pr: { number: number, state: ("open" | "merged" | "closed" | "draft")? }): Node
 	local state = pr.state or "open"
 	local hue = `$zeron.pr.{state}`
@@ -735,8 +591,6 @@ local function pr_badge(pr: { number: number, state: ("open" | "merged" | "close
 	}
 end
 
--- What is open: a page, and what it showed when another opened over it
--- (its search, highlight and scope, given back on the way back).
 type Level = { page: Page, query: string, hi: string?, scope: string }
 
 -- A lifted row's palette goes on the next frame, and its end comes as zgx gives it (to the row, gone or not);
@@ -761,14 +615,11 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	-- The pages open, the root first (plain: a page holds functions), and a
 	-- count that changes as one opens or closes, for what follows them.
 	local stack: { Level } = { { page = props.root, query = "", hi = nil, scope = "all" } }
-	-- Whether the root has scopes (⌘K's); without, every step is a page.
 	local scoped = props.root.scopes == true
 	local depth = ui.use_state(1)
 	local turn = ui.use_state(0)
 	local hi = ui.use_state(nil :: string?)
 	local offset = ui.use_state(0)
-	-- Pages that load: what each loaded (by page), and whether the one shown
-	-- is still loading.
 	local loaded: { [Page]: { Item } } = setmetatable({}, { __mode = "k" }) :: any
 	local loading = ui.use_state(false)
 	local field: any = nil
@@ -789,9 +640,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		return items or {}
 	end
 
-	-- The list as laid out, beside the state that says it changed (`rev`):
-	-- the rows, their heights, by key, the keys' stops, where each row is
-	-- and its section's title; what each item matched; counts by scope.
 	local rev = ui.use_state(0)
 	local rows: { Row } = {}
 	local heights: { number } = {}
@@ -801,11 +649,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	local head_of: { [string]: number } = {}
 	local hits_of: { [string]: { [string]: { number } } } = {}
 	local counts = ui.use_state({ all = 0, sessions = 0, commands = 0, settings = 0, files = 0 })
-	-- The root's scopes: Files among them where it searches.
 	local SCOPES = if props.root.search then SCOPES_SEARCHED else SCOPES
-	-- What the root's search found, for which query, and whether it's asking.
-	-- (Its rows held aside, as they carry what they do: a state holds data
-	-- alone. `found_v` moves as they change.)
 	local found_far: { q: string, items: { Item }, page: Page? } = { q = "", items = {} }
 	local found_v = ui.use_state(0)
 	local function found(q2: string, items: { Item }, on: Page?)
@@ -823,11 +667,8 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			search_cancel()
 			search_cancel = nil
 		end
-		-- (The page shown's: the root's files, a page's own finds.)
 		local ask = on.search
 		local wanted = string.match(q, "^%s*(.-)%s*$") or ""
-		-- (Nothing typed, it's asked at once: what it lists ahead, its recent
-		-- files. A letter alone, nothing.)
 		if not ask or (wanted ~= "" and #wanted < SEARCH_MIN) then
 			searching:set(false)
 			if #found_far.items > 0 then
@@ -843,10 +684,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				searching:set(false)
 				return
 			end
-			-- (It may answer more than once, as more is found: each answer
-			-- replaces the last.)
 			asked:after(function(items: any)
-				-- (Only for what's still typed.)
 				if query:peek() ~= q or page() ~= on then
 					return
 				end
@@ -861,8 +699,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 	end)
 	local total_h = ui.use_state(0)
 	local shown_rows = ui.use_state(0)
-	-- The last search, to narrow from: its page, query and what it found
-	-- (before scopes).
 	local last: { page: Page?, q: string, found: { Item }, list: { Item }? } = { page = nil, q = "", found = {}, list = nil }
 	-- Where the highlight lands as the list changes: on the first row (a new
 	-- search, a new page), or kept where it is (anything else).
@@ -887,9 +723,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			used_at[id] = i
 		end
 
-		-- What to look through: the page's items (with nothing typed, most
-		-- recently moved first: sorted once a page), or, narrowing the last
-		-- search (the same page, the query grown), what that one found.
 		local items = items_of(p)
 		local pool = items
 		local placed = order_of(items)
@@ -899,9 +732,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			pool = last.found
 		end
 
-		-- (`rank`: the score, then when it last moved, as one number to sort
-		-- by: scores stay below 10^5 and times below 10^10, well inside a
-		-- double's exact range.)
 		type Hit = { item: Item, score: number, order: number?, rank: number }
 		local n_all, n_kind = 0, { sessions = 0, commands = 0, settings = 0 } :: { [string]: number }
 		local found: { Hit } = {}
@@ -926,9 +756,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				s = got
 				new_hits[item.id] = hits :: any
 				table.insert(matched, item)
-				-- A little ahead: what was used lately, what is pinned; behind,
-				-- what is archived. Among commands, shorter titles edge ahead
-				-- (sessions tie by when they last moved, below).
 				local u = used_at[item.id]
 				if u then
 					s += (RECENT * 2 + 2 - u) * 4
@@ -951,8 +778,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			end
 			table.insert(found, { item = item, score = s, order = order, rank = math.floor(s * 100) * 1e10 + moved(item) })
 		end
-		-- What the root's search found for this query, in its order (its
-		-- best first: the host ranks them), under strong matches of the rest.
 		found_v:get()
 		local far = found_far
 		if far.page == p and far.q == q then
@@ -965,8 +790,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				n_kind[kind] = (n_kind[kind] or 0) + 1
 				if sc == "all" or kind == sc then
 					local fs = 150 - i * 0.01
-					-- (Nothing typed, its list heads the page, as Zeron's recent
-					-- files do; searched, it follows the rest.)
 					local order = if #terms == 0 then -1e6 + i else 1e6 + i
 					table.insert(found, { item = item, score = fs, order = order, rank = math.floor(fs * 100) * 1e10 })
 				end
@@ -982,10 +805,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end
 		hits_of = new_hits
 
-		-- Into sections: with nothing typed, pinned and recent first, then
-		-- each section as the page orders it (sessions by when they last
-		-- moved); with a search, every section best match first, the
-		-- sections by their best.
 		type Section = { title: string, hits: { Hit }, best: number, first: number, more: string?, total: number }
 		local sections: { Section } = {}
 		local named: { [string]: Section } = {}
@@ -1029,8 +848,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					table.insert(section(h.item.section, h.order or 1e9).hits, h)
 				end
 			end
-			-- (The pool came most recent first: the sections take the page's
-			-- order back.)
 			table.sort(sections, function(a: Section, b: Section): boolean
 				return a.first < b.first
 			end)
@@ -1045,8 +862,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					if a.rank ~= b.rank then
 						return a.rank > b.rank
 					end
-					-- (Total: a hit without an order sorts after the ordered ones,
-					-- then by score and title.)
 					local ao, bo = a.order, b.order
 					if ao ~= bo then
 						if ao == nil then
@@ -1072,8 +887,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		for _, s in sections do
 			s.total = #s.hits
 		end
-		-- Under All, sessions stop after a few: the rest are a row away
-		-- (their scope), so actions and settings stay in reach.
 		if at_root and scoped and sc == "all" then
 			for _, s in sections do
 				local of_sessions = #s.hits > 0 and scope_of(s.hits[1].item) == "sessions"
@@ -1081,7 +894,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					s.hits = table.move(s.hits, 1, ALL_SESSIONS, 1, {})
 					s.more = "sessions"
 				end
-				-- (Files found: a few, the rest in their scope.)
 				local of_files = #s.hits > 0 and scope_of(s.hits[1].item) == "files"
 				if of_files and #s.hits > SEARCH_ALL + 1 then
 					s.hits = table.move(s.hits, 1, SEARCH_ALL, 1, {})
@@ -1107,8 +919,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		local function add_row(row: Row)
 			table.insert(new_rows, row)
 		end
-		-- (Every page's sections say what they are, with their counts: a
-		-- step's one section too.)
 		local titled = #sections > 0
 		if waiting then
 			-- Loading: the rows' shapes, under what is loading.
@@ -1228,8 +1038,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end)
 	end
 	ui.effect(build)
-	-- Opening, the root's items get ready for searching a few hundred a
-	-- frame, so the first letter typed finds them ready.
 	do
 		local items = items_of(props.root)
 		local at = 1
@@ -1266,10 +1074,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end
 		return math.min(page_max(), total_h:get())
 	end
-	-- Bring the row `key` into view, with the row past it the way the keys
-	-- are moving (`by`), so what comes next always shows clear of the edge's
-	-- fade: its section's title with a section's first row; the first row,
-	-- the top.
 	local function reveal(key: string, by: number?)
 		local list = list_ref:peek()
 		local i = index_of[key]
@@ -1280,9 +1084,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			list:scroll_to_row(1, { align = "start" })
 			return
 		end
-		-- The last row, the bottom (Up from the first wraps round to it: the
-		-- row past it the way the keys move is above, and bringing that in
-		-- from the top leaves this one under the bottom edge).
 		if key == nav[#nav] then
 			list:scroll_to_row(#rows, { align = "end" })
 			return
@@ -1291,14 +1092,10 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		if head then
 			list:scroll_to_row(head, { align = "nearest" })
 		end
-		-- The next row the keys stop at, not the next row: between sections
-		-- that's a thin spacer, which leaves this one under the fade.
 		local sign = if (by or 0) < 0 then -1 else 1
 		local at = table.find(nav, key)
 		local following = if at then nav[at + sign] else nil
 		local ahead = if following then index_of[following] else nil
-		-- (This row first: of two calls in one turn the last wins, and it
-		-- brings this row with it.)
 		list:scroll_to_row(i, { align = "nearest" })
 		list:scroll_to_row(ahead or math.clamp(i + sign, 1, #rows), { align = "nearest" })
 	end
@@ -1310,7 +1107,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		local at = table.find(nav, hi:peek() or "") or 0
 		local i
 		if math.abs(by) > 1 then
-			-- A page's worth: to the end, not round it.
 			i = math.clamp((if at == 0 then 1 else at) + by, 1, n)
 		else
 			if at == 0 then
@@ -1330,7 +1126,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end
 	end
 
-	-- Remembered as used: first among the recent.
 	local function remember(id: string)
 		local list = table.clone(recent:peek())
 		local at = table.find(list, id)
@@ -1344,8 +1139,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		recent:set(list)
 	end
 
-	-- Opening a page over this one (loading it, if it loads), and going
-	-- back to it.
 	local function after_settle()
 		ui.after(0, function()
 			local h = hi:peek()
@@ -1370,7 +1163,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end
 		land = nil
 		local function settle()
-			-- Landing on its current choice, if it has one.
 			for _, item in items_of(next) do
 				if item.checked and item.checked() then
 					land = "item:" .. item.id
@@ -1392,7 +1184,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		if waits and next.load then
 			next.load(function(items: { Item })
 				loaded[next] = items
-				-- Still the page shown: its rows take their shapes' place.
 				if stack[#stack].page == next then
 					settle()
 					loading:set(false)
@@ -1425,7 +1216,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		after_settle()
 	end
 
-	-- Doing a row: Enter, a click; `alt`, ⌘Enter or a ⌘-click.
 	local function activate(key: string?, alt: boolean)
 		local r = if key then by_key[key] else nil
 		if not r then
@@ -1453,7 +1243,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			return
 		end
 		if item.toggle then
-			-- In place: the palette stays, the switch flips.
 			item.toggle:toggle()
 			remember(item.id)
 			return
@@ -1529,9 +1318,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		scope:set(SCOPES[(at + by - 1) % #SCOPES + 1].id)
 	end
 
-	-- What's typed going somewhere at once (`typed`): there, nothing left
-	-- typed behind it (so back doesn't go there again). (Out of the effect:
-	-- a page opened inside one never hears its load.)
 	ui.effect(function()
 		local q = query:get()
 		depth:get()
@@ -1557,8 +1343,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			field:set_selection(n, n)
 		end
 	end
-	-- ⌘L: the page's path in the search, the caret after it, to type on
-	-- from. (A menu's ⌘L hears it first in a window: it asks `type_path`.)
 	local function type_path(): boolean
 		if not open:peek() then
 			return false
@@ -1629,13 +1413,11 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			move(-8)
 			return true
 		elseif k == "Enter" then
-			-- Held, it does the row once.
 			if not e["repeat"] then
 				activate(hi:peek(), cmd)
 			end
 			return true
 		elseif k == "Tab" then
-			-- What's typed completed, first (a folder's name).
 			local complete = page().complete
 			local q = query:peek()
 			local to = if complete and q ~= "" and not e.shift then complete(q) else nil
@@ -1652,7 +1434,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			end
 			return true
 		elseif k == "ArrowRight" then
-			-- At the field's end, into the highlighted row's page.
 			local r = by_key[hi:peek() or ""]
 			if r and r.item and r.item.page and field then
 				local _, b = field:selection()
@@ -1713,8 +1494,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		gap = "$space.1",
 		items = "center",
 		shrink = 0,
-		-- (A root without scopes is a step too: its title first, quiet while
-		-- it's the one shown, a way back once another opens over it.)
 		ui.show(
 			function(): boolean
 				turn:get()
@@ -1784,7 +1563,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			end, status.StatusIcon { kind = "working", size = 14 }, Icon { name = "palette-search", size = 16 }),
 		},
 		ui.show(function(): boolean
-			-- (A root without scopes is a step: its title shows.)
 			return depth:get() > 1 or not scoped
 		end, crumbs),
 		ui.div {
@@ -1863,8 +1641,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end, { shrink = 0 }),
 	}
 
-	-- The scopes (at the root): each its count, the one chosen in the
-	-- menus' selected wash, its text on the glyphs' edge.
 	local scopes: { Node } = {}
 	for i, s in SCOPES do
 		local function chosen(): boolean
@@ -1927,8 +1703,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		ui.column { w_full = true, shrink = 0, ui.row(scope_items), rule() }
 	)
 
-	-- A row's glyph, in its slot: a session's agent, a project's tile, a
-	-- mark, an icon; or the slot empty (the label still on the line).
 	local function glyph(item: Item): Node
 		local s = item.session
 		local inner: Node? = nil
@@ -1954,7 +1728,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			inner,
 		}
 	end
-	-- A session's corner: its state's glyph in its hue, else when it moved.
 	local function standing(s: Session): Node?
 		if s.status then
 			local k = status.KINDS[s.status]
@@ -1988,8 +1761,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			ui.text { text, text_size = "$font.size.xs", color = "$text.tertiary" },
 		}
 	end
-	-- A text marked where it matched, following the searches: built again
-	-- only when its marks change (the row around it stays).
 	local function live(id: string, key: string, text: string, style: TextStyle): Node
 		local function marks(): string
 			rev:get()
@@ -2003,10 +1774,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end, { grow = style.grow, shrink = style.shrink or 1, min_w = 0 })
 	end
 
-	-- A row, as its kind shows it. The highlight is one wash that slides to
-	-- the row the keys (or the pointer) reach.
-	-- A row's corner: concentric with the card, through its edge and the
-	-- list's inset.
 	local row_corner = control.nest("$radius.xl", 1, "$space.1")
 	local function row(r: Row): Node
 		if r.kind == "pad" then
@@ -2016,9 +1783,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			return ui.div { w_full = true, h_full = true, px = r.px or "$space.1", (r.inline :: Inline).build() }
 		end
 		if r.kind == "head" then
-			-- (As tall as its place in the list, which it fills: the same
-			-- title is the first one (shorter) or a later one as a search
-			-- reorders the sections, and keeps its row as it moves.)
 			return ui.row {
 				w_full = true,
 				h_full = true,
@@ -2052,14 +1816,8 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			}
 		end
 		if r.kind == "ghost" then
-			-- A row's shape while its page loads: a glyph and a label of a few
-			-- lengths, breathing one after another.
 			local widths = { 168, 120, 212, 144, 96 }
 			local breath = ui.use_state(0.4)
-			-- The breathing goes with the row: a loop on a state is the
-			-- script's, not the row's, and one left behind wanted every
-			-- frame of the display for as long as the app ran (each page
-			-- the palette loaded left five).
 			local waiting: (() -> ())? = nil
 			local breathing: any = nil
 			ui.on_cleanup(function()
@@ -2077,7 +1835,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				h = r.h,
 				px = r.px or "$space.1",
 				on_mount = function()
-					-- (Still, with motion reduced.)
 					if motion.reduced_now() then
 						return
 					end
@@ -2130,8 +1887,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				if corner then
 					table.insert(line, corner)
 				end
-				-- The second line: its project, branch and device, as the
-				-- sidebar's regular rows read, each marked where it matched.
 				local detail: { Node } = {}
 				local function part(icon: Node, key: string, text: string, last: boolean)
 					table.insert(
@@ -2213,11 +1968,9 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					table.insert(content, Kbd { keys = item.shortcut, tone = "quiet" })
 				end
 				if item.checked then
-					-- A menu's check, so a choice reads the same in both.
 					table.insert(content, Menu.check(item.checked))
 				end
 				if item.toggle then
-					-- (The row takes the click: the switch only shows it.)
 					table.insert(content, ui.div { shrink = 0, scale = 0.75, pointer_events = "none", Switch { value = item.toggle, label = item.label } })
 				end
 				if item.page and not item.trail then
@@ -2403,7 +2156,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			end
 			return row(r)
 		end,
-		-- Each edge fades only where there is more to scroll that way.
 		fade = function()
 			local total = total_h:get()
 			local o = offset:get()
@@ -2412,9 +2164,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end,
 	}
 
-	-- Nothing to list: the list's room as the dropdown's quiet field of
-	-- characters, clearing in the middle for what is missing and where else
-	-- to look.
 	local function note(): Note
 		local q = query:get()
 		local d = depth:get()
@@ -2512,8 +2261,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end),
 	}
 
-	-- The footer, a legend of the keys: what Enter and ⌘Enter do to the
-	-- highlighted row, and the way out.
 	local function verb(): string
 		local r = current()
 		if not r then
@@ -2610,8 +2357,6 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		gap = 0,
 		rounded = "$radius.xl",
 		overflow = "hidden",
-		-- Frosted: the palette's glass over a blur of the page under it.
-		-- Opaque: a solid card.
 		bg = function()
 			if not material.see_through() then
 				return "$zeron.palette.solid"
@@ -2696,8 +2441,6 @@ local Palette = ui.component(function(props: Props): Node
 		end,
 		p = 0,
 		gap = 0,
-		-- The card draws its own glass (so it can open with a scale); the
-		-- panel under it is bare.
 		bg = "#00000000",
 		rounded = "$radius.xl",
 		build = function()
@@ -2720,8 +2463,6 @@ local Palette = ui.component(function(props: Props): Node
 	}
 end)
 
--- ⌘L as a menu key hears it (a menu's key comes before the field's): the
--- open palette's page path typed, if it has one; whether it did.
 local function type_path(): boolean
 	local f = typing_paths[#typing_paths]
 	return f ~= nil and f()

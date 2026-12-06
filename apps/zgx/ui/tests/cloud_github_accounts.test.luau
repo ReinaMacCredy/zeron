@@ -13,7 +13,6 @@ local function shows(app: any, text: string): boolean
 	return app:has(`{PAGE} >> ~"{text}"`)
 end
 
--- In a row's anchor of the page: "github" or "repos".
 local function under(app: any, row: string, text: string): boolean
 	return app:has(`{PAGE} >> #setting-{row} >> ~"{text}"`)
 end
@@ -86,7 +85,6 @@ test("disconnecting one asks first, says what happens, and leaves the other", fu
 	expect(asked(app, "github.forget:a2")).to_be(true)
 	expect(under(app, "github", "octo-example")).to_be(true)
 	expect(app:has(`{PAGE} >> #setting-github >> "home-example"`)).to_be(false)
-	-- Its repositories are read again, and gone with it.
 	expect(asked_count(app, "cloud.repos") > calls).to_be(true)
 	expect(shows(app, "home/blog")).to_be(false)
 end)
@@ -115,7 +113,6 @@ test("connecting another shows the code beside the logins, which hold still", fu
 	expect(shows(app, "octo-example")).to_be(true)
 	expect(app:has(`{PAGE} >> role:button "Disconnect"`)).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Connect another"`)).to_be(false)
-	-- Approved: it joins the list, its repositories with it.
 	app:command("cloud_stub.approve")
 	app:frames(30)
 	expect(shows(app, "WDJB-MJHT")).to_be(false)

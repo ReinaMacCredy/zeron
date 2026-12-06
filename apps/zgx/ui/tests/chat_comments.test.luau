@@ -73,7 +73,6 @@ test("a plugin's comments on a diff are listed, told back while carried, and sen
 	expect(app:state("calls")).to_contain(
 		"send:s2:Address the review comments below.\n\nComments on the diff (each cites the file and line it belongs to; L = line number in the original file, R = in the changed file):\n- src/graph.rs:10-12 (R): Keep the old name.\n  ```\n   fn lanes() {}\n  -fn rows() {}\n  +fn rows(n: usize) {}\n  ```"
 	)
-	-- Sent: none left to mark.
 	expect(app:state("test_plugin_comments")).to_be("")
 	expect(app:error()).to_be(nil)
 end)

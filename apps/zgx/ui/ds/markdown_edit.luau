@@ -30,9 +30,6 @@ local CODE_WASH = "$zeron.code.wash"
 type Props = { [string]: any }
 type Mark = { a: number, b: number, p: Props }
 
--- What a list line starts with: its indent, its marker, the space after it
--- (and a task box), where the item's text starts, and the next item's
--- marker.
 type Prefix = { indent: string, marker: string, stop: number, next: string, number: boolean }
 local function prefix(line: string): Prefix?
 	local indent, bullet, space = string.match(line, "^(%s*)([-*+])(%s+)")
@@ -64,7 +61,6 @@ local function prefix(line: string): Prefix?
 	return nil
 end
 
--- A rule: three or more of one of - * _, spaces between.
 local function is_rule(line: string): boolean
 	local c = string.match(line, "^%s*([-*_])")
 	if not c then
@@ -80,10 +76,6 @@ local function is_rule(line: string): boolean
 	return count >= 3
 end
 
--- Inline faces from `from` on: code spans first (nothing inside them is
--- markdown), then ~~strike~~, **bold** / __bold__, *italic* / _italic_.
--- Each found pair's markers are masked out of a copy of the line so the
--- next pass doesn't take them again.
 local function inline(line: string, from: number, marks: { Mark })
 	local function mark(a: number, b: number, p: Props)
 		if b >= a then
@@ -94,7 +86,6 @@ local function inline(line: string, from: number, marks: { Mark })
 	local function mask(a: number, b: number)
 		masked = string.sub(masked, 1, a - 1) .. string.rep("\1", b - a + 1) .. string.sub(masked, b + 1)
 	end
-	-- Code: a run of backticks closed by the same run.
 	local i = from
 	while true do
 		local s, e = string.find(line, "`+", i)
@@ -106,7 +97,6 @@ local function inline(line: string, from: number, marks: { Mark })
 		if not cs or ce == nil then
 			break
 		end
-		-- The very run (not a longer one).
 		if string.sub(line, ce + 1, ce + 1) == "`" then
 			i = ce + 1
 			continue
@@ -117,7 +107,6 @@ local function inline(line: string, from: number, marks: { Mark })
 		mask(s, ce)
 		i = ce + 1
 	end
-	-- Pairs: an opener, text starting with no space, the closer.
 	local function pairs_of(open: string, pattern: string, face: Props, intraword: boolean)
 		local at = from
 		while true do
@@ -126,7 +115,6 @@ local function inline(line: string, from: number, marks: { Mark })
 				break
 			end
 			local n = #open
-			-- `_` inside a word (snake_case) is no emphasis.
 			local before = if s > 1 then string.sub(masked, s - 1, s - 1) else ""
 			local after = string.sub(masked, e + 1, e + 1)
 			if
@@ -136,7 +124,6 @@ local function inline(line: string, from: number, marks: { Mark })
 				at = s + 1
 				continue
 			end
-			-- No closer right after a space ("a * b *").
 			if string.sub(masked, e - n, e - n) == " " then
 				at = s + 1
 				continue
@@ -156,8 +143,6 @@ local function inline(line: string, from: number, marks: { Mark })
 	pairs_of("_", "_[^%s_\1][^_]-_", { italic = true }, false)
 end
 
--- The marks, overlapping as faces nest, cut into runs each with all the
--- faces over it (later marks win a field).
 local function runs(marks: { Mark }): { { any } }
 	if #marks == 0 then
 		return {}
@@ -254,7 +239,6 @@ function M.highlight(line: string, state: number): ({ { any } }, number)
 	end
 	local marks: { Mark } = {}
 	local from = 1
-	-- A heading: its #s greyed, its text bold.
 	local indent, hashes, space = string.match(line, "^(%s*)(#+)(%s+)")
 	if indent and hashes and space and #hashes <= 6 then
 		local stop = #indent + #hashes + #space
@@ -262,7 +246,6 @@ function M.highlight(line: string, state: number): ({ { any } }, number)
 		table.insert(marks, { a = stop + 1, b = n, p = { weight = 600 } })
 		from = stop + 1
 	else
-		-- A quote's > in the marker's ink.
 		local q, gt = string.match(line, "^(%s*)(>%s?)")
 		if q and gt then
 			table.insert(marks, { a = #q + 1, b = #q + #gt, p = { color = MARKER } })
@@ -283,9 +266,6 @@ function M.highlight(line: string, state: number): ({ { any } }, number)
 	return runs(marks), 0
 end
 
--- How many of the lines in the first `upto` bytes of `text` start with
--- `fence` after blanks (`%s`): found with a plain search, which skips the
--- lines between them rather than matching each.
 local function fences(text: string, upto: number, fence: string): number
 	local count, from = 0, 1
 	while true do
@@ -312,17 +292,10 @@ local function fences(text: string, upto: number, fence: string): number
 	end
 end
 
--- What a line break does at the selection `a`..`b` (bytes from 0) in a
--- list item: `(from, to, text)` to put in place of `from`..`to`, or nil
--- for a plain break.
 function M.newline(text: string, a: number, b: number): (number?, number?, string?)
 	if a ~= b then
 		return nil, nil, nil
 	end
-	-- The caret's line, in bytes from 0: its start looked for back from the
-	-- caret a window at a time, not from the draft's top (a break in a
-	-- draft of 30,000 lines walked them all, then matched them all for
-	-- fences, 20 ms of an Enter).
 	local start = 0
 	local hi = a
 	while hi > 0 do
@@ -341,13 +314,10 @@ function M.newline(text: string, a: number, b: number): (number?, number?, strin
 	if not p or a < start + p.stop then
 		return nil, nil, nil
 	end
-	-- Not inside a fenced code block: count the fences above (lines
-	-- starting, after blanks, with ``` or ~~~: never both).
 	if (fences(text, start, "```") + fences(text, start, "~~~")) % 2 == 1 then
 		return nil, nil, nil
 	end
 	if string.match(string.sub(line, p.stop + 1), "^%s*$") then
-		-- An empty item: undone, a level out.
 		return start, line_end, string.sub(p.indent, 1, math.max(0, #p.indent - 2))
 	end
 	return a, a, "\n" .. p.indent .. p.next

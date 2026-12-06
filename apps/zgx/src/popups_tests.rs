@@ -1,9 +1,3 @@
-//! A modal opening closes what floats over the page first (zgx #1419): the
-//! composer's Work in panel left open under ⌘K stayed up, drawn over the
-//! palette's device list (it had reached past the window's edge, so zgx
-//! showed it in a popup window of its own, over everything). Mounted
-//! headless on the shell's fixture.
-
 use zgx::scene::NodeId;
 use zgx_script::{ScriptHost, testing::TestApp};
 
@@ -22,7 +16,6 @@ fn showing(app: &mut TestApp, target: &str) -> bool {
     app.find(target).is_some_and(|node| zgx_script::driver::shows(&app.ui.scene.borrow(), node))
 }
 
-/// The overlay (a modal's, a popover's panel) `node` shows in, if any.
 fn overlay_of(app: &TestApp, node: NodeId) -> Option<NodeId> {
     let overlays: Vec<NodeId> = app.ui.portals().into_iter().map(|(_, overlay)| overlay).collect();
     let scene = app.ui.scene.borrow();

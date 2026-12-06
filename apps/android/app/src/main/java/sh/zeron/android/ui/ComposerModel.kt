@@ -29,7 +29,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** An image staged in the composer before sending (JPEG, long side ≤ 2560px). */
 class StagedImage(val id: String, val name: String, val bytes: ByteArray, val thumb: ImageBitmap) {
     val outgoing get() = OutgoingAttachment(name, "image/jpeg", bytes)
 }
@@ -157,7 +156,6 @@ object Staging {
     private const val MAX_SIDE = 2560
     private const val MAX_BYTES = 24 * 1024 * 1024
 
-    /** Decode, downscale and JPEG-encode a picked image (off the main thread). */
     suspend fun stage(context: Context, uri: Uri): StagedImage? = withContext(Dispatchers.IO) {
         runCatching {
             val source = ImageDecoder.createSource(context.contentResolver, uri)

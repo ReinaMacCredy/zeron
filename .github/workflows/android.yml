@@ -48,7 +48,6 @@ concurrency:
 
 env:
   NDK_VERSION: 29.0.14206865
-  # Phones: arm64 only (an x86_64 core would double the download for emulators).
   ZERON_ANDROID_ABIS: arm64-v8a
   # Published builds (main): thin LTO, stripped — the profile iOS archives use,
   # about 10% smaller. Pull requests take the quicker `mobile` profile (AGP
@@ -148,8 +147,6 @@ jobs:
       group: android-publish
       cancel-in-progress: false
     env:
-      # `secrets` is not a valid context in step `if:` expressions — surface
-      # the token through job env and gate on that instead.
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: b57dde68ee5964dccc025437b5478a5b
       VERSION: ${{ needs.apk.outputs.version }}
@@ -169,9 +166,6 @@ jobs:
               --content-type "$3" --cache-control "$4"
           }
           type=application/vnd.android.package-archive
-          # This build under its own name (never replaced), then the stable
-          # name the website links to (revalidated, so a new build is picked
-          # up at once; the edge serves each object's own cache-control).
           immutable="public, max-age=31536000, immutable"
           put "$(basename "$apk")" "$apk" "$type" "$immutable"
           put "$(basename "$apk").sha256" "$apk.sha256" text/plain "$immutable"

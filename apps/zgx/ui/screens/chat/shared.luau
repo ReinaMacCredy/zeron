@@ -1,13 +1,4 @@
--- What the chat page's parts share: the one composer's draft, what it
--- carries and the passages quoted into it, each chat's own (as Zeron's
--- composer keeps them, crates/ui composer.rs `drafts` and `attachments`:
--- per chat, a new chat's under its own key, kept for the run, not saved
--- across launches); how tall the docked composer is (the transcript
--- leaves that room); and a bump that hands the composer the keys.
---
--- The composer binds `text`, `cargo` and `quotes`: the chat shown's. Moving
--- to another chat (`show`) puts them away under the chat left and takes out
--- the next one's (empty if none), in place: the composer stays one node.
+-- What the chat page's parts share: the one composer's draft, what it carries and the passages quoted into it, each chat's own (as Zeron's composer keeps them, cr
 
 local Quote = require("@ds/quote")
 local references = require("@ds/references")
@@ -25,10 +16,6 @@ local route = require("@app/screens/shell/route")
 local Draft = require("@ds/draft_text")
 local M = {}
 
--- The draft, what it carries, the options picked in a question being
--- answered, and where the transcript is scrolled to. Shared state, not a
--- module's own: a template replacing any chat module (this one included)
--- and every hot reload find them where they were.
 M.text = ui.shared("chat.composer.text", "")
 local published_subs = ui.shared("chat.subagents", {} :: { any })
 M.cargo = ui.shared("chat.composer.cargo", {} :: { any })
@@ -84,22 +71,8 @@ end
 -- (Past the end, as ds/transcript's PAST_END: never `math.huge`, which a
 -- measured list takes as its top.)
 M.offset = ui.shared("chat.transcript.offset", 1e9)
--- The session the transcript last showed: a reloaded page showing it
--- again keeps its place; another one opens at its latest.
 M.shown = ui.shared("chat.transcript.session", nil :: string?)
--- Where in it the reader was (ds/transcript's `keep`), for a page made
--- again; nil at the end.
 M.anchor = ui.shared("chat.transcript.anchor", nil :: any)
--- The two pills over a composer, a centred pair: its transcript's "Jump to
--- latest" (`"jump"`) and the composer's folded trays' pill (`"waiting"`),
--- each's width while it shows, nil while it doesn't. Every pane has its
--- own pair, by its key: the chat page's transcript `"page"`, a lane's (a
--- split's pane, a panel tab) `lane.<slot>`, its composer the same; the
--- window's composer `"window"`. Each says only its own width; what stands
--- beside it reads the other's: the window's composer the transcript at its
--- foot (`at_foot`), a split's focused pane the window's composer, any
--- other pane its own composer. (One width for the whole window had every
--- pane's pills reading the one the chat page last said.)
 local pill_widths: { [string]: State<number?> } = {}
 function M.pill_width_of(kind: "jump" | "waiting", key: string): State<number?>
 	local k = `{kind}|{key}`
@@ -110,9 +83,6 @@ function M.pill_width_of(kind: "jump" | "waiting", key: string): State<number?>
 	end
 	return s :: State<number?>
 end
--- The pill whose width it says, as one said by one pill alone: nil from a
--- pill made again after another took its key (a chat page made anew, its
--- old transcript going after) clears only its own.
 local pill_owner: { [string]: any } = {}
 function M.pill_teller(kind: "jump" | "waiting", key: string): (w: number?) -> ()
 	local me = {}
@@ -128,10 +98,7 @@ function M.pill_teller(kind: "jump" | "waiting", key: string): (w: number?) -> (
 		end
 	end
 end
--- The transcript at the window's composer's foot (its pair's key): the
--- chat page's, or in a split the focused pane's (screens/shell/page).
 M.at_foot = ui.shared("chat.pills.at_foot", "page")
--- (The chat page's pair, by its old names.)
 M.jump_width = M.pill_width_of("jump", "page")
 M.pill_width = M.pill_width_of("waiting", "window")
 
@@ -148,10 +115,6 @@ end
 -- Each chat's place as it was left (its `anchor`; none, its end), by
 -- session id: switched back to, a chat opens where it was read.
 M.places = ui.shared("chat.transcript.places", {} :: { [string]: any })
--- The same across launches: each chat's place as last read, the chat shown
--- with its place as it is read, each with when (os.time), the most recent
--- `KEPT_PLACES` of them. A launch starts from them, so the chat it opens,
--- and any other gone back to, opens where it was read.
 local KEPT_PLACES = 200
 local saved_places = ui.persist("chat_places", {} :: { [string]: any })
 do
@@ -177,7 +140,6 @@ ui.effect(function()
 	for id, place in places do
 		if id ~= shown then
 			local was = if type(before) == "table" then before[id] else nil
-			-- (When it was read: kept while its place is as it was.)
 			local at = if type(was) == "table" and was.at and was.place and was.place.id == place.id and was.place.dy == place.dy then was.at else now
 			all[id] = { place = place, at = at }
 			count += 1
@@ -187,7 +149,6 @@ ui.effect(function()
 		all[shown] = { place = reading, at = now }
 		count += 1
 	end
-	-- The most recent kept.
 	if count > KEPT_PLACES then
 		local order: { { id: string, at: number } } = {}
 		for id, kept in all do
@@ -202,8 +163,6 @@ ui.effect(function()
 	end
 	saved_places:set(all)
 end)
--- Every other chat's draft, by key (a session's id; "" a new chat's), and
--- the key of the one shown.
 local kept = ui.shared("chat.composer.drafts", {} :: { [string]: any })
 local here = ui.shared("chat.composer.here", "")
 -- A chat's words set aside while it's asked a question (`set_aside`).
@@ -277,9 +236,6 @@ end
 -- (screens/chat/composer's `chat_new_defaults`); a chat's isn't.
 local saved_new = ui.persist("chat_new_draft", nil :: any)
 do
-	-- A launch (nothing out yet, nothing put away for a new chat): the new
-	-- page's draft as it was left, out as the new chat's (put away under
-	-- "" if a chat shows first, as any move does).
 	local all = kept:peek()
 	local was = saved_new:peek()
 	if type(was) == "table" and all[""] == nil and here:peek() == "" and M.text:peek() == "" and #M.cargo:peek() == 0 then
@@ -287,7 +243,6 @@ do
 			M.text:set(if type(was.text) == "string" then was.text else "")
 			M.cargo:set(if type(was.cargo) == "table" then was.cargo else {})
 			M.quotes:set(if type(was.quotes) == "table" then was.quotes else {})
-			-- (Its chips' ids taken: one made from here never repeats one.)
 			local top = made:peek()
 			for _, c in M.cargo:peek() do
 				local n = tonumber(string.match(tostring(c.id or ""), "(%d+)$"))
@@ -301,9 +256,6 @@ do
 		end)
 	end
 end
--- Saved as it changes, at most every SAVE_EVERY ms: each save reads the
--- whole draft (into the saved state, then its file), and a long one read
--- at every keystroke cost a copy of it each.
 local SAVE_EVERY = 250
 local saved_at = -math.huge
 local function save_new()
@@ -325,7 +277,6 @@ local function save_new()
 	end
 end
 ui.effect(function()
-	-- What it's saved from, followed (the draft's edits, not the draft).
 	if here:get() == "" then
 		M.text:len()
 		M.cargo:get()
@@ -333,8 +284,6 @@ ui.effect(function()
 	else
 		kept:len()
 	end
-	-- (A run's timer goes as the next run begins: steady typing saves every
-	-- SAVE_EVERY, and the last keystroke's once it has waited that long.)
 	local wait = SAVE_EVERY - (ui.now() - saved_at)
 	if wait <= 0 then
 		save_new()
@@ -342,10 +291,6 @@ ui.effect(function()
 		ui.after(wait, save_new)
 	end
 end)
--- The window closing (the app quitting, or the window closed): Zeron's
--- window sets `app.closing` (src/main.rs) before it writes what the scripts
--- saved, and a save still waiting its turn goes now. (A timer never fires
--- once the window has closed, and the last keystrokes were lost with it.)
 local closing = ui.shared("app.closing", false)
 ui.effect(function()
 	if closing:get() == true then
@@ -419,21 +364,14 @@ local function is_image(name: string): boolean
 	return ext == "png" or ext == "jpg" or ext == "jpeg" or ext == "webp"
 end
 
--- The chat shown is now `key` (a session's id, or "" for a new chat): the
--- draft shown is put away under the chat left (nothing kept for an empty
--- one), and `key`'s own is taken out.
--- The chat whose draft is out ("" for a new chat's).
 function M.showing(): string
 	return here:peek()
 end
 
--- The chat the draft in `text` is (a new chat's ""), followed: it changes
--- with `text` as a move puts one draft away and takes out the next.
 function M.owner(): string
 	return here:get()
 end
 
--- `showing`, read as it changes.
 M.showing_now = M.owner
 
 function M.show(key: string)
@@ -531,9 +469,6 @@ function M.take(of: string?): (string, { any })
 		numbers[key] = nil
 		numbered:set(numbers)
 	end)
-	-- A new chat's draft, sent: saved empty at once, not on the throttle's
-	-- next turn, which a quit in between would never reach (the message
-	-- coming back as the draft at the next launch).
 	if here:peek() == "" then
 		save_new()
 	end
@@ -807,8 +742,6 @@ function M.lay(d: { text: string, cargo: { any }, quotes: { [string]: string } }
 	M.focus:add(1)
 end
 
--- A passage of the transcript, quoted into the draft (its line marks it)
--- or carried as a chip.
 function M.mention(q: Quote.Quote)
 	local quotes = Quote.kept(M.text:peek(), M.quotes:peek())
 	local line = Quote.line_in(quotes, q)
@@ -870,8 +803,6 @@ function M.mention_in(key: string, q: Quote.Quote, field: any?, focus: (() -> ()
 end
 
 function M.attach_quote(q: Quote.Quote, key: string?)
-	-- The same passage twice (attached again, or its menu and its bar both
-	-- taken) is one chip.
 	for _, item in M.peek_cargo(key) do
 		if item.kind == "annotation" and item.quote and Quote.same({ text = item.quote, who = item.name, from = item.from }, q) then
 			if key == nil then
@@ -886,11 +817,6 @@ function M.attach_quote(q: Quote.Quote, key: string?)
 	end
 end
 
--- An element (or a region) picked on a page in the panel's browser
--- (screens/panel/browser): a chip, numbered after the draft's other picks
--- (its "Annotation N", the number the page's mark wears). `extra`: the tab
--- it was picked in and the page's marker. The chip's id and its number.
--- The number the next pick gets: one past the draft's highest.
 function M.next_annotation(): number
 	local index = 0
 	for _, item in M.cargo:peek() do
@@ -910,8 +836,6 @@ function M.attach_annotation(pick: { [string]: any }, extra: { tab: string?, mar
 	return id, index
 end
 
--- The words typed for a pick (its note field): kept with its chip, sent
--- after its token.
 function M.note_cargo(id: string, note: string)
 	local list = table.clone(M.cargo:peek())
 	for i, item in list do
@@ -924,15 +848,11 @@ function M.note_cargo(id: string, note: string)
 	M.cargo:set(list)
 end
 
--- Chat `key`'s chips, wherever its draft is, for a chat with a composer of
--- its own (a side chat's tab). (`key` nil: the chat shown's.)
 function M.peek_cargo(key: string?): { any }
 	return if key == nil then M.cargo:peek() else cargo_in(key)
 end
 
 function M.push_cargo(key: string?, item: any)
-	-- A file or a picture: its number in the draft, the next after any
-	-- there (an `@` mention of it names it by that: ds/attachment_mentions).
 	if item.path and item.mention == nil then
 		local top = 0
 		for _, other in M.peek_cargo(key) do
@@ -949,7 +869,6 @@ function M.push_cargo(key: string?, item: any)
 	end
 end
 
--- Chat `key`'s chips, taken for sending (none left on its draft).
 function M.take_cargo_of(key: string): { any }
 	local list = cargo_in(key)
 	if #list > 0 then
@@ -958,8 +877,6 @@ function M.take_cargo_of(key: string): { any }
 	return list
 end
 
--- Chips of a message that didn't go: back on chat `key`'s draft, before any
--- added since.
 function M.restore_cargo_of(key: string, list: { any })
 	local all = table.clone(list)
 	for _, item in cargo_in(key) do
@@ -1412,9 +1329,6 @@ function M.add_to_chat(paths: { string }, root: string?, key: string?)
 			have[item.path] = true
 		end
 	end
-	-- On this computer (the project whose folder it is lives here): a
-	-- picture shows as one, its thumbnail read from where it is. On
-	-- another, a file chip.
 	local here = false
 	local now = sessions.now:peek()
 	for _, p in now.projects do
@@ -1446,14 +1360,6 @@ function M.add_to_chat(paths: { string }, root: string?, key: string?)
 	end
 end
 
--- The composer's model picker, opened from elsewhere (the shell's ⌘/):
--- bumped, it opens. `open_model_picker` says whether there was a composer
--- to open it in. `composer_shown` counts the composers mounted now
--- (screens/chat/composer: a swapped one mounts before the old one goes):
--- `composer_mounted`/`composer_gone` change it. A template's composer
--- written before it counted sets true or false, read as one or none (its
--- `false` on cleanup clears the count whole: a limit of mixing the two,
--- only while such a composer and a counted one swap).
 M.open_model = ui.shared("chat.composer.open_model", 0)
 -- A new chat's agent asked for from elsewhere (the Skills page's Try now): an agent's id; the composer takes its first model unless it runs that agent already, then clears it.
 M.want_agent = ui.shared("chat.composer.want_agent", nil :: string?)
@@ -1495,9 +1401,6 @@ end
 -- pill. While any is, the whole chat shows "Drop to attach"; a drop on any
 -- attaches to the composer.
 M.dropping = ui.shared("chat.dropping", {} :: { [string]: boolean })
--- The same over a chat with a composer of its own (a side chat's tab, in the
--- panel): each zone its own overlay and its own draft, the chat page none the
--- wiser.
 M.dropping_own = ui.shared("chat.dropping_own", {} :: { [string]: boolean | string })
 
 -- (`what`: "session" while a sidebar session is carried, "tab" while a tab
@@ -1526,12 +1429,10 @@ local function any_files(map: any): boolean
 	return false
 end
 
--- Whether files are being carried over the chat ("Drop to attach").
 function M.carrying(): boolean
 	return any_files(M.dropping)
 end
 
--- Whether a sidebar session is being carried over it ("Drop to mention").
 function M.carrying_session(): boolean
 	for _, what in M.dropping:get() do
 		if what == "session" then
@@ -1575,10 +1476,6 @@ function M.let_go(): boolean
 	return page or own
 end
 
--- No word of them for this long (each move from one part of the chat to
--- another is one): let go. The pointer's word counts only once they've
--- been over the chat a moment: a move it made just before the drag came
--- can be heard after it.
 local STALE_MS = 8000
 local SETTLE_MS = 300
 local settled = false
@@ -1599,15 +1496,12 @@ ui.effect(function()
 	end
 end)
 
--- The pointer over the chat again: no drag from outside is under way.
 function M.pointer_back()
 	if settled then
 		M.let_go()
 	end
 end
 
--- Another chat mentioned (a sidebar session dropped on the chat): a chip,
--- sent as Zeron's chat mention (screens/chat/chat_links). Once each.
 function M.mention_chat(id: string, key: string?)
 	if not ChatLinks.valid(id) then
 		return
@@ -1641,10 +1535,6 @@ function M.mention_chat(id: string, key: string?)
 	M.push_cargo(key, { id = chip_id("chat"), kind = "chat", name = ChatLinks.title(title), chat = id, mark = mark })
 end
 
--- A chat as it's listed now, for what says who sent a message: its title (its
--- short id, untitled), its agent's mark, what it's doing (a status' kind, nil
--- at rest; "connecting" for one not begun) and what it runs on (`ran_on`). Nil
--- for one that isn't listed.
 local chat_asks = ui.shared("chat.asks", {} :: { [string]: string })
 function M.chat_of(id: string): { title: string, mark: string?, status: string?, detail: string? }?
 	local found = sessions.find(sessions.now:get(), id)
@@ -1656,7 +1546,6 @@ function M.chat_of(id: string): { title: string, mark: string?, status: string?,
 	if status == "input" and chat_asks:get()[id] == "approval" then
 		status = "approval"
 	elseif status == nil and found.parent ~= nil and (found.updated or 0) <= (found.created or 0) then
-		-- (A child made, whose first turn hasn't been heard of.)
 		status = "connecting"
 	end
 	return {
@@ -1821,8 +1710,6 @@ function M.chat_link(title: string, id: string): string
 	return ChatLinks.link(title, id) or ""
 end
 
--- A drag from inside the window that drops here: the files pane's files
--- (their paths, also carried by file tabs). Other drags aren't file context.
 local function workspace_paths(payload: any): { string }?
 	if type(payload) == "table" and type(payload.paths) == "table" and #payload.paths > 0 then
 		return payload.paths
@@ -1850,7 +1737,6 @@ local function zone_props(map: any, zone: string, key: string?, landed: (() -> (
 			land()
 		end,
 		drop_when = function(payload: any): boolean
-			-- (Files, and a sidebar session: a mention.)
 			return workspace_paths(payload) ~= nil or (type(payload) == "table" and type(payload.session) == "string")
 		end,
 		on_drag_over = function(payload: any)
@@ -1877,8 +1763,6 @@ local function zone_props(map: any, zone: string, key: string?, landed: (() -> (
 	}
 end
 
--- A drop zone of the chat page, named `zone`: what lands attaches to the
--- window's composer.
 function M.drop_zone(zone: string): { [string]: any }
 	return zone_props(M.dropping, zone, nil)
 end
@@ -1897,18 +1781,6 @@ function M.own_drop_zone(zone: string, key: string, landed: () -> ()): ({ [strin
 		end
 end
 
--- A review comment left on a project's file (the files pane's editor or
--- its preview): a chip on the composer, sent as the review comments block
--- after the words (screens/chat/comments). `file` is the project's path
--- (relative to its folder), `line` the line it's on. Its id comes back, to
--- change it (`update_comment`) or take it off (`remove_cargo`). On the
--- cargo it's an item of kind "comment" with `file`, `line`, `body` (and,
--- from the files pane, its `path` and the project's `root` too: given as
--- `{ path, line, body, root }`, `file` is the path within the root).
--- On a diff (a plugin's, `zeron.compose_comment`): `side` ("L" or "R"), a
--- range's last line `to`, the code it's on `snippet`; `plugin` and `key`
--- say whose it is (published back to it: screens/plugins), and `session`
--- the chat whose draft takes it (the one shown, else its draft kept).
 function M.attach_comment(c: {
 	file: string?,
 	path: string?,
@@ -2023,7 +1895,6 @@ function M.move_comment(id: string, line: number)
 	end
 end
 
--- A comment's words changed (its chip follows).
 function M.update_comment(id: string, body: string)
 	local list = M.cargo:peek()
 	for i, item in list do
@@ -2248,8 +2119,6 @@ function M.track_draft_of(key: string)
 	end
 end
 
--- The options picked in chat `key`'s question, as `draft_of` reads them,
--- without its words.
 function M.chosen_of(key: string): { [string]: boolean }
 	if here:get() == key then
 		return M.chosen:get()
@@ -2258,8 +2127,6 @@ function M.chosen_of(key: string): { [string]: boolean }
 	return if d and type(d.chosen) == "table" then d.chosen else {}
 end
 
--- The length of chat `key`'s draft's words, in bytes, as `draft_of`
--- reads them (out in the composer, its draft not copied for it).
 function M.draft_size_of(key: string): number
 	if here:peek() == key then
 		return Draft.size(M.text)
@@ -2268,8 +2135,6 @@ function M.draft_size_of(key: string): number
 	return if d and type(d.text) == "string" then #d.text else 0
 end
 
--- Chat `key`'s draft's words as they are, read without following them
--- (`draft_of` follows them): what a plugin's `zeron.compose` adds to.
 function M.peek_text_of(key: string): string
 	if here:peek() == key then
 		return M.text:peek()
@@ -2351,9 +2216,6 @@ function M.remove_cargo_of(key: string, id: string)
 	kept:set(all)
 end
 
--- The page's picks numbered 1, 2, 3… in the order made, no gap where one
--- left: the chips, the tokens they send, and (the browser tab following)
--- the marks on the page.
 function M.renumber(list: { any }): { any }
 	local n = 0
 	local out = {}
@@ -2376,7 +2238,6 @@ function M.renumber(list: { any }): { any }
 	return out
 end
 
--- Which of `sessions`' devices is this one.
 local here_device = ui.computed(function(): string?
 	for _, d in sessions.devices:get() or {} do
 		if d.here then
@@ -2386,12 +2247,6 @@ local here_device = ui.computed(function(): string?
 	return nil
 end)
 
--- The accounts' key for a device: "" for this one, whose engine answers
--- for itself; "cloud" for any of Cloud's (a chat's machine, or the
--- account's Cloud device), whose accounts are the vault's, every Cloud
--- machine's alike, as Settings → Providers shows them (this engine answers
--- for "cloud": crates/engine cloud_accounts). A machine can't be asked:
--- its accounts aren't its own, and asking would wake it.
 local function account_key(device: string?): string
 	if device == nil or device == here_device:get() then
 		return ""
@@ -2402,7 +2257,6 @@ local function account_key(device: string?): string
 	return device
 end
 
--- Models of Cursor's own pool (Composer, Grok), not the third-party one.
 local CURSOR_OWN = { "default", "auto", "composer", "vega", "grok", "cursor-grok" }
 local function cursor_pool(model: string): string
 	for _, prefix in CURSOR_OWN do
@@ -2413,16 +2267,11 @@ local function cursor_pool(model: string): string
 	return "Other"
 end
 
--- Antigravity's limits are its group of models' ("Gemini Session",
--- "Claude & GPT Week": zeron_proto's ANTIGRAVITY_USAGE_*): the model's.
 local function antigravity_group(model: string): string
 	local id = string.lower(string.match(model, "^[^/]+/(.+)$") or model)
 	return if string.find(id, "gemini", 1, true) then "Gemini" else "Claude & GPT"
 end
 
--- The windows `model` draws from, named within its group ("Session"), for
--- an agent that limits groups of models apart (Antigravity); nil: all of
--- the account's are.
 local function group_windows(account: any, harness: string, model: string): { any }?
 	if harness ~= "antigravity" then
 		return nil
@@ -2437,9 +2286,6 @@ local function group_windows(account: any, harness: string, model: string): { an
 	return mine
 end
 
--- What the ring reads: the fuller window; for Cursor, the pool the model
--- draws from, if that's reported; for Antigravity, the model's group's
--- fuller one. Nil: nothing reported.
 local function account_used(account: any, harness: string, model: string): number?
 	if harness == "cursor" then
 		local id = string.match(model, "^[^/]+/(.+)$") or model
@@ -2457,11 +2303,6 @@ local function account_used(account: any, harness: string, model: string): numbe
 	return most
 end
 
--- An account's windows in words, or why it has none to show: one not in use
--- says what's wrong with it, as a signed-out one's old figures would mislead.
--- Antigravity's are its model's group's; a group Google sets no limit for
--- (Gemini on Google AI Ultra) shows the others', each group named once
--- ("Claude & GPT: Session 40% · Week 10%").
 local function account_detail(account: any, harness: string, model: string): string
 	if account.error and (not account.active or #account.windows == 0) then
 		return account.error
@@ -2472,7 +2313,6 @@ local function account_detail(account: any, harness: string, model: string): str
 	local mine = group_windows(account, harness, model)
 	local parts: { string } = {}
 	if mine and #mine == 0 then
-		-- ("<group> <span>": the span is the label's last word.)
 		local group: string? = nil
 		for _, w in account.windows do
 			local named, span = string.match(w.label, "^(.+) (%S+)$")
@@ -2491,9 +2331,6 @@ local function account_detail(account: any, harness: string, model: string): str
 	return table.concat(parts, " · ")
 end
 
--- Whether `harness` keeps a login per model provider (Pi, OpenCode,
--- Hermes): Zeron signs in to its providers one by one, or its accounts say
--- their provider.
 local function per_provider(harness: string, list: { any }?): boolean
 	if agents.logins:get()[harness] ~= nil then
 		return true
@@ -2506,11 +2343,6 @@ local function per_provider(harness: string, list: { any }?): boolean
 	return false
 end
 
--- The composer's accounts on `device` (ds.ModelPicker's `accounts`,
--- `account_group`, `on_account`, `on_accounts_open`), whichever computer it
--- is: asked for as it's first seen. An agent that keeps a login per model
--- provider shows only the model's provider's: switching its ChatGPT
--- account never touches its Claude one.
 function M.model_accounts(device: () -> string?): any
 	ui.effect(function()
 		agents.watch_device(account_key(device()))
@@ -2549,8 +2381,6 @@ function M.model_accounts(device: () -> string?): any
 			end
 			return out
 		end,
-		-- The model's provider, named, and adding one of its accounts: Settings
-		-- → Providers, on the composer's device, its sign-in under way there.
 		account_group = function(harness: string, provider: string?): any
 			if not provider or not per_provider(harness, listed(harness)) then
 				return nil
@@ -2566,9 +2396,6 @@ function M.model_accounts(device: () -> string?): any
 				return nil
 			end
 			local key = account_key(device())
-			-- Another account: a sign-in, on the composer's device; else an
-			-- API key, typed in Settings — on this Mac alone (a key never
-			-- travels to another device).
 			if offer and offer.login then
 				return {
 					name = name,

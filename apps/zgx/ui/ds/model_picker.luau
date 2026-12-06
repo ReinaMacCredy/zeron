@@ -49,16 +49,8 @@ export type Harness = {
 }
 -- One of a model option's choices.
 export type Choice = { id: string, label: string }
--- An option of a model (Devin Fusion's lead and sidekick): its choices and
--- the one it starts on (by id).
 export type Option = { id: string, label: string, default: string, choices: { Choice } }
--- Where a model is served from, for an agent reaching models through
--- several providers (Pi signed in to Codex and OpenCode): its id and name.
 export type Provider = { id: string, name: string }
--- A model: its agent, its reasoning levels (low to high) and the one it
--- starts on, whether it offers Fast mode, its other options, whether it's
--- its agent's default (what a chat that names no model runs), and its
--- provider.
 export type Model = {
 	value: string,
 	label: string,
@@ -72,9 +64,6 @@ export type Model = {
 	new: boolean?,
 	default: boolean?,
 }
--- An account of an agent: how much of its plan it has used (what the ring
--- and the row say; nil: nothing reported), its windows said in words (or why
--- not), whether it's the one in use, and whether it can be moved to.
 export type Account = {
 	id: string,
 	email: string,
@@ -86,52 +75,26 @@ export type Account = {
 	-- Its plan's windows, for the footer's plan chip and card.
 	windows: { { label: string, used: number, resets: number? } }?,
 }
--- The accounts a model runs on, where its agent keeps a login per model
--- provider (Pi, OpenCode, Hermes): who they're with ("ChatGPT"), and, where
--- Zeron can sign in to it, what adds one and what that does.
 export type AccountGroup = { name: string, add: string?, on_add: (() -> ())? }
 export type Props = {
-	-- The accounts of a model's agent (nil or none: no row, no ring), followed
-	-- as they change; for an agent with a login per model provider, its
-	-- provider's alone (`provider`, the model's). `on_account` puts one in
-	-- use; `on_accounts_open` asks after them again as the panel opens.
 	accounts: ((harness: string, model: string, provider: string?) -> { Account }?)?,
-	-- The model's provider's accounts, named (nil: the agent keeps one
-	-- login): the row is "<name> account", and offers to add one, even with
-	-- none yet.
 	account_group: ((harness: string, provider: string?) -> AccountGroup?)?,
 	on_account: ((harness: string, id: string) -> ())?,
 	on_accounts_open: (() -> ())?,
 	model: State<string?>,
 	effort: State<string?>,
 	fast: State<boolean>?,
-	-- The choices made of the model's options (option id to choice id; one
-	-- left out is at its default), changed as they're picked.
 	options: State<{ [string]: string }>?,
-	-- Its catalog is still on its way (a device's first look).
 	loading: (() -> boolean)?,
-	-- The chosen model's name while its catalog doesn't list it (a chat on
-	-- another device, its catalog not looked at yet or short of it): what
-	-- the chip says rather than nothing, as Zeron's `selected_model_label`.
 	model_label: (() -> string?)?,
-	-- What runs while no model is chosen (a chat naming none runs its agent's
-	-- own): shown as the chosen one is, its mark and reasoning, as Zeron's
-	-- `effective_model_id` falls back to the agent's default, but never
-	-- written into `model` or `effort`, so it isn't sent as a pick.
 	default_model: (() -> string?)?,
-	-- The agents and their models: lists, or states or functions of them
-	-- (a catalog that arrives or changes, followed in place: the tabs and
-	-- rows come and go, the picker stays).
 	harnesses: { Harness } | State<{ Harness }> | () -> { Harness },
 	models: { Model } | State<{ Model }> | () -> { Model },
 	tone: Dropdown.Tone?,
 	label: string?,
 	placement: { side: string?, align: string?, offset: number? }?,
-	-- The panel read bottom up (opening above its trigger).
 	bottom_up: boolean?,
-	-- The models starred (by value), kept across launches unless given.
 	favorites: State<{ [string]: boolean }>?,
-	-- Bumped, it opens (a shortcut to it; Dropdown's `open_with`).
 	open_with: State<number>?,
 	close_with: State<number>?,
 	-- Bumped, the effort moves `by` stops along the slider, held at its ends (Zeron's ⌘− ⌘=).
@@ -166,9 +129,7 @@ export type Props = {
 	profile_dot: (() -> string?)?,
 }
 
--- Devin Fusion's lead (what runs), listed first among its options.
 local LEAD = "lead"
--- A choice list's width.
 local CHOICES_W = 232
 -- The chip's name at each fold: at its most (a chip's label), shortened as
 -- the footer runs short, at its least. Past it, it ends in "…"; the effort
@@ -191,8 +152,6 @@ local OPTIONS_MAX = 6
 -- The option rows' pitch.
 local OPTION_PITCH = 30
 
--- A model's options, in order: the lead first (Zeron's `card_order`),
--- then the rest as the agent lists them.
 local function ordered(m: Model): { Option }
 	local out: { Option } = {}
 	for _, o in m.options or {} do
@@ -210,9 +169,6 @@ end
 -- The tab of everything starred, and the compact list's rail of everything.
 local STARRED, ALL = "*starred", "*all"
 
--- The models starred (by value), kept across launches: one set every
--- picker shares (a star given in one shows in the rest), unless a picker
--- is given its own.
 local FAVORITES = ui.persist("model_favorites", {} :: { [string]: boolean })
 -- Compact or full (Zeron's `compact_model_picker`, compact by default).
 local COMPACT = ui.persist("model_picker_compact", true)
@@ -223,7 +179,6 @@ local LAST_EFFORT = ui.persist("model_last_effort", {} :: { [string]: string })
 -- The full layout's tab last picked ("" none yet): it opens there again.
 local LAST_TAB = ui.persist("model_picker_tab", "")
 
--- A list, however it was given.
 local function read(given: any): any
 	if type(given) == "function" then
 		local call: () -> any = given
@@ -285,7 +240,6 @@ return ui.component(function(props: Props): Node
 		end
 		return out
 	end)
-	-- The model shown: the one chosen, else what runs without one.
 	local function shown_id(): string?
 		local v = props.model:get()
 		if v == nil and props.default_model then
@@ -296,23 +250,17 @@ return ui.component(function(props: Props): Node
 	local function current(): Model?
 		return by_id:get()[shown_id() or ""]
 	end
-	-- The chosen model's agent, listed or not: a value is `<agent>/<model>`,
-	-- so a model its catalog doesn't list (renamed, retired, or a catalog not
-	-- yet in) still names its agent, whose mark and tab it keeps rather
-	-- than falling to the first agent's.
 	local function chosen_agent(): Harness?
 		local m = current()
 		local id = if m then m.harness else string.match(shown_id() or "", "^([^/]+)/")
 		return if id then agents:get()[id] else nil
 	end
-	-- The level a model starts on.
 	local function own_effort(m: Model): string?
 		if not m.efforts or #m.efforts == 0 then
 			return nil
 		end
 		return m.effort or m.efforts[math.ceil(#m.efforts / 2)].value
 	end
-	-- The effort shown: the one chosen, else the shown model's own.
 	local function shown_effort(): string?
 		local e = props.effort:get()
 		if e == nil then
@@ -321,9 +269,6 @@ return ui.component(function(props: Props): Node
 		end
 		return e
 	end
-	-- What the dropdown and the slider show, followed from the above. A pick
-	-- reaches `model` and `effort` by `on_choose` and `on_change`, so the
-	-- default shown is never written back as one.
 	local shown_model = ui.use_state(shown_id())
 	local shown_level = ui.use_state(shown_effort())
 	ui.effect(function()
@@ -338,8 +283,6 @@ return ui.component(function(props: Props): Node
 			shown_level:set(e)
 		end
 	end)
-	-- The chosen model's name when the catalog can't say it, or what runs
-	-- when none is chosen (nil: the catalog says it, or no one can).
 	local function named(): string?
 		if current() ~= nil or not props.model_label then
 			return nil
@@ -353,8 +296,6 @@ return ui.component(function(props: Props): Node
 	-- Read bottom up (the tabs by the trigger, the list over them): see
 	-- Dropdown's `bottom_up`.
 	local bottom_up = props.bottom_up == true
-	-- The choice made of a model's option: the pick, or the option's own
-	-- start (a pick the option doesn't offer reads as that too).
 	local function chosen(opt: Option): Choice
 		local picks = if props.options then props.options:get() else {}
 		local id = picks[opt.id] or opt.default
@@ -365,8 +306,6 @@ return ui.component(function(props: Props): Node
 		end
 		return opt.choices[1] or { id = opt.default, label = "" }
 	end
-	-- A choice picked: kept by option id; the option's own start is no pick
-	-- (Zeron leaves a default out of the chat's options).
 	local function pick(opt: Option, choice: string)
 		if not props.options then
 			return
@@ -413,8 +352,6 @@ return ui.component(function(props: Props): Node
 		if agent then
 			return agent.id
 		end
-		-- No model chosen: the first agent's tab; with none (a catalog
-		-- still coming), the starred one.
 		local first = harness_list()[1]
 		return if first then first.id else STARRED
 	end
@@ -617,7 +554,6 @@ return ui.component(function(props: Props): Node
 				svg_seed = m.harness,
 				tip = if m.description and m.description ~= "" then `{m.label} · {name}\n{m.description}` else `{m.label} · {name}`,
 				hint = if m.provider then m.provider.name else nil,
-				-- (Always: where a model comes from is part of which it is.)
 				hint_when_found = nil,
 			})
 		end
@@ -848,8 +784,6 @@ return ui.component(function(props: Props): Node
 					absolute = true,
 					left = 8,
 					right = 8,
-					-- On the rule between the tabs and the list: under
-					-- them, or over them when the panel reads bottom up.
 					top = if bottom_up then -4 else nil,
 					bottom = if bottom_up then nil else -4,
 					h = 2,
@@ -987,8 +921,6 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	-- A row's star: shown under the pointer (or the keys), and always on a
-	-- starred model; a click stars it or takes the star off.
 	local function star(item: Dropdown.Item, lit: () -> boolean): Node
 		if item.inert then
 			return ui.div {}
@@ -1076,9 +1008,6 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	-- Fast mode as Zeron's picker shows it beside the reasoning: a bare
-	-- bolt (a plate only under the pointer), filling as it turns on, the
-	-- glyph's colour the state.
 	local fast = props.fast
 	local function fast_tip(): string
 		local on = fast ~= nil and fast:get()
@@ -1224,7 +1153,6 @@ return ui.component(function(props: Props): Node
 						menu.toggle()
 					end,
 					ui.text { opt.label, text_size = "$font.size.md", color = "$text.primary", grow = 1 },
-					-- The choice, quiet, held to a width (fading past it).
 					FadeText {
 						function(): string
 							return chosen(opt).label
@@ -1241,8 +1169,6 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	-- The chosen model's agent's accounts (its provider's, where the agent
-	-- keeps a login per provider), and the one in use.
 	local function provider_of(m: Model?): string?
 		return if m and m.provider then m.provider.id else nil
 	end
@@ -1250,13 +1176,10 @@ return ui.component(function(props: Props): Node
 		local m = current()
 		return (if m and props.accounts then props.accounts(m.harness, m.value, provider_of(m)) else nil) or {}
 	end
-	-- Those accounts' provider, named, and how to add one (nil: the agent
-	-- keeps one login).
 	local function group(): AccountGroup?
 		local m = current()
 		return if m and props.account_group then props.account_group(m.harness, provider_of(m)) else nil
 	end
-	-- Whether the row shows: an account to show, or one the provider can add.
 	local function has_account_row(): boolean
 		if #accounts() > 0 then
 			return true
@@ -1291,9 +1214,6 @@ return ui.component(function(props: Props): Node
 		return locale.s("ds.composer.context.percent", { n = math.floor(f * 100 + 0.5) })
 	end
 
-	-- The account row: its name, the address in use and how much of it is
-	-- used (quiet, as an option's choice is; the figure in the ring's ink),
-	-- opening the agent's accounts beside the panel as an option's choices do.
 	local function account_row(): Node
 		local value = ui.use_state(nil :: string?)
 		local function sync()
@@ -1324,8 +1244,6 @@ return ui.component(function(props: Props): Node
 			width = 300,
 			placement = { side = "right", align = "start", offset = 7 },
 			on_open = sync,
-			-- (Another of the model's provider's accounts, where Zeron can
-			-- sign in to it: "Add ChatGPT account".)
 			actions = {
 				{
 					label = function(): string
@@ -1375,7 +1293,6 @@ return ui.component(function(props: Props): Node
 					end,
 					on_click = menu.toggle,
 					ui.text { account_label, text_size = "$font.size.md", color = "$text.primary", grow = 1, min_w = 0, truncate = true },
-					-- (None in use: none signed in to the model's provider.)
 					ui.show(function(): boolean
 						return in_use() == nil
 					end, ui.text { locale.t("ds.model_picker.no_account"), shrink = 0, text_size = "$font.size.md", color = "$text.tertiary" }),
@@ -1401,7 +1318,6 @@ return ui.component(function(props: Props): Node
 						tabular = true,
 						shrink = 0,
 						text_size = "$font.size.md",
-						-- (Quiet until it's near a limit, as Zeron's ring's figure.)
 						color = function(): string
 							local f = used(in_use())
 							return if f >= 0.8 then context_usage.usage_ink(f) else "$text.tertiary"

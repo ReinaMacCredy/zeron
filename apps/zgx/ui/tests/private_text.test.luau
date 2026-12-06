@@ -36,7 +36,6 @@ test("a stand-in is the same every time, as long as the address, its separators 
 			end
 		end
 	end
-	-- Different addresses, different stand-ins.
 	expect(first[1]).never.to_be(first[2])
 end)
 
@@ -66,9 +65,7 @@ test("a click shows that one address, another hides it, the rest staying hidden"
 	app:click('#private-line >> role:switch "Show email"')
 	app:frames(10)
 	expect(app:tree("#private-line"):find("mara@halcyon.dev", 1, true) ~= nil).to_be(true)
-	-- (Said as a switch, on while the address shows.)
 	expect(app:tree('#private-line >> role:switch "Show email"')).never.to_contain("unchecked")
-	-- (The rows' copies of it stay hidden: the reveal is that instance's.)
 	local _, count = app:tree("#private"):gsub("mara@halcyon%.dev", "")
 	expect(count).to_be(1)
 	app:click('#private-line >> role:switch "Show email"')

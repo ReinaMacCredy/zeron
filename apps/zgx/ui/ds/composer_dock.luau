@@ -47,9 +47,7 @@ export type Queued = {
 	id: string,
 	text: string,
 	cargo: { cargo.Item }?,
-	-- Being edited in the composer (its text is there, not here).
 	editing: boolean?,
-	-- Held elsewhere: by whom ("Editing on devbox").
 	locked: string?,
 	review: boolean?,
 	sending: boolean?,
@@ -60,10 +58,7 @@ export type Queued = {
 	-- Kept back until something happens ("Waits for a size"): it can't be
 	-- sent or edited yet, only removed. Its words stand in its action's place.
 	waiting: string?,
-	-- How long it has waited, said beside it once that's worth knowing
-	-- ("3 days ago").
 	age: string?,
-	-- false: it can't be taken back from here (no Remove).
 	removable: boolean?,
 	relay: boolean?,
 }
@@ -74,9 +69,7 @@ export type Task = {
 	id: string,
 	kind: TaskKind,
 	name: string,
-	-- A word on it, after its name (":5173", "reading 14 files").
 	detail: string?,
-	-- When it started, in `os.time()` seconds.
 	since: number?,
 	-- Done: how it ended ("exited 0").
 	ended: string?,
@@ -93,11 +86,9 @@ export type Props = {
 	on_queue_edit: ((id: string) -> ())?,
 	on_queue_remove: ((id: string) -> ())?,
 	on_queue_reorder: ((from: number, to: number) -> ())?,
-	-- A row being edited: saving it, and letting it go.
 	on_queue_save: ((id: string) -> ())?,
 	on_queue_cancel: ((id: string) -> ())?,
 	todos: State<{ Todo }>?,
-	-- The turn is live (the step in progress wears the working ring).
 	live: (() -> boolean)?,
 	on_dismiss_todos: (() -> ())?,
 	tasks: State<{ Task }>?,
@@ -134,14 +125,10 @@ local function n(token: string, fallback: number): number
 	return if type(v) == "number" then v else fallback
 end
 
--- How a tray folds and opens (the dropdown's fold).
 local FOLD_MS = 240
 local FOLD: TweenOptions = { duration = FOLD_MS, ease = "out(3)" }
--- Over how many steps a long plan folds, and to how many.
 local PLAN_FOLD_PAST, PLAN_FOLD_TO = 6, 3
 
--- A faint ring (a pending step), or the accent's ring with a dot (the step
--- in progress while the turn is idle), `size` across.
 local function step_ring(size: number, doing: boolean): Node
 	return ui.canvas {
 		w = size,
@@ -159,11 +146,6 @@ local function step_ring(size: number, doing: boolean): Node
 	}
 end
 
--- What folds: the body, clipped to nothing while its tray is folded, eased
--- open to its content's height (never past the trays' cap: past it the
--- body scrolls), fading as it goes.
--- Each tray's body height as last laid out, by tray: a tray made again (a
--- reload) opens at it from its first frame rather than growing open again.
 local SEEN = ui.state("composer_tray_heights", {} :: { [string]: number })
 
 local function folding(open: () -> boolean, cap: () -> number, body: Node, key: string): Node
@@ -172,14 +154,10 @@ local function folding(open: () -> boolean, cap: () -> number, body: Node, key: 
 	local function want(): number
 		local h = inner.height or 0
 		if h <= 0 then
-			-- (Not yet laid out: as it was.)
 			h = SEEN:get()[key] or 0
 		end
 		return math.min(h, cap())
 	end
-	-- Folded, the body leaves the layout once the fold has played (a scroll
-	-- of no height would be a warning); opening, it is laid out at once and
-	-- the clip eases to it.
 	local laid = ui.use_state(open())
 	local leaving: (() -> ())? = nil
 	ui.effect(function()
@@ -200,16 +178,12 @@ local function folding(open: () -> boolean, cap: () -> number, body: Node, key: 
 		w_full = true,
 		shrink = 0,
 		overflow = "hidden",
-		-- (Folded to a point, not nothing: a clip of no height holding a
-		-- scroll is a layout warning while the fold plays.)
 		h = ui.tween(ui.computed(function(): number
 			return if open() then want() else 1
 		end), FOLD),
 		opacity = ui.tween(ui.computed(function(): number
 			return if open() then 1 else 0
 		end), { duration = 180 }),
-		-- The scroll fills the clip: as tall as the body, or the cap, and
-		-- past the cap the body scrolls in it.
 		ui.scroll {
 			w_full = true,
 			grow = 1,
@@ -770,7 +744,6 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			return if narrow() then "$space.1" else "$space.2"
 		end,
 		items = "center",
-		-- Concentric with the tray, as its head is.
 		rounded = "$zeron.composer.tray.row_radius",
 		role = "listitem",
 		label = function()
@@ -855,7 +828,6 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 	}
 end
 
--- A step of the plan.
 local function todo_row(t: Todo, row: State<Todo>, live: () -> boolean): Node
 	local function state(): TodoState
 		return row:get().state
@@ -955,7 +927,6 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 		pr = "$space.1",
 		gap = "$space.2",
 		items = "center",
-		-- Concentric with the tray, as its head is.
 		rounded = "$zeron.composer.tray.row_radius",
 		role = "listitem",
 		hover = { bg = "$hover" },
@@ -983,9 +954,6 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 				return if ended() then "$text.tertiary" else "$text.primary"
 			end,
 		},
-		-- The word on it takes what the name leaves (from nothing, not from
-		-- its own width): a long command beside it would otherwise take the
-		-- larger share of the shrinking and cut the name to a few letters.
 		if t.detail
 			then FadeText { t.detail, literal = true, grow = 1, basis = 0, text_size = "$font.size.sm", color = "$text.tertiary" }
 			else ui.div { grow = 1 },
@@ -1370,7 +1338,6 @@ M.Dock = ui.component(function(props: Props): Node
 
 	local trays: { Node } = {}
 
-	-- The plan.
 	if props.todos then
 		local plan = M.plan(props, props.todos, live)
 		local counts, summary, trail, glyph, body = plan.counts, plan.summary, plan.trail, plan.glyph, plan.body
@@ -1398,7 +1365,6 @@ M.Dock = ui.component(function(props: Props): Node
 		)
 	end
 
-	-- What is running.
 	if props.tasks then
 		local tasks = props.tasks
 		local now = ui.use_state(os.time())

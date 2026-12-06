@@ -40,8 +40,6 @@ local THUMB_W, THUMB_H = 150, 92
 local LIFT_MORPH_MS = 160
 local SLIDE = { duration = 150, ease = "out(3)" }
 local FADE, FADE_RATE = 36, 12
--- A tab's stacked tiles, as a fanned hand of cards: at most this many, and for each
--- place how far along it stands and how far it's turned. Alone, a tile stands square.
 local STACK = 3
 local FAN = { { x = 0, turn = -3 }, { x = 6, turn = 3 }, { x = 10, turn = 7 } }
 local DRAFT = "draft"
@@ -100,10 +98,8 @@ local function project_of(c: any): any
 	return nil
 end
 
--- The ones focused, latest first.
 local recent = ui.persist("shell_session_tabs_recent", {} :: { string })
 
--- The tabs with a chat still there, by key. (`splits` keeps them.)
 local shown = ui.computed(function(): { string }
 	local live = rows:get()
 	local out: { string } = {}
@@ -273,8 +269,6 @@ local function outline_box(props: { [any]: any }): Node
 	return ui.div(props)
 end
 
--- A tab's panes, as many as show (`STACK`), the one focused last first: the ones
--- focused in that order, then the rest as they stand in the split.
 local function stack_of(key: string): { string }
 	local peers = splits.panes(key)
 	local out: { string } = {}
@@ -303,7 +297,6 @@ local function tab_state(key: string): string?
 	return best
 end
 
--- What a tab shows: of its chats, the one focused last.
 local function face(key: string): string
 	local first = stack_of(key)[1]
 	if first then
@@ -318,7 +311,6 @@ local function face(key: string): string
 end
 M.face = face
 
--- A chat a drag carries, for the tabs: not a tab of them being moved.
 local function carried(payload: any): string?
 	if type(payload) ~= "table" or payload.session_tab then
 		return nil
@@ -326,7 +318,6 @@ local function carried(payload: any): string?
 	return splits.dragged(payload)
 end
 
--- A chat focused goes first among the focused. (Its tab: `splits`.)
 ui.effect(function()
 	local s = route.session:get()
 	if not s then
@@ -424,8 +415,6 @@ function M.close_showing(): boolean
 	return true
 end
 
--- Those tabs closed at once, `keep` gone to if the one showing was among them.
--- (Each of `close` in turn would open every chat on the way.)
 local function close_many(list: { string }, keep: string)
 	if #list == 0 then
 		return
@@ -437,7 +426,6 @@ local function close_many(list: { string }, keep: string)
 	end
 end
 
--- The tabs other than this one: all of them, or those to one side.
 local function others(id: string, side: string?): { string }
 	local list = shown:peek()
 	local me = table.find(list, id) or 0
@@ -466,15 +454,12 @@ end
 local tile_enter = { opacity = { 0, 1 }, scale = { 0.6, 1 }, duration = 220, ease = "outBack(1.6)" }
 local tile_exit = { opacity = 0, scale = 0.6, duration = 120, ease = "inQuad" }
 
--- The tile for a pane's place in the stack: its project's. The focus moving
--- swaps each place's pane, the new one springing up there.
 local function pane_tile(id: string, place: number): Node
 	return ui.presence(function(): string
 		local chat = stack_of(id)[place]
 		if not chat then
 			return ""
 		end
-		-- (A chat with no project shows the side chat's glyph: a real swap.)
 		return if project_of(chat_of(chat)) then chat else `{chat}\0loose`
 	end, function(which: string): Node
 		local chat = string.match(which, "^[^%z]*") or ""
@@ -510,9 +495,6 @@ local function pane_tile(id: string, place: number): Node
 	end, { w = TILE, h = TILE, shrink = 0, enter = tile_enter, exit = tile_exit })
 end
 
--- A tab's tiles: the pane focused last's in front at the far left, turned a little,
--- its shadow on the others fanned out behind it to the right. (A tab of one pane
--- has its tile alone and square: a turned node is a layer of its own.)
 local function tile(id: string): Node
 	local function count(): number
 		return #stack_of(id)
@@ -533,8 +515,6 @@ local function tile(id: string): Node
 			rotate = motion.tween(ui.computed(function(): number
 				return if stacked() then fan.turn else 0
 			end), SLIDE),
-			-- (Solid under its wash, so what's behind it doesn't show through; the
-			-- one in front's shadow falls on those behind.)
 			bg = function(): string
 				return if stacked() then "$zeron.menu.solid" else "#00000000"
 			end,
@@ -552,7 +532,6 @@ local function tile(id: string): Node
 			return TILE + FAN[math.clamp(count(), 1, STACK)].x
 		end), SLIDE),
 	}
-	-- (Those behind first: each paints under the one after it.)
 	for at = STACK, 2, -1 do
 		table.insert(shown_places, ui.show(function(): boolean
 			return count() >= at
@@ -1391,7 +1370,6 @@ end
 local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion }): Node
 	local id = props.chat
 	local hovered = ui.use_state(false)
-	-- A chat held over it, that dropping would bring in.
 	local held = ui.use_state(false)
 	local own = ui.ref()
 	local function active(): boolean

@@ -25,7 +25,6 @@ local function top(app: any): string
 	return "?"
 end
 
--- The chip's words, as they show (chat_catalog_device.test.luau's).
 local function chip_text(app: any, name: string): string
 	local out = {}
 	for line in app:tree(`role:button "{name}"`):gmatch("[^\n]+") do
@@ -39,7 +38,6 @@ local function chip_text(app: any, name: string): string
 	return table.concat(out, " ")
 end
 
--- (Where a scroll settles is written once it has rested: let it.)
 local function rest(app: any)
 	app:wait("#never-shown", { timeout_ms = 400 })
 end
@@ -61,7 +59,6 @@ end)
 test("each chat keeps where it was read and its way back, switch after switch", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
-	-- s1 read partway up, s7 (tall replies) further up, s2 at its end.
 	open(app, "s1")
 	app:scroll("#transcript", -900)
 	settle(app)
@@ -87,11 +84,9 @@ test("each chat keeps where it was read and its way back, switch after switch", 
 		expect(app:wait('role:button "Jump to latest"', { timeout_ms = 1000 })).to_be(true)
 		open(app, "s2")
 		rest(app)
-		-- At its end, all of it shown, with no way back to show.
 		expect(app:has('~"Hi! What shall we work on?"')).to_be(true)
 		expect(app:wait('role:button "Jump to latest"', { gone = true, timeout_ms = 1000 })).to_be(true)
 	end
-	-- Taking s1's way back there leaves s7's place as it was.
 	open(app, "s1")
 	app:click('role:button "Jump to latest"')
 	settle(app)
@@ -124,7 +119,6 @@ test("drafts, models and sends stay with their chat, back and forth", function()
 		expect(`{round}: {app:text('role:textbox "Message"')}`).to_be(`{round}: Draft for two`)
 		expect(chip_text(app, "Model")).to_contain("Sonnet")
 	end
-	-- Sent from s2, after all that: to s2, shown in s2, and s1's draft stays.
 	app:key("Enter")
 	settle(app)
 	app:wait("#never-shown", { timeout_ms = 700 })
@@ -149,16 +143,13 @@ test("a chat left mid-glide: its prompt goes to it, the next chat's view stays i
 	open(app, "s1")
 	app:type('role:textbox "Message"', "Sent as I left")
 	app:key("Enter")
-	-- Away before its prompt has glided to the top.
 	app:frames(1)
 	app:command("go_s7")
 	settle(app)
 	app:wait("#never-shown", { timeout_ms = 700 })
 	expect(app:state("calls")).to_contain("send:s1:Sent as I left")
-	-- s7 opens where it was read, not moved by s1's glide.
 	expect(top(app)).to_be(s7)
 	expect(app:has('~"Sent as I left"')).to_be(false)
-	-- And back again: each its own still.
 	open(app, "s1")
 	open(app, "s7")
 	rest(app)
@@ -166,9 +157,6 @@ test("a chat left mid-glide: its prompt goes to it, the next chat's view stays i
 	expect(app:error()).to_be(nil)
 end)
 
--- The scrollbar shows while the view is scrolled, not as another chat's
--- rows place themselves: the transcript staying, a switch was taken for a
--- scroll, and the bar lit and faded over some 60 frames after every one.
 test("a switch doesn't show the scrollbar; a scroll does", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)

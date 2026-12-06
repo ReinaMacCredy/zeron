@@ -55,9 +55,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/linux-ci
         with:
-          rust-cache: core # saved by core-tests in ui-tests.yml
-          # zeron-voice builds transcribe.cpp (CMake) and CPAL (ALSA), as
-          # core-tests installs them.
+          rust-cache: core
           apt-cache: core
           apt-packages: libasound2-dev pkg-config cmake
       - name: Harness, engine, sync, update, doc and preview tests

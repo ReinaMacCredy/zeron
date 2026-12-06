@@ -94,11 +94,6 @@ use normalize::{
     turn_error_message, turn_id,
 };
 
-/// Locate the device's installed Codex CLI: `CODEX_EXECUTABLE`, then our own
-/// PATH, then the login-shell PATH snapshot (the user's shell init shapes
-/// PATH in ways a GUI/service launch never sees — see [`crate::shell_env`]),
-/// then known install locations as a last resort. Resolved per call — cheap
-/// after the snapshot is cached.
 pub fn resolve_codex_executable() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CODEX_EXECUTABLE").filter(|p| !p.is_empty()) {
         return crate::executable::validate_native_override(&PathBuf::from(p)).ok();
@@ -114,8 +109,6 @@ pub fn resolve_codex_executable() -> Option<PathBuf> {
     crate::executable::find_on_paths("codex", extra)
 }
 
-/// `canonicalize` yields `\\?\`-prefixed verbatim paths on Windows, which
-/// cmd.exe cannot launch batch shims through; keep the plain drive/UNC form.
 fn plain_executable(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
@@ -129,31 +122,18 @@ fn plain_executable(path: PathBuf) -> PathBuf {
     path
 }
 
-/// `thread/start` / `thread/resume` config keys that, set to false, take the
-/// agent tools away (title runs, side-chats-only runs). The app-server merges
-/// that `config` into its `-c` overrides (openai/codex rust-v0.153.4,
-/// codex-rs/app-server/src/config_manager.rs `load_with_cli_overrides`), and
-/// "Setting `agents.enabled=false` disables agent tools"
-/// (docs/research/codex-subagents.md). An enabled `features.multi_agent_v2`
-/// takes precedence over `agents.enabled` (codex-rs/core/config.schema.json).
 const AGENT_TOOLS: [&str; 3] = [
     "features.multi_agent",
     "features.multi_agent_v2",
     "agents.enabled",
 ];
 
-/// [`AGENT_TOOLS`] as config overrides that switch them off.
 fn agent_tools_off() -> [(String, Value); 3] {
     AGENT_TOOLS.map(|key| (key.to_owned(), Value::Bool(false)))
 }
 
-/// Dotted `thread/start` config overrides that add an injected MCP server
-/// to the user's `mcp_servers` table.
 fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
-    // The engine serves Zeron's tools itself over Streamable HTTP, which
-    // Codex speaks: no server process. These overrides ride `thread/start`
-    // on the app-server's stdin, never the command line.
     let transport = match &mcp.http {
         Some(http) => vec![
             (key("url"), http.url.clone().into()),
@@ -170,19 +150,11 @@ fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
         // `wait_for_turn` (or a send that waits) may block for up to an hour
         // while another chat works: past the longest wait, plus margin.
         (key("tool_timeout_sec"), ZERON_TOOL_TIMEOUT_SECS.into()),
-        // A cold start (a fresh machine paging the binary in) can outlast
-        // the 10 s default before the server answers `initialize`.
         (key("startup_timeout_sec"), 30.into()),
     ])
     .collect()
 }
 
-/// Dotted `thread/start` config overrides for extra MCP servers
-/// ([`RunRequest::extra_mcp`], plugins and opt-in direct servers). Unlike
-/// Zeron's own server they get no `default_tools_approval_mode` or custom
-/// `tool_timeout_sec` (their tools are approved or refused under the chat's
-/// access mode), but they do get a 30 s `startup_timeout_sec` so cold starts
-/// and upstream OAuth refreshes don't trip Codex's 10 s handshake default.
 fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, Value)> {
     extras
         .iter()
@@ -214,14 +186,6 @@ const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 /// ChatGPT's catalog, so a slow network costs a run start no more than this.
 const PLUGIN_READ_BUDGET: Duration = Duration::from_millis(1500);
 
-/// The MCP servers Codex's enabled plugins bring (a plugin's `.mcp.json`,
-/// which `config/read` doesn't list), as the `plugins` config overlay that
-/// switches each off: `{"<plugin id>": {"mcp_servers": {"<name>":
-/// {"enabled": false}}}}`. Only those servers: a plugin's skills and the
-/// rest stay. Overlaid on the user's own `plugins` table, never in place of
-/// it. All are asked at once within [`PLUGIN_READ_BUDGET`]; a plugin that
-/// doesn't answer in time keeps its servers. `None` when there are none to
-/// switch off, or Codex has no plugins (or predates these methods).
 async fn plugin_mcp_servers_off(client: &RpcClient, cwd: &str) -> Option<Value> {
     let deadline = tokio::time::Instant::now() + PLUGIN_READ_BUDGET;
     let installed = tokio::time::timeout_at(
@@ -284,7 +248,6 @@ pub struct CodexHarness {
     launch: crate::LaunchOverrides,
     /// Grace between `turn/interrupt` and SIGTERM.
     interrupt_grace: Duration,
-    /// Grace between SIGTERM and SIGKILL.
     kill_grace: Duration,
     writers: ThreadWriters,
 }
@@ -389,7 +352,6 @@ impl CodexHarness {
         self
     }
 
-    /// Tune the interrupt→SIGTERM→SIGKILL escalation timing.
     pub fn with_graces(mut self, interrupt_grace: Duration, kill_grace: Duration) -> Self {
         self.interrupt_grace = interrupt_grace;
         self.kill_grace = kill_grace;
@@ -417,11 +379,6 @@ impl CodexHarness {
         })
     }
 
-    /// Short-lived discovery probe: a `codex app-server` handshake followed by
-    /// `skills/list` — the only invocable-listing method the 0.146.x wire has
-    /// (custom `~/.codex/prompts` are NOT exposed; the TUI-only built-ins
-    /// aren't either). Preserve each skill's path and project context;
-    /// skills are separate from the slash-command catalog.
     async fn discover_skills(&self, cwd: Option<&std::path::Path>) -> Result<Value, HarnessError> {
         let exe = self.resolve_executable()?;
         let mut cmd = self.app_server_command(&exe);
@@ -439,8 +396,6 @@ impl CodexHarness {
             shutdown_child(&mut child, self.kill_grace).await;
             return Err(HarnessError::Protocol("codex child has no stdio".into()));
         };
-        // The receiver must stay alive for the client's reader loop; agent →
-        // client traffic during the probe is ignored.
         let (client, _incoming) = RpcClient::new(stdin, stdout);
         let discovery = async {
             client
@@ -472,10 +427,6 @@ impl CodexHarness {
         }
     }
 
-    /// Short-lived live catalog probe. `model/list` is paginated and already
-    /// applies the signed-in account's rollout/visibility policy, so hidden or
-    /// unavailable models (including staged Astra rollouts) never leak into a
-    /// successful picker response.
     async fn discover_models(&self) -> Result<Vec<Model>, HarnessError> {
         let exe = self.resolve_executable()?;
         let mut cmd = self.app_server_command(&exe);
@@ -595,10 +546,6 @@ fn service_tier(request: &RunRequest) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// `turn/start`'s `collaborationMode` (`plan` or `default`). Its settings
-/// take precedence over the turn's model and effort, so they repeat them;
-/// a null `developer_instructions` keeps the mode's built-in ones (0.164.0
-/// schema).
 fn collaboration_mode(plan: bool, model: &str, effort: Option<&str>) -> Value {
     json!({
         "mode": if plan { "plan" } else { "default" },
@@ -625,9 +572,6 @@ fn reasoning_level(value: &str) -> Option<ReasoningLevel> {
     })
 }
 
-/// Codex accepts both names, but Zeron has historically persisted `fast`.
-/// Normalize the app server's `priority` id so live and fallback catalogs do
-/// not produce two different settings for the same tier.
 fn normalized_service_tier(value: &str) -> &str {
     match value {
         "priority" => "fast",
@@ -714,8 +658,6 @@ fn legacy_model_page(page: &Value) -> bool {
         })
 }
 
-/// Parse one `model/list` page. Unknown future reasoning levels are ignored
-/// independently instead of invalidating the complete catalog.
 fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>) {
     let mut models = Vec::new();
     for item in result
@@ -794,9 +736,6 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
     (models, next_cursor)
 }
 
-/// `skills/list` result → typed skills. Keep distinct paths for duplicate names.
-/// Identical name/path pairs are deduplicated across cwd groups. The interface's
-/// shortDescription is picker-sized; the model-facing description is a fallback.
 fn parse_skills(result: &Value) -> Vec<zeron_proto::invocation::Skill> {
     let mut seen = HashSet::new();
     result
@@ -845,16 +784,11 @@ impl Harness for CodexHarness {
         HarnessId::Codex
     }
     fn display_name(&self) -> &str {
-        // "Codex" (not "Codex CLI") — comet composer/defaults.ts
-        // HARNESS_LABEL; must also match the registry's lazy descriptor so
-        // the catalog entry doesn't change after the first resolve.
         "Codex"
     }
     fn supports_steering(&self) -> bool {
         true
     }
-    /// Native `turn/steer` injects into the active turn; a steer that misses
-    /// the turn falls back to a follow-up `turn/start` on the same thread.
     fn steering_mode(&self) -> SteeringMode {
         SteeringMode::StepBoundary
     }
@@ -867,7 +801,6 @@ impl Harness for CodexHarness {
     fn executable_path(&self) -> Option<PathBuf> {
         self.resolve_executable().ok()
     }
-    /// Done is the CLI's own terminal frame, for wake turns too.
     fn deterministic_turn_end(&self) -> bool {
         true
     }
@@ -885,12 +818,9 @@ impl Harness for CodexHarness {
     fn stops_turn_in_place(&self) -> bool {
         true
     }
-    /// Supervised asks before what codex does not know to be safe, and
-    /// auto-accept edits before stepping outside the workspace sandbox.
     fn access_modes(&self) -> &[AccessMode] {
         &AccessMode::ALL
     }
-    /// Codex's own `plan` collaboration mode.
     fn supports_plan(&self) -> bool {
         true
     }
@@ -933,10 +863,6 @@ impl Harness for CodexHarness {
         true
     }
 
-    /// The signed-in account's visible `model/list` is authoritative. A
-    /// curated snapshot keeps the picker operational when the experimental
-    /// discovery call is unavailable and no last-good catalog exists. Explicit
-    /// picker refreshes bypass cooldowns while overlapping callers coalesce.
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
         crate::model_context::context(self.id(), &self.resolve_executable()?, &[], &self.launch)
             .map(Some)
@@ -1157,7 +1083,6 @@ impl CodexHarness {
     }
 }
 
-/// One `codex app-server` process and its wire.
 struct AppServer {
     executable: PathBuf,
     child: Child,
@@ -1214,7 +1139,6 @@ fn spawn_app_server(
                 tracing::debug!(target: "zeron_harness::codex", "stderr: {line}");
                 tail.push(&line);
             }
-            // The tail is complete: a crash report need not wait it out.
             tail.close();
         });
     }
@@ -1228,31 +1152,16 @@ fn spawn_app_server(
     })
 }
 
-/// Waits before relaunching an app-server that died before answering
-/// `initialize`: a just-started machine can lose the first launch (a CLI
-/// still finishing its install, a cold disk), and nothing has run yet.
 const STARTUP_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(3),
     Duration::from_secs(8),
 ];
 
-/// High-volume notifications nothing here consumes: the turn's running diff
-/// and every patch's output stream. Opting out at `initialize` spares the
-/// wire (and the reader) from parsing them only to drop them. Command output
-/// is kept: a command that outlives its turn shows its tail.
 const OPTED_OUT_NOTIFICATIONS: &[&str] = &["turn/diff/updated", "item/fileChange/outputDelta"];
 
-/// The oldest Codex CLI whose app-server speaks the wire this driver maps:
-/// nested `error` notifications, `turn/steer`, child-thread routing (the
-/// live captures under `tests/fixtures/codex` start at 0.146.1). An older
-/// CLI fails confusingly mid-run instead of saying it needs an update.
 const MIN_CODEX_VERSION: semver::Version = semver::Version::new(0, 146, 0);
 
-/// `Err` when `version` is known and older than [`MIN_CODEX_VERSION`]; an
-/// unknown version (a wrapper, a dev build) is given the benefit of the doubt.
-/// A pre-release counts as its release: `0.146.0-alpha.2` already speaks the
-/// wire, though semver orders it before `0.146.0`.
 fn check_codex_version(version: Option<&semver::Version>) -> Result<(), HarnessError> {
     let release = version.map(|v| semver::Version::new(v.major, v.minor, v.patch));
     match (version, release) {
@@ -1281,24 +1190,18 @@ fn initialize_params(opt_out: bool) -> Value {
     })
 }
 
-/// A setup request's failure as display text. When the app-server died
-/// under it, "exited before responding" says nothing: report its exit
-/// status and last stderr lines instead.
 async fn setup_failure(
     error: HarnessError,
     client: &RpcClient,
     child: &mut Child,
     stderr_tail: &crate::StderrTail,
 ) -> String {
-    // Only a lost answer: a refusal that arrived before the exit says more.
     if !client.is_closed() || !transport_lost(&error) {
         return error.to_string();
     }
     crash_report(child, stderr_tail).await
 }
 
-/// The exited app-server's status and last stderr lines, once its stderr
-/// has drained and it has been reaped (each briefly waited for).
 async fn crash_report(child: &mut Child, stderr_tail: &crate::StderrTail) -> String {
     stderr_tail.wait_closed().await;
     let status = match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
@@ -1308,15 +1211,6 @@ async fn crash_report(child: &mut Child, stderr_tail: &crate::StderrTail) -> Str
     crate::crash_message("codex app-server", status, stderr_tail)
 }
 
-/// Why a `thread/resume` failure means the conversation is gone for good,
-/// in words for the restore notice: no rollout on this machine, one Codex
-/// can't read (empty, not UTF-8, unparseable — live, 0.164.0: "failed to
-/// read thread: thread-store internal error: …"), a thread id Codex never
-/// issued. A fresh thread is the only way forward then. `None` for anything
-/// else — a dead process, a config error — which would fail a fresh start
-/// too, or lose history needlessly. A bare "not found" is no such sign: an
-/// I/O error ("entity not found"), a missing environment variable or helper
-/// binary say it too.
 fn resume_unrecoverable(error: &HarnessError) -> Option<&'static str> {
     let HarnessError::Protocol(message) = error else {
         return None;
@@ -1334,9 +1228,6 @@ fn resume_unrecoverable(error: &HarnessError) -> Option<&'static str> {
     ]) {
         Some("it isn't saved on this device")
     } else if says(&["failed to read thread", "rollout at"]) {
-        // Only a history that is empty or unreadable as data is gone. One
-        // the OS would not hand over (permissions, a lock, a busy disk) is
-        // still there for the next message.
         if says(&[
             "os error",
             "permission denied",
@@ -1367,8 +1258,6 @@ fn resume_unrecoverable(error: &HarnessError) -> Option<&'static str> {
     }
 }
 
-/// `thread/resume`, unarchiving the thread first when Codex reports it
-/// archived (the CLI's own archive command, or another client's).
 async fn resume_thread(client: &RpcClient, params: Value) -> Result<Value, HarnessError> {
     match client.request("thread/resume", params.clone()).await {
         Err(HarnessError::Protocol(message)) if message.contains("is archived") => {
@@ -1388,10 +1277,6 @@ async fn resume_thread(client: &RpcClient, params: Value) -> Result<Value, Harne
     }
 }
 
-// ---------------------------------------------------------------------------
-// Session
-// ---------------------------------------------------------------------------
-
 struct Session {
     one_shot: Option<&'static str>,
     executable: PathBuf,
@@ -1404,23 +1289,14 @@ struct Session {
     request: RunRequest,
     interrupt_grace: Duration,
     kill_grace: Duration,
-    /// Rolling stderr tail for the crash message on an unexpected exit.
     stderr_tail: crate::StderrTail,
     writers: ThreadWriters,
     launch: crate::LaunchOverrides,
 }
 
-/// Turn-routing state (port of codex.ts's activeTurnId/completedTurnIds): the
-/// `turn/start` response and the turn lifecycle notifications are separate
-/// app-server messages that may arrive in either order — never revive a turn
-/// that `turn/completed` already declared finished.
 #[derive(Default)]
 struct TurnRouter {
     active: Option<String>,
-    /// The app-server announced `active` (`turn/started`). Until then it may
-    /// not have registered the turn: `turn/interrupt` answers "no active
-    /// turn to interrupt" (live, 0.159.3, an interrupt right after the
-    /// `turn/start` response) and the turn would run to its end.
     announced: bool,
     completed: VecDeque<String>,
 }
@@ -1434,8 +1310,6 @@ impl TurnRouter {
         if id.is_empty() || self.is_completed(&id) {
             return;
         }
-        // A replacement `turn/started` is authoritative evidence that a stale
-        // active turn is over, even if its completion notification was lost.
         if let Some(prev) = self.active.take()
             && prev != id
         {
@@ -1456,10 +1330,6 @@ impl TurnRouter {
         }
     }
 
-    /// Adopt a turn id from a `turn/start` RESPONSE (the notification is
-    /// allowed to beat it). A turn already running keeps its id: a follow-up
-    /// `turn/start` folds into it and answers with that same id anyway, and
-    /// an announced turn is authoritative.
     fn adopt_started(&mut self, id: String) {
         if self.active.is_some() || id.is_empty() || self.is_completed(&id) {
             return;
@@ -1468,17 +1338,12 @@ impl TurnRouter {
         self.announced = false;
     }
 
-    /// Whether a `turn/completed` (or failed/aborted) for `id` ends the turn
-    /// in flight. A completion for a turn already settled, or for another
-    /// turn while ours runs, is stale: settling on it marked the running
-    /// turn done mid-way.
     fn settles(&self, id: &str) -> bool {
         id.is_empty() || (!self.is_completed(id) && self.active.as_deref().is_none_or(|a| a == id))
     }
 
     fn remember_completed(&mut self, id: String) {
         self.completed.push_back(id);
-        // Bounded so a months-long persistent session can't grow it forever.
         while self.completed.len() > 32 {
             self.completed.pop_front();
         }
@@ -1489,7 +1354,6 @@ fn new_message_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-/// Rotate the assistant message id; returns (previous, next).
 fn rotate(id: &mut String) -> (String, String) {
     let prev = std::mem::replace(id, new_message_id());
     (prev, id.clone())
@@ -1661,7 +1525,6 @@ fn prompt_input(text: &str) -> Value {
     Value::Array(input)
 }
 
-/// Map supported leading commands to native app-server operations.
 fn command_request(
     text: &str,
     thread_id: &str,
@@ -1700,8 +1563,6 @@ fn command_request(
                     else { json!({"type":"custom", "instructions":args}) },
             }),
         ))),
-        // Known client commands need explicit UI mappings. Do not silently
-        // send those to the model; unknown slash tokens and paths stay literal.
         "model" | "permissions" | "approvals" | "new" | "clear" | "resume" | "fork" | "status"
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
@@ -1735,17 +1596,12 @@ async fn start_turn(client: &RpcClient, params: Value) -> Result<String, Harness
     Ok(started["turn"]["id"].as_str().unwrap_or("").to_owned())
 }
 
-/// What `thread/start` / `thread/resume` reports the thread runs with: the
-/// model and effort a collaboration mode falls back to when the request
-/// names none, and whether a resumed thread is still in plan mode.
 struct ThreadMode {
     model: String,
     effort: Option<String>,
     plan: bool,
 }
 
-/// The per-run event loop: one task multiplexing app-server messages, the
-/// steering mailbox, the interrupt token, and consumer liveness.
 async fn run_session(session: Session) {
     let Session {
         one_shot,
@@ -1813,12 +1669,7 @@ async fn run_session(session: Session) {
                 return;
             }
         };
-        // Only a process that is gone gets another launch: an answer that
-        // refuses (bad config, unsupported version) would refuse again.
         let exited = client.is_closed();
-        // An app-server that predates notification opt-outs may reject the
-        // capability outright; the opt-out is an optimization, so ask again
-        // without it.
         if !exited && std::mem::take(&mut opt_out) {
             tracing::debug!(
                 target: "zeron_harness::codex",
@@ -1872,7 +1723,6 @@ async fn run_session(session: Session) {
                 }
             }
         }
-        // Out of launches: say why, with what the process printed.
         let error = if exited {
             stderr_tail.wait_closed().await;
             format!(
@@ -1900,13 +1750,8 @@ async fn run_session(session: Session) {
     }
     client.notify("initialized", None);
 
-    // ---- thread + first turn (interruptible) ------------------------------
     let setup = async {
         if realtime.is_some() {
-            // Codex's first account/read announces the initial auth snapshot
-            // via account/updated. Load it before attaching the voice router,
-            // which must keep aborting media on subsequent identity updates.
-            // A failed warmup must not block text; voice probes still verify auth.
             let _ = client
                 .request("account/read", json!({"refreshToken": false}))
                 .await;
@@ -1914,11 +1759,6 @@ async fn run_session(session: Session) {
 
         let mut start_params = start_params.clone();
         if title_only || request.zeron_mcp_only {
-            // Disable each configured MCP server explicitly: an empty table
-            // would merge with user configuration and leave servers enabled.
-            // As the run's folder sees it, so a project's own
-            // `.codex/config.toml` servers count too. Never one Zeron put
-            // there itself (its own server, plugins', the managed ones).
             let config = client
                 .request(
                     "config/read",
@@ -1944,7 +1784,6 @@ async fn run_session(session: Session) {
                     overrides.insert(format!("mcp_servers.{name}.enabled"), false.into());
                 }
             }
-            // And those Codex's plugins bring (its computer use, its app tools).
             if let Some(plugins) = plugin_mcp_servers_off(&client, &request.cwd).await {
                 start_params
                     .entry("config")
@@ -1976,9 +1815,6 @@ async fn run_session(session: Session) {
                 .map_err(|e| (resume_unrecoverable(&e), e))
             {
                 Ok(thread) => thread,
-                // A missing/unreadable/foreign rollout falls back to a fresh
-                // thread — visibly: the reply will not know the earlier
-                // conversation. The log keeps Codex's own words.
                 Err((Some(reason), e)) => {
                     if command_request(&request.prompt, resume)?.is_some() {
                         return Err(e);
@@ -1995,8 +1831,6 @@ async fn run_session(session: Session) {
                         .request("thread/start", Value::Object(start_params.clone()))
                         .await?
                 }
-                // A dead process or a refusal a fresh thread would hit too:
-                // fail the run rather than silently dropping its history.
                 Err((None, e)) => return Err(e),
             }
         } else {
@@ -2065,14 +1899,7 @@ async fn run_session(session: Session) {
         }
     };
 
-    // Model, effort, service tier, access and plan ride every `turn/start`
-    // (each sticks for later turns): a steer's in-place `config` takes
-    // effect from the next turn the runtime starts.
     let mut live = request.clone();
-    // Plan mode sticks to the thread, across a resume too (live, 0.164.0).
-    // Once this runtime has asked for it, or the resumed thread is in it,
-    // every turn names its mode so that leaving plan is explicit; a thread
-    // that never planned is sent none, as before modes.
     let mut names_mode = thread_mode.plan;
     let mut turn_params = |live: &RunRequest, text: &str| -> Value {
         let mut p = serde_json::Map::new();
@@ -2192,9 +2019,6 @@ async fn run_session(session: Session) {
         }
     }
 
-    // ---- main loop --------------------------------------------------------
-    // Deltas seen per agent-message item, so a model that never streams
-    // (item/completed only) still emits its text exactly once.
     let mut streamed_text: HashSet<String> = HashSet::new();
     let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
     // Token usage is held until the turn ends, emitted just before Done.
@@ -2203,20 +2027,10 @@ async fn run_session(session: Session) {
     // The turn's last final `error` notification, reported by its end (see
     // [`settle_turn_error`]): never as an error part AND the Done's error.
     let mut held_error: Option<String> = None;
-    // The account's rate-limit windows (`account/rateLimits/updated`), for
-    // a limit error's reset time.
     let mut rate_limits: Option<Value> = None;
-    // Server→client requests answered from their own task (approvals and
-    // questions waiting on a person), bounded.
     let request_slots = Arc::new(tokio::sync::Semaphore::new(MAX_PENDING_SERVER_REQUESTS));
-    // An interrupted turn's background-terminal query in flight: the turn
-    // and the process ids Codex still runs (`None`: it could not say).
     let mut prune_query: Option<tokio::sync::oneshot::Receiver<(String, Option<HashSet<String>>)>> =
         None;
-    // Steers whose `turn/steer` lost the turn-completed race; delivered as the
-    // next `turn/start` when the expected turn's end notification arrives.
-    // Each carries the configuration it was sent with, adopted when its own
-    // `turn/start` goes out.
     let mut queued_steers: VecDeque<(String, Option<Box<RunRequest>>)> = VecDeque::new();
     let sends = Arc::new(std::sync::atomic::AtomicU64::new(0));
     // Steers the app-server accepted into the running turn, by the
@@ -2225,29 +2039,14 @@ async fn run_session(session: Session) {
     // `turn/steer` returns, which split the reply still streaming ahead of
     // it into the steer's segment.
     let mut accepted_steers: VecDeque<String> = VecDeque::new();
-    // A turn stop waiting for the app-server to announce the turn.
     let mut stop_when_announced = false;
-    // Commands the parent thread started and the app-server has not reported
-    // finished, with their process id and the turn that started them. One
-    // still open after its turn is background work (a dev server, a
-    // watcher): its `item/completed` arrives when the process exits, turns
-    // later (live, 0.159.3). The host's idle reaper must not retire the
-    // app-server — and the process with it — while it runs.
     let mut open_commands: HashMap<String, OpenCommand> = HashMap::new();
-    // An interrupted turn's foreground command is killed WITHOUT an
-    // `item/completed`: once its process has had a moment to go, drop the
-    // turn's commands whose process is gone (background ones live on).
     let mut prune_at: Option<(tokio::time::Instant, String)> = None;
-    // The turn being pruned: its commands are not listed as background
-    // processes until the prune says which of them still run.
     let mut pruning: Option<String> = None;
     let mut steering_open = true;
     let mut interrupted = false;
     let mut interrupt_sent = false;
-    // A turn stop (`TurnControl::stop_turn`) in flight: the turn's end reads
-    // as Interrupted and the app-server stays up for the next turn.
     let mut stopping = false;
-    // A Done has been emitted for the turn currently/last in flight.
     let mut done_current = idle;
     let mut current_native = command_request(&request.prompt, &thread_id)
         .ok()
@@ -2255,8 +2054,6 @@ async fn run_session(session: Session) {
         .is_some();
     let mut done_after_interrupt = false;
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
-    // The runtime's process tree when its teardown began (see
-    // [`crate::shutdown_agent`]).
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
 
@@ -2264,18 +2061,12 @@ async fn run_session(session: Session) {
         tokio::select! {
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
-                // Foreign-thread traffic FIRST: a child thread's turn/thread
-                // bookkeeping must never reach the parent turn router below
-                // (a child's turn/completed would settle the PARENT turn).
                 if let Some(nthread) = notification_thread_id(&method, &params)
                     && !nthread.is_empty()
                     && nthread != thread_id
                 {
                     match route_child_notification(&method) {
                         ChildRoute::Parent => {
-                            // Unknown/parent-owned: fall through so a codex
-                            // update degrades to "the parent sees it",
-                            // never silent loss.
                         }
                         ChildRoute::Consumed => continue,
                         ChildRoute::Subagent => {
@@ -2291,8 +2082,6 @@ async fn run_session(session: Session) {
                 match method.as_str() {
                     "turn/started" => {
                         let id = turn_id(&params);
-                        // Native voice handoffs start a turn without going through turn/start.
-                        // Publish the boundary before its text/tool deltas reach the parked engine.
                         if done_current && !id.is_empty() && !router.is_completed(&id) {
                             done_current = false;
                             let (prev, next) = rotate(&mut assistant_message_id);
@@ -2311,7 +2100,6 @@ async fn run_session(session: Session) {
                         }
                     }
 
-                    // Auto's reviewer on a call: shown on the call.
                     "item/autoApprovalReview/started" | "item/autoApprovalReview/completed" => {
                         if let Some(event) = normalize::auto_review_event(&params)
                             && !send(&event_tx, event).await
@@ -2320,8 +2108,6 @@ async fn run_session(session: Session) {
                         }
                     }
 
-                    // Kept for commands still open: one that outlives its
-                    // turn shows its tail (`TurnControl::background_output`).
                     "item/commandExecution/outputDelta" => {
                         if let (Some(id), Some(delta)) = (
                             params.get("itemId").and_then(Value::as_str),
@@ -2424,7 +2210,6 @@ async fn run_session(session: Session) {
                         }
                         if matches!(item_type(item), "agentMessage" | "agent_message") {
                             if phase == Phase::Completed {
-                                // Fallback for non-streamed messages only.
                                 let id = item.get("id").and_then(Value::as_str).unwrap_or("");
                                 let text = item.get("text").and_then(Value::as_str).unwrap_or("");
                                 if !streamed_text.contains(id)
@@ -2433,13 +2218,6 @@ async fn run_session(session: Session) {
                                 {
                                     break 'main;
                                 }
-                                // Codex emits several assistant messages per
-                                // turn (commentary, final answer); their
-                                // deltas carry no separator, so consecutive
-                                // messages rendered concatenated
-                                // ("…waiting.Beta's 90-second…" — live
-                                // finding). Close each message as a
-                                // paragraph.
                                 if !send(
                                     &event_tx,
                                     AgentEvent::TextDelta {
@@ -2450,9 +2228,6 @@ async fn run_session(session: Session) {
                                 {
                                     break 'main;
                                 }
-                                // Deltas are token chunks, not steering
-                                // boundaries: the completed item is the
-                                // provider-authoritative end of the text part.
                                 let (prev, _next) = rotate(&mut assistant_message_id);
                                 if !send(
                                     &event_tx,
@@ -2480,8 +2255,6 @@ async fn run_session(session: Session) {
                         turn_usage.note(&params);
                     }
 
-                    // Codex's `update_plan` tool: the whole checklist, replaced
-                    // on every call, with an in-progress step.
                     "turn/plan/updated" => {
                         for ev in normalize::plan_update_events(&params) {
                             if !send(&event_tx, ev).await { break 'main; }
@@ -2501,7 +2274,6 @@ async fn run_session(session: Session) {
                         }
                         router.note_completed(&id);
                         stop_when_announced = false;
-                        // Its commands still open are background work now.
                         let interrupted_turn = interrupted
                             || stopping
                             || params.pointer("/turn/status").and_then(Value::as_str) == Some("interrupted");
@@ -2509,8 +2281,6 @@ async fn run_session(session: Session) {
                             pruning = Some(id.clone());
                         }
                         publish_background(&turn, &open_commands, router.active.as_deref(), pruning.as_deref());
-                        // Accepted steers whose item never surfaced still
-                        // joined this turn: confirm them before its end.
                         while accepted_steers.pop_front().is_some() {
                             let (prev, next) = rotate(&mut assistant_message_id);
                             if !send(&event_tx, AgentEvent::Steered {
@@ -2520,8 +2290,6 @@ async fn run_session(session: Session) {
                                 break 'main;
                             }
                         }
-                        // Item ids never span turns; without this the set grew
-                        // one entry per message for a persistent session's life.
                         streamed_text.clear();
                         for ev in turn_usage.take().into_iter().chain(
                             params
@@ -2541,8 +2309,6 @@ async fn run_session(session: Session) {
                         } else if params.pointer("/turn/status").and_then(Value::as_str)
                             == Some("interrupted")
                         {
-                            // Interrupted by someone else (another client of the
-                            // thread, Codex itself): still not a finished answer.
                             DoneStatus::Interrupted
                         } else {
                             DoneStatus::Completed
@@ -2630,7 +2396,6 @@ async fn run_session(session: Session) {
                         }
                         done_current = true;
                         if std::mem::take(&mut stopping) && !interrupted {
-                            // The stopped turn's end: the thread lives on.
                             if !send(&event_tx, AgentEvent::Done {
                                 status: DoneStatus::Interrupted,
                                 result: None,
@@ -2713,16 +2478,11 @@ async fn run_session(session: Session) {
                     "error" => {
                         let notice = normalize::error_notice(&params, rate_limits.as_ref());
                         if notice.will_retry {
-                            // "Reconnecting… 2/5": Codex is on it. Not an
-                            // outcome, so not a permanent error in the
-                            // transcript (nor a sign-in prompt).
                             tracing::info!(
                                 target: "zeron_harness::codex",
                                 "codex retrying: {}", notice.message
                             );
                         } else if !done_current {
-                            // The turn's end reports it (turn/completed
-                            // usually repeats it as `turn.error`).
                             held_error = Some(notice.message);
                         } else if !send(&event_tx, AgentEvent::Error { message: notice.message }).await {
                             break 'main;
@@ -2743,8 +2503,6 @@ async fn run_session(session: Session) {
                         normalize::merge_rate_limits(&mut rate_limits, &params);
                     }
 
-                    // thread/status, mcpServer startup, account noise, … —
-                    // unknown notification methods are tolerated by design.
                     _ => {}
                 }
                 }
@@ -2762,7 +2520,6 @@ async fn run_session(session: Session) {
                     );
                 }
 
-                // stdout EOF or reader gone: the app server exited.
                 Some(Incoming::Eof) | None => break 'main,
             },
 
@@ -2770,13 +2527,6 @@ async fn run_session(session: Session) {
                 Some(msg) => {
                     sends.fetch_add(1, std::sync::atomic::Ordering::Release);
                     let text = msg.prompt;
-                    // Native operations run at a turn boundary, never as text
-                    // injected into an already running model turn. So does a
-                    // changed configuration: `turn/steer` carries no model,
-                    // effort or tier, and only a `turn/start` applies them.
-                    // Later messages must stay behind queued ones: Steered
-                    // acknowledgments retire the engine's accepted-message
-                    // ledger in FIFO order.
                     if !done_current
                         && (!queued_steers.is_empty()
                             || current_native
@@ -2799,12 +2549,6 @@ async fn run_session(session: Session) {
                         });
                         match client.request("turn/steer", steer_params).await {
                             Ok(_) => accepted_steers.push_back(client_id),
-                            // A failed `turn/steer` does NOT mean the text is
-                            // bad: most commonly the active turn finished
-                            // between the UI send and this request. Queue it
-                            // for redelivery as the next `turn/start` when the
-                            // expected turn's end arrives (also the safe
-                            // fallback for older Codex without steering).
                             Err(e) => {
                                 tracing::debug!(
                                     target: "zeron_harness::codex",
@@ -2832,9 +2576,6 @@ async fn run_session(session: Session) {
                     }
                 }
                 None => {
-                    // Mailbox closed (the caller's graceful idle-reap): finish
-                    // once nothing is in flight — mirrors codex.ts's steer loop
-                    // `finish()` on a null take.
                     steering_open = false;
                     if done_current && router.active.is_none() && queued_steers.is_empty() {
                         break 'main;
@@ -2842,9 +2583,6 @@ async fn run_session(session: Session) {
                 }
             },
 
-            // End the in-flight turn, not the app-server: its threads (child
-            // agents included) keep running. Steers still waiting for this
-            // turn's end go with it — a stopped turn never continues.
             _ = turn.stop_requested(), if !interrupted => {
                 queued_steers.clear();
                 match router.active.clone() {
@@ -2856,8 +2594,6 @@ async fn run_session(session: Session) {
                             stop_when_announced = true;
                         }
                     }
-                    // Between turns: nothing to interrupt. Settle the stop so
-                    // the host sees the turn over.
                     _ => {
                         done_current = true;
                         if !send(&event_tx, AgentEvent::Done {
@@ -2872,9 +2608,6 @@ async fn run_session(session: Session) {
                 }
             },
 
-            // The person stopped one background command: Codex terminates
-            // its exec session, and the command's `item/completed` (or the
-            // prune, if none comes) takes it off the list.
             item = turn.background_stop_requested(), if !interrupted => {
                 if let Some(open) = open_commands.get(&item) {
                     let Some(process) = open.process.clone() else {
@@ -2900,7 +2633,6 @@ async fn run_session(session: Session) {
             _ = interrupt.cancelled(), if !interrupt_sent => {
                 interrupt_sent = true;
                 interrupted = true;
-                // The runtime is going: so is everything it started.
                 #[cfg(unix)]
                 if let Some(pid) = child.id() {
                     torn_down = crate::process::descendants(pid).await;
@@ -2919,8 +2651,6 @@ async fn run_session(session: Session) {
                             );
                         }
                     });
-                    // Escalate if the app server doesn't wind down (turn/aborted)
-                    // within the grace periods: SIGTERM, then SIGKILL.
                     if let Some(pid) = crate::process::signal_target(&child) {
                         escalation = Some(tokio::spawn(async move {
                             tokio::time::sleep(interrupt_grace).await;
@@ -2930,8 +2660,6 @@ async fn run_session(session: Session) {
                         }));
                     }
                 } else {
-                    // Idle between turns: nothing to interrupt — the terminal
-                    // bookkeeping below still guarantees Done { Interrupted }.
                     break 'main;
                 }
             },
@@ -2940,8 +2668,6 @@ async fn run_session(session: Session) {
                 prune_at.as_ref().map_or_else(tokio::time::Instant::now, |(at, _)| *at)
             ), if prune_at.is_some() => {
                 let (_, stopped) = prune_at.take().expect("guarded by if");
-                // Ask from a task: the answer may take a moment, and the turn
-                // stream keeps flowing meanwhile.
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 let client = client.clone();
                 let thread = thread_id.clone();
@@ -2980,8 +2706,6 @@ async fn run_session(session: Session) {
         }
     }
 
-    // Terminal bookkeeping: never end the stream without a Done unless the
-    // consumer already hung up.
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
             let _ = event_tx
@@ -2993,11 +2717,6 @@ async fn run_session(session: Session) {
                 }))
                 .await;
         } else if !interrupted && !done_current {
-            // A child KILLED mid-turn (OS memory pressure, `killall codex`)
-            // must not read as a silent success — codex.ts's signal-death
-            // handling, reduced to the turn-in-flight case. A final error
-            // the turn already reported (and its end never came to carry)
-            // leads: it is usually why the turn went nowhere.
             let crash = crash_report(&mut child, &stderr_tail).await;
             let error = match held_error.take() {
                 Some(held) => format!("{held}\n\n{crash}"),
@@ -3317,20 +3036,13 @@ async fn compact_session(session: CompactSession) {
 /// still running counts as background work.
 const COMMAND_EXIT_GRACE: Duration = Duration::from_secs(3);
 
-/// A command the parent thread started that has not reported finished.
 struct OpenCommand {
-    /// Codex's exec-session id (`processId`): what
-    /// `thread/backgroundTerminals/*` address. Not an OS pid.
     process: Option<String>,
-    /// The turn that started it.
     turn: Option<String>,
     command: String,
     since: chrono::DateTime<chrono::Utc>,
 }
 
-/// Publish the open commands whose turn is over — the background processes —
-/// oldest first. `pruning`: an interrupted turn whose killed commands have
-/// not been told apart from the ones still running yet.
 fn publish_background(
     turn: &crate::TurnControl,
     open: &HashMap<String, OpenCommand>,
@@ -3360,8 +3072,6 @@ fn publish_background(
     turn.set_background_processes(listed);
 }
 
-/// A command as the person would have typed it: Codex runs each one through
-/// the login shell (`/usr/bin/zsh -lc '…'`), which says nothing.
 fn shown_command(command: &str) -> String {
     let command = command.trim();
     let Some((shell, rest)) = command
@@ -3385,16 +3095,8 @@ fn shown_command(command: &str) -> String {
     }
 }
 
-/// Server→client requests answered from their own task at once. A flood
-/// beyond this (a misbehaving MCP server) is refused instead of growing
-/// without bound.
 const MAX_PENDING_SERVER_REQUESTS: usize = 32;
 
-/// The `processId`s and item ids of the commands Codex still runs for
-/// `thread` (`thread/backgroundTerminals/list`, paged). The authority on a
-/// command item's `processId`, which names Codex's own exec session rather
-/// than promising an OS pid. `None` when the app-server can't answer (an
-/// older build without the method).
 async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSet<String>> {
     let mut live = HashSet::new();
     let mut cursor: Option<String> = None;
@@ -3431,12 +3133,9 @@ async fn background_terminals(client: &RpcClient, thread: &str) -> Option<HashSe
     Some(live)
 }
 
-/// Fallback for an app-server that can't list its terminals: whether the
-/// command's reported process id names a running OS process.
 fn process_alive(pid: &str) -> bool {
     #[cfg(unix)]
     {
-        // SAFETY: signal 0 only probes for existence; nothing is delivered.
         pid.parse::<i32>()
             .is_ok_and(|pid| pid > 0 && unsafe { libc::kill(pid, 0) } == 0)
     }
@@ -3452,8 +3151,6 @@ fn process_alive(pid: &str) -> bool {
         if pid == 0 {
             return false;
         }
-        // SAFETY: a query-only handle, closed before returning; a vanished
-        // pid yields a null handle.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {
@@ -3539,9 +3236,6 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
     });
 }
 
-/// Deliver a steer as a fresh `turn/start` on the same thread (the fallback
-/// leg of the steer race, and the between-turns delivery path). Returns false
-/// when the loop should end (turn/start failed or the consumer hung up).
 async fn steer_as_new_turn(
     client: &RpcClient,
     params: Value,
@@ -3590,10 +3284,6 @@ async fn steer_as_new_turn(
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Approvals (approval-as-input parity with zeron's UX)
-// ---------------------------------------------------------------------------
 
 type RequestInputFn = Box<
     dyn Fn(Vec<UserInputQuestion>) -> tokio::sync::oneshot::Receiver<Vec<UserInputAnswer>>
@@ -3687,9 +3377,6 @@ fn handle_server_request(
         });
         return;
     }
-    // MCP servers elicit regardless of the approval policy. A form the input
-    // bridge can ask is asked; anything else is declined — a reply the
-    // server handles, where an error failed its tool call.
     if method == "mcpServer/elicitation/request" {
         let Some(form) = elicitation::form(params) else {
             let mode = params["mode"].as_str().unwrap_or_default();
@@ -3712,13 +3399,10 @@ fn handle_server_request(
         });
         return;
     }
-    // Each approval's own accept / decline reply.
     let reply: fn(&Value, bool) -> Value = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
             |_, accept| json!({ "decision": if accept { "accept" } else { "decline" } })
         }
-        // Granting means granting what was asked, for this turn; an empty
-        // grant is the refusal.
         "item/permissions/requestApproval" => |params, accept| {
             json!({
                 "permissions": if accept { params["permissions"].clone() } else { json!({}) },
@@ -3763,13 +3447,6 @@ fn ask_approval(
     let request_input = Arc::clone(request_input);
     tokio::spawn(async move {
         let _permit = permit;
-        // The engine's input bridge owns the `InputRequested`/`InputResolved`
-        // lifecycle (it mints the request id the resolver is parked under);
-        // emitting our own copy here doubled the doc's input part with an id
-        // `respond_input` could never match.
-        //
-        // A dropped sender (caller went away) degrades to a decline so the
-        // agent is unblocked — never silently allowed.
         let answers = (request_input)(vec![question.clone()])
             .await
             .unwrap_or_default();
@@ -3847,9 +3524,6 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
         .collect()
 }
 
-/// Synthesize the yes/no question an approval request surfaces to the user
-/// (the shared [`crate::approval`] wording; permissions spell out what
-/// they grant).
 fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
     if method.contains("commandExecution") {
         let command = match params.get("command") {
@@ -3921,9 +3595,6 @@ use crate::{Signal, send_signal, shutdown_child};
 mod tests {
     use super::*;
 
-    /// Codex takes a steer mid-command in its own turn, so a steer must not
-    /// interrupt: a backgrounded command's call stays open for the rest of
-    /// its turn, and the stop would abort a turn that was only writing.
     #[test]
     fn a_steer_stays_in_the_turn() {
         assert!(!CodexHarness::new().steer_stops_tool());
@@ -4098,7 +3769,6 @@ mod tests {
         assert_eq!(q.header, "Approve file change");
         assert!(q.question.contains("/a.rs, /b.rs"));
 
-        // Command as argv array joins with spaces.
         let q = approval_question(
             "item/commandExecution/requestApproval",
             &json!({"command": ["git", "push", "--force"]}),
@@ -4127,7 +3797,6 @@ mod tests {
         assert!(check_codex_version(None).is_ok());
         assert!(check_codex_version(Some(&semver::Version::new(0, 164, 0))).is_ok());
         assert!(check_codex_version(Some(&MIN_CODEX_VERSION)).is_ok());
-        // A pre-release of the minimum is that release, not an older one.
         let alpha = semver::Version::parse("0.146.0-alpha.2").unwrap();
         assert!(check_codex_version(Some(&alpha)).is_ok());
         let old_alpha = semver::Version::parse("0.145.0-alpha.9").unwrap();
@@ -4144,7 +3813,6 @@ mod tests {
     #[test]
     fn only_a_missing_conversation_starts_fresh() {
         let protocol = |m: &str| HarnessError::Protocol(m.into());
-        // Live 0.164.0 wordings, as the RPC client renders them.
         for (gone, reason) in [
             (
                 "thread/resume: no rollout found for thread id 019a0000-0000-7000-8000-000000000000 (code -32600)",
@@ -4178,11 +3846,9 @@ mod tests {
             "thread/resume: app-server stdin closed",
             "thread/resume: failed to load configuration",
             "thread/resume: session x is archived. Run `codex unarchive x` to unarchive it first.",
-            // "not found" alone is about something other than the thread.
             "thread/resume: failed to open /repo/AGENTS.md: entity not found (code -32603)",
             "thread/resume: environment variable not found: MY_PROVIDER_KEY (code -32603)",
             "thread/resume: model provider `corp` not found (code -32600)",
-            // A rollout the OS would not hand over still exists.
             "thread/resume: failed to read thread: thread-store internal error: failed to read session metadata /h/sessions/2026/10/23/rollout-x.jsonl: Permission denied (os error 13) (code -32603)",
             "thread/resume: failed to read thread: thread-store internal error: rollout at /h/sessions/2026/10/23/rollout-x.jsonl is locked (code -32603)",
             "thread/resume: failed to read thread: thread-store internal error: Too many open files (os error 24) (code -32603)",
@@ -4193,7 +3859,6 @@ mod tests {
         assert!(transport_lost(&protocol(
             "thread/start: app-server exited before responding"
         )));
-        // A failed write names its cause after the wire's own words.
         assert!(transport_lost(&protocol(
             "thread/resume: app-server stdin closed (Broken pipe (os error 32))"
         )));
@@ -4495,17 +4160,13 @@ mod tests {
     fn turn_router_never_revives_completed_turns() {
         let mut r = TurnRouter::default();
         r.note_completed("t-1");
-        // The turn/start response arriving after turn/completed must not
-        // resurrect the turn.
         r.adopt_started("t-1".into());
         assert_eq!(r.active, None);
-        // Nor may a late turn/started notification.
         r.note_started("t-1".into());
         assert_eq!(r.active, None);
 
         r.note_started("t-2".into());
         assert_eq!(r.active.as_deref(), Some("t-2"));
-        // A replacement started turn retires the stale one.
         r.note_started("t-3".into());
         assert_eq!(r.active.as_deref(), Some("t-3"));
         assert!(r.is_completed("t-2"));

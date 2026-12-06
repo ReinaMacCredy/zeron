@@ -1,8 +1,3 @@
-//! Attachments for chats hosted on Cloud (docs/design/cloud-attachments.md):
-//! the sender stores the bytes at the edge, then the message goes out, and the
-//! woken machine downloads them. A message is never lost because its machine
-//! slept. Run against a small in-process stand-in for the edge's blob route.
-
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -33,20 +28,15 @@ const HOST: &str = "cloud-machine";
 const PNG: &[u8] = b"\x89PNG not really, but bytes";
 const SIXTEEN_MINUTES_MS: i64 = 16 * 60 * 1000;
 
-// ---- the edge's blob route ----
-
 #[derive(Default)]
 struct EdgeState {
     objects: HashMap<String, Vec<u8>>,
-    /// (method, path) of every attachment request, bearer checked.
     log: Vec<(String, String)>,
     unauthenticated: usize,
     put_statuses: VecDeque<u16>,
     get_statuses: VecDeque<u16>,
     corrupt_next_get: bool,
-    /// An edge from before the store existed.
     no_route: bool,
-    /// How long a PUT takes to answer, and how many have begun.
     put_delay: Option<Duration>,
     puts_begun: usize,
 }
@@ -244,8 +234,6 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<EdgeState>>) 
     let _ = stream.write_all(&reply).await;
 }
 
-// ---- an agent that insists on real files ----
-
 struct AckHarness;
 
 #[async_trait]
@@ -338,8 +326,6 @@ async fn create_chat(core: &EngineCore, host: &str) {
     core.workspace.rename_chat(CHAT, "Pre-titled").unwrap();
 }
 
-/// A sender whose registry says the chat lives on `host`, with this version
-/// and these capabilities.
 async fn sender(dir: &Path, edge: Option<&FakeEdge>, host: &str, capable: bool) -> EngineCore {
     let core = assemble(dir, "laptop", edge);
     core.workspace.upsert_device_row(&Device {
@@ -417,7 +403,6 @@ fn text_request(prompt: &str) -> RunRequest {
     }
 }
 
-/// What reaches a host's doc over chat2, written there directly.
 fn arrive(core: &EngineCore, entry: &SessionCommandEntry) {
     core.doc_host
         .open(CHAT)
@@ -483,7 +468,6 @@ fn user_text(core: &EngineCore) -> String {
         .unwrap_or_default()
 }
 
-/// The UI's first step of a send: the bytes commit to the local engine.
 async fn stage(core: &EngineCore, upload_id: &str) {
     let client = zeron_rpc::memory_client(core.rpc_service());
     client
@@ -502,7 +486,6 @@ async fn stage(core: &EngineCore, upload_id: &str) {
         .expect("stage commit");
 }
 
-/// The UI's second step: `QueueCommand` naming what to deliver.
 async fn send(core: &EngineCore, message_id: &str, upload_id: &str) -> String {
     let reply = zeron_rpc::memory_client(core.rpc_service())
         .call(
@@ -518,7 +501,6 @@ async fn send(core: &EngineCore, message_id: &str, upload_id: &str) -> String {
     reply["commandId"].as_str().unwrap().to_string()
 }
 
-/// A send during a live turn: `QueueMessage` naming what to deliver.
 async fn queue_row_with_image(core: &EngineCore, upload_id: &str) -> String {
     let reply = zeron_rpc::memory_client(core.rpc_service())
         .call(
@@ -556,8 +538,6 @@ fn held(core: &EngineCore) -> Vec<HeldSendStatus> {
     core.doc_host.watch_held_sends().borrow().clone()
 }
 
-// ---- the machine's side ----
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machine_asleep_past_the_cap_still_runs_a_message_whose_bytes_are_stored() {
     let tmp = tempfile::tempdir().unwrap();
@@ -566,7 +546,6 @@ async fn a_machine_asleep_past_the_cap_still_runs_a_message_whose_bytes_are_stor
     let core = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
     create_chat(&core, HOST).await;
 
-    // The message was sent 16 minutes ago; the machine only wakes now.
     arrive(
         &core,
         &entry(
@@ -600,7 +579,6 @@ async fn an_app_capture_reaches_the_agent_with_its_final_path() {
     let core = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
     create_chat(&core, HOST).await;
 
-    // As the composer writes it: escaped in the attribute, plain in the trailer.
     let reference = "pending://up-shot/shot&1.png";
     let mut request = text_request("");
     request.prompt = format!(
@@ -652,7 +630,6 @@ async fn a_message_keeps_waiting_while_the_store_cant_answer() {
         ),
     );
 
-    // Two errors and a corrupted download: never rejected, never run on bad bytes.
     wait_for(|| edge.count("GET") >= 1, "the first look").await;
     assert_eq!(commands(&core)[0].status, SessionCommandStatus::Pending);
     wait_for(|| replies(&core) == 1, "it to run once the store recovers").await;
@@ -668,8 +645,6 @@ async fn the_cap_still_applies_when_nothing_is_on_the_way() {
     let core = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
     create_chat(&core, HOST).await;
 
-    // An old sender's message: the bytes were only ever coming over a peer
-    // link, and its 15 minutes are up.
     arrive(
         &core,
         &entry(
@@ -729,10 +704,6 @@ async fn a_queue_row_on_a_cloud_machine_gets_its_bytes_from_the_store() {
     core.shutdown().await;
 }
 
-/// Seen on a real machine: a message queued behind a turn, the machine killed,
-/// and after the wake the row sat there until someone sent another prompt.
-/// Frozen is right for a computer whose user restarted the app, not for a machine
-/// that restarts on every wake.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_on_a_cloud_machines_disk_goes_out_when_it_comes_back() {
     let tmp = tempfile::tempdir().unwrap();
@@ -759,9 +730,6 @@ async fn a_row_on_a_cloud_machines_disk_goes_out_when_it_comes_back() {
     after.shutdown().await;
 }
 
-/// Seen on a real machine right after that fix: the row went first, the killed
-/// turn read that as the chat having moved on, and it never ran again, under a
-/// note saying it was resuming.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_row_on_a_machines_disk_waits_for_the_turn_the_kill_cut_off() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1020,7 +988,6 @@ async fn the_message_stays_off_the_chat_until_its_bytes_are_stored() {
 
     let id = send(&core, "m1", "up-1").await;
 
-    // Held, visibly, and absent from the doc that syncs to the host.
     assert!(
         commands(&core).is_empty(),
         "nothing for the host to see yet"
@@ -1028,7 +995,6 @@ async fn the_message_stays_off_the_chat_until_its_bytes_are_stored() {
     assert_eq!(held(&core)[0].message_id.as_deref(), Some("m1"));
     assert!(held(&core)[0].prompt.contains("look at this"));
 
-    // The first PUT fails; the retry lands, then the message goes out.
     wait_for(|| commands(&core).len() == 1, "the message to go out").await;
     assert_eq!(edge.stored("up-1").as_deref(), Some(PNG));
     assert!(edge.count("PUT") >= 2);
@@ -1083,9 +1049,6 @@ async fn a_send_after_a_held_one_does_not_overtake_it() {
     core.shutdown().await;
 }
 
-/// Seen on staging: a retry from the chat woke the sleeping machine while the
-/// upload was still refused, for a message it had no way to see. It billed its
-/// whole idle window.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_still_refused_leaves_the_machine_asleep() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1139,7 +1102,6 @@ async fn a_refused_upload_tells_the_user_and_a_retry_sends_it() {
     );
     assert!(commands(&core).is_empty(), "not sent, not dropped");
 
-    // A failed send doesn't hold up the next.
     send_text(&core, "m2", "unrelated").await;
     assert_eq!(commands(&core).len(), 1, "goes straight out");
 
@@ -1155,7 +1117,6 @@ async fn a_file_gone_from_this_device_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     let edge = FakeEdge::start().await;
     let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
-    // Never staged.
     send(&core, "m1", "up-gone").await;
     wait_for(
         || held(&core).first().is_some_and(|s| s.failure.is_some()),
@@ -1178,7 +1139,6 @@ async fn a_held_send_resumes_after_a_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("laptop");
     let edge = FakeEdge::start().await;
-    // The first attempt fails, and this engine stops during its backoff.
     edge.fail_puts(&[503]);
     let core = sender(&dir, Some(&edge), HOST, true).await;
     stage(&core, "up-1").await;
@@ -1189,7 +1149,6 @@ async fn a_held_send_resumes_after_a_restart() {
     drop(core);
     assert_eq!(edge.stored("up-1"), None);
 
-    // The next engine finishes the job, and still shows it meanwhile.
     let core = assemble(&dir, "laptop", Some(&edge));
     wait_for(|| commands(&core).len() == 1, "the resumed send").await;
     assert_eq!(commands(&core)[0].id, id);
@@ -1204,7 +1163,6 @@ async fn a_rejected_message_goes_through_the_store_again_on_retry() {
     let edge = FakeEdge::start().await;
     let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
     stage(&core, "up-1").await;
-    // A message the machine gave up on, say after the store's copy expired.
     let mut rejected = entry("cmd-old", run_payload("m1", "up-1"), now());
     rejected.status = SessionCommandStatus::Rejected;
     rejected.resolution = Some("attachments never arrived".into());
@@ -1298,8 +1256,6 @@ async fn a_row_for_a_computer_goes_straight_into_the_chat() {
     core.shutdown().await;
 }
 
-// ---- end to end, with the sender gone ----
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_machine_runs_a_message_after_its_sender_went_offline() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1309,7 +1265,6 @@ async fn the_machine_runs_a_message_after_its_sender_went_offline() {
     send(&laptop, "m1", "up-1").await;
     wait_for(|| commands(&laptop).len() == 1, "the send").await;
 
-    // The row is all that travels; the laptop is gone before the machine wakes.
     let row = commands(&laptop).remove(0);
     laptop.shutdown().await;
     drop(laptop);
@@ -1328,8 +1283,6 @@ async fn the_machine_runs_a_message_after_its_sender_went_offline() {
     machine.shutdown().await;
 }
 
-// ---- who keeps the peer path ----
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_too_old_for_the_store_gets_the_original_flow() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1337,7 +1290,6 @@ async fn a_host_too_old_for_the_store_gets_the_original_flow() {
     let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, false).await;
     stage(&core, "up-1").await;
     send(&core, "m1", "up-1").await;
-    // Straight into the chat, before any bytes move; nothing at the edge.
     assert_eq!(commands(&core).len(), 1);
     assert!(held(&core).is_empty());
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1387,7 +1339,6 @@ async fn an_edge_without_the_store_falls_back_to_the_peer_path() {
 async fn a_machine_that_has_not_reported_in_gets_the_store_and_the_peer_path() {
     let tmp = tempfile::tempdir().unwrap();
     let edge = FakeEdge::start().await;
-    // No device row: a machine still being set up.
     let core = assemble(&tmp.path().join("laptop"), "laptop", Some(&edge));
     create_chat(&core, HOST).await;
     stage(&core, "up-1").await;
@@ -1408,8 +1359,6 @@ async fn no_edge_means_the_peer_path() {
     core.shutdown().await;
 }
 
-// ---- how long a message waits, and how old it is
-
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 fn ttl_of(command: &SessionCommandEntry) -> i64 {
@@ -1423,7 +1372,6 @@ async fn a_message_to_a_cloud_chat_waits_a_week_and_others_a_day() {
     let core = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
     send_text(&core, "m1", "plain").await;
     assert_eq!(ttl_of(&commands(&core)[0]), 7 * DAY_MS);
-    // One that waited in the outbox gets its week from when it went out.
     stage(&core, "up-1").await;
     send(&core, "m2", "up-1").await;
     wait_for(|| commands(&core).len() == 2, "the held send").await;
@@ -1450,7 +1398,6 @@ async fn a_message_held_for_days_still_runs_once() {
     let core = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
     create_chat(&core, HOST).await;
 
-    // Sent three days ago, to a machine asleep since.
     let sent = now() - 3 * DAY_MS;
     let mut waited = entry("cmd-1", run_payload("m1", "up-days"), sent);
     waited.expires_at = Some(sent + 7 * DAY_MS);
@@ -1482,7 +1429,6 @@ async fn a_message_past_a_week_expires_and_a_retry_sends_it_again() {
     assert_eq!(replies(&machine), 0, "never run that late");
     machine.shutdown().await;
 
-    // Its sender reads it expired, and the user's retry sends it afresh.
     let laptop = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
     stage(&laptop, "up-week").await;
     let mut expired = stale.clone();
@@ -1514,7 +1460,6 @@ async fn a_full_store_says_so_and_a_retry_sends_it_once_there_is_room() {
     assert!(why.contains("waiting for Cloud machines"), "{why}");
     assert!(commands(&core).is_empty(), "not sent, and not dropped");
 
-    // Space freed up: the retry goes through.
     core.doc_host.retry_delivery(CHAT).unwrap();
     wait_for(|| commands(&core).len() == 1, "the retried message").await;
     assert_eq!(edge.stored("up-1").as_deref(), Some(PNG));
@@ -1538,7 +1483,6 @@ async fn waiting_messages_say_how_old_each_is() {
     let first = stream.recv().await.expect("a first frame");
     assert_eq!(first["items"], serde_json::json!([]));
 
-    // One sent two days ago and still not taken, and one held here.
     let sent = now() - 2 * DAY_MS;
     let mut old = entry("cmd-old", run_payload("m-old", "up-old"), sent);
     old.expires_at = Some(sent + 7 * DAY_MS);
@@ -1561,7 +1505,6 @@ async fn waiting_messages_say_how_old_each_is() {
     assert!(waiting[1].held);
     assert!(waiting[1].failure.is_some());
 
-    // The watch follows both.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let frame = tokio::time::timeout_at(deadline, stream.recv())
@@ -1577,7 +1520,6 @@ async fn waiting_messages_say_how_old_each_is() {
         }
     }
 
-    // Once the host has written the message, it's no longer waiting.
     let handle = core.doc_host.open(CHAT).unwrap();
     handle
         .doc()
@@ -1588,8 +1530,6 @@ async fn waiting_messages_say_how_old_each_is() {
     assert!(waiting[0].held);
     core.shutdown().await;
 }
-
-// ---- only its person removes a send
 
 async fn remove_held(core: &EngineCore, id: &str) -> bool {
     zeron_rpc::memory_client(core.rpc_service())
@@ -1603,7 +1543,6 @@ async fn remove_held(core: &EngineCore, id: &str) -> bool {
         .unwrap()
 }
 
-/// The engine's local store, found on disk after a first start.
 fn store_dir(root: &Path) -> std::path::PathBuf {
     fn find(dir: &Path) -> Option<std::path::PathBuf> {
         for entry in std::fs::read_dir(dir).ok()?.flatten() {
@@ -1640,7 +1579,6 @@ async fn a_failed_send_is_removed_by_its_person_and_never_goes_out() {
     assert!(held(&core).is_empty());
     assert!(core.doc_host.waiting_messages(CHAT).unwrap().is_empty());
     assert!(!remove_held(&core, &id).await, "already gone");
-    // A retry has nothing to bring back.
     core.doc_host.retry_delivery(CHAT).unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(commands(&core).is_empty());
@@ -1663,7 +1601,6 @@ async fn a_send_removed_mid_upload_never_goes_out() {
     .await;
     assert_eq!(edge.count("PUT"), 0, "still on the wire");
 
-    // Removed while its bytes are on the wire: the upload lands, the send doesn't.
     assert!(remove_held(&core, &id).await);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(commands(&core).is_empty(), "never goes out");
@@ -1694,7 +1631,6 @@ async fn sends_weeks_old_are_kept_and_still_tried() {
     core.shutdown().await;
     drop(core);
 
-    // Thirty days in the outbox: one failed, one that never got through.
     let store = zeron_sync::DocsStore::open(store_dir(&dir)).unwrap();
     let month_ago = now() - 30 * DAY_MS;
     let payload = |message: &str, upload: &str| zeron_sync::attachment_store::HeldPayload {
@@ -1724,7 +1660,6 @@ async fn sends_weeks_old_are_kept_and_still_tried() {
     drop(store);
 
     let core = assemble(&dir, "laptop", Some(&edge));
-    // The old one still uploads and goes out; the failed one waits, kept.
     wait_for(|| commands(&core).len() == 1, "the month-old send to go").await;
     assert_eq!(commands(&core)[0].id, "trying");
     wait_for(|| held(&core).len() == 1, "its outbox row to go").await;
@@ -1734,9 +1669,6 @@ async fn sends_weeks_old_are_kept_and_still_tried() {
     core.shutdown().await;
 }
 
-// ---- a queued row on a machine asleep for weeks
-
-/// A row on a Cloud machine's queue, sent `age_ms` ago.
 fn queue_row_sent(core: &EngineCore, id: &str, upload: &str, age_ms: i64) {
     core.workspace.set_chat_cwd(CHAT, "~").unwrap();
     let mut row = QueuedMessage::new(id, "what is this", "laptop");
@@ -1777,7 +1709,6 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     let edge = FakeEdge::start().await;
     let machine = assemble(&tmp.path().join("machine"), HOST, Some(&edge));
     create_chat(&machine, HOST).await;
-    // Its file is gone from the store: past the cap, the row isn't left stuck.
     queue_row_sent(&machine, "row-1", "up-lost", 40 * DAY_MS);
     wait_for(
         || {
@@ -1813,7 +1744,6 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     assert_eq!(replies(&machine), 0);
     machine.shutdown().await;
 
-    // Its sender sees a failed message and retries: the file goes up again.
     let laptop = sender(&tmp.path().join("laptop"), Some(&edge), HOST, true).await;
     stage(&laptop, "up-lost").await;
     arrive(&laptop, &failed);

@@ -1,7 +1,5 @@
 import UIKit
 
-/// A glass capsule that floats above the bottom chrome for a few seconds,
-/// with an optional button ("Archived · Undo"). One at a time.
 final class Toast: UIView {
     private static weak var current: Toast?
     private let glass = Glass.surface()
@@ -13,9 +11,6 @@ final class Toast: UIView {
         let toast = Toast(text: text, action: action, handler: handler)
         toast.translatesAutoresizingMaskIntoConstraints = false
         window.addSubview(toast)
-        // Sit just above the bottom chrome actually on screen (the "New
-        // session" accessory or the tab bar — expanded or minimized), not at a
-        // fixed height that floats over list rows.
         let gap: CGFloat = 12
         let rest: NSLayoutConstraint
         if atTop {
@@ -36,7 +31,6 @@ final class Toast: UIView {
         toast.present()
     }
 
-    /// Top edge of the bottom chrome in window coordinates.
     private static func chromeTop(in window: UIWindow) -> CGFloat {
         var top = window.bounds.height - window.safeAreaInsets.bottom
         var tabs: UITabBarController? = window.rootViewController as? UITabBarController
@@ -65,7 +59,6 @@ final class Toast: UIView {
         stack.spacing = 14
         stack.alignment = .center
         if let action {
-            // A small filled capsule in the text color, like the desktop's.
             var c = UIButton.Configuration.filled()
             c.title = action
             c.baseBackgroundColor = Palette.text

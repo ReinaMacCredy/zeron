@@ -12,8 +12,6 @@
 
 local map = require("@self/file_icons_map")
 
--- The map's tables, looked up by any name (a name it lacks is nil). (Cast:
--- the generated map's literals type as records of their own keys alone.)
 local folders = map.folders :: { [string]: string }
 local names = map.names :: { [string]: string }
 local extensions = map.extensions :: { [string]: string }
@@ -37,7 +35,6 @@ local function of(name: string, dir: boolean?, open: boolean?): string
 	else
 		found = names[lower]
 		if not found then
-			-- `a.test.ts`: `test.ts`, then `ts`.
 			local i = string.find(lower, ".", 2, true)
 			while i and not found do
 				found = extensions[string.sub(lower, i + 1)]
@@ -90,7 +87,6 @@ local function component(props: Props): Node
 		h = size,
 		shrink = 0,
 		relative = true,
-		-- (The name beside it says what it is.)
 		aria_hidden = true,
 		-- Both drawings stacked: the theme's own shows (`zeron.files.light`,
 		-- 1 in light, 0 in dark), so a subtree themed apart from the window

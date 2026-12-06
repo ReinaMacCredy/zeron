@@ -24,9 +24,6 @@
 
 local M = {}
 
--- (`path`: where it is on the chat's device; `here`: whether that's this
--- Mac, so Show in Finder can find it; `tries` and `retry`: reads that
--- failed, and when the next is due, in `ui.now()` milliseconds.)
 export type Picture = {
 	state: "loading" | "ready" | "failed",
 	src: string?,
@@ -37,28 +34,21 @@ export type Picture = {
 	retry: number?,
 }
 export type Pictures = {
-	-- What `src` is in the open chat: nil when it isn't a picture to draw.
 	resolve: (src: string) -> Picture?,
-	-- Read it, unless it has been (or is being).
 	fetch: (src: string) -> (),
 }
 type Session = { id: string, device: string?, cwd: string? }
 
--- Every picture, by `device|chat|path`.
 local PICTURES = ui.state("reply_images", {} :: { [string]: Picture })
--- Reads at once, and what waits.
 local LOADS = 4
--- Read again this long after each failed read (ms), then no more.
 local BACKOFF = { 3000, 10000, 30000, 90000 }
 local running = 0
 local waiting: { () -> () } = {}
 
--- How a picture is read: the host's action (a test puts its own here).
 M.read = function(target: { chat: string, device: string? }, path: string): any
 	return ui.call("files.chat_image", { target = target, path = path })
 end
 
--- `http:`, `file:`, `data:`, `javascript:`…; a drive letter (`C:\`) is not one.
 local function has_scheme(src: string): boolean
 	local scheme = string.match(src, "^([%a][%w%+%-%.]*):")
 	return scheme ~= nil and #scheme > 1
@@ -66,20 +56,15 @@ end
 
 local RASTER = { png = true, jpg = true, jpeg = true, webp = true, gif = true }
 
--- Whether `path` is a whole path on its device: a Mac's or Linux's (`/…`)
--- or Windows' (`C:\…`, `C:/…`).
 function M.whole(path: string): boolean
 	return string.sub(path, 1, 1) == "/" or string.match(path, "^%a:[\\/]") ~= nil
 end
 
--- The path of a picture a reply names, in a chat whose folder is `cwd`, or
--- nil when it isn't one to draw.
 function M.path(src: string, cwd: string?): string?
 	src = string.match(src, "^%s*(.-)%s*$") or ""
 	if src == "" or string.sub(src, 1, 1) == "~" or has_scheme(src) then
 		return nil
 	end
-	-- (Network and device paths: `//host/x`, `\\host\x`, `\\.\x`.)
 	if string.sub(src, 1, 2) == "//" or string.sub(src, 1, 2) == "\\\\" then
 		return nil
 	end
@@ -90,11 +75,9 @@ function M.path(src: string, cwd: string?): string?
 	if M.whole(src) then
 		return src
 	end
-	-- Relative: in the chat's folder, which must be a path of its own.
 	if not cwd or not M.whole(cwd) then
 		return nil
 	end
-	-- (A Windows folder's own separator, as its device reads it.)
 	local sep = if string.sub(cwd, 1, 1) == "/" then "/" else "\\"
 	local rel = string.gsub(src, "^%.[\\/]", "")
 	return (string.gsub(cwd, "[\\/]+$", "")) .. sep .. rel
@@ -117,7 +100,6 @@ local function next_read()
 	end
 end
 
--- What reads a picture: (target, path) to a promise of `{ src }`.
 export type Read = (target: { chat: string, device: string? }, path: string) -> any
 
 -- Pictures of the chat `session()` says is open: `path_of` says where on
@@ -154,7 +136,6 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 			if not p then
 				return { state = "loading", path = path, here = here }
 			end
-			-- (Where it is, said beside what's kept of it.)
 			local out = table.clone(p) :: any
 			out.path, out.here = path, here
 			return out
@@ -166,13 +147,10 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 			end
 			local key = key_of(s, path)
 			local was = PICTURES:peek()[key]
-			-- (Read, or being read; failed, read again once it's due.)
 			if was and not (was.state == "failed" and was.retry and ui.now() >= was.retry) then
 				return
 			end
 			local tries = if was then was.tries or 0 else 0
-			-- (A retry keeps its failure shown until it lands: no flash of
-			-- the placeholder each time.)
 			if not was then
 				put(key, { state = "loading" })
 			else
@@ -214,8 +192,6 @@ local function provider(session: () -> Session?, read: Read, path_of: (src: stri
 	}
 end
 
--- The pictures of the chat `session()` says is open, read by `read` (the
--- host's, unless a gallery or a test brings its own).
 function M.for_session(session: () -> Session?, read: Read?): Pictures
 	return provider(session, read or M.read, function(src: string, s: Session): string?
 		return M.path(src, s.cwd)
@@ -226,18 +202,11 @@ function M.for_session(session: () -> Session?, read: Read?): Pictures
 	end)
 end
 
--- How a sent picture is read from the chat's device: the host's action.
 M.read_attachment = function(target: { chat: string, device: string? }, path: string): any
 	return ui.call("files.attachment", { target = target, path = path })
 end
 
--- The pictures sent with messages (each a path on the chat's device): in a
--- chat on this device, the path itself; on another (`session()`'s `device`
--- not its `here`), read from there through the engine (`files.attachment`,
--- Zeron's transcript thumbnails), kept as reply pictures are.
 function M.for_attachments(session: () -> Session?, read: Read?): Pictures
-	-- (Any path here shows as it is; one read from another device must be
-	-- a path of its own there.)
 	return provider(session, read or M.read_attachment, function(src: string, _s: Session): string?
 		return if src ~= "" then src else nil
 	end, function(): boolean
@@ -245,7 +214,6 @@ function M.for_attachments(session: () -> Session?, read: Read?): Pictures
 	end)
 end
 
--- Forgets every picture (a test's fresh start).
 function M.forget()
 	PICTURES:set({})
 	running = 0

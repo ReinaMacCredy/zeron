@@ -92,7 +92,6 @@ fun SettingsScreen(
     val latest = remember { whatsNew() }
     SettingsPage("Settings", onBack) {
         item {
-            // Account: a tonal hero card with a shaped monogram.
             Surface(
                 shape = RoundedCornerShape(32.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -113,8 +112,6 @@ fun SettingsScreen(
                 }
             }
         }
-        // Agents and where they run, as the desktop groups them: Providers,
-        // then Cloud and Billing when this account is offered Cloud.
         section("Agents")
         item {
             val cloud = model.cloud
@@ -197,7 +194,6 @@ fun SettingsScreen(
             }
         }
         item {
-            // Voice: once any registered host can run it (iOS More → Voice).
             if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
                 val style by model.voice.selectedStyle.collectAsState()
                 Column {

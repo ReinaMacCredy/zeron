@@ -101,13 +101,6 @@ with its task id first, so the person sees this chat waiting rather than finishe
 you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
 with tool search first.";
 
-/// Locate the device's installed Claude Code CLI: our own PATH, then the
-/// login-shell PATH snapshot (the user's shell init shapes PATH in ways a
-/// GUI/service launch never sees — see [`crate::shell_env`]), then known
-/// install locations as a last resort. The `CLAUDE_CODE_EXECUTABLE` override
-/// is applied by [`ClaudeHarness::resolve_executable`], so availability and
-/// launches agree on one resolution order. Resolved per call — cheap after
-/// the snapshot is cached.
 fn resolve_claude_executable() -> Option<PathBuf> {
     let mut extra = Vec::new();
     if let Some(home) = crate::executable::home_dir() {
@@ -120,10 +113,6 @@ fn resolve_claude_executable() -> Option<PathBuf> {
     Some(native_beside_npm_shim(&found).unwrap_or(found))
 }
 
-/// npm installs Claude Code on Windows as a `claude.cmd` shim, and current
-/// packages carry the native CLI beside it. Launched directly, it skips a
-/// `cmd.exe` → node hop that mangles arguments (our JSON `--settings` and
-/// `--mcp-config` values) and outlives a killed parent.
 fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
     let ext = shim.extension()?.to_str()?;
     if !(ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")) {
@@ -139,8 +128,6 @@ fn native_beside_npm_shim(shim: &std::path::Path) -> Option<PathBuf> {
     native.is_file().then_some(native)
 }
 
-/// Claude's config root for a run: the run's own `CLAUDE_CONFIG_DIR` or
-/// `HOME` when its environment sets one, else ours.
 fn config_root(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
     if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
@@ -175,20 +162,12 @@ fn managed_mcp_config() -> bool {
     std::path::Path::new(path).is_file()
 }
 
-/// The CLI's answer to `--resume` with a session it has no conversation
-/// for (it exits right after).
 fn no_conversation(text: &str) -> bool {
     text.contains("No conversation found")
 }
 
-/// The first Claude CLI live-verified to report every background task it
-/// holds with `background_tasks_changed` (agents and shells:
-/// `background.rs`, 2.1.312; held an idle stop off in the measurement rig
-/// on 2.1.322).
 const REPORTS_BACKGROUND_SINCE: semver::Version = semver::Version::new(2, 1, 312);
 
-/// Whether a CLI of `version` reports its background work: an unknown
-/// version is treated as not.
 fn reports_background(version: Option<&semver::Version>) -> bool {
     version.is_some_and(|version| *version >= REPORTS_BACKGROUND_SINCE)
 }
@@ -260,8 +239,6 @@ fn mcp_servers_config_arg(
     mcp_servers_config(mcp, extras).map(|(config, _)| config)
 }
 
-/// `config` in an owner-only file of its own (`0600`, in a `0700` directory
-/// removed when the returned guard drops): `--mcp-config` takes a path.
 fn private_mcp_config(config: &str) -> std::io::Result<(crate::scratch::ScratchDir, PathBuf)> {
     use std::io::Write as _;
     let dir = crate::scratch::ScratchDir::new("claude-mcp")?;
@@ -278,22 +255,12 @@ fn private_mcp_config(config: &str) -> std::io::Result<(crate::scratch::ScratchD
     Ok((dir, path))
 }
 
-/// What [`mcp_config_args`] decided.
 struct McpConfigArgs {
-    /// `--mcp-config <path or JSON>`, or nothing.
     args: Vec<std::ffi::OsString>,
-    /// The private file's directory, kept until the run ends.
     dir: Option<crate::scratch::ScratchDir>,
-    /// Zeron's own server was configured but left out (see below).
     zeron_left_out: bool,
 }
 
-/// The `--mcp-config` arguments for Zeron's own server and the plugins'
-/// native ones. A config carrying a credential (a run's MCP token) goes in
-/// an owner-only file made by `write`, never inline: the command line is
-/// visible to every local user in `ps`. Should that file not be made, the
-/// run fails closed: the servers carrying a credential are left out (with a
-/// warning) and the chat goes on without their tools.
 fn mcp_config_args(
     mcp: Option<&zeron_proto::McpServer>,
     extras: &[zeron_proto::McpServer],
@@ -339,8 +306,6 @@ fn mcp_config_args(
     out
 }
 
-/// The `--model` value: the 1M context window is selected via a model-id
-/// suffix (`sonnet[1m]`), exactly how the CLI itself does it.
 fn model_arg(request: &RunRequest) -> Option<String> {
     let model = request.model.as_ref()?;
     let one_m = request
@@ -441,8 +406,6 @@ fn access_permission_mode(request: &RunRequest) -> &'static str {
     }
 }
 
-/// The `--permission-mode` a run launches (or is switched) with: plan mode
-/// over its access mode.
 fn permission_mode(request: &RunRequest) -> &'static str {
     if request.plan {
         "plan"
@@ -451,23 +414,18 @@ fn permission_mode(request: &RunRequest) -> &'static str {
     }
 }
 
-/// How much a CLI permission mode holds back on its own, least first.
 fn strictness(mode: &str) -> u8 {
     match mode {
         "bypassPermissions" => 0,
         "auto" => 1,
         "acceptEdits" => 2,
         "default" => 3,
-        _ => 4, // plan
+        _ => 4,
     }
 }
 
-/// Claude's file-changing tools: auto-accept edits allows these unasked.
 const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
-/// What a `can_use_tool` request has to ask the person before it is
-/// allowed, in `access`; `None` allows it now. `ExitPlanMode` (the plan is
-/// ready) asks whether to start implementing it.
 fn approval_question(
     tool: &str,
     display_name: Option<&str>,
@@ -511,16 +469,12 @@ fn approval_question(
     })
 }
 
-/// What a refused approval tells the agent.
 const APPROVAL_DENIED: &str = "The user did not allow this.";
 
-/// The Claude Code harness. Construct with [`ClaudeHarness::new`]; tests point
-/// it at a fake CLI with [`ClaudeHarness::with_executable`].
 pub struct ClaudeHarness {
     launch: crate::LaunchOverrides,
     /// Grace between the interrupt control request and SIGTERM.
     interrupt_grace: Duration,
-    /// Grace between SIGTERM and SIGKILL.
     kill_grace: Duration,
     /// Command discovery cache: only a successful probe is cached, so a
     /// broken CLI retries on the next picker open (ACP-harness parity).
@@ -547,7 +501,6 @@ impl ClaudeHarness {
         Self::default()
     }
 
-    /// Use a fixed CLI binary instead of PATH/known-location resolution.
     pub fn with_executable(mut self, path: impl Into<PathBuf>) -> Self {
         self.launch.executable = Some(path.into());
         self
@@ -623,16 +576,12 @@ impl ClaudeHarness {
             "stream-json",
             "--output-format",
             "stream-json",
-            // Required by the CLI alongside `-p --output-format stream-json`.
             "--verbose",
             "--include-partial-messages",
             // Newer Claude models emit no readable thinking text unless a
             // summary is asked for (raw reasoning stays provider-private).
             "--thinking-display",
             "summarized",
-            // Route permission prompts to the stdio control channel so
-            // `can_use_tool` (and AskUserQuestion in particular) reaches us.
-            // Undocumented flag; validated live against 2.1.228.
             "--permission-prompt-tool",
             "stdio",
             // Echo each prompt back with its transcript uuid — the anchor a
@@ -727,8 +676,6 @@ impl ClaudeHarness {
         }
     }
 
-    /// Share the complete initialize response between model and command discovery.
-    /// No user message is written; the short-lived child is retired after initialize.
     async fn initialize(&self) -> Result<Value, HarnessError> {
         self.initialize
             .get(
@@ -772,12 +719,7 @@ impl ClaudeHarness {
             "stream-json",
             "--output-format",
             "stream-json",
-            // Mandatory with --print + stream-json output; without it the
-            // CLI exits immediately with a usage error.
             "--verbose",
-            // Discovery runs on every catalog refresh and workspace open:
-            // the user's SessionStart hooks must not fire for it. MCP
-            // servers stay — their prompts are commands too.
             "--settings",
             r#"{"disableAllHooks":true}"#,
         ]);
@@ -810,9 +752,6 @@ impl ClaudeHarness {
                 "request_id": PROBE_ID,
                 "request": { "subtype": subtype },
             });
-            // A CLI that fails on startup may exit before reading: the write
-            // then fails (EPIPE), and that is the same exit before answering
-            // — read on to its stdout's end and report its status and stderr.
             let sent = match stdin.write_all(format!("{request}\n").as_bytes()).await {
                 Ok(()) => stdin.flush().await,
                 Err(error) => Err(error),
@@ -852,7 +791,6 @@ impl ClaudeHarness {
         let result = match result {
             Ok(Ok(Some(response))) => Ok(response),
             Ok(Ok(None)) => {
-                // Exited before answering: why is in its status and stderr.
                 let status = tokio::time::timeout(Duration::from_millis(200), child.wait())
                     .await
                     .ok()
@@ -864,17 +802,11 @@ impl ClaudeHarness {
                 )))
             }
             Ok(Err(error)) => Err(error),
-            // A CLI stuck on its own startup (an auth prompt, a broken
-            // config) usually says so on stderr.
             Err(_) => Err(HarnessError::Protocol(probe_timeout_message(
                 subtype,
                 stderr_tail.snapshot(),
             ))),
         };
-        // A probe starts right when an expired login gets refreshed, and
-        // answers before that refresh is saved: retire it in the background
-        // once no refresh is in flight, stdin still open (EOF would make the
-        // CLI exit after waiting only 2s for the save — see `refresh_lock`).
         let kill_grace = self.kill_grace;
         let lock_dir = self.lock_dir();
         tokio::spawn(async move {
@@ -886,8 +818,6 @@ impl ClaudeHarness {
     }
 }
 
-/// How long the discovery probe waits: a cold start on Windows or behind
-/// Bedrock can take well over 10s.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// The discovery probe's timeout, with what the CLI printed (redacted).
@@ -946,21 +876,10 @@ impl Harness for ClaudeHarness {
     fn id(&self) -> HarnessId {
         HarnessId::ClaudeCode
     }
-    /// Live-verified 2.1.319: a new turn 0.1 s after a background task ends.
     fn wakes_on_background(&self) -> bool {
         true
     }
-    /// `--resume` brings the session back whole (live-verified 2.1.322
-    /// against a replay server: the resumed request carries every earlier
-    /// turn), and teardown never signals mid login refresh
-    /// ([`refresh_lock::settle`]). Only for a CLI known to report its
-    /// background work (`background_tasks_changed`,
-    /// [`REPORTS_BACKGROUND_SINCE`]): the host's other guard against
-    /// stopping one mid-work. Blocking: may ask the CLI its version once.
-    /// Launched without `--strict-mcp-config`, the CLI also starts the
-    /// servers of the user's own MCP scopes ([`mcp_config`]).
     fn configured_mcp_servers(&self, request: &RunRequest) -> Vec<crate::process::KnownServer> {
-        // With only Zeron's servers, the user's configured ones never start.
         if request.zeron_mcp_only {
             return Vec::new();
         }
@@ -997,15 +916,11 @@ impl Harness for ClaudeHarness {
         ]
     }
     fn installed(&self) -> bool {
-        // The launch resolver, not bare discovery: a valid CLAUDE_CODE_EXECUTABLE
-        // (or a test `executable`) must report installed, and an invalid one
-        // must not — availability and launches share one resolution.
         self.resolve_executable().is_ok()
     }
     fn executable_path(&self) -> Option<PathBuf> {
         self.resolve_executable().ok()
     }
-    /// Done is the CLI's own terminal frame, for wake turns too.
     fn deterministic_turn_end(&self) -> bool {
         true
     }
@@ -1071,7 +986,6 @@ impl Harness for ClaudeHarness {
     fn access_modes(&self) -> &[AccessMode] {
         &AccessMode::ALL
     }
-    /// The CLI's own plan mode; approving `ExitPlanMode` ends it.
     fn supports_plan(&self) -> bool {
         true
     }
@@ -1079,12 +993,10 @@ impl Harness for ClaudeHarness {
         true
     }
 
-    /// Credential and executable identity scopes both initialize and catalog caches.
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
         crate::model_context::context(self.id(), &self.resolve_executable()?, &[], &self.launch)
             .map(Some)
     }
-    /// Without the curated rows the installed Claude Code is too old for.
     fn fallback_models(&self) -> Vec<Model> {
         let cli = self.model_context().ok().flatten().and_then(|c| c.binary_version);
         catalog::fallback_models(&self.config_dir(), cli.as_deref())
@@ -1119,11 +1031,6 @@ impl Harness for ClaudeHarness {
         }
     }
 
-    /// Slash commands from the CLI's `initialize` control-request handshake —
-    /// the same channel the Claude Agent SDK's `query()` opens. The response
-    /// carries every command with description + argument hint and involves no
-    /// model turn (verified live, 2.1.228: the control_response is the first
-    /// stdout line, well before any API traffic). Cached on success.
     async fn skills(
         &self,
         cwd: &std::path::Path,
@@ -1133,15 +1040,11 @@ impl Harness for ClaudeHarness {
             self.workspace_commands
                 .get(cwd, self.discover_commands(Some(cwd)))
         )?;
-        // The native advertised catalog controls availability (including plugin
-        // enablement and skillOverrides). Shared Agent Skills can use file delivery.
         Ok(Some(
             skills
                 .into_iter()
                 .filter_map(|mut skill| {
                     if crate::skills::is_shared_skill(&skill.path) {
-                        // Shared files are not Claude command definitions. A
-                        // same-named built-in must not replace their identity.
                         Some(skill)
                     } else if zeron_proto::invocation::valid_skill_command_name(&skill.name)
                         && commands.iter().any(|command| command.name == skill.name)
@@ -1295,12 +1198,6 @@ impl ClaudeHarness {
             stdin.line(wire::initialize_request_line("zeron_initialize"));
         }
 
-        // The initial prompt as the first stdin user line (streaming-input
-        // mode). Ultrathink rides every user message — steers included.
-        // Staged image attachments are inlined as base64 image content blocks
-        // ahead of the text (verified against the real CLI); their path refs
-        // also ride the prompt text, so a skipped/unreadable file degrades to
-        // the old-app behavior (the agent opens the path with its Read tool).
         let images = load_image_blocks(&request.attachments).await;
         let skills = if title_only {
             Vec::new()
@@ -1354,8 +1251,6 @@ impl ClaudeHarness {
     }
 }
 
-/// Forward a child's stderr to the debug log and the crash-message tail,
-/// and say when it closed: an exit's last lines land just after stdout's.
 async fn read_stderr(stderr: impl tokio::io::AsyncRead + Unpin, tail: crate::StderrTail) {
     let mut lines = crate::lossy_lines::lossy_lines(stderr);
     while let Ok(Some(line)) = lines.next_line().await {
@@ -1616,9 +1511,6 @@ struct Runtime {
     mcp_config: Option<crate::scratch::ScratchDir>,
 }
 
-/// The run's stdin, through its writer task. Until the CLI reports its
-/// session, a resuming run keeps a copy of everything it wrote: when the
-/// session cannot be restored, the fresh process is told the same things.
 struct Stdin {
     tx: mpsc::UnboundedSender<StdinMsg>,
     replay: Option<Vec<StdinMsg>>,
@@ -1634,7 +1526,6 @@ impl Stdin {
         }
     }
 
-    /// False once the writer is gone (the child died).
     fn send(&mut self, msg: StdinMsg) -> bool {
         if let Some(replay) = &mut self.replay {
             replay.push(msg.clone());
@@ -1646,10 +1537,6 @@ impl Stdin {
         self.send(StdinMsg::Line(line))
     }
 
-    /// Before the CLI's teardown: Windows' gives it its grace to exit on
-    /// stdin EOF, which the writer holds off while any sender (a pending
-    /// permission answer's) is alive. Unix teardown signals instead; its
-    /// order is unchanged.
     fn close_for_teardown(&self) {
         #[cfg(windows)]
         let _ = self.tx.send(StdinMsg::Close);
@@ -1659,18 +1546,11 @@ impl Stdin {
 #[derive(Clone)]
 enum StdinMsg {
     Line(String),
-    /// Close stdin (end of steering input): the CLI finishes the current turn
-    /// and exits, which ends the run stream at stdout EOF.
     Close,
 }
 
-/// Anthropic's API caps inline images at 5MB of raw bytes; larger files stay
-/// path refs only.
 const MAX_INLINE_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Media type for an inline image block — extension first, magic bytes as the
-/// fallback (pasted screenshots may carry odd names). Only the API-supported
-/// inline types map; anything else (svg/bmp/tiff/…) returns `None`.
 fn image_media_type(path: &std::path::Path, bytes: &[u8]) -> Option<&'static str> {
     let by_ext = match path
         .extension()
@@ -1707,9 +1587,6 @@ fn image_media_type(path: &std::path::Path, bytes: &[u8]) -> Option<&'static str
     })
 }
 
-/// Load `RunRequest::attachments` into inline image blocks, best-effort: an
-/// unreadable, oversized, or unsupported file is skipped — its path ref still
-/// rides the prompt text — never fatal to the run.
 async fn load_image_blocks(paths: &[String]) -> Vec<wire::ImageBlock> {
     use base64::Engine as _;
     let mut blocks = Vec::new();
@@ -1744,9 +1621,6 @@ async fn load_image_blocks(paths: &[String]) -> Vec<wire::ImageBlock> {
     blocks
 }
 
-/// Owns the child's stdin; a write failure (EPIPE after the child died) is
-/// tolerated and logged. EOF makes the CLI exit, so it waits out a login
-/// refresh in flight first (see [`refresh_lock`]).
 async fn stdin_writer(
     mut stdin: ChildStdin,
     mut rx: mpsc::UnboundedReceiver<StdinMsg>,
@@ -1783,29 +1657,21 @@ struct Session {
     launched: RunRequest,
     child: Child,
     stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
-    /// The uuid the opening prompt was written with.
     first_command: String,
     clear_goal_first: bool,
     stdin: Stdin,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
     controls: RunControls,
-    /// The configuration the process runs with now: its launch request, then
-    /// whatever a steer's `config` applied in place.
     config: RunRequest,
     /// Skill names the `$name` rewrite recognizes, for steers too.
     skills: Vec<String>,
     interrupt_grace: Duration,
     kill_grace: Duration,
-    /// Claude's credential dir: no signal lands mid-refresh (see
-    /// [`refresh_lock`]).
     lock_dir: PathBuf,
-    /// Rolling stderr tail for the crash message on an unexpected exit.
     stderr_tail: crate::StderrTail,
     mcp_config: Option<crate::scratch::ScratchDir>,
 }
 
-/// The per-run event loop: one task multiplexing stdout frames, the steering
-/// mailbox, the interrupt token, and consumer liveness.
 async fn run_session(session: Session) {
     let Session {
         normalizer: mut norm,
@@ -1847,77 +1713,36 @@ async fn run_session(session: Session) {
     let mut steering_open = true;
     let mut interrupted = false;
     let mut interrupt_sent = false;
-    // A message of ours (or a background wake) began a turn that has not
-    // reported its end: the CLI dying now leaves it to us to end it.
     let mut turn_open = true;
-    // The CLI re-invokes the model on its own when a background task ends
-    // (live-verified 2.1.319: `task_notification`, the roster drained, a
-    // fresh `init` 0.1 s later, the wake turn's own `result`), so what the
-    // agent waits on can be shown as a wait.
     turn.set_wakes_on_background(true);
-    // A resumed session the CLI turns out to have no conversation for is
-    // relaunched fresh, once (see [`no_conversation`]).
     let mut restore_fallback = launched.resume.is_some();
     let mut relaunch = false;
-    // Our configuration requests the CLI has not answered yet (`set_model`,
-    // `apply_flag_settings`): what each asked for, and when we stop waiting.
     const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
     let mut pending_controls: std::collections::HashMap<
         String,
         (&'static str, Value, tokio::time::Instant),
     > = std::collections::HashMap::new();
-    // A configuration request failed or went unanswered: the live process
-    // may not run what `config` says, so the next change re-sends it all.
     let mut config_unsure = false;
-    // What the CLI last refused, per request kind. Every message carrying
-    // the same configuration asks again; its refusal was already shown, and
-    // is shown again only once the ask changes or has succeeded.
     let mut refused: std::collections::HashMap<&'static str, Value> =
         std::collections::HashMap::new();
-    // The permission mode the CLI last reported (`init`, `status`). It
-    // leaves plan mode on its own when the plan is approved.
     let mut cli_mode: Option<String> = None;
-    // A turn stop in flight (`TurnControl::stop_turn`): its request id, and
-    // once the CLI has answered, how long a turn-ending `result` may still
-    // take. The CLI answers a stop between turns without any result — the
-    // deadline settles that shape so the host never waits on it.
     const STOP_SETTLE: Duration = Duration::from_secs(3);
     let mut stops_sent = 0u64;
     let mut stopping: Option<String> = None;
     let mut stop_settle_at: Option<tokio::time::Instant> = None;
-    // A turn end held for steers when the stop came: that turn's end, sent
-    // as stopped once the stop settles — never before. Released early, the
-    // host started the replacement prompt while the stopped turn could still
-    // report, and that late result settled the replacement.
     let mut stopped_end: Option<AgentEvent> = None;
-    // When the stopped turn's one Done went out, and whether anything has
-    // happened since — a message of ours written, or new output streamed. A
-    // result in that window with neither can only be the stopped turn
-    // reporting late, and is dropped. Anything else is reconciled like any
-    // result (held for unconfirmed messages, settled by their fallback):
-    // dropping on time alone lost a quick replacement's own end.
     let mut stop_done_at: Option<tokio::time::Instant> = None;
     let mut active_since_stop = false;
     let mut commands = Commands::default();
     commands.written(first_command);
-    // A `result` that is a steer boundary rather than the turn's end (see
-    // [`Commands`]). It is superseded — dropped — once the waiting message
-    // starts its own turn, which ends with its own result; it is released
-    // as the turn's end if that message is cancelled before it starts.
     let mut held_done: Option<AgentEvent> = None;
-    // Last stdout activity, for the held result's settle fallback.
     let mut last_frame_at = tokio::time::Instant::now();
     let mut done_after_interrupt = false;
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
-    // The runtime's process tree when its teardown began (see
-    // [`crate::shutdown_agent`]).
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
-    // The typed fork whose transcript is read off disk (see [`fork_tail`]).
     let claude_root = config_root(&launched.env);
     let mut tail: Option<ForkTail> = None;
-    // The session's background shells, for the host's list (see
-    // [`background`]), and the stops asked of them.
     let mut shells = background::BackgroundShells::default();
     let mut task_stops_sent = 0u64;
     let mut first_lines = 0u8;
@@ -1936,9 +1761,6 @@ async fn run_session(session: Session) {
 
     'main: loop {
         if std::mem::take(&mut relaunch) {
-            // The CLI had no conversation for the session and exited
-            // without starting one. Everything written to it goes to a fresh
-            // process; its own init reports the new session id.
             let replay = stdin.replay.take().unwrap_or_default();
             if matches!(child.try_wait(), Ok(None)) {
                 refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
@@ -1994,8 +1816,6 @@ async fn run_session(session: Session) {
                     if line.is_empty() {
                         continue;
                     }
-                    // The CLI is still producing: whatever it is doing is not
-                    // the quiet end a held turn end's fallback waits for.
                     last_frame_at = tokio::time::Instant::now();
                     if first_lines < 16 {
                         first_lines += 1;
@@ -2153,8 +1973,6 @@ async fn run_session(session: Session) {
                         }
                         continue;
                     }
-                    // Every frame: a shell's command, start and output file
-                    // arrive on different ones.
                     let listed = shells.observe(&frame);
                     if listed {
                         turn.set_background_processes(shells.tasks());
@@ -2173,9 +1991,6 @@ async fn run_session(session: Session) {
                                 turn.set_background(system.tasks.as_ref().map_or(0, Vec::len));
                                 turn.set_background_agents(background::agents(system.tasks.as_deref()));
                             }
-                            // The first, or a background wake's: either way a
-                            // turn is running. One starting with no turn of
-                            // ours open is the CLI's own wake.
                             "init" => {
                                 if !turn_open {
                                     turn.note_wake();
@@ -2236,8 +2051,6 @@ async fn run_session(session: Session) {
                             })).await.is_err() { break 'main; }
                         }
                     }
-                    // Every waiting message was cancelled before it started:
-                    // the held result was the turn's real end after all.
                     if matches!(frame, Frame::CommandLifecycle(_))
                         && !commands.waiting()
                         && let Some(done) = held_done.take()
@@ -2247,10 +2060,6 @@ async fn run_session(session: Session) {
                         }
                         turn_open = false;
                     }
-                    // The stopped turn reporting late: a result with nothing
-                    // since the stop's Done. Judged on the frame, before it
-                    // expands — its own Usage is not new activity — and
-                    // dropped whole, usage included.
                     if matches!(frame, Frame::Result(_))
                         && !interrupted
                         && stopping.is_none()
@@ -2322,7 +2131,6 @@ async fn run_session(session: Session) {
                         }
                         if is_done {
                             held_done = None;
-                            // The stopped turn has ended; the runtime lives on.
                             if stopping.take().is_some() {
                                 stopped_end = None;
                                 stop_done_at = Some(tokio::time::Instant::now());
@@ -2346,7 +2154,7 @@ async fn run_session(session: Session) {
                             continue;
                         }
                         if event_tx.send(Ok(ev)).await.is_err() {
-                            break 'main; // consumer gone — reap below
+                            break 'main;
                         }
                         if is_done {
                             turn_open = false;
@@ -2357,8 +2165,6 @@ async fn run_session(session: Session) {
                         }
                     }
                 }
-                // stdout EOF: the CLI exited. An older CLI says it has no
-                // conversation for the session on stderr alone.
                 Ok(None) => {
                     if restore_fallback && !interrupted && !norm.started() {
                         stderr_tail.wait_closed().await;
@@ -2404,7 +2210,6 @@ async fn run_session(session: Session) {
 
             steer = steering.recv(), if steering_open && !interrupted => match steer {
                 Some(msg) => {
-                    // A message of ours now owns whatever result comes next.
                     active_since_stop = true;
                     // A changed configuration applies before the prompt, on
                     // the same stdin the CLI reads in order.
@@ -2460,8 +2265,6 @@ async fn run_session(session: Session) {
                     if !stdin.line(line) { break 'main; }
                 }
                 None => {
-                    // Mailbox closed: end the input so the run can finish
-                    // after the current turn.
                     steering_open = false;
                     stdin.send(StdinMsg::Close);
                 }
@@ -2544,8 +2347,6 @@ async fn run_session(session: Session) {
                 }
             },
 
-            // The CLI answered the stop and no turn ended: it was between
-            // turns. Settle the stop so the host sees the turn over.
             _ = tokio::time::sleep_until(stop_settle_at.unwrap_or_else(tokio::time::Instant::now)),
                 if stop_settle_at.is_some() => {
                 stop_settle_at = None;
@@ -2556,8 +2357,6 @@ async fn run_session(session: Session) {
                         error: None,
                         session_id: norm.session_id.clone(),
                     });
-                    // No result came to settle a typed fork: it ends here,
-                    // with the turn, or its chip runs on in the parked run.
                     for ev in norm.settle_typed_fork(DoneStatus::Interrupted) {
                         if event_tx.send(Ok(ev)).await.is_err() {
                             break 'main;
@@ -2575,16 +2374,11 @@ async fn run_session(session: Session) {
             _ = interrupt.cancelled(), if !interrupt_sent => {
                 interrupt_sent = true;
                 interrupted = true;
-                // The runtime is going: so is everything it started.
                 #[cfg(unix)]
                 if let Some(pid) = child.id() {
                     torn_down = crate::process::descendants(pid).await;
                 }
                 stdin.line(wire::interrupt_request_line("int_1"));
-                // Escalate if the CLI doesn't wind down within the grace
-                // periods: SIGTERM (kills bash trees, runs SessionEnd hooks),
-                // then SIGKILL — neither while a login refresh is being
-                // saved. Aborted once the child is reaped.
                 if let Some(pid) = crate::process::signal_target(&child) {
                     let lock_dir = lock_dir.clone();
                     escalation = Some(tokio::spawn(async move {
@@ -2601,7 +2395,6 @@ async fn run_session(session: Session) {
             _ = tokio::time::sleep_until(
                 last_frame_at + commands.held_settle().unwrap_or_default()
             ), if held_done.is_some() && commands.held_settle().is_some() => {
-                // The steers were absorbed into the turn that just ended.
                 commands.cancel_waiting();
                 while pending_steers.pop_front().is_some() {
                     let (prev, next) = norm.rotate_for_steer();
@@ -2616,8 +2409,6 @@ async fn run_session(session: Session) {
                 turn_open = false;
             },
 
-            // A configuration request the CLI never answered: assume the
-            // worst, so the next change re-sends everything.
             _ = tokio::time::sleep_until(control_deadline.unwrap_or_else(tokio::time::Instant::now)),
                 if control_deadline.is_some() => {
                 let now = tokio::time::Instant::now();
@@ -2645,8 +2436,6 @@ async fn run_session(session: Session) {
         done_after_interrupt |= interrupted && goal_read_held;
     }
 
-    // Terminal bookkeeping: never end the stream without a Done unless the
-    // consumer already hung up.
     if !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
             let _ = event_tx
@@ -2658,10 +2447,6 @@ async fn run_session(session: Session) {
                 }))
                 .await;
         } else if !interrupted && turn_open {
-            // The CLI died mid-turn — the first or any later one. Its
-            // tools and MCP servers are traced while it can still be; its
-            // exit status and last stderr lines land just after stdout
-            // closes, and say why.
             #[cfg(unix)]
             if let Some(pid) = child.id() {
                 for pid in crate::process::descendants(pid).await {
@@ -2690,9 +2475,6 @@ async fn run_session(session: Session) {
         }
     }
 
-    // Its whole process group goes with it, and whatever was traced
-    // before — on every exit path, not only an interrupt; never while a
-    // login refresh is being saved.
     if matches!(child.try_wait(), Ok(None)) {
         refresh_lock::settle(&lock_dir, refresh_lock::SETTLE_MAX).await;
     }
@@ -2733,30 +2515,19 @@ fn commands_waiting(
 /// marked the steered turn done mid-way through any long tool call.
 #[derive(Default)]
 struct Commands {
-    /// Uuid → how far it got. Ended commands are dropped.
     open: std::collections::HashMap<String, CommandState>,
-    /// The CLI reports `command_lifecycle`. Older CLIs never do: their only
-    /// confirmation is the replay, and the settle fallback covers the rest.
     reported: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CommandState {
-    /// On stdin; the CLI has not acknowledged it yet.
     Written,
-    /// The CLI read it and will start or cancel it.
     Queued,
-    /// A turn took it up.
     Started,
 }
 
 impl Commands {
-    /// Without lifecycle reports, how long a held result waits in silence
-    /// for the replay that supersedes it.
     const UNREPORTED_SETTLE: Duration = Duration::from_secs(5);
-    /// A lifecycle-reporting CLI acknowledges a message as soon as it reads
-    /// it. A hold resting only on unacknowledged messages is a safety net
-    /// against a message the CLI never reports, not a timing guess.
     const UNACKNOWLEDGED_SETTLE: Duration = Duration::from_secs(30);
 
     fn written(&mut self, id: String) {
@@ -2767,8 +2538,6 @@ impl Commands {
         matches!(state, "completed" | "cancelled" | "canceled" | "failed")
     }
 
-    /// Apply one `command_lifecycle` frame. True when a turn took the
-    /// command up (`started`).
     fn lifecycle(&mut self, id: &str, state: &str) -> bool {
         self.reported = true;
         if Self::is_terminal(state) {
@@ -2788,23 +2557,18 @@ impl Commands {
         next == CommandState::Started
     }
 
-    /// A message is written or queued but no turn has taken it up.
     fn waiting(&self) -> bool {
         self.open.values().any(|s| *s != CommandState::Started)
     }
 
-    /// A stop's `cancel_queued` drops every message not yet taken up.
     fn cancel_waiting(&mut self) {
         self.open.retain(|_, s| *s == CommandState::Started);
     }
 
-    /// The quiet time after which a held result is released as the turn's
-    /// end; `None` = only the CLI's own lifecycle settles it.
     fn held_settle(&self) -> Option<Duration> {
         if !self.reported {
             Some(Self::UNREPORTED_SETTLE)
         } else if self.open.values().any(|s| *s == CommandState::Queued) {
-            // A queued message always starts or is cancelled.
             None
         } else {
             Some(Self::UNACKNOWLEDGED_SETTLE)
@@ -2861,8 +2625,6 @@ fn handle_control_request(
     }
     if req.request.tool_name != "AskUserQuestion" {
         let body = req.request;
-        // Approving the plan leaves plan mode for the run's access mode,
-        // not the CLI's `default`.
         let allow = {
             let after_plan = access_permission_mode(config);
             let exit_plan = body.tool_name == "ExitPlanMode";
@@ -2893,7 +2655,6 @@ fn handle_control_request(
         let answers = (request_input)(vec![question.clone()]);
         let stdin_tx = stdin_tx.clone();
         tokio::spawn(async move {
-            // A dropped sender or no answer is a refusal, like a no.
             let answers = answers.await.unwrap_or_default();
             let response = if approval::approved(&question, &answers) {
                 allow(body.input)
@@ -2915,17 +2676,6 @@ fn handle_control_request(
         let request_id = req.request_id;
         let input = req.request.input;
         let questions = parse_questions(&input);
-        // The engine's input bridge is the SOLE emitter of
-        // `InputRequested`/`InputResolved`: it mints the request id, parks the
-        // resolver for `respond_input`, and surfaces both events. Emitting our
-        // own copy here (keyed by Claude's control-request id) folded a SECOND
-        // input part into the doc whose id no resolver knew — the QuestionPanel
-        // answered that unanswerable twin and the run never resumed.
-        //
-        // No answers — the person closed the questions, or a dropped sender
-        // (caller went away) — is a decline: deny the tool so the agent reads
-        // that it went unanswered, rather than an empty pick, and is
-        // unblocked rather than wedged.
         let answers = (request_input)(questions.clone()).await.unwrap_or_default();
         let response = if answers.is_empty() {
             serde_json::json!({ "behavior": "deny", "message": QUESTIONS_DISMISSED })
@@ -2937,7 +2687,6 @@ fn handle_control_request(
     });
 }
 
-/// What a declined `AskUserQuestion` tells the agent.
 const QUESTIONS_DISMISSED: &str = "The user dismissed the questions without answering.";
 
 /// Parse Claude's `AskUserQuestion` tool input into [`UserInputQuestion`]s
@@ -2975,8 +2724,6 @@ fn parse_questions(input: &Value) -> Vec<UserInputQuestion> {
         .collect()
 }
 
-/// Merge the user's answers back into the tool input, keyed by question text
-/// (single-select ⇒ a string, multi-select ⇒ an array), as the tool expects.
 fn updated_input_with_answers(
     input: &Value,
     questions: &[UserInputQuestion],
@@ -3659,12 +3406,9 @@ mod tests {
         }];
         let updated = updated_input_with_answers(&input, &qs, &answers);
         assert_eq!(updated["answers"]["Pick one"], json!("B"));
-        // Original input is preserved alongside the answers.
         assert!(updated["questions"].is_array());
     }
 
-    /// The CLI's own Haiku session-title request is skipped on chat runs and
-    /// titling runs alike: Zeron titles chats itself.
     #[test]
     fn runs_turn_off_the_clis_own_session_titles() {
         let request = access_tests::request(zeron_proto::AccessMode::FullAccess, false);
@@ -3686,9 +3430,6 @@ mod tests {
         }
     }
 
-    /// "Only Zeron's MCP servers": the CLI is told to load `--mcp-config`'s
-    /// servers alone and claude.ai's connectors stay off; otherwise neither,
-    /// and a warm process launched the other way isn't taken.
     #[test]
     fn zeron_mcp_only_launches_strict_without_connectors() {
         let request = |only: bool| RunRequest {
@@ -4046,7 +3787,6 @@ mod resolution_tests {
         let dir = tempfile::tempdir().unwrap();
         let shim = dir.path().join("claude.cmd");
         std::fs::write(&shim, b"@echo off").unwrap();
-        // An older package without the native binary: keep the shim.
         assert_eq!(native_beside_npm_shim(&shim), None);
         let bin = dir
             .path()
@@ -4054,7 +3794,6 @@ mod resolution_tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("claude.exe"), b"MZ").unwrap();
         assert_eq!(native_beside_npm_shim(&shim), Some(bin.join("claude.exe")));
-        // Only shims are redirected.
         assert_eq!(native_beside_npm_shim(&dir.path().join("claude.exe")), None);
         assert_eq!(native_beside_npm_shim(&dir.path().join("claude")), None);
     }
@@ -4088,8 +3827,6 @@ mod resolution_tests {
         );
     }
 
-    /// Stopped while idle only where the CLI is known to report its
-    /// background work; an unknown version isn't.
     #[test]
     fn idle_stops_need_a_cli_that_reports_its_background_work() {
         let v = |text: &str| semver::Version::parse(text).unwrap();

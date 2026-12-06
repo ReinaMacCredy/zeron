@@ -1,4 +1,3 @@
-//! Real PTY → engine projection → registry → sidebar derivation and MCP.
 #![cfg(unix)]
 
 use std::sync::Arc;
@@ -41,8 +40,6 @@ async fn state(
 }
 
 fn emit(core: &EngineCore, id: &str, body: &str) {
-    // Shell input contains printable escapes, so command echo cannot itself
-    // impersonate an OSC report before printf actually runs.
     core.terminals
         .write_bytes(id, format!("printf '\\033]7501;{body}\\007'\r").as_bytes())
         .unwrap();
@@ -136,8 +133,6 @@ async fn feature_detection_is_answered_by_the_pty_owner_without_a_terminal_emula
     core.terminals.write_bytes(&terminal.id, format!(
         "stty -echo -icanon min 1 time 0; printf '\\033]7501;?\\007'; reply=$(dd bs=1 count={} 2>/dev/null); case \"$reply\" in *states=idle,working,done,blocked,error*) printf '\\nFEATURE_OK\\n';; esac; exit\r", reply.len()
     ).as_bytes()).unwrap();
-    // This subscribes only to raw output; no terminal emulator is present to
-    // implement detection on the engine's behalf.
     let mut output = core.terminals.subscribe(&terminal.id, None).unwrap();
     let captured = tokio::time::timeout(Duration::from_secs(10), async {
         let mut bytes = Vec::new();

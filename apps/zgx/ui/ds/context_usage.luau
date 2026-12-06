@@ -73,8 +73,6 @@ function M.fraction(u: Usage?): number?
 	return nil
 end
 
--- Used of the window and what is left; or what is known of it (tokens
--- with no window, a window with nothing counted yet, nothing at all).
 function M.lines(u: Usage?): (string, string?)
 	local tokens = if u then u.tokens else nil
 	local window = if u then u.window else nil
@@ -123,8 +121,6 @@ function M.Ring(props: { fraction: () -> number, ink: ((f: number) -> string)?, 
 	}
 end
 
--- A plan's usage, as Zeron's account ring reads it: the accent, so it reads
--- apart from the context ring; amber from four fifths, red from 95%.
 function M.usage_ink(f: number): string
 	return if f >= 0.95 then "$danger" elseif f >= 0.8 then "$warning" else "$accent"
 end

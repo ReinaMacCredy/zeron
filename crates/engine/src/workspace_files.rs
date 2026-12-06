@@ -57,13 +57,9 @@ pub struct WorkspaceFiles {
     inner: Arc<WorkspaceFilesInner>,
 }
 
-/// A Cloud session machine's checkout: the folder its session chat's
-/// project (made on another device) is cloned into
-/// ([`crate::runner::session`]).
 #[derive(Debug, Clone)]
 pub struct CloudCheckout {
     pub path: PathBuf,
-    /// The chat the machine was started for; its side chats share it.
     pub chat_id: String,
 }
 
@@ -71,8 +67,6 @@ struct WorkspaceFilesInner {
     repos: Repos,
     workspace: WorkspaceHost,
     device_id: String,
-    /// On a Cloud session machine, its checkout of the session's repository:
-    /// where a chat whose project was made on another device works.
     cloud_checkout: Option<CloudCheckout>,
     mutation_gates: Mutex<HashMap<String, Weak<tokio::sync::RwLock<()>>>>,
     write_locks: Mutex<HashMap<WorkspaceFileKey, Weak<tokio::sync::Mutex<()>>>>,
@@ -89,7 +83,6 @@ struct WorkspaceFileKey {
 struct CheckoutWatch {
     checkout_id: String,
     root: PathBuf,
-    // Serializes publication with subscription baselines, including lag recovery.
     sequence: Mutex<u64>,
     subscribers: AtomicUsize,
     changes_tx: broadcast::Sender<WorkspaceFileChanges>,
@@ -204,9 +197,6 @@ impl WorkspaceRelativePath {
         Ok(Self(parsed.to_path_buf()))
     }
 
-    /// Build a workspace-relative path from an already-resolved filesystem
-    /// path — the strip a canonical absolute path leaves under its base.
-    /// Every component must be a plain name.
     fn from_resolved(path: &Path) -> Result<Self, WorkspaceFilesError> {
         let mut parsed = PathBuf::new();
         let mut count = 0usize;
@@ -271,8 +261,6 @@ impl WorkspaceFiles {
         Self::with_cloud_checkout(repos, workspace, device_id, None)
     }
 
-    /// [`Self::new`] on a Cloud session machine: `cloud_checkout` is its
-    /// checkout of the session's repository.
     pub fn with_cloud_checkout(
         repos: Repos,
         workspace: WorkspaceHost,
@@ -293,10 +281,6 @@ impl WorkspaceFiles {
         }
     }
 
-    /// Where `space`'s files are on this device: its folder, when this
-    /// device made it. A Cloud session machine answers from its own checkout
-    /// for its session chat's project — only that one: it sees every
-    /// project, and any other is a folder on another device.
     fn space_root(&self, space: &zeron_proto::Space) -> Option<PathBuf> {
         if space.device_id == self.inner.device_id {
             return Some(PathBuf::from(&space.path));
@@ -358,8 +342,6 @@ impl WorkspaceFiles {
                     ));
                 }
                 let Some(space_id) = chat.space_id else {
-                    // The chat's cwd is the browsing boundary, even when it
-                    // happens to be a subdirectory of a Git checkout.
                     let cwd = PathBuf::from(
                         crate::repos::resolve_chat_cwd(
                             chat.cwd.as_deref().unwrap_or("~"),
@@ -445,9 +427,6 @@ impl WorkspaceFiles {
             }
         };
 
-        // Spaces also support plain folders. Git checkouts use their canonical
-        // git-dir identity; plain roots get a device-scoped stable key so the
-        // existing SearchFiles behavior and shared watcher semantics remain intact.
         match identity {
             Ok(identity) => Ok(ResolvedWorkspace {
                 checkout_id: identity.id,
@@ -719,7 +698,6 @@ impl WorkspaceFiles {
         Ok(subscription)
     }
 
-    /// Cancel all service-owned work. This operation is idempotent.
     pub async fn shutdown(&self) {
         self.inner.cancel.cancel();
         let watches: Vec<_> = {
@@ -1072,8 +1050,6 @@ fn normalize_watch_events(
                 old_path: None,
             };
             match changes.get(&path) {
-                // A file removed and recreated inside one debounce window exists
-                // again. Preserve the final state so open documents can recover.
                 Some(existing)
                     if existing.kind == WorkspaceFileChangeKind::Removed
                         && kind == WorkspaceFileChangeKind::Created =>
@@ -1320,8 +1296,6 @@ fn filtered_directory_paths(root: &Path, target: &Path) -> HashSet<String> {
         .collect()
 }
 
-/// `SearchWorkspaceFiles` against an already-resolved root, for
-/// `examples/workspace_search_bench.rs`.
 #[doc(hidden)]
 pub fn bench_search_root(
     search: &WorkspaceSearch,
@@ -1340,9 +1314,6 @@ pub fn bench_search_root(
     )
 }
 
-/// Names come from the workspace search index (fff), which skips ignored
-/// files. "Show ignored" has no index, so it walks the folder directly with a
-/// plain substring match — see [`search_including_ignored`].
 fn search_workspace_blocking(
     search: &WorkspaceSearch,
     root: &Path,
@@ -1376,8 +1347,6 @@ fn search_workspace_blocking(
         .filter(|found| {
             !is_internal_temp_wire_path(&found.path)
                 && !contains_git_component(Path::new(&found.path))
-                // A symlink entry itself is listed (the tree shows them);
-                // nothing reached through one is.
                 && !crate::workspace_search::escapes_through_symlink(root, &found.path, true)
         })
         .map(|found| {
@@ -1405,10 +1374,6 @@ fn search_workspace_blocking(
         .collect())
 }
 
-/// Case-insensitive substring match over every entry, ignored ones included.
-/// Names starting with the query rank first, then other name matches, then
-/// path-only matches, shorter paths first; only the best `limit` are kept
-/// while walking.
 fn search_including_ignored(
     root: &Path,
     query: &str,
@@ -1448,7 +1413,6 @@ fn search_including_ignored(
         .follow_links(false)
         .hidden(false)
         .standard_filters(false);
-    // Max-heap on rank: the worst kept match sits on top, ready to go.
     let mut best = std::collections::BinaryHeap::with_capacity(limit + 1);
     for result in builder.build() {
         if cancel.load(Ordering::Relaxed) {
@@ -1539,7 +1503,6 @@ fn search_content_blocking(
             .filter(|found| {
                 !is_internal_temp_wire_path(&found.path)
                     && !contains_git_component(Path::new(&found.path))
-                    // Never preview contents reached through a symlink.
                     && !crate::workspace_search::escapes_through_symlink(root, &found.path, false)
             })
             .map(|found| WorkspaceContentMatch {
@@ -1555,9 +1518,6 @@ fn search_content_blocking(
     })
 }
 
-/// File-name search also takes an empty query, listing the workspace's files
-/// by recency from the index (the palette's default Files list). "Show
-/// ignored" walks the disk with a substring match, so it still needs text.
 fn validate_name_search_query(
     query: &str,
     include_ignored: bool,
@@ -1675,24 +1635,14 @@ fn read_image_blocking(
     })
 }
 
-/// How an absolute request path resolves against the workspace root: the
-/// canonical path inside it reads like the equivalent relative path
-/// (editable), anything else is a read-only host file.
 enum AbsoluteRead {
     Inside(WorkspaceRelativePath),
     Outside {
-        /// The filesystem root the canonical path hangs off — `/` on POSIX —
-        /// so the blocking readers' component walk applies unchanged.
         base: PathBuf,
         relative: WorkspaceRelativePath,
     },
 }
 
-/// Canonicalize an absolute request path and classify it against the
-/// workspace. The wire grammar mirrors the link side's safety envelope: one
-/// leading slash, never `//`, no trailing slash, no `?`, backslashes, NUL or
-/// `.`/`..` segments. A missing path is the same `NotFound` a relative read
-/// reports.
 fn resolve_absolute_read(
     workspace: &ResolvedWorkspace,
     path: &str,
@@ -1732,11 +1682,6 @@ fn resolve_absolute_read(
         .map(|relative| AbsoluteRead::Outside { base, relative })
 }
 
-/// A chat-target read of an absolute path: inside the workspace it reads
-/// exactly like the equivalent relative path (editable, checkout-bound);
-/// outside it is a host file — read-only, no checkout identity — that still
-/// reports Binary, TooLarge, symlink or not-a-regular-file ahead of
-/// `OutsideWorkspace`.
 fn read_absolute_file_blocking(
     workspace: &ResolvedWorkspace,
     path: &str,
@@ -2272,7 +2217,6 @@ pub(crate) fn atomic_replace(source: &Path, target: &Path) -> std::io::Result<()
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: both pointers reference NUL-terminated buffers for the duration of the call.
     let result = unsafe {
         MoveFileExW(
             source.as_ptr(),
@@ -2623,8 +2567,6 @@ mod tests {
         std::fs::write(root.path().join("README.md"), b"").unwrap();
         let root = std::fs::canonicalize(root.path()).unwrap();
 
-        // fff ranks the shallower `configuration.rs` first for "config"; an
-        // exact file name still beats depth.
         let matches =
             search_workspace_blocking(&root, "config.rs", false, 200, &no_cancel()).unwrap();
         assert_eq!(matches[0].path, "src/deep/config.rs");
@@ -2643,11 +2585,8 @@ mod tests {
         let root = std::fs::canonicalize(root.path()).unwrap();
 
         for query in ["", "   ", "\n\t"] {
-            // The index lists files by recency (the palette's default list).
             let listed = search_workspace_blocking(&root, query, false, 200, &no_cancel()).unwrap();
             assert!(listed.len() <= 200);
-            // "Show ignored" walks the disk with a substring match: no text,
-            // no walk.
             let error =
                 search_workspace_blocking(&root, query, true, 200, &no_cancel()).unwrap_err();
             assert!(error.to_string().contains("query must not be empty"));
@@ -2756,7 +2695,6 @@ mod tests {
             limit: None,
             per_file_limit: per_file,
         };
-        // Wait out the initial scan so the result is never `indexing`.
         for _ in 0..200 {
             let result = search_content_blocking(&search, root, &request)?;
             if !result.indexing {
@@ -3029,7 +2967,6 @@ mod tests {
         );
     }
 
-    // Absolute reads take POSIX paths — the only shape a UI sends.
     #[cfg(unix)]
     fn resolved_workspace(root: &Path) -> ResolvedWorkspace {
         ResolvedWorkspace {
@@ -3080,7 +3017,6 @@ mod tests {
         assert_eq!(file.checkout_id, "");
         assert_eq!(file.path, absolute);
 
-        // A stronger existing reason keeps its own classification.
         let binary = outside.path().join("raw.bin");
         std::fs::write(&binary, b"a\0b").unwrap();
         let file = read_absolute_file_blocking(&workspace, &binary.to_string_lossy(), &no_cancel())
@@ -3133,8 +3069,6 @@ mod tests {
                 "{path}"
             );
         }
-        // Writes still parse through the relative grammar: an absolute path
-        // can never reach `write_file`'s host filesystem.
         assert!(WorkspaceRelativePath::file("/tmp/file.md").is_err());
     }
 
@@ -3147,8 +3081,6 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(workspace_dir.path().join("real.md"), b"real\n").unwrap();
         std::fs::write(outside.path().join("out.md"), b"out\n").unwrap();
-        // A link inside the workspace pointing out reads as an outside file;
-        // a link outside pointing in reads as the editable workspace file.
         symlink(
             outside.path().join("out.md"),
             workspace_dir.path().join("escape.md"),
@@ -3215,7 +3147,6 @@ mod tests {
         assert_eq!(chunk.mime_type, "image/png");
         assert!(chunk.done);
         assert_eq!(chunk.size, 12);
-        // The same path inside the root still wants a matching checkout id.
         std::fs::write(workspace_dir.path().join("in.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         let inside = canonical_root.join("in.png").to_string_lossy().into_owned();
         let AbsoluteRead::Inside(relative) = resolve_absolute_read(&workspace, &inside).unwrap()
@@ -3691,9 +3622,6 @@ mod image_tests {
     use super::*;
     use zeron_proto::{ReadWorkspaceImageRequest, WORKSPACE_IMAGE_CHUNK_BYTES, WorkspaceTarget};
 
-    /// A Cloud session machine's chat belongs to it, but its project was
-    /// made on the laptop: files resolve to the machine's own checkout, and
-    /// anywhere else such a chat is still refused.
     #[tokio::test]
     async fn a_cloud_session_chat_browses_its_own_checkout() {
         let dir = tempfile::tempdir().unwrap();
@@ -3724,7 +3652,6 @@ mod image_tests {
             .unwrap();
         host.create_space("laptop-space", "laptop", "/Users/me/other", None, true)
             .unwrap();
-        // Hosted on the session machine, like a chat sent to Cloud.
         host.create_chat_hosted(
             "chat",
             Some("space"),
@@ -3762,7 +3689,6 @@ mod image_tests {
         );
         let resolved = files.resolve_target(&target).await.unwrap();
         assert_eq!(resolved.root, std::fs::canonicalize(&checkout).unwrap());
-        // The files panel's git status asks by project and checkout path.
         let by_space = WorkspaceTarget {
             chat_id: None,
             space_id: Some("space".into()),
@@ -3772,14 +3698,11 @@ mod image_tests {
             files.resolve_target(&by_space).await.unwrap().root,
             resolved.root
         );
-        // A path outside the machine's checkout is still refused.
         let outside = WorkspaceTarget {
             checkout_path: Some(dir.path().to_string_lossy().into_owned()),
             ..by_space
         };
         assert!(files.resolve_target(&outside).await.is_err());
-        // It sees the person's other projects, but they're folders on
-        // their own devices, never its checkout.
         let elsewhere = WorkspaceTarget {
             chat_id: None,
             space_id: Some("laptop-space".into()),

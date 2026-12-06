@@ -16,28 +16,16 @@ export type Props = {
 	-- Each segment's width, if they should all be one (equal, so the thumb's
 	-- travel is even); else each as wide as its label.
 	segment: number?,
-	-- The whole width it's given, shared equally by its segments (a
-	-- dialog's choice across its column). Otherwise the track is exactly as
-	-- wide as its segments, wherever it stands: a column that stretches its
-	-- children never leaves room past the last one, so the thumb sits the
-	-- same inset from every edge of the track.
 	fill: boolean?,
-	-- The track's id (its thumb's: `<id>-thumb`), for what measures them.
 	id: string?,
-	-- What assistive technology calls the group.
 	label: Label?,
 	thumb: any?,
 	glide: TweenOptions?,
 }
 
 local H = 26
--- The track's corner (the thumb's is this less its inset).
 local TRACK_RADIUS = "$radius.md"
 
--- A segment's ink: the chosen one's full; the others quieter, coming up
--- under the pointer. On the segment, so its label takes it (a hover there
--- can restyle it; a colour on the label itself couldn't). Focused from the
--- keys, zgx's control ring, inset.
 local motion = require("@self/motion")
 local control = require("@self/control")
 
@@ -66,7 +54,6 @@ return function(props: Props): Node
 		end
 	end
 	local fixed = props.segment
-	-- The thumb's inset in its track.
 	local PAD = ui.theme.get("zeron.space.hair") :: number
 	local index = ui.computed(function(): number
 		local v = value:get()
@@ -95,7 +82,6 @@ return function(props: Props): Node
 				focusable = true,
 				variants = recipe { chosen = chosen },
 				w = if props.fill then nil else fixed,
-				-- (Filling: equal shares, from nothing, whatever each says.)
 				grow = if props.fill then 1 else nil,
 				basis = if props.fill then 0 else nil,
 				min_w = if props.fill then 0 else nil,
@@ -125,9 +111,6 @@ return function(props: Props): Node
 			}
 		)
 	end
-	-- Each segment's laid out width, where the chosen one starts, and
-	-- whether they have widths yet (the thumb waits for them, so it doesn't
-	-- spring in from nothing as the control opens).
 	local function width(i: number): number
 		return refs[i].width or 0
 	end
@@ -149,8 +132,6 @@ return function(props: Props): Node
 		label = props.label,
 		h = H,
 		shrink = 0,
-		-- Its width: the column's (filling), else its segments' and its
-		-- inset each side, so nothing stretches it past them.
 		w_full = props.fill or nil,
 		w = if props.fill
 			then nil
@@ -165,14 +146,8 @@ return function(props: Props): Node
 				end
 				return sum
 			end,
-		-- The thumb's containing block. It sits in a `ui.show`'s wrapper, so
-		-- without this it places against the nearest `relative` ancestor
-		-- outside (a FilesPane's box), not this track.
 		relative = true,
 		bg = "$zeron.secondary.bg",
-		-- The thumb, under the labels: flat, the selected wash alone (as a
-		-- sidebar's selected row); concentric with the track (its radius less
-		-- the inset).
 		ui.show(
 			measured,
 			ui.div {

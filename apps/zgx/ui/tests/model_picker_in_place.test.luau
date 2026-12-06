@@ -16,7 +16,6 @@ local function node(app: any, kind: string?, label: string): string?
 	return nil
 end
 
--- Where a node sits in the tree (its line), by what its line holds.
 local function line_of(app: any, text: string): number?
 	local n = 0
 	for line in app:tree():gmatch("[^\n]+") do
@@ -46,7 +45,6 @@ test("moving between models keeps the reasoning slider", function()
 	local title = app:tree("#model-picker-title"):match("@(%d+)")
 	expect(groove).never.to_be_nil()
 
-	-- Another model with the same levels, then one with five.
 	app:set_state("test_picker_model", "opus")
 	settle(app)
 	expect(`groove @{node(app, nil, "Reasoning")}`).to_be(`groove @{groove}`)
@@ -61,7 +59,6 @@ test("moving between models keeps the reasoning slider", function()
 	expect(app:state("test_picker_effort")).to_be("xhigh")
 	expect(app:wait('"Extra high"', { timeout_ms = 2000 })).to_be(true)
 
-	-- A model without levels has none; back to one with them, a slider.
 	app:set_state("test_picker_model", "mini")
 	settle(app)
 	expect(line_of(app, '"Reasoning"')).to_be_nil()
@@ -97,13 +94,11 @@ test("a model's options sit under its reasoning, and are picked beside it", func
 	settle(app)
 	expect(options(app).lead).to_be("sol")
 	expect(app:has('role:button "Lead" >> ~"GPT-6 Sol"')).to_be(true)
-	-- Back to its start: no pick.
 	app:click('role:button "Lead"')
 	settle(app)
 	app:click('role:option ~"Fable 5.1"')
 	settle(app)
 	expect(options(app).lead).to_be(nil)
-	-- A model without options has no rows.
 	app:set_state("test_picker_model", "sonnet")
 	settle(app)
 	expect(line_of(app, 'button "Lead"')).to_be_nil()
@@ -148,7 +143,6 @@ test("a model's options are as wide as the menu's rows", function()
 	settle(app)
 	app:click('role:button "Model"')
 	settle(app)
-	-- Where a row is: its left edge and its width.
 	local function across(row: string): string
 		for line in app:tree():gmatch("[^\n]+") do
 			if line:find(row, 1, true) and not line:find(" hidden", 1, true) then
@@ -187,7 +181,6 @@ test("Fusion is picked like any model, its options then under it", function()
 	settle(app)
 	app:click('role:button "Jump to Devin"')
 	settle(app)
-	-- Resting on Fusion opens nothing beside it.
 	app:hover('role:option ~"Fusion"')
 	app:wait("#a-moment-passes", { timeout_ms = 400 })
 	settle(app)
@@ -247,10 +240,8 @@ test("moving between tabs keeps the panel's size, its list changing in place", f
 			expect(app:count('"Reasoning"')).to_be(reasoning)
 		end
 	end
-	-- Its list is the tab's: Claude's models again.
 	expect(app:has('role:option ~"Sonnet"')).to_be(true)
 	expect(app:has('role:option ~"GPT"')).to_be(false)
-	-- A search that finds nothing keeps it too.
 	app:type('role:textbox "Search"', "zz")
 	for _ = 1, 20 do
 		app:frames(1)
@@ -356,17 +347,12 @@ test("while its catalog is on its way, the model holds its shape rather than say
 	app:set_state("chat.catalog", { state = "looking", complete = false, harnesses = {}, models = {} })
 	app:frames(5)
 	expect(app:has('#composer-toolbar >> "Choose…"')).to_be(false)
-	-- All in, and truly none: it may say so.
 	app:set_state("chat.catalog", { state = "ready", complete = true, harnesses = {}, models = {} })
 	app:frames(5)
 	expect(app:has('#composer-toolbar >> "Choose…"')).to_be(true)
 	app:set_state("chat.catalog", catalog)
 end)
 
--- A chat's model its agent's catalog doesn't list (renamed, retired, or a
--- Cloud agent's list not in yet) keeps its agent: the chip names it beside
--- that agent's mark, and the panel opens on that agent's tab, not the first
--- agent's (it opened on Claude's, the chip a bare name).
 test("a model its catalog doesn't list keeps its agent's mark and tab", function()
 	local app = mount("picker_fixture.luau")
 	app:set_state("test_picker_model", "devin/swe-9")

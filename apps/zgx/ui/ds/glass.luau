@@ -94,10 +94,8 @@ end
 
 export type Props = Merge<ContainerProps, { kind: Kind?, [number]: Child }>
 
--- A column of glass.
 function M.Panel(props: Props): Node
 	local kind = props.kind
-	-- (Its props without `kind`, which is the panel's, not the column's.)
 	local p: Props = table.clone(props)
 	p.kind = nil
 	M.style(p, kind)

@@ -1,24 +1,11 @@
-//! Agent-side wire types: harness identity, run requests, streaming events, tool calls.
-
 use serde::{Deserialize, Serialize};
 
-/// The wire prefix of an agent added from the ACP registry: its harness
-/// slug is `acp.<registry id>` (`acp.gemini`), kept apart from the built-in
-/// slugs (the registry also lists agents Zeron drives itself, `cursor`,
-/// `devin`, …) and safe as a directory name on every platform.
 pub const REGISTRY_SLUG_PREFIX: &str = "acp.";
 
-/// An agent added from the ACP registry, by its interned slug
-/// (`acp.<registry id>`). Interned so [`HarnessId`] stays `Copy` and its
-/// slug `&'static`: the set is bounded by what a device has ever added or
-/// been asked about (the registry lists tens of agents), so the leak is too.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RegistryAgent(&'static str);
 
 impl RegistryAgent {
-    /// The agent for a registry id (`gemini`), or `None` for one that isn't
-    /// a registry id (the registry's ids are lowercase letters, digits, `-`,
-    /// `_` and `.`, at most 64 long).
     pub fn new(registry_id: &str) -> Option<Self> {
         let valid = !registry_id.is_empty()
             && registry_id.len() <= 64
@@ -29,17 +16,14 @@ impl RegistryAgent {
         valid.then(|| Self(intern(&format!("{REGISTRY_SLUG_PREFIX}{registry_id}"))))
     }
 
-    /// From a harness slug (`acp.gemini`).
     pub fn from_slug(slug: &str) -> Option<Self> {
         Self::new(slug.strip_prefix(REGISTRY_SLUG_PREFIX)?)
     }
 
-    /// The registry's own id (`gemini`).
     pub fn registry_id(self) -> &'static str {
         &self.0[REGISTRY_SLUG_PREFIX.len()..]
     }
 
-    /// The harness slug (`acp.gemini`).
     pub fn slug(self) -> &'static str {
         self.0
     }
@@ -72,33 +56,19 @@ pub enum HarnessId {
     ClaudeCode,
     Codex,
     Cursor,
-    /// Cognition's Devin agent, driven over ACP (`devin acp`).
     Devin,
-    /// xAI's Grok Build agent, driven over ACP (`grok agent stdio`).
     Grok,
-    /// Nous Research's Hermes Agent, driven over ACP (`hermes acp`).
     Hermes,
-    /// Vercel fx, driven by its native ACP server.
     Fx,
-    /// The Pi coding agent (pi.dev), driven over its native JSONL RPC protocol.
     Pi,
-    /// SST's opencode agent, driven natively over its own HTTP/SSE server
-    /// protocol (`opencode serve` — the same wire the opencode desktop app
-    /// speaks).
     Opencode,
-    /// google's antigravity agent over acp (`agy_acp_server`, installed from
-    /// its pinned release archive).
     Antigravity,
     /// Generic ACP agent driver; the provider instance names the agent.
     Acp,
     /// Meta's Muse Code agent, driven natively over the Muse Session Protocol
     /// (MSP: `muse` speaking JSON-RPC on stdio).
     Muse,
-    /// Test harness; never shown in production pickers.
     Mock,
-    /// An agent added from the ACP registry (`acp.<registry id>`), driven by
-    /// the generic ACP harness from its registry entry: every registry
-    /// agent goes through this one path.
     Registry(RegistryAgent),
 }
 
@@ -153,7 +123,6 @@ impl HarnessId {
         HarnessId::Mock,
     ];
 
-    /// The wire slug (`claude-code`, `codex`, ...) — what serde writes.
     pub fn as_str(self) -> &'static str {
         match self {
             HarnessId::ClaudeCode => "claude-code",
@@ -173,7 +142,6 @@ impl HarnessId {
         }
     }
 
-    /// Inverse of [`Self::as_str`]; `None` for a slug this build does not know.
     pub fn from_slug(slug: &str) -> Option<HarnessId> {
         if let Some(agent) = RegistryAgent::from_slug(slug) {
             return Some(HarnessId::Registry(agent));
@@ -181,7 +149,6 @@ impl HarnessId {
         Self::ALL.into_iter().find(|id| id.as_str() == slug)
     }
 
-    /// The registry agent this is, if it is one.
     pub fn registry(self) -> Option<RegistryAgent> {
         match self {
             HarnessId::Registry(agent) => Some(agent),
@@ -231,17 +198,12 @@ impl HarnessId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessUpdatePolicy {
-    /// Check and surface an update, but never mutate the installation without
-    /// an explicit action.
     #[default]
     Notify,
-    /// Apply a discovered update after the harness execution gate becomes idle.
     AutoWhenIdle,
-    /// Do not probe or update this harness.
     Off,
 }
 
-/// Best-effort classification of the installation that owns an agent CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessInstallSource {
@@ -254,7 +216,6 @@ pub enum HarnessInstallSource {
     Unknown,
 }
 
-/// The externally visible harness-update state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessUpdatePhase {
@@ -272,8 +233,6 @@ pub enum HarnessUpdatePhase {
     Failed,
 }
 
-/// Real provider progress only. An absent value means the UI must render an
-/// indeterminate activity indicator rather than inventing a percentage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessUpdateProgress {
@@ -291,8 +250,6 @@ pub struct HarnessUpdateFailure {
     pub message: String,
     #[serde(default)]
     pub retryable: bool,
-    /// What failed: looking for a release, or installing one. An engine that
-    /// predates the field only ever reported failed checks.
     #[serde(default)]
     pub kind: HarnessUpdateFailureKind,
 }
@@ -300,15 +257,11 @@ pub struct HarnessUpdateFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessUpdateFailureKind {
-    /// The version probe or release lookup failed; checking again retries.
     #[default]
     Check,
-    /// The updater or its verification failed; the release is still known,
-    /// so the update itself can be retried.
     Install,
 }
 
-/// One row in the device-local harness-update stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessUpdateStatus {
@@ -330,37 +283,23 @@ pub struct HarnessUpdateStatus {
     pub checked_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<HarnessUpdateFailure>,
-    /// Whether this device can safely apply the update without guessing which
-    /// package manager owns the installation. Older engines omit this field,
-    /// so clients must default to the conservative read-only behavior.
     #[serde(default)]
     pub can_apply: bool,
-    /// Provider command shown when mutation cannot be safely automated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_command: Option<String>,
-    /// During `WaitingForIdle`, why this update has to wait for running chats,
-    /// in words for the person. Absent from older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_reason: Option<String>,
-    /// The installed release is known not to work with (or isn't supported
-    /// by) this engine's zeron.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatibility: Option<HarnessCompatibility>,
-    /// A newer release exists, but zeron won't install it: it is known not
-    /// to work. Such a release is never reported as available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_back: Option<HarnessCompatibility>,
 }
 
-/// How well a CLI release works with this zeron (see the engine's
-/// compatibility policy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessCompatibilityStatus {
     Supported,
-    /// Outside the releases this zeron was built and tested against.
     Unsupported,
-    /// Known not to work with this zeron.
     Broken,
 }
 
@@ -368,9 +307,7 @@ pub enum HarnessCompatibilityStatus {
 #[serde(rename_all = "camelCase")]
 pub struct HarnessCompatibility {
     pub status: HarnessCompatibilityStatus,
-    /// The release this is about.
     pub version: String,
-    /// One line for the user, naming the release to use instead when known.
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_version: Option<String>,
@@ -544,9 +481,7 @@ pub enum ReasoningLevel {
     XHigh,
     Max,
     Ultra,
-    /// xhigh + harness-specific setting.
     Ultracode,
-    /// Prompt-prefix driven (Claude).
     Ultrathink,
 }
 
@@ -673,7 +608,6 @@ pub fn resolve_access(wanted: AccessMode, offered: &[AccessMode]) -> AccessMode 
 }
 
 impl SandboxLevel {
-    /// Every level, least to most trusting.
     pub const ALL: [SandboxLevel; 3] = [
         SandboxLevel::ReadOnly,
         SandboxLevel::WorkspaceWrite,
@@ -689,10 +623,6 @@ impl SandboxLevel {
     }
 }
 
-/// What an agent-made chat may run with: `sandbox` and `access` no more
-/// trusting than its creator's (`ceiling`), and whether either was lowered.
-/// A chat created through Zeron's MCP never gets more access than the chat
-/// that created it.
 pub fn cap_access(
     (sandbox, access): (SandboxLevel, AccessMode),
     (max_sandbox, max_access): (SandboxLevel, AccessMode),
@@ -712,9 +642,7 @@ pub fn cap_access(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SteeringMode {
-    /// Steer delivered at the next step boundary within the live turn.
     StepBoundary,
-    /// Steer delivered only between turns.
     TurnBoundary,
 }
 
@@ -735,29 +663,18 @@ pub fn steer_queues_notice(
 pub struct Model {
     pub id: String,
     pub label: String,
-    /// Short tagline rendered under the name in the model picker (11px muted),
-    /// mirroring the Electron app's `ModelInfo.description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Where the model is served from, for a harness that reaches models
-    /// through several providers (Pi signed in to both Codex and OpenCode
-    /// can list the same model twice). `None` for a harness with one source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ModelProvider>,
     #[serde(default)]
     pub reasoning_levels: Vec<ReasoningLevel>,
     #[serde(default)]
     pub options: Vec<ModelOption>,
-    /// The harness's own default: what a chat that names no model runs. A
-    /// catalog lists its rows best-first, so the default need not lead it;
-    /// clients pick the marked row and fall back to the first row when none
-    /// is marked (catalogs from older engines mark none).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub default: bool,
 }
 
-/// A model's provider: its stable id as the harness names it (`openai-codex`,
-/// `opencode`) and its name as people say it (`Codex`, `OpenCode`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProvider {
@@ -798,61 +715,27 @@ pub struct ModelCatalog {
 #[serde(rename_all = "camelCase", remote = "Self")]
 pub struct RunRequest {
     pub prompt: String,
-    /// The harness picked at send time. Rides the command plane so
-    /// claim-on-first-command (chat row still in flight on the registry
-    /// channel) dispatches — and records — the picked harness instead of the
-    /// engine default. Additive + serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<HarnessId>,
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
-    /// Harness-specific option selections (option id -> choice id), JSON round-tripped.
     #[serde(default)]
     pub model_options: serde_json::Map<String, serde_json::Value>,
     pub cwd: String,
     pub sandbox: SandboxLevel,
     #[serde(default)]
     pub auto_approve: bool,
-    /// What the agent may do without asking (see [`AccessMode`]). Additive +
-    /// serde-defaulted: a request from a client predating modes runs with
-    /// full access, as every run did then.
     #[serde(default, skip_serializing_if = "AccessMode::is_full_access")]
     pub access: AccessMode,
-    /// Plan mode: the agent explores and proposes a plan instead of
-    /// changing anything. Honored by harnesses that advertise it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan: bool,
-    /// Code Mode: enable the provider's scriptable JavaScript tool-calling
-    /// runtime (Settings → Providers). Stamped by the HOST engine before a
-    /// run launches, like `mcp` and `extra_mcp`; honored by drivers that
-    /// support it (`zeron_harness::supports_code_mode`). Additive +
-    /// serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub code_mode: bool,
-    /// Load only the MCP servers this request carries (`mcp`, `extra_mcp`):
-    /// the agent's own (its user config's servers, its account's
-    /// connectors such as ChatGPT apps or claude.ai's) stay off for the
-    /// run, so they don't double Zeron's managed servers and their tool
-    /// tokens. Stamped by the host from Settings → Providers like
-    /// `code_mode`; honored by drivers that support it
-    /// (`zeron_harness::supports_zeron_mcp_only`). Additive +
-    /// serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub zeron_mcp_only: bool,
-    /// Harness-native session id to resume, if any.
     pub resume: Option<String>,
-    /// Absolute paths of image attachments already staged on the run device
-    /// (composer uploads: UploadChunk/UploadCommit → durable path). The same
-    /// paths also ride the prompt text as `Attached images (local files …)`
-    /// refs (zeron's `withAttachments` transport — that's what persists in the
-    /// doc); this field additionally lets a harness inline the bytes as image
-    /// content blocks. Additive + serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
-    /// Host-side isolated-worktree creation (see [`WorktreeSpec`]): when set,
-    /// the HOST materializes the worktree at command-drain time and runs there
-    /// instead of `cwd`. Additive + serde-defaulted for wire compat — an old
-    /// host ignores it and runs in `cwd` (the repo's main checkout).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<WorktreeSpec>,
     /// Cut the resumed harness session before this run (see
@@ -883,32 +766,15 @@ pub struct RunRequest {
     /// and [`Self::env`]: always constructed exclusively from trusted host state.
     #[serde(skip)]
     pub extra_mcp: Vec<McpServer>,
-    /// Host-resolved environment for the spawned agent process (credential
-    /// broker secrets on a Cloud device: `CODEX_HOME`, `GH_TOKEN`,
-    /// `ANTHROPIC_API_KEY`, …). Filled by the HOST right before the request
-    /// reaches the harness; every driver applies it to the child it spawns.
-    /// `serde(skip)` in BOTH directions: secrets must never ride the command
-    /// plane, the session doc, the run journal, or a log line — and a remote
-    /// sender can never inject environment into a host's agents.
     #[serde(skip)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// Host-stamped developer/system instructions (stateless `zeron` CLI usage,
-    /// connected external MCP servers, delegation and background-wait rules).
-    /// `serde(skip)` in both directions, like [`Self::env`]: a remote sender
-    /// can never inject system instructions, and they never ride the command
-    /// plane or session doc.
     #[serde(skip)]
     pub system_instructions: Option<String>,
-    /// Host-stamped flag turning the provider's native subagent tools off for
-    /// this run (Settings → Providers, top-level chats). Kept independent of
-    /// [`Self::mcp`] so CLI-only runs still disable native subagents.
-    /// `serde(skip)` in both directions, like [`Self::env`].
     #[serde(skip)]
     pub disable_native_subagents: bool,
 }
 
 impl RunRequest {
-    /// Effective access mode after legacy `auto_approve` compatibility.
     pub fn effective_access(&self) -> AccessMode {
         if self.auto_approve {
             AccessMode::FullAccess
@@ -918,9 +784,6 @@ impl RunRequest {
     }
 }
 
-/// Hand-written so a `{:?}` can never print a credential: `env` shows its
-/// keys only. Destructured without `..`, so a new field fails to compile
-/// until it is listed here.
 impl std::fmt::Debug for RunRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let RunRequest {
@@ -1031,16 +894,12 @@ pub struct McpServer {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
-    /// The same server over Streamable HTTP, for agents that speak it.
-    /// Additive + serde-defaulted for wire compat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<McpHttp>,
 }
 
-/// Values of these keys are credentials: never printed.
 const SECRET_ENV: [&str; 1] = [McpServer::TOKEN_ENV];
 
-/// Hand-written so a `{:?}` never prints a run's MCP token.
 impl std::fmt::Debug for McpServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let env: std::collections::BTreeMap<&str, &str> = self
@@ -1065,8 +924,6 @@ impl std::fmt::Debug for McpServer {
     }
 }
 
-/// An MCP server's Streamable HTTP endpoint: its URL and the headers every
-/// request carries (the run's bearer token).
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpHttp {
@@ -1076,7 +933,6 @@ pub struct McpHttp {
 }
 
 impl McpHttp {
-    /// The bearer token of an `Authorization: Bearer …` header, if any.
     pub fn bearer_token(&self) -> Option<&str> {
         self.headers
             .iter()
@@ -1085,7 +941,6 @@ impl McpHttp {
     }
 }
 
-/// Header names only: the values are credentials.
 impl std::fmt::Debug for McpHttp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpHttp")
@@ -1116,28 +971,11 @@ pub enum AnchorRole {
 }
 
 impl McpServer {
-    /// The stdio proxy's endpoint URL ([`Self::http`]'s, for agents that
-    /// only speak stdio).
     pub const URL_ENV: &'static str = "ZERON_MCP_URL";
-    /// The stdio proxy's bearer token: the run's own, scoped to its chat and
-    /// revoked when the run ends.
     pub const TOKEN_ENV: &'static str = "ZERON_MCP_TOKEN";
-    /// Path to a `0600` file holding the run's bearer token (scoped to its
-    /// chat, deleted and revoked when the run ends). Legacy fallback; prefer
-    /// [`Self::RUN_FILE_ENV`], whose name avoids shell-env secret filters.
     pub const TOKEN_FILE_ENV: &'static str = "ZERON_MCP_TOKEN_FILE";
-    /// Path to a `0600` JSON file (`{"url":"...","token":"..."}`) holding the
-    /// run's loopback endpoint and chat-scoped bearer token (deleted and
-    /// revoked when the run ends). Intentionally omits `KEY`/`SECRET`/`TOKEN`
-    /// from its env var name so harnesses like Codex (whose default shell env
-    /// policy filters `*KEY*`/`*SECRET*`/`*TOKEN*`) pass the path through to
-    /// the stateless `zeron tool` / `zeron mcp` CLI.
     pub const RUN_FILE_ENV: &'static str = "ZERON_RUN_FILE";
 
-    /// Set to `1` on Zeron's own server when its host turned the provider's
-    /// native subagents off (Settings → Providers) and the chat has no
-    /// parent: the agent delegates through this server's side chats instead,
-    /// and the driver launches it without its subagent tools.
     pub const SIDE_CHATS_ONLY_ENV: &'static str = "ZERON_SIDE_CHATS_ONLY";
 
     pub fn side_chats_only(&self) -> bool {
@@ -1146,24 +984,12 @@ impl McpServer {
             .is_some_and(|value| value == "1")
     }
 
-    /// Set on Zeron's own server where the host runs delegated work in the
-    /// background (Settings → General): `parent` for an agent whose children
-    /// report back by themselves (it works with them alone unless told
-    /// otherwise), `child` for one of those children.
     pub const ASYNC_DELEGATION_ENV: &'static str = "ZERON_ASYNC_DELEGATION";
 
-    /// The chat Zeron's own server speaks for, set when the engine launched
-    /// it for a chat's run (its in-chat tools are offered only then).
     pub const CHAT_ID_ENV: &'static str = "ZERON_CHAT_ID";
 
-    /// Set to `1` on Zeron's own server for a chat's run when the runtime
-    /// brings its agent back on its own as background work ends: only then
-    /// is the agent offered `wait_on_background` (anywhere else a turn that
-    /// ends is the agent done, and the call would only be refused).
     pub const WAITS_ON_BACKGROUND_ENV: &'static str = "ZERON_WAITS_ON_BACKGROUND";
 
-    /// Whether this is Zeron's server for a chat's run whose agent may say
-    /// it waits on background work.
     pub fn waits_on_background(&self) -> bool {
         self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
             && self
@@ -1173,40 +999,19 @@ impl McpServer {
     }
 }
 
-/// Isolated-worktree directive riding [`RunRequest`]. The worktree is created
-/// by the HOST while draining the queued Run — not by the sender over a
-/// blocking CreateWorktree RPC — so the send path stays durable: a lost relay
-/// frame can't wedge the composer on "Sending…" while the session runs anyway
-/// (2026-08-18 user report).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeSpec {
-    /// The repo whose worktree to create (the space's folder on the host).
     pub repo_path: String,
-    /// Base ref the fresh `zeron/<name>` branch is created off.
     pub base: String,
-    /// Owning project used to resolve host-local setup Actions. Optional for
-    /// wire compatibility with clients that only request worktree creation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
 }
 
-/// The session-scoped singleton id for the live plan/todo chip. ACP plan
-/// updates carry no wire id; adapters emit every update under this one id so
-/// the fold refreshes the same chip in place. Consumers that de-duplicate
-/// tool ids across segment boundaries (the engine's stale-echo filter) must
-/// EXEMPT this id — it legitimately reappears in every segment for the whole
-/// life of a run.
 pub const LIVE_PLAN_TOOL_ID: &str = "acp-plan";
 
-/// Bytes of a command's output a harness adapter puts on its
-/// [`AgentEvent::ToolResult`]: the END of it, where a build's error or a
-/// test run's summary is. The doc keeps far less (a 10-line / 1 KB tail);
-/// this bounds what the run journal holds per command.
 pub const COMMAND_OUTPUT_CAP: usize = 32 * 1024;
 
-/// The last [`COMMAND_OUTPUT_CAP`] bytes of a command's output, started on a
-/// char boundary; `None` when it printed nothing.
 pub fn command_output_cap(text: &str) -> Option<String> {
     if text.is_empty() {
         return None;
@@ -1218,7 +1023,6 @@ pub fn command_output_cap(text: &str) -> Option<String> {
     Some(text[start..].to_owned())
 }
 
-/// A decoded tool invocation, reduced to the fields each kind renders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ToolCall {
@@ -1230,7 +1034,6 @@ pub enum ToolCall {
     },
     WriteFile {
         path: String,
-        /// Full content; STRIPPED by the render-parts policy before entering the doc.
         #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<String>,
     },
@@ -1279,14 +1082,6 @@ pub enum ToolCall {
 }
 
 impl ToolCall {
-    /// A subagent SPAWN call — the `Agent[: <description>]` naming convention
-    /// every driver decodes its spawn tool into (claude/codex `Task`, cursor
-    /// `task`, grok `spawn_subagent`, opencode `task`). This is the single
-    /// genus gate for subagent binding: tagged subagent traffic may only ever
-    /// stamp a ref/status onto a spawn call, so a driver keying bug can never
-    /// turn an ordinary Run/Read chip into a spawn chip (2026-08-20: claude's
-    /// background-shell `task_notification` did exactly that — the chip
-    /// linked to a never-created doc and opened an empty panel).
     pub fn is_subagent_spawn(&self) -> bool {
         let name = match self {
             ToolCall::Unknown { name, .. } => name,
@@ -1533,8 +1328,6 @@ pub const SUBAGENT_INPUT_KEEP: [&str; 9] = [
     "reasoning",
 ];
 
-/// Bounds on an agent's inline visual ([`AgentEvent::Visual`]): a Luau
-/// script Zeron runs in a sandbox and renders natively.
 pub const VISUAL_MAX_BYTES: usize = 256 * 1024;
 pub const VISUAL_MAX_TITLE_CHARS: usize = 200;
 pub const VISUAL_MAX_CAPTION_CHARS: usize = 300;
@@ -1543,23 +1336,15 @@ pub const VISUAL_MAX_ASSETS: usize = 16;
 pub const VISUAL_MAX_ASSET_BYTES: usize = 8 * 1024 * 1024;
 pub const VISUAL_MAX_TOTAL_ASSET_BYTES: usize = 10 * 1024 * 1024;
 
-// The MCP server sends a visual to the engine in one WebSocket message, its
-// assets base64-encoded; that message must fit the engine's 16 MiB frame
-// (tungstenite's default), with room for the script escaped as JSON.
 const _: () = assert!(
     VISUAL_MAX_TOTAL_ASSET_BYTES.div_ceil(3) * 4 + VISUAL_MAX_BYTES * 6 + 64 * 1024
         < 16 * 1024 * 1024
 );
 
-/// Largest image file an agent may show with `show_image` (it rides one
-/// WebSocket message, base64-encoded, like a visual's assets).
 pub const IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
-/// Longest side, in pixels, of an image the desktop decodes for a preview;
-/// `show_image` refuses larger ones rather than publish an unviewable part.
 pub const IMAGE_MAX_SIDE: u32 = 4096;
 const _: () = assert!(IMAGE_MAX_BYTES.div_ceil(3) * 4 + 64 * 1024 < 16 * 1024 * 1024);
 
-/// Whether `name` can name a visual's asset: a plain file name.
 pub fn valid_visual_asset_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
@@ -1569,9 +1354,6 @@ pub fn valid_visual_asset_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
-/// Where one checklist item stands. Claude's TodoWrite, OpenCode and ACP plans
-/// distinguish the item being worked on from those still waiting; Codex and
-/// Cursor only report done / not done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TodoStatus {
@@ -1582,8 +1364,6 @@ pub enum TodoStatus {
 }
 
 impl TodoStatus {
-    /// Decode a harness status string. Anything unrecognised (including
-    /// `cancelled`) is `Pending`: not finished, not being worked on.
     pub fn parse(raw: &str) -> Self {
         match raw {
             "completed" | "complete" | "done" => Self::Completed,
@@ -1593,13 +1373,6 @@ impl TodoStatus {
     }
 }
 
-/// One checklist entry.
-///
-/// `done` is the original wire field and stays authoritative for completion,
-/// so docs written before `status` existed (and readers that ignore it) keep
-/// working. `status` is additive and written only when it adds information —
-/// i.e. for an in-progress item; a missing or unreadable value derives from
-/// `done`. Build items with [`TodoItem::new`] to keep the two consistent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoItem {
@@ -1622,7 +1395,6 @@ impl TodoItem {
         }
     }
 
-    /// Effective status: `done` wins, then the explicit status, else pending.
     pub fn status(&self) -> TodoStatus {
         if self.done {
             TodoStatus::Completed
@@ -1632,9 +1404,6 @@ impl TodoItem {
     }
 }
 
-/// A status this build does not know (a future `blocked`, say) must not fail
-/// the whole tool call — the part would vanish from the transcript. Treat it
-/// as absent so the item falls back to `done`.
 fn lenient_todo_status<'de, D>(deserializer: D) -> Result<Option<TodoStatus>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1652,7 +1421,6 @@ pub struct SlashCommand {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    /// Placeholder hint for the command's argument, when it takes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_hint: Option<String>,
     #[serde(default)]
@@ -1715,8 +1483,6 @@ pub struct HarnessCompactionResult {
     pub branching: bool,
 }
 
-/// One image embedded in a tool result, held only until the engine stores
-/// a copy under the profile uploads directory. Never journaled.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolResultImage {
     pub name: String,
@@ -1730,18 +1496,12 @@ pub struct ToolResultImage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolReviewStatus {
-    /// The reviewer is looking at it.
     Reviewing,
-    /// The reviewer let it run.
     Approved,
-    /// The reviewer stopped it; it didn't run.
     Denied,
-    /// The reviewer didn't decide in time.
     TimedOut,
 }
 
-/// A reviewer's verdict on a tool call: its status, and, when the reviewer
-/// says, how risky it judged the call (`low` to `critical`) and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolReview {
@@ -1752,8 +1512,6 @@ pub struct ToolReview {
     pub reason: Option<String>,
 }
 
-/// A file modification carried inline on a tool result (ACP
-/// `ToolCallContent::Diff`). `old_text: None` means a new file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDiff {
@@ -1782,9 +1540,6 @@ pub struct UserInputQuestion {
     pub prefill: Option<String>,
     #[serde(default)]
     pub multiline: bool,
-    /// A short note from the agent's reviewer on why this is asked. Already
-    /// included in `question` for clients that only read text; a client that
-    /// knows the field can show it apart from what is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1889,8 +1644,6 @@ impl UserInputQuestion {
     }
 }
 
-/// Whether these questions are an approval (may the agent run this?), which
-/// is the person's to give, rather than something it wants to know.
 pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
     matches!(questions, [q] if q.options == ["Yes", "No"] && q.header.starts_with("Approve"))
 }
@@ -1945,16 +1698,12 @@ pub enum AgentEvent {
         #[serde(default)]
         tools: Vec<String>,
         cwd: String,
-        /// Harness-native session id (used for resume).
         session_id: String,
         assistant_message_id: String,
     },
     TextDelta {
         text: String,
     },
-    /// A raster image in the reply: one a harness generated (the engine
-    /// materializes this path before publication) or one an agent showed with
-    /// Zeron's `show_image` MCP tool (already stored in uploads).
     #[serde(rename_all = "camelCase")]
     GeneratedImage {
         id: String,
@@ -1962,10 +1711,6 @@ pub enum AgentEvent {
         name: String,
         mime_type: String,
     },
-    /// An agent-authored visual shown inline in the reply: a Luau script
-    /// that builds native UI (`zeron-visual`). The engine emits it when the
-    /// agent calls Zeron's `show_visual` MCP tool; `path` is the stored
-    /// script on the host device.
     Visual {
         id: String,
         path: String,
@@ -1976,7 +1721,6 @@ pub enum AgentEvent {
     ReasoningDelta {
         text: String,
     },
-    /// Backend-internal steering boundary marker.
     #[serde(rename_all = "camelCase")]
     AssistantMessageCompleted {
         assistant_message_id: String,
@@ -1989,38 +1733,22 @@ pub enum AgentEvent {
     ToolResult {
         id: String,
         is_error: bool,
-        /// Tool output text, capped by the emitting harness (ACP tool-call
-        /// content; the claude/codex adapters send a command's output only,
-        /// its last [`COMMAND_OUTPUT_CAP`] bytes). The doc-side fold keeps a
-        /// short redacted tail of a command's output and drops every other
-        /// tool's before anything persists.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
-        /// Inline file diff for edit-shaped tools (ACP `Diff` content).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<ToolDiff>,
-        /// Uploads paths of images that were embedded in this result. The
-        /// engine fills this before journaling; adapters leave it empty.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         preview_paths: Vec<String>,
-        /// In-memory image bytes for the engine to store. Never serialized.
         #[serde(skip)]
         image_payloads: Vec<ToolResultImage>,
-        /// A command's exit status, when the harness reported one (Claude
-        /// Code's Bash, Codex's command execution). Absent for other tools,
-        /// a command still running in the background, or one that never ran.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
     },
-    /// The agent's own reviewer on tool call `id` (Auto): reviewing it,
-    /// or its verdict. Folds onto the call's part; a later one replaces it.
     #[serde(rename_all = "camelCase")]
     ToolReviewed {
         id: String,
         review: ToolReview,
     },
-    /// Latest context occupancy, independent of cumulative billing usage.
-    /// Missing fields preserve the previous measurement; zero tokens is valid.
     #[serde(rename_all = "camelCase")]
     ContextUsage {
         tokens: Option<u64>,
@@ -2111,15 +1839,9 @@ pub enum AgentEvent {
     #[serde(rename_all = "camelCase")]
     InputResolved {
         request_id: String,
-        /// What the person answered, exactly as the run received it. Empty
-        /// when the questions closed without an answer (dismissed, or the run
-        /// stopped waiting). Absent on events written before answers were
-        /// recorded — nothing is known about them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<Vec<UserInputAnswer>>,
     },
-    /// A confirmed new assignment. When tagged as Subagent, this reopens the
-    /// same child transcript even if the provider does not echo the user text.
     #[serde(rename_all = "camelCase")]
     Steered {
         assistant_message_id: Option<String>,
@@ -2170,33 +1892,17 @@ pub enum AgentEvent {
     UserMessage {
         text: String,
     },
-    /// An event belonging to a SUBAGENT's nested transcript, attributed to
-    /// the spawning tool call (`parent_tool_use_id` = the parent-feed
-    /// `ToolCall::id` that launched it). Never folded into the parent chat
-    /// doc — the engine routes these to the subagent's own doc; the parent
-    /// keeps only the spawn chip. The spawn `ToolCall` must come first: the
-    /// engine opens that doc only for an id that already names one of the
-    /// chat's spawn chips ([`ToolCall::is_subagent_spawn`]), and keeps
-    /// traffic tagged with any other id in the run journal only. Additive:
-    /// old consumers that don't match this variant drop the nested traffic,
-    /// which is the pre-subagent-viz behavior.
     #[serde(rename_all = "camelCase")]
     Subagent {
         parent_tool_use_id: String,
         event: Box<AgentEvent>,
     },
-    /// One request of the Zeron call now running (`create_chats`,
-    /// `send_message`, …) is chat `chat_id`: Zeron's own MCP server says so
-    /// as it goes, whatever the harness does with the call's result.
     #[serde(rename_all = "camelCase")]
     Handed {
-        /// The request's place in the call.
         index: usize,
         chat_id: String,
-        /// The title it was created with; none for a message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
-        /// A message to a chat already there.
         #[serde(default)]
         message: bool,
     },
@@ -2365,14 +2071,12 @@ mod tests {
     #[test]
     fn auto_ranks_between_auto_accept_edits_and_full_access() {
         let ws = SandboxLevel::WorkspaceWrite;
-        // A supervised or auto-accept-edits chat can't hand work to Auto.
         for max in [AccessMode::Supervised, AccessMode::AutoAcceptEdits] {
             assert_eq!(
                 cap_access((ws, AccessMode::AutoReview), (ws, max)),
                 (ws, max, true)
             );
         }
-        // Auto caps full access, and lets Auto and what's below it through.
         assert_eq!(
             cap_access((ws, AccessMode::FullAccess), (ws, AccessMode::AutoReview)),
             (ws, AccessMode::AutoReview, true)
@@ -2424,7 +2128,6 @@ mod tests {
         assert_eq!(AutoAcceptEdits.honored_by(&auto_and_full), Some(AutoReview));
         assert_eq!(AutoReview.honored_by(&auto_and_full), Some(AutoReview));
         assert_eq!(FullAccess.honored_by(&auto_and_full), Some(FullAccess));
-        // Full-only agents keep the legacy fallback.
         assert_eq!(Supervised.honored_by(&[FullAccess]), Some(FullAccess));
         assert_eq!(AutoAcceptEdits.honored_by(&[FullAccess]), Some(FullAccess));
     }
@@ -2540,7 +2243,6 @@ mod tests {
             let call = spawn(serde_json::json!({ key: "haiku" }));
             assert_eq!(call.subagent_model(), Some("haiku"), "key {key}");
         }
-        // An MCP-shaped spawn (cursor routes its `task` through MCP) too.
         assert_eq!(
             ToolCall::Mcp {
                 server: "s".into(),
@@ -2550,7 +2252,6 @@ mod tests {
             .subagent_model(),
             Some("sonnet")
         );
-        // Not a spawn: the name gate wins over the key.
         assert_eq!(
             ToolCall::Unknown {
                 name: "Bash".into(),
@@ -2559,7 +2260,6 @@ mod tests {
             .subagent_model(),
             None
         );
-        // A spawn that named nothing usable inherits — nothing to render.
         assert_eq!(
             spawn(serde_json::json!({ "model": " " })).subagent_model(),
             None
@@ -2576,7 +2276,6 @@ mod tests {
             .subagent_model(),
             None
         );
-        // Non-string values are not names.
         assert_eq!(
             spawn(serde_json::json!({ "model": 5 })).subagent_model(),
             None
@@ -2585,14 +2284,11 @@ mod tests {
 
     #[test]
     fn run_request_attachments_default_and_round_trip() {
-        // Old-wire JSON without the field parses (additive compat)…
         let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
         let req: RunRequest = serde_json::from_str(old).unwrap();
         assert!(req.attachments.is_empty());
-        // …and an empty list serializes away (old readers never see it).
         let json = serde_json::to_value(&req).unwrap();
         assert!(json.get("attachments").is_none());
-        // Populated lists round-trip.
         let req = RunRequest {
             attachments: vec!["/tmp/a.png".into()],
             ..req
@@ -2604,14 +2300,11 @@ mod tests {
 
     #[test]
     fn run_request_worktree_default_and_round_trip() {
-        // Old-wire JSON without the field parses (additive compat)…
         let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
         let req: RunRequest = serde_json::from_str(old).unwrap();
         assert!(req.worktree.is_none());
-        // …and `None` serializes away (old readers never see it).
         let json = serde_json::to_value(&req).unwrap();
         assert!(json.get("worktree").is_none());
-        // A populated spec round-trips camelCased.
         let req = RunRequest {
             worktree: Some(WorktreeSpec {
                 repo_path: "/repos/comet".into(),
@@ -2627,9 +2320,6 @@ mod tests {
         assert_eq!(round.worktree, req.worktree);
     }
 
-    /// Credential-broker secrets ride `RunRequest::env` from the host to the
-    /// harness only: they must never reach the wire, the session doc, or the
-    /// journal, and a sender can never inject them.
     #[test]
     fn run_request_env_never_serializes_or_deserializes() {
         let old = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null}"#;
@@ -2646,11 +2336,9 @@ mod tests {
         assert!(!json.contains("\"env\""), "{json}");
         let round: RunRequest = serde_json::from_str(&json).unwrap();
         assert!(round.env.is_empty());
-        // A hostile sender spelling the field out is ignored too.
         let injected = r#"{"prompt":"p","model":null,"reasoning":null,"cwd":".","sandbox":"workspace-write","resume":null,"env":{"LD_PRELOAD":"/tmp/x.so"}}"#;
         let req: RunRequest = serde_json::from_str(injected).unwrap();
         assert!(req.env.is_empty());
-        // Debug shows which variables were set, never their values.
         let mut req = req;
         req.env
             .insert("GH_TOKEN".into(), "ghu_secret_token_value".into());
@@ -2715,7 +2403,6 @@ mod tests {
             held_back: None,
         };
         let json = serde_json::to_value(&status).unwrap();
-        // Older peers neither send nor expect the compatibility fields.
         assert!(json.get("compatibility").is_none() && json.get("heldBack").is_none());
         assert_eq!(json["harness"], "claude-code");
         assert_eq!(json["installedVersion"], "1.0.0");
@@ -2756,7 +2443,6 @@ mod tests {
     }
 }
 
-/// Host-owned context snapshot, replicated with the chat document.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsage {
@@ -3077,7 +2763,6 @@ mod todo_item_tests {
         assert!(req.system_instructions.is_none());
         assert!(!req.disable_native_subagents);
 
-        // And serializing a host-stamped request never puts them on the wire.
         let mut stamped = req;
         stamped.mcp = Some(McpServer {
             name: "zeron".into(),

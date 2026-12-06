@@ -47,9 +47,7 @@ use crate::{lock, now_ms};
 
 use transcripts::Step;
 
-/// Pretend network latency before the host adopts a command.
 const ADOPT_DELAY: Duration = Duration::from_millis(180);
-/// Engines heartbeat live session rows well inside the 45s staleness gate.
 const HEARTBEAT: Duration = Duration::from_secs(10);
 const LEASE_MS: i64 = 60_000;
 const DEMO_TOKEN_RATE: u32 = 58;
@@ -58,7 +56,6 @@ const ERRORED_CHAT: &str = "chat-errored";
 const DEMO_SKILL_PATH: &str = "/Users/dev/.claude/skills/review/SKILL.md";
 const DEMO_SKILL_MD: &str = "---\nname: review\ndescription: Review the current diff before it merges.\n---\n\n# Review\n\n1. Read the diff against `main`.\n2. Flag behavior changes without a test.\n3. Report findings as `file:line` with a one-line fix.\n";
 
-/// A tiny deterministic PRNG (xorshift64*): demo cadence is reproducible.
 struct Rng(u64);
 
 impl Rng {
@@ -85,10 +82,8 @@ pub(crate) struct DemoHost {
     options: DemoOptions,
     client: Weak<ClientInner>,
     refs: Mutex<HashMap<String, Vec<RepoRef>>>,
-    /// Running turn per chat: (turn id, cancel token).
     turns: Mutex<HashMap<String, (u64, CancellationToken)>>,
     turn_seq: AtomicU64,
-    /// Serializes turns per chat: a replaced turn finishes its segment first.
     turn_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     processed: Mutex<HashSet<String>>,
     leases: Mutex<HashMap<String, Lease>>,
@@ -104,7 +99,6 @@ pub(crate) struct DemoHost {
     claude_settings: Mutex<serde_json::Map<String, serde_json::Value>>,
     claude_failed: Mutex<HashSet<String>>,
     terminals: terminal::DemoTerminals,
-    /// Forked side chats → the chat they copy.
     forks: Mutex<HashMap<String, String>>,
 }
 
@@ -190,8 +184,6 @@ impl DemoHost {
         }
     }
 
-    /// Heartbeats: device presence + live session rows (so demo Working,
-    /// and a wait, never go stale behind the 45s gate).
     pub(crate) fn start(self: &Arc<Self>, client: &Arc<ClientInner>, cancel: CancellationToken) {
         *lock(&self.cancel) = Some(cancel.clone());
         let host = Arc::downgrade(self);
@@ -279,7 +271,6 @@ impl DemoHost {
         )
     }
 
-    /// The fixture doc for a chat, written the way a host would.
     pub(crate) fn session_doc(&self, chat_id: &str) -> Result<SessionDoc> {
         let client = self.client()?;
         let doc = SessionDoc::init(chat_id).map_err(doc_err)?;
@@ -295,7 +286,6 @@ impl DemoHost {
             (Some(forked), _, _) => forked,
             _ if fork_of.is_some() => {
                 let source = fork_of.unwrap_or_default();
-                // Through the latest completed reply, like the engine's fork.
                 let mut entries = transcripts::fixture(&source, &host, last);
                 while entries.last().is_some_and(|e| {
                     e.role != MessageRole::Assistant || e.status != Some(MessageStatus::Complete)
@@ -316,7 +306,6 @@ impl DemoHost {
         Ok(doc)
     }
 
-    /// A viewer opened `chat-veil`: finish its in-flight streaming entry.
     pub(crate) fn session_opened(self: &Arc<Self>, core: &Arc<SessionCore>) {
         let snapshot = core.snapshot();
         let Some(last) = snapshot
@@ -340,8 +329,6 @@ impl DemoHost {
         self.spawn_turn(core.chat_id.clone(), None, steps, Some((index, written)));
     }
 
-    // ── command plane ──────────────────────────────────────────────────────
-
     pub(crate) fn on_command(self: &Arc<Self>, chat_id: &str) {
         let host = self.clone();
         let chat_id = chat_id.to_owned();
@@ -355,7 +342,6 @@ impl DemoHost {
         });
     }
 
-    /// The network came back: adopt everything that queued meanwhile.
     pub(crate) fn network_recovered(self: &Arc<Self>) {
         let Ok(client) = self.client() else { return };
         let (state, _) = client.workspace.state();
@@ -393,8 +379,6 @@ impl DemoHost {
                     request,
                     message_id,
                 } if request.prompt.contains("pending://") => {
-                    // Escort the attachments like a live host (upload
-                    // progress on the session) before the turn runs.
                     let this = self.clone();
                     let chat = chat_id.to_owned();
                     let issued_by = command.issued_by.clone();
@@ -487,8 +471,6 @@ impl DemoHost {
         }
     }
 
-    /// Resolve `pending://` refs to host paths (the host's dispatch rewrite)
-    /// and carry the staged bytes over.
     fn adopt_attachments(&self, client: &ClientInner, host: &str, prompt: &str) -> String {
         let mut out = prompt.to_owned();
         for line in prompt.lines() {
@@ -592,9 +574,6 @@ impl DemoHost {
         Duration::from_millis(if reasoning { ms / 3 + 1 } else { ms })
     }
 
-    /// Start (replacing any running) turn on `chat_id`. Turns on one chat run
-    /// strictly one after another: a replaced turn aborts and finishes its
-    /// segment before the next one writes.
     fn spawn_turn(
         self: &Arc<Self>,
         chat_id: String,
@@ -863,8 +842,6 @@ impl DemoHost {
             }
             Ok(())
         });
-        // A replacement turn is already waiting on the gate: don't flash Idle
-        // between the two (it flips Working itself).
         if !self.is_current_turn(chat_id, turn_id) {
             return;
         }
@@ -951,8 +928,6 @@ impl DemoHost {
     fn is_viewing(&self, core: &SessionCore) -> bool {
         core.view_attached()
     }
-
-    // ── relay RPCs ─────────────────────────────────────────────────────────
 
     pub(crate) async fn host_rpc(
         self: &Arc<Self>,
@@ -1297,8 +1272,6 @@ impl DemoHost {
         Ok(reply)
     }
 
-    /// Terminals, subagent blobs and forks: RPCs that aren't about one
-    /// chat's queue. `None` = not one of them.
     fn companion_rpc(
         self: &Arc<Self>,
         client: &Arc<ClientInner>,
@@ -1361,8 +1334,6 @@ impl DemoHost {
                     .map_err(|e| ClientError::Internal(e.to_string()))?;
                 serde_json::to_value(&chat).unwrap_or_default()
             }
-            // The agent stops waiting on its background work: its turn
-            // reads as finished.
             m::STOP_WAITING => {
                 let chat_id = params["chatId"].as_str().unwrap_or_default();
                 let session = client
@@ -1387,8 +1358,6 @@ impl DemoHost {
         }))
     }
 
-    /// Host streams: terminal output, and a subagent's transcript (a
-    /// running one grows a part every couple of seconds).
     pub(crate) async fn host_subscribe(
         self: &Arc<Self>,
         device_id: &str,
@@ -1425,9 +1394,6 @@ impl DemoHost {
                 let cancel = self.cancel_token();
                 let started = now_ms();
                 crate::runtime::shared().spawn(async move {
-                    // A running child shows its first parts at once, then
-                    // one more every couple of seconds, holding on its last
-                    // (it keeps working); a finished one is whole.
                     let mut step = if running {
                         steps.saturating_sub(2).max(1)
                     } else {
@@ -1443,7 +1409,6 @@ impl DemoHost {
                         .unwrap_or_default();
                         let frame = serde_json::json!({ "reset": entries });
                         if tx.send(frame).await.is_err() || !running || step >= steps {
-                            // Keep the stream open: the child is still at it.
                             tokio::select! {
                                 _ = cancel.cancelled() => return,
                                 _ = tx.closed() => return,
@@ -1690,7 +1655,6 @@ impl DemoHost {
     }
 }
 
-/// Word-granular chunks, whitespace attached to the preceding word.
 fn words(body: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;

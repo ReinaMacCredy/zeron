@@ -86,8 +86,6 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("zeron-zgx-pasted")
 }
 
-/// `pixels` (RGBA8, `w` by `h`) as a PNG of its own in `dir`, named for when
-/// it was pasted: its path.
 fn write_png(dir: &Path, w: u32, h: u32, pixels: &[u8]) -> Result<PathBuf, String> {
     if w == 0 || h == 0 || pixels.len() != w as usize * h as usize * 4 {
         return Err("The clipboard's picture is empty".into());

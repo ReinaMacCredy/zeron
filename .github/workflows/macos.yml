@@ -48,9 +48,6 @@ env:
   # Cargo.toml) instead of --release: a cold build is several times cheaper. No debug info is needed.
   CARGO_PROFILE_DEV_DEBUG: 0
 
-# Every macOS job starts with `rustup update stable`: runner images are not uniform (one image may ship
-# rustc 1.98.0 and another 1.98.1) and rust-cache keys include the rustc version, so a job that lands
-# on an older image would otherwise miss the cache that `main` seeded.
 jobs:
   changes:
     runs-on: ubuntu-24.04
@@ -89,7 +86,6 @@ jobs:
   # invocation, so dependencies are built once) and then run.
   macos-native:
     runs-on: macos-latest
-    # A cold cache (first run, eviction, toolchain bump) takes about 32 minutes; warm is about 10.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -103,20 +99,15 @@ jobs:
           cache-on-failure: true
       - name: Install cargo-nextest
         run: |
-          # Pinned release, verified against a checksum.
           version=0.9.146
           sha256=39785160b3c2f6ed9a765049cf4fa79f3b39aa02eb7598a5a0e2a1a0b9ffb9a8
           curl --proto '=https' --tlsv1.2 -fsSL --retry 5 -o "$RUNNER_TEMP/nextest.tar.gz" \
             "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$version/cargo-nextest-$version-universal-apple-darwin.tar.gz"
           echo "$sha256  $RUNNER_TEMP/nextest.tar.gz" | shasum -a 256 -c -
-          # macOS 26 runners ship rustup from the system package manager, so
-          # ~/.cargo/bin no longer exists. A run-scoped bin dir on PATH also
-          # keeps the verified binary out of the rust-cache'd ~/.cargo.
           bin="$RUNNER_TEMP/nextest-bin"
           mkdir -p "$bin"
           tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$bin" cargo-nextest
           echo "$bin" >> "$GITHUB_PATH"
-      # The `zeron` binaries (`-p zeron --bins`) are compiled with the tests.
       - name: Build tests and the binaries
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --locked \
@@ -124,8 +115,6 @@ jobs:
             --lib --bins --tests
       - name: Updater, preview, CoreText and command-line tests
         run: |
-          # zeron-text's coretext tests are macOS-only (#![cfg(target_os = "macos")]); its other
-          # tests run on Linux in ios-core.
           cargo nextest run --config-file scripts/ci/nextest.toml --no-fail-fast --locked \
             -p zeron-update -p zeron-preview -p zeron-text -p zeron \
             --lib --bins --tests \
@@ -137,9 +126,6 @@ jobs:
           path: rust-toolchain.toml
           key: ${{ inputs.pass-key }}-macos-native
 
-  # The iOS checks that do not need Apple tooling run on Linux: Rust mobile core tests, and "the
-  # committed Swift bindings are current" (the UniFFI metadata is identical for any target, so the
-  # bindings are generated from the host build of the library).
   ios-core:
     needs: changes
     if: needs.changes.outputs.ios == 'true'
@@ -221,7 +207,6 @@ jobs:
       - name: Run iOS unit tests
         working-directory: apps/ios
         env:
-          # Reuse the core built above instead of rebuilding it in the Xcode build phase.
           ZERON_SKIP_CORE: 1
         run: |
           xcodebuild -project Zeron.xcodeproj -scheme Zeron \

@@ -18,11 +18,9 @@ ui.actions {
 local restarts = ui.state("test_engine_restarts", 0)
 Update.call_restart = function(): any
 	restarts:set(restarts:peek() + 1)
-	-- (A promise that never settles: the engine goes, and comes back new.)
 	return { after = function() end }
 end
 
--- The chats, as the engine's sessions would have them.
 local chats = ui.state("test_engine_chats", {} :: { any })
 ui.effect(function()
 	sessions.now:set({ state = "ready", chats = chats:get(), archived = {}, devices = {}, projects = {} })

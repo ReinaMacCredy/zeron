@@ -35,21 +35,14 @@ export type Item = {
 	id: string,
 	kind: Kind,
 	name: string,
-	-- An image: its picture.
 	src: string?,
-	-- What it is, under its name ("Rust · 24 KB", "412 lines · 18 KB").
 	meta: string?,
-	-- Still uploading: how far, 0 to 1.
 	progress: number?,
-	-- Failed: why, in a few words ("Couldn't upload").
 	failed: string?,
-	-- An annotation: the element's selector ("button#save.btn.primary"),
-	-- the page it is on, its box, and its markup (a few lines).
 	element: string?,
 	page: string?,
 	box: { number }?,
 	html: string?,
-	-- A quoted passage, whole: its card shows it.
 	quote: string?,
 	-- Selected text staged (kind "quote"): its words, its comment (nil: a
 	-- plain selection), the file it was selected in, and where its badge
@@ -63,8 +56,6 @@ export type Item = {
 	icon: string?,
 	appshot: any?,
 	bytes: number?,
-	-- An annotation's number, the note typed for it, and whether its name
-	-- is code (a tag and class) rather than words.
 	index: number?,
 	note: string?,
 	code: boolean?,
@@ -110,7 +101,6 @@ local SWAP: TweenOptions = { duration = 140 }
 -- (The icon set has no link.)
 local LINK = [==[code:<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>]==]
 
--- The chip under the pointer, by id (nil: none).
 M.hovered = ui.state("composer_cargo_hovered", nil :: string?)
 
 local function over(item: Item, inside: boolean)
@@ -126,16 +116,6 @@ local function n(token: string, fallback: number): number
 	return if type(v) == "number" then v else fallback
 end
 
--- The hollow round a chip's ×: the chip cleared in a disc as wide as the
--- button and the hollow's width round it, edged over half a point either
--- side (no fade past that), so what is behind the strip (the pill's
--- glass, or its fill) shows in the gap: a cut, not a painted ring, as
--- ds/avatar cuts a stack. The × stands in the cut, outside the chip's
--- layer, so its fill lies on what is behind the chip, one even disc
--- whether over the chip or past its corner. It is the chip's whole layer,
--- so a picture is cut as a file is.
--- params[0]: the ×'s centre (in from the box's right edge, down from its
--- top), the cut's radius, and how far it is open (0 to 1, with the ×).
 local HOLLOW = ui.layer_shader([[
 fn layer(input:LayerInput)->vec4<f32> {
  let c=vec2(input.size.x-input.params[0].x,input.params[0].y);
@@ -145,8 +125,6 @@ fn layer(input:LayerInput)->vec4<f32> {
 }
 ]])
 
--- The hollow's props for a chip whose × is lit by `lit`: the layer and its
--- parameters, the cut opening as the × fades in (and closing as it goes).
 local function hollow(lit: () -> boolean): { [string]: any }
 	local box = ui.ref()
 	local width = n("zeron.composer.chip.hollow", 2)
@@ -164,8 +142,6 @@ local function hollow(lit: () -> boolean): { [string]: any }
 	}
 end
 
--- A ring of `ink`, `f` of the way round from the top, over a faint full
--- turn: the upload's progress, drawn where it is.
 local function ring(f: () -> number, ink: string, faint: string): Node
 	return ui.canvas {
 		w = RING,
@@ -182,11 +158,7 @@ local function ring(f: () -> number, ink: string, faint: string): Node
 	}
 end
 
--- The × that takes a chip off: a disc hung at the chip's top-right corner,
--- over its edge, laid over the chip (no room of its own), shown while
--- `lit` (the chip under the pointer, or the × with the keys).
 local function cross(item: Item, lit: () -> boolean, on_remove: (id: string) -> (), on_lit: (boolean) -> (), name: (() -> string)?): Node
-	-- (Its chip's name as it is now, when the chip's can change.)
 	local function named(): string
 		return locale.s("ds.composer_cargo.remove", { name = if name then name() else item.name })
 	end
@@ -224,7 +196,6 @@ local function cross(item: Item, lit: () -> boolean, on_remove: (id: string) -> 
 	}
 end
 
--- A thumbnail's scrim, with what it holds over the picture.
 local function scrim(...: Node): Node
 	return ui.div {
 		absolute = true,
@@ -246,9 +217,6 @@ end
 local CARD_LINES = 4
 local CARD_W = 360
 
--- What the element is, under the pointer (the shipping app's annotation
--- card): its tag, a weight up, its id and classes muted, its size at the
--- end; under a rule, the first lines of its markup in the mono face.
 local function pick_card(a: any): Node?
 	if type(a) ~= "table" or type(a.element) ~= "string" then
 		return nil
@@ -310,9 +278,6 @@ local function pick_card(a: any): Node?
 	}
 end
 
--- A review comment's card, as it hovers: who left it (a plugin's), its
--- note, and the code that goes with it, every line of what's sent (the
--- host holds it to 40 lines), so nothing reaches the agent unseen.
 local function comment_card(c: any): Node?
 	if type(c) ~= "table" or (type(c.snippet) ~= "string" and type(c.plugin) ~= "string") then
 		return nil
@@ -351,8 +316,6 @@ local function comment_card(c: any): Node?
 	}
 end
 
--- A page's address as a chip names it: no scheme, no "www.", no lone
--- trailing slash.
 local function page_of(url: any): string?
 	if type(url) ~= "string" or url == "" then
 		return nil
@@ -1067,7 +1030,6 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 	elseif item.kind == "annotation" then
 		glyph = Icon { name = "cursor", size = glyph_size - 2 }
 	elseif item.kind == "chat" then
-		-- Another chat mentioned: its agent's mark, as the sidebar's row.
 		glyph = if item.mark then Mark { name = item.mark, size = glyph_size - 2, bare = true } else Icon { name = "side-chat", size = glyph_size - 2 }
 	else
 		glyph = Icon { name = "wrap-text", size = glyph_size - 2 }
@@ -1080,11 +1042,8 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 			remove(id)
 		end
 		else nil
-	-- An element picked on a page (the browser panel's): its number and
-	-- page over its note or words, its card under the pointer, no click.
 	local pick = item.kind == "annotation" and item.element ~= nil
 	local opens = props.on_open ~= nil and not pick
-	-- The slot: the glyph, or the ring, or the warning.
 	local slot = ui.div {
 		w = SLOT,
 		h = SLOT,
@@ -1117,13 +1076,8 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 		end
 		return now.name
 	end
-	-- (A passage from the conversation has no card: its chip's line, who
-	-- said it over the words, is all it shows.)
 	local cut = hollow(lit)
-	-- The chip (the cut layer) and the × beside it, uncut, in a box that
-	-- holds both and knows the pointer over either.
 	return ui.row {
-		-- (In points: `max_w` doesn't take a token.)
 		max_w = n("zeron.composer.chip.max", 214),
 		shrink = 0,
 		relative = true,
@@ -1146,8 +1100,6 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 			layer_params = cut.layer_params,
 			h = h,
 			min_w = 0,
-			-- (Held to the chip's widest too: a pick's two lines, each wider,
-			-- fade at its edge rather than push it wider.)
 			max_w = n("zeron.composer.chip.max", 214),
 			pl = "$zeron.space.snug",
 			pr = "$space.2",
@@ -1169,13 +1121,10 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 				grow = 1,
 				gap = 0,
 				ui.row {
-					-- (Held to the column's width, so the page fades at the
-					-- chip's edge rather than pushing it wider.)
 					w_full = true,
 					min_w = 0,
 					gap = "$space.1",
 					items = "center",
-					-- A pick's number, as its mark on the page wears it.
 					if pick
 						then ui.text {
 							function(): string
@@ -1191,8 +1140,6 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 						}
 						else nil,
 					FadeText {
-						-- (Its row's: a comment carried to another line says so; a
-						-- pick's page.)
 						title,
 						grow = 1,
 						literal = true,
@@ -1202,8 +1149,6 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 						color = "$text.primary",
 					},
 				},
-				-- (Only with something to say: an empty line would hold the
-				-- name off the chip's middle.)
 				ui.show(
 					function(): boolean
 						return meta() ~= ""
@@ -1219,7 +1164,6 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 					}
 				),
 			},
-			-- Failed: the way back, in the chip.
 			ui.show(
 				failed,
 				ui.button {
@@ -1424,9 +1368,6 @@ M.Strip = ui.component(function(props: Props): Node
 		end
 	end)
 	local h = n("zeron.composer.chip.h", 40)
-	-- A chip follows its item (its progress climbing, its failure): zgx's
-	-- animated rows get no state of their own, so each finds its item in
-	-- the list by its id.
 	local function follow(item: Item): State<Item>
 		return ui.computed(function(): Item
 			for _, it in all:get() do

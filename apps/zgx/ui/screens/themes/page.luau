@@ -37,7 +37,6 @@ local renaming_open = ui.state("themes_renaming_open", false)
 local new_name = ui.state("themes_new_name", "")
 local removing = ui.state("themes_removing", nil :: string?)
 local removing_open = ui.state("themes_removing_open", false)
--- Files carried over the page from outside.
 local carrying = ui.state("themes_carrying", false)
 
 local TABS = { builtin = "builtin", templates = "template", yours = "imported" }
@@ -66,7 +65,6 @@ local function about(e: state.Entry): string
 	return ui.t(`themes.page.about.{key}`):get()
 end
 
--- Where it came from, on its own line.
 local function byline(e: state.Entry): string
 	if e.source == "template" then
 		return ui.t("themes.page.byline.template", { name = template_name(e.template) }):get()
@@ -86,7 +84,6 @@ local function matches(e: state.Entry, q: string): boolean
 	return string.find(string.lower(`{e.name} {byline(e)}`), q, 1, true) ~= nil
 end
 
--- The themes the tab holds that the search finds.
 local found = ui.computed(function(): { state.Entry }
 	local q = string.lower(query:get())
 	local source = TABS[tab:get()]
@@ -123,7 +120,6 @@ local function imported(done: any)
 	end
 end
 
--- `path` brought in, said once it's in (or its error over the card).
 local function import(path: string)
 	local p: any = state.import(path)
 	if p ~= nil then
@@ -453,7 +449,6 @@ function M.dropped(files: { any })
 	end
 end
 
--- What it's worn for now, after its name.
 local function badge(e: state.Entry): string?
 	local fills = state.fills(e)
 	local showing = state.showing()
@@ -469,8 +464,6 @@ local function badge(e: state.Entry): string?
 	return nil
 end
 
--- Use and its empty slot take the same width, the wider as laid out, so a
--- row's end never shifts as its use changes (as Templates').
 local slot = ui.state("themes_use_w", 0)
 local function slot_w(): number
 	return slot:get()
@@ -481,8 +474,6 @@ local function grow(size: any)
 	end
 end
 
--- Use, or its slot kept empty; then its ⋯ menu (or the menu's room, for a
--- theme with nothing more to do, so the column stays one down the list).
 local function controls(e: state.Entry, now: State<any>): Node
 	local id = e.id
 	local menu_open = ui.use_state(false)
@@ -634,7 +625,6 @@ local function controls(e: state.Entry, now: State<any>): Node
 			end
 			table.insert(panel, g)
 		end
-		-- (The menu draws its anchor, the ⋯, in place.)
 		more = ui.menu(Menu.panel(panel))
 	end
 	return ui.row {
@@ -695,7 +685,6 @@ local function row(e: state.Entry, _i: number, now: State<any>): Node
 	}
 end
 
--- What a tab with nothing in it says (All and Built in always hold Zeron's).
 local function none(which: string): Node
 	if which == "templates" then
 		return ds.EmptyState {
@@ -714,7 +703,6 @@ local function none(which: string): Node
 	}
 end
 
--- An import's error, over the card until the next one.
 local function notice(): Node
 	return ds.Callout {
 		tone = "danger",
@@ -777,7 +765,6 @@ function M.Section(): Node
 		w_full = true,
 		items = "center",
 		relative = true,
-		-- A theme file or an extension's folder dropped anywhere on it.
 		on_file_hover = function(inside: boolean)
 			carrying:set(inside)
 		end,

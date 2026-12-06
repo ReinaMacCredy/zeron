@@ -24,7 +24,6 @@ local function capture(app: any, shot: any)
 		app = "Safari",
 		bundle = "com.apple.Safari",
 		title = "Release notes",
-		-- (A real picture: headless, nothing asks whether a file is there.)
 		path = SHOT,
 		bytes = 1024,
 	}
@@ -88,7 +87,6 @@ test("a capture taken in is never taken twice (a reload keeps what was taken)", 
 	capture(app, { title = "Once only" })
 	local once = app:count('#chat-composer >> ~"Once only"')
 	expect(once > 0).to_be(true)
-	-- The same capture published again (as a reload re-reads the host's).
 	app:set_state("appshots.captured", { n = n, shot = { id = "again", app = "Safari", title = "Once only", path = SHOT } })
 	settle(app)
 	expect(app:count('#chat-composer >> ~"Once only"')).to_be(once)

@@ -295,7 +295,6 @@ pub(crate) fn carry_with(
     written
 }
 
-/// Before the main window's scripts first read them.
 pub fn carry(ui_settings: Option<&Path>, state: Option<&Path>) {
     let (Some(from), Some(state)) = (ui_settings, state) else { return };
     let Some(settings) = std::fs::read(from).ok().and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok()) else {

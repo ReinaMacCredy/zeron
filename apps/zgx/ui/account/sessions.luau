@@ -77,7 +77,6 @@ export type Chat = {
 	harness: string?,
 	agent: string?,
 	model: string?,
-	-- Its harness's own id for the conversation (a Codex thread's).
 	harness_session: string?,
 	profile: string?,
 	preview: string?,
@@ -87,17 +86,10 @@ export type Chat = {
 	running_subagents: number?,
 	side_chats: number?,
 	working_side_chats: number?,
-	-- What its agent waits on after its turn (status "waiting").
 	waiting: { WaitingOn }?,
-	-- Since when, in Unix seconds.
 	waiting_since: number?,
-	-- Put to sleep: until when; or, woken and not looked at since, when it
-	-- woke (Unix seconds).
 	sleep_until: number?,
 	woke: number?,
-	-- The last turn its agent finished (an opaque mark, nil before its
-	-- first), and whether its session row was fresh as that was read: what
-	-- the "finished" chime rings on moving (screens/settings/chimes).
 	turn: string?,
 	turn_fresh: boolean?,
 	goal: Goal?,
@@ -106,7 +98,6 @@ export type Goal = { condition: string, turns: number, last_reason: string?, pau
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }
--- A side chat: a chat under another (its `parent`).
 export type Child = {
 	id: string,
 	parent: string,
@@ -124,22 +115,11 @@ export type Child = {
 	child_kind: string?,
 	harness_name: string?,
 	model: string?,
-	-- At work (or asking): since when, in Unix seconds.
 	since: number?,
 	goal: Goal?,
 }
--- `github`: its GitHub repository (`owner/name`), the one a Cloud chat of it
--- clones.
--- A project's chosen picture: an emoji, or an uploaded image's https URL,
--- on a palette hue (each optional; none of them is no icon).
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon? }
--- `online`: its presence heartbeat fresh (this device always), published
--- again as that changes; `seen`: while it's away, its last beat, in unix
--- seconds ("last seen …"; online, none: its beat moves every few seconds and
--- shows nowhere).
--- `cloud`: one of Cloud's (the account's, or a session's machine): never a
--- device to pick.
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
@@ -150,15 +130,10 @@ export type Now = {
 	devices: { Device },
 	projects: { Project },
 	chats: { Chat },
-	-- Archived ones, as chats are, the most recently moved first.
 	archived: { Chat },
-	-- Each chat's side chats, by its id, newest first.
 	children: { [string]: { Child } }?,
 	places: Places,
 	places_ready: boolean,
-	-- The engine's connection, when it's not healthy (the sidebar's line):
-	-- "unsaved" (a chat's changes couldn't be saved), "offline",
-	-- "reconnecting"; nil, fine.
 	connection: string?,
 }
 
@@ -173,10 +148,6 @@ M.now = ui.shared("sessions", {
 	live = false,
 } :: Now)
 
--- Its parts, each followed on its own: a chat's message changes `chats`
--- (every few seconds while chats run), and what reads only the projects,
--- the devices or the places doesn't run again for it. Read one of these,
--- not `now:get().projects`, where the part is all that's used.
 M.projects = ui.computed(function(): { Project }
 	return M.now:get().projects
 end)
@@ -293,7 +264,6 @@ function M.ran_on(c: { [string]: any }): string?
 	end
 	for _, d in now.devices or {} do
 		if d.id == c.device then
-			-- (A chat of its own: where it isn't this device.)
 			local away = if home then home ~= d.id else not d.here
 			if away and d.name and d.name ~= "" then
 				table.insert(said, d.name)
@@ -333,13 +303,10 @@ function M.remove_device(id: string): any
 	return ui.call("sessions.remove_device", id)
 end
 
--- (Settings → Projects says when it didn't go; the sidebar's editor doesn't.)
 function M.rename_project_or_say(id: string, name: string): any
 	return ui.call("sessions.rename_project", { id = id, name = name })
 end
 
--- Its Zeron conversation link (`zeron://open/chat/…`, the shipping app's,
--- so either opens it): a promise; refused while it can't be known yet.
 function M.link(id: string): any
 	return ui.call("sessions.link", id)
 end
@@ -384,11 +351,9 @@ function M.seen(id: string)
 end
 
 function M.sleep(id: string, until_at: number?): any
-	-- (`until` is Luau's word: a key spelled out.)
 	return ui.call("sessions.sleep", { id = id, ["until"] = until_at })
 end
 
--- Its turn stopped, wherever it runs (the composer's Stop): a promise.
 function M.stop(id: string): any
 	return ui.call("chat.interrupt", id)
 end
@@ -409,9 +374,6 @@ function M.place(places: Places)
 	ui.invoke("sessions.places", places)
 end
 
--- Your own computers among the devices: not a Cloud session's machine (it
--- belongs to its session) and, with `computers_only`, not a phone. This
--- one first.
 function M.computers(devices: { Device }?, computers_only: boolean?): { Device }
 	local out: { Device } = {}
 	for _, d in devices or {} do

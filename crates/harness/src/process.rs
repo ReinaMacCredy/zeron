@@ -1,5 +1,3 @@
-//! Owned agent processes. Non-Windows builds retain Tokio's command and child.
-//! Windows uses native creation-time Job Object membership, never an implicit shell.
 #[cfg(not(windows))]
 pub use std::process::Stdio;
 #[cfg(not(windows))]
@@ -7,10 +5,6 @@ pub use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod cmd_shim;
 
-/// The file an npm `.cmd` shim runs (its node script or native `.exe`),
-/// when the shim is one npm's cmd-shim wrote: on Windows the shim is all a
-/// PATH lookup finds, and only its target says which package (and so which
-/// owner) it belongs to.
 pub fn npm_shim_target(shim: &std::path::Path) -> Option<std::path::PathBuf> {
     use std::io::Read as _;
     let is_shim = shim
@@ -32,7 +26,6 @@ pub fn npm_shim_target(shim: &std::path::Path) -> Option<std::path::PathBuf> {
         cmd_shim::ShimTarget::Node { script, .. } => script,
     };
     let mut target = shim.parent()?.to_path_buf();
-    // The shim spells its target with `\`, whatever platform reads it.
     target.extend(relative.split(['\\', '/']).filter(|part| !part.is_empty()));
     Some(target)
 }
@@ -41,7 +34,6 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-/// Backoff for a Windows process creation that failed transiently.
 #[cfg(any(windows, test))]
 const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(100),
@@ -49,11 +41,6 @@ const SPAWN_RETRY_DELAYS: [std::time::Duration; 3] = [
     std::time::Duration::from_millis(1000),
 ];
 
-/// Sleep in a synchronous caller without stalling the async runtime it may
-/// run on: a multi-thread runtime's worker hands its other tasks off first
-/// (`block_in_place`). Outside a runtime, on a current-thread runtime (whose
-/// only thread would block regardless) or on a blocking-pool thread, a plain
-/// sleep.
 #[cfg(any(windows, test))]
 fn sleep_off_runtime(delay: std::time::Duration) {
     match tokio::runtime::Handle::try_current() {
@@ -64,10 +51,6 @@ fn sleep_off_runtime(delay: std::time::Duration) {
     }
 }
 
-/// Whether a failed Windows process creation is worth retrying: a sharing
-/// or lock violation on the image, or access denied on one modified in the
-/// last minute (the malware scanner holding a CLI that just updated).
-/// `image_age` is how long ago the launched image was last written.
 #[cfg(any(windows, test))]
 fn spawn_retryable(error: &std::io::Error, image_age: Option<std::time::Duration>) -> bool {
     match error.raw_os_error() {
@@ -77,9 +60,6 @@ fn spawn_retryable(error: &std::io::Error, image_age: Option<std::time::Duration
     }
 }
 
-/// Mark an agent that does not exit promptly on stdin EOF: Windows' teardown
-/// then terminates it rather than waiting out a grace for an exit that will
-/// not come. Unix teardown signals instead; nothing changes there.
 pub(crate) fn ignores_stdin_eof(child: &mut Child) {
     #[cfg(windows)]
     child.ignore_stdin_eof();
@@ -90,8 +70,6 @@ pub(crate) fn ignores_stdin_eof(child: &mut Child) {
 #[cfg(unix)]
 pub(crate) fn signal_target(child: &Child) -> Option<i32> {
     let pid = child.id()? as i32;
-    // ACP children lead a private group; other harnesses retain pid signaling.
-    // SAFETY: getpgid only inspects the owned, unreaped child.
     Some(if unsafe { libc::getpgid(pid) } == pid {
         -pid
     } else {
@@ -116,7 +94,6 @@ pub(crate) struct Tracked {
 
 #[cfg(unix)]
 impl Tracked {
-    /// `pid` as the process table describes it right now.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn now(pid: i32) -> Self {
         Self {
@@ -126,24 +103,12 @@ impl Tracked {
     }
 }
 
-/// Every live descendant of `root` — children, grandchildren, … — from one
-/// process-table snapshot. Agent CLIs start each shell in its OWN process
-/// group (Claude's background Bash, Codex's exec sessions), so neither a
-/// signal to the agent nor to its group reaches them, and a background
-/// shell outlives its agent (verified live, Claude 2.1.286: its own task
-/// stop and SIGTERM both leave the shell running). Snapshot while the agent
-/// is alive: once it exits, its orphans are reparented and untraceable.
-///
-/// Each descendant carries its start time, so [`terminate_tree`] can tell
-/// the process it found from an unrelated one that inherited the pid after
-/// it exited.
 #[cfg(unix)]
 pub(crate) async fn descendants(root: u32) -> Vec<Tracked> {
     let mut table = tokio::task::spawn_blocking(proc_table::read)
         .await
         .unwrap_or_default();
     if table.is_empty() {
-        // No /proc or libproc view (or a sandbox hid it): ask ps.
         table = ps_table().await;
     }
     tree_of(root as i32, &table)
@@ -158,13 +123,11 @@ pub(crate) async fn descendants(root: u32) -> Vec<Tracked> {
         .collect()
 }
 
-/// One process-table row; `start` identifies the process across pid reuse.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ProcEntry {
     pid: i32,
     ppid: i32,
-    /// Its process group (0 where the table doesn't say).
     pgid: i32,
     start: Option<u64>,
 }
@@ -212,8 +175,6 @@ async fn ps_table() -> Vec<ProcEntry> {
         .collect()
 }
 
-/// Native process-table readers: Linux's /proc (slim images often ship no
-/// `ps`) and macOS's libproc. Both report each process's start time.
 #[cfg(unix)]
 mod proc_table {
     use super::ProcEntry;
@@ -246,15 +207,12 @@ mod proc_table {
 
     #[cfg(target_os = "macos")]
     pub(super) fn read() -> Vec<ProcEntry> {
-        // SAFETY: a null buffer asks only for the current pid count.
         let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         if count <= 0 {
             return Vec::new();
         }
-        // Headroom for processes started between the two calls.
         let mut pids = vec![0 as libc::pid_t; count as usize + 64];
         let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-        // SAFETY: `bytes` is the buffer's true size.
         let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         if filled <= 0 {
             return Vec::new();
@@ -280,8 +238,6 @@ mod proc_table {
 
     #[cfg(target_os = "macos")]
     fn bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
-        // SAFETY: proc_bsdinfo is plain data; proc_pidinfo writes at most
-        // `size` bytes into it and reports how many it wrote.
         unsafe {
             let mut info: libc::proc_bsdinfo = std::mem::zeroed();
             let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -301,7 +257,6 @@ mod proc_table {
         info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
-    /// Its parent's pid: 1 once its parent died and init adopted it.
     #[cfg(target_os = "linux")]
     pub(super) fn ppid(pid: i32) -> Option<i32> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -318,8 +273,6 @@ mod proc_table {
         None
     }
 
-    /// The image the process runs: the interpreter for a `#!` script. A
-    /// file deleted since (an updated CLI) keeps the path it was run from.
     #[cfg(target_os = "linux")]
     pub(super) fn exe(pid: i32) -> Option<std::path::PathBuf> {
         let link = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
@@ -331,8 +284,6 @@ mod proc_table {
     pub(super) fn exe(pid: i32) -> Option<std::path::PathBuf> {
         use std::os::unix::ffi::OsStrExt as _;
         let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: `buf` is the size passed; proc_pidpath writes at most that
-        // and returns how many bytes it wrote.
         let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
         if len <= 0 {
             return None;
@@ -368,8 +319,6 @@ mod proc_table {
         )
     }
 
-    /// The process's name as the kernel keeps it (its executable's file
-    /// name, at most 15 bytes): never its arguments.
     #[cfg(target_os = "linux")]
     pub(super) fn name(pid: i32) -> Option<String> {
         let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
@@ -377,8 +326,6 @@ mod proc_table {
         (!comm.is_empty()).then(|| comm.to_owned())
     }
 
-    /// The process's name as the kernel keeps it (its executable's file
-    /// name, at most 32 bytes): never its arguments.
     #[cfg(target_os = "macos")]
     pub(super) fn name(pid: i32) -> Option<String> {
         let info = bsd_info(pid)?;
@@ -400,16 +347,13 @@ mod proc_table {
 
     #[cfg(target_os = "macos")]
     pub(super) fn zombie(pid: i32) -> bool {
-        // SZOMB (sys/proc.h).
         bsd_info(pid).is_some_and(|info| info.pbi_status == 5)
     }
 
-    /// `KERN_PROCARGS2`: argc, the exec path, padding, then argv.
     #[cfg(target_os = "macos")]
     pub(super) fn argv(pid: i32) -> Option<Vec<String>> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut size: libc::size_t = 0;
-        // SAFETY: a null buffer asks for the size only.
         let asked = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -424,7 +368,6 @@ mod proc_table {
             return None;
         }
         let mut buf = vec![0u8; size];
-        // SAFETY: `buf` is `size` bytes; sysctl writes at most that and says how many.
         let read = unsafe {
             libc::sysctl(
                 mib.as_mut_ptr(),
@@ -441,7 +384,6 @@ mod proc_table {
         buf.truncate(size);
         let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?).max(0) as usize;
         let mut rest = &buf[4..];
-        // The exec path, then NUL padding up to argv.
         let path_end = rest.iter().position(|byte| *byte == 0)?;
         rest = &rest[path_end..];
         let start = rest.iter().position(|byte| *byte != 0)?;
@@ -474,9 +416,6 @@ mod proc_table {
         None
     }
 
-    /// `(ppid, pgrp, starttime)` from a `/proc/<pid>/stat` line: fields 4,
-    /// 5 and 22, counted after the parenthesized command name (which may
-    /// itself hold spaces and parentheses).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(super) fn parse_stat(stat: &str) -> Option<(i32, i32, u64)> {
         let rest = &stat[stat.rfind(')')? + 1..];
@@ -489,30 +428,8 @@ mod proc_table {
     }
 }
 
-/// An MCP server a run was configured with: its command and leading args,
-/// as the agent starts it (`McpServer::command`/`args`).
 pub type KnownServer = (String, Vec<String>);
 
-/// The live descendants of `root` (an agent CLI) that aren't MCP servers its
-/// run was configured with (`known`, and whatever those start), each as
-/// `"<pid> <name>"`: the process's name only, never its arguments (they
-/// can hold anything, and this is logged). Independent of what the agent reports about its own
-/// background work: a shell or dev server it started shows up here whether
-/// or not the agent listed it. Zombies don't count. Blocking: one
-/// process-table read and an argv read per child.
-///
-/// An agent that leads its own process group (every agent Zeron starts
-/// through `owned::configure`) also holds on to what was left in that
-/// group: a stop signals the whole group, so `cmd &` run by a shell that
-/// has since exited (re-parented to init, but still in the group) would be
-/// ended with the agent. Those count too, whoever their parent is now.
-/// (Claude Code 2.1.322 runs each Bash command in a session and group of
-/// its own, so what its commands leave behind is outside its group: the
-/// stop never signals it, and it outlives the agent either way.)
-///
-/// A process table that can't be read answers with one entry saying so, so
-/// a caller holding on "anything here" errs toward keeping the agent.
-/// (Windows: not traced here; always empty.)
 pub fn unexpected_descendants(root: u32, known: &[KnownServer]) -> Vec<String> {
     #[cfg(unix)]
     {
@@ -521,8 +438,6 @@ pub fn unexpected_descendants(root: u32, known: &[KnownServer]) -> Vec<String> {
             return vec!["(the process table can't be read)".to_owned()];
         }
         let root = root as i32;
-        // Its group only if it leads one: an agent sharing its parent's
-        // group would count every process of that parent's.
         let group = table
             .iter()
             .any(|entry| entry.pid == root && entry.pgid == root)
@@ -533,8 +448,6 @@ pub fn unexpected_descendants(root: u32, known: &[KnownServer]) -> Vec<String> {
             entry.pid > 1
                 && entry.pid != root
                 && (entry.ppid == root
-                    // Left in the group, and no longer under the agent
-                    // (what is under it counts through its child).
                     || (group == Some(entry.pgid) && !tree.contains(&entry.pid)))
         }) {
             if proc_table::zombie(entry.pid) {
@@ -564,9 +477,6 @@ pub fn unexpected_descendants(root: u32, known: &[KnownServer]) -> Vec<String> {
     }
 }
 
-/// Whether a process's `argv` is `command args…`: as given, or with an
-/// interpreter in front (a `#!` script runs as `node /path/server …`), the
-/// command named by path or by its file name.
 #[cfg_attr(not(unix), allow(dead_code))]
 fn started_as(argv: &[String], command: &str, args: &[String]) -> bool {
     let name = |path: &str| {
@@ -582,37 +492,24 @@ fn started_as(argv: &[String], command: &str, args: &[String]) -> bool {
     })
 }
 
-/// Start times recorded by [`descendants`] snapshots, consulted before every
-/// signal [`terminate_tree`] sends. The shared drivers pass bare pids
-/// between the two, so the identity travels here.
-/// Whether `pid` is still the process a snapshot found: same start time when
-/// one was recorded, merely alive otherwise.
 #[cfg(unix)]
 fn still_same(pid: i32, recorded: Option<u64>) -> bool {
     match recorded {
         Some(start) => proc_table::start_time(pid) == Some(start),
-        // SAFETY: signal 0 only checks for existence.
         None => (unsafe { libc::kill(pid, 0) }) == 0,
     }
 }
 
-/// Terminate `tracked` processes and the process groups they lead: SIGTERM,
-/// then SIGKILL whatever is still running after `grace`. A pid whose process
-/// has exited and been reused by another is never signaled.
 #[cfg(unix)]
 pub(crate) async fn terminate_tree(tracked: &[Tracked], grace: std::time::Duration) {
     let recorded: Vec<(i32, Option<u64>)> = tracked
         .iter()
         .map(|process| (process.pid, process.start))
         .collect();
-    // A group leader's whole group (its own children included); anything
-    // else by pid. A leader verified now names its group for as long as the
-    // group has members: the kernel never hands out a live group's id.
     let targets: Vec<(i32, Option<u64>)> = recorded
         .iter()
         .filter(|&&(pid, start)| still_same(pid, start))
         .map(|&(pid, start)| {
-            // SAFETY: getpgid only inspects; a vanished pid returns -1.
             if unsafe { libc::getpgid(pid) } == pid {
                 (-pid, start)
             } else {
@@ -620,10 +517,7 @@ pub(crate) async fn terminate_tree(tracked: &[Tracked], grace: std::time::Durati
             }
         })
         .collect();
-    // SAFETY: signal 0 only checks for existence.
     let alive = |target: i32| unsafe { libc::kill(target, 0) } == 0;
-    // The grace can outlast a process; a plain pid is re-verified before
-    // each signal, as it may have been reused in between.
     let current = |&(target, start): &(i32, Option<u64>)| {
         if target < 0 {
             alive(target)
@@ -647,8 +541,6 @@ pub(crate) async fn terminate_tree(tracked: &[Tracked], grace: std::time::Durati
     }
 }
 
-/// A retry's wait leaves a multi-thread runtime's other tasks running, and
-/// is safe wherever a synchronous spawn can be called from.
 #[cfg(test)]
 #[test]
 fn a_spawn_retry_wait_does_not_stall_the_runtime() {
@@ -667,8 +559,6 @@ fn a_spawn_retry_wait_does_not_stall_the_runtime() {
             }
             ticks
         });
-        // On the runtime's only worker: without the hand-off the ticker
-        // could not run until the wait was over.
         tokio::spawn(async { sleep_off_runtime(Duration::from_millis(400)) });
         let ticks = tokio::time::timeout(Duration::from_millis(300), ticker).await;
         assert_eq!(ticks.ok().and_then(Result::ok), Some(5));
@@ -695,7 +585,6 @@ fn windows_spawn_retries_only_sharing_failures_and_fresh_images() {
     assert!(spawn_retryable(&Error::from_raw_os_error(5), fresh));
     assert!(!spawn_retryable(&Error::from_raw_os_error(5), old));
     assert!(!spawn_retryable(&Error::from_raw_os_error(5), None));
-    // ERROR_FILE_NOT_FOUND, ERROR_BAD_EXE_FORMAT: retrying cannot help.
     assert!(!spawn_retryable(&Error::from_raw_os_error(2), fresh));
     assert!(!spawn_retryable(&Error::from_raw_os_error(193), fresh));
     assert_eq!(SPAWN_RETRY_DELAYS.len(), 3);
@@ -710,18 +599,14 @@ mod tests {
     /// and `terminate_tree` ends it.
     #[tokio::test]
     async fn tree_teardown_reaches_shells_in_their_own_process_group() {
-        /// Ends the fixture shell even when an assertion fails first.
         struct Reap(i32);
         impl Drop for Reap {
             fn drop(&mut self) {
-                // SAFETY: SIGKILL to the fixture's own pid.
                 unsafe { libc::kill(self.0, libc::SIGKILL) };
             }
         }
         let dir = tempfile::tempdir().unwrap();
         let ready = dir.path().join("ready");
-        // The child reports its pid only once it leads its own group: waiting
-        // for it to exist was not enough (it had not called setpgid yet).
         let script = format!(
             "python3 -c 'import os, time; os.setpgid(0, 0); open(\"{}\", \"w\").write(str(os.getpid())); time.sleep(60)' & sleep 60",
             ready.display()
@@ -748,8 +633,6 @@ mod tests {
         assert_eq!(unsafe { libc::getpgid(shell) }, shell);
         let tree = descendants(root).await;
         assert!(tree.iter().any(|found| found.pid == shell), "{tree:?}");
-        // The parent dies hard (an unresponsive agent's SIGKILL): the shell
-        // is orphaned, not killed.
         parent.kill().await.unwrap();
         assert_eq!(unsafe { libc::kill(shell, 0) }, 0, "orphan survives");
         terminate_tree(&tree, std::time::Duration::from_secs(2)).await;
@@ -759,7 +642,6 @@ mod tests {
 
     #[test]
     fn proc_stat_fields_survive_hostile_command_names() {
-        // Field 22 (starttime) and 4 (ppid), with a comm holding ") (".
         let stat = "4242 (evil) (name) S 17 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10";
         assert_eq!(proc_table::parse_stat(stat), Some((17, 4242, 987654)));
         assert_eq!(proc_table::parse_stat("4242 (truncated) S 17"), None);
@@ -787,8 +669,6 @@ mod tests {
         child.kill().await.unwrap();
     }
 
-    /// A pid whose recorded start time no longer matches belongs to some
-    /// other process now: teardown must leave it alone.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn teardown_skips_a_pid_that_was_reused() {
@@ -845,8 +725,6 @@ pub use registry::spawn as spawn_agent;
 mod unexpected_descendants_tests {
     use super::*;
 
-    /// `sh` standing in for an agent, with two children: one a configured
-    /// MCP server, one not (a background shell's command).
     fn agent() -> std::process::Child {
         let child = std::process::Command::new("/bin/sh")
             .args(["-c", "sleep 3601 & sleep 3602 & wait"])
@@ -866,7 +744,6 @@ mod unexpected_descendants_tests {
     fn end(mut agent: std::process::Child) {
         let group = agent.id();
         for pid in proc_table::read().iter().filter(|e| e.ppid == group as i32) {
-            // SAFETY: our own test's children.
             unsafe { libc::kill(pid.pid, libc::SIGKILL) };
         }
         let _ = agent.kill();
@@ -887,9 +764,7 @@ mod unexpected_descendants_tests {
             })
             .unwrap()
             .pid;
-        // Its name only: never its arguments.
         assert_eq!(found, vec![format!("{unconfigured} sleep")]);
-        // Both configured: nothing unexpected.
         let both: Vec<KnownServer> = vec![
             ("/bin/sleep".into(), vec!["3601".into()]),
             ("sleep".into(), vec!["3602".into()]),
@@ -919,10 +794,6 @@ mod unexpected_descendants_tests {
         ));
     }
 
-    /// An agent leading its own group (as Zeron starts them) whose shell ran
-    /// `sleep 3608 &` and exited: the orphan is re-parented, but still in
-    /// the group a stop signals, so it counts. Configured as an MCP
-    /// server, it doesn't.
     #[test]
     fn an_orphan_left_in_the_agents_group_is_reported() {
         use std::os::unix::process::CommandExt as _;
@@ -933,11 +804,9 @@ mod unexpected_descendants_tests {
             .spawn()
             .unwrap();
         let group = agent.id() as i32;
-        /// Ends the agent's whole group, the orphan with it.
         struct Reap(i32);
         impl Drop for Reap {
             fn drop(&mut self) {
-                // SAFETY: SIGKILL to the test's own process group.
                 unsafe { libc::kill(-self.0, libc::SIGKILL) };
             }
         }
@@ -953,7 +822,6 @@ mod unexpected_descendants_tests {
                     && proc_table::argv(entry.pid)
                         .is_some_and(|argv| argv.last().is_some_and(|arg| arg == "3608"))
             });
-            // (Its shell has exited: the agent has no child left.)
             if let Some(orphan) = orphan
                 && !table
                     .iter()
@@ -979,8 +847,6 @@ mod unexpected_descendants_tests {
         let _ = agent.wait();
     }
 
-    /// An agent sharing its parent's group (this test runner's) counts its
-    /// own children only, never the rest of that group.
     #[test]
     fn an_agent_without_its_own_group_counts_only_its_children() {
         let agent = agent();

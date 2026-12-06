@@ -10,14 +10,10 @@
 
 local M = {}
 
--- `from`: where in the conversation it was said (its message's time), for
--- the agent to find it.
 export type Quote = { text: string, who: string, from: string? }
 
--- An excerpt's most characters.
 local EXCERPT = 72
 
--- `text` on one line, cut at a word to a short excerpt.
 function M.excerpt(text: string, most: number?): string
 	local line = string.gsub(string.gsub(text, "%s+", " "), "^ ", "")
 	line = string.gsub(line, " $", "")
@@ -30,22 +26,16 @@ function M.excerpt(text: string, most: number?): string
 	return `{word or cut}…`
 end
 
--- `text` on one line, uncut past what a chip can show: a chip fades its
--- detail at its own edge, as the others do.
 function M.flat(text: string): string
 	local line = string.gsub(string.gsub(text, "%s+", " "), "^ ", "")
 	return string.sub(line, 1, 240)
 end
 
--- What of a selection's first word it missed, from `source`, the text it
--- came from: a drag begun inside a word still quotes the word.
 function M.lead(selected: string, source: string): string
 	local head = string.match(selected, "^[^\n]+")
 	if not head then
 		return ""
 	end
-	-- (The few characters that open it: past them, markdown's markers may
-	-- part the source from what shows.)
 	local at = string.find(source, string.sub(head, 1, 12), 1, true)
 	if not at then
 		return ""
@@ -149,7 +139,6 @@ function M.expand(draft: string, quotes: { [string]: string }): string
 	return out
 end
 
--- The chip in the composer's strip (ds/composer_cargo).
 function M.chip(q: Quote, id: string): { [string]: any }
 	return { id = id, kind = "annotation", name = q.who, meta = M.flat(q.text), quote = q.text, from = q.from }
 end

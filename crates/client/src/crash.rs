@@ -64,8 +64,6 @@ fn client_source() -> &'static str {
     }
 }
 
-/// Install the process-wide Rust panic hook for the shared mobile/thin client
-/// (idempotent). Spawns zero threads and allocates zero idle buffers.
 pub(crate) fn install_panic_hook(data_dir: &Path, device_id: &str) {
     if reporting_disabled() {
         return;
@@ -105,8 +103,6 @@ pub(crate) fn install_panic_hook(data_dir: &Path, device_id: &str) {
     }));
 }
 
-/// One-shot startup drain for `<data_dir>/crash-reports/*.json`.
-/// Returns immediately with zero tasks or allocations if no crash files exist.
 pub(crate) fn maybe_spawn_startup_upload(
     data_dir: PathBuf,
     edge_base: String,
@@ -258,7 +254,6 @@ async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&st
         return;
     }
 
-    // Ephemeral client with 0 idle pooled sockets: drops cleanly when done.
     let Ok(client) = reqwest::Client::builder()
         .timeout(UPLOAD_TIMEOUT)
         .pool_max_idle_per_host(0)

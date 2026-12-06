@@ -218,8 +218,6 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     static func nav(_ root: UIViewController) -> UINavigationController {
         let nav = UINavigationController(rootViewController: root)
         nav.navigationBar.prefersLargeTitles = true
-        // Setting an appearance object drops iOS 26's scroll-edge effect;
-        // style titles through the bar's own attributes instead.
         nav.navigationBar.largeTitleTextAttributes = [.font: Fonts.ui(.sansSemibold, 30), .foregroundColor: Palette.text]
         nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
         nav.navigationBar.tintColor = Palette.text
@@ -294,9 +292,6 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         }
     }
 
-    /// From the new-session sheet: the chat goes in under the sheet at once,
-    /// the sheet leaves without its slide, and the handoff animation carries
-    /// the draft (page, composer, message) into the chat.
     func openSession(_ chatId: String, handoff: DraftHandoff?) {
         guard let handoff, let window = view.window,
               let tab = tabs.first(where: { $0.identifier == "sessions" })
@@ -312,14 +307,8 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             setAccessoryVisible(false, animated: false)
             view.layoutIfNeeded()
             session.prepareArrival()
-            // Sending puts the keyboard away; it slides down with the handoff.
             presentedViewController?.view.endEditing(true)
-            // Hide the sheet now; tear it down only once the motion is done.
-            // Dismissal (plus the keyboard re-hosting with it) is a heavy
-            // compositor frame — mid-animation it swallowed the motion.
             if let sheet = presentedViewController?.presentationController as? UISheetPresentationController {
-                // Drop the sheet's background dimming with it (it would sit over
-                // the chat until the deferred dismissal, then snap off).
                 sheet.largestUndimmedDetentIdentifier = .large
             }
             presentedViewController?.presentationController?.containerView?.alpha = 0
@@ -329,8 +318,6 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         }
     }
 
-    /// Back to the Sessions list, releasing any pushed session (the iPad
-    /// split takes the open session back into its own column).
     func popToFrontPage() {
         sessionsStack?.popToRootViewController(animated: false)
     }
@@ -339,8 +326,6 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         tabs.first(where: { $0.identifier == "sessions" })?.viewController as? UINavigationController
     }
 
-    /// The split's open session, handed over as it is when the window
-    /// narrows (iPhone Duo folding): same page, scroll position and draft.
     func adoptSession(_ session: SessionViewController) {
         guard let nav = sessionsStack else { return }
         selectedTab = tabs.first { $0.identifier == "sessions" }
@@ -349,9 +334,6 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         syncAccessory()
     }
 
-    /// The pushed session, taken off the stack for the split's main column
-    /// when the window widens; nil when none is open. It comes back marked
-    /// `relocating`, for the split to clear once it's placed.
     func releaseSession() -> SessionViewController? {
         // The session itself, not a side chat pushed above it.
         guard let nav = sessionsStack,
@@ -623,8 +605,6 @@ private final class TabSwipeBack: NSObject, UIViewControllerAnimatedTransitionin
 }
 
 extension UIViewController {
-    /// The iPhone shell this screen sits in, if any (not beside the iPad
-    /// sidebar, not a standalone sheet).
     var mainShell: MainTabController? {
         var ancestor = parent
         while let current = ancestor {

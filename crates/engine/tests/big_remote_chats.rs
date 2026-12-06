@@ -32,8 +32,6 @@ use zeron_rpc::{
     encode_device_frame,
 };
 
-/// What workerd does with a message from a socket, measured: past this it
-/// closes that socket.
 const ROOM_MESSAGE_CAP: usize = 32 << 20;
 
 #[derive(Default)]
@@ -147,7 +145,6 @@ fn assemble(dir: &std::path::Path, device: &str) -> EngineCore {
 
 const CHAT: &str = "whale";
 const MESSAGES: usize = 20_000;
-/// 20,000 of these is 40 MiB of transcript: past the room's cap and any frame's.
 const MESSAGE_BYTES: usize = 2 * 1024;
 
 fn config() -> zeron_proto::ChatConfig {
@@ -201,8 +198,6 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     seed(&host);
     let _relay_host = host.start_host_relay(&relay);
 
-    // The reader knows the chat from the registry, not the doc: it holds none
-    // of the transcript.
     let reader = assemble(&dirs.path().join("a"), "device-a");
     reader
         .workspace
@@ -246,7 +241,6 @@ async fn agents_reach_a_huge_chat_on_another_device() {
     let largest = counters.largest_host_message.load(Ordering::SeqCst);
     assert!(largest < 64 << 10, "{largest} bytes for one message");
 
-    // And a full read of all of it: over 32 MiB, whole, on the same sockets.
     let hosts_before = counters.host_sockets.load(Ordering::SeqCst);
     let clients_before = counters.client_sockets.load(Ordering::SeqCst);
     let started = Instant::now();

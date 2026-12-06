@@ -170,7 +170,6 @@ test("work handed to subagents is a row each: connecting as it's handed over, th
 	app:command("delegating")
 	app:frames(30)
 	expect(app:tree()).to_contain("Delegating to 2 subagents")
-	-- Nothing to open yet.
 	expect(app:has('#transcript >> role:button "Open Audit the parser"')).to_be(false)
 	app:command("delegated")
 	app:command("delegating_done")

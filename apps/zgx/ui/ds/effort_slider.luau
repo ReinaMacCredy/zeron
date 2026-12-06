@@ -45,7 +45,6 @@ export type Props = {
 	none: (() -> boolean)?,
 	-- What assistive technology calls it.
 	label: Label?,
-	-- `false` inside a panel that keeps the keys for itself.
 	keys: boolean?,
 }
 
@@ -55,16 +54,12 @@ local RAIL_TOP = (H - RAIL) / 2
 -- How far the fill runs past the thumb's centre.
 local PAST = RAIL / 2
 
--- How often the field redraws as it drifts.
 local FPS = 12
 -- Fast mode's field and the halo's breath (one in a little under two seconds,
 -- as Zeron's phase at full energy).
 local FAST_TO, FAST_WANDER, FAST_DRIFT = 0.12, 0.1, 2.5
 local BREATH_MS = 925
 
--- A level's look: its colour (a zeron.effort token) and its field: how
--- dense the glyphs get at the thumb, how far the density wanders, how fast
--- it drifts.
 type Look = { token: string, to: number, wander: number, drift: number }
 local LOOKS: { [string]: Look } = {
 	none = { token = "none", to = 0.24, wander = 0.18, drift = 0.1 },
@@ -77,7 +72,6 @@ local LOOKS: { [string]: Look } = {
 }
 LOOKS.extended, LOOKS.ultra, LOOKS.deep = LOOKS.xhigh, LOOKS.max, LOOKS.max
 local LADDER = { "none", "minimal", "low", "medium", "high", "xhigh", "max" }
--- A level the ladder doesn't name takes the look at its place in the list.
 local function look_of(id: string, i: number, n: number): Look
 	local known = LOOKS[id]
 	if known then
@@ -87,21 +81,10 @@ local function look_of(id: string, i: number, n: number): Look
 	return LOOKS[LADDER[math.clamp(math.floor(at * (#LADDER - 1) + 0.5) + 1, 1, #LADDER)]]
 end
 
--- A look's colour: its token (each theme its own: deeper in light, where
--- the characters draw on a pale track). A wash of it is the token under an
--- opacity, so it follows the theme where it sits.
 local function ink(look: Look): string
 	return `$zeron.effort.{look.token}`
 end
 
--- The field: cells of 6 by 8 font pixels (a pixel a whole number of device
--- pixels, so the glyphs stay crisp), rows centred in the box. A cell's
--- density ramps from the start to the thumb, wandering with a value noise
--- that drifts left over time; the density picks the glyph and how brightly
--- it is lit.
--- params[0]: ink; [1]: font pixel (points), density at the start, at the
--- end, curve; [2]: wander, drift (cells a second), seed, where the ramp
--- ends (points: the fill's end, so every level runs sparse to dense).
 local FIELD = ui.shader(decode.GLYPHS .. [[
 fn es_hash(p:vec2<f32>)->f32 { return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
 fn es_noise(p:vec2<f32>)->f32 {
@@ -149,7 +132,6 @@ return ui.component(function(props: Props): Node
 		return #levels()
 	end
 	local track = ui.ref()
-	-- The pointer's place across the track (a level's fraction), -1 outside.
 	local hover = ui.use_state(-1)
 	local pressed = ui.use_state(false)
 	-- The level a drag is over, until it's let go (nil: no drag): the
@@ -186,11 +168,9 @@ return ui.component(function(props: Props): Node
 	local function width(): number
 		return math.max(track.width or 200, THUMB_W)
 	end
-	-- Whether the track has been laid out (its width known).
 	local function measured(): boolean
 		return (track.width or 0) > THUMB_W
 	end
-	-- A level's fraction along the track, and the level nearest a fraction.
 	local function frac(i: number): number
 		local n = count()
 		return if n > 1 then (i - 1) / (n - 1) else 0
@@ -212,7 +192,6 @@ return ui.component(function(props: Props): Node
 	local function ramp_end(x: number): number
 		return math.max(1, x - THUMB_W / 2)
 	end
-	-- The level's fraction under a pointer event.
 	local function at(e: any): number
 		local span = width() - THUMB_W
 		if span <= 0 then
@@ -220,8 +199,6 @@ return ui.component(function(props: Props): Node
 		end
 		return frac(nearest(math.clamp(((e.local_x or 0) - THUMB_W / 2) / span, 0, 1)))
 	end
-	-- Each level it lands on, a tap under the trackpad, as the shipping
-	-- app's detents (src/haptics.rs; nothing where the host has none).
 	local function tap()
 		pcall(ui.invoke, "haptic.step")
 	end
@@ -259,8 +236,6 @@ return ui.component(function(props: Props): Node
 		end
 		settling = anime.animate(pos, { value = x, duration = 140, ease = "out(3)" })
 	end
-	-- (On its level at once as the track is first measured: the slider
-	-- opens with its thumb in place.)
 	local placed = false
 	ui.effect(function()
 		if pressed:get() or not measured() then
@@ -269,8 +244,6 @@ return ui.component(function(props: Props): Node
 		put(spot(frac(index())), placed)
 		placed = true
 	end)
-	-- The thumb's centre under a pointer event, held to the track's ends,
-	-- and the level nearest it.
 	local function under(e: any): number
 		return math.clamp(e.local_x or 0, spot(0), spot(1))
 	end
@@ -297,7 +270,6 @@ return ui.component(function(props: Props): Node
 			say_live(i)
 		end
 	end
-	-- Let go: the level it was over taken, as the thumb settles on it.
 	local function let_go()
 		local i = live:peek()
 		ui.batch(function()
@@ -565,7 +537,6 @@ return ui.component(function(props: Props): Node
 			right = 0,
 			bottom = 0,
 			pointer_events = "none",
-			-- The ghost: where a press would land.
 			ui.div {
 				absolute = true,
 				left = 0,

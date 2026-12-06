@@ -83,7 +83,6 @@ jobs:
           } >>"$GITHUB_OUTPUT"
 
   publish:
-    # Every platform must build before publishing the release and updater manifest.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [version, cursor-compatibility, zgx, release-notes]
     runs-on: ubuntu-latest
@@ -110,9 +109,6 @@ jobs:
           echo "VERSION=$ver" >> "$GITHUB_ENV"
       - name: updater manifest
         run: |
-          # The app needs macOS 13 (Ghostty's floor). A Mac below it is held on
-          # the release it has, and told why (crates/update `offer`, in every
-          # Zeron since 0.2.136).
           manifest=$(jq -n --arg version "$VERSION" '{version: $version, minimumMacOS: "13.0", files: {}}')
           for f in dist/*; do
             sha=$(sha256sum "$f" | cut -d' ' -f1)

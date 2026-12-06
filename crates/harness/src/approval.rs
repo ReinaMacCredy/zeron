@@ -7,16 +7,12 @@ use zeron_proto::{AccessMode, ApprovalAction, HarnessId, UserInputAnswer, UserIn
 pub const ALLOW: &str = zeron_proto::APPROVAL_ALLOW;
 pub const DENY: &str = zeron_proto::APPROVAL_DENY;
 
-/// What an agent wants to do, for deciding whether its mode covers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Write, edit or delete files.
     Edit,
-    /// Anything else: a shell command, network, an MCP or unknown tool.
     Other,
 }
 
-/// Whether `access` lets the agent go ahead with `action` without asking.
 pub fn allowed_without_asking(access: AccessMode, action: Action) -> bool {
     match access {
         AccessMode::FullAccess => true,
@@ -25,8 +21,6 @@ pub fn allowed_without_asking(access: AccessMode, action: Action) -> bool {
     }
 }
 
-/// A yes/no approval question: `header` names the kind ("Approve command"),
-/// `question` says what and ends asking ("… Allow it?").
 pub fn question(header: impl Into<String>, question: impl Into<String>) -> UserInputQuestion {
     UserInputQuestion {
         note: None,
@@ -144,7 +138,6 @@ pub fn command(agent: &str, command: &str) -> UserInputQuestion {
     )
 }
 
-/// "`agent` wants to modify a, b. Allow it?"
 pub fn edit(agent: &str, paths: &[&str]) -> UserInputQuestion {
     typed(
         ApprovalAction::Edit,
@@ -159,7 +152,6 @@ pub fn edit(agent: &str, paths: &[&str]) -> UserInputQuestion {
     )
 }
 
-/// "`agent` wants to use `tool`. Allow it?", with what it says it is for.
 pub fn tool(agent: &str, tool: &str, detail: Option<&str>) -> UserInputQuestion {
     let detail = detail
         .map(str::trim)

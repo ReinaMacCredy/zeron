@@ -45,18 +45,13 @@ local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
--- The selects' one width.
 local SELECT_W = 168
--- A small button's side padding (ds/button `sm`).
 local SNUG = (ui.theme.get("zeron.space.snug") :: number?) or 8
 
 local custom_text = ui.state("settings_browser_custom_text", data.custom_engine:peek())
 
--- The sites you zoomed yourself, by host (followed).
 local sites = ui.computed(data.site_zoom_list)
 
--- A site's row: its icon (from a visit, else its initial), its host, the
--- zoom it keeps, and the way back to the default.
 local function site_row(item: { host: string, zoom: number }, _i: number, now: State<any>): Node
 	return ds.Settings.Row {
 		truncate = true,
@@ -164,8 +159,6 @@ function M.view(): Node
 					control = ds.Select { value = data.default_zoom, name = ui.t("settings.browser.default_zoom.label"), w = SELECT_W, options = data.zoom_options },
 				}),
 			},
-			-- Each site you zoomed, under the default, and all of them back
-			-- at once from the heading over them.
 			ui.show(function(): boolean
 				return #sites:get() > 0
 			end, ui.column {
@@ -175,8 +168,6 @@ function M.view(): Node
 				pt = "$space.2",
 				ui.row {
 					w_full = true,
-					-- (The words on the rows' edge; Reset all's ink on the
-					-- controls' edge, past its own padding.)
 					pl = ds.Settings.inset(),
 					pr = ds.Settings.inset(SNUG),
 					items = "center",
