@@ -1168,17 +1168,49 @@ fn thread_sent_rows_route_by_sender() {
             from("b", "peer", "hello"),
             from("c", "own", "keep going"),
             message("d", User, vec![text_part("t0", zeron_proto::RESUME_PROMPT)]),
+            message(
+                "e",
+                User,
+                vec![text_part(
+                    "t0",
+                    &zeron_proto::agent_messages::relay_message(
+                        "a1",
+                        "Label Orion",
+                        "Use the Latin names",
+                    ),
+                )],
+            ),
         ],
         chat_id: Some("own".into()),
         chats: Arc::new([("child".into(), child), ("peer".into(), peer)].into_iter().collect()),
         ..Default::default()
     };
     let frame = w.pass();
-    assert_eq!(kinds(&frame), [RowKind::Chip, RowKind::Chip, RowKind::Markdown, RowKind::Chip, RowKind::User, RowKind::Chip]);
+    assert_eq!(
+        kinds(&frame),
+        [
+            RowKind::Chip,
+            RowKind::Chip,
+            RowKind::Markdown,
+            RowKind::Chip,
+            RowKind::User,
+            RowKind::Chip,
+            RowKind::Chip
+        ]
+    );
     let text = |i| frame.display(i).unwrap().text;
     assert!(text(0).contains("Fix it"), "{}", text(0));
     assert!(text(1).contains("Peer"), "{}", text(1));
     assert_eq!(text(5), "Resumed");
+    assert_eq!(
+        frame.display(6).unwrap().copy_text,
+        "You to Label Orion: Use the Latin names"
+    );
+    assert_eq!(
+        text(6),
+        "You toLabel Orion:Use the Latin names",
+        "her words only, never the header"
+    );
 }
 
 #[test]

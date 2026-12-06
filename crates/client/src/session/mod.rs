@@ -1089,7 +1089,14 @@ fn queue_item(
     QueueItem {
         id: item.id.clone(),
         text: item.text.clone(),
-        visible_text: attachments::queue_visible_text(&item.text, &item.attachments),
+        visible_text: item
+            .engine_sent
+            .then(|| zeron_proto::agent_messages::relayed(&item.text))
+            .flatten()
+            .map_or_else(
+                || attachments::queue_visible_text(&item.text, &item.attachments),
+                |relay| relay.text.to_owned(),
+            ),
         attachments: item.attachments.clone(),
         hold_for_turn_end: item.hold_for_turn_end,
         issued_by: item.issued_by.clone(),

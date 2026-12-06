@@ -192,6 +192,29 @@ fn run_steer_and_queue_rows_carry_the_chats_computer_generation() {
 }
 
 #[test]
+fn a_queued_message_to_an_agent_shows_her_words_only() {
+    let (client, _dir) = demo(false);
+    let session = client.open_session("chat-blog").unwrap();
+    let ask =
+        zeron_proto::agent_messages::relay_message("a1", "Label Orion", "Use the Latin names");
+    for (id, engine_sent) in [("q-relay", true), ("q-typed", false)] {
+        let mut row = zeron_doc::QueuedMessage::new(id, ask.clone(), "mac");
+        row.engine_sent = engine_sent;
+        row.hold_for_turn_end = true;
+        session.core.doc().push_queued(&row).unwrap();
+    }
+    session.core.refresh();
+    wait_for("the queue", || session.composer().queue.len() == 2);
+    let shown: Vec<String> = session
+        .composer()
+        .queue
+        .iter()
+        .map(|q| q.visible_text.clone())
+        .collect();
+    assert_eq!(shown, ["Use the Latin names".to_owned(), ask]);
+}
+
+#[test]
 fn a_run_carries_the_chats_permission_mode() {
     let (client, _dir) = demo(false);
     let session = client.open_session("chat-blog").unwrap();

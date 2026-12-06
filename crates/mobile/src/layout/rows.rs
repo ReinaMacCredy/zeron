@@ -544,6 +544,13 @@ impl RowBuilder {
                 }
                 return rows;
             }
+            if let Some(relay) = zeron_proto::agent_messages::relayed(&text) {
+                rows.push(Placed {
+                    core: Arc::new(seams::relay_line(ctx, &entry.id, relay.title, relay.text)),
+                    gap,
+                });
+                return rows;
+            }
             if text.trim() == zeron_proto::RESUME_PROMPT {
                 let core = seams::divider(ctx, format!("{}#resumed", entry.id), &entry.id, "Resumed", Some(zeron_proto::RESUME_PROMPT));
                 rows.push(Placed { core: Arc::new(core), gap });
