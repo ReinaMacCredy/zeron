@@ -1497,16 +1497,10 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	end)
 	ui.effect(function()
 		local id = bind.id()
-		if not id or Goal.want:get() ~= id then
-			return
+		if id and Goal.want:get() == id and Goal.pill_shown(id) then
+			Goal.want:set(nil)
+			goal_open:set(true)
 		end
-		-- One frame on: the card of a chat just opened says it is drawn for it only then.
-		ui.after(0, function()
-			if Goal.want:peek() == id and bind.id() == id and Goal.pill_shown(id) then
-				Goal.want:set(nil)
-				goal_open:set(true)
-			end
-		end)
 	end)
 	local function working(): boolean
 		return Roster.working(runs:get().listed) > 0

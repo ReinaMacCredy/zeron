@@ -204,11 +204,13 @@ test("next session that needs you: a goal paused by the cap needs you until seen
 	app:click("#chat-toggle-card")
 	app:frames(30)
 	expect(app:has("#chat-card-goal")).to_be(true)
-	press(app)
+	app:command("shell.next_needs_you")
+	for _ = 1, 30 do
+		app:frames(1)
+		expect(app:has(".pills-goal-panel")).to_be(false)
+	end
 	expect(at(app)).to_be("/session/a3")
 	expect(app:state("chat_goal_want")).to_be(nil)
-	expect(app:has(".pills-goal-panel")).to_be(false)
-	expect(app:has("#chat-goal-flash")).to_be(true)
 	expect(app:state("calls")).to_contain("seen:a3")
 	chats(app, function(c)
 		if c.id == "a3" then
