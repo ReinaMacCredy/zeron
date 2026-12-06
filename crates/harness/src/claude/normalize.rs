@@ -476,6 +476,12 @@ fn tool_result(
     }
 }
 
+fn send_refused(b: &ContentBlock) -> bool {
+    b.is_error == Some(true)
+        || serde_json::from_str::<Value>(&result_text(&b.content))
+            .is_ok_and(|answer| answer.get("success") == Some(&Value::Bool(false)))
+}
+
 /// A `tool_result`'s text: its string, or its text blocks joined.
 fn result_text(content: &Value) -> String {
     match content {
@@ -860,6 +866,8 @@ pub(crate) struct Normalizer {
     agent_names: std::collections::HashMap<String, String>,
     // Only a resumed task's `task_started` names the spawn these were sent to.
     unaddressed_sends: std::collections::HashMap<String, String>,
+    // A SendMessage reaches its agent only when its tool_result says so.
+    held_steers: std::collections::HashMap<String, AgentEvent>,
     live_tasks: Vec<zeron_proto::BackgroundTask>,
     nested_agent_tasks: std::collections::HashSet<String>,
     /// Parent-feed `Skill` calls, tool_use id → input, until their task
@@ -939,6 +947,7 @@ impl Normalizer {
             spawn_aliases: std::collections::HashMap::new(),
             agent_names: std::collections::HashMap::new(),
             unaddressed_sends: std::collections::HashMap::new(),
+            held_steers: std::collections::HashMap::new(),
             live_tasks: Vec::new(),
             nested_agent_tasks: std::collections::HashSet::new(),
             skill_calls: std::collections::HashMap::new(),
@@ -1846,15 +1855,17 @@ impl Normalizer {
                             // A SendMessage steer never echoes on the child feed
                             // (live-verified) — surface it from the parent's own
                             // call, re-keyed onto the spawn it addresses.
-                            let steer = send_message(&b).and_then(|(to, text)| {
+                            if let Some(steer) = send_message(&b).and_then(|(to, text)| {
                                 Some(tag(
                                     self.steer_target(to)?,
                                     AgentEvent::UserMessage {
                                         text: text.to_owned(),
                                     },
                                 ))
-                            });
-                            std::iter::once(call).chain(opening).chain(steer)
+                            }) {
+                                self.held_steers.insert(b.id.clone(), steer);
+                            }
+                            std::iter::once(call).chain(opening)
                         }),
                 );
                 for b in f.message.blocks() {
@@ -2034,9 +2045,17 @@ impl Normalizer {
                     });
                 let goal = goal_check(&f).map(|reading| AgentEvent::Goal { reading });
                 self.goal_break |= goal.is_some();
+                let steers: Vec<AgentEvent> = results
+                    .iter()
+                    .filter_map(|b| {
+                        let steer = self.held_steers.remove(&b.tool_use_id)?;
+                        (!send_refused(b)).then_some(steer)
+                    })
+                    .collect();
                 anchor
                     .into_iter()
                     .chain(tool_results)
+                    .chain(steers)
                     .chain(skill_paths)
                     .chain(goal)
                     .collect()
@@ -3836,21 +3855,80 @@ mod tests {
             .flat_map(|raw| steers(&mut norm, raw))
             .collect();
         assert_eq!(sent, [said]);
+        let mut norm = spawned();
+        assert!(
+            steers(&mut norm, frames[5]).is_empty(),
+            "held for its result"
+        );
+        assert_eq!(steers(&mut norm, frames[6]), [said]);
         let reworded = frames[5].replace(
             &format!("\"message\":\"{said}\""),
             "\"message\":\"Reply BETA, not ALPHA.\"",
         );
         assert_ne!(reworded, frames[5]);
-        assert_eq!(
-            steers(&mut spawned(), &reworded),
-            ["Reply BETA, not ALPHA."]
-        );
+        let mut norm = spawned();
+        steers(&mut norm, &reworded);
+        assert_eq!(steers(&mut norm, frames[6]), ["Reply BETA, not ALPHA."]);
         let mut norm = spawned();
         let missed: Vec<String> = [frames[4], frames[7]]
             .iter()
             .flat_map(|raw| steers(&mut norm, raw))
             .collect();
         assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
+    fn a_send_the_cli_refuses_never_reaches_its_agent() {
+        let blocked: Vec<&str> = include_str!("testdata/relay-refused-hook-2.1.337.jsonl")
+            .lines()
+            .collect();
+        let unknown: Vec<&str> = include_str!("testdata/relay-refused-unknown-2.1.337.jsonl")
+            .lines()
+            .collect();
+        let spawn = "toolu_01SY3jTt8ASqMHwFuyh4jwPM";
+        let steers = |norm: &mut Normalizer, frames: &[String]| -> Vec<String> {
+            frames
+                .iter()
+                .flat_map(|raw| feed_one(norm, raw))
+                .filter_map(|e| match e {
+                    AgentEvent::Subagent {
+                        parent_tool_use_id,
+                        event,
+                    } if parent_tool_use_id == spawn => match *event {
+                        AgentEvent::UserMessage { text } => Some(text),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        let owned = |frames: &[&str]| frames.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+        let mut norm = Normalizer::new();
+        steers(&mut norm, &owned(&blocked[..4]));
+        assert_eq!(
+            norm.agent_ids().get(spawn).map(String::as_str),
+            Some("af7435f34f107c262")
+        );
+        assert!(
+            blocked[8].contains("\"is_error\":true"),
+            "a PreToolUse hook's refusal"
+        );
+        assert_eq!(
+            steers(&mut norm, &owned(&blocked[4..])),
+            Vec::<String>::new()
+        );
+        let to_this_agent = |raw: &str| raw.replace("a0f00dfeedbeef123", "af7435f34f107c262");
+        assert!(
+            unknown[4].contains("\"success\\\":false"),
+            "No transcript found"
+        );
+        assert_eq!(
+            steers(
+                &mut norm,
+                &[to_this_agent(unknown[3]), to_this_agent(unknown[4])]
+            ),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -3868,7 +3946,12 @@ mod tests {
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_send","name":"SendMessage","input":{"to":"a20b2336","message":"Also read the rebuild.","summary":"s"}}]}}"#,
         )
         .expect("parses");
-        let ev = norm.normalize(send, false);
+        norm.normalize(send, false);
+        let sent = crate::claude::wire::parse_frame(
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_send","type":"tool_result","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Message queued for delivery to a1 at its next tool round.\"}"}]}]},"parent_tool_use_id":null}"#,
+        )
+        .expect("parses");
+        let ev = norm.normalize(sent, false);
         assert!(
             ev.iter().any(|e| matches!(
                 e,
@@ -4090,9 +4173,16 @@ mod tests {
                 )]
             );
             // The next steer must still use the original transcript too.
-            let events = norm.normalize(crate::claude::wire::parse_frame(
+            norm.normalize(crate::claude::wire::parse_frame(
                 r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_send2","name":"SendMessage","input":{"to":"a1","message":"One more check."}}]}}"#,
             ).unwrap(), false);
+            let events = norm.normalize(
+                crate::claude::wire::parse_frame(
+                    r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_send2","type":"tool_result","content":[{"type":"text","text":"{\"success\":true,\"message\":\"Message queued for delivery to a1 at its next tool round.\"}"}]}]},"parent_tool_use_id":null}"#,
+                )
+                .unwrap(),
+                false,
+            );
             assert!(
                 events.iter().any(|e| matches!(e,
                     AgentEvent::Subagent { parent_tool_use_id, event }
