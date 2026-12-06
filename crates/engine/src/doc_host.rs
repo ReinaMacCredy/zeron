@@ -4821,6 +4821,16 @@ impl DocHost {
         payload: SessionCommandPayload,
         transfers: Vec<crate::uploads::AttachmentTransfer>,
     ) -> Result<String, EngineError> {
+        self.queue_command_aimed(chat_id, payload, transfers, true)
+    }
+
+    fn queue_command_aimed(
+        &self,
+        chat_id: &str,
+        payload: SessionCommandPayload,
+        transfers: Vec<crate::uploads::AttachmentTransfer>,
+        aimed: bool,
+    ) -> Result<String, EngineError> {
         tracing::debug!(target: "first_word", chat = %chat_id, "queue command");
         let handle = self.open(chat_id)?;
         // A chat hosted on Cloud: the bytes go to the edge's store first, and
@@ -4835,10 +4845,14 @@ impl DocHost {
         }
         let id = new_id();
         let now = now_ms();
-        let based_on = handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
-            turn_id: Some(m.id.clone()),
-            frontier: None,
-        });
+        let based_on = if aimed {
+            handle.doc.read_entries_shared()?.last().map(|m| CommandBasedOn {
+                turn_id: Some(m.id.clone()),
+                frontier: None,
+            })
+        } else {
+            None
+        };
         let is_message = matches!(
             payload,
             SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
@@ -8171,19 +8185,41 @@ impl DocHost {
         sessions: &SessionsEngine,
         chat_id: &str,
     ) -> Result<bool, EngineError> {
-        const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
+        // Past the Claude driver's 30 s hold on the stopped turn's status read.
+        const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(40);
         if sessions.goal(chat_id).is_none() {
             return Ok(false);
         }
         let running = sessions.turn_in_flight(chat_id);
         if running {
-            self.queue_command(chat_id, SessionCommandPayload::Interrupt { teardown: false })?;
+            self.queue_command_aimed(
+                chat_id,
+                SessionCommandPayload::Interrupt { teardown: false },
+                Vec::new(),
+                false,
+            )?;
             let deadline = tokio::time::Instant::now() + STOP_SETTLE;
             while sessions.turn_in_flight(chat_id) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
+            if sessions.turn_in_flight(chat_id) {
+                tracing::warn!(chat = %chat_id, "the goal's turn did not stop: the goal stays");
+                return Ok(false);
+            }
         }
         Ok(sessions.finish_goal_clear(chat_id, running))
+    }
+
+    pub fn queue_goal_clear(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+        prompt: &str,
+    ) -> Result<String, EngineError> {
+        let handle = self.open(chat_id)?;
+        let id = new_id();
+        self.typed_goal_clear(sessions, &handle, Some(&id), prompt, now_ms())?;
+        Ok(id)
     }
 
     fn typed_goal_clear(
