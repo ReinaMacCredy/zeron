@@ -14144,6 +14144,22 @@ mod tests {
             Some(vec!["thought".to_owned()]),
             "the search that loads SendMessage"
         );
+        let Value::List(rows) = view.messages.get() else {
+            panic!("no list")
+        };
+        let row = rows
+            .iter()
+            .find(|r| r.field("id") == Some(&Value::from("r1")))
+            .unwrap();
+        let summaries: Vec<String> = row
+            .field("blocks")
+            .map(Value::list)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|b| b.field("summary"))
+            .map(crate::auth::text)
+            .collect();
+        assert_eq!(summaries, ["Thought process"], "no \"called 1 tool\"");
         assert_eq!(
             upsert(vec![
                 thought.clone(),
