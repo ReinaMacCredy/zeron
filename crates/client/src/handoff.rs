@@ -78,6 +78,23 @@ impl Client {
         self.host_created_chat(reply).await
     }
 
+    pub async fn cancel_move(&self, chat_id: &str) -> Result<()> {
+        let device_id = self
+            .inner
+            .workspace
+            .chat(chat_id)
+            .map(|chat| chat.device_id)
+            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
+        self.inner
+            .host_rpc(
+                &device_id,
+                methods::CANCEL_MOVE_CHAT,
+                serde_json::json!({ "chatId": chat_id }),
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Every offered harness with the model a handoff lands on: its catalog
     /// default, the first row.
     pub async fn handoff_targets(&self, device_id: &str) -> Vec<HandoffTarget> {

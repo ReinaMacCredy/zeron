@@ -71,7 +71,7 @@ enum class ComposerAction { Send, Queue, Stop, Resume }
 /** Send / queue / stop: one control whose shape morphs on press. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () -> Unit) {
+internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     val haptics = LocalHapticFeedback.current
     AnimatedContent(
         action == ComposerAction.Stop && !hasText,
@@ -84,6 +84,7 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     onClick()
                 },
+                enabled = enabled,
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -97,7 +98,7 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     onClick()
                 },
-                enabled = hasText || action == ComposerAction.Resume,
+                enabled = enabled && (hasText || action == ComposerAction.Resume),
                 shapes = IconButtonDefaults.shapes(),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     // White on the accent in both appearances, like iOS (the

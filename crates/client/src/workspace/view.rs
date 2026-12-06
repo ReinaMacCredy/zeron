@@ -144,6 +144,9 @@ pub struct SessionRow {
     /// agent said it waits on: one the person may stop waiting on
     /// (`StopWaiting`). A background agent's wait isn't theirs to end.
     pub waits_on_process: bool,
+    pub move_banner: Option<zeron_proto::handoff::MoveBanner>,
+    pub move_chat_id: Option<String>,
+    pub move_composer_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -587,6 +590,15 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.waiting_on.hash(&mut h);
     row.waiting_since_ms.hash(&mut h);
     row.child_asks.hash(&mut h);
+    if let Some(banner) = &row.move_banner {
+        banner.title.hash(&mut h);
+        banner.detail.hash(&mut h);
+        banner.open.hash(&mut h);
+        banner.cancel.hash(&mut h);
+        banner.failed.hash(&mut h);
+    }
+    row.move_chat_id.hash(&mut h);
+    row.move_composer_note.hash(&mut h);
     h.finish()
 }
 
@@ -601,6 +613,7 @@ struct RowContext<'a> {
     sidechats: HashMap<&'a str, Vec<&'a Chat>>,
     /// Chats a delegated child of which asks the person something.
     asking_under: HashSet<&'a str>,
+    chat_ids: HashSet<&'a str>,
 }
 
 /// One thing a chat waits on: a child chat's agent, its device where that's
@@ -770,6 +783,13 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         sleep_until_ms,
         woke_at_ms,
         waits_on_process,
+        move_banner: zeron_proto::handoff::move_banner(chat),
+        move_chat_id: chat
+            .moved
+            .as_ref()
+            .map(|moved| moved.chat_id.clone())
+            .filter(|id| rc.chat_ids.contains(id.as_str())),
+        move_composer_note: zeron_proto::handoff::move_composer_note(chat),
     };
     row.revision = hash_row(&row);
     // Unchanged rows keep their Arc across snapshots (pointer-equal diffing).
@@ -834,6 +854,7 @@ pub(crate) fn derive(
             by_source
         },
         asking_under: HashSet::new(),
+        chat_ids: state.chats.iter().map(|c| c.id.as_str()).collect(),
     };
     let rc = RowContext {
         asking_under: state
@@ -856,11 +877,31 @@ pub(crate) fn derive(
         .collect();
 
     // Active = not archived, project alive (or projectless).
+    let moved = zeron_proto::handoff::moved_copies(
+        state.chats.iter().map(zeron_proto::handoff::move_row),
+    );
     let mut active: Vec<&Chat> = state
         .chats
         .iter()
         .filter(|c| !c.archived && c.is_top_level())
         .filter(|c| !unstarted_sidechat(c, cx))
+        .filter(|c| {
+            !moved.contains(c.id.as_str())
+                || state.chats.iter().any(|o| {
+                    o.created_by_chat_id.as_deref() == Some(c.id.as_str())
+                        && !o.archived
+                        && o.is_top_level()
+                        && !unstarted_sidechat(o, cx)
+                        && o.space_id
+                            .as_deref()
+                            .is_none_or(|id| rc.spaces.contains_key(id))
+                })
+                || rc.sidechats.get(c.id.as_str()).is_some_and(|sides| {
+                    sides
+                        .iter()
+                        .any(|side| !side.archived && !unstarted_sidechat(side, cx))
+                })
+        })
         .filter(|c| {
             c.space_id
                 .as_deref()
@@ -1228,6 +1269,11 @@ mod tests {
             ],
             "chats": [
                 {"id": "c", "deviceId": "cloud-s1", "spaceId": "web", "archived": false,
+                 "createdAt": "2026-10-19T12:00:00Z"},
+                {"id": "src", "deviceId": "mac", "archived": false,
+                 "createdAt": "2026-10-19T12:00:00Z",
+                 "moved": {"state": "moved", "deviceId": "mini", "device": "Mac mini", "chatId": "next"}},
+                {"id": "next", "deviceId": "mini", "archived": false,
                  "createdAt": "2026-10-19T12:00:00Z"}
             ],
             "sessions": []
@@ -1269,6 +1315,7 @@ mod tests {
         // Unlisted, but its chats still read what it can do.
         let machine = snapshot.device("cloud-s1").expect("a Cloud machine is still found by id");
         assert_eq!(machine.capabilities, ["cloud-session"]);
+        assert_eq!(snapshot.projectless.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["next"]);
     }
 
     #[test]
