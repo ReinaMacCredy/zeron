@@ -1027,7 +1027,6 @@ struct Inner {
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
     memory_folders: Mutex<HashMap<String, (String, Option<String>)>>,
     goal_caps_unheld: Mutex<HashSet<String>>,
-    goal_met_lines: Mutex<HashMap<String, String>>,
     goal_hosts: Mutex<HashMap<String, GoalHost>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
@@ -1594,7 +1593,6 @@ impl SessionsEngine {
                 pending_branches: Mutex::new(HashMap::new()),
                 memory_folders: Mutex::new(HashMap::new()),
                 goal_caps_unheld: Mutex::new(HashSet::new()),
-                goal_met_lines: Mutex::new(HashMap::new()),
                 goal_hosts: Mutex::new(goal_hosts),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
@@ -3128,7 +3126,6 @@ impl SessionsEngine {
             Some(review),
         );
         lock(&self.inner.goal_caps_unheld).remove(chat_id);
-        lock(&self.inner.goal_met_lines).remove(chat_id);
         if harness_id == HarnessId::ClaudeCode {
             controls.turn.set_goal(self.inner.goal_of(chat_id).is_some());
             if self.inner.goal_clear_owed(chat_id) {
@@ -5376,24 +5373,20 @@ impl SessionsEngine {
                 self.inner.edit_goal_host(chat_id, |host| host.session = session);
                 capped.then(|| CAPPED.to_owned())
             }
-            GoalReading::Status { active: false, .. } => {
+            GoalReading::Status { active: false, .. } | GoalReading::Dropped => {
                 lock(&self.inner.goal_caps_unheld).remove(chat_id);
                 let held_session = self.inner.goal_session(chat_id);
                 self.inner.update_goal(chat_id, |goal| *goal = None);
                 self.inner.edit_goal_host(chat_id, |host| *host = GoalHost::default());
                 let held = held?;
-                if held_session.is_some() && held_session != session {
+                if matches!(reading, GoalReading::Dropped)
+                    || held_session.is_some() && held_session != session
+                {
                     return None;
                 }
                 let turns = held.turns + 1;
                 let unit = if turns == 1 { "turn" } else { "turns" };
-                let met = format!("Goal met after {turns} {unit}: {}", held.condition);
-                if !self.turn_in_flight(chat_id) {
-                    return Some(met);
-                }
-                // Claude Code answers "No goal set" after a failed turn too; the turn's Done tells them apart.
-                lock(&self.inner.goal_met_lines).insert(chat_id.to_owned(), met);
-                None
+                Some(format!("Goal met after {turns} {unit}: {}", held.condition))
             }
             GoalReading::Cleared => {
                 self.inner.update_goal(chat_id, |goal| *goal = None);
@@ -7105,13 +7098,10 @@ impl Inner {
             .is_some_and(|config| config.harness != HarnessId::ClaudeCode)
     }
 
-    fn goal_turn_ended(&self, chat_id: &str, status: DoneStatus) -> Option<String> {
+    fn goal_turn_ended(&self, chat_id: &str, status: DoneStatus) {
         lock(&self.goal_caps_unheld).remove(chat_id);
-        let met = lock(&self.goal_met_lines)
-            .remove(chat_id)
-            .filter(|_| status == DoneStatus::Completed);
         if self.goal_of(chat_id).is_none() {
-            return met;
+            return;
         }
         if self.goal_chat_left(chat_id) {
             self.update_goal(chat_id, |goal| *goal = None);
@@ -7122,7 +7112,6 @@ impl Inner {
                 }
             });
         }
-        met
     }
 
     /// Publish how many subagents of `chat_id` are streaming. A change is
@@ -11584,12 +11573,7 @@ async fn drive_run(
                 }
             }
             AgentEvent::Done { status, .. } => {
-                if let Some(met) = inner.goal_turn_ended(&chat_id, *status) {
-                    SessionsEngine {
-                        inner: inner.clone(),
-                    }
-                    .write_system_note(&chat_id, &met, None);
-                }
+                inner.goal_turn_ended(&chat_id, *status);
                 closed_tools.clear();
                 open_waits.clear();
                 if !open_tools.is_empty() {
@@ -12892,12 +12876,9 @@ mod tests {
         };
 
         sessions.inner.set_status("imp", SessionStatus::Working, true);
-        let notes = std::cell::RefCell::new(Vec::new());
-        let read = |chat: &str, reading: GoalReading| {
-            notes.borrow_mut().extend(sessions.read_goal(chat, &reading));
-        };
-        let ended = |chat: &str, status: DoneStatus| {
-            notes.borrow_mut().extend(sessions.inner.goal_turn_ended(chat, status));
+        let mut notes = Vec::new();
+        let mut read = |chat: &str, reading: GoalReading| {
+            notes.extend(sessions.read_goal(chat, &reading));
         };
         read("imp", GoalReading::Set { condition: never.into() });
         assert_eq!(sessions.goal("imp").map(|g| (g.turns, g.paused)), Some((0, None)));
@@ -12929,7 +12910,6 @@ mod tests {
         assert_eq!(sessions.goal("imp").unwrap().paused, None, "any message starts it again");
         read("imp", gone());
         assert_eq!(sessions.goal("imp"), None);
-        ended("imp", DoneStatus::Completed);
 
         sessions.inner.set_status("int", SessionStatus::Working, true);
         read("int", GoalReading::Set { condition: "six lines".into() });
@@ -13011,15 +12991,8 @@ mod tests {
 
         sessions.inner.set_status("failed", SessionStatus::Working, true);
         read("failed", GoalReading::Set { condition: "two lines".into() });
-        read("failed", gone());
-        assert_eq!(sessions.goal("failed"), None);
-        ended("failed", DoneStatus::Errored);
-        ended("failed", DoneStatus::Completed);
-
-        sessions.inner.set_status("late", SessionStatus::Working, true);
-        read("late", GoalReading::Set { condition: "two lines".into() });
-        sessions.inner.set_status("late", SessionStatus::Idle, false);
-        read("late", gone());
+        read("failed", GoalReading::Dropped);
+        assert_eq!(sessions.goal("failed"), None, "a goal Claude Code dropped with a failed turn was not met");
 
         sessions.inner.set_status("odd", SessionStatus::Working, true);
         read("odd", GoalReading::Set { condition: "two lines".into() });
@@ -13032,13 +13005,12 @@ mod tests {
         );
 
         assert_eq!(
-            notes.into_inner(),
+            notes,
             [
                 "Claude Code stopped after 9 goal checks without progress.".to_owned(),
                 format!("Goal met after 10 turns: {never}"),
                 "Goal cleared: six lines".to_owned(),
                 "Claude Code stopped after 9 goal checks without progress.".to_owned(),
-                "Goal met after 1 turn: two lines".to_owned(),
             ]
         );
 

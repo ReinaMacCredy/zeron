@@ -403,6 +403,22 @@ case "$first" in
   cat >/dev/null
   ;;
 
+*scenario:dropped-goal*)
+  fid=$(uuid_of "$first")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Goal set: lines.txt has the six lines one to six"}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-a1","local_command_run":{"command":"goal","args":"lines.txt has the six lines one to six"}}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Invalid API key · Fix external API key"}]},"error":"authentication_failed","api_error_status":401,"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-e1"}'
+  emit '{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Fix external API key","terminal_reason":"api_error","api_error_status":401,"usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-goal"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"completed\"}"
+  read -r status || exit 1
+  case "$status" in *'"content":"/goal"'*) ;; *) exit 31 ;; esac
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No goal set. Usage: `/goal <condition>`"}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-a2","local_command_run":{"command":"goal","args":""}}'
+  emit '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"No goal set. Usage: `/goal <condition>`","usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-goal"}'
+  cat >/dev/null
+  ;;
+
 *scenario:untracked-check*)
   fid=$(uuid_of "$first")
   emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"

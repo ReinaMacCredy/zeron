@@ -1849,6 +1849,7 @@ async fn run_session(session: Session) {
     let mut hidden_answer: Option<Option<zeron_proto::GoalReading>> = None;
     let mut hidden_deadline: Option<tokio::time::Instant> = None;
     let mut goal_hold: Option<AgentEvent> = None;
+    let mut goal_turn_failed = false;
     let mut late_answers = 0usize;
     let mut swallowed_init = false;
     let mut command_running: Option<String> = None;
@@ -2009,7 +2010,18 @@ async fn run_session(session: Session) {
                             };
                             hidden_deadline = (!hidden.is_empty())
                                 .then(|| tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
-                            if let Some(reading) = reading {
+                            let failed = was == Some(HiddenGoal::Read)
+                                && std::mem::take(&mut goal_turn_failed);
+                            if let Some(mut reading) = reading {
+                                // Claude Code answers "No goal set" after a goal it met and after one it dropped with a failed turn.
+                                if failed
+                                    && matches!(
+                                        reading,
+                                        zeron_proto::GoalReading::Status { active: false, .. }
+                                    )
+                                {
+                                    reading = zeron_proto::GoalReading::Dropped;
+                                }
                                 turn.note_goal(&reading);
                                 if event_tx.send(Ok(AgentEvent::Goal { reading })).await.is_err() {
                                     break 'main;
@@ -2189,8 +2201,17 @@ async fn run_session(session: Session) {
                             ev => ev,
                         };
                         let is_done = matches!(ev, AgentEvent::Done { .. });
-                        if let AgentEvent::Goal { reading } = &ev {
-                            turn.note_goal(reading);
+                        match &ev {
+                            AgentEvent::Goal { reading } => {
+                                turn.note_goal(reading);
+                                if matches!(reading, zeron_proto::GoalReading::Set { .. }) {
+                                    goal_turn_failed = false;
+                                }
+                            }
+                            AgentEvent::Done { status: DoneStatus::Errored, .. } if turn.goal() => {
+                                goal_turn_failed = true;
+                            }
+                            _ => {}
                         }
                         // A message queued behind a turn that just ended
                         // starts another: that result is a steer boundary,

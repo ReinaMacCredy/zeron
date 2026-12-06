@@ -247,7 +247,9 @@ impl TurnControl {
                 self.set_goal(true)
             }
             zeron_proto::GoalReading::Status { active, .. } => self.set_goal(*active),
-            zeron_proto::GoalReading::Cleared => self.set_goal(false),
+            zeron_proto::GoalReading::Cleared | zeron_proto::GoalReading::Dropped => {
+                self.set_goal(false)
+            }
             zeron_proto::GoalReading::Cap => {}
         }
     }

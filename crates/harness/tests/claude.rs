@@ -2604,6 +2604,62 @@ async fn a_goal_turn_ends_after_its_hidden_status_read_and_a_hidden_clear_is_no_
 }
 
 #[tokio::test]
+async fn a_goal_gone_after_a_failed_turn_is_read_as_dropped() {
+    use zeron_harness::TurnControl;
+    use zeron_proto::GoalReading;
+    let (mut controls, _steer, _token) = controls("A");
+    let turn = TurnControl::default();
+    controls.turn = turn.clone();
+    let mut stream = harness()
+        .run(request("/goal scenario:dropped-goal"), controls)
+        .await
+        .expect("run starts");
+    let mut events = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("event in time")
+            .map(|r| r.expect("stream event"))
+        {
+            Some(done @ AgentEvent::Done { .. }) => {
+                events.push(done);
+                break;
+            }
+            Some(event) => events.push(event),
+            None => panic!("stream ended before the turn did"),
+        }
+    }
+    let goals: Vec<&GoalReading> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Goal { reading } => Some(reading),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        goals,
+        [
+            &GoalReading::Set {
+                condition: "lines.txt has the six lines one to six".into()
+            },
+            &GoalReading::Dropped,
+        ],
+        "{events:?}"
+    );
+    assert!(
+        matches!(
+            events.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Errored,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    assert!(!turn.goal());
+}
+
+#[tokio::test]
 async fn a_goal_check_with_no_goal_tracked_makes_the_turn_end_read_the_status() {
     use zeron_harness::TurnControl;
     use zeron_proto::GoalReading;

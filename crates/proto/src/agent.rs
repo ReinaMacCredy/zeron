@@ -1888,6 +1888,7 @@ pub enum GoalReading {
         last_reason: Option<String>,
     },
     Cleared,
+    Dropped,
 }
 
 /// The normalized streaming event every harness emits.

@@ -5101,7 +5101,7 @@ mod tests {
 
     #[test]
     fn a_goal_is_read_off_the_recorded_runs_and_never_drawn() {
-        use GoalReading::{Cap, Check, Cleared, Set, Status};
+        use GoalReading::{Cap, Check, Cleared, Dropped, Set, Status};
         let fixture = |name: &str| match name {
             "met" => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-met.jsonl"),
             "imp" => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-imp.jsonl"),
@@ -5119,6 +5119,7 @@ mod tests {
                     Status { active: true, .. } => "active",
                     Status { active: false, .. } => "none",
                     Cleared => "cleared",
+                    Dropped => "dropped",
                 })
                 .collect()
         };
