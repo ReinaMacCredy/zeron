@@ -312,6 +312,12 @@ local function sidebar_limit(): number
 			end
 		end
 	end
+	do
+		local live: any = boundary.load("@app/screens/shell/live_pill")
+		if live then
+			live.jump = runs["shell.next_needs_you"]
+		end
+	end
 	-- A web link in a chat (ds/markdown's): the panel's browser tab beside
 	-- the session showing (or the plugin page showing: its own panel), with
 	-- Settings → Links "Open links in" Zeron (the shipping app's
