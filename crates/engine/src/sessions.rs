@@ -1013,6 +1013,7 @@ struct Inner {
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
     memory_folders: Mutex<HashMap<String, (String, Option<String>)>>,
     goal_caps_unheld: Mutex<HashSet<String>>,
+    goal_turns_failed: Mutex<HashSet<String>>,
     goal_hosts: Mutex<HashMap<String, GoalHost>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
@@ -1577,6 +1578,7 @@ impl SessionsEngine {
                 pending_branches: Mutex::new(HashMap::new()),
                 memory_folders: Mutex::new(HashMap::new()),
                 goal_caps_unheld: Mutex::new(HashSet::new()),
+                goal_turns_failed: Mutex::new(HashSet::new()),
                 goal_hosts: Mutex::new(goal_hosts),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
@@ -3109,6 +3111,7 @@ impl SessionsEngine {
             Some(review),
         );
         lock(&self.inner.goal_caps_unheld).remove(chat_id);
+        lock(&self.inner.goal_turns_failed).remove(chat_id);
         if harness_id == HarnessId::ClaudeCode {
             controls.turn.set_goal(self.inner.goal_of(chat_id).is_some());
             if self.inner.goal_clear_owed(chat_id) {
@@ -4047,7 +4050,7 @@ impl SessionsEngine {
         }
     }
 
-    /// A restart leaves an idle chat without a status row; one on a warm cache, or holding a goal, gets its stored row back with no registry write.
+    /// A restart leaves a chat without a status row; an idle one on a warm cache, or one holding a goal, gets its stored row back with no registry write.
     pub(crate) fn surface_idle_chats(
         &self,
         warm: impl Fn(&zeron_proto::SessionStats, u64) -> bool,
@@ -4062,10 +4065,17 @@ impl SessionsEngine {
         let since = Utc::now() - chrono::Duration::hours(1);
         let mut surfaced = false;
         for row in rows {
-            if row.device_id != self.inner.device_id
-                || row.status != SessionStatus::Idle
-                || row.compacting
-                || row.goal.is_none()
+            if row.device_id != self.inner.device_id {
+                continue;
+            }
+            let goal = row.goal.is_some();
+            if goal && (self.inner.goal_clear_owed(&row.chat_id) || self.inner.goal_chat_left(&row.chat_id)) {
+                self.inner.update_goal(&row.chat_id, |goal| *goal = None);
+                continue;
+            }
+            if row.compacting
+                || row.status != SessionStatus::Idle && !(goal && row.status == SessionStatus::Errored)
+                || !goal
                     && (row.updated_at < since
                         || !self
                             .cache_state(&row.chat_id)
@@ -5336,7 +5346,9 @@ impl SessionsEngine {
                 self.inner.update_goal(chat_id, |goal| *goal = None);
                 self.inner.edit_goal_host(chat_id, |host| *host = GoalHost::default());
                 let held = held?;
-                if held_session.is_some() && held_session != session {
+                if lock(&self.inner.goal_turns_failed).remove(chat_id)
+                    || held_session.is_some() && held_session != session
+                {
                     return None;
                 }
                 let turns = held.turns + 1;
@@ -7046,9 +7058,22 @@ impl Inner {
         }
     }
 
+    fn goal_chat_left(&self, chat_id: &str) -> bool {
+        self.workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .and_then(|chat| chat.config)
+            .is_some_and(|config| config.harness != HarnessId::ClaudeCode)
+    }
+
     fn goal_turn_ended(&self, chat_id: &str, status: DoneStatus) {
         lock(&self.goal_caps_unheld).remove(chat_id);
-        if status == DoneStatus::Interrupted {
+        lock(&self.goal_turns_failed).remove(chat_id);
+        if self.goal_of(chat_id).is_none() {
+            return;
+        }
+        if self.goal_chat_left(chat_id) {
+            self.update_goal(chat_id, |goal| *goal = None);
+        } else if status == DoneStatus::Interrupted {
             self.update_goal(chat_id, |goal| {
                 if let Some(goal) = goal.as_mut().filter(|goal| goal.paused.is_none()) {
                     goal.paused = Some(GoalPause::Stopped);
@@ -11152,6 +11177,9 @@ async fn drive_run(
             inner.publish(&chat_id, &event);
             continue;
         }
+        if matches!(event, AgentEvent::Error { .. }) {
+            lock(&inner.goal_turns_failed).insert(chat_id.to_string());
+        }
         if let AgentEvent::Goal { reading } = &event {
             SessionsEngine {
                 inner: inner.clone(),
@@ -12931,6 +12959,22 @@ mod tests {
         read("fresh", GoalReading::Set { condition: "two lines".into() });
         sessions.drop_goal("fresh");
         assert_eq!(sessions.goal("fresh"), None);
+
+        sessions.inner.set_status("failed", SessionStatus::Working, true);
+        read("failed", GoalReading::Set { condition: "two lines".into() });
+        lock(&sessions.inner.goal_turns_failed).insert("failed".into());
+        read("failed", gone());
+        assert_eq!(sessions.goal("failed"), None, "a goal Claude Code dropped with a failed turn was not met");
+
+        sessions.inner.set_status("odd", SessionStatus::Working, true);
+        read("odd", GoalReading::Set { condition: "two lines".into() });
+        read("odd", GoalReading::Check { feedback: "[two lines]: One.".into() });
+        read("odd", standing(Some("two lines (2 rounds)"), None, None));
+        assert_eq!(
+            sessions.goal("odd").map(|g| (g.condition, g.turns)),
+            Some(("two lines".to_owned(), 1)),
+            "a count that cannot be read leaves the held goal as it is"
+        );
 
         assert_eq!(
             notes,
