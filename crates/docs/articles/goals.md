@@ -10,6 +10,8 @@ In a Claude Code chat, send `/goal` followed by the condition, for example `/goa
 - Click the pill for a card with the condition, the number of turns and the reason the last check gave, as in **2 turns · last check:** and the reason. **Show all** opens a long condition or reason, and **Show less** folds it again.
 - With the **Workspace card** open (the first of the three buttons at the top right of a chat), the same content is the **Goal** section at the top of the card, and the pill is hidden.
 
+![The Goal pill and its card while a goal runs](goal-pill.jpg)
+
 ## Stop or clear a goal
 
 - While a turn runs, the button beside **Goal** reads **Stop and clear**: it stops the turn, then clears the goal. If the turn does not stop, a toast says "Couldn't stop the turn. The goal is still set."
@@ -26,6 +28,8 @@ A goal pauses in two cases, and the card says which:
 - **Paused · 9 checks without progress**: Claude Code stopped after nine checks that found no progress.
 
 Any message starts a paused goal again. **Clear** removes it.
+
+![A paused goal at the top of the Workspace card](goal-card.jpg)
 
 ## When a goal ends
 
