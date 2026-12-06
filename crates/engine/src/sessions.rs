@@ -5237,10 +5237,15 @@ impl SessionsEngine {
                     self.ask_goal_clear(chat_id);
                     return None;
                 }
-                if held.is_some() {
+                let same = held.as_ref().is_some_and(|held| {
+                    condition
+                        .as_deref()
+                        .is_none_or(|condition| condition.trim() == held.condition.trim())
+                });
+                if same {
                     self.inner.update_goal(chat_id, |goal| {
                         if let Some(goal) = goal {
-                            goal.turns = turns.unwrap_or(goal.turns);
+                            goal.turns = goal.turns.max(turns.unwrap_or(goal.turns));
                             goal.last_reason = last_reason.clone().or(goal.last_reason.take());
                         }
                     });
@@ -12776,6 +12781,7 @@ mod tests {
         read("int", GoalReading::Set { condition: "six lines".into() });
         read("int", GoalReading::Check { feedback: "[six lines]: Only one.".into() });
         read("int", standing(Some("six lines"), Some(3), Some("Only two.")));
+        read("int", standing(Some("six lines"), Some(0), None));
         sessions.inner.goal_turn_ended("int", DoneStatus::Interrupted);
         assert_eq!(
             sessions.goal("int").map(|g| (g.turns, g.last_reason, g.paused)),
@@ -12796,6 +12802,16 @@ mod tests {
         );
         read("untracked", gone());
         assert_eq!(sessions.goal("untracked"), None);
+
+        sessions.inner.set_status("swap", SessionStatus::Working, true);
+        read("swap", GoalReading::Set { condition: "two lines".into() });
+        read("swap", GoalReading::Check { feedback: "[two lines]: One.".into() });
+        read("swap", standing(Some("three lines"), Some(1), None));
+        assert_eq!(
+            sessions.goal("swap").map(|g| (g.condition, g.turns, g.last_reason)),
+            Some(("three lines".to_owned(), 1, None)),
+            "a status naming another condition replaces the held goal"
+        );
 
         sessions.inner.set_status("owed", SessionStatus::Idle, false);
         read("owed", GoalReading::Set { condition: "one line".into() });
