@@ -76,9 +76,9 @@ test("each feature's switch on its own page takes its doors away at once, and on
 	-- Keep awake: the engine's own key, through the host, on General.
 	settings(app, "General")
 	expect(calls(app)).to_contain("keep_awake.get")
-	flip(app, "Keep this Mac awake while agents work")
+	flip(app, "Keep this computer awake while agents work")
 	expect(calls(app)).to_contain("keep_awake.set")
-	expect(switch_of(app, "Keep this Mac awake while agents work")).to_contain("unchecked")
+	expect(switch_of(app, "Keep this computer awake while agents work")).to_contain("unchecked")
 
 	-- Home widgets (no door yet; Appearance's New chat, under Advanced), Browser annotate and Device: their keys.
 	for _, it in { { "Appearance", "Home widgets", "builtin_home_widgets" }, { "Browser", "Annotate", "builtin_browser_annotate" }, { "Device hub", "Device panel", "builtin_device" } } do

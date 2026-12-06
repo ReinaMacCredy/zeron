@@ -1398,7 +1398,7 @@
       "link_not_ready": "This chat's link isn't ready yet"
     },
     "file_card": {
-      "gone": "No longer on this machine",
+      "gone": "No longer on this computer",
       "detail": "{kind} · {size}",
       "show_all": "Show all {n} lines",
       "show_fewer": "Show fewer lines",
@@ -1958,7 +1958,7 @@
         "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send crash crashes error errors report reports",
         "usage_checks": {
           "label": "Check agent usage automatically",
-          "description": "Asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns, with the logins your agents keep on this Mac. Off: only when you open the account picker."
+          "description": "Asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns, with the logins your agents keep on this computer. Off: only when you open the account picker."
         },
         "update_checks": {
           "label": "Check for agent and plugin updates",
@@ -3608,7 +3608,7 @@
     "computer": {
       "title": "Computer use",
       "terms": "computer use, desktop, cursor, permission",
-      "note": "Let an agent see and drive this Mac's apps.",
+      "note": "Let an agent see and drive this computer's apps.",
       "unread": "Couldn't read Computer use's settings",
       "loading": "Loading…",
       "checking": "Checking the desktop host…",
@@ -3795,7 +3795,7 @@
         "terms": "home widgets grid new chat"
       },
       "keep_awake": {
-        "label": "Keep this Mac awake while agents work",
+        "label": "Keep this computer awake while agents work",
         "description": "Blocks idle sleep until a minute after the last agent stops. The display still sleeps, and closing the lid still sleeps the Mac.",
         "terms": "keep awake sleep caffeinate"
       },
@@ -5027,7 +5027,7 @@
         "widgets_heading": "Widgets",
         "pull_requests": "Pull requests",
         "git_activity": "Git activity",
-        "this_mac": "This Mac",
+        "this_mac": "This computer",
         "running_services": "Running services",
         "ci_failures": "CI failures",
         "by_zeron": "By Zeron",
@@ -5537,7 +5537,7 @@
         "settings_json": "settings.json"
       },
       "settings_json": {
-        "sub_here": "Your Claude Code settings on this Mac. The terminal uses them too.",
+        "sub_here": "Your Claude Code settings on this computer. The terminal uses them too.",
         "sub_device": "Your Claude Code settings on {device}. The terminal uses them too.",
         "sub_remote": "Your Claude Code settings on this chat's device. The terminal uses them too.",
         "note": "Settings follow the Claude Code settings schema. A project's own settings file or your organization can override them.",

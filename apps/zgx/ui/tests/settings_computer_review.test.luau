@@ -52,7 +52,7 @@ local DEVELOPER = "Developer access for Zeron browser"
 test("computer use settings: gpui's rows with the engine's values and its desktop host's status", function()
 	local app = open("Computer use", true)
 	for _, w in {
-		"Let an agent see and drive this Mac's apps.",
+		"Let an agent see and drive this computer's apps.",
 		"Computer control",
 		"Enable Computer by default in any chat.",
 		"Cursor colors",

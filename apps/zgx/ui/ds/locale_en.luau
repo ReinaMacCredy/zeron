@@ -1174,7 +1174,7 @@ return {
 	["ds.links.reveal"] = "Reveal in {platform, select, linux {File Manager} windows {Explorer} other {Finder}}",
 	["ds.links.copied_link"] = "Link copied",
 	["ds.links.link_not_ready"] = "This chat's link isn't ready yet",
-	["ds.file_card.gone"] = "No longer on this machine",
+	["ds.file_card.gone"] = "No longer on this computer",
 	["ds.file_card.detail"] = "{kind} · {size}",
 	["ds.file_card.show_all"] = "Show all {n} lines",
 	["ds.file_card.show_fewer"] = "Show fewer lines",

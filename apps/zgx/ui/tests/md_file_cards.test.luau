@@ -107,7 +107,7 @@ test("file cards: one whose file went away since it showed says so, dimmed, and 
 	local app = open()
 	app:set_state("test_gone", { "checkout-latency.csv" })
 	app:click(CSV)
-	expect(app:wait('"No longer on this machine"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:wait('"No longer on this computer"', { timeout_ms = 3000 })).to_be(true)
 	app:frames(30)
 	expect(app:has(".md-file-preview")).to_be(false)
 	expect(cards(app)).to_be(4)
@@ -167,7 +167,7 @@ test("file cards: a file outside the chat's folder, named by its whole path, is 
 	expect(app:state("test_calls")).to_contain("open:/tmp/scratch/shot.png")
 	app:set_state("test_gone", { "/tmp/scratch/shot.png" })
 	app:click('role:button "shot.png"')
-	expect(app:wait('"No longer on this machine"', { timeout_ms = 3000 })).to_be(true)
+	expect(app:wait('"No longer on this computer"', { timeout_ms = 3000 })).to_be(true)
 end)
 
 test("file cards: a whole path with a space in it is one file, in code or in plain words, once in the list its paragraphs share; any kind of file is a card", function()

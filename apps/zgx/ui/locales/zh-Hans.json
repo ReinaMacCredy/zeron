@@ -1295,6 +1295,7 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
+      "key_base_url": "基础 URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
@@ -1957,7 +1958,7 @@
         "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send 崩溃 错误 报告 crash crashes error errors report reports",
         "usage_checks": {
           "label": "自动检查代理用量",
-          "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此 Mac 上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
+          "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此电脑上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
         },
         "update_checks": {
           "label": "检查代理和插件更新",
@@ -3607,7 +3608,7 @@
     "computer": {
       "title": "电脑操控",
       "terms": "电脑操控, 桌面, 光标, 权限, computer use",
-      "note": "让智能体查看并操作这台 Mac 上的应用。",
+      "note": "让智能体查看并操作这台电脑上的应用。",
       "unread": "无法读取电脑操控的设置",
       "loading": "正在加载…",
       "checking": "正在检查桌面主机…",
@@ -3794,7 +3795,7 @@
         "terms": "主页 小组件 新对话"
       },
       "keep_awake": {
-        "label": "智能体工作时保持这台 Mac 唤醒",
+        "label": "智能体工作时保持这台电脑唤醒",
         "description": "在最后一个智能体停止后一分钟内阻止闲置休眠。显示器仍会休眠，合上盖子仍会让 Mac 休眠。",
         "terms": "保持唤醒 休眠"
       },
@@ -5026,7 +5027,7 @@
         "widgets_heading": "小组件",
         "pull_requests": "拉取请求",
         "git_activity": "Git 活动",
-        "this_mac": "这台 Mac",
+        "this_mac": "这台电脑",
         "running_services": "运行中的服务",
         "ci_failures": "CI 失败",
         "by_zeron": "由 Zeron 启动",
@@ -5536,7 +5537,7 @@
         "settings_json": "settings.json"
       },
       "settings_json": {
-        "sub_here": "你在这台 Mac 上的 Claude Code 设置。终端也会使用它们。",
+        "sub_here": "你在这台电脑上的 Claude Code 设置。终端也会使用它们。",
         "sub_device": "你在 {device} 上的 Claude Code 设置。终端也会使用它们。",
         "sub_remote": "你在此聊天所在设备上的 Claude Code 设置。终端也会使用它们。",
         "note": "设置遵循 Claude Code 设置架构。项目自己的设置文件或你的组织可以覆盖它们。",

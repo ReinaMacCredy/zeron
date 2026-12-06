@@ -136,7 +136,7 @@ test("config: the settings.json tab keeps its keys in the editor, Escape leaves 
 	settle(app)
 	open_settings(app)
 	expect(app:text("#claude-settings-path")).to_be("~/.claude/settings.json")
-	expect(app:text("#claude-settings-sub")).to_contain("on this Mac")
+	expect(app:text("#claude-settings-sub")).to_contain("on this computer")
 	expect(app:text("#code-editor")).to_be(LOADED)
 	expect(app:text("#claude-settings-status")).to_be("")
 	expect(app:has("#claude-settings-discard")).to_be(false)
