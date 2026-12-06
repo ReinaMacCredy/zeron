@@ -34,6 +34,20 @@ description = "Right-click a chat in the sidebar and choose Continue on another 
 details = "A device is listed but can't be picked while it is offline or until it has the repository as a project, and both devices need this version. The branch keeps its name when it is free on the other device and only moves forward; otherwise the work lands on a new zeron/ branch. Changes arrive unstaged, files git ignores stay behind, and a move carries up to 50 MB of work that origin does not have. The checkout on this device is not changed. Stopping the agent's turn, or sending a message before it ends, cancels a move the agent asked for. On iPhone and Android the devices are in the Hand off thread menu."
 visual = "chat-move"
 
+[[entry.features]]
+id = "goal-card"
+title = "See a Claude Code goal beside the chat, and stop or clear it"
+description = "In a Claude Code chat, send /goal and a condition, such as /goal every test passes. Claude Code keeps working turn after turn and checks the condition after each one. While the goal is set, a Goal pill above the composer counts the turns; click it for the condition, the reason the last check gave, and Stop and clear. With the Workspace card open, the goal sits at the top of the card and the pill is hidden."
+details = "Stop and clear stops the running turn and clears the goal; with no turn running the button reads Clear. A goal reads Paused · you stopped it after you stop a turn, and Paused · 9 checks without progress when Claude Code pauses it; any message starts it again. Show all opens a long condition or reason. A line in the chat marks where a goal ended or was cleared, and a goal is still shown after Zeron restarts. Typing /goal clear does the same as Clear. Chats on other agents have no goal."
+visual = "goal-card"
+
+[[entry.features]]
+id = "jump-needs-you"
+title = "Jump to the next session that needs you with Cmd+Shift+J"
+description = "Press Cmd+Shift+J, or Ctrl+Shift+J on Windows and Linux, to open the next chat in the tray's Needs you list: one with a question, an approval or a plan waiting for you, or one that failed. Press it again for the one after; after the last it starts over. With nothing waiting, a toast says Nothing needs you."
+details = "The command is Next session that needs you, in the Go menu and in the Go group of Settings > General > Shortcuts, where you can change its keys. A walk keeps the order it began on: it skips a chat you answered since, and reaches one that started waiting since at the end. A plan waiting for your OK opens in the Waiting card. With the tray open, the keys close it and take one step, and in a split view the walk starts from the focused pane."
+visual = "jump-needs-you"
+
 [[entry.improvements]]
 text = "Fixed: /config picked from the / menu was sent to Claude Code instead of opening its settings. It opens the settings panel now, from a side chat's composer too, and a command picked from the menu no longer carries the note about open pages."
 

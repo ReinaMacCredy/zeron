@@ -49,6 +49,16 @@ Click it or press Cmd+I to open its tray:
 
 Escape, a click outside or Cmd+I closes the tray. Change the shortcut in [Settings > General > Shortcuts](zeron://settings/shortcuts), under **Needs you and running**.
 
+Press Cmd+Shift+J (Ctrl+Shift+J on Windows and Linux) to go through what needs you without opening the tray. Each press opens the next chat that waits on you: one with a question, an approval or a plan waiting for your OK, or one that failed. After the last one it starts over.
+
+- A plan waiting for your OK opens in the **Waiting** card of the chat you land on.
+- One walk keeps the order it began on. It skips a chat you answered since, and reaches a chat that started waiting since at the end.
+- When only the chat you are in waits on you, the press stays there.
+- With nothing waiting, a toast says **Nothing needs you**.
+- With the tray open, the keys close it and take one step. In a split view the walk starts from the focused pane.
+
+The command is **Next session that needs you** in the **Go** menu. Change its keys in [Settings > General > Shortcuts](zeron://settings/shortcuts), in the **Go** group.
+
 ## Going back and forward
 
 Zeron keeps a history of where you have been: chats, drafts, Settings pages, Inbox, Tasks, Usage, pull requests, and these docs. To walk it:

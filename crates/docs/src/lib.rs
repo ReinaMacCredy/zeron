@@ -58,6 +58,7 @@ pub const BODIES: &[(&str, &str)] = &[
     ("handoff", include_str!("../articles/handoff.md")),
     ("review", include_str!("../articles/review.md")),
     ("compaction", include_str!("../articles/compaction.md")),
+    ("goals", include_str!("../articles/goals.md")),
     (
         "agent-questions",
         include_str!("../articles/agent-questions.md"),

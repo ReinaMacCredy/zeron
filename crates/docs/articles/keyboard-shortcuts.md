@@ -15,6 +15,7 @@ Most of Zeron can be driven from the keyboard. Rebindable shortcuts live in [Set
 | Cmd+; | Side chat: reopen this chat's side chat in the right pane, or start one |
 | Cmd+I | Needs you and running: open or close the tray under the titlebar pill |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous session (or right pane tab) |
+| Cmd+Shift+J | Next session that needs you: open the next chat that waits on you |
 | Cmd+1 to Cmd+9 | Jump to session 1 to 9 in the sidebar |
 | Cmd+Shift+A | Archive session |
 | Cmd+S | Save file |

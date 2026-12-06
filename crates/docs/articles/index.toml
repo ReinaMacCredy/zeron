@@ -205,6 +205,14 @@ blurb = "Watch context use, compact by hand, and let idle or busy chats compact.
 actions = ["settings/general"]
 
 [[article]]
+id = "goals"
+section = "agents"
+title = "Goals in Claude Code"
+icon = "target"
+blurb = "See what a Claude Code /goal is working toward, how many turns it took, and stop or clear it."
+actions = []
+
+[[article]]
 id = "agent-questions"
 section = "agents"
 title = "When an agent asks"
