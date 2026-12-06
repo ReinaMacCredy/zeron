@@ -1652,6 +1652,27 @@ pub struct Session {
     /// Waiting, while `status` stays `Working`. Missing on older peers.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked_on_wait: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<SessionGoal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionGoal {
+    pub condition: String,
+    #[serde(default)]
+    pub turns: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<GoalPause>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GoalPause {
+    Stopped,
+    Cap,
 }
 
 /// What a chat's agent waits on after its turn ended.

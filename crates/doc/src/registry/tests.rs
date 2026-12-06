@@ -333,6 +333,7 @@ fn session(chat_id: &str, device_id: &str, status: SessionStatus) -> Session {
         updated_at: ts(3_500),
         waiting: None,
         blocked_on_wait: false,
+        goal: None,
     }
 }
 

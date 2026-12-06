@@ -3180,6 +3180,7 @@ mod tests {
             updated_at: Utc::now(),
             waiting: None,
             blocked_on_wait: false,
+            goal: None,
         };
         for i in 0..300 {
             let id = format!("chat-{i:03}");
@@ -3559,6 +3560,7 @@ mod tests {
             compact_hold: None,
             waiting: None,
             blocked_on_wait: false,
+            goal: None,
         }
     }
 

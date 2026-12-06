@@ -313,6 +313,7 @@ mod tests {
     fn session(tasks: Vec<BackgroundTask>) -> Session {
         Session {
             blocked_on_wait: false,
+            goal: None,
             last_completed_turn: None,
             chat_id: "c1".into(),
             device_id: "dev".into(),

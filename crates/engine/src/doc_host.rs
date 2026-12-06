@@ -7710,6 +7710,9 @@ impl DocHost {
                 request,
                 message_id,
             } => {
+                if sessions.takes_goal_clear(chat_id, &request.prompt) {
+                    return Ok((SessionCommandStatus::Applied, Some("goal cleared".into())));
+                }
                 let mut request = request.clone();
                 request.computer_control = self.computer_control_for(
                     sessions,
@@ -8174,6 +8177,9 @@ impl DocHost {
         computer_generation: Option<u64>,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
+        if sessions.takes_goal_clear(chat_id, prompt) {
+            return Ok((SessionCommandStatus::Applied, Some("goal cleared".into())));
+        }
         // Explicit steering uses the run mailbox when the agent reads it
         // mid-turn. A turn-boundary agent would read it only after the turn,
         // so it waits in the queue, ahead of ordinary rows, and reaches the

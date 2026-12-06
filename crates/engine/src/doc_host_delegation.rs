@@ -3016,6 +3016,7 @@ mod tests {
     fn session(status: SessionStatus) -> Session {
         Session {
             blocked_on_wait: false,
+            goal: None,
             last_completed_turn: None,
             chat_id: "child".into(),
             device_id: "dev".into(),

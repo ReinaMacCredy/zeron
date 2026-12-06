@@ -920,6 +920,16 @@ pub(crate) struct RawSession {
     waiting: Option<zeron_proto::SessionWaiting>,
     #[serde(default)]
     blocked_on_wait: bool,
+    #[serde(default, deserialize_with = "lenient_goal")]
+    goal: Option<zeron_proto::SessionGoal>,
+}
+
+fn lenient_goal<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SessionGoal>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
 }
 
 fn lenient_waiting<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SessionWaiting>, D::Error>
@@ -950,6 +960,7 @@ impl From<RawSession> for Session {
             compact_hold: None,
             waiting: raw.waiting,
             blocked_on_wait: raw.blocked_on_wait,
+            goal: raw.goal,
         }
     }
 }
@@ -1118,6 +1129,7 @@ mod tests {
             running_subagent_models: Vec::new(),
             waiting: None,
             blocked_on_wait: false,
+            goal: None,
         }
     }
 

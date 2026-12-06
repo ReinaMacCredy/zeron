@@ -35,7 +35,8 @@ use zeron_harness::{
 use zeron_proto::tools::ToolGroup;
 use zeron_proto::{
     AccessMode, AgentEvent, AnchorRole, ApprovalAction, Chat, Compaction, DoneStatus, HarnessId, RunRequest,
-    Session, SessionBranch, SessionStatus, ToolCall, ToolDiff, UserInputAnswer, UserInputQuestion,
+    GoalPause, GoalReading, Session, SessionBranch, SessionGoal, SessionStatus, ToolCall, ToolDiff,
+    UserInputAnswer, UserInputQuestion,
 };
 
 use crate::computer::runtime::ComputerRuntime;
@@ -1002,6 +1003,7 @@ struct Inner {
     /// retires both through its own `SessionStarted`.
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
     memory_folders: Mutex<HashMap<String, (String, Option<String>)>>,
+    goal_clears_owed: Mutex<HashSet<String>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
     /// Chats with a compaction in flight — one per chat, and the reservation
@@ -1562,6 +1564,7 @@ impl SessionsEngine {
                 harness_sessions: Mutex::new(HashMap::new()),
                 pending_branches: Mutex::new(HashMap::new()),
                 memory_folders: Mutex::new(HashMap::new()),
+                goal_clears_owed: Mutex::new(HashSet::new()),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
                 compacting: Mutex::new(std::collections::HashSet::new()),
@@ -3055,6 +3058,12 @@ impl SessionsEngine {
             },
             Some(review),
         );
+        if harness_id == HarnessId::ClaudeCode {
+            controls.turn.set_goal(self.inner.goal_of(chat_id).is_some());
+            if lock(&self.inner.goal_clears_owed).remove(chat_id) {
+                controls.turn.clear_goal();
+            }
+        }
         controls.tool_server = self.inner.tool_server_for(
             chat_id,
             &run.computer.secret,
@@ -5155,6 +5164,107 @@ impl SessionsEngine {
             .filter(|title| !title.trim().is_empty())
     }
 
+    pub fn goal(&self, chat_id: &str) -> Option<SessionGoal> {
+        self.inner.goal_of(chat_id)
+    }
+
+    fn apply_goal(&self, chat_id: &str, reading: &GoalReading) {
+        if let Some(note) = self.read_goal(chat_id, reading) {
+            self.write_system_note(chat_id, &note, None);
+        }
+    }
+
+    fn read_goal(&self, chat_id: &str, reading: &GoalReading) -> Option<String> {
+        let held = self.inner.goal_of(chat_id);
+        match reading {
+            GoalReading::Set { condition } => {
+                self.inner.update_goal(chat_id, |goal| {
+                    *goal = Some(SessionGoal {
+                        condition: condition.clone(),
+                        turns: 0,
+                        last_reason: None,
+                        paused: None,
+                    });
+                });
+                None
+            }
+            GoalReading::Check { feedback } => {
+                let reason = feedback
+                    .strip_prefix(&format!("[{}]: ", held?.condition))?
+                    .trim()
+                    .to_owned();
+                self.inner.update_goal(chat_id, |goal| {
+                    if let Some(goal) = goal {
+                        goal.turns += 1;
+                        goal.last_reason = Some(reason);
+                    }
+                });
+                None
+            }
+            GoalReading::Cap => {
+                held?;
+                self.inner.update_goal(chat_id, |goal| {
+                    if let Some(goal) = goal {
+                        goal.paused = Some(GoalPause::Cap);
+                    }
+                });
+                Some("Claude Code stopped after 9 goal checks without progress.".to_owned())
+            }
+            GoalReading::Status { active: true } => None,
+            GoalReading::Status { active: false } => {
+                let held = held?;
+                self.inner.update_goal(chat_id, |goal| *goal = None);
+                let turns = held.turns + 1;
+                let unit = if turns == 1 { "turn" } else { "turns" };
+                Some(format!("Goal met after {turns} {unit}: {}", held.condition))
+            }
+            GoalReading::Cleared => {
+                let held = held?;
+                self.inner.update_goal(chat_id, |goal| *goal = None);
+                Some(format!("Goal cleared: {}", held.condition))
+            }
+        }
+    }
+
+    /// Claude Code holds a `/goal clear` sent mid-loop until the loop ends.
+    pub async fn clear_goal(&self, chat_id: &str) -> Result<bool, EngineError> {
+        if self.inner.goal_of(chat_id).is_none() {
+            return Ok(false);
+        }
+        let running = self.turn_in_flight(chat_id);
+        if running {
+            self.stop_turn(chat_id).await?;
+        }
+        let Some(held) = self.inner.goal_of(chat_id) else {
+            return Ok(false);
+        };
+        self.inner.update_goal(chat_id, |goal| *goal = None);
+        let stopped = if running { ". The running turn was stopped." } else { "" };
+        self.write_system_note(chat_id, &format!("Goal cleared: {}{stopped}", held.condition), None);
+        let live = lock(&self.inner.runs).get(chat_id).map(|h| h.turn.clone());
+        match live {
+            Some(turn) => turn.clear_goal(),
+            None => {
+                lock(&self.inner.goal_clears_owed).insert(chat_id.to_owned());
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn takes_goal_clear(&self, chat_id: &str, prompt: &str) -> bool {
+        if !is_goal_clear(prompt) || !self.turn_in_flight(chat_id) || self.goal(chat_id).is_none() {
+            return false;
+        }
+        let engine = self.clone();
+        let chat = chat_id.to_owned();
+        tokio::spawn(async move {
+            if let Err(err) = engine.clear_goal(&chat).await {
+                tracing::warn!(chat = %chat, error = %err, "goal clear failed");
+            }
+        });
+        true
+    }
+
     pub fn write_system_note(&self, chat_id: &str, text: &str, hint: Option<&str>) {
         let written = self
             .doc_handle(chat_id)
@@ -6718,6 +6828,71 @@ impl Inner {
         self.set_status_with_completion(chat_id, status, fresh_start, None, false, None);
     }
 
+    fn stored_session(&self, chat_id: &str) -> Option<Session> {
+        self.workspace()?
+            .read_sessions()
+            .ok()?
+            .into_iter()
+            .find(|s| s.chat_id == chat_id && s.device_id == self.device_id)
+    }
+
+    fn goal_of(&self, chat_id: &str) -> Option<SessionGoal> {
+        if let Some(entry) = lock(&self.statuses).get(chat_id) {
+            return entry.goal.clone();
+        }
+        self.stored_session(chat_id)?.goal
+    }
+
+    fn update_goal(&self, chat_id: &str, change: impl FnOnce(&mut Option<SessionGoal>)) {
+        let stored = (!lock(&self.statuses).contains_key(chat_id))
+            .then(|| self.stored_session(chat_id))
+            .flatten();
+        let session = {
+            let mut statuses = lock(&self.statuses);
+            if let Some(old) = stored {
+                statuses.entry(chat_id.to_owned()).or_insert(Session {
+                    status: SessionStatus::Idle,
+                    started_at: None,
+                    running_subagents: 0,
+                    background_tasks: Vec::new(),
+                    terminal_activity: None,
+                    waiting: None,
+                    blocked_on_wait: false,
+                    ..old
+                });
+            }
+            let Some(entry) = statuses.get_mut(chat_id) else {
+                return;
+            };
+            let before = entry.goal.clone();
+            change(&mut entry.goal);
+            if entry.goal == before {
+                return;
+            }
+            entry.updated_at = Utc::now();
+            let session = entry.clone();
+            let mut list: Vec<Session> = statuses.values().cloned().collect();
+            list.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
+            self.sessions_tx.send_replace(list);
+            session
+        };
+        if self.activity_tx.get().is_none()
+            && let Some(ws) = self.workspace()
+        {
+            ws.record_session(&session);
+        }
+    }
+
+    fn goal_turn_ended(&self, chat_id: &str, status: DoneStatus) {
+        if status == DoneStatus::Interrupted {
+            self.update_goal(chat_id, |goal| {
+                if let Some(goal) = goal.as_mut().filter(|goal| goal.paused.is_none()) {
+                    goal.paused = Some(GoalPause::Stopped);
+                }
+            });
+        }
+    }
+
     /// Publish how many subagents of `chat_id` are streaming. A change is
     /// mirrored like any status transition (it doubles as a heartbeat); an
     /// unchanged count is a no-op, and a chat without a status row has
@@ -6906,6 +7081,9 @@ impl Inner {
         let waiting = (status == SessionStatus::Idle)
             .then(|| self.compose_waiting(chat_id, delegated))
             .flatten();
+        let stored_goal = (!lock(&self.statuses).contains_key(chat_id))
+            .then(|| self.stored_session(chat_id).and_then(|s| s.goal))
+            .flatten();
         let session = {
             let mut statuses = lock(&self.statuses);
             let entry = statuses
@@ -6928,6 +7106,7 @@ impl Inner {
                     compact_hold: None,
                     waiting: None,
                     blocked_on_wait: false,
+                    goal: stored_goal,
                 });
             // `started_at` is the elapsed-timer base and must only ever mean
             // "this turn". Entering Working from a settled state always
@@ -6942,6 +7121,12 @@ impl Inner {
             entry.waiting = waiting;
             if status != SessionStatus::Working || !was_active {
                 entry.blocked_on_wait = false;
+            }
+            if status == SessionStatus::Working
+                && !was_active
+                && let Some(goal) = entry.goal.as_mut()
+            {
+                goal.paused = None;
             }
             if let Some(turn) = completed_turn {
                 entry.last_completed_turn = Some(turn);
@@ -9192,6 +9377,17 @@ fn last_user_entry(doc: &SessionDoc) -> Option<String> {
         .map(|entry| entry.id)
 }
 
+fn is_goal_clear(prompt: &str) -> bool {
+    let text = zeron_proto::invocation::harness_prompt(prompt, HarnessId::ClaudeCode);
+    text.trim()
+        .strip_prefix("/goal")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .is_some_and(|rest| {
+            ["clear", "stop", "off", "reset", "none", "cancel"]
+                .contains(&rest.trim().to_lowercase().as_str())
+        })
+}
+
 fn record_session_stats(
     doc: &SessionDoc,
     chat_id: &str,
@@ -10325,6 +10521,7 @@ async fn drive_run(
                                     | AgentEvent::Usage { .. }
                                     | AgentEvent::AvailableCommands { .. }
                                     | AgentEvent::MemoryFolder { .. }
+                                    | AgentEvent::Goal { .. }
                             );
                         if !report && let Some(mut title) = title.take() {
                             title.fire();
@@ -10763,6 +10960,13 @@ async fn drive_run(
             inner.publish(&chat_id, &event);
             continue;
         }
+        if let AgentEvent::Goal { reading } = &event {
+            SessionsEngine {
+                inner: inner.clone(),
+            }
+            .apply_goal(&chat_id, reading);
+            continue;
+        }
         if matches!(event, AgentEvent::SessionStarted { .. }) {
             lock(&inner.memory_folders).remove(&chat_id[..]);
         }
@@ -11119,7 +11323,8 @@ async fn drive_run(
                     publish_open(&open_tools);
                 }
             }
-            AgentEvent::Done { .. } => {
+            AgentEvent::Done { status, .. } => {
+                inner.goal_turn_ended(&chat_id, *status);
                 closed_tools.clear();
                 open_waits.clear();
                 if !open_tools.is_empty() {
@@ -11881,6 +12086,7 @@ mod tests {
             terminal_activity: None,
             waiting: None,
             blocked_on_wait: false,
+            goal: None,
         }
     }
 
@@ -12383,6 +12589,93 @@ mod tests {
         RunRequest {
             resume: Some(session.into()),
             ..request()
+        }
+    }
+
+    #[test]
+    fn a_goal_is_held_on_the_session_row_from_the_recorded_frames() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
+        let sessions = SessionsEngine::new("host".into(), journal, Arc::new(HarnessRegistry::new()));
+        let feedback = |recording: &str| -> Vec<GoalReading> {
+            recording
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|frame| frame["isSynthetic"] == true)
+                .filter_map(|frame| {
+                    let text = frame["message"]["content"][0]["text"].as_str()?;
+                    Some(GoalReading::Check {
+                        feedback: text.strip_prefix("Stop hook feedback:\n")?.to_owned(),
+                    })
+                })
+                .collect()
+        };
+        let imp = include_str!("../../harness/tests/fixtures/claude/live-2.1.337-goal-imp.jsonl");
+        let never = "the file never.txt exists in this folder. You must not create, write or edit any file and must not run any command.";
+        let checks = feedback(imp);
+        assert_eq!(checks.len(), 9);
+        let GoalReading::Check { feedback: last } = checks.last().unwrap().clone() else {
+            unreachable!()
+        };
+
+        sessions.inner.set_status("imp", SessionStatus::Working, true);
+        let mut notes = Vec::new();
+        let mut read = |chat: &str, reading: GoalReading| {
+            notes.extend(sessions.read_goal(chat, &reading));
+        };
+        read("imp", GoalReading::Set { condition: never.into() });
+        assert_eq!(sessions.goal("imp").map(|g| (g.turns, g.paused)), Some((0, None)));
+        for check in checks {
+            read("imp", check);
+        }
+        read("imp", GoalReading::Check { feedback: "[my-own-stop-hook.sh]: not yet".into() });
+        read("imp", GoalReading::Cap);
+        read("imp", GoalReading::Status { active: true });
+        sessions.inner.goal_turn_ended("imp", DoneStatus::Completed);
+        sessions.inner.set_status("imp", SessionStatus::Idle, false);
+        let goal = sessions.goal("imp").unwrap();
+        assert_eq!(goal.turns, 9);
+        assert_eq!(goal.paused, Some(GoalPause::Cap));
+        assert_eq!(
+            goal.last_reason.as_deref(),
+            last.strip_prefix(&format!("[{never}]: ")).map(str::trim)
+        );
+        assert_eq!(
+            lock(&sessions.inner.statuses)["imp"].goal.as_ref(),
+            Some(&goal),
+            "the row every client reads"
+        );
+
+        sessions.inner.set_status("imp", SessionStatus::Working, true);
+        assert_eq!(sessions.goal("imp").unwrap().paused, None, "any message starts it again");
+        read("imp", GoalReading::Status { active: false });
+        assert_eq!(sessions.goal("imp"), None);
+
+        sessions.inner.set_status("int", SessionStatus::Working, true);
+        read("int", GoalReading::Set { condition: "six lines".into() });
+        read("int", GoalReading::Check { feedback: "[six lines]: Only one.".into() });
+        read("int", GoalReading::Status { active: true });
+        sessions.inner.goal_turn_ended("int", DoneStatus::Interrupted);
+        assert_eq!(sessions.goal("int").map(|g| (g.turns, g.paused)), Some((1, Some(GoalPause::Stopped))));
+        read("int", GoalReading::Cleared);
+        assert_eq!(sessions.goal("int"), None);
+
+        assert_eq!(
+            notes,
+            [
+                "Claude Code stopped after 9 goal checks without progress.".to_owned(),
+                format!("Goal met after 10 turns: {never}"),
+                "Goal cleared: six lines".to_owned(),
+            ]
+        );
+
+        let chip = zeron_proto::invocation::Invocation::Command { name: "goal".into() }.link();
+        for typed in ["/goal clear", "/goal  STOP ", "/goal cancel", &format!("{chip} reset")] {
+            assert!(is_goal_clear(typed), "{typed}");
+        }
+        for typed in ["/goalclear", "/goal clear the cache", "/goal", "clear", &format!("{chip} the tests pass")] {
+            assert!(!is_goal_clear(typed), "{typed}");
         }
     }
 

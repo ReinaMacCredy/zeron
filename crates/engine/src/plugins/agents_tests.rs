@@ -90,6 +90,7 @@ pub(crate) fn session(chat: &str, status: SessionStatus, outcome: Option<DoneSta
         background_tasks: Vec::new(),
         waiting: None,
         blocked_on_wait: false,
+        goal: None,
     }
 }
 

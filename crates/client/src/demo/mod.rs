@@ -574,6 +574,7 @@ impl DemoHost {
                 background_tasks: Vec::new(),
                 waiting: None,
                 blocked_on_wait: false,
+                goal: None,
             })
         });
         if let Some(core) = client.session_core(chat_id) {
