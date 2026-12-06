@@ -5719,6 +5719,7 @@ impl DocHost {
                 return;
             }
         };
+        let doc = handle.writer();
         let entry = SessionMessageEntry {
             id: zeron_proto::agent_messages::relay_entry_id(row),
             role: MessageRole::User,
@@ -5735,13 +5736,13 @@ impl DocHost {
             answers_request_id: None,
             duration_ms: None,
         };
-        if let Err(err) = handle.doc.push_message(&entry) {
+        if let Err(err) = doc.push_message(&entry) {
             tracing::warn!(doc = %doc_id, error = %err, "relay outcome not written");
             return;
         }
-        // A finished agent's tab reads its uploaded transcript first, which the freeze wrote without this entry.
+        // A finished agent's tab reads its uploaded transcript first, which lacks this entry.
         if frozen
-            && let Ok(entries) = handle.doc.read_entries()
+            && let Ok(entries) = doc.read_entries()
             && let Ok(json) = serde_json::to_string(&zeron_doc::join_continuation_entries(entries))
         {
             self.upload_tool_sidecar(

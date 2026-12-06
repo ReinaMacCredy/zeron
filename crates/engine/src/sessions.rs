@@ -11622,7 +11622,13 @@ async fn drive_run(
                         sink.push_user(&device_id, &relay.text, Some(id), MessageStatus::Aborted);
                     } else if let Some(host) = inner.doc_host() {
                         let frozen = !running_chips.contains(&relay.spawn);
-                        host.write_relay_not_sent(&chat_id, &relay.spawn, &relay.row, &relay.text, frozen);
+                        host.write_relay_not_sent(
+                            &chat_id,
+                            &relay.spawn,
+                            &relay.row,
+                            &relay.text,
+                            frozen,
+                        );
                     }
                 }
                 closed_tools.clear();
