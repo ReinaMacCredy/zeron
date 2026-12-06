@@ -56,6 +56,7 @@ pub mod capabilities {
     /// such a host until its bytes are stored; older hosts get them over the
     /// peer link, as they always did.
     pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
+    pub const CHAT_MOVE_V1: &str = "chat-move-v1";
 
     /// This device's agents delegate in the background (Settings → General).
     /// A device set up later follows the account's others by it; advertised

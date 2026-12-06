@@ -155,6 +155,10 @@ pub mod methods {
     pub const CREATE_SIDECHAT: &str = "CreateSidechat";
     /// `{sourceChatId, chatId, harness, model?, reasoning?, profileId?}` → `Chat`.
     pub const CONTINUE_IN_NEW_THREAD: &str = "ContinueInNewThread";
+    pub const MOVE_CHAT_TARGETS: &str = "MoveChatTargets";
+    pub const MOVE_CHAT: &str = "MoveChat";
+    pub const ADOPT_MOVED_CHAT: &str = "AdoptMovedChat";
+    pub const READ_MOVE_BUNDLE: &str = "ReadMoveBundle";
     // Thread tools (peer chats, d25). IPC-only; the caller identity comes from
     // the engine-spawned `zeron mcp --chat` process, never from the agent.
     /// Bind this connection to a chat's live run: `{chatId, runSecret}` → `{}`.

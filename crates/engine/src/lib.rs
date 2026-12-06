@@ -44,6 +44,7 @@ mod background_output;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
+pub mod chat_move;
 pub mod chat2_host;
 mod chat_persistence;
 mod chat_wallpaper;

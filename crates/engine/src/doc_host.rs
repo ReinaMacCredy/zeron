@@ -5467,6 +5467,54 @@ impl DocHost {
         Ok(chat)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub async fn adopt_moved_chat(
+        &self,
+        chat_id: &str,
+        source_chat_id: &str,
+        source_title: &str,
+        from: zeron_proto::HarnessId,
+        from_model: Option<String>,
+        config: Option<zeron_proto::ChatConfig>,
+        place: crate::workspace_host::HandoffPlace,
+        packet: &str,
+        continuation: Option<&str>,
+    ) -> Result<zeron_proto::Chat, EngineError> {
+        let workspace = self
+            .workspace()
+            .ok_or_else(|| EngineError::Other("workspace not wired".into()))?;
+        let harness = config.as_ref().map_or(from, |config| config.harness);
+        let chat = workspace.create_moved_chat(source_title, chat_id, from, config, place)?;
+        let route = zeron_doc::HandoffRoute {
+            from_harness: Some(from),
+            from_model,
+            to_model: chat.config.as_ref().and_then(|config| config.model.clone()),
+            source_chat_id: Some(source_chat_id.to_string()),
+            source_title: Some(source_title.to_string()),
+            kind: zeron_doc::HandoffKind::Text,
+        };
+        let noted = self.open(chat_id).and_then(|handle| {
+            Ok(handle.write_system_note_with(
+                &new_id(),
+                &format!("Continued from {source_title}."),
+                None,
+                Some((harness, packet, route)),
+                now_ms(),
+            )?)
+        });
+        if let Err(err) = noted {
+            workspace.delete_chat(chat_id).ok();
+            self.purge_chat(chat_id);
+            return Err(err);
+        }
+        if let Some(text) = continuation.map(str::trim).filter(|text| !text.is_empty())
+            && let Err(err) = self.queue_thread_message(chat_id, None, text).await
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "moved chat's continuation failed to queue");
+        }
+        Ok(chat)
+    }
+
     /// Retype a queued message. Empty text deletes the row — emptying the box
     /// is how you say "drop it". `false` when the row is already gone.
     pub fn update_queued_message(

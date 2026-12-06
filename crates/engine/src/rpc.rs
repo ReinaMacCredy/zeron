@@ -62,6 +62,7 @@
 
 mod agent_gate;
 mod caller;
+mod chat_move;
 mod plan;
 mod bots;
 mod tasks;
@@ -4409,6 +4410,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         methods::CLONE_REPO | methods::FETCH_ALL | methods::APPLY_UPDATE | methods::SYNC_BRANCH => {
             Duration::from_secs(15 * 60)
         }
+        methods::MOVE_CHAT | methods::ADOPT_MOVED_CHAT => Duration::from_secs(15 * 60),
+        methods::READ_MOVE_BUNDLE => Duration::from_secs(100),
         methods::INSTALL_HARNESS | methods::PREPARE_ACP_AGENT | methods::ADD_ACP_AGENT => {
             Duration::from_secs(15 * 60)
         }
@@ -4493,6 +4496,7 @@ fn forwardable(method: &str) -> bool {
         method,
         methods::FORK_SIDE_CHAT
             | methods::CONTINUE_IN_NEW_THREAD
+            | methods::MOVE_CHAT
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -6120,6 +6124,10 @@ impl EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&chat)
             }
+            methods::MOVE_CHAT_TARGETS => self.move_chat_targets(params),
+            methods::MOVE_CHAT => self.move_chat(params).await,
+            methods::ADOPT_MOVED_CHAT => self.adopt_moved_chat(params).await,
+            methods::READ_MOVE_BUNDLE => self.read_move_bundle(params).await,
             methods::CREATE_THREAD => {
                 let p: CreateThreadParams = parse_params(params)?;
                 let chat_id = self
