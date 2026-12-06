@@ -121,6 +121,27 @@ do
 		note(`sign_in_to:{id}:{provider}`)
 	end
 end
+local function set_goal(id: string, goal: any)
+	local now = table.clone(sessions.now:peek() :: any)
+	local chats = table.clone(now.chats)
+	for i, c in chats do
+		if c.id == id then
+			local row = table.clone(c)
+			row.goal = goal
+			chats[i] = row
+		end
+	end
+	now.chats = chats
+	sessions.now:set(now)
+end
+do
+	local stub_sessions = sessions :: any
+	stub_sessions.clear_goal = function(id: string): any
+		note(`clear_goal:{id}`)
+		set_goal(id, nil)
+		return { after = function(_: any, done: (any) -> ()) done(nil) end }
+	end
+end
 
 local function publish(id: string, patch: { [string]: any }?)
 	local s = table.clone(META[id] or {})
@@ -220,6 +241,13 @@ do
 		note(`open_lane:{session}:{lane.kind}:{lane.id}`)
 		open_lane(session, lane)
 	end
+	ui.command {
+		id = "goal",
+		title = "s1 has a Claude Code goal, checked twice",
+		run = function()
+			set_goal("s1", { condition = "Every cart test passes", turns = 2, last_reason = "Two reload tests still time out." })
+		end,
+	}
 	-- s2's child chats, as the host lists them: a subagent and a side chat a
 	-- Zeron chat started (through Zeron's tools: `child_kind`), working and
 	-- at rest, and a side chat the person started.

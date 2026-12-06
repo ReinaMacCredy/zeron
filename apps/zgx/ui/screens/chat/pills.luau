@@ -28,6 +28,7 @@ local glass = require("@ds/glass")
 local RollText = require("@ds/roll_text")
 local Steps = require("@ds/transcript_threads")
 local route = require("@app/screens/shell/route")
+local Goal = require("@app/screens/chat/goal")
 
 local M = {}
 
@@ -1401,6 +1402,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local waiting_open = ui.use_state(false)
 	local terminals_open = ui.use_state(false)
 	local picks_open = if props.picks then Pages.tray else ui.use_state(false)
+	local goal_open = ui.use_state(false)
 	local shell_detail = ui.use_state(nil :: string?)
 	ui.effect(function()
 		if not shells_open:get() then
@@ -1412,16 +1414,20 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	tracked(waiting_open)
 	tracked(terminals_open)
 	tracked(picks_open)
+	tracked(goal_open)
 	floating[roster_open] = true
 	floating[shells_open] = true
 	floating[picks_open] = true
+	floating[goal_open] = true
 	ui.on_cleanup(function()
 		floating[roster_open] = nil
 		floating[shells_open] = nil
 		floating[picks_open] = nil
+		floating[goal_open] = nil
 	end)
 	keys_back(waiting_open, keys)
 	keys_back(picks_open, keys)
+	keys_back(goal_open, keys)
 	local function toggle(open: any)
 		open:set(not open:peek())
 		ui.after(0, keys)
@@ -1430,7 +1436,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local row_ref = ui.ref()
 	local width = ui.use_state(640)
 	ui.effect(function()
-		if shells_open:get() or waiting_open:get() or terminals_open:get() or picks_open:get() then
+		if shells_open:get() or waiting_open:get() or terminals_open:get() or picks_open:get() or goal_open:get() then
 			ui.after(0, function()
 				local w = row_ref.width
 				if w and w > 0 and width:peek() ~= w then
@@ -1440,7 +1446,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 		end
 	end)
 	local function only(open: any)
-		for _, other in { roster_open, shells_open, waiting_open, terminals_open, picks_open } do
+		for _, other in { roster_open, shells_open, waiting_open, terminals_open, picks_open, goal_open } do
 			if other ~= open and other:peek() then
 				other:set(false)
 			end
@@ -1471,6 +1477,16 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 			only(picks_open)
 		end
 	end)
+	ui.effect(function()
+		if goal_open:get() then
+			only(goal_open)
+		end
+	end)
+	ui.effect(function()
+		if not Goal.pill_shown(bind.id()) and goal_open:peek() then
+			goal_open:set(false)
+		end
+	end)
 	local seen = bind.id()
 	ui.effect(function()
 		local now = bind.id()
@@ -1497,6 +1513,51 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local function fan_tiles(): { any }
 		return Roster.tiles(runs:get().listed)
 	end
+	local goal_pill = P.Pill {
+		id = "pills-goal",
+		class = "pills-pill",
+		label = function(): string
+			return locale.s("chat.goal.pill_label", { state = Goal.pill_words(bind.id()) })
+		end,
+		active = function(): boolean
+			return goal_open:get()
+		end,
+		expanded = function(): boolean
+			return goal_open:get()
+		end,
+		gap = ui.raw(6, "the Goal pill's mockup"),
+		on_press = press_in,
+		on_click = function()
+			toggle(goal_open)
+		end,
+		Icon { name = "target", size = 12 },
+		ui.text { locale.t("chat.goal.title"), wrap = false },
+		ui.text {
+			function(): string
+				return "· " .. Goal.pill_words(bind.id())
+			end,
+			id = "pills-goal-state",
+			wrap = false,
+			color = function(): string
+				return if Goal.capped(bind.id()) then "$zeron.status.connecting" else "$text.tertiary"
+			end,
+		},
+	}
+	local goal_reduced = motion.reduced_now()
+	local goal_exit_ms = if goal_reduced then motion.FADE else 220
+	-- Out of the row while no pill shows: an empty slot's gap alone tips ds/composer's pill-row reach past a pill's width.
+	local goal_slot_gone = ui.use_state(not Goal.pill_shown(bind.id()))
+	ui.effect(function()
+		if Goal.pill_shown(bind.id()) then
+			goal_slot_gone:set(false)
+		else
+			ui.after(goal_exit_ms, function()
+				if not Goal.pill_shown(bind.id()) then
+					goal_slot_gone:set(true)
+				end
+			end)
+		end
+	end)
 	local agents_pill = P.Pill {
 		id = "pills-agents",
 		class = "pills-pill",
@@ -1760,6 +1821,27 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 			return false
 		end,
 		ref = row_ref,
+		ui.row {
+			hidden = function(): boolean
+				return goal_slot_gone:get()
+			end,
+			shrink = 0,
+			items = "end",
+			pointer_events = "none",
+			ui.presence(function(): string?
+				return if Goal.pill_shown(bind.id()) then "goal" else nil
+			end, function(): Node
+				return goal_pill
+			end, {
+				shrink = 0,
+				layout = "width",
+				layout_clip = true,
+				layout_duration = if goal_reduced then 0 else 220,
+				layout_ease = "cubicBezier(.32, .72, 0, 1)",
+				enter = { opacity = { 0, 1 }, duration = goal_exit_ms },
+				exit = { opacity = 0, duration = goal_exit_ms },
+			}),
+		},
 		pill_slot(function(): string
 			return if plan_live() then "plan" elseif threads_working() > 0 then "threads" else ""
 		end, function(): Node
@@ -1792,6 +1874,27 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 				end,
 			}
 		end),
+		card(goal_open, "pills-goal-panel", 0, {
+			w = function(): number
+				return math.min(300, width:get())
+			end,
+			enter = if goal_reduced
+				then { opacity = { 0, 1 }, duration = motion.FADE }
+				else { opacity = { 0, 1 }, y = { 6, 0 }, duration = 220, ease = "cubicBezier(.32, .72, 0, 1)" },
+		}, function(): Node
+			return ui.column {
+				w_full = true,
+				pt = ui.raw(8, "the Goal popover's mockup"),
+				px = ui.raw(12, "the Goal popover's mockup"),
+				pb = ui.raw(10, "the Goal popover's mockup"),
+				Goal.Body {
+					chat = bind.id,
+					on_cleared = function()
+						goal_open:set(false)
+					end,
+				},
+			}
+		end, ui.raw(12, "the Goal popover's mockup")),
 		card(shells_open, "pills-shells-panel", ui.raw(4, "the shells menu's inset"), {
 			w = function(): number
 				return math.min(if shell_detail:get() then DETAIL_W else SHELLS_W, width:get())
