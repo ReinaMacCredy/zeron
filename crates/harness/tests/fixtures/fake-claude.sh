@@ -169,6 +169,7 @@ case "$first" in
   emit '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_bg","name":"Bash","input":{"command":"cargo test","run_in_background":true}}]}}'
   emit '{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bn1","task_type":"local_bash","description":"Run the tests"},{"task_id":"ag1","task_type":"local_agent","description":"Review the diff"}]}'
   emit '{"type":"system","subtype":"task_started","task_id":"bn1","tool_use_id":"toolu_bg"}'
+  emit '{"type":"system","subtype":"task_started","task_id":"ag1","tool_use_id":"toolu_ag","subagent_type":"general-purpose"}'
   emit '{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_bg","is_error":false,"content":"Command running in background with ID: bn1."}]}}'
   emit '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"waiting on the tests"}}}'
   emit '{"type":"result","subtype":"success","result":"waiting on the tests","errors":[],"usage":{"input_tokens":5,"output_tokens":5},"session_id":"sess-shellwake"}'

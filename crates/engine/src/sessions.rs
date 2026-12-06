@@ -14243,6 +14243,121 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn a_relay_names_the_agents_entry_and_a_lead_turn_without_its_send_marks_it_not_sent() {
+        use super::*;
+        let (feed, rx) = mpsc::unbounded_channel();
+        let registry = HarnessRegistry::new();
+        registry.register(Arc::new(FeedHarness {
+            id: HarnessId::Mock,
+            feed: Mutex::new(Some(rx)),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let core =
+            crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                .unwrap();
+        let chat = "chat-relay";
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.sessions
+            .dispatch(chat, HarnessId::Mock, request(), None)
+            .await
+            .unwrap();
+        let tagged = |event: AgentEvent| AgentEvent::Subagent {
+            parent_tool_use_id: "spawn-1".into(),
+            event: Box::new(event),
+        };
+        for event in [
+            started(),
+            AgentEvent::ToolCall {
+                id: "spawn-1".into(),
+                call: zeron_proto::ToolCall::Unknown {
+                    name: "Agent: Label Orion".into(),
+                    input: Some(serde_json::json!({ "run_in_background": true })),
+                },
+            },
+            tagged(text("working")),
+        ] {
+            feed.send(event).unwrap();
+        }
+        lock(&core.sessions.inner.runs)
+            .get(chat)
+            .unwrap()
+            .turn
+            .set_agent_ids([("spawn-1".to_owned(), "a1".to_owned())].into());
+        let sub = subagent_doc_id(chat, "spawn-1");
+        let lead = core.doc_host.open(chat).unwrap();
+        let relay = async |text: &str| -> String {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                match core
+                    .doc_host
+                    .relay_to_agent(chat, &sub, "Label Orion", text)
+                {
+                    Ok(row) => {
+                        let queued = lead
+                            .doc()
+                            .read_queue()
+                            .unwrap()
+                            .into_iter()
+                            .find(|q| q.id == row)
+                            .unwrap();
+                        let asked = zeron_proto::agent_messages::relayed(&queued.text).unwrap();
+                        assert_eq!(
+                            (asked.agent_id, asked.title, asked.text),
+                            ("a1", "Label Orion", text)
+                        );
+                        assert!(queued.hold_for_turn_end && queued.engine_sent);
+                        assert!(lead.doc().remove_queued(&row).unwrap());
+                        core.sessions.relay_taken(chat, &row);
+                        return row;
+                    }
+                    Err(_) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    Err(err) => panic!("{err}"),
+                }
+            }
+        };
+        let sent = relay("Use the Latin names").await;
+        feed.send(tagged(AgentEvent::UserMessage {
+            text: "Please use the Latin names.".into(),
+        }))
+        .unwrap();
+        let missed = relay("Sort them too").await;
+        feed.send(done(DoneStatus::Completed)).unwrap();
+        let entry = |row: &str| {
+            let id = zeron_proto::agent_messages::relay_entry_id(row);
+            core.doc_host
+                .open(&sub)
+                .ok()
+                .and_then(|h| h.doc().read_entries().ok())
+                .unwrap_or_default()
+                .into_iter()
+                .find(|e| e.id == id)
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (entry(&sent).is_none() || entry(&missed).is_none())
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let said = |e: &SessionMessageEntry| (crate::sessions::entry_text(e), e.status);
+        assert_eq!(
+            entry(&sent).as_ref().map(said),
+            Some((
+                "Please use the Latin names.".to_owned(),
+                Some(MessageStatus::Complete)
+            ))
+        );
+        assert_eq!(
+            entry(&missed).as_ref().map(said),
+            Some(("Sort them too".to_owned(), Some(MessageStatus::Aborted)))
+        );
+        core.sessions.shutdown().await;
+    }
+
     /// The badge counts what the lanes card lists: this chat's spawn chips
     /// and the spawns inside them, which the card lists nested. In the live
     /// claude 2.1.310 shape a forked skill streams under its Skill call, and

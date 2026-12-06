@@ -458,6 +458,7 @@ async fn a_background_wake_is_signalled_and_what_the_agent_waits_on_follows_the_
     assert!(seen.contains(&vec!["ag1".to_string()]), "{seen:?}");
     assert!(seen.contains(&vec!["ag1".to_string(), "bn1".to_string()]), "{seen:?}");
     assert_eq!(seen.last(), Some(&Vec::new()), "{seen:?}");
+    assert_eq!(turn.agent_id("toolu_ag").as_deref(), Some("ag1"));
     // The first init is the session's start, not a wake: one wake only.
     assert_eq!(
         events.iter().filter(|e| matches!(e, AgentEvent::Done { .. })).count(),
