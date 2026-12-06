@@ -1588,9 +1588,13 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 			return
 		end
 		ui.after(0, function()
+			local left = draft:peek()
+			if trimmed(left) == "" then
+				return
+			end
 			local all = table.clone(relays:peek())
 			local kept = table.clone(all[chat] or {})
-			table.insert(kept, { id = `relay-local-{ui.now()}`, text = text, failed = true })
+			table.insert(kept, { id = `relay-local-{ui.now()}`, text = left, failed = true })
 			all[chat] = kept
 			relays:set(all)
 			draft:set("")
