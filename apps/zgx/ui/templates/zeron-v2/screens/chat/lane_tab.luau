@@ -1324,7 +1324,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 		local all = table.clone(relays:peek())
 		local kept = {}
 		for _, r in all[chat] or {} do
-			if not r.failed then
+			if not r.failed or not r.restored then
 				table.insert(kept, r)
 			end
 		end
@@ -1332,12 +1332,14 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 		all[chat] = kept
 		relays:set(all)
 		local function failed(why: any?)
+			local restored = trimmed(draft:peek()) == ""
 			put_relay(chat, id, function(r: any): any?
 				r.failed = true
+				r.restored = restored
 				r.why = if why ~= nil then REFUSED[tostring(why)] else nil
 				return r
 			end)
-			if trimmed(draft:peek()) == "" then
+			if restored then
 				put_back[chat] = text
 				draft:set(text)
 			end
