@@ -70,6 +70,9 @@ fn checkpoint_fits(bytes: usize) -> bool {
 /// lock. Expiry fails closed into ReviewRequired rather than releasing.
 pub const QUEUE_EDIT_LEASE_MS: i64 = 60_000;
 
+const RELAY_NOT_EDITABLE: &str =
+    "a message to an agent can't be edited here: remove it and send it again from the agent's tab";
+
 /// A Cloud machine woken on the person's say-so takes a while to boot and read
 /// its chat: a waiting message whose clock runs out within this long goes
 /// again with a fresh one rather than expire on the way.
@@ -5143,9 +5146,25 @@ impl DocHost {
         let agent = sessions
             .agent_id(chat_id, &spawn)
             .ok_or_else(|| EngineError::Other("this agent can't be reached now".into()))?;
+        let lead = self.open(chat_id)?;
+        if lead.queue_paused.load(Ordering::Acquire) {
+            if !lead.doc.read_queue()?.is_empty() {
+                return Err(EngineError::Other(
+                    "the lead's queue is paused: send or remove its messages first".into(),
+                ));
+            }
+            lead.queue_paused.store(false, Ordering::Release);
+        }
         let prompt = zeron_proto::agent_messages::relay_message(&agent, title, text);
-        let (handle, row) = self.push_thread_row(chat_id, None, &prompt, Vec::new())?;
+        let row = new_id();
         sessions.expect_relay(chat_id, &row, &spawn, text);
+        let handle = match self.push_thread_row_as(&row, chat_id, None, &prompt, Vec::new()) {
+            Ok(handle) => handle,
+            Err(err) => {
+                sessions.relay_dropped(chat_id, &row);
+                return Err(err);
+            }
+        };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             let host = self.clone();
             self.spawn_worker_on(&runtime, async move { host.drain_queue(&handle).await });
@@ -5160,6 +5179,19 @@ impl DocHost {
         text: &str,
         attachments: Vec<String>,
     ) -> Result<(Arc<ChatDocHandle>, String), EngineError> {
+        let id = new_id();
+        let handle = self.push_thread_row_as(&id, chat_id, from_chat_id, text, attachments)?;
+        Ok((handle, id))
+    }
+
+    fn push_thread_row_as(
+        &self,
+        id: &str,
+        chat_id: &str,
+        from_chat_id: Option<&str>,
+        text: &str,
+        attachments: Vec<String>,
+    ) -> Result<Arc<ChatDocHandle>, EngineError> {
         let workspace = self
             .workspace()
             .ok_or_else(|| EngineError::Other("workspace not wired".into()))?;
@@ -5177,10 +5209,9 @@ impl DocHost {
             ));
         }
         let handle = self.open(chat_id)?;
-        let id = new_id();
         handle.doc.push_queued(&QueuedMessage {
             config: None,
-            id: id.clone(),
+            id: id.to_owned(),
             text: text.to_string(),
             attachments,
             hold_for_turn_end: true,
@@ -5198,7 +5229,7 @@ impl DocHost {
         handle.publish_queue();
         self.unarchive_on_send(chat_id);
         self.nudge_remote_host(chat_id);
-        Ok((handle, id))
+        Ok(handle)
     }
 
     async fn send_thread_row(&self, handle: &Arc<ChatDocHandle>, id: &str) {
@@ -5622,11 +5653,106 @@ impl DocHost {
         text: &str,
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
+        let relay = handle
+            .doc
+            .read_queue()?
+            .into_iter()
+            .find(|item| item.id == id)
+            .is_some_and(|item| self.is_relay_row(chat_id, &item));
+        if relay && !text.trim().is_empty() {
+            return Err(EngineError::Other(RELAY_NOT_EDITABLE.into()));
+        }
         let changed = handle.doc.set_queued_text(id, text, now_ms())?;
         if changed {
             handle.publish_queue();
+            self.settle_dropped_relay(chat_id, id);
         }
         Ok(changed)
+    }
+
+    fn is_relay_row(&self, chat_id: &str, item: &QueuedMessage) -> bool {
+        (item.engine_sent && zeron_proto::agent_messages::relayed(&item.text).is_some())
+            || self
+                .sessions()
+                .is_some_and(|sessions| sessions.relay_expected(chat_id, &item.id))
+    }
+
+    fn settle_dropped_relay(&self, chat_id: &str, row: &str) {
+        let Some((spawn, text)) = self
+            .sessions()
+            .and_then(|sessions| sessions.relay_dropped(chat_id, row))
+        else {
+            return;
+        };
+        let running = self
+            .open(chat_id)
+            .ok()
+            .and_then(|lead| lead.doc.read_entries().ok())
+            .is_some_and(|entries| {
+                entries.into_iter().flat_map(|entry| entry.parts).any(|part| {
+                    matches!(
+                        part,
+                        MessagePart::Tool {
+                            id,
+                            subagent_status: Some(SubagentStatus::Running),
+                            ..
+                        } if id == spawn
+                    )
+                })
+            });
+        self.write_relay_not_sent(chat_id, &spawn, row, &text, !running);
+    }
+
+    pub(crate) fn write_relay_not_sent(
+        &self,
+        chat_id: &str,
+        spawn: &str,
+        row: &str,
+        text: &str,
+        frozen: bool,
+    ) {
+        let doc_id = crate::sessions::subagent_doc_id(chat_id, spawn);
+        let handle = match self.open(&doc_id) {
+            Ok(handle) => handle,
+            Err(err) => {
+                tracing::warn!(doc = %doc_id, error = %err, "relay outcome not written");
+                return;
+            }
+        };
+        let entry = SessionMessageEntry {
+            id: zeron_proto::agent_messages::relay_entry_id(row),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: text.to_owned(),
+            }],
+            created_at: now_ms(),
+            device_id: self.inner.config.device_id.clone(),
+            status: Some(MessageStatus::Aborted),
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        };
+        if let Err(err) = handle.doc.push_message(&entry) {
+            tracing::warn!(doc = %doc_id, error = %err, "relay outcome not written");
+            return;
+        }
+        // A finished agent's tab reads its uploaded transcript first, which the freeze wrote without this entry.
+        if frozen
+            && let Ok(entries) = handle.doc.read_entries()
+            && let Ok(json) = serde_json::to_string(&zeron_doc::join_continuation_entries(entries))
+        {
+            self.upload_tool_sidecar(
+                chat_id,
+                zeron_doc::SidecarPayload {
+                    part_id: doc_id,
+                    output: Some(json),
+                    diff: None,
+                },
+            );
+        }
     }
 
     /// Reorder a queued message (drag, or the up/down buttons).
@@ -5663,6 +5789,7 @@ impl DocHost {
         let removed = handle.doc.remove_queued(id)?;
         if removed {
             handle.publish_queue();
+            self.settle_dropped_relay(chat_id, id);
         }
         Ok(removed)
     }
@@ -5694,6 +5821,9 @@ impl DocHost {
         else {
             return Ok(BeginQueueEditOutcome::Missing);
         };
+        if self.is_relay_row(chat_id, &item) {
+            return Err(EngineError::Other(RELAY_NOT_EDITABLE.into()));
+        }
         // The same editor asking again (its Acquired reply was lost to a
         // dropped app socket, or it reopened the chat) takes its own lease
         // over: refusing it locked a person out of their own message for a
@@ -6701,8 +6831,13 @@ impl DocHost {
         if item.engine_sent {
             sessions.relay_taken(chat_id, &message_id);
         }
-        self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
-            .await?;
+        if let Err(err) = self
+            .dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
+            .await
+        {
+            sessions.relay_untaken(chat_id, &item.id);
+            return Err(err);
+        }
         if let Some(cfg) = &item.config
             && let Some(ws) = self.workspace()
         {

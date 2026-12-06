@@ -2012,6 +2012,20 @@ impl SessionsEngine {
         lock(&self.inner.relays).taken(chat_id, row);
     }
 
+    pub fn relay_untaken(&self, chat_id: &str, row: &str) {
+        lock(&self.inner.relays).untaken(chat_id, row);
+    }
+
+    pub fn relay_expected(&self, chat_id: &str, row: &str) -> bool {
+        lock(&self.inner.relays).expects(chat_id, row)
+    }
+
+    pub fn relay_dropped(&self, chat_id: &str, row: &str) -> Option<(String, String)> {
+        lock(&self.inner.relays)
+            .dropped(chat_id, row)
+            .map(|r| (r.spawn, r.text))
+    }
+
     /// Ask the chat's live run to stop one background task: a process the
     /// runtime lists, else a subagent by its spawn tool id (harnesses without
     /// a stop ignore it). False when no live run takes it.
@@ -10978,9 +10992,6 @@ async fn drive_run(
                 sub_event.as_ref(),
                 AgentEvent::UserMessage { .. } | AgentEvent::Steered { .. }
             );
-            let relayed = matches!(sub_event.as_ref(), AgentEvent::UserMessage { .. })
-                .then(|| lock(&inner.relays).delivered(&chat_id, parent_tool_use_id))
-                .flatten();
             if is_steer && opened_subagents.contains(parent_tool_use_id) {
                 settled_subagents.remove(parent_tool_use_id);
             } else if settled_subagents.contains(parent_tool_use_id)
@@ -11149,7 +11160,9 @@ async fn drive_run(
                 if let AgentEvent::UserMessage { text } = sub_event.as_ref() {
                     // A steer splits ENTRIES, not parts — handled at the
                     // sink level (the fold ignores UserMessage).
-                    let id = relayed.map(|r| zeron_proto::agent_messages::relay_entry_id(&r.row));
+                    let id = lock(&inner.relays)
+                        .delivered(&chat_id, parent_tool_use_id)
+                        .map(|r| zeron_proto::agent_messages::relay_entry_id(&r.row));
                     sink.push_user(&device_id, text, id, MessageStatus::Complete);
                     continue;
                 }
@@ -11607,6 +11620,9 @@ async fn drive_run(
                     if let Some(sink) = subagents.get_mut(&relay.spawn) {
                         let id = zeron_proto::agent_messages::relay_entry_id(&relay.row);
                         sink.push_user(&device_id, &relay.text, Some(id), MessageStatus::Aborted);
+                    } else if let Some(host) = inner.doc_host() {
+                        let frozen = !running_chips.contains(&relay.spawn);
+                        host.write_relay_not_sent(&chat_id, &relay.spawn, &relay.row, &relay.text, frozen);
                     }
                 }
                 closed_tools.clear();
@@ -14264,20 +14280,23 @@ mod tests {
             .dispatch(chat, HarnessId::Mock, request(), None)
             .await
             .unwrap();
-        let tagged = |event: AgentEvent| AgentEvent::Subagent {
-            parent_tool_use_id: "spawn-1".into(),
+        let tagged = |spawn: &str, event: AgentEvent| AgentEvent::Subagent {
+            parent_tool_use_id: spawn.into(),
             event: Box::new(event),
+        };
+        let spawn = |id: &str, name: &str| AgentEvent::ToolCall {
+            id: id.into(),
+            call: zeron_proto::ToolCall::Unknown {
+                name: name.into(),
+                input: Some(serde_json::json!({ "run_in_background": true })),
+            },
         };
         for event in [
             started(),
-            AgentEvent::ToolCall {
-                id: "spawn-1".into(),
-                call: zeron_proto::ToolCall::Unknown {
-                    name: "Agent: Label Orion".into(),
-                    input: Some(serde_json::json!({ "run_in_background": true })),
-                },
-            },
-            tagged(text("working")),
+            spawn("spawn-1", "Agent: Label Orion"),
+            spawn("spawn-2", "Agent: Label Vega"),
+            tagged("spawn-1", text("working")),
+            tagged("spawn-2", text("working")),
         ] {
             feed.send(event).unwrap();
         }
@@ -14285,16 +14304,22 @@ mod tests {
             .get(chat)
             .unwrap()
             .turn
-            .set_agent_ids([("spawn-1".to_owned(), "a1".to_owned())].into());
-        let sub = subagent_doc_id(chat, "spawn-1");
+            .set_agent_ids(
+                [
+                    ("spawn-1".to_owned(), "a1".to_owned()),
+                    ("spawn-2".to_owned(), "a2".to_owned()),
+                ]
+                .into(),
+            );
+        let (sub, vega) = (
+            subagent_doc_id(chat, "spawn-1"),
+            subagent_doc_id(chat, "spawn-2"),
+        );
         let lead = core.doc_host.open(chat).unwrap();
-        let relay = async |text: &str| -> String {
+        let queue = async |to: &str, text: &str| -> String {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
-                match core
-                    .doc_host
-                    .relay_to_agent(chat, &sub, "Label Orion", text)
-                {
+                match core.doc_host.relay_to_agent(chat, to, "Label Orion", text) {
                     Ok(row) => {
                         let queued = lead
                             .doc()
@@ -14304,13 +14329,8 @@ mod tests {
                             .find(|q| q.id == row)
                             .unwrap();
                         let asked = zeron_proto::agent_messages::relayed(&queued.text).unwrap();
-                        assert_eq!(
-                            (asked.agent_id, asked.title, asked.text),
-                            ("a1", "Label Orion", text)
-                        );
+                        assert_eq!((asked.title, asked.text), ("Label Orion", text));
                         assert!(queued.hold_for_turn_end && queued.engine_sent);
-                        assert!(lead.doc().remove_queued(&row).unwrap());
-                        core.sessions.relay_taken(chat, &row);
                         return row;
                     }
                     Err(_) if tokio::time::Instant::now() < deadline => {
@@ -14320,41 +14340,72 @@ mod tests {
                 }
             }
         };
-        let sent = relay("Use the Latin names").await;
-        feed.send(tagged(AgentEvent::UserMessage {
-            text: "Please use the Latin names.".into(),
-        }))
+        let relay = async |to: &str, text: &str| -> String {
+            let row = queue(to, text).await;
+            assert!(lead.doc().remove_queued(&row).unwrap());
+            core.sessions.relay_taken(chat, &row);
+            row
+        };
+        let sent = relay(&sub, "Use the Latin names").await;
+        feed.send(tagged(
+            "spawn-1",
+            AgentEvent::UserMessage {
+                text: "Please use the Latin names.".into(),
+            },
+        ))
         .unwrap();
-        let missed = relay("Sort them too").await;
+        let missed = relay(&sub, "Sort them too").await;
+        let orphan = relay(&vega, "Keep the old names").await;
+        let removed = queue(&sub, "Stop there").await;
+        assert!(
+            core.doc_host
+                .begin_queued_message_edit(chat, &removed, &core.device_id, "app")
+                .await
+                .is_err()
+        );
+        assert!(
+            core.doc_host
+                .update_queued_message(chat, &removed, "Go on")
+                .is_err()
+        );
+        assert!(
+            core.doc_host
+                .remove_queued_message(chat, &removed)
+                .await
+                .unwrap()
+        );
+        feed.send(tagged("spawn-2", done(DoneStatus::Completed)))
+            .unwrap();
         feed.send(done(DoneStatus::Completed)).unwrap();
-        let entry = |row: &str| {
+        let entry = |doc: &str, row: &str| {
             let id = zeron_proto::agent_messages::relay_entry_id(row);
             core.doc_host
-                .open(&sub)
+                .open(doc)
                 .ok()
                 .and_then(|h| h.doc().read_entries().ok())
                 .unwrap_or_default()
                 .into_iter()
                 .find(|e| e.id == id)
         };
+        let all = [(&sub, &sent), (&sub, &missed), (&vega, &orphan), (&sub, &removed)];
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while (entry(&sent).is_none() || entry(&missed).is_none())
+        while all.iter().any(|(doc, row)| entry(doc, row).is_none())
             && tokio::time::Instant::now() < deadline
         {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         let said = |e: &SessionMessageEntry| (crate::sessions::entry_text(e), e.status);
+        let not_sent = |words: &str| Some((words.to_owned(), Some(MessageStatus::Aborted)));
         assert_eq!(
-            entry(&sent).as_ref().map(said),
+            entry(&sub, &sent).as_ref().map(said),
             Some((
                 "Please use the Latin names.".to_owned(),
                 Some(MessageStatus::Complete)
             ))
         );
-        assert_eq!(
-            entry(&missed).as_ref().map(said),
-            Some(("Sort them too".to_owned(), Some(MessageStatus::Aborted)))
-        );
+        assert_eq!(entry(&sub, &missed).as_ref().map(said), not_sent("Sort them too"));
+        assert_eq!(entry(&vega, &orphan).as_ref().map(said), not_sent("Keep the old names"));
+        assert_eq!(entry(&sub, &removed).as_ref().map(said), not_sent("Stop there"));
         core.sessions.shutdown().await;
     }
 

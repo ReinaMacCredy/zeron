@@ -22,13 +22,37 @@ impl Relays {
     }
 
     pub fn taken(&mut self, chat: &str, row: &str) {
+        self.mark(chat, row, true);
+    }
+
+    pub fn untaken(&mut self, chat: &str, row: &str) {
+        self.mark(chat, row, false);
+    }
+
+    fn mark(&mut self, chat: &str, row: &str, taken: bool) {
         if let Some(relay) = self
             .0
             .get_mut(chat)
             .and_then(|all| all.iter_mut().find(|r| r.row == row))
         {
-            relay.taken = true;
+            relay.taken = taken;
         }
+    }
+
+    pub fn expects(&self, chat: &str, row: &str) -> bool {
+        self.0
+            .get(chat)
+            .is_some_and(|all| all.iter().any(|r| r.row == row))
+    }
+
+    pub fn dropped(&mut self, chat: &str, row: &str) -> Option<Relay> {
+        let all = self.0.get_mut(chat)?;
+        let at = all.iter().position(|r| r.row == row && !r.taken)?;
+        let relay = all.remove(at);
+        if all.is_empty() {
+            self.0.remove(chat);
+        }
+        Some(relay)
     }
 
     pub fn delivered(&mut self, chat: &str, spawn: &str) -> Option<Relay> {
@@ -81,6 +105,12 @@ mod tests {
             Some("r1".into())
         );
         relays.taken("lead", "r2");
+        relays.untaken("lead", "r2");
+        assert!(
+            relays.turn_ended("lead").is_empty(),
+            "a dispatch that failed gave it back"
+        );
+        relays.taken("lead", "r2");
         let missed = relays.turn_ended("lead");
         assert_eq!(
             missed
@@ -90,5 +120,12 @@ mod tests {
             [("r2", "And sort them.")]
         );
         assert!(relays.0.is_empty());
+        relays.expect("lead", "r3", "spawn-a", "Stop there.");
+        assert!(relays.expects("lead", "r3"));
+        assert_eq!(
+            relays.dropped("lead", "r3").map(|r| r.text),
+            Some("Stop there.".into())
+        );
+        assert!(!relays.expects("lead", "r3") && relays.0.is_empty());
     }
 }
