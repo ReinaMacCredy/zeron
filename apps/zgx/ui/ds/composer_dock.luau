@@ -65,6 +65,7 @@ export type Queued = {
 	age: string?,
 	-- false: it can't be taken back from here (no Remove).
 	removable: boolean?,
+	relay: boolean?,
 }
 export type TodoState = "done" | "doing" | "pending"
 export type Todo = { id: string, text: string, state: TodoState }
@@ -111,7 +112,7 @@ export type Props = {
 }
 
 function M.steerable(q: Queued): boolean
-	return not (q.sending or q.locked or q.review or q.editing or q.removing or (q.cargo and #q.cargo > 0))
+	return not (q.sending or q.locked or q.review or q.editing or q.removing or q.relay or (q.cargo and #q.cargo > 0))
 end
 
 local TEXT = ui.raw(12.5, "queue.rs QUEUE_TEXT_SIZE")
@@ -705,7 +706,9 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			gap = ui.raw(3, "gpui's row actions"),
 			shrink = 0,
 			items = "center",
-			ui.row {
+			ui.show(function(): boolean
+				return now().relay ~= true
+			end, ui.row {
 				items = "center",
 				opacity = ui.tween(ui.computed(quiet_when), { duration = 120 }),
 				glyph_button {
@@ -723,7 +726,7 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 					end,
 					Icon { name = "pen", size = 13 },
 				},
-			},
+			}),
 			primary,
 			-- (One that can't be taken back from here has no Remove.)
 			ui.show(function(): boolean
