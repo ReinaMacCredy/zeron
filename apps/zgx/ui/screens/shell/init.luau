@@ -278,6 +278,11 @@ local function sidebar_limit(): number
 			needing = now
 		end
 		local walk = needing :: { string }
+		for _, id in now do
+			if not table.find(walk, id) then
+				table.insert(walk, id)
+			end
+		end
 		local at = table.find(walk, here or "") or 0
 		local to: string? = nil
 		for i = 1, #walk do
@@ -287,14 +292,6 @@ local function sidebar_limit(): number
 				break
 			end
 		end
-		if not to then
-			for _, id in now do
-				if id ~= here then
-					to = id
-					break
-				end
-			end
-		end
 		local r = by[to or here or ""]
 		if not r then
 			ds.toast.show { title = ui.t("shell.live.nothing_needs_you"), tone = "neutral", duration = 2400, key = "shell.nothing_needs_you" }
@@ -302,7 +299,7 @@ local function sidebar_limit(): number
 		end
 		needed_at = r.id
 		route.open_session(r.id)
-		-- (The Waiting card leaves out the showing chat's own asks, which its composer shows: only a key it lists is opened, or the want would wait for another chat.)
+		-- The Waiting card leaves out the showing chat's own asks (its composer shows them): opening at a key it does not list would leave the want waiting for another chat.
 		local waiting: any = boundary.load("@app/screens/chat/waiting")
 		if waiting and r.item then
 			for _, it in waiting.visible(r.id) do

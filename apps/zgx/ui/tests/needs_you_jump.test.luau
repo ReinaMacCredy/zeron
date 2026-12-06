@@ -82,6 +82,16 @@ test("next session that needs you: a chat answered mid-walk is skipped, one aski
 	expect(at(app)).to_be("/session/b1")
 	press(app)
 	expect(at(app)).to_be("/session/b2")
+	app:set_state("chat.waiting", { ask("a1"), ask("a3") })
+	app:frames(10)
+	local seen = {}
+	for _ = 1, 4 do
+		press(app)
+		seen[at(app)] = true
+	end
+	for _, id in { "a1", "a3", "b1", "b2" } do
+		expect(seen[`/session/{id}`]).to_be(true)
+	end
 end)
 
 test("next session that needs you: only the chat showing waits, so it stays", function()
