@@ -5148,7 +5148,7 @@ impl DocHost {
             .ok_or_else(|| EngineError::Other("this agent can't be reached now".into()))?;
         let lead = self.open(chat_id)?;
         if lead.queue_paused.load(Ordering::Acquire) {
-            if !lead.doc.read_queue()?.is_empty() {
+            if lead.doc.read_queue()?.iter().any(|row| !self.is_relay_row(chat_id, row)) {
                 return Err(EngineError::Other(
                     "the lead's queue is paused: send or remove its messages first".into(),
                 ));

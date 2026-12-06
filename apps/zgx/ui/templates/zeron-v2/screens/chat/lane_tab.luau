@@ -1228,6 +1228,7 @@ local relays = ui.state("chat_lane_agent_relays", {} :: { [string]: { any } })
 -- ui.state outlives a reload, and nothing is on its way after one.
 relays:set({})
 local drafts = ui.state("chat_lane_agent_drafts", {} :: { [string]: string })
+local put_back: { [string]: string } = {}
 drafts:set({})
 
 local function relays_of(chat: string): { any }
@@ -1349,6 +1350,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 			return
 		end
 		local id = `relay-local-{ui.now()}`
+		put_back[chat] = nil
 		draft:set("")
 		local all = table.clone(relays:peek())
 		local kept = {}
@@ -1366,6 +1368,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 				return r
 			end)
 			if trimmed(draft:peek()) == "" then
+				put_back[chat] = text
 				draft:set(text)
 			end
 		end
@@ -1397,6 +1400,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 							return x
 						end)
 						if row.relay == "not_sent" and shape() == "box" and trimmed(draft:peek()) == "" then
+							put_back[chat] = r.text
 							draft:set(r.text)
 						end
 					end)
@@ -1412,6 +1416,10 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 		ui.after(0, function()
 			local left = draft:peek()
 			if trimmed(left) == "" then
+				return
+			end
+			if left == put_back[chat] then
+				draft:set("")
 				return
 			end
 			local all = table.clone(relays:peek())
@@ -1519,8 +1527,12 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 				w_full = true,
 				rounded = ui.raw(14, "the mockup's .mbox"),
 				trailing = send_button(),
-				on_commit = function()
-					send()
+				on_key = function(e: any): boolean
+					if e.key == "Enter" and not (e.shift or e.alt or e.cmd or e.ctrl) then
+						send()
+						return true
+					end
+					return false
 				end,
 			},
 			ui.text {
