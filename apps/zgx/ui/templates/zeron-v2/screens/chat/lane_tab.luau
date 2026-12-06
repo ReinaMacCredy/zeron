@@ -1375,7 +1375,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 		local function failed(why: any?)
 			put_relay(chat, id, function(r: any): any?
 				r.failed = true
-				r.why = if type(why) == "string" then REFUSED[why] else nil
+				r.why = if why ~= nil then REFUSED[tostring(why)] else nil
 				return r
 			end)
 			if trimmed(draft:peek()) == "" then
