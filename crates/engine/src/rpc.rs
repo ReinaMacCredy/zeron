@@ -711,6 +711,16 @@ struct StopWaitingParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct MessageSubagentParams {
+    chat_id: String,
+    subagent: String,
+    #[serde(default)]
+    title: String,
+    text: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RegisterDelegatedParams {
     chat_id: String,
     child_chat_id: String,
@@ -4628,6 +4638,7 @@ fn forwardable(method: &str) -> bool {
             | methods::READ_BACKGROUND_TASK_OUTPUT
             | methods::STOP_WAITING
             | methods::CLEAR_GOAL
+            | methods::MESSAGE_SUBAGENT
             | methods::CLOSE_PICK_PAGE
             | methods::LIST_DELEGATED_TASKS
             // Checkout diffs are produced on the device holding the checkout.
@@ -7109,6 +7120,14 @@ impl EngineRpc {
                     "cleared": outcome == crate::doc_host::GoalClear::Cleared,
                     "turnKept": outcome == crate::doc_host::GoalClear::TurnKept,
                 }))
+            }
+            methods::MESSAGE_SUBAGENT => {
+                let p: MessageSubagentParams = parse_params(params)?;
+                let id = self
+                    .doc_host
+                    .relay_to_agent(&p.chat_id, &p.subagent, &p.title, &p.text)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::CLOSE_PICK_PAGE => {
                 let p: zeron_proto::html_render::ClosePickPageParams = parse_params(params)?;

@@ -1027,6 +1027,7 @@ struct Inner {
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
     memory_folders: Mutex<HashMap<String, (String, Option<String>)>>,
     goal_caps_unheld: Mutex<HashSet<String>>,
+    relays: Mutex<relays::Relays>,
     goal_hosts: Mutex<HashMap<String, GoalHost>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
@@ -1229,6 +1230,8 @@ fn spawned_text(call: &ToolCall) -> Option<&str> {
         _ => None,
     }
 }
+#[path = "relays.rs"]
+mod relays;
 #[path = "warm_start.rs"]
 mod warm_start;
 pub use warm_start::WarmOutcome;
@@ -1593,6 +1596,7 @@ impl SessionsEngine {
                 pending_branches: Mutex::new(HashMap::new()),
                 memory_folders: Mutex::new(HashMap::new()),
                 goal_caps_unheld: Mutex::new(HashSet::new()),
+                relays: Mutex::new(relays::Relays::default()),
                 goal_hosts: Mutex::new(goal_hosts),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
@@ -1992,6 +1996,20 @@ impl SessionsEngine {
             .get()
             .unwrap_or(&self.inner.sessions_tx)
             .subscribe()
+    }
+
+    pub fn agent_id(&self, chat_id: &str, spawn: &str) -> Option<String> {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .and_then(|h| h.turn.agent_id(spawn))
+    }
+
+    pub fn expect_relay(&self, chat_id: &str, row: &str, spawn: &str, text: &str) {
+        lock(&self.inner.relays).expect(chat_id, row, spawn, text);
+    }
+
+    pub fn relay_taken(&self, chat_id: &str, row: &str) {
+        lock(&self.inner.relays).taken(chat_id, row);
     }
 
     /// Ask the chat's live run to stop one background task: a process the
@@ -9242,7 +9260,13 @@ impl SubagentSink {
     /// the steer as its own USER entry, and reset so the next tagged delta
     /// opens a fresh assistant entry below it — the subagent transcript then
     /// reads like any steered chat.
-    fn push_user(&mut self, device_id: &str, text: &str) {
+    fn push_user(
+        &mut self,
+        device_id: &str,
+        text: &str,
+        id: Option<String>,
+        status: MessageStatus,
+    ) {
         let rendered = render_parts(&self.folded);
         let closed = match self.entry_index.take() {
             Some(ix) => SegmentWriter::resume(&self.doc, ix, std::mem::take(&mut self.written))
@@ -9259,7 +9283,7 @@ impl SubagentSink {
             tracing::warn!(doc = %self.doc_id, error = %err, "subagent segment close failed");
         }
         let entry = SessionMessageEntry {
-            id: new_id(),
+            id: id.unwrap_or_else(new_id),
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
                 id: "t0".into(),
@@ -9267,7 +9291,7 @@ impl SubagentSink {
             }],
             created_at: now_ms(),
             device_id: device_id.to_owned(),
-            status: Some(MessageStatus::Complete),
+            status: Some(status),
             continuation_of: None,
             from_chat_id: None,
             fork_import: false,
@@ -10954,6 +10978,9 @@ async fn drive_run(
                 sub_event.as_ref(),
                 AgentEvent::UserMessage { .. } | AgentEvent::Steered { .. }
             );
+            let relayed = matches!(sub_event.as_ref(), AgentEvent::UserMessage { .. })
+                .then(|| lock(&inner.relays).delivered(&chat_id, parent_tool_use_id))
+                .flatten();
             if is_steer && opened_subagents.contains(parent_tool_use_id) {
                 settled_subagents.remove(parent_tool_use_id);
             } else if settled_subagents.contains(parent_tool_use_id)
@@ -11122,7 +11149,8 @@ async fn drive_run(
                 if let AgentEvent::UserMessage { text } = sub_event.as_ref() {
                     // A steer splits ENTRIES, not parts — handled at the
                     // sink level (the fold ignores UserMessage).
-                    sink.push_user(&device_id, text);
+                    let id = relayed.map(|r| zeron_proto::agent_messages::relay_entry_id(&r.row));
+                    sink.push_user(&device_id, text, id, MessageStatus::Complete);
                     continue;
                 }
                 if let AgentEvent::ContextUsage { tokens, window } = sub_event.as_ref() {
@@ -11574,6 +11602,13 @@ async fn drive_run(
             }
             AgentEvent::Done { status, .. } => {
                 inner.goal_turn_ended(&chat_id, *status);
+                let missed = lock(&inner.relays).turn_ended(&chat_id);
+                for relay in missed {
+                    if let Some(sink) = subagents.get_mut(&relay.spawn) {
+                        let id = zeron_proto::agent_messages::relay_entry_id(&relay.row);
+                        sink.push_user(&device_id, &relay.text, Some(id), MessageStatus::Aborted);
+                    }
+                }
                 closed_tools.clear();
                 open_waits.clear();
                 if !open_tools.is_empty() {

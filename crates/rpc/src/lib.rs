@@ -483,6 +483,7 @@ pub mod methods {
     /// `{chatId}` → `{cleared}`: the person's Clear (or Stop and clear) of
     /// the chat's Claude Code goal. Relay-forwardable, to the chat's host.
     pub const CLEAR_GOAL: &str = "ClearGoal";
+    pub const MESSAGE_SUBAGENT: &str = "MessageSubagent";
     /// Delegated work (`zeron_proto::delegation`), kept by the parent's host.
     /// `{chatId, childChatId, messageId, mode?, completionWake?, title?}` →
     /// `DelegatedTask`: the parent `chatId` is about to send its child this

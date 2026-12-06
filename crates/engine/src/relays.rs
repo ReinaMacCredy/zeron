@@ -1,0 +1,94 @@
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Relay {
+    pub row: String,
+    pub spawn: String,
+    pub text: String,
+    taken: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Relays(HashMap<String, Vec<Relay>>);
+
+impl Relays {
+    pub fn expect(&mut self, chat: &str, row: &str, spawn: &str, text: &str) {
+        self.0.entry(chat.to_owned()).or_default().push(Relay {
+            row: row.to_owned(),
+            spawn: spawn.to_owned(),
+            text: text.to_owned(),
+            taken: false,
+        });
+    }
+
+    pub fn taken(&mut self, chat: &str, row: &str) {
+        if let Some(relay) = self
+            .0
+            .get_mut(chat)
+            .and_then(|all| all.iter_mut().find(|r| r.row == row))
+        {
+            relay.taken = true;
+        }
+    }
+
+    pub fn delivered(&mut self, chat: &str, spawn: &str) -> Option<Relay> {
+        let all = self.0.get_mut(chat)?;
+        let at = all.iter().position(|r| r.taken && r.spawn == spawn)?;
+        let relay = all.remove(at);
+        if all.is_empty() {
+            self.0.remove(chat);
+        }
+        Some(relay)
+    }
+
+    pub fn turn_ended(&mut self, chat: &str) -> Vec<Relay> {
+        let Some(all) = self.0.get_mut(chat) else {
+            return Vec::new();
+        };
+        let (missed, waiting): (Vec<Relay>, Vec<Relay>) =
+            std::mem::take(all).into_iter().partition(|r| r.taken);
+        if waiting.is_empty() {
+            self.0.remove(chat);
+        } else {
+            *all = waiting;
+        }
+        missed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relay_is_claimed_by_the_lead_turn_that_carried_it() {
+        let mut relays = Relays::default();
+        relays.expect("lead", "r1", "spawn-a", "Use the Latin names.");
+        relays.expect("lead", "r2", "spawn-a", "And sort them.");
+        assert_eq!(
+            relays.delivered("lead", "spawn-a"),
+            None,
+            "still in the lead's queue"
+        );
+        assert!(
+            relays.turn_ended("lead").is_empty(),
+            "a turn that never took it does not fail it"
+        );
+        relays.taken("lead", "r1");
+        assert_eq!(relays.delivered("lead", "spawn-b"), None);
+        assert_eq!(
+            relays.delivered("lead", "spawn-a").map(|r| r.row),
+            Some("r1".into())
+        );
+        relays.taken("lead", "r2");
+        let missed = relays.turn_ended("lead");
+        assert_eq!(
+            missed
+                .iter()
+                .map(|r| (r.row.as_str(), r.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("r2", "And sort them.")]
+        );
+        assert!(relays.0.is_empty());
+    }
+}

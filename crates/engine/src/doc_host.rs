@@ -5091,6 +5091,68 @@ impl DocHost {
         Ok(id)
     }
 
+    pub fn relay_to_agent(
+        &self,
+        chat_id: &str,
+        subagent: &str,
+        title: &str,
+        text: &str,
+    ) -> Result<String, EngineError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(EngineError::Other("nothing to send".into()));
+        }
+        if let Some(why) = self.moved_away(chat_id) {
+            return Err(EngineError::Other(why));
+        }
+        let sessions = self
+            .sessions()
+            .ok_or_else(|| EngineError::Other("sessions engine not wired".into()))?;
+        let spawn = self
+            .open(chat_id)?
+            .doc
+            .read_entries()?
+            .into_iter()
+            .flat_map(|entry| entry.parts)
+            .find_map(|part| match part {
+                MessagePart::Tool {
+                    id,
+                    call,
+                    subagent_ref: Some(doc),
+                    subagent_status,
+                    ..
+                } if doc == subagent && call.is_subagent_spawn() => {
+                    Some((id, call, subagent_status))
+                }
+                _ => None,
+            });
+        let Some((spawn, call, status)) = spawn else {
+            return Err(EngineError::Other("no such agent in this chat".into()));
+        };
+        if status != Some(SubagentStatus::Running) {
+            return Err(EngineError::Other("this agent has finished".into()));
+        }
+        // A foreground agent holds the lead's turn: the message could only reach it after it ended.
+        let background = matches!(&call, zeron_proto::ToolCall::Unknown { input: Some(input), .. }
+            if input["run_in_background"].as_bool() == Some(true));
+        if !background {
+            return Err(EngineError::Other(
+                "this agent runs in the lead's turn".into(),
+            ));
+        }
+        let agent = sessions
+            .agent_id(chat_id, &spawn)
+            .ok_or_else(|| EngineError::Other("this agent can't be reached now".into()))?;
+        let prompt = zeron_proto::agent_messages::relay_message(&agent, title, text);
+        let (handle, row) = self.push_thread_row(chat_id, None, &prompt, Vec::new())?;
+        sessions.expect_relay(chat_id, &row, &spawn, text);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let host = self.clone();
+            self.spawn_worker_on(&runtime, async move { host.drain_queue(&handle).await });
+        }
+        Ok(row)
+    }
+
     fn push_thread_row(
         &self,
         chat_id: &str,
@@ -5162,6 +5224,7 @@ impl DocHost {
             .map(|entry| crate::sessions::entry_text(&entry))
             .find(|said| {
                 ![zeron_proto::RESUME_PROMPT, zeron_proto::PLAN_APPROVED_PROMPT].contains(&said.as_str())
+                    && zeron_proto::agent_messages::relayed(said).is_none()
             }))
     }
 
@@ -6557,6 +6620,9 @@ impl DocHost {
             };
             match outcome {
                 SteerOutcome::Accepted => {
+                    if item.engine_sent {
+                        sessions.relay_taken(chat_id, &message_id);
+                    }
                     self.wake_delivered(&item.delegated_tasks);
                     if from_person {
                         self.offer_person_message_wake(chat_id, Some(&item.id), &item.text);
@@ -6631,6 +6697,9 @@ impl DocHost {
             // A row queued for another provider: its seam lands above it, as
             // a send's does (the fresh-run path here marks none).
             sessions.note_provider_switch(chat_id, harness, handle, Some(&message_id));
+        }
+        if item.engine_sent {
+            sessions.relay_taken(chat_id, &message_id);
         }
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
