@@ -954,6 +954,26 @@ test("the chat showing deleted elsewhere: its tab goes, a new chat in its place,
 	expect(app:error()).to_be_nil()
 end)
 
+test("the chat showing continued on another device: out of the list, its tab and page stay", function()
+	local app = shell_with({ "Fix the build", "Write the docs" })
+	expect(app:has('#shell-sidebar >> role:button "Write the docs"')).to_be(true)
+	local now = table.clone(app:state("sessions") :: any)
+	local chats = {}
+	for _, c in now.chats do
+		local row = table.clone(c)
+		row.continued = c.id == "a2"
+		table.insert(chats, row)
+	end
+	now.chats = chats
+	app:set_state("sessions", now)
+	app:frames(20)
+	expect(app:has('#shell-sidebar >> role:button "Write the docs"')).to_be(false)
+	expect(app:has('#shell-sidebar >> role:button "Fix the build"')).to_be(true)
+	expect(app:state("shell_route_path")).to_be("/session/a2")
+	expect(app:has("#session-tab-a2")).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("a chat behind in the history deleted elsewhere: a step back passes it", function()
 	local app = shell_with({ "Fix the build", "Write the docs" })
 	app:command("gone_a1")

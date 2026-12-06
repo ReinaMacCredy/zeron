@@ -63,6 +63,7 @@ local M = {}
 export type Chat = {
 	id: string,
 	title: string,
+	continued: boolean?,
 	project: string?,
 	device: string,
 	branch: string?,

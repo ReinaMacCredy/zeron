@@ -13293,6 +13293,24 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_s_move_reads_as_its_registry_row_writes_it() {
+        let moved = zeron_proto::ChatMove {
+            state: zeron_proto::ChatMoveState::Moving,
+            device_id: "mini".into(),
+            device: "Mac mini".into(),
+            chat_id: "next".into(),
+            error: None,
+        };
+        let chats = Chats::default();
+        chats.chats.borrow_mut().insert("c".to_owned(), json!({ "id": "c", "moved": serde_json::to_value(&moved).unwrap() }));
+        let open = Open { id: "c".to_owned(), ..Open::default() };
+        let v = session_value(&chats, &open, false, false, None);
+        let said = |key: &str| v.field("move").and_then(|m| m.field(key)).map(text);
+        assert_eq!((said("state"), said("device"), said("chat")), (Some("moving".to_owned()), Some("Mac mini".to_owned()), Some("next".to_owned())));
+        assert!(matches!(v.field("move").and_then(|m| m.field("closed")), Some(Value::Bool(true))));
+    }
+
+    #[test]
     fn an_unresolved_advisor_call_on_a_streaming_entry_is_consulting() {
         let call = serde_json::to_value(zeron_proto::ToolCall::Unknown { name: zeron_proto::ADVISOR_TOOL_NAME.to_owned(), input: None }).unwrap();
         let entry = |status: &str, resolved: bool, call: &Json| json!({ "status": status, "parts": [{ "kind": "tool", "id": "a", "resolved": resolved, "call": call }] });

@@ -657,7 +657,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 	end
 	for _, c in now.chats do
-		if bots.of_chat(c.id) then
+		if bots.of_chat(c.id) or c.continued then
 			continue
 		end
 		if just and not (just_group and c.project and by[c.project] == just_group) then

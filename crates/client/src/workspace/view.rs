@@ -1316,6 +1316,9 @@ mod tests {
         let machine = snapshot.device("cloud-s1").expect("a Cloud machine is still found by id");
         assert_eq!(machine.capabilities, ["cloud-session"]);
         assert_eq!(snapshot.projectless.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["next"]);
+        let copy = snapshot.session("src").expect("a moved copy still has its row");
+        assert_eq!(copy.move_chat_id.as_deref(), Some("next"));
+        assert_eq!(copy.move_composer_note.as_deref(), Some("Continues on Mac mini"));
     }
 
     #[test]

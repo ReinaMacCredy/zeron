@@ -235,6 +235,7 @@ struct RowWith {
     /// The last turn its agent finished, as its session row marks it
     /// (`lastCompletedTurn`): what a "finished" chime rings on moving.
     turn: Option<String>,
+    continued: bool,
 }
 
 #[derive(Clone)]
@@ -691,6 +692,7 @@ struct Layout {
     /// The chats each chat opened (`createdByChatId`): their rows name it.
     opened: HashMap<String, Vec<String>>,
     continued: HashMap<String, String>,
+    left: HashSet<String>,
     /// The lists as given.
     chats: Value,
     children: Value,
@@ -724,6 +726,7 @@ impl Layout {
             sleepers: HashSet::new(),
             opened: HashMap::new(),
             continued: HashMap::new(),
+            left: HashSet::new(),
             chats: Value::Nil,
             children: Value::Nil,
             archived: Value::Nil,
@@ -775,13 +778,14 @@ impl Layout {
         // only a whole frame can, shows each as the old build did. The
         // places by id serve the kept build, which such a list never has.)
         let mut gone: Vec<(i64, &Json)> = Vec::new();
+        layout.left = moved_away.iter().filter(|id| !holds.contains(*id)).map(|id| id.to_string()).collect();
         for c in all {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 // (A side chat whose parent isn't listed stands at the top too.)
-                Place::Top | Place::Child(_) if !openers.hides(c) && !(moved_away.contains(id) && !holds.contains(id)) => {
+                Place::Top | Place::Child(_) if !openers.hides(c) => {
                     let (side_chats, working) = counts(&layout, id);
-                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id));
+                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id), layout.left.contains(id));
                     layout.top_at.insert(id.to_owned(), layout.top.len());
                     layout.top.push(value);
                 }
@@ -793,7 +797,7 @@ impl Layout {
         for (_, c) in gone {
             let id = c["id"].as_str().unwrap_or_default();
             let (side_chats, working) = counts(&layout, id);
-            let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id));
+            let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id), false);
             layout.gone_at.insert(id.to_owned(), layout.gone.len());
             layout.gone.push(value);
         }
@@ -842,6 +846,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         errored: session.is_some_and(errored),
         stopped: session.is_some_and(stopped),
         turn: None,
+        continued: false,
     };
     if rows.get(&key).is_some_and(|row| row.with == with) {
         return;
@@ -929,6 +934,7 @@ fn top_row(
     working_side_chats: u32,
     created_by: Option<String>,
     children: &[FanRun],
+    continued: bool,
 ) -> Value {
     let harness = c["config"]["harness"].as_str();
     // A project that isn't known (deleted, or not yet synced) leaves the
@@ -958,6 +964,7 @@ fn top_row(
         errored: session.is_some_and(errored),
         stopped: session.is_some_and(stopped),
         turn: finished_turn(session, at).0,
+        continued,
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -968,6 +975,7 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        ("continued", Value::Bool(with.continued)),
         ("project", opt(project)),
         ("device", Value::from(c["deviceId"].as_str().unwrap_or_default())),
         ("branch", opt(c["workTree"]["branch"].as_str().or(c["branch"].as_str()))),
@@ -1756,7 +1764,7 @@ impl Sessions {
         let at = chrono::DateTime::from_timestamp(now, 0).unwrap_or_default();
         let mut out: Vec<Value> = list.iter().cloned().collect();
         for c in made.iter() {
-            out.push(top_row(&mut HashMap::new(), c, c["id"].as_str().unwrap_or_default(), known, None, at, 0, 0, None, &[]));
+            out.push(top_row(&mut HashMap::new(), c, c["id"].as_str().unwrap_or_default(), known, None, at, 0, 0, None, &[], false));
         }
         Value::List(out.into())
     }
@@ -1908,7 +1916,7 @@ impl Sessions {
             let Some(c) = entry(id, &mut index) else { continue };
             let (side_chats, working) = layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
             let created_by = c["createdByChatId"].as_str().map(|opener| opener_title(entry(opener, &mut index)));
-            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working, created_by, layout.fan(id));
+            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working, created_by, layout.fan(id), in_top && layout.left.contains(id));
             let (list, changed) = if in_top { (&mut layout.top, &mut top) } else { (&mut layout.gone, &mut gone) };
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
                 list[pos] = value;
@@ -4060,7 +4068,11 @@ mod bench {
             { "id": "asked-next", "deviceId": "mini", "createdAt": at },
         ]);
         s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
-        let shown = |s: &Sessions| s.value().field("chats").unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect::<Vec<_>>();
+        let shown = |s: &Sessions| {
+            let v = s.value();
+            let chats = v.field("chats").unwrap().list();
+            chats.iter().filter(|c| !matches!(c.field("continued"), Some(Value::Bool(true)))).filter_map(|c| c.field("id").map(crate::auth::text)).collect::<Vec<_>>()
+        };
         assert_eq!(shown(&s), ["src", "parent", "parent-next", "lead-next", "asked", "asked-next"], "nothing to continue in yet; a side chat keeps its parent, a subagent's chat does not; a move not made hides nothing");
         let mut hear = |s: &Sessions, row: Json| {
             let changes = Changes { changed: vec![row], removed: vec![], reordered: false };
