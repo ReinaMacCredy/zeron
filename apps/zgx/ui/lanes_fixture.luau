@@ -436,9 +436,16 @@ end }
 ui.command { id = "agent_done", title = "The background agent finished", run = function()
 	spawned("done")
 end }
+ui.command { id = "lead_parked", title = "The lead's turn ended while its agents run", run = function()
+	local s = table.clone(store.session:peek() :: any)
+	s.running = true
+	s.in_flight = false
+	store.session:set(s)
+end }
 ui.command { id = "lead_busy", title = "The lead works", run = function()
 	local s = table.clone(store.session:peek() :: any)
 	s.running = true
+	s.in_flight = true
 	store.session:set(s)
 end }
 local relayed = 0

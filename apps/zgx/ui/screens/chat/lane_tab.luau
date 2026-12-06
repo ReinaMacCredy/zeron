@@ -1431,10 +1431,10 @@ local function trimmed(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or s
 end
 
-local function sub_status(tab: any): string?
+local function sub_of(tab: any): any?
 	for _, s in lanes.subagents() do
 		if s.ref == tab.chat then
-			return s.status
+			return s
 		end
 	end
 	return nil
@@ -1492,22 +1492,20 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 	end
 	local function lead_busy(): boolean
 		local s = parent_session()
-		if s then
-			return s.running == true
-		end
-		local c: any = if data.parent then sessions.find(sessions.now:get(), data.parent) else nil
-		return c ~= nil and c.status == "working"
+		return s ~= nil and s.in_flight == true
 	end
 	local function shape(): string
-		local status = sub_status(tab)
+		local sub = sub_of(tab)
+		local status = if sub then sub.status else nil
 		if data.frozen or status == "done" or status == "failed" or status == "stopped" then
 			return "finished"
 		end
 		if status ~= "running" and status ~= "working" then
 			return "none"
 		end
-		local background = data.background == true or data.background == "true"
-		return if background and not Moved.closed(parent_session()) then "box" else "none"
+		local s = parent_session()
+		local claude = s == nil or s.harness == nil or s.harness == "claude-code"
+		return if sub.background == "true" and claude and not Moved.closed(s) then "box" else "none"
 	end
 	local function send()
 		local text = draft:peek()

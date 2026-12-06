@@ -361,7 +361,7 @@ end
 -- upload first.
 function M.open_subagent(session: string, sub: any)
 	local frozen = sub.status == "done" or sub.status == "failed"
-	M.open(session, { kind = "subagent", id = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), data = { frozen = frozen, parent = session, agent = sub.agent, background = sub.background == "true" } })
+	M.open(session, { kind = "subagent", id = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), data = { frozen = frozen, parent = session, agent = sub.agent } })
 end
 
 M.child_row = sessions.child

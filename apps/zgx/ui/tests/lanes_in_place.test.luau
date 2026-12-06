@@ -159,6 +159,8 @@ test("a running background agent takes a message through its lead, its caption f
 	expect(calls(app)).to_contain("message_agent:chat-1:chat-1--sub--3:Label Orion and Taurus:Use the Latin names")
 	expect(app:text(box)).to_be("")
 	expect(shows("Use the Latin names")).to_be(true)
+	app:command("lead_parked")
+	app:frames(10)
 	expect(shows("Sending through the lead")).to_be(true)
 	app:command("lead_busy")
 	app:frames(10)
