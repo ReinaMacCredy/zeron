@@ -1849,9 +1849,11 @@ async fn run_session(session: Session) {
     let mut hidden_answer: Option<Option<zeron_proto::GoalReading>> = None;
     let mut hidden_deadline: Option<tokio::time::Instant> = None;
     let mut goal_hold: Option<AgentEvent> = None;
+    let mut late_answers = 0usize;
+    let mut swallowed_init = false;
+    let mut command_running = false;
     if clear_goal_first {
         hidden.push_back(HiddenGoal::Clear);
-        hidden_deadline = Some(tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
     }
 
     'main: loop {
@@ -1946,24 +1948,56 @@ async fn run_session(session: Session) {
                         relaunch = true;
                         continue;
                     }
-                    if !hidden.is_empty() {
+                    match &frame {
+                        Frame::CommandLifecycle(cmd) if cmd.state == "started" => command_running = true,
+                        Frame::Result(_) if hidden_answer.is_none() => command_running = false,
+                        _ => {}
+                    }
+                    if hidden_deadline.is_none() && !hidden.is_empty() {
+                        hidden_deadline = Some(tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
+                    }
+                    if !hidden.is_empty() || late_answers > 0 {
                         let ours = match &frame {
                             Frame::System(system) => {
-                                system.subtype == "init" && (goal_hold.is_some() || !turn_open)
+                                system.subtype == "init"
+                                    && !command_running
+                                    && (goal_hold.is_some() || !turn_open)
                             }
-                            Frame::Assistant(answer) => match normalize::goal_answer(answer) {
-                                Some(reading) => {
-                                    hidden_answer = Some(reading);
-                                    true
+                            Frame::Assistant(answer) if !command_running => {
+                                match normalize::goal_answer(answer) {
+                                    Some(reading)
+                                        if !matches!(reading, Some(zeron_proto::GoalReading::Set { .. })) =>
+                                    {
+                                        hidden_answer = Some(reading);
+                                        true
+                                    }
+                                    _ => false,
                                 }
-                                None => false,
-                            },
+                            }
                             Frame::Result(_) => hidden_answer.is_some(),
                             _ => false,
                         };
+                        if ours && matches!(frame, Frame::System(_)) {
+                            swallowed_init = true;
+                        }
+                        if !ours
+                            && std::mem::take(&mut swallowed_init)
+                            && matches!(frame, Frame::Assistant(_) | Frame::User(_) | Frame::StreamEvent(_))
+                        {
+                            if !turn_open {
+                                turn.note_wake();
+                            }
+                            turn_open = true;
+                        }
                         if ours && matches!(frame, Frame::Result(_)) {
+                            swallowed_init = false;
                             let reading = hidden_answer.take().flatten();
-                            let was = hidden.pop_front();
+                            let was = if late_answers > 0 {
+                                late_answers -= 1;
+                                None
+                            } else {
+                                hidden.pop_front()
+                            };
                             hidden_deadline = (!hidden.is_empty())
                                 .then(|| tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
                             if let Some(reading) = reading {
@@ -1975,13 +2009,17 @@ async fn run_session(session: Session) {
                             if was == Some(HiddenGoal::Read)
                                 && let Some(done) = goal_hold.take()
                             {
-                                if commands_waiting(&commands, &pending_steers) {
+                                if !interrupted && commands_waiting(&commands, &pending_steers) {
                                     held_done = Some(done);
                                 } else {
                                     if event_tx.send(Ok(done)).await.is_err() {
                                         break 'main;
                                     }
                                     turn_open = false;
+                                    if interrupted {
+                                        done_after_interrupt = true;
+                                        break 'main;
+                                    }
                                 }
                             }
                             continue;
@@ -2363,16 +2401,20 @@ async fn run_session(session: Session) {
                 if hidden_deadline.is_some() => {
                 tracing::warn!(target: "zeron_harness::claude", "a hidden /goal went unanswered");
                 hidden_deadline = None;
+                late_answers += hidden.len();
                 hidden.clear();
-                hidden_answer = None;
                 if let Some(done) = goal_hold.take() {
-                    if commands_waiting(&commands, &pending_steers) {
+                    if !interrupted && commands_waiting(&commands, &pending_steers) {
                         held_done = Some(done);
                     } else {
                         if event_tx.send(Ok(done)).await.is_err() {
                             break 'main;
                         }
                         turn_open = false;
+                        if interrupted {
+                            done_after_interrupt = true;
+                            break 'main;
+                        }
                     }
                 }
             },
@@ -2484,6 +2526,7 @@ async fn run_session(session: Session) {
         && event_tx.send(Ok(done)).await.is_ok()
     {
         turn_open = false;
+        done_after_interrupt |= interrupted;
     }
 
     // Terminal bookkeeping: never end the stream without a Done unless the

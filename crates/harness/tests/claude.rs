@@ -2627,6 +2627,35 @@ async fn a_goal_clear_owed_before_launch_goes_ahead_of_the_prompt_unseen() {
     assert!(!turn.goal());
 }
 
+#[tokio::test]
+async fn a_runtime_torn_down_while_its_goal_read_is_held_ends_its_turn_once() {
+    use zeron_harness::TurnControl;
+    let (mut controls, _steer, token) = controls("A");
+    controls.turn = TurnControl::default();
+    let mut stream = harness()
+        .run(request("/goal scenario:held-goal-teardown"), controls)
+        .await
+        .expect("run starts");
+    let mut events = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(10), stream.next())
+        .await
+        .expect("event in time")
+    {
+        let event = event.expect("stream event");
+        let checked = matches!(event, AgentEvent::Goal { reading: zeron_proto::GoalReading::Check { .. } });
+        events.push(event);
+        if checked {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            token.cancel();
+        }
+    }
+    let dones = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Done { .. }))
+        .count();
+    assert_eq!(dones, 1, "{events:?}");
+}
+
 fn done(events: &[AgentEvent]) -> (DoneStatus, Option<String>, Option<String>) {
     match events
         .iter()

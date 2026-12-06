@@ -392,6 +392,17 @@ case "$first" in
   cat >/dev/null
   ;;
 
+*scenario:held-goal-teardown*)
+  fid=$(uuid_of "$first")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Goal set: lines.txt has the six lines one to six"}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-a1","local_command_run":{"command":"goal","args":"lines.txt has the six lines one to six"}}'
+  emit '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[lines.txt has the six lines one to six]: Only one of six lines is there."}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-u1","isSynthetic":true}'
+  emit '{"type":"result","subtype":"success","is_error":false,"num_turns":6,"terminal_reason":"completed","result":"added one","usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-goal"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"completed\"}"
+  cat >/dev/null
+  ;;
+
 *scenario:stop-held*)
   # "Send now" while a turn's result is held for a queued steer: the CLI is
   # slow to answer the stop, had already begun the steer's turn, and that
