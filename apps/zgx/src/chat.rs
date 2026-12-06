@@ -5362,7 +5362,13 @@ async fn clear_goal(id: String) -> Result<Value, Outcome> {
         .call("ClearGoal", params)
         .await
         .map_err(|e| engine::outcome(&e))?;
-    Ok(Value::Bool(answer["cleared"].as_bool() == Some(true)))
+    Ok(Value::from(if answer["cleared"].as_bool() == Some(true) {
+        "cleared"
+    } else if answer["turnKept"].as_bool() == Some(true) {
+        "kept"
+    } else {
+        "none"
+    }))
 }
 
 async fn close_page(args: Value) -> Result<Value, Outcome> {

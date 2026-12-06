@@ -91,9 +91,9 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 		local function done()
 			mark_clearing(id, false)
 		end
-		sessions.clear_goal(id):after(function(cleared: any)
+		sessions.clear_goal(id):after(function(outcome: any)
 			done()
-			if cleared ~= true and M.of(id) ~= nil then
+			if outcome == "kept" then
 				toast.show { title = locale.s("chat.goal.not_stopped") }
 			end
 		end, done)

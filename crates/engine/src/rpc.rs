@@ -7089,13 +7089,15 @@ impl EngineRpc {
             }
             methods::CLEAR_GOAL => {
                 let p: StopWaitingParams = parse_params(params)?;
-                let cleared = self
+                let outcome = self
                     .doc_host
                     .clear_goal(&self.sessions, &p.chat_id)
                     .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?
-                    == crate::doc_host::GoalClear::Cleared;
-                RpcReply::value(&serde_json::json!({ "cleared": cleared }))
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({
+                    "cleared": outcome == crate::doc_host::GoalClear::Cleared,
+                    "turnKept": outcome == crate::doc_host::GoalClear::TurnKept,
+                }))
             }
             methods::CLOSE_PICK_PAGE => {
                 let p: zeron_proto::html_render::ClosePickPageParams = parse_params(params)?;
