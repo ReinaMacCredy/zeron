@@ -77,8 +77,8 @@ While a Claude Code subagent that was started in the background is running, its 
 - Your words show in the subagent's tab at once, with **Sending through the lead**. When the lead has passed them on, the caption reads **Sent through the lead · arrives at its next step**, and then **Sent through the lead** once the subagent has gone on.
 - While the lead is in the middle of a turn, the message waits in the lead's queue and the tab reads **Waiting for the lead to finish its step**. In the queue the row shows your words; you can remove it there, but not edit it.
 - In the lead's conversation the message is one line: **You to**, the subagent's title, and your words. What the lead says about it follows as usual.
-- **Not sent** means the lead's turn ended without passing the message on, or you removed it from the queue. Your words go back into the box so you can send them again.
-- After you stop the lead, a message to the subagent still goes when the lead's queue is empty. With other messages held in that queue it reads **Not sent**: send or remove those first.
+- **Not sent** means the lead's turn ended without passing the message on, Claude Code refused the lead's send, Zeron restarted before the message reached the subagent, or you removed it from the queue. Your words go back into the box so you can send them again. When Zeron turns the message down itself, the reason shows under **Not sent**, such as **This agent had already finished.**
+- After you stop the lead, a message to the subagent still goes when the lead's queue is empty. With other messages held in that queue it reads **Not sent** with **The lead's queue is paused: send or remove its messages first.**
 - When the subagent finishes, the box gives way to **This agent has finished. Message the lead to change what it did.** Words left in the box show above that line as **Not sent**.
 
 There is no box for a subagent that holds the lead's turn (one not started in the background), for subagents of other agents, for subagents that were already running when you updated Zeron, or in a chat you continued on another device.
