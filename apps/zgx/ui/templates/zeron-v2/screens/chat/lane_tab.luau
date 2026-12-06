@@ -1312,9 +1312,15 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 		local s = store.session:get()
 		return if s and s.id == data.parent then s else nil
 	end
-	local function lead_busy(): boolean
+	local function queued(r: any): boolean
 		local s = parent_session()
-		return s ~= nil and s.in_flight == true
+		local row = if r.entry then string.match(r.entry, "^relay%-(.+)$") else nil
+		for _, q in (if s and row then s.queue else nil) or {} do
+			if q.id == row then
+				return true
+			end
+		end
+		return false
 	end
 	local function shape(): string
 		local sub = sub_of(tab)
@@ -1427,7 +1433,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 						if r.failed then
 							return locale.s("chat.lane_tab.agent_message.not_sent")
 						end
-						return locale.s(if lead_busy() then "chat.lane_tab.agent_message.waiting" else "chat.lane_tab.agent_message.sending")
+						return locale.s(if queued(r) then "chat.lane_tab.agent_message.waiting" else "chat.lane_tab.agent_message.sending")
 					end,
 					text_size = ui.raw(11, "the mockup's .cap2"),
 					color = if r.failed then "$danger" else "$text.secondary",

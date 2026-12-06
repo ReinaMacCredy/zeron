@@ -436,16 +436,15 @@ end }
 ui.command { id = "agent_done", title = "The background agent finished", run = function()
 	spawned("done")
 end }
-ui.command { id = "lead_parked", title = "The lead's turn ended while its agents run", run = function()
-	local s = table.clone(store.session:peek() :: any)
-	s.running = true
-	s.in_flight = false
-	store.session:set(s)
-end }
-ui.command { id = "lead_busy", title = "The lead works", run = function()
+ui.command { id = "lead_busy", title = "The lead's turn runs", run = function()
 	local s = table.clone(store.session:peek() :: any)
 	s.running = true
 	s.in_flight = true
+	store.session:set(s)
+end }
+ui.command { id = "relay_queued", title = "The first message waits in the lead's queue", run = function()
+	local s = table.clone(store.session:peek() :: any)
+	s.queue = { { id = "r1", text = "Use the Latin names" } }
 	store.session:set(s)
 end }
 local relayed = 0
