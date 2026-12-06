@@ -4434,6 +4434,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         // Outlives the engine's own compaction timeout, so a forwarded call
         // reports the harness's outcome rather than a transport timeout.
         methods::COMPACT_CHAT => Duration::from_secs(660),
+        // Outlives the host's own wait for the stopped turn, so a slow Stop and clear reports its outcome.
+        methods::CLEAR_GOAL => crate::doc_host::GOAL_STOP_SETTLE + Duration::from_secs(20),
         // The longest a command may run there, and the reply's way back.
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
         // Allow the adapter discovery budget plus relay and shutdown overhead.
@@ -12652,6 +12654,10 @@ mod tests {
         assert!(
             forward_deadline(methods::RUN_WORKING_TREE_ACTION) > crate::working_tree::WRITE_TIMEOUT,
             "a forwarded write reports the engine's own outcome"
+        );
+        assert!(
+            forward_deadline(methods::CLEAR_GOAL) > crate::doc_host::GOAL_STOP_SETTLE,
+            "a forwarded Stop and clear reports the host's own outcome"
         );
         assert!(
             crate::working_tree::COMMIT_TIMEOUT + crate::working_tree::READ_TIMEOUT

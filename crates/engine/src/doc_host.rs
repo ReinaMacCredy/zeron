@@ -598,6 +598,9 @@ enum QueueSend {
 const ATTACHMENT_ONLY_PROMPT: &str = "See the attached image(s).";
 const ATTACHMENT_PROMPT_HEADER: &str = "Attached images (local files — open them to view):";
 
+/// Past the Claude driver's 30 s hold on the stopped turn's status read.
+pub(crate) const GOAL_STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(40);
+
 fn typed_by_person(item: &QueuedMessage) -> bool {
     item.from_chat_id.is_none()
         && !item.engine_sent
@@ -8202,8 +8205,6 @@ impl DocHost {
         sessions: &SessionsEngine,
         chat_id: &str,
     ) -> Result<bool, EngineError> {
-        // Past the Claude driver's 30 s hold on the stopped turn's status read.
-        const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(40);
         if sessions.goal(chat_id).is_none() {
             return Ok(false);
         }
@@ -8215,7 +8216,7 @@ impl DocHost {
                 Vec::new(),
                 false,
             )?;
-            let deadline = tokio::time::Instant::now() + STOP_SETTLE;
+            let deadline = tokio::time::Instant::now() + GOAL_STOP_SETTLE;
             while sessions.turn_in_flight(chat_id) && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
