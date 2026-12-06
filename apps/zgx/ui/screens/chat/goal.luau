@@ -222,38 +222,42 @@ function M.Section(props: { chat: () -> string?, rule: () -> Node }): Node
 	end, function(id: string): Node
 		local reduced = motion.reduced_now()
 		return ui.column {
-			id = "chat-card-goal",
 			w_full = true,
 			min_w = 0,
-			layout = "height",
-			layout_clip = true,
-			layout_duration = if reduced then 0 else OPEN_MS,
-			layout_ease = OPEN_EASE,
-			ui.presence(function(): string?
-				return if M.of(id) then "goal" else nil
-			end, function(): Node
-				return ui.column {
-					w_full = true,
-					min_w = 0,
-					ui.column {
-						w_full = true,
-						min_w = 0,
-						px = ui.raw(10, WHY),
-						py = ui.raw(2, WHY),
-						M.Body {
-							chat = function(): string?
-								return id
-							end,
-						},
-					},
-					props.rule(),
-				}
-			end, {
+			ui.column {
+				id = "chat-card-goal",
 				w_full = true,
 				min_w = 0,
-				enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, duration = 180, ease = "outQuad" },
-				exit = if reduced then { opacity = 0, duration = motion.FADE } else { opacity = 0, duration = 120, ease = "inQuad" },
-			}),
+				layout = "height",
+				layout_clip = true,
+				layout_duration = if reduced then 0 else OPEN_MS,
+				layout_ease = OPEN_EASE,
+				ui.presence(function(): string?
+					return if M.of(id) then "goal" else nil
+				end, function(): Node
+					return ui.column {
+						w_full = true,
+						min_w = 0,
+						ui.column {
+							w_full = true,
+							min_w = 0,
+							px = ui.raw(10, WHY),
+							py = ui.raw(2, WHY),
+							M.Body {
+								chat = function(): string?
+									return id
+								end,
+							},
+						},
+						props.rule(),
+					}
+				end, {
+					w_full = true,
+					min_w = 0,
+					enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, duration = 180, ease = "outQuad" },
+					exit = if reduced then { opacity = 0, duration = motion.FADE } else { opacity = 0, duration = 120, ease = "inQuad" },
+				}),
+			},
 		}
 	end, { w_full = true, min_w = 0 })
 end

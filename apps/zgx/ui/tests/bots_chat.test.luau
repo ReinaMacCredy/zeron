@@ -97,4 +97,58 @@ test("any chat has the card's toggles at its top right; the card opens under the
 	settle(app)
 	expect(app:has("#chat-goal-condition")).to_be(false)
 	expect(app:error()).to_be(nil)
+
+	local function goal_h(): number
+		local h = string.match(string.match(app:tree("#chat-card-goal"), "[^\n]+") or "", " %d+x(%d+)")
+		return tonumber(h) or 0
+	end
+	local function set_goal(goal: any)
+		local now = table.clone(app:state("sessions"))
+		local chats = table.clone(now.chats)
+		for i, c in chats do
+			if c.id == "s1" then
+				local row = table.clone(c)
+				row.goal = goal
+				chats[i] = row
+			end
+		end
+		now.chats = chats
+		app:set_state("sessions", now)
+		settle(app)
+	end
+	local long = string.rep("Two reload tests still time out. ", 8)
+	app:command("goal")
+	settle(app)
+	expect(app:error()).to_be(nil)
+	expect(app:tree("#chat-card-goal")).to_contain("Every cart test passes")
+	local shut = goal_h()
+	expect(shut > 0).to_be(true)
+	set_goal({ condition = "Every cart test passes", turns = 3, last_reason = long })
+	expect(app:error()).to_be(nil)
+	expect(app:tree("#chat-card-goal")).to_contain("3 turns · last check: Two reload tests")
+	local longer = goal_h()
+	expect(longer > shut).to_be(true)
+	app:click("#chat-goal-more")
+	settle(app)
+	expect(app:error()).to_be(nil)
+	expect(app:tree("#chat-card-goal")).to_contain('#chat-goal-more button "Show less"')
+	expect(goal_h() > longer).to_be(true)
+	set_goal({ condition = "Every cart test passes", turns = 3, last_reason = long, paused = "stopped" })
+	expect(app:error()).to_be(nil)
+	expect(app:tree("#chat-card-goal")).to_contain("Paused · you stopped it")
+	expect(app:tree("#chat-card-goal")).to_contain("Any message starts it again.")
+
+	app:set_state("ds/motion.luau::motion_reduce", true)
+	set_goal(nil)
+	expect(app:has("#chat-goal-condition")).to_be(false)
+	app:command("goal")
+	settle(app)
+	expect(app:error()).to_be(nil)
+	expect(goal_h() > 0).to_be(true)
+	set_goal({ condition = "Every cart test passes", turns = 1, last_reason = long })
+	app:click("#chat-goal-more")
+	settle(app)
+	expect(app:error()).to_be(nil)
+	expect(app:tree("#chat-card-goal")).to_contain('#chat-goal-more button "Show less"')
+	expect(goal_h() > shut).to_be(true)
 end)
