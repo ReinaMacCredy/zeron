@@ -1628,7 +1628,12 @@ impl Normalizer {
                     self.live_tasks = tasks.clone();
                     return vec![AgentEvent::BackgroundTasks { tasks }];
                 }
-                if f.subtype == "notification" && f.key.as_deref() == Some("stop-hook-block-cap") {
+                if f.subtype == "notification"
+                    && f.key.as_deref() == Some("stop-hook-block-cap")
+                    && f.text.as_ref().and_then(Value::as_str).is_some_and(|text| {
+                        text.starts_with("A hook blocked the turn from ending")
+                    })
+                {
                     return vec![AgentEvent::Goal {
                         reading: GoalReading::Cap,
                     }];
@@ -5189,6 +5194,16 @@ mod tests {
                 last_reason: Some("needs your token".to_owned()),
             }
         );
+        let notice = |text: &str| {
+            normalize_one(&format!(
+                r#"{{"type":"system","subtype":"notification","key":"stop-hook-block-cap","text":"{text}","priority":"high"}}"#
+            ))
+        };
+        assert_eq!(
+            notice("A hook blocked the turn from ending 9 consecutive times—overriding and ending turn."),
+            vec![AgentEvent::Goal { reading: Cap }]
+        );
+        assert!(notice("A background hook woke Claude 9 consecutive times—holding its output for the next turn.").is_empty());
         let null_args = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Goal cleared: x"}]},"parent_tool_use_id":null,"local_command_run":{"command":"goal","args":null}}"#;
         let super::super::wire::Frame::Assistant(answer) = super::super::wire::parse_frame(null_args).unwrap() else {
             panic!("not an assistant frame");

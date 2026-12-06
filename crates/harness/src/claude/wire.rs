@@ -142,6 +142,8 @@ pub(crate) struct SystemFrame {
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
+    #[serde(default)]
+    pub text: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
