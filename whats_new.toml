@@ -27,6 +27,13 @@ description = "Type /config in a Claude Code chat and choose the settings.json t
 details = "Text you have not saved stays while Zeron runs, after you close the panel too, and puts a dot on the tab; Discard puts the file's text back. A file that changed on disk since you opened it asks Keep mine or Reload. A settings.json that is a link stays a link and the file it points to gets your text. A read-only file is not written, and a file the tab can't show, such as one with a byte-order mark or mixed line endings, says why. Escape leaves the editor, and a second Escape closes the panel."
 visual = "claude-settings-json"
 
+[[entry.features]]
+id = "chat-move"
+title = "Continue a chat on another device, with its branch and uncommitted changes"
+description = "Right-click a chat in the sidebar and choose Continue on another device…, then pick a device that has the same repository as a project. Zeron opens a new chat there, titled after this one with (cont.), in a new worktree that holds the chat's branch, the commits you have not pushed and your uncommitted changes, and the agent there starts from the conversation so far. This chat stays where it is, with a note saying where the work went. You can also tell the agent to move the work: it asks you which device in a card, and the move happens when its turn ends."
+details = "A device is listed but can't be picked while it is offline or until it has the repository as a project, and both devices need this version. The branch keeps its name when it is free on the other device and only moves forward; otherwise the work lands on a new zeron/ branch. Changes arrive unstaged, files git ignores stay behind, and a move carries up to 50 MB of work that origin does not have. The checkout on this device is not changed. Stopping the agent's turn, or sending a message before it ends, cancels a move the agent asked for. On iPhone and Android the devices are in the Hand off thread menu."
+visual = "chat-move"
+
 [[entry.improvements]]
 text = "Fixed: /config picked from the / menu was sent to Claude Code instead of opening its settings. It opens the settings panel now, from a side chat's composer too, and a command picked from the menu no longer carries the note about open pages."
 

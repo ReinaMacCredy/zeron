@@ -1018,6 +1018,16 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_provider_instances(uint64
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_model_switch_prompt(uint64_t ptr, RustBuffer chat_id, RustBuffer to_model, RustBuffer from_label, RustBuffer to_label, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MOVE_CHAT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MOVE_CHAT
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_move_chat(uint64_t ptr, RustBuffer source_chat_id, RustBuffer to_device_id
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MOVE_TARGETS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_MOVE_TARGETS
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_move_targets(uint64_t ptr, RustBuffer chat_id
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_SIDECHAT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_OPEN_SIDECHAT
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_open_sidechat(uint64_t ptr, RustBuffer source_chat_id, RustBuffer prompt
@@ -2631,6 +2641,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_handoff_labels(RustCallStatus *_Nonnull o
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MOVE_FAILED_MESSAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_MOVE_FAILED_MESSAGE
+RustBuffer uniffi_zeron_mobile_fn_func_move_failed_message(RustBuffer device, RustBuffer err, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_NEW_SIDECHAT_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_NEW_SIDECHAT_LABEL
 RustBuffer uniffi_zeron_mobile_fn_func_new_sidechat_label(RustCallStatus *_Nonnull out_status
@@ -3307,6 +3322,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_handoff_failed_message(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HANDOFF_LABELS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HANDOFF_LABELS
 uint16_t uniffi_zeron_mobile_checksum_func_handoff_labels(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MOVE_FAILED_MESSAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_MOVE_FAILED_MESSAGE
+uint16_t uniffi_zeron_mobile_checksum_func_move_failed_message(void
     
 );
 #endif
@@ -4237,6 +4258,18 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_provider_instances(
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MODEL_SWITCH_PROMPT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MODEL_SWITCH_PROMPT
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_model_switch_prompt(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MOVE_CHAT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MOVE_CHAT
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_move_chat(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MOVE_TARGETS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_MOVE_TARGETS
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_move_targets(void
     
 );
 #endif

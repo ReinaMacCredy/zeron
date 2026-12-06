@@ -1715,6 +1715,10 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func modelSwitchPrompt(chatId: String, toModel: String, fromLabel: String, toLabel: String)  -> ModelSwitchPrompt?
     
+    func moveChat(sourceChatId: String, toDeviceId: String) async throws  -> String
+    
+    func moveTargets(chatId: String) async  -> [MoveTarget]
+    
     func openSidechat(sourceChatId: String, prompt: String?) async throws  -> String
     
     func profileRows(chatId: String) async  -> [ProfileRow]
@@ -3518,6 +3522,39 @@ open func modelSwitchPrompt(chatId: String, toModel: String, fromLabel: String, 
         FfiConverterString.lower(toLabel),uniffiCallStatus
     )
 })
+}
+    
+open func moveChat(sourceChatId: String, toDeviceId: String)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_move_chat(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(sourceChatId),FfiConverterString.lower(toDeviceId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func moveTargets(chatId: String)async  -> [MoveTarget]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_move_targets(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeMoveTarget.lift,
+            errorHandler: nil
+            
+        )
 }
     
 open func openSidechat(sourceChatId: String, prompt: String?)async throws  -> String  {
@@ -15464,14 +15501,16 @@ public struct HandoffLabels: Equatable, Hashable {
     public var thisThread: String
     public var newThread: String
     public var project: String
+    public var anotherDevice: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(title: String, thisThread: String, newThread: String, project: String) {
+    public init(title: String, thisThread: String, newThread: String, project: String, anotherDevice: String) {
         self.title = title
         self.thisThread = thisThread
         self.newThread = newThread
         self.project = project
+        self.anotherDevice = anotherDevice
     }
 
     
@@ -15493,7 +15532,8 @@ public struct FfiConverterTypeHandoffLabels: FfiConverterRustBuffer {
                 title: FfiConverterString.read(from: &buf), 
                 thisThread: FfiConverterString.read(from: &buf), 
                 newThread: FfiConverterString.read(from: &buf), 
-                project: FfiConverterString.read(from: &buf)
+                project: FfiConverterString.read(from: &buf), 
+                anotherDevice: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -15502,6 +15542,7 @@ public struct FfiConverterTypeHandoffLabels: FfiConverterRustBuffer {
         FfiConverterString.write(value.thisThread, into: &buf)
         FfiConverterString.write(value.newThread, into: &buf)
         FfiConverterString.write(value.project, into: &buf)
+        FfiConverterString.write(value.anotherDevice, into: &buf)
     }
 }
 
@@ -17527,6 +17568,64 @@ public func FfiConverterTypeModelSwitchPrompt_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeModelSwitchPrompt_lower(_ value: ModelSwitchPrompt) -> RustBuffer {
     return FfiConverterTypeModelSwitchPrompt.lower(value)
+}
+
+
+public struct MoveTarget: Equatable, Hashable {
+    public var deviceId: String
+    public var name: String
+    public var blocked: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(deviceId: String, name: String, blocked: String?) {
+        self.deviceId = deviceId
+        self.name = name
+        self.blocked = blocked
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MoveTarget: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMoveTarget: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoveTarget {
+        return
+            try MoveTarget(
+                deviceId: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                blocked: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MoveTarget, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterOptionString.write(value.blocked, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoveTarget_lift(_ buf: RustBuffer) throws -> MoveTarget {
+    return try FfiConverterTypeMoveTarget.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoveTarget_lower(_ value: MoveTarget) -> RustBuffer {
+    return FfiConverterTypeMoveTarget.lower(value)
 }
 
 
@@ -37409,6 +37508,31 @@ fileprivate struct FfiConverterSequenceTypeModelOptionChoice: FfiConverterRustBu
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeMoveTarget: FfiConverterRustBuffer {
+    typealias SwiftType = [MoveTarget]
+
+    public static func write(_ value: [MoveTarget], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMoveTarget.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MoveTarget] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MoveTarget]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMoveTarget.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeOutgoingAttachment: FfiConverterRustBuffer {
     typealias SwiftType = [OutgoingAttachment]
 
@@ -39478,6 +39602,15 @@ public func handoffLabels() -> HandoffLabels  {
     )
 })
 }
+public func moveFailedMessage(device: String, err: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_move_failed_message(
+        FfiConverterString.lower(device),
+        FfiConverterString.lower(err),uniffiCallStatus
+    )
+})
+}
 public func newSidechatLabel() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -39991,6 +40124,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_handoff_labels() != 17516) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_func_move_failed_message() != 59105) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_func_new_sidechat_label() != 39414) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40454,6 +40590,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_model_switch_prompt() != 452) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_move_chat() != 316) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_move_targets() != 10164) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_open_sidechat() != 37619) {

@@ -613,6 +613,14 @@ pub struct HandoffLabels {
     pub this_thread: String,
     pub new_thread: String,
     pub project: String,
+    pub another_device: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MoveTarget {
+    pub device_id: String,
+    pub name: String,
+    pub blocked: Option<String>,
 }
 
 #[uniffi::export]
@@ -623,7 +631,13 @@ pub fn handoff_labels() -> HandoffLabels {
         this_thread: CONTINUE_IN_THIS_THREAD.into(),
         new_thread: CONTINUE_IN_A_NEW_THREAD.into(),
         project: HAND_OFF_TO_PROJECT.into(),
+        another_device: CONTINUE_ON_ANOTHER_DEVICE.into(),
     }
+}
+
+#[uniffi::export]
+pub fn move_failed_message(device: String, err: String) -> String {
+    zeron_proto::handoff::move_failed_message(&device, &err)
 }
 
 #[uniffi::export]
@@ -646,6 +660,29 @@ impl CoreClient {
                 model_label: t.model_label,
             })
             .collect()
+    }
+
+    pub async fn move_targets(&self, chat_id: String) -> Vec<MoveTarget> {
+        let client = self.client.clone();
+        on_runtime(async move { Ok(client.move_targets(&chat_id).await) })
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| MoveTarget {
+                device_id: t.device_id,
+                name: t.name,
+                blocked: t.blocked,
+            })
+            .collect()
+    }
+
+    pub async fn move_chat(
+        &self,
+        source_chat_id: String,
+        to_device_id: String,
+    ) -> CoreResult<String> {
+        let client = self.client.clone();
+        on_runtime(async move { client.move_chat(&source_chat_id, &to_device_id).await }).await
     }
 
     pub async fn continue_in_new_thread(

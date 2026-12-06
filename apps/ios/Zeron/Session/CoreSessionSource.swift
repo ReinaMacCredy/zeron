@@ -836,12 +836,13 @@ final class CoreSessionSource: SessionSource {
             let device = self.hostDevice
             Task { @MainActor [weak self] in
                 let targets = await self?.client.handoffTargets(deviceId: device) ?? []
-                done(self?.handoffSections(targets, labels: labels, open: open) ?? [])
+                let moves = await self?.client.moveTargets(chatId: self?.chatId ?? "") ?? []
+                done(self?.handoffSections(targets, moves: moves, labels: labels, open: open) ?? [])
             }
         }])
     }
 
-    @MainActor private func handoffSections(_ targets: [HandoffTarget], labels: HandoffLabels, open: @escaping (String) -> Void) -> [UIMenuElement] {
+    @MainActor private func handoffSections(_ targets: [HandoffTarget], moves: [MoveTarget], labels: HandoffLabels, open: @escaping (String) -> Void) -> [UIMenuElement] {
         let row = app?.row(chatId)
         let current = client.sessionConfig(chatId: chatId)?.harness ?? row?.harness
         let title = { (t: HandoffTarget) in "\(t.name) · \(t.modelLabel)" }
@@ -860,7 +861,25 @@ final class CoreSessionSource: SessionSource {
             }
             if !projects.isEmpty { sections.append(UIMenu(title: labels.project, options: .displayInline, children: projects)) }
         }
+        let devices = moves.map { m in
+            UIAction(title: m.name, subtitle: m.blocked, image: UIImage(systemName: "desktopcomputer"), attributes: m.blocked == nil ? [] : .disabled) { [weak self] _ in self?.moveChat(to: m, open: open) }
+        }
+        if !devices.isEmpty { sections.append(UIMenu(title: labels.anotherDevice, options: .displayInline, children: devices)) }
         return sections
+    }
+
+    private func moveChat(to target: MoveTarget, open: @escaping (String) -> Void) {
+        let source = chatId
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                open(try await self.client.moveChat(sourceChatId: source, toDeviceId: target.deviceId))
+            } catch {
+                let alert = UIAlertController(title: nil, message: moveFailedMessage(device: target.name, err: "\(error)"), preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "OK", style: .default))
+                self.onPresent?(alert)
+            }
+        }
     }
 
     private func handOffInPlace(_ target: HandoffTarget, from row: SessionRow?) {

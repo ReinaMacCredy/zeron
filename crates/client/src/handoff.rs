@@ -14,7 +14,70 @@ pub struct HandoffTarget {
     pub model_label: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveTarget {
+    pub device_id: String,
+    pub name: String,
+    pub blocked: Option<String>,
+}
+
 impl Client {
+    pub async fn move_targets(&self, chat_id: &str) -> Vec<MoveTarget> {
+        let Some(chat) = self.inner.workspace.chat(chat_id) else {
+            return Vec::new();
+        };
+        let targets: Vec<zeron_proto::handoff::MoveTarget> = self
+            .inner
+            .host_rpc(
+                &chat.device_id,
+                methods::MOVE_CHAT_TARGETS,
+                serde_json::json!({ "chatId": chat_id }),
+            )
+            .await
+            .ok()
+            .and_then(|reply| serde_json::from_value(reply["targets"].clone()).ok())
+            .unwrap_or_default();
+        let devices = self.workspace();
+        targets
+            .into_iter()
+            .map(|target| {
+                let online = devices
+                    .devices
+                    .iter()
+                    .any(|device| device.id == target.device_id && device.online);
+                MoveTarget {
+                    blocked: target.reason.or_else(|| {
+                        (!online).then(|| zeron_proto::handoff::MOVE_OFFLINE.to_string())
+                    }),
+                    device_id: target.device_id,
+                    name: target.name,
+                }
+            })
+            .collect()
+    }
+
+    pub async fn move_chat(&self, source_chat_id: &str, to_device_id: &str) -> Result<String> {
+        let device_id = self
+            .inner
+            .workspace
+            .chat(source_chat_id)
+            .map(|chat| chat.device_id)
+            .ok_or_else(|| ClientError::NotFound(source_chat_id.to_owned()))?;
+        let reply = self
+            .inner
+            .host_rpc(
+                &device_id,
+                methods::MOVE_CHAT,
+                serde_json::json!({
+                    "sourceChatId": source_chat_id,
+                    "chatId": crate::new_id(),
+                    "toDeviceId": to_device_id,
+                }),
+            )
+            .await?;
+        self.host_created_chat(reply).await
+    }
+
     /// Every offered harness with the model a handoff lands on: its catalog
     /// default, the first row.
     pub async fn handoff_targets(&self, device_id: &str) -> Vec<HandoffTarget> {

@@ -4316,6 +4316,18 @@
       "update_notice": "更新通知",
       "star": "在 GitHub 上加星标",
       "copied": "已拷贝{what}",
+      "move": {
+        "title": "在另一台设备上继续",
+        "body": "那台设备上会打开一个新对话，带上这段对话和它的代码：分支、尚未推送的提交以及未提交的更改。被忽略的文件留在这里。",
+        "pick": "要继续的设备",
+        "offline": "离线",
+        "none": "还没有其他设备能接手这个对话。请在另一台机器上登录 Zeron 并更新。",
+        "confirm": "移动对话",
+        "confirm_to": "在{device}上继续",
+        "moving": "正在移到{device}…",
+        "couldnt": "无法在{device}上继续",
+        "couldnt_ask": "无法查找其他设备"
+      },
       "menu": {
         "sections": "分区",
         "new_section": "新建分区",
@@ -4329,6 +4341,7 @@
         "pin": "置顶",
         "unpin": "取消置顶",
         "move_to": "移至",
+        "continue_on_device": "在另一台设备上继续…",
         "archive_working": "请先停止：智能体仍在运行",
         "archive_working_some": "{n, plural, other {请先停止：其中 # 个仍在运行}}",
         "delete": "删除…",

@@ -210,6 +210,14 @@ function M.fork(source: string, parent: string?, id: string?): any
 	return ui.call("sessions.fork", { source = source, parent = parent, id = id })
 end
 
+function M.move_targets(chat: string): any
+	return ui.call("sessions.move_targets", { chat = chat })
+end
+
+function M.move(chat: string, device: string): any
+	return ui.call("sessions.move", { chat = chat, device = device })
+end
+
 function M.fork_from(source: string, entry: string, id: string?): any
 	return ui.call("sessions.fork_from", { source = source, entry = entry, id = id })
 end

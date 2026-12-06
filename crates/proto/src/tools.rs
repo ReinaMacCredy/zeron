@@ -137,6 +137,10 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "Compact this chat's own context once its turn ends, then optionally continue.",
             ),
             tool(
+                "move_thread",
+                "Ask the person to continue this chat on another of their devices, with its branch and uncommitted changes.",
+            ),
+            tool(
                 "docs",
                 "Read Zeron's own Docs and release notes to answer how Zeron works.",
             ),

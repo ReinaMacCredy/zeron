@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 import sh.zeron.android.core.SessionExtras
 import sh.zeron.android.design.ZIcon
@@ -35,6 +36,7 @@ import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.BranchOffer
 import uniffi.zeron_core.HandoffTarget
 import uniffi.zeron_core.LimitPill
+import uniffi.zeron_core.MoveTarget
 
 class SessionMenuItem(
     val label: String,
@@ -147,13 +149,13 @@ fun LimitActionsSheet(limit: LimitPill, onSwitch: () -> Unit, onToggleResume: ()
 }
 
 @Composable
-private fun SheetRow(label: String, @androidx.annotation.DrawableRes icon: Int, subtitle: String? = null, onClick: () -> Unit) {
+private fun SheetRow(label: String, @androidx.annotation.DrawableRes icon: Int, subtitle: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(label) },
         supportingContent = subtitle?.let { { Text(it) } },
         leadingContent = { ZIcon(icon, null, Modifier.size(22.dp)) },
         colors = ListItemDefaults.colors(containerColor = androidx.compose.ui.graphics.Color.Transparent),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.38f).clickable(enabled = enabled, onClick = onClick),
     )
 }
 
@@ -163,6 +165,9 @@ fun HandoffSheet(extras: SessionExtras, onOpenChat: (String) -> Unit, onDismiss:
     val labels = remember { uniffi.zeron_core.handoffLabels() }
     val targets by produceState<List<HandoffTarget>?>(null) {
         value = runCatching { extras.core.handoffTargets(extras.hostDevice) }.getOrDefault(emptyList())
+    }
+    val moves by produceState<List<MoveTarget>>(emptyList()) {
+        value = runCatching { extras.core.moveTargets(extras.chatId) }.getOrDefault(emptyList())
     }
     val row = extras.model.row(extras.chatId)
     val current = extras.core.sessionConfig(extras.chatId)?.harness ?: row?.harness
@@ -175,6 +180,16 @@ fun HandoffSheet(extras: SessionExtras, onOpenChat: (String) -> Unit, onDismiss:
                 onOpenChat(extras.core.continueInNewThread(extras.chatId, harness, model, spaceId))
             } catch (e: Exception) {
                 extras.model.toast(uniffi.zeron_core.handoffFailedMessage(e.message ?: e.toString()))
+            }
+        }
+    }
+    fun move(t: MoveTarget) {
+        onDismiss()
+        extras.launch("") {
+            try {
+                onOpenChat(extras.core.moveChat(extras.chatId, t.deviceId))
+            } catch (e: Exception) {
+                extras.model.toast(uniffi.zeron_core.moveFailedMessage(t.name, e.message ?: e.toString()))
             }
         }
     }
@@ -206,7 +221,11 @@ fun HandoffSheet(extras: SessionExtras, onOpenChat: (String) -> Unit, onDismiss:
                 item { SectionLabel(labels.project) }
                 items(projects) { p -> SheetRow(p.name, ZIcons.Folder) { fresh(null, null, p.id) } }
             }
-            if (list.isEmpty() && projects.isEmpty()) item { SectionLabel("No other agents on this host") }
+            if (moves.isNotEmpty()) {
+                item { SectionLabel(labels.anotherDevice) }
+                items(moves) { t -> SheetRow(t.name, ZIcons.Monitor, t.blocked, enabled = t.blocked == null) { move(t) } }
+            }
+            if (list.isEmpty() && projects.isEmpty() && moves.isEmpty()) item { SectionLabel("No other agents on this host") }
             item { Spacer(Modifier.size(24.dp)) }
         }
     }
