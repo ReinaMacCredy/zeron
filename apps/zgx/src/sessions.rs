@@ -870,6 +870,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("delegated_by", opt(c["delegation"]["delegatedByChatId"].as_str())),
         ("created_by", opt(c["createdByChatId"].as_str())),
         ("preview", opt(c["lastMessagePreview"].as_str())),
+        ("reply", opt(c["lastReplyPreview"].as_str())),
         ("last_message", c["lastMessageAt"].as_str().and_then(unix_seconds).map_or(Value::Nil, |at| Value::from(at as f64))),
         ("expires", if c["sidechatSourceChatId"].is_string() {
             Value::from((created + zeron_proto::sidechat::SIDECHAT_LIFETIME_HOURS * 3600) as f64)

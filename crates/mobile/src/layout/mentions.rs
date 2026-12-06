@@ -312,7 +312,11 @@ impl Mentions {
                         kid_harness.map(|h| h.display_name().to_owned()),
                         model.map(|m| said_model(kid_harness, m)),
                     ),
-                    last: row.preview.clone().filter(|p| !p.trim().is_empty()),
+                    last: chat
+                        .last_reply_preview
+                        .as_deref()
+                        .map(zeron_proto::view::single_line)
+                        .filter(|p| !p.trim().is_empty()),
                     mark: (kind == Kind::Child)
                         .then(|| kid_harness.map(|h| brand_icon(Some(h), model)))
                         .flatten(),

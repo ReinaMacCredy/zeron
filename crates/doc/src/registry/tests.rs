@@ -275,6 +275,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
             mission: None,
         }),
         last_message_preview: None,
+        last_reply_preview: None,
         last_message_at: None,
         created_at: ts(2_000),
         harness_session_id: None,
@@ -2358,6 +2359,8 @@ fn a_session_op_never_moves_past_a_notification_gating_chat_op() {
     let before = doc.pending_ops_len();
     for i in 0..20 {
         doc.set_chat_last_message("chat-1", &format!("m{i}"), ts(40_000 + i), 3)
+            .unwrap();
+        doc.set_chat_last_reply("chat-1", Some(&format!("r{i}")))
             .unwrap();
         touch(&mut doc, 40_000 + i * 1_000);
     }

@@ -1100,11 +1100,27 @@ impl WorkspaceHost {
     /// Sidebar freshness on message persist: preview = first 120 chars of the last
     /// message's text. Claims the row first so a pre-workspace chat gains one.
     pub fn note_message(&self, chat_id: &str, text: &str) {
-        // Annotation tokens carry their element as hex; previews read the label.
-        let text = zeron_proto::annotation::annotation_display(text);
-        let preview: String = text.chars().take(120).collect();
+        self.note(chat_id, text, false);
+    }
+
+    pub fn note_reply(&self, chat_id: &str, text: &str) {
+        self.note(chat_id, text, true);
+    }
+
+    pub fn set_last_reply(&self, chat_id: &str, text: Option<&str>) {
+        let preview = text.map(preview_of);
+        if let Err(err) = self.mutate(|doc| doc.set_chat_last_reply(chat_id, preview.as_deref())) {
+            tracing::warn!(chat = %chat_id, error = %err, "registry last-reply write failed");
+        }
+    }
+
+    fn note(&self, chat_id: &str, text: &str, reply: bool) {
+        let preview = preview_of(text);
         let result = self.claim_chat(chat_id, None).and_then(|_| {
             self.mutate(|doc| {
+                if reply {
+                    doc.set_chat_last_reply(chat_id, Some(&preview))?;
+                }
                 doc.set_chat_last_message(
                     chat_id,
                     &preview,
@@ -1410,6 +1426,7 @@ impl WorkspaceHost {
                 source_context: None,
                 config,
                 last_message_preview: None,
+                last_reply_preview: None,
                 last_message_at: None,
                 created_at: Utc::now(),
                 harness_session_id: None,
@@ -1476,6 +1493,7 @@ impl WorkspaceHost {
             source_context: None,
             config: without_mission(source.config.clone()),
             last_message_preview: None,
+            last_reply_preview: None,
             last_message_at: None,
             created_at: Utc::now(),
             harness_session_id: None,
@@ -1540,6 +1558,7 @@ impl WorkspaceHost {
             source_context: None,
             config: without_mission(source.config.clone()),
             last_message_preview: None,
+            last_reply_preview: None,
             last_message_at: None,
             created_at: Utc::now(),
             harness_session_id: None,
@@ -1605,6 +1624,7 @@ impl WorkspaceHost {
             source_context: None,
             config,
             last_message_preview: None,
+            last_reply_preview: None,
             last_message_at: None,
             created_at: Utc::now(),
             harness_session_id: Some(String::new()),
@@ -2595,6 +2615,11 @@ impl WorkspaceHostInner {
             room.set_presence(now_ms());
         }
     }
+}
+
+// Annotation tokens carry their element as hex; previews read the label.
+fn preview_of(text: &str) -> String {
+    zeron_proto::annotation::annotation_display(text).chars().take(120).collect()
 }
 
 /// The parent checkout root of a linked git worktree: `<path>/.git` is a FILE

@@ -46,6 +46,7 @@ fn chat() -> Chat {
         source_context: None,
         config: None,
         last_message_preview: None,
+        last_reply_preview: None,
         last_message_at: Some(now),
         created_at: now,
         harness_session_id: None,

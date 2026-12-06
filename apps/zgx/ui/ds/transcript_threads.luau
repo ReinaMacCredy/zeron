@@ -52,6 +52,7 @@ export type Child = {
 	route: any?,
 	status: string?,
 	preview: string?,
+	reply: string?,
 }
 
 export type Threads = {

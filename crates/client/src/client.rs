@@ -1476,6 +1476,7 @@ impl Client {
             source_context: None,
             config: new.config,
             last_message_preview: None,
+            last_reply_preview: None,
             last_message_at: None,
             created_at: now,
             harness_session_id: None,
@@ -1526,6 +1527,7 @@ impl Client {
         chat.created_at = Utc::now();
         chat.last_message_at = None;
         chat.last_message_preview = None;
+        chat.last_reply_preview = None;
         chat.last_seen_at = None;
         chat.harness_session_id = None;
         chat.harness_session_cwd = None;

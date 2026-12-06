@@ -358,6 +358,8 @@ pub struct Chat {
     pub source_context: Option<ConversationSourceContext>,
     pub config: Option<ChatConfig>,
     pub last_message_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reply_preview: Option<String>,
     pub last_message_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     /// Harness-native session id of the chat's latest run — engine-owned resume
