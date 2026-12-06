@@ -1202,6 +1202,60 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
     core.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_queue_whose_only_row_was_a_relay_still_sends_after_the_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data");
+    let relay =
+        |row: &str| zeron_proto::agent_messages::relay_message("a1", "Wait for go.txt", row);
+    seed_fresh_crash(&dir, &relay("Use the Latin names"));
+    {
+        let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
+        let lead = SessionDoc::init(CHAT).unwrap();
+        lead.import(&store.load_snapshot(CHAT).unwrap().unwrap())
+            .unwrap();
+        let mut queued =
+            zeron_doc::QueuedMessage::new("row-queued", relay("Sort them too"), "dev-crash");
+        queued.engine_sent = true;
+        queued.hold_for_turn_end = true;
+        lead.push_queued(&queued).unwrap();
+        store
+            .save_snapshot(CHAT, &lead.export_snapshot().unwrap())
+            .unwrap();
+        RunJournal::open(dir.join("orgs/dev-org/dev-user/journals"))
+            .unwrap()
+            .save_relays(&std::collections::HashMap::from([(
+                CHAT.to_owned(),
+                vec![serde_json::json!({ "row": "row-queued", "spawn": "spawn-1", "text": "Sort them too", "taken": false })],
+            )]));
+    }
+    let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
+    let core = assemble_with_tools(
+        &dir,
+        RecordingHarness {
+            requests: requests.clone(),
+            session_id: "hs-after-crash".into(),
+            fail_starts: Default::default(),
+        },
+    );
+    pre_title(&core);
+    core.doc_host
+        .queue_message_after_turn(CHAT, "A plain message after the restart", Vec::new())
+        .unwrap();
+    wait_for(
+        || {
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.prompt.contains("A plain message after the restart"))
+        },
+        "the row queued after the restart to reach the agent",
+    )
+    .await;
+    core.shutdown().await;
+}
+
 /// A kill moments into a turn: the journal shows the run, but the doc's
 /// debounced save never stored a reply entry, so the user's message is the
 /// transcript's last word. That is a crashed turn too — it is picked back

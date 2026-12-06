@@ -5704,6 +5704,11 @@ impl DocHost {
         if let Ok(lead) = self.open(chat_id)
             && lead.doc.remove_queued(row).unwrap_or(false)
         {
+            if lead.doc.read_queue().is_ok_and(|queue| queue.is_empty()) {
+                lead.queue_frozen_by_recovery
+                    .store(false, Ordering::Release);
+                lead.queue_paused.store(false, Ordering::Release);
+            }
             lead.publish_queue();
             self.save_snapshot(&lead);
         }
