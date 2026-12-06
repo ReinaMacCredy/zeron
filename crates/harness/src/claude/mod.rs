@@ -1993,8 +1993,8 @@ async fn run_session(session: Session) {
                         if ours && matches!(frame, Frame::Result(_)) {
                             swallowed_init = false;
                             let reading = hidden_answer.take().flatten();
-                            let was = if late_answers > 0 {
-                                late_answers -= 1;
+                            let was = if hidden.is_empty() {
+                                late_answers = late_answers.saturating_sub(1);
                                 None
                             } else {
                                 hidden.pop_front()
