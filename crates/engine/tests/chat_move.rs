@@ -1,6 +1,3 @@
-//! A chat continues on another device: two engines over in-memory device
-//! rooms and a shared registry, each with its own clone of one repository.
-
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
