@@ -1871,6 +1871,16 @@ pub enum DoneStatus {
     Errored,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GoalReading {
+    Set { condition: String },
+    Check { feedback: String },
+    Cap,
+    Status { active: bool },
+    Cleared,
+}
+
 /// The normalized streaming event every harness emits.
 ///
 /// Mirrors zeron's `AgentEvent` tagged enum.
@@ -2029,6 +2039,9 @@ pub enum AgentEvent {
         path: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config: Option<String>,
+    },
+    Goal {
+        reading: GoalReading,
     },
     Error {
         message: String,

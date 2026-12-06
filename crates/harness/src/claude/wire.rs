@@ -140,6 +140,8 @@ pub(crate) struct SystemFrame {
     /// follows every change, ours or its own (leaving plan mode).
     #[serde(default, rename = "permissionMode")]
     pub permission_mode: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -214,6 +216,18 @@ pub(crate) struct MessageFrame {
     /// `tool_use_result` on the live stream.)
     #[serde(default, rename = "toolUseResult", alias = "tool_use_result")]
     pub tool_use_result: Option<Value>,
+    #[serde(default, rename = "isSynthetic", alias = "is_synthetic")]
+    pub is_synthetic: bool,
+    #[serde(default)]
+    pub local_command_run: Option<LocalCommandRun>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct LocalCommandRun {
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: String,
 }
 
 #[derive(Debug, Default, Deserialize)]

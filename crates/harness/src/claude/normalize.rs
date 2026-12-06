@@ -3,7 +3,8 @@
 
 use serde_json::Value;
 use zeron_proto::{
-    AgentEvent, AnchorRole, DoneStatus, HarnessId, TodoItem, TodoStatus, ToolCall, ToolDiff,
+    AgentEvent, AnchorRole, DoneStatus, GoalReading, HarnessId, TodoItem, TodoStatus, ToolCall,
+    ToolDiff,
 };
 
 use super::wire::{BackgroundTaskFrame, ContentBlock, Frame, MessageFrame, ResultFrame};
@@ -519,6 +520,7 @@ fn is_synthetic_user_text(text: &str) -> bool {
     if text.starts_with("<system-reminder>")
         || text.starts_with("[Request interrupted")
         || text.starts_with(SKILL_BASE_DIR)
+        || text.starts_with(STOP_HOOK_FEEDBACK)
     {
         return true;
     }
@@ -526,6 +528,52 @@ fn is_synthetic_user_text(text: &str) -> bool {
 }
 
 const SKILL_BASE_DIR: &str = "Base directory for this skill: ";
+
+const STOP_HOOK_FEEDBACK: &str = "Stop hook feedback:";
+
+const GOAL_CLEAR_WORDS: [&str; 6] = ["clear", "stop", "off", "reset", "none", "cancel"];
+
+pub(crate) fn goal_answer(f: &MessageFrame) -> Option<Option<GoalReading>> {
+    let run = f
+        .local_command_run
+        .as_ref()
+        .filter(|run| run.command == "goal" && f.parent_tool_use_id.is_none())?;
+    let text = result_text(&f.message.content);
+    let text = text.trim();
+    let args = run.args.trim();
+    Some(if let Some(set) = text.strip_prefix("Goal set: ") {
+        Some(GoalReading::Set {
+            condition: if args.is_empty() { set.trim() } else { args }.to_owned(),
+        })
+    } else if text.starts_with("Goal cleared") {
+        Some(GoalReading::Cleared)
+    } else if text.starts_with("Goal active: ") {
+        Some(GoalReading::Status { active: true })
+    } else if text.starts_with("No goal set") {
+        Some(
+            if GOAL_CLEAR_WORDS.contains(&args.to_lowercase().as_str()) {
+                GoalReading::Cleared
+            } else {
+                GoalReading::Status { active: false }
+            },
+        )
+    } else {
+        None
+    })
+}
+
+fn goal_check(f: &MessageFrame) -> Option<GoalReading> {
+    if !f.is_synthetic || f.parent_tool_use_id.is_some() {
+        return None;
+    }
+    let text = result_text(&f.message.content);
+    let feedback = text
+        .strip_prefix(STOP_HOOK_FEEDBACK)?
+        .trim_start_matches('\n');
+    feedback.starts_with('[').then(|| GoalReading::Check {
+        feedback: feedback.to_owned(),
+    })
+}
 
 fn send_message(b: &ContentBlock) -> Option<(&str, &str)> {
     if b.name != "SendMessage" {
@@ -1527,6 +1575,11 @@ impl Normalizer {
                     self.live_tasks = tasks.clone();
                     return vec![AgentEvent::BackgroundTasks { tasks }];
                 }
+                if f.subtype == "notification" && f.key.as_deref() == Some("stop-hook-block-cap") {
+                    return vec![AgentEvent::Goal {
+                        reading: GoalReading::Cap,
+                    }];
+                }
                 if f.subtype == "status" {
                     return vec![AgentEvent::Compacting {
                         active: f.status.as_deref() == Some("compacting"),
@@ -1749,6 +1802,9 @@ impl Normalizer {
                 }
                 // The enclosing assistant frame closes the streamed message
                 // item; rotate so post-boundary deltas get a fresh id.
+                if let Some(Some(reading)) = goal_answer(&f) {
+                    out.push(AgentEvent::Goal { reading });
+                }
                 let (prev, _next) = self.rotate_for_steer();
                 out.push(AgentEvent::AssistantMessageCompleted {
                     assistant_message_id: prev,
@@ -1887,10 +1943,12 @@ impl Normalizer {
                         id: uuid.to_owned(),
                         entry_id: None,
                     });
+                let goal = goal_check(&f).map(|reading| AgentEvent::Goal { reading });
                 anchor
                     .into_iter()
                     .chain(tool_results)
                     .chain(skill_paths)
+                    .chain(goal)
                     .collect()
             }
 
@@ -4942,6 +5000,127 @@ mod tests {
                 );
             }
             other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    fn goal_readings(recording: &str) -> (Vec<GoalReading>, Vec<AgentEvent>) {
+        let mut norm = Normalizer::new();
+        let events: Vec<AgentEvent> = recording
+            .lines()
+            .flat_map(|line| norm.normalize(crate::claude::wire::parse_frame(line).unwrap(), false))
+            .collect();
+        let readings = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Goal { reading } => Some(reading.clone()),
+                _ => None,
+            })
+            .collect();
+        (readings, events)
+    }
+
+    #[test]
+    fn a_goal_is_read_off_the_recorded_runs_and_never_drawn() {
+        use GoalReading::{Cap, Check, Cleared, Set, Status};
+        let fixture = |name: &str| match name {
+            "met" => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-met.jsonl"),
+            "imp" => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-imp.jsonl"),
+            "int" => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-int.jsonl"),
+            "clear" => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-clear.jsonl"),
+            _ => include_str!("../../tests/fixtures/claude/live-2.1.337-goal-zeron.jsonl"),
+        };
+        let shape = |readings: &[GoalReading]| -> Vec<&'static str> {
+            readings
+                .iter()
+                .map(|r| match r {
+                    Set { .. } => "set",
+                    Check { .. } => "check",
+                    Cap => "cap",
+                    Status { active: true } => "active",
+                    Status { active: false } => "none",
+                    Cleared => "cleared",
+                })
+                .collect()
+        };
+        let lines = "lines.txt in this folder has exactly the six lines: one, two, three, four, five, six. Add only one line per turn and end your turn right after adding it.";
+        let never = "the file never.txt exists in this folder. You must not create, write or edit any file and must not run any command.";
+        let cases: [(&str, &str, Vec<&str>); 5] = [
+            (
+                "met",
+                "ok.txt in this folder contains the single line ok",
+                vec!["set", "none", "cleared"],
+            ),
+            (
+                "imp",
+                never,
+                [vec!["set"], vec!["check"; 9], vec!["cap", "active"]].concat(),
+            ),
+            (
+                "int",
+                lines,
+                vec!["set", "check", "active", "check", "active"],
+            ),
+            (
+                "clear",
+                lines,
+                [vec!["set"], vec!["check"; 5], vec!["cleared", "none"]].concat(),
+            ),
+            (
+                "zeron",
+                lines,
+                vec!["set", "check", "active", "cleared", "none", "none"],
+            ),
+        ];
+        for (name, condition, expected) in cases {
+            let (readings, events) = goal_readings(fixture(name));
+            assert_eq!(shape(&readings), expected, "{name}");
+            assert_eq!(
+                readings[0],
+                Set {
+                    condition: condition.to_owned()
+                },
+                "{name}"
+            );
+            for reading in &readings {
+                if let Check { feedback } = reading {
+                    let reason = feedback
+                        .strip_prefix(&format!("[{condition}]: "))
+                        .unwrap_or_else(|| panic!("{name}: {feedback}"));
+                    assert!(!reason.trim().is_empty(), "{name}");
+                }
+            }
+            for event in &events {
+                if let AgentEvent::TextDelta { text } = event {
+                    assert!(
+                        ![
+                            "Goal set",
+                            "Goal active",
+                            "No goal set",
+                            "Stop hook feedback"
+                        ]
+                        .iter()
+                        .any(|said| text.contains(said)),
+                        "{name}: {text}"
+                    );
+                }
+            }
+        }
+        let feedback = fixture("imp")
+            .lines()
+            .filter(|line| line.contains("Stop hook feedback"))
+            .collect::<Vec<_>>();
+        assert_eq!(feedback.len(), 9);
+        for line in feedback {
+            let events = normalize_one(line);
+            assert!(
+                !events.iter().any(|e| matches!(
+                    e,
+                    AgentEvent::Anchor {
+                        role: AnchorRole::User,
+                        ..
+                    }
+                )),
+                "{events:?}"
+            );
         }
     }
 }

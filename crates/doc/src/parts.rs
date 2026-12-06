@@ -1039,6 +1039,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         | AgentEvent::ContextUsage { .. }
         | AgentEvent::AvailableCommands { .. }
         | AgentEvent::MemoryFolder { .. }
+        | AgentEvent::Goal { .. }
         | AgentEvent::Anchor { .. }
         | AgentEvent::BranchPending { .. }
         | AgentEvent::SessionTombstoned {}
