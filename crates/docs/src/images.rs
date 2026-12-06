@@ -404,6 +404,18 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         "ios-devices-stop.jpg",
         include_bytes!("../../../assets/whats_new/ios-devices-stop.jpg"),
     ),
+    (
+        "instructions-dialog.jpg",
+        include_bytes!("../../../assets/whats_new/instructions-dialog.jpg"),
+    ),
+    (
+        "claude-memory-dialog.jpg",
+        include_bytes!("../../../assets/whats_new/claude-memory-dialog.jpg"),
+    ),
+    (
+        "claude-settings-json.jpg",
+        include_bytes!("../../../assets/whats_new/claude-settings-json.jpg"),
+    ),
 ];
 
 pub fn image(name: &str) -> Option<&'static [u8]> {

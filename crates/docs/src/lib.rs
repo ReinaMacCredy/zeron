@@ -65,6 +65,10 @@ pub const BODIES: &[(&str, &str)] = &[
     ("skills", include_str!("../articles/skills.md")),
     ("agent-tools", include_str!("../articles/agent-tools.md")),
     ("projects", include_str!("../articles/projects.md")),
+    (
+        "instructions-and-memory",
+        include_str!("../articles/instructions-and-memory.md"),
+    ),
     ("right-pane", include_str!("../articles/right-pane.md")),
     ("live-state", include_str!("../articles/live-state.md")),
     ("terminal", include_str!("../articles/terminal.md")),

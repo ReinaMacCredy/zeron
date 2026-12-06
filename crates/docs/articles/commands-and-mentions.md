@@ -41,15 +41,31 @@ Commands that only run in Claude Code's terminal, such as `/status` or `/theme`,
 
 ### Claude Code settings
 
-Type `/config` in a Claude Code chat to open Claude Code's settings over the chat, with **Status**, **Config** and **Stats** tabs. Plan usage lives on the rail ring and the Usage page. On the New chat page the panel opens above the composer and pushes it down.
+Type `/config` in a Claude Code chat, or pick it from the `/` menu, to open Claude Code's settings over the chat. It opens on **Config**, with **Status**, **Stats**, **Zeron** and **settings.json** beside it. In other chats `/config` opens the **Zeron** tab alone. In a side chat's composer it opens the settings of the chat the side chat belongs to. Plan usage lives on the rail ring and the Usage page. On the New chat page the panel opens above the composer and pushes it down.
 
 ![Claude Code's settings over a chat](claude-config-panel.jpg)
 
 - **Config** lists each setting with its key and value. Search with **Search settings…** (press `/`), or narrow the list with **All**, **Affects Zeron chats** and **Terminal only**. Click a row, or press Enter or Space, to change it: a switch flips, a choice cycles or opens a list, and text opens a field with **Save**. **Model**, **Effort** and **Permission mode** are tagged **= chip** and follow this chat's chips. Settings Claude Code only changes from its terminal are dimmed.
 - **Status** has Claude Code's version, the session, folder, model, permission mode, output style, MCP servers, memory and plugins.
 - **Stats** has your Claude Code activity over the last 36 weeks, your favorite model, sessions, active days, current streak and tokens.
+- **Zeron** has what a new mission starts with, on every agent: **Plan size**, **Agents** and **Approve before it runs**. The composer's Mission options change them for that mission alone.
+- **settings.json** edits Claude Code's settings file itself. See below.
 
-Changes save one at a time through Claude Code itself; the footer reads **Saving…**, then **1 change, saved**. Close the panel with Escape or ×. When you changed something, a row stays in the chat, such as "Claude Code settings · Auto-compact → false", with **Reopen**.
+Changes in **Config** save one at a time through Claude Code itself; the footer reads **Saving…**, then **1 change, saved**. Close the panel with Escape or ×. When you changed something, a row stays in the chat, such as "Claude Code settings · Auto-compact → false", with **Reopen**.
+
+### The settings.json tab
+
+**settings.json** opens the settings file this chat's Claude Code uses, the same file **Config** reads, in a code editor. Its path is at the top, such as `~/.claude/settings.json`, with "Your Claude Code settings on this Mac. The terminal uses them too." For a chat on another device, the line names that device.
+
+![The settings.json tab of /config](claude-settings-json.jpg)
+
+- **Save**, or Cmd+S, works only when the text changed and is a JSON object. Otherwise the footer reads "Not valid JSON. Fix it to save." or "Settings must be a JSON object." After a save it reads "Saved. Some settings apply to new sessions only." Save also waits while **Config** is writing a change.
+- Text you haven't saved stays while Zeron runs: after you close the panel, and in `/config` of another chat that uses the same file. The tab shows a dot, the footer reads **Unsaved changes**, and **Discard** puts the file's text back.
+- If the file changed on disk since you opened it, "settings.json changed on disk since you opened it." offers **Keep mine**, which saves your text over it, and **Reload**, which shows the file as it is now.
+- With no file yet, the footer reads "No settings.json yet. Saving creates it." A settings.json that is a link stays a link, and the file it points to gets your text. A read-only file is not written, and the footer says so. A file the tab can't show, such as one that starts with a byte-order mark, mixes line endings or is over 1 MB, says why in place of the editor.
+- Tab and Enter type in the editor. Escape leaves it, and a second Escape closes the panel.
+
+A project's own settings file or your organization's settings can override this file.
 
 ## `$` skills
 

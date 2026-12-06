@@ -229,6 +229,14 @@ blurb = "Add project folders, keep agents in worktrees, and save run commands as
 actions = ["settings/general"]
 
 [[article]]
+id = "instructions-and-memory"
+section = "work"
+title = "Instructions and memory"
+icon = "document"
+blurb = "Edit the folder's AGENTS.md and CLAUDE.md, and read, edit or delete the notes Claude saved about a project."
+actions = []
+
+[[article]]
 id = "right-pane"
 section = "work"
 title = "Right pane and files"
