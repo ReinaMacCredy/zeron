@@ -182,7 +182,11 @@ pub fn run_instructions(
             ToolTransport::Bridge => " (`zeron_call { tool: \"wait_on_background\", arguments: { task_ids: [...] } }`)",
             ToolTransport::Mcp => "",
         };
-        blocks.push(format!("Before ending a turn while background work you'll come back to is still running (tests, a build, a long check), call `wait_on_background` with its task ids{form} so this chat reads as waiting rather than finished; never for a dev server or a watcher."));
+        blocks.push(if transport == ToolTransport::Mcp {
+            zeron_proto::McpServer::WAIT_ON_BACKGROUND_NOTE.to_owned()
+        } else {
+            format!("Before ending a turn while background work you'll come back to is still running (tests, a build, a long check), call `wait_on_background` with its task ids{form} so this chat reads as waiting rather than finished; never for a dev server or a watcher.")
+        });
     }
     if side_chats_only {
         blocks.push("Your own subagent tools are turned off in Zeron's settings: where you would start a subagent, delegate through Zeron chats instead, with `create_chats` (or `create_chat`).".to_owned());

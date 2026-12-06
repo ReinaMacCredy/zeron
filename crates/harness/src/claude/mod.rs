@@ -90,17 +90,6 @@ use wire::{
     deny_response,
 };
 
-/// Appended to a chat's system prompt (where Zeron's server offers
-/// `wait_on_background`: [`zeron_proto::McpServer::waits_on_background`]): the text Sonnet and Opus were live-probed acting
-/// on. The CLI starts a turn of its own when a background task ends, so a
-/// turn that ends on one isn't the agent's last.
-const WAIT_ON_BACKGROUND_NOTE: &str = "\
-When you start background work you will come back to once it finishes (a test run, a build, a \
-long check) and you end your turn before it finishes, call the Zeron tool wait_on_background \
-with its task id first, so the person sees this chat waiting rather than finished. Never for work \
-you leave running on purpose (a dev server, a watcher). Zeron tools may be deferred: load it \
-with tool search first.";
-
 fn resolve_claude_executable() -> Option<PathBuf> {
     let mut extra = Vec::new();
     if let Some(home) = crate::executable::home_dir() {
@@ -1438,7 +1427,7 @@ impl Launcher {
                     .as_ref()
                     .is_some_and(zeron_proto::McpServer::waits_on_background)
             {
-                cmd.args(["--append-system-prompt", WAIT_ON_BACKGROUND_NOTE]);
+                cmd.args(["--append-system-prompt", zeron_proto::McpServer::WAIT_ON_BACKGROUND_NOTE]);
             }
         }
         if !request.cwd.is_empty() {
@@ -3596,7 +3585,7 @@ mod tests {
         let waits = (zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV, "1");
         assert_eq!(
             appended(Some(server(&[chat, waits])), None).as_deref(),
-            Some(WAIT_ON_BACKGROUND_NOTE)
+            Some(zeron_proto::McpServer::WAIT_ON_BACKGROUND_NOTE)
         );
         assert_eq!(
             appended(Some(server(&[chat, waits])), Some("guide")).as_deref(),
