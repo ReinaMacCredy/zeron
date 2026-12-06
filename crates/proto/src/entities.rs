@@ -1656,8 +1656,6 @@ pub struct Session {
     pub blocked_on_wait: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<SessionGoal>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub goal_clear_owed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1670,8 +1668,6 @@ pub struct SessionGoal {
     pub last_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<GoalPause>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

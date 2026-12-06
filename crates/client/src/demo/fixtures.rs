@@ -1196,7 +1196,6 @@ pub(crate) fn seed(
                     .or_else(|| waiting_on_children(demo.id, &all, now)),
                 blocked_on_wait: false,
                 goal: None,
-                goal_clear_owed: false,
             })?;
         }
         if let Some((until_in, slept_ago)) = demo.sleep {

@@ -1180,7 +1180,6 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             goal: None,
-            goal_clear_owed: false,
         }
     }
 

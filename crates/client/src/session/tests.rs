@@ -295,7 +295,6 @@ fn park_on_background_agent(session: &SessionHandle, held_by_subagents: bool) {
             doc.upsert_session(&zeron_proto::Session {
                 blocked_on_wait: false,
                 goal: None,
-                goal_clear_owed: false,
                 last_completed_turn: None,
                 running_subagents: 1,
                 running_subagent_models: Vec::new(),

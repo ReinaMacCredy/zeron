@@ -1303,7 +1303,6 @@ mod tests {
             waiting,
             blocked_on_wait: false,
             goal: None,
-            goal_clear_owed: false,
         };
         let device = |id: &str, name: &str| -> zeron_proto::Device {
             serde_json::from_value(serde_json::json!({ "id": id, "name": name, "platform": "macos" })).unwrap()

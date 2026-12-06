@@ -177,8 +177,7 @@ fn record(workspace: &crate::WorkspaceHost, row: &Session, natives: &[Session]) 
             .find(|stored| stored.chat_id == row.chat_id && stored.device_id == row.device_id)
     });
     workspace.record_session(&Session {
-        goal: stored.as_ref().and_then(|stored| stored.goal.clone()),
-        goal_clear_owed: stored.is_some_and(|stored| stored.goal_clear_owed),
+        goal: stored.and_then(|stored| stored.goal),
         ..row.clone()
     });
 }
@@ -225,7 +224,6 @@ fn project(
             waiting: None,
             blocked_on_wait: false,
             goal: None,
-            goal_clear_owed: false,
         });
         row.terminal_activity = Some(activity.clone());
         // OSC 7501 has no heartbeat requirement. The PTY owner supplies the
@@ -310,7 +308,6 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             goal: None,
-            goal_clear_owed: false,
         };
         let activity = TerminalActivity {
             terminal_id: "pty".into(),

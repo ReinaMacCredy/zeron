@@ -575,7 +575,6 @@ impl DemoHost {
                 waiting: None,
                 blocked_on_wait: false,
                 goal: None,
-                goal_clear_owed: false,
             })
         });
         if let Some(core) = client.session_core(chat_id) {

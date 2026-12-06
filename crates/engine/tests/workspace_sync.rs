@@ -852,7 +852,6 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 waiting: None,
                 blocked_on_wait: false,
                 goal: None,
-                goal_clear_owed: false,
             })
             .unwrap();
         store

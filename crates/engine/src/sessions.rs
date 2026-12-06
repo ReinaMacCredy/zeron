@@ -68,6 +68,15 @@ pub(crate) struct AgentCompact {
     pub after_user: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GoalHost {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    clear_owed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactQueued {
@@ -1004,6 +1013,7 @@ struct Inner {
     pending_branches: Mutex<HashMap<String, Option<SessionBranch>>>,
     memory_folders: Mutex<HashMap<String, (String, Option<String>)>>,
     goal_caps_unheld: Mutex<HashSet<String>>,
+    goal_hosts: Mutex<HashMap<String, GoalHost>>,
     forked_at: Mutex<HashMap<String, Option<String>>>,
     sidechat_contexts: Mutex<HashMap<String, SidechatContext>>,
     /// Chats with a compaction in flight — one per chat, and the reservation
@@ -1533,6 +1543,7 @@ impl SessionsEngine {
         let (sessions_tx, _) = watch::channel(Vec::new());
         let agent_compacts = journal.agent_compacts();
         let mission_turns = journal.mission_turns();
+        let goal_hosts = journal.goal_hosts();
         Self {
             inner: Arc::new(Inner {
                 voice: crate::voice::VoiceManager::default(),
@@ -1565,6 +1576,7 @@ impl SessionsEngine {
                 pending_branches: Mutex::new(HashMap::new()),
                 memory_folders: Mutex::new(HashMap::new()),
                 goal_caps_unheld: Mutex::new(HashSet::new()),
+                goal_hosts: Mutex::new(goal_hosts),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
                 compacting: Mutex::new(std::collections::HashSet::new()),
@@ -5173,15 +5185,19 @@ impl SessionsEngine {
         match reading {
             GoalReading::Set { condition } => {
                 lock(&self.inner.goal_caps_unheld).remove(chat_id);
-                self.inner.update_goal_row(chat_id, |goal, owed| {
+                self.inner.update_goal(chat_id, |goal| {
                     *goal = Some(SessionGoal {
                         condition: condition.clone(),
                         turns: 0,
                         last_reason: None,
                         paused: None,
-                        session,
                     });
-                    *owed = false;
+                });
+                self.inner.edit_goal_host(chat_id, |host| {
+                    *host = GoalHost {
+                        session,
+                        clear_owed: false,
+                    }
                 });
                 None
             }
@@ -5226,9 +5242,9 @@ impl SessionsEngine {
                         if let Some(goal) = goal {
                             goal.turns = turns.unwrap_or(goal.turns);
                             goal.last_reason = last_reason.clone().or(goal.last_reason.take());
-                            goal.session = session;
                         }
                     });
+                    self.inner.edit_goal_host(chat_id, |host| host.session = session);
                     return None;
                 }
                 let condition = condition.clone()?;
@@ -5238,19 +5254,18 @@ impl SessionsEngine {
                         turns: turns.unwrap_or(0),
                         last_reason: last_reason.clone(),
                         paused: capped.then_some(GoalPause::Cap),
-                        session,
                     });
                 });
+                self.inner.edit_goal_host(chat_id, |host| host.session = session);
                 capped.then(|| CAPPED.to_owned())
             }
             GoalReading::Status { active: false, .. } => {
                 lock(&self.inner.goal_caps_unheld).remove(chat_id);
-                self.inner.update_goal_row(chat_id, |goal, owed| {
-                    *goal = None;
-                    *owed = false;
-                });
+                let held_session = self.inner.goal_session(chat_id);
+                self.inner.update_goal(chat_id, |goal| *goal = None);
+                self.inner.edit_goal_host(chat_id, |host| *host = GoalHost::default());
                 let held = held?;
-                if held.session.is_some() && held.session != session {
+                if held_session.is_some() && held_session != session {
                     return None;
                 }
                 let turns = held.turns + 1;
@@ -5258,10 +5273,8 @@ impl SessionsEngine {
                 Some(format!("Goal met after {turns} {unit}: {}", held.condition))
             }
             GoalReading::Cleared => {
-                self.inner.update_goal_row(chat_id, |goal, owed| {
-                    *goal = None;
-                    *owed = false;
-                });
+                self.inner.update_goal(chat_id, |goal| *goal = None);
+                self.inner.edit_goal_host(chat_id, |host| *host = GoalHost::default());
                 let held = held?;
                 Some(format!("Goal cleared: {}", held.condition))
             }
@@ -5283,10 +5296,13 @@ impl SessionsEngine {
         let Some(held) = self.inner.goal_of(chat_id) else {
             return false;
         };
-        self.inner.update_goal_row(chat_id, |goal, owed| {
-            *goal = None;
-            *owed = true;
+        self.inner.edit_goal_host(chat_id, |host| {
+            *host = GoalHost {
+                session: None,
+                clear_owed: true,
+            }
         });
+        self.inner.update_goal(chat_id, |goal| *goal = None);
         let stopped = if stopped_turn { ". The running turn was stopped." } else { "" };
         self.write_system_note(chat_id, &format!("Goal cleared: {}{stopped}", held.condition), None);
         self.ask_goal_clear(chat_id);
@@ -6876,10 +6892,31 @@ impl Inner {
     }
 
     fn goal_clear_owed(&self, chat_id: &str) -> bool {
-        if let Some(entry) = lock(&self.statuses).get(chat_id) {
-            return entry.goal_clear_owed;
+        lock(&self.goal_hosts)
+            .get(chat_id)
+            .is_some_and(|host| host.clear_owed)
+    }
+
+    fn goal_session(&self, chat_id: &str) -> Option<String> {
+        lock(&self.goal_hosts)
+            .get(chat_id)
+            .and_then(|host| host.session.clone())
+    }
+
+    fn edit_goal_host(&self, chat_id: &str, change: impl FnOnce(&mut GoalHost)) {
+        let mut hosts = lock(&self.goal_hosts);
+        let before = hosts.get(chat_id).cloned().unwrap_or_default();
+        let mut host = before.clone();
+        change(&mut host);
+        if host == before {
+            return;
         }
-        self.stored_session(chat_id).is_some_and(|s| s.goal_clear_owed)
+        if host == GoalHost::default() {
+            hosts.remove(chat_id);
+        } else {
+            hosts.insert(chat_id.to_owned(), host);
+        }
+        self.journal.save_goal_hosts(&hosts);
     }
 
     fn harness_session_of(&self, chat_id: &str) -> Option<String> {
@@ -6890,10 +6927,6 @@ impl Inner {
     }
 
     fn update_goal(&self, chat_id: &str, change: impl FnOnce(&mut Option<SessionGoal>)) {
-        self.update_goal_row(chat_id, |goal, _| change(goal));
-    }
-
-    fn update_goal_row(&self, chat_id: &str, change: impl FnOnce(&mut Option<SessionGoal>, &mut bool)) {
         let known = lock(&self.statuses).contains_key(chat_id);
         let stored = (!known).then(|| self.stored_session(chat_id)).flatten();
         let session = {
@@ -6913,9 +6946,9 @@ impl Inner {
             let Some(entry) = statuses.get_mut(chat_id) else {
                 return;
             };
-            let before = (entry.goal.clone(), entry.goal_clear_owed);
-            change(&mut entry.goal, &mut entry.goal_clear_owed);
-            if (&entry.goal, entry.goal_clear_owed) == (&before.0, before.1) {
+            let before = entry.goal.clone();
+            change(&mut entry.goal);
+            if entry.goal == before {
                 return;
             }
             entry.updated_at = Utc::now();
@@ -7155,7 +7188,6 @@ impl Inner {
                     waiting: None,
                     blocked_on_wait: false,
                     goal: stored.as_ref().and_then(|s| s.goal.clone()),
-                    goal_clear_owed: stored.is_some_and(|s| s.goal_clear_owed),
                 });
             // `started_at` is the elapsed-timer base and must only ever mean
             // "this turn". Entering Working from a settled state always
@@ -12165,7 +12197,6 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             goal: None,
-            goal_clear_owed: false,
         }
     }
 
@@ -12769,12 +12800,18 @@ mod tests {
         sessions.inner.set_status("owed", SessionStatus::Idle, false);
         read("owed", GoalReading::Set { condition: "one line".into() });
         assert!(sessions.finish_goal_clear("owed", false));
-        assert!(lock(&sessions.inner.statuses)["owed"].goal_clear_owed);
+        assert!(sessions.inner.goal_clear_owed("owed"));
+        let reopened = || {
+            let journal = Arc::new(RunJournal::open(dir.path().join("journals")).unwrap());
+            SessionsEngine::new("host".into(), journal, Arc::new(HarnessRegistry::new()))
+        };
+        assert!(reopened().inner.goal_clear_owed("owed"), "an owed clear outlives a restart");
         read("owed", standing(Some("one line"), Some(0), None));
         assert_eq!(sessions.goal("owed"), None, "a clear still owed keeps the goal gone");
-        assert!(lock(&sessions.inner.statuses)["owed"].goal_clear_owed);
+        assert!(sessions.inner.goal_clear_owed("owed"));
         read("owed", GoalReading::Cleared);
-        assert!(!lock(&sessions.inner.statuses)["owed"].goal_clear_owed);
+        assert!(!sessions.inner.goal_clear_owed("owed"));
+        assert!(!reopened().inner.goal_clear_owed("owed"));
 
         let claude_session = |id: &str| {
             lock(&sessions.inner.harness_sessions).insert(
