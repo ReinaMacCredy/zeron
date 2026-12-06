@@ -2010,11 +2010,11 @@ async fn run_session(session: Session) {
                             };
                             hidden_deadline = (!hidden.is_empty())
                                 .then(|| tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
-                            let failed = was == Some(HiddenGoal::Read)
-                                && std::mem::take(&mut goal_turn_failed);
                             if let Some(mut reading) = reading {
                                 // Claude Code answers "No goal set" after a goal it met and after one it dropped with a failed turn.
-                                if failed
+                                if was != Some(HiddenGoal::Clear)
+                                    && matches!(reading, zeron_proto::GoalReading::Status { .. })
+                                    && std::mem::take(&mut goal_turn_failed)
                                     && matches!(
                                         reading,
                                         zeron_proto::GoalReading::Status { active: false, .. }
@@ -2204,7 +2204,11 @@ async fn run_session(session: Session) {
                         match &ev {
                             AgentEvent::Goal { reading } => {
                                 turn.note_goal(reading);
-                                if matches!(reading, zeron_proto::GoalReading::Set { .. }) {
+                                if matches!(
+                                    reading,
+                                    zeron_proto::GoalReading::Set { .. }
+                                        | zeron_proto::GoalReading::Check { .. }
+                                ) {
                                     goal_turn_failed = false;
                                 }
                             }
