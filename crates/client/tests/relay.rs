@@ -74,6 +74,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         source_context: None,
         config: None,
         last_message_preview: None,
+        last_reply_preview: None,
         last_message_at: has_messages.then_some(now),
         created_at: now,
         harness_session_id: None,

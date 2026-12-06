@@ -444,7 +444,7 @@ function M.resolver(p: { threads: Threads.Threads, chat_of: ((id: string) -> any
 			state = state,
 			word = if state then locale.s(STATE_WORDS[state]) else nil,
 			meta = joined(if harness then Threads.harness_name(harness) else nil, said_model or model_word(model)),
-			last = first_said(if c then c.preview else nil),
+			last = first_said(if c then c.reply else nil),
 			mark = if k.kind == "child" and c then c.mark or c.agent else nil,
 			open = if open_child
 				then function()

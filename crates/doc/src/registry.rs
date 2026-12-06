@@ -1575,6 +1575,10 @@ impl RegistryDoc {
                 "lastMessagePreview",
                 opt_str(chat.last_message_preview.as_deref()),
             ),
+            (
+                "lastReplyPreview",
+                opt_str(chat.last_reply_preview.as_deref()),
+            ),
             ("lastMessageAt", opt_ms(chat.last_message_at)),
             ("createdAt", json!(chat.created_at.timestamp_millis())),
             (
@@ -2067,6 +2071,23 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    pub fn set_chat_last_reply(
+        &mut self,
+        chat_id: &str,
+        preview: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.update_changed(
+            KIND_CHATS,
+            chat_id,
+            fields([("lastReplyPreview", opt_str(preview))]),
+            same_value,
+        );
+        Ok(true)
+    }
+
     /// Tombstone: delete the chat row (and its session-status row). The
     /// per-chat session doc remains — this removes the index entry only.
     pub fn delete_chat(&mut self, chat_id: &str) -> Result<bool, DocError> {
@@ -2260,6 +2281,10 @@ impl RegistryDoc {
                     (
                         "lastMessagePreview",
                         opt_str(chat.last_message_preview.as_deref()),
+                    ),
+                    (
+                        "lastReplyPreview",
+                        opt_str(chat.last_reply_preview.as_deref()),
                     ),
                     ("lastMessageAt", opt_ms(chat.last_message_at)),
                     ("createdAt", json!(chat.created_at.timestamp_millis())),
