@@ -804,7 +804,7 @@ M.Row = ui.component(function(props: RowProps): Node
 						on_click = function()
 							files.reveal(first)
 						end,
-						locale.t("ds.links.reveal"),
+						locale.t("ds.links.reveal", { platform = locale.platform() }),
 					}),
 				}
 				else nil,

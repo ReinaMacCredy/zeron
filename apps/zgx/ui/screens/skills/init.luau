@@ -381,7 +381,7 @@ local function Dialog(e: store.Entry): Node
 					Menu.Row { id = "skill-menu-open", icon = "arrow-up-right", label = locale.s("skills.open"), on_click = function()
 						act("open", e)
 					end },
-					Menu.Row { id = "skill-menu-reveal", icon = "folder", label = locale.s("skills.reveal"), on_click = function()
+					Menu.Row { id = "skill-menu-reveal", icon = "folder", label = locale.s("skills.reveal", { platform = locale.platform() }), on_click = function()
 						act("reveal", e)
 					end },
 					Menu.Row { id = "skill-menu-copy", icon = "copy", label = locale.s("skills.copy"), on_click = function()

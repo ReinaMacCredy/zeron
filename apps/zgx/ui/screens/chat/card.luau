@@ -556,8 +556,8 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 				ui.row {
 					id = "chat-card-folder",
 					role = "button",
-					label = locale.t("chat.card.reveal"),
-					tooltip = Tooltip { locale.t("chat.card.reveal") },
+					label = locale.t("chat.card.reveal", { platform = locale.platform() }),
+					tooltip = Tooltip { locale.t("chat.card.reveal", { platform = locale.platform() }) },
 					focusable = true,
 					cursor = "pointer",
 					shrink = 0,
@@ -585,7 +585,7 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 				id = "chat-card-open-in",
 				icon = "lucide-box",
 				label = function(): string
-					return locale.s("chat.card.open_in", { app = locale.s("chat.card.finder") })
+					return locale.s("chat.card.open_in", { app = locale.s("chat.card.finder", { platform = locale.platform() }) })
 				end,
 				on_click = function()
 					local t = target()
