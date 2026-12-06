@@ -122,12 +122,12 @@ end
 export type Find = (key: string) -> any
 
 -- (`lead`: the found words' own style in a paragraph that goes on in `tail`, unfound.)
-local function found(props: { key: string, text: () -> string, find: Find?, lead: { [string]: any }?, tail: string?, [string]: any }): Node
+local function found(props: { key: string, text: () -> string, find: Find?, lead: { [string]: any }?, tail: string?, head: (() -> { Node })?, [string]: any }): Node
 	local f = if props.find then props.find(props.key) else nil
 	local ref = ui.ref()
 	local style: { [string]: any } = {}
 	for k, v in props :: any do
-		if k ~= "key" and k ~= "text" and k ~= "find" and k ~= "lead" and k ~= "tail" then
+		if k ~= "key" and k ~= "text" and k ~= "find" and k ~= "lead" and k ~= "tail" and k ~= "head" then
 			style[k] = v
 		end
 	end
@@ -155,6 +155,9 @@ local function found(props: { key: string, text: () -> string, find: Find?, lead
 		local out: { [any]: any } = { ref = ref, literal = true }
 		for k, v in style do
 			out[k] = v
+		end
+		for _, span in if props.head then props.head() else {} do
+			table.insert(out, span)
 		end
 		local at = 1
 		local hits = MarkdownFind.occurrences(text, q)

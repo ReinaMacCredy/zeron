@@ -589,9 +589,9 @@ local function rise_once(id: string, created: number?): ((el: any) -> ())?
 	end
 end
 
-local function relay_line(m: Message): Node
-	local said = locale.s("ds.transcript.relay", { title = "\u{E000}", text = m.text or "" })
-	local before, after = string.match(said, "^(.-)\u{E000}(.*)$")
+local function relay_line(m: Message, find: Rows.Find?): Node
+	local said = locale.s("ds.transcript.relay", { title = "\u{E000}", text = "\u{E001}" })
+	local before, middle, after = string.match(said, "^(.-)\u{E000}(.-)\u{E001}(.*)$")
 	return ui.row {
 		class = "transcript-relay",
 		w_full = true,
@@ -601,10 +601,20 @@ local function relay_line(m: Message): Node
 		color = "$text.secondary",
 		on_mount = rise_once(m.id, m.created),
 		ui.div { shrink = 0, mt = ui.raw(2, "the mockup's .fwd-row icon offset"), aria_hidden = true, Icon { name = "lucide-corner-down-right", size = 12 } },
-		ui.rich {
-			ui.span { before or said, literal = true },
-			ui.span { if before then m.title or "" else "", literal = true, color = "$text.primary" },
-			ui.span { after or "", literal = true },
+		Rows.Found {
+			key = `{m.id}:row:0`,
+			text = function(): string
+				return m.text or ""
+			end,
+			find = find,
+			head = function(): { Node }
+				return {
+					ui.span { before or "", literal = true },
+					ui.span { if before then m.title or "" else "", literal = true, color = "$text.primary" },
+					ui.span { middle or "", literal = true },
+				}
+			end,
+			tail = after,
 			min_w = 0,
 			shrink = 1,
 		},
@@ -4135,7 +4145,7 @@ local function Transcript(props: Props): Node
 						on_enable = props.on_computer_enable,
 					}
 					elseif m.role == "system" and m.line == "review" then (if props.review_block then props.review_block(m) else ui.div {})
-					elseif m.role == "system" and m.line == "relay" then relay_line(m)
+					elseif m.role == "system" and m.line == "relay" then relay_line(m, find_for)
 					elseif m.role == "system" then line_row(m.hint, function(): any
 						return state:get()
 					end, `{m.id}:row`, find_for)

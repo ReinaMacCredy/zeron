@@ -444,7 +444,7 @@ ui.command { id = "lead_busy", title = "The lead's turn runs", run = function()
 end }
 ui.command { id = "relay_queued", title = "The first message waits in the lead's queue", run = function()
 	local s = table.clone(store.session:peek() :: any)
-	s.queue = { { id = "r1", text = "Use the Latin names" } }
+	s.queue = { { id = "r1", text = "Use the Latin names", relay = true } }
 	store.session:set(s)
 end }
 local relayed = 0
@@ -470,6 +470,12 @@ ui.command { id = "relay_reworded", title = "The lead passed the second message 
 end }
 ui.command { id = "relay_missed", title = "The lead's turn ended without passing the third on", run = function()
 	agent_says({ id = "relay-r3", role = "user", text = "Sort them too", relay = "not_sent" })
+end }
+ui.command { id = "side_find", title = "Find in the side chat", run = function()
+	local slot = SLOTS["side-a"]
+	if slot then
+		require("@app/screens/chat/lane_tab").open_find({ id = slot })
+	end
 end }
 ui.command { id = "side_relay", title = "The side chat's transcript holds a relay", run = function()
 	local slot = SLOTS["side-a"]

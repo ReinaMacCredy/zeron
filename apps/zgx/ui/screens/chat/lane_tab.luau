@@ -1405,6 +1405,8 @@ end
 local relays = ui.state("chat_lane_agent_relays", {} :: { [string]: { any } })
 -- ui.state outlives a reload, and nothing is on its way after one.
 relays:set({})
+local drafts = ui.state("chat_lane_agent_drafts", {} :: { [string]: string })
+drafts:set({})
 
 local function relays_of(chat: string): { any }
 	return relays:get()[chat] or {}
@@ -1485,7 +1487,13 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 	local tab, view = props.tab, props.view
 	local chat, data = tab.chat, tab.data or {}
 	local slot = tab.id
-	local draft = ui.use_state("")
+	local draft = ui.use_state(drafts:peek()[chat] or "")
+	ui.effect(function()
+		local d = draft:get()
+		local all = table.clone(drafts:peek())
+		all[chat] = if d == "" then nil else d
+		drafts:set(all)
+	end)
 	local function parent_session(): any
 		local s = store.session:get()
 		return if s and s.id == data.parent then s else nil
@@ -1566,13 +1574,27 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 							x.settled = true
 							return x
 						end)
-						if row.relay == "not_sent" and trimmed(draft:peek()) == "" then
+						if row.relay == "not_sent" and shape() == "box" and trimmed(draft:peek()) == "" then
 							draft:set(r.text)
 						end
 					end)
 				end
 			end
 		end
+	end)
+	ui.effect(function()
+		local text = draft:peek()
+		if shape() ~= "finished" or trimmed(text) == "" then
+			return
+		end
+		ui.after(0, function()
+			local all = table.clone(relays:peek())
+			local kept = table.clone(all[chat] or {})
+			table.insert(kept, { id = `relay-local-{ui.now()}`, text = text, failed = true })
+			all[chat] = kept
+			relays:set(all)
+			draft:set("")
+		end)
 	end)
 	local pending = ui.computed(function(): { any }
 		local out = {}
@@ -1635,7 +1657,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 			ds.Icon { name = "arrow-up", size = 13 },
 		}
 	end
-	return ui.presence(shape, function(k: string): Node
+	local foot = ui.presence(shape, function(k: string): Node
 		if k == "finished" then
 			return ui.column {
 				class = "agent-finished",
@@ -1664,7 +1686,6 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 			px = ui.raw(10, "the mockup's .pf inset"),
 			pb = ui.raw(10, "the mockup's .pf inset"),
 			gap = "$space.2",
-			ui.each(pending, bubble),
 			ds.TextField {
 				value = draft,
 				placeholder = locale.t("chat.lane_tab.agent_message.placeholder"),
@@ -1686,6 +1707,21 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 			},
 		}
 	end, { w_full = true, shrink = 0 })
+	return ui.column {
+		w_full = true,
+		shrink = 0,
+		ui.show(function(): boolean
+			return #pending:get() > 0
+		end, ui.column {
+			class = "agent-relay-pending-list",
+			w_full = true,
+			px = ui.raw(10, "the mockup's .pf inset"),
+			pb = "$space.2",
+			gap = "$space.2",
+			ui.each(pending, bubble),
+		}),
+		foot,
+	}
 end)
 
 M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
