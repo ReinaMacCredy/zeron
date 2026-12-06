@@ -4692,6 +4692,7 @@
       "asking": "Asking",
       "plan": "Plan ready · {n, plural, one {# step} other {# steps}}",
       "failed": "Failed",
+      "goal_paused": "Goal paused · 9 checks",
       "done": "Done",
       "agents": "{n, plural, one {# agent} other {# agents}}",
       "shells": "Background shells",

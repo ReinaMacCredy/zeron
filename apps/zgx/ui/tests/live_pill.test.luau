@@ -19,6 +19,9 @@ local ASK = {
 }
 local PLAN = { key = "plans:r2", chat = "plans", request = "r2", kind = "plan", ask = { kind = "approval", approval = { title = "Approve?" } }, steps = { "One", "Two" } }
 
+local CAPPED = { condition = "Every cart test passes", turns = 9, last_reason = "Two reload tests still time out.", paused = "cap" }
+local STOPPED = { condition = "Every cart test passes", turns = 2, last_reason = "Two reload tests still time out.", paused = "stopped" }
+
 local function open(chats: { any }, waiting: { any }?): any
 	local app = mount("live_pill_fixture.luau")
 	app:resize(900, 700)
@@ -38,17 +41,19 @@ test("nothing working or waiting shows no pill; working shows its count", functi
 end)
 
 test("what needs you counts first and wears its marks in front, three at most", function()
-	local app = open({ chat("w1", "working"), chat("asks", "input"), chat("plans", "input"), chat("broke", "failed"), chat("w2", "working") }, { ASK, PLAN })
-	expect(app:has('#live-pill-count >> "3"')).to_be(true)
-	expect(app:has('role:button "3 need you · 2 working"')).to_be(true)
+	local app = open({ chat("w1", "working"), chat("asks", "input"), chat("plans", "input"), chat("broke", "failed"), chat("w2", "working"), chat("capped", "done", { goal = CAPPED }), chat("stopped", "done", { goal = STOPPED }) }, { ASK, PLAN })
+	expect(app:has('#live-pill-count >> "4"')).to_be(true)
+	expect(app:has('role:button "4 need you · 2 working"')).to_be(true)
 	expect(app:has("#live-mark-3")).to_be(true)
 	expect(app:has("#live-mark-4")).to_be(false)
 end)
 
 test("the tray answers in place, approves a plan, and dismisses or retries a failed run", function()
-	local app = open({ chat("asks", "input"), chat("plans", "input"), chat("broke", "failed"), chat("w1", "working") }, { ASK, PLAN })
+	local app = open({ chat("asks", "input"), chat("plans", "input"), chat("broke", "failed"), chat("w1", "working"), chat("capped", "done", { goal = CAPPED }) }, { ASK, PLAN })
 	app:click("#live-pill")
 	app:frames(10)
+	expect(app:tree("#live-row-capped")).to_contain("Goal paused · 9 checks")
+	expect(app:has("#live-retry-capped")).to_be(false)
 	expect(app:has('"Needs you"')).to_be(true)
 	expect(app:has('"3.1 or 3.0?"')).to_be(true)
 	expect(app:has("#live-options-asks")).to_be(false)
@@ -59,7 +64,9 @@ test("the tray answers in place, approves a plan, and dismisses or retries a fai
 	app:click("#live-approve-plans")
 	app:click("#live-dismiss-broke")
 	app:click("#live-retry-broke")
+	app:click("#live-dismiss-capped")
 	app:frames(5)
+	expect(app:state("calls")).to_contain("seen:capped")
 	expect(app:state("calls")).to_contain("answer:asks:r1:answer:3.0")
 	expect(app:state("calls")).to_contain("answer:plans:r2:once:")
 	expect(app:state("calls")).to_contain("seen:broke")

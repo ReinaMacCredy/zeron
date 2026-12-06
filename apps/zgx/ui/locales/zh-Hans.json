@@ -4692,6 +4692,7 @@
       "asking": "正在提问",
       "plan": "计划就绪 · {n} 步",
       "failed": "失败",
+      "goal_paused": "目标已暂停 · 9 次检查",
       "done": "完成",
       "agents": "{n} 个智能体",
       "shells": "后台 shell",

@@ -665,7 +665,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 		end
 		local group = (c.project and by[c.project]) or loose
 		-- (Waiting on you beats working: an approval, then a question.)
-		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status
+		local status = ASKED[asked[c.id] or ""] or asked_under(c, asked) or (if c.status == "done" and c.goal and c.goal.paused == "cap" then "input" else c.status)
 		-- (The Activity view's: woken from sleep and not looked at since, the
 		-- alarm, unless it's asking for you or under way. Which shelf it's
 		-- on, and its place; asleep, its corner says when it wakes. Off, none

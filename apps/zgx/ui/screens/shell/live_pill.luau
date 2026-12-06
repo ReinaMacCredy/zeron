@@ -73,6 +73,8 @@ local board = ui.computed(function(): any
 			table.insert(out.needs, { id = c.id, kind = w.kind, chat = c, item = w })
 		elseif c.status == "input" then
 			table.insert(out.needs, { id = c.id, kind = "ask", chat = c })
+		elseif c.status == "done" and c.goal and c.goal.paused == "cap" then
+			table.insert(out.needs, { id = c.id, kind = "goal", chat = c })
 		elseif c.status == "failed" then
 			table.insert(out.needs, { id = c.id, kind = "failed", chat = c })
 		elseif under_way(c.status) then
@@ -274,6 +276,8 @@ local function line_of(r: any): (string, string)
 	elseif r.kind == "failed" then
 		local u = usage:get()[c.id]
 		return (u and u.error) or locale.s("shell.live.failed"), tone_of("failed")
+	elseif r.kind == "goal" then
+		return locale.s("shell.live.goal_paused"), tone_of("goal")
 	elseif r.kind == "done" then
 		return if c.preview and c.preview ~= "" then c.preview else locale.s("shell.live.done"), "$text.secondary"
 	end
@@ -362,9 +366,9 @@ local function tile(r: any): Node
 	}
 end
 
-local function open_thread(id: string, close: () -> ())
+local function open_thread(r: any, close: () -> ())
 	close()
-	route.open_session(id)
+	route.open_session(r.id)
 end
 
 local function right_of(r: any, clock: State<number>, expanded: any, close: () -> ()): Node
@@ -407,7 +411,7 @@ local function right_of(r: any, clock: State<number>, expanded: any, close: () -
 	local row: { any } = { shrink = 0, gap = "$space.1", items = "center" }
 	if r.kind == "ask" then
 		table.insert(row, action(`live-open-{r.id}`, locale.s("shell.live.open"), if answerable(r) then "quiet" else "primary", function()
-			open_thread(r.id, close)
+			open_thread(r, close)
 		end))
 		if answerable(r) then
 			table.insert(row, action(`live-answer-{r.id}`, locale.s("shell.live.answer"), "primary", function()
@@ -416,10 +420,17 @@ local function right_of(r: any, clock: State<number>, expanded: any, close: () -
 		end
 	elseif r.kind == "plan" or r.kind == "plan_approval" then
 		table.insert(row, action(`live-view-{r.id}`, locale.s("shell.live.view"), "quiet", function()
-			open_thread(r.id, close)
+			open_thread(r, close)
 		end))
 		table.insert(row, action(`live-approve-{r.id}`, locale.s("shell.live.approve"), "primary", function()
 			answer(r, { decision = "once" })
+		end))
+	elseif r.kind == "goal" then
+		table.insert(row, action(`live-dismiss-{r.id}`, locale.s("shell.live.dismiss"), "quiet", function()
+			sessions.seen(r.id)
+		end))
+		table.insert(row, action(`live-open-{r.id}`, locale.s("shell.live.open"), "primary", function()
+			open_thread(r, close)
 		end))
 	else
 		table.insert(row, action(`live-dismiss-{r.id}`, locale.s("shell.live.dismiss"), "quiet", function()
@@ -475,7 +486,7 @@ local function row(r: any, clock: State<number>, here: string?, expanded: any, c
 		items = "center",
 		cursor = "pointer",
 		on_click = function()
-			open_thread(r.id, close)
+			open_thread(r, close)
 		end,
 		tile(r),
 		ui.column {
