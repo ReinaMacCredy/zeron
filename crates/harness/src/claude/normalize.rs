@@ -914,6 +914,7 @@ pub(crate) struct Normalizer {
     pub session_id: Option<String>,
     rejected_windows: std::collections::BTreeMap<String, Option<i64>>,
     rate_limited: bool,
+    goal_break: bool,
     /// The main channel's assistant-level error, held until the `result`
     /// frame: when that carries the CLI's `API Error:` text it supersedes the
     /// code mapping, otherwise the mapping surfaces then. Every observed
@@ -953,6 +954,7 @@ impl Normalizer {
             session_id: None,
             rejected_windows: std::collections::BTreeMap::new(),
             rate_limited: false,
+            goal_break: false,
             pending_error: None,
             turn_error_shown: false,
             retry_noticed: false,
@@ -1703,6 +1705,9 @@ impl Normalizer {
                     };
                 }
                 match f.event.delta.kind.as_str() {
+                    "text_delta" if std::mem::take(&mut self.goal_break) => vec![AgentEvent::TextDelta {
+                        text: format!("\n\n{}", f.event.delta.text),
+                    }],
                     "text_delta" => vec![AgentEvent::TextDelta {
                         text: f.event.delta.text,
                     }],
@@ -2003,6 +2008,7 @@ impl Normalizer {
                         entry_id: None,
                     });
                 let goal = goal_check(&f).map(|reading| AgentEvent::Goal { reading });
+                self.goal_break |= goal.is_some();
                 anchor
                     .into_iter()
                     .chain(tool_results)
@@ -2040,6 +2046,7 @@ impl Normalizer {
             }
 
             Frame::Result(f) => {
+                self.goal_break = false;
                 let held = self
                     .pending_error
                     .take()
