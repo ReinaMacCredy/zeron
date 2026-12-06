@@ -48,6 +48,13 @@ description = "Press Cmd+Shift+J, or Ctrl+Shift+J on Windows and Linux, to open 
 details = "The command is Next session that needs you, in the Go menu and in the Go group of Settings > General > Shortcuts, where you can change its keys. A walk keeps the order it began on: it skips a chat you answered since, and reaches one that started waiting since at the end. A plan waiting for your OK opens in the Waiting card. A chat whose goal paused after 9 checks reads Goal paused in the sidebar and has a Goal paused · 9 checks row in the tray until you open it or press Dismiss; landing on it opens the Goal card, or flashes the Goal section when the Workspace card is open. With the tray open, the keys close it and take one step, and in a split view the walk starts from the focused pane."
 visual = "jump-needs-you"
 
+[[entry.features]]
+id = "agent-message"
+title = "Send a message to a Claude Code subagent while it runs"
+description = "In a Claude Code chat, open the tab of a subagent that was started in the background: click its chip in the conversation or its row in the Agents pill. While it runs, the tab has a Message this agent box under the transcript. Type and press Enter. The chat's agent passes your words on to the subagent word for word, and the tab reads Sent through the lead once it has. The subagent reads them at its next step."
+details = "Each message costs one turn of the chat's agent, the lead. While the lead is in the middle of a turn, the message waits in its queue and the tab reads Waiting for the lead to finish its step; you can remove it from the queue, but not edit it. In the lead's conversation the message is one line, You to, the subagent's title and your words. Not sent means the lead's turn ended without passing it on, or you removed it; your words go back into the box. After you stop the lead with other messages held in its queue, send or remove those first. A finished subagent's tab reads This agent has finished. Message the lead to change what it did. Subagents that hold the lead's turn, subagents of other agents and subagents that were already running when you updated have no box."
+visual = "agent-message"
+
 [[entry.improvements]]
 text = "Fixed: /config picked from the / menu was sent to Claude Code instead of opening its settings. It opens the settings panel now, from a side chat's composer too, and a command picked from the menu no longer carries the note about open pages."
 

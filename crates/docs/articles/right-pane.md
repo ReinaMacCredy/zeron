@@ -99,7 +99,7 @@ Right-click for **Add to chat**, **Copy path**, **Rename…**, and **Delete…**
 
 Under the tree, two sections list what this chat has started:
 
-- **Subagents**: the agent's built-in subagents, running ones first. Finished ones fold under **Finished**. Click a row to read its transcript in the right pane.
+- **Subagents**: the agent's built-in subagents, running ones first. Finished ones fold under **Finished**. Click a row to read its transcript in the right pane. A running Claude Code subagent that was started in the background also takes a message there: see [Delegation and subagents](zeron://docs/delegation).
 - **Chats**: side chats, forks, and delegated children of this chat, newest activity first. Click a row to open it in the right pane, double-click to rename it, or right-click for its menu.
 
 Hover the **Chats** header for **New side chat** (an empty chat that starts fresh beside this one) and **Fork this chat** (a copy of this conversation that carries on by itself). Both open as tabs in this pane. See [Side chat](zeron://docs/side-chat). Each section shows 10 rows, then **Show N more**.

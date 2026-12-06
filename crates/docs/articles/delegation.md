@@ -56,7 +56,7 @@ Messages a delegated thread sends back while it works are grouped: consecutive m
 
 Click the chip to open the child chat as a tab in the right pane, with an **Agent** badge; clicking the chip again, or the child's row in the **Live state** column, brings back the same tab. The chip of a child that is open in the pane has an accent border. The tab has its own composer, so you can talk to the child directly. A line above that composer reads **Subagent of** the parent chat, with **Open parent** to jump back. A delegated chat has no sidebar row while its parent chat has one; find it in the parent's **Live state** column.
 
-Built-in subagents of agents such as Claude Code get a chip too; it opens a read-only transcript tab in the right pane.
+Built-in subagents of agents such as Claude Code get a chip too; it opens the subagent's transcript as a tab in the right pane. The tab is for reading, except that a Claude Code subagent started in the background takes messages while it runs: see **Message a running subagent** below.
 
 ## When a child asks
 
@@ -69,6 +69,19 @@ The question waits for you as well, so you can answer it yourself. If you answer
 ## When you write to a child
 
 You can talk to a child yourself in its tab. When you send a message to a delegated task that is still running, its parent's agent gets a note that names the child and quotes what you wrote, so it knows the child's plan may have changed. A step of a plan is a delegated task too (see [Mission](zeron://docs/mission)), so its lead gets the same note. The note is only news: it does not change the child's result, and the parent's agent does not need to answer it. A thread another chat merely opened with `create_thread` sends no note.
+
+## Message a running subagent
+
+While a Claude Code subagent that was started in the background is running, its tab has a **Message this agent** box under the transcript. Type and press Enter, or click the send button. Zeron asks the chat's agent, the lead, to pass your words on to the subagent word for word, and the subagent reads them at its next step. The line under the box says what it costs: **Goes through the lead: one lead turn per message.**
+
+- Your words show in the subagent's tab at once, with **Sending through the lead**. When the lead has passed them on, the caption reads **Sent through the lead · arrives at its next step**, and then **Sent through the lead** once the subagent has gone on.
+- While the lead is in the middle of a turn, the message waits in the lead's queue and the tab reads **Waiting for the lead to finish its step**. In the queue the row shows your words; you can remove it there, but not edit it.
+- In the lead's conversation the message is one line: **You to**, the subagent's title, and your words. What the lead says about it follows as usual.
+- **Not sent** means the lead's turn ended without passing the message on, or you removed it from the queue. Your words go back into the box so you can send them again.
+- After you stop the lead, a message to the subagent still goes when the lead's queue is empty. With other messages held in that queue it reads **Not sent**: send or remove those first.
+- When the subagent finishes, the box gives way to **This agent has finished. Message the lead to change what it did.** Words left in the box show above that line as **Not sent**.
+
+There is no box for a subagent that holds the lead's turn (one not started in the background), for subagents of other agents, for subagents that were already running when you updated Zeron, or in a chat you continued on another device.
 
 ## Check on or stop a task
 
