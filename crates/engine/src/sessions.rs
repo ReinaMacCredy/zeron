@@ -1012,6 +1012,7 @@ struct Inner {
     /// harness may still be compacting behind the timeout.
     compaction_timed_out: Mutex<std::collections::HashSet<String>>,
     agent_compacts: Mutex<HashMap<String, AgentCompact>>,
+    armed_moves: Mutex<HashMap<String, String>>,
     mission_turns: Mutex<HashMap<String, String>>,
     /// Skips one reminder so a summary still over the floor cannot re-compact on its own continuation.
     agent_compacted: Mutex<std::collections::HashSet<String>>,
@@ -1567,6 +1568,7 @@ impl SessionsEngine {
                 compacting: Mutex::new(std::collections::HashSet::new()),
                 compaction_timed_out: Mutex::new(std::collections::HashSet::new()),
                 agent_compacts: Mutex::new(agent_compacts),
+                armed_moves: Mutex::new(HashMap::new()),
                 mission_turns: Mutex::new(mission_turns),
                 agent_compacted: Mutex::new(std::collections::HashSet::new()),
                 compact_owed: Mutex::new(HashMap::new()),
@@ -4046,6 +4048,29 @@ impl SessionsEngine {
     pub(crate) fn cancel_agent_compact(&self, chat_id: &str) {
         self.inner
             .cancel_agent_compact(chat_id, "this turn was stopped");
+    }
+
+    pub(crate) fn arm_move(&self, chat_id: &str) -> String {
+        let token = new_id();
+        lock(&self.inner.armed_moves).insert(chat_id.to_string(), token.clone());
+        token
+    }
+
+    pub(crate) fn move_armed(&self, chat_id: &str, token: &str) -> bool {
+        lock(&self.inner.armed_moves).get(chat_id).map(String::as_str) == Some(token)
+    }
+
+    pub(crate) fn take_armed_move(&self, chat_id: &str, token: &str) -> bool {
+        let mut armed = lock(&self.inner.armed_moves);
+        let current = armed.get(chat_id).map(String::as_str) == Some(token);
+        if current {
+            armed.remove(chat_id);
+        }
+        current
+    }
+
+    pub(crate) fn disarm_move(&self, chat_id: &str) -> bool {
+        lock(&self.inner.armed_moves).remove(chat_id).is_some()
     }
 
     pub(crate) fn agent_compact_waiting(&self, chat_id: &str) -> bool {

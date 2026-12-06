@@ -89,6 +89,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::LIST_TERMINALS | methods::OPEN_TERMINAL | methods::READ_TERMINAL | methods::SEND_TERMINAL_INPUT => "terminal",
         methods::LIST_PROJECT_ACTIONS | methods::UPSERT_PROJECT_ACTION | methods::DELETE_PROJECT_ACTION => "project_actions",
         methods::REQUEST_COMPACT => "compact",
+        methods::REQUEST_MOVE_CHAT => "move_thread",
         methods::HTML_PREVIEW => "html_preview",
         methods::PUBLISH_HTML_RENDER | methods::READ_WORKSPACE_PAGE => "html_render",
         methods::PUBLISH_VISUAL => "show_visual",

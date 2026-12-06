@@ -157,6 +157,7 @@ pub mod methods {
     pub const CONTINUE_IN_NEW_THREAD: &str = "ContinueInNewThread";
     pub const MOVE_CHAT_TARGETS: &str = "MoveChatTargets";
     pub const MOVE_CHAT: &str = "MoveChat";
+    pub const REQUEST_MOVE_CHAT: &str = "RequestMoveChat";
     pub const ADOPT_MOVED_CHAT: &str = "AdoptMovedChat";
     pub const READ_MOVE_BUNDLE: &str = "ReadMoveBundle";
     // Thread tools (peer chats, d25). IPC-only; the caller identity comes from
@@ -1300,6 +1301,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::READ_WORKSPACE_PAGE
             | methods::REPORT_PROGRESS
             | methods::REQUEST_COMPACT
+            | methods::REQUEST_MOVE_CHAT
             | methods::REQUEST_SECRET
             | methods::RESOLVE_REVIEW_FINDINGS
             | methods::SEARCH_THREADS

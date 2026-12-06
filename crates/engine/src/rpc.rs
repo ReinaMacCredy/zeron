@@ -6126,6 +6126,7 @@ impl EngineRpc {
             }
             methods::MOVE_CHAT_TARGETS => self.move_chat_targets(params),
             methods::MOVE_CHAT => self.move_chat(params).await,
+            methods::REQUEST_MOVE_CHAT => self.request_move_chat(params).await,
             methods::ADOPT_MOVED_CHAT => self.adopt_moved_chat(params).await,
             methods::READ_MOVE_BUNDLE => self.read_move_bundle(params).await,
             methods::CREATE_THREAD => {

@@ -533,6 +533,17 @@ fn thread_tool_list() -> Value {
             }
         },
         {
+            "name": "move_thread",
+            "description": "Ask the person to continue THIS chat on another of their devices, with its conversation, branch and uncommitted changes. Call it when they ask to move the work elsewhere, instead of asking in chat. They pick the device in a card and nothing moves unless they accept; the move runs once your turn ends, so after `accepted: true` end your turn. Put the work that remains in `continuation`: the agent on the other device starts from it. Stopping the turn, or a message from the person before it ends, cancels the move. Refused while sub-agents or background tasks run, and when no other device has this repository as a project.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "continuation": { "type": "string", "maxLength": 4000, "description": "What is left to do, written for the agent that carries on there." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "request_secret",
             "description": "Ask the user to enter a secret in a private card and wait. You never see the value. Returns a private file path to read inside a shell command, e.g. TOKEN=\"$(cat <file>)\". Asked how to provide a secret: call this now, do not explain instead.",
             "inputSchema": {
@@ -1110,6 +1121,7 @@ impl ThreadTools {
             "respond_to_input" => self.respond_to_input(args).await,
             "takeover" => self.takeover(args).await,
             "ask_user" => self.ask_user(args).await,
+            "move_thread" => self.move_thread(args).await,
             "request_secret" => self.request_secret(args).await,
             "terminal" => self.terminal(args).await,
             "project_actions" => self.project_actions(args).await,
@@ -3153,6 +3165,29 @@ impl ThreadTools {
             )
             .await?;
         Ok(asked(&reply, &questions))
+    }
+
+    pub async fn move_thread(&self, args: &Value) -> Result<Value, String> {
+        let secret = self
+            .run_secret
+            .as_deref()
+            .ok_or("move_thread needs a live Zeron run")?;
+        let mut reply = self
+            .call_engine(
+                methods::REQUEST_MOVE_CHAT,
+                json!({
+                    "chatId": self.chat_id,
+                    "runSecret": secret,
+                    "continuation": args["continuation"].as_str(),
+                }),
+            )
+            .await?;
+        reply["message"] = json!(if reply["accepted"] == true {
+            "The person accepted. The move runs when this turn ends: end your turn now."
+        } else {
+            "The person kept this chat on this device: nothing moves."
+        });
+        Ok(reply)
     }
 
     async fn ask_for_thread(&self, secret: &str, origin: &Value) -> Result<Value, String> {
@@ -5316,7 +5351,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 59] = [
+    const THREAD_TOOLS: [&str; 60] = [
         "list_threads",
         "read_thread",
         "search_threads",
@@ -5329,6 +5364,7 @@ mod tests {
         "interrupt_thread",
         "respond_to_input",
         "ask_user",
+        "move_thread",
         "request_secret",
         "terminal",
         "project_actions",

@@ -5508,7 +5508,7 @@ impl DocHost {
             return Err(err);
         }
         if let Some(text) = continuation.map(str::trim).filter(|text| !text.is_empty())
-            && let Err(err) = self.queue_thread_message(chat_id, None, text).await
+            && let Err(err) = self.queue_auto_continue(chat_id, text, None, || true).await
         {
             tracing::warn!(chat = %chat_id, error = %err, "moved chat's continuation failed to queue");
         }
@@ -6340,6 +6340,16 @@ impl DocHost {
         handle.queue_paused.store(true, Ordering::Release);
         self.cancel_held_sends(handle);
         sessions.cancel_agent_compact(&handle.chat_id);
+        if sessions.disarm_move(&handle.chat_id)
+            && let Err(err) = handle.write_system_note(
+                &new_id(),
+                zeron_proto::handoff::MOVE_STOPPED,
+                None,
+                now_ms(),
+            )
+        {
+            tracing::warn!(chat = %handle.chat_id, error = %err, "move stopped note failed");
+        }
         let stopped = if teardown {
             sessions.interrupt(&handle.chat_id).await
         } else {
