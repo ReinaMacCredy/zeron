@@ -1831,6 +1831,7 @@ impl SessionsEngine {
             let mut thread = zeron_mcp::ThreadTools::new(client, chat.clone())
                 .with_delegation(origin.delegation)
                 .with_waits_on_background(origin.waits_on_background)
+                .with_cwd(origin.cwd.clone())
                 .with_run_secret_source(Arc::new(move || {
                     let inner = secret_of.upgrade()?;
                     lock(&inner.runs)

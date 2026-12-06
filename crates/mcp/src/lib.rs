@@ -209,6 +209,7 @@ pub struct ThreadTools {
     bot_switches: tokio::sync::OnceCell<(bool, bool)>,
     reports: tokio::sync::OnceCell<bool>,
     delegation: Delegation,
+    cwd: Option<String>,
 }
 
 struct ComputerCallGuard<'a> {
@@ -964,8 +965,6 @@ impl ThreadTools {
         Self {
             client: std::sync::Arc::new(client),
             chat_id: chat_id.into(),
-            // The secret reaches this process in its env, not its argv; Claude's inline
-            // `--mcp-config` does put it on the claude argv (SPEC d43: identity, not a sandbox).
             run_secret: std::env::var(zeron_rpc::COMPUTER_RUN_SECRET_ENV)
                 .ok()
                 .filter(|secret| !secret.is_empty()),
@@ -981,6 +980,21 @@ impl ThreadTools {
             bot_switches: tokio::sync::OnceCell::new(),
             reports: tokio::sync::OnceCell::new(),
             delegation: Delegation::from_env(),
+            cwd: None,
+        }
+    }
+
+    pub fn with_cwd(mut self, cwd: Option<String>) -> Self {
+        self.cwd = cwd.filter(|cwd| !cwd.is_empty());
+        self
+    }
+
+    fn agent_path(&self, path: &str) -> String {
+        match &self.cwd {
+            Some(cwd) if std::path::Path::new(path).is_relative() => {
+                std::path::Path::new(cwd).join(path).to_string_lossy().into_owned()
+            }
+            _ => path.to_owned(),
         }
     }
 
@@ -2632,6 +2646,9 @@ impl ThreadTools {
         timeout: Duration,
     ) -> Result<Value, String> {
         let mut result = started.result;
+        if let Some(child) = result["chatId"].as_str() {
+            result["link"] = json!(chat_mention_link(child, result["title"].as_str().unwrap_or_default()));
+        }
         if !wait {
             result["note"] = json!(BACKGROUND_NOTE);
             return Ok(result);
@@ -3233,6 +3250,10 @@ impl ThreadTools {
             raw => serde_json::from_value(raw.clone())
                 .map_err(|_| "assets must map names to file paths")?,
         };
+        let assets = assets
+            .into_iter()
+            .map(|(name, path)| (name, self.agent_path(&path)))
+            .collect();
         let assets = visual::read_assets(&assets).await?;
         let shown = self
             .call_engine(
@@ -3248,7 +3269,7 @@ impl ThreadTools {
 
     async fn show_image(&self, args: &Value) -> Result<Value, String> {
         let path = args["path"].as_str().ok_or("path must be a string")?;
-        let data = visual::read_image(path).await?;
+        let data = visual::read_image(&self.agent_path(path)).await?;
         let name = std::path::Path::new(path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
