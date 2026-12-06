@@ -5104,7 +5104,16 @@
         "sent": "Sent through the lead",
         "reworded": "Sent through the lead, reworded",
         "not_sent": "Not sent",
-        "finished": "This agent has finished. Message the lead to change what it did."
+        "finished": "This agent has finished. Message the lead to change what it did.",
+        "refused": {
+          "empty": "There was nothing to send.",
+          "moved": "This chat moved to another device.",
+          "no_agent": "The lead no longer has this agent.",
+          "finished": "This agent had already finished.",
+          "foreground": "This agent runs in the lead's turn, so it can't take a message.",
+          "unreachable": "The lead can't reach this agent right now.",
+          "paused": "The lead's queue is paused: send or remove its messages first."
+        }
       }
     },
     "lanes": {

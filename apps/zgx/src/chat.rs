@@ -4888,6 +4888,23 @@ async fn stop_waiting(id: String) -> Result<Value, Outcome> {
     Ok(Value::Bool(answer["stopped"].as_bool() == Some(true)))
 }
 
+fn relay_refusal(error: &str) -> Outcome {
+    use zeron_proto::capability_errors as refused;
+    let code = error.strip_prefix("capability error: ");
+    [
+        refused::AGENT_MESSAGE_EMPTY,
+        refused::AGENT_MESSAGE_MOVED,
+        refused::AGENT_MESSAGE_NO_AGENT,
+        refused::AGENT_MESSAGE_FINISHED,
+        refused::AGENT_MESSAGE_FOREGROUND,
+        refused::AGENT_MESSAGE_UNREACHABLE,
+        refused::AGENT_MESSAGE_PAUSED,
+    ]
+    .into_iter()
+    .find(|known| code == Some(*known))
+    .unwrap_or_else(|| engine::outcome(error))
+}
+
 async fn message_agent(args: Value) -> Result<Value, Outcome> {
     let field = |key: &str| args.field(key).map(text).unwrap_or_default();
     let (id, subagent, words) = (field("session"), field("subagent"), field("text"));
@@ -4902,7 +4919,7 @@ async fn message_agent(args: Value) -> Result<Value, Outcome> {
     let answer = engine::get()
         .call("MessageSubagent", params)
         .await
-        .map_err(|e| engine::outcome(&e))?;
+        .map_err(|e| relay_refusal(&e))?;
     let row = answer["id"].as_str().ok_or("failed")?;
     Ok(Value::from(zeron_proto::agent_messages::relay_entry_id(row).as_str()))
 }
@@ -6652,11 +6669,35 @@ fn relay_queued(q: &Json) -> Option<zeron_proto::agent_messages::Relayed<'_>> {
 
 fn without_relay_send(entry: &Json, agent: &str) -> Option<Json> {
     let parts = entry["parts"].as_array()?;
-    let send = parts.iter().position(|p| {
-        p["kind"].as_str() == Some("tool")
-            && p["call"]["name"].as_str() == Some("SendMessage")
-            && ["to", "recipient"].iter().any(|k| p["call"]["input"][*k].as_str() == Some(agent))
-    })?;
+    let sends = |p: &Json| {
+        p["kind"].as_str() == Some("tool") && p["call"]["name"].as_str() == Some("SendMessage")
+    };
+    let send = parts
+        .iter()
+        .position(|p| {
+            sends(p)
+                && ["to", "recipient"]
+                    .iter()
+                    .any(|k| p["call"]["input"][*k].as_str() == Some(agent))
+        })
+        // A doc written before the filter kept `to` holds no input for the send.
+        .or_else(|| {
+            parts
+                .iter()
+                .position(|p| sends(p) && p["call"]["input"].is_null())
+        });
+    let Some(send) = send else {
+        let loading = parts.iter().any(tool_search)
+            && parts
+                .iter()
+                .all(|p| p["kind"].as_str() != Some("tool") || tool_search(p));
+        if !loading {
+            return None;
+        }
+        let mut kept = entry.clone();
+        kept["parts"] = Json::Array(parts.iter().filter(|p| !tool_search(p)).cloned().collect());
+        return Some(kept);
+    };
     let other_tool = parts.iter().enumerate().any(|(at, p)| at != send && p["kind"].as_str() == Some("tool") && !tool_search(p));
     let rest: Vec<Json> = parts.iter().enumerate().filter(|(at, p)| *at != send && (other_tool || !tool_search(p))).map(|(_, p)| p.clone()).collect();
     let mut kept = entry.clone();
@@ -9934,7 +9975,7 @@ mod tests {
         peer["fromChatId"] = json!("c2");
         assert_ne!(text_of(&message(&peer, None).unwrap(), "line"), "relay");
         assert_eq!(relay_agent(&peer), None);
-        let sent = |id: &str, to: &str| {
+        let filtered = |id: &str, input: Json| {
             let mut parts = Vec::new();
             zeron_doc::fold_event_into_parts(
                 &mut parts,
@@ -9942,13 +9983,19 @@ mod tests {
                     id: id.into(),
                     call: zeron_proto::ToolCall::Unknown {
                         name: "SendMessage".into(),
-                        input: Some(json!({ "content": "Change of plan: reply with the word BETA instead …", "message": "Change of plan: reply with the word BETA instead of ALPHA.", "recipient": to, "recipient_kind": "agent", "summary": "Relay change: reply BETA instead of ALPHA", "to": to, "type": "message" })),
+                        input: Some(input),
                     },
                 },
             );
             let zeron_doc::MessagePart::Tool { call, .. } = &mut parts[0] else { unreachable!() };
             *call = zeron_doc::sanitize_tool_call(call);
             serde_json::to_value(&parts[0]).unwrap()
+        };
+        let sent = |id: &str, to: &str| {
+            filtered(
+                id,
+                json!({ "content": "Change of plan: reply with the word BETA instead …", "message": "Change of plan: reply with the word BETA instead of ALPHA.", "recipient": to, "recipient_kind": "agent", "summary": "Relay change: reply BETA instead of ALPHA", "to": to, "type": "message" }),
+            )
         };
         let send = |to: &str| sent(&format!("s-{to}"), to);
         let words = json!({ "kind": "text", "id": "w", "text": "Sent. It will switch to BETA." });
@@ -9962,6 +10009,31 @@ mod tests {
         assert_eq!(kept(vec![search.clone(), send("a1"), again.clone(), words.clone()]), Some(json!([search, again, words])));
         let read = json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
         assert_eq!(kept(vec![send("a1"), read.clone(), words.clone()]), Some(json!([read, words])));
+        let old = filtered(
+            "s-old",
+            json!({ "message": "Change of plan: reply with the word BETA instead of ALPHA.", "summary": "Relay change: reply BETA instead of ALPHA" }),
+        );
+        assert!(
+            old["call"].get("input").is_none(),
+            "what a doc kept before 093ffcef1: {old}"
+        );
+        assert_eq!(
+            kept(vec![
+                thought.clone(),
+                search.clone(),
+                old.clone(),
+                words.clone()
+            ]),
+            Some(json!([thought, words]))
+        );
+        assert_eq!(
+            kept(vec![send("a2"), old.clone(), words.clone()]),
+            Some(json!([send("a2"), words]))
+        );
+        assert_eq!(
+            kept(vec![old.clone(), send("a1"), words.clone()]),
+            Some(json!([old, words]))
+        );
         let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, cwd: None });
         assert!(built_relayed(&reply(vec![search.clone(), send("a1")]), "a1", &context, false).row.is_none());
         let folded = built_relayed(&reply(vec![thought.clone(), search.clone(), send("a1"), words.clone()]), "a1", &context, false).row.expect("her lead's words stay");
@@ -10003,6 +10075,13 @@ mod tests {
         };
         assert_eq!(tray(queued(None)), ("Use the Latin names".to_owned(), Some(Value::Bool(true))));
         assert_eq!(tray(queued(Some("c2"))).1, None);
+        let paused = zeron_rpc::RpcError::Capability(
+            zeron_proto::capability_errors::AGENT_MESSAGE_PAUSED.into(),
+        );
+        assert_eq!(relay_refusal(&paused.to_string()), "agent_message.paused");
+        let older_host = zeron_rpc::RpcError::UnknownMethod("MessageSubagent".into());
+        assert_eq!(relay_refusal(&older_host.to_string()), "failed");
+        assert_eq!(relay_refusal("offline"), "offline");
     }
 
     #[test]
@@ -12886,9 +12965,91 @@ mod tests {
         *view.open.borrow_mut() = Some(Open { id: "lead".into(), ..Open::default() });
         view.heard_frame(json!({ "reset": [relay.clone(), reply("streaming", vec![thought.clone()])] }));
         view.publish_messages();
-        view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("complete", vec![thought, send, words])] }));
+        view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("complete", vec![thought.clone(), send.clone(), words.clone()])] }));
         view.publish_messages();
         assert_eq!(tools(&view), Some(vec!["thought".to_owned()]), "two frames");
+        let mut parts = Vec::new();
+        zeron_doc::fold_event_into_parts(
+            &mut parts,
+            &zeron_proto::AgentEvent::ToolCall {
+                id: "ts".into(),
+                call: zeron_proto::ToolCall::Unknown {
+                    name: "ToolSearch".into(),
+                    input: Some(json!({ "query": "select:SendMessage" })),
+                },
+            },
+        );
+        let zeron_doc::MessagePart::Tool { call, .. } = &mut parts[0] else {
+            unreachable!()
+        };
+        *call = zeron_doc::sanitize_tool_call(call);
+        let search = serde_json::to_value(&parts[0]).unwrap();
+        let upsert = |parts: Vec<serde_json::Value>| {
+            view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("streaming", parts)] }));
+            view.publish_messages();
+            tools(&view)
+        };
+        *view.open.borrow_mut() = Some(Open {
+            id: "lead".into(),
+            ..Open::default()
+        });
+        view.heard_frame(
+            json!({ "reset": [relay.clone(), reply("streaming", vec![thought.clone()])] }),
+        );
+        view.publish_messages();
+        assert_eq!(tools(&view), Some(vec!["thought".to_owned()]), "thinking");
+        assert_eq!(
+            upsert(vec![thought.clone(), search.clone()]),
+            Some(vec!["thought".to_owned()]),
+            "the search that loads SendMessage"
+        );
+        let Value::List(rows) = view.messages.get() else {
+            panic!("no list")
+        };
+        let row = rows
+            .iter()
+            .find(|r| r.field("id") == Some(&Value::from("r1")))
+            .unwrap();
+        let summaries: Vec<String> = row
+            .field("blocks")
+            .map(Value::list)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|b| b.field("summary"))
+            .map(crate::auth::text)
+            .collect();
+        assert_eq!(summaries, ["Thought process"], "no \"called 1 tool\"");
+        assert_eq!(
+            upsert(vec![
+                thought.clone(),
+                search.clone(),
+                send.clone(),
+                words.clone()
+            ]),
+            Some(vec!["thought".to_owned()]),
+            "the send"
+        );
+        let reset = |parts: Vec<serde_json::Value>| {
+            *view.open.borrow_mut() = Some(Open {
+                id: "lead".into(),
+                ..Open::default()
+            });
+            view.heard_frame(json!({ "reset": [relay.clone(), reply("streaming", parts)] }));
+            view.publish_messages();
+            tools(&view)
+        };
+        assert_eq!(
+            reset(vec![search.clone()]),
+            None,
+            "a search alone has no row"
+        );
+        let read =
+            json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
+        assert_eq!(
+            reset(vec![thought, search, read]),
+            Some(vec!["thought".to_owned(), "read".to_owned()]),
+            "a search beside another tool is a row's as ever"
+        );
     }
 
     /// The app's entry sums are the engine's (`zeron_doc::entry_sum`): a

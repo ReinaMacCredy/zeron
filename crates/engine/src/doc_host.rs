@@ -4221,12 +4221,13 @@ impl DocHost {
         title: &str,
         text: &str,
     ) -> Result<String, EngineError> {
+        use zeron_proto::capability_errors as refused;
         let text = text.trim();
         if text.is_empty() {
-            return Err(EngineError::Other("nothing to send".into()));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_EMPTY));
         }
-        if let Some(why) = self.moved_away(chat_id) {
-            return Err(EngineError::Other(why));
+        if self.moved_away(chat_id).is_some() {
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_MOVED));
         }
         let sessions = self
             .sessions()
@@ -4250,28 +4251,24 @@ impl DocHost {
                 _ => None,
             });
         let Some((spawn, call, status)) = spawn else {
-            return Err(EngineError::Other("no such agent in this chat".into()));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_NO_AGENT));
         };
         if status != Some(SubagentStatus::Running) {
-            return Err(EngineError::Other("this agent has finished".into()));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_FINISHED));
         }
         // A foreground agent holds the lead's turn: the message could only reach it after it ended.
         let background = matches!(&call, zeron_proto::ToolCall::Unknown { input: Some(input), .. }
             if input["run_in_background"].as_bool() == Some(true));
         if !background {
-            return Err(EngineError::Other(
-                "this agent runs in the lead's turn".into(),
-            ));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_FOREGROUND));
         }
         let agent = sessions
             .agent_id(chat_id, &spawn)
-            .ok_or_else(|| EngineError::Other("this agent can't be reached now".into()))?;
+            .ok_or(EngineError::Refused(refused::AGENT_MESSAGE_UNREACHABLE))?;
         let lead = self.open(chat_id)?;
         if lead.queue_paused.load(Ordering::Acquire) {
             if lead.doc.read_queue()?.iter().any(|row| !self.is_relay_row(chat_id, row)) {
-                return Err(EngineError::Other(
-                    "the lead's queue is paused: send or remove its messages first".into(),
-                ));
+                return Err(EngineError::Refused(refused::AGENT_MESSAGE_PAUSED));
             }
             lead.queue_paused.store(false, Ordering::Release);
         }
@@ -4281,7 +4278,7 @@ impl DocHost {
         let handle = match self.push_thread_row_as(&row, chat_id, None, &prompt, Vec::new()) {
             Ok(handle) => handle,
             Err(err) => {
-                sessions.relay_dropped(chat_id, &row);
+                sessions.forget_relay(chat_id, &row);
                 return Err(err);
             }
         };
@@ -4798,10 +4795,10 @@ impl DocHost {
     }
 
     fn settle_dropped_relay(&self, chat_id: &str, row: &str) {
-        let Some((spawn, text)) = self
-            .sessions()
-            .and_then(|sessions| sessions.relay_dropped(chat_id, row))
-        else {
+        let Some(sessions) = self.sessions() else {
+            return;
+        };
+        let Some((spawn, text)) = sessions.waiting_relay(chat_id, row) else {
             return;
         };
         let running = self
@@ -4821,6 +4818,46 @@ impl DocHost {
                 })
             });
         self.write_relay_not_sent(chat_id, &spawn, row, &text, !running);
+        sessions.forget_relay(chat_id, row);
+    }
+
+    pub(crate) fn settle_cut_off_relay(&self, chat_id: &str, spawn: &str, row: &str, text: &str) {
+        if !self.is_host(chat_id) || self.moved_away(chat_id).is_some() {
+            return;
+        }
+        if let Ok(lead) = self.open(chat_id)
+            && lead.doc.remove_queued(row).unwrap_or(false)
+        {
+            if lead.doc.read_queue().is_ok_and(|queue| queue.is_empty()) {
+                lead.queue_frozen_by_recovery
+                    .store(false, Ordering::Release);
+                lead.queue_paused.store(false, Ordering::Release);
+            }
+            lead.publish_queue();
+            self.save_snapshot(&lead);
+        }
+        let entry = zeron_proto::agent_messages::relay_entry_id(row);
+        let written = self
+            .open(&crate::sessions::subagent_doc_id(chat_id, spawn))
+            .ok()
+            .and_then(|agent| agent.doc.read_entries().ok())
+            .is_some_and(|entries| entries.iter().any(|e| e.id == entry));
+        if !written {
+            self.write_relay_not_sent(chat_id, spawn, row, text, true);
+        }
+    }
+
+    pub(crate) fn save_relay_outcome(&self, doc_id: &str) {
+        if let Ok(handle) = self.open(doc_id) {
+            self.durable_now(&handle);
+        }
+    }
+
+    /// The relay ledger forgets a relay right after its outcome entry; without a durable outbox the entry would wait for the coalesced save.
+    fn durable_now(&self, handle: &ChatDocHandle) {
+        if self.inner.config.edge.is_none() || handle.room_gen < 2 {
+            self.save_snapshot(handle);
+        }
     }
 
     pub(crate) fn write_relay_not_sent(
@@ -4860,6 +4897,7 @@ impl DocHost {
             tracing::warn!(doc = %doc_id, error = %err, "relay outcome not written");
             return;
         }
+        self.durable_now(&handle);
         // A finished agent's tab reads its uploaded transcript first, which lacks this entry.
         if frozen
             && let Ok(entries) = doc.read_entries()
@@ -5688,6 +5726,16 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
+        // A relay no ledger holds was queued before a restart ended its agent.
+        if item.engine_sent
+            && zeron_proto::agent_messages::relayed(&item.text).is_some()
+            && !sessions.relay_expected(&handle.chat_id, &item.id)
+        {
+            tracing::info!(chat = %handle.chat_id, row = %item.id, "relay from before a restart dropped");
+            lock(&handle.steered_rows).retain(|row| row != &item.id);
+            handle.publish_queue();
+            return Ok(());
+        }
         if typed_by_person(item)
             && self.take_goal_clear(&sessions, handle, Some(&item.id), &item.text, item.issued_at)
         {

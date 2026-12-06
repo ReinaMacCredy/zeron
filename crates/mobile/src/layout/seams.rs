@@ -145,6 +145,29 @@ pub(crate) fn divider(ctx: &mut Ctx, key: String, entry_id: &str, text: &str, hi
     core(key, entry_id, strip, text.to_owned())
 }
 
+pub(crate) fn relay_line(ctx: &mut Ctx, entry_id: &str, title: &str, text: &str) -> RowCore {
+    let faces = Faces::new(ctx);
+    let items = vec![
+        Item::Text(faces.text(ctx, "You to", ColorRole::TextSecondary)),
+        Item::Text(faces.medium(ctx, &format!("{title}:"), ColorRole::TextSoft)),
+        Item::Text(faces.text(ctx, text, ColorRole::TextSecondary)),
+    ];
+    let strip = Strip {
+        items,
+        align: Align::Leading,
+        rule: Rule::None,
+        open: None,
+        card: Vec::new(),
+        after: Vec::new(),
+    };
+    core(
+        format!("{entry_id}#relay"),
+        entry_id,
+        strip,
+        format!("You to {title}: {text}"),
+    )
+}
+
 pub(crate) fn peer_header(ctx: &mut Ctx, entry: &SessionMessageEntry, senders: &[(String, String)]) -> RowCore {
     let faces = Faces::new(ctx);
     let mut items = vec![
