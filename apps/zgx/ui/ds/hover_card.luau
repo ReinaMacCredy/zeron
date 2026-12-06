@@ -16,19 +16,21 @@
 --
 -- `Card` and `Tip` (the small one words take: ds/tooltip) are the same
 -- surface; each takes a column's props and children. `frame(props)` adds
--- it to props of the caller's own.
+-- it to props of the caller's own. `Solid` is the one exception: the same
+-- frame with its fill opaque on glass too (a chat mention's card, as its
+-- mockup draws it).
 
 local glass = require("@self/glass")
 
 local M = {}
 
-export type Kind = "card" | "tip"
+export type Kind = "card" | "tip" | "solid"
 
 -- Adds the frame to `props` (changed in place, and returned): the menus'
 -- glass, once; what it holds paints none of its own round it.
-function M.frame(props: { [any]: any }, _kind: Kind?): { [any]: any }
+function M.frame(props: { [any]: any }, kind: Kind?): { [any]: any }
 	props.class = if props.class then `{props.class} hover-card-frame` else "hover-card-frame"
-	return glass.style(props, "popup")
+	return glass.style(props, if kind == "solid" then "solid" else "popup")
 end
 
 export type Props = Merge<ContainerProps, { [number]: Child }>
@@ -36,6 +38,10 @@ export type Props = Merge<ContainerProps, { [number]: Child }>
 -- A card: a column in the frame.
 function M.Card(props: Props): Node
 	return ui.column(M.frame(table.clone(props), "card"))
+end
+
+function M.Solid(props: Props): Node
+	return ui.column(M.frame(table.clone(props), "solid"))
 end
 
 -- A tip of words: a column in the frame.

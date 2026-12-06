@@ -293,13 +293,10 @@ async fn two_engines_share_a_workspace() {
     // assistant's final text (first-120-chars policy).
     wait_for(
         || {
-            b.workspace
-                .chat("chat-1")
-                .ok()
-                .flatten()
-                .and_then(|c| c.last_message_preview)
-                .as_deref()
-                == Some("Hello")
+            b.workspace.chat("chat-1").ok().flatten().is_some_and(|c| {
+                c.last_message_preview.as_deref() == Some("Hello")
+                    && c.last_reply_preview.as_deref() == Some("Hello")
+            })
         },
         "assistant preview on B",
     )
@@ -812,6 +809,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 source_context: None,
                 config: None,
                 last_message_preview: Some("old preview".into()),
+                last_reply_preview: None,
                 last_message_at: Some(now),
                 created_at: now,
                 harness_session_id: Some("hs-9".into()),

@@ -116,7 +116,9 @@ Writers keep their rows quiet too:
   they allow with room for delivery and clock skew. A session parked idle
   after its turn is not restamped at all; it used to be every 15 s for 30 minutes.
 - `lastMessagePreview`/`lastMessageAt` are written when a message is sent and when a
-  segment ends, never per streamed delta.
+  segment ends, never per streamed delta. `lastReplyPreview` moves only with the agent's
+  segments (and with a fork or rewind, to the last reply left), so a mention's card shows
+  what the chat answered, not the prompt it was given.
 - Host stamps that repeat every turn (harness session, source context, branch, checkout,
   cwd, `roomGen`) push only fields whose value changed.
 

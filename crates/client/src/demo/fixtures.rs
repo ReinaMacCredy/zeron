@@ -1115,6 +1115,7 @@ pub(crate) fn seed(
                 },
             )),
             last_message_preview: Some(demo.preview.into()),
+            last_reply_preview: Some(demo.preview.into()),
             last_message_at: Some(ms(last)),
             created_at: ms(now - demo.created_ago_ms.max(demo.last_ago_ms + MIN)),
             harness_session_id: None,

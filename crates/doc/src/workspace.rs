@@ -760,6 +760,8 @@ pub(crate) struct RawChat {
     #[serde(default)]
     last_message_preview: Option<String>,
     #[serde(default)]
+    last_reply_preview: Option<String>,
+    #[serde(default)]
     last_message_at: Option<i64>,
     #[serde(default)]
     created_at: i64,
@@ -862,6 +864,7 @@ impl From<RawChat> for Chat {
             source_context: raw.source_context,
             config: raw.config,
             last_message_preview: raw.last_message_preview,
+            last_reply_preview: raw.last_reply_preview,
             last_message_at: raw.last_message_at.map(dt),
             created_at: dt(raw.created_at),
             harness_session_id: raw.harness_session_id,
@@ -1071,6 +1074,7 @@ mod tests {
                 mission: None,
             }),
             last_message_preview: None,
+            last_reply_preview: None,
             last_message_at: None,
             created_at: ts(2_000),
             harness_session_id: None,

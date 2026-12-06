@@ -6706,6 +6706,7 @@ impl EngineRpc {
                 chat.created_at = chrono::Utc::now();
                 chat.last_message_at = None;
                 chat.last_message_preview = None;
+                chat.last_reply_preview = None;
                 chat.last_seen_at = None;
                 chat.harness_session_id = None;
                 chat.harness_session_cwd = None;

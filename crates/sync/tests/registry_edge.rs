@@ -34,6 +34,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         source_context: None,
         config: None,
         last_message_preview: None,
+        last_reply_preview: None,
         last_message_at: None,
         created_at: ts(2_000),
         harness_session_id: None,

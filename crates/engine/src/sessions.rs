@@ -4483,12 +4483,7 @@ impl SessionsEngine {
                 handle.doc().push_message(&entry)?;
             }
         }
-        if let Some(text) = entries[..end].iter().rev().find_map(|e| {
-            let text = entry_text(e);
-            (!text.is_empty()).then_some(text)
-        }) {
-            self.inner.note_message(new_chat_id, &text);
-        }
+        self.inner.note_history(new_chat_id, &entries[..end]);
         if let (Some((session, cwd, owner)), Some(branch)) = (session, branch) {
             self.inner.remember_harness_session(
                 new_chat_id,
@@ -4558,12 +4553,7 @@ impl SessionsEngine {
         let prompt = entry_text(&entries[ix]);
         let removed = handle.doc().truncate_from(entry_id)?;
         let _ = handle.doc().clear_context_usage();
-        if let Some(text) = entries[..ix].iter().rev().find_map(|e| {
-            let text = entry_text(e);
-            (!text.is_empty()).then_some(text)
-        }) {
-            self.inner.note_message(chat_id, &text);
-        }
+        self.inner.note_history(chat_id, &entries[..ix]);
         match keep {
             Some(keep) => self.inner.set_pending_branch(
                 chat_id,
@@ -7553,6 +7543,34 @@ impl Inner {
         }
         if let Some(ws) = self.workspace() {
             ws.note_message(chat_id, text);
+        }
+    }
+
+    fn note_reply(&self, chat_id: &str, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(ws) = self.workspace() {
+            ws.note_reply(chat_id, text);
+        }
+    }
+
+    fn note_history(&self, chat_id: &str, entries: &[SessionMessageEntry]) {
+        let said = |reply: bool| {
+            entries
+                .iter()
+                .rev()
+                .filter(|e| !reply || e.role == MessageRole::Assistant)
+                .find_map(|e| {
+                    let text = entry_text(e);
+                    (!text.is_empty()).then_some(text)
+                })
+        };
+        if let Some(text) = said(false) {
+            self.note_message(chat_id, &text);
+        }
+        if let Some(ws) = self.workspace() {
+            ws.set_last_reply(chat_id, said(true).as_deref());
         }
     }
 
@@ -10638,7 +10656,7 @@ async fn drive_run(
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "quiesce segment finish failed");
                         }
-                        inner.note_message(&chat_id, &folded_text(&folded));
+                        inner.note_reply(&chat_id, &folded_text(&folded));
                     }
                     folded.clear();
                     dirty = false;
@@ -11016,7 +11034,7 @@ async fn drive_run(
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "segment finish failed");
                 }
-                inner.note_message(&chat_id, &folded_text(&folded));
+                inner.note_reply(&chat_id, &folded_text(&folded));
                 folded.clear();
                 dirty = false;
                 entry_id = new_id();
@@ -11469,7 +11487,7 @@ async fn drive_run(
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "segment finish failed");
             }
-            inner.note_message(&chat_id, &folded_text(&folded));
+            inner.note_reply(&chat_id, &folded_text(&folded));
             folded.clear();
             dirty = false;
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
@@ -11743,7 +11761,7 @@ async fn drive_run(
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "final segment finish failed");
                 }
-                inner.note_message(&chat_id, &folded_text(&folded));
+                inner.note_reply(&chat_id, &folded_text(&folded));
             }
             // The turn's session has now seen the transcript through its reply.
             if let Some((session_id, cwd)) = &run_session {

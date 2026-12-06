@@ -130,6 +130,7 @@ fn child(spec: Child<'_>) -> Chat {
         archived: false,
         config: spec.config,
         last_message_preview: spec.summary.as_ref().map(|_| "Review finished".into()),
+        last_reply_preview: None,
         last_message_at: Some(spec.started_at),
         created_at: spec.started_at,
         last_seen_at: Some(spec.started_at),

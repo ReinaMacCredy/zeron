@@ -94,6 +94,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
             mission: None,
         }),
         last_message_preview: None,
+        last_reply_preview: None,
         last_message_at: Some(now),
         created_at: now,
         harness_session_id: None,

@@ -687,6 +687,7 @@ impl Client {
             source_context: None,
             config,
             last_message_preview: None,
+            last_reply_preview: None,
             last_message_at: None,
             created_at: Utc::now(),
             harness_session_id: None,
