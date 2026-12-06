@@ -5169,6 +5169,20 @@ mod tests {
                     );
                 }
             }
+            let mut after_check = false;
+            for event in &events {
+                match event {
+                    AgentEvent::Goal {
+                        reading: Check { .. },
+                    } => after_check = true,
+                    AgentEvent::TextDelta { text } if after_check => {
+                        assert!(text.starts_with("\n\n"), "{name}: {text}");
+                        after_check = false;
+                    }
+                    AgentEvent::Done { .. } => after_check = false,
+                    _ => {}
+                }
+            }
         }
         let (imp, _) = goal_readings(fixture("imp"));
         let Some(Check { feedback: ninth }) = imp.iter().rfind(|r| matches!(r, Check { .. }))
