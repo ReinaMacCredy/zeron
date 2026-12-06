@@ -29,7 +29,18 @@ local waiting = ui.shared("chat.waiting", {} :: { any })
 local usage = ui.shared("chat.roster_usage", {} :: { [string]: any })
 
 M.open = ui.state("shell_live_open", false)
+M.jump = nil :: (() -> ())?
 local flash = ui.state("shell_live_flash", nil :: any)
+
+local function same_keys(a: string?, b: string): boolean
+	if not a then
+		return false
+	end
+	local x, y = string.split(a, "+"), string.split(b, "+")
+	table.sort(x)
+	table.sort(y)
+	return table.concat(x, "+") == table.concat(y, "+")
+end
 
 local function chat_store(): any
 	return boundary.load("@app/screens/chat/store")
@@ -804,6 +815,11 @@ M.Button = ui.component(function(): Node
 				-- (Its own window has the keys while it's open, not the menu's command.)
 				if Recorder.combo_of(e) == keys.combo("shell.toggle_tray") then
 					close()
+					return true
+				end
+				if M.jump and same_keys(Recorder.combo_of(e), keys.combo("shell.next_needs_you")) then
+					close()
+					M.jump()
 					return true
 				end
 				return false

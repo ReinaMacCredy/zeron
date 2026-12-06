@@ -57,6 +57,7 @@ M.LIST = {
 	{ id = "panel.copy_link", title = "Copy Link", key = "cmd+shift+c", group = "Panels", menu = "Edit", elsewhere = true },
 	{ id = "shell.next_session", title = "Next session", key = "ctrl+tab", group = "Go", menu = "Go", reserved = true },
 	{ id = "shell.previous_session", title = "Previous session", key = "ctrl+shift+tab", group = "Go", menu = "Go", reserved = true },
+	{ id = "shell.next_needs_you", title = "Next session that needs you", key = "cmd+shift+j", group = "Go", menu = "Go", reserved = true },
 } :: { Key }
 -- ⌘1–9: the sidebar's first nine sessions.
 for i = 1, 9 do

@@ -4490,6 +4490,7 @@
         "panel_copy_link": "Copy Link",
         "shell_next_session": "Next session",
         "shell_previous_session": "Previous session",
+        "shell_next_needs_you": "Next session that needs you",
         "session_n": "Session {i}",
         "shell_palette": "Search",
         "shell_settings": "Settings",
@@ -4681,7 +4682,8 @@
       "done": "Done",
       "agents": "{n, plural, one {# agent} other {# agents}}",
       "shells": "Background shells",
-      "failed_named": "Couldn't retry {name}"
+      "failed_named": "Couldn't retry {name}",
+      "nothing_needs_you": "Nothing needs you"
     },
     "activity": {
       "wake": "Wake",

@@ -21,7 +21,7 @@ const KEYS: [&[(&str, &str)]; 3] = [
     // One free, one no menu can show, one in a menu with no name.
     &[("other", "cmd+alt+y"), ("odd", "cmd+shift+?"), ("nameless", "cmd+shift+u")],
     // One free, one the rival's.
-    &[("third", "cmd+shift+j"), ("clash", "cmd+shift+o")],
+    &[("third", "cmd+alt+j"), ("clash", "cmd+shift+o")],
 ];
 /// The rival's: one of keys' first version's, one of its third's.
 const RIVAL: &[(&str, &str)] = &[("mine", "cmd+shift+o"), ("also", "cmd+shift+y")];

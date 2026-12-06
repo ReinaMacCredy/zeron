@@ -4490,6 +4490,7 @@
         "panel_copy_link": "复制链接",
         "shell_next_session": "下一个会话",
         "shell_previous_session": "上一个会话",
+        "shell_next_needs_you": "下一个需要你的会话",
         "session_n": "会话 {i}",
         "shell_palette": "搜索",
         "shell_settings": "设置",
@@ -4681,7 +4682,8 @@
       "done": "完成",
       "agents": "{n} 个智能体",
       "shells": "后台 shell",
-      "failed_named": "无法重试 {name}"
+      "failed_named": "无法重试 {name}",
+      "nothing_needs_you": "没有需要你处理的"
     },
     "activity": {
       "wake": "唤醒",

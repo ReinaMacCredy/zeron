@@ -215,6 +215,65 @@ return function(): Node
 	runs["shell.previous_session"] = function()
 		step(-1)
 	end
+	local needing: { string }? = nil
+	local needed_at: string? = nil
+	runs["shell.next_needs_you"] = function()
+		local live: any = boundary.load("@app/screens/shell/live_pill")
+		if not live then
+			return
+		end
+		if live.open:peek() then
+			live.open:set(false)
+		end
+		local by: { [string]: any } = {}
+		local now: { string } = {}
+		for _, r in live.board:peek().needs do
+			by[r.id] = r
+			table.insert(now, r.id)
+		end
+		local here = route.current:peek().session
+		if not (needing and needed_at == here) then
+			needing = now
+		end
+		local walk = needing :: { string }
+		for _, id in now do
+			if not table.find(walk, id) then
+				table.insert(walk, id)
+			end
+		end
+		local at = table.find(walk, here or "") or 0
+		local to: string? = nil
+		for i = 1, #walk do
+			local id = walk[(at + i - 1) % #walk + 1]
+			if id ~= here and by[id] then
+				to = id
+				break
+			end
+		end
+		local r = by[to or here or ""]
+		if not r then
+			ds.toast.show { title = ui.t("shell.live.nothing_needs_you"), tone = "neutral", duration = 2400, key = "shell.nothing_needs_you" }
+			return
+		end
+		needed_at = r.id
+		route.open_session(r.id)
+		-- The Waiting card leaves out the showing chat's own asks (its composer shows them): opening at a key it does not list would leave the want waiting for another chat.
+		local waiting: any = boundary.load("@app/screens/chat/waiting")
+		if waiting and r.item then
+			for _, it in waiting.visible(r.id) do
+				if it.key == r.item.key then
+					waiting.open_at(it.key)
+					break
+				end
+			end
+		end
+	end
+	do
+		local live: any = boundary.load("@app/screens/shell/live_pill")
+		if live then
+			live.jump = runs["shell.next_needs_you"]
+		end
+	end
 	-- A web link in a chat (ds/markdown's): the panel's browser tab beside
 	-- the session showing (or the plugin page showing: its own panel), with
 	-- Settings → Links "Open links in" Zeron (the shipping app's
