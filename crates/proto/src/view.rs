@@ -1015,14 +1015,20 @@ pub fn input_outcome(
     let lines: Vec<AnswerLine> = questions
         .iter()
         .map(|question| {
-            let given: Vec<&String> = answers
+            let given: Vec<&str> = answers
                 .iter()
                 .find(|a| a.question_id == question.id)
-                .map(|a| a.labels.iter().filter(|l| !l.trim().is_empty()).collect())
+                .map(|a| {
+                    a.labels
+                        .iter()
+                        .map(|l| without_files(l))
+                        .filter(|l| !l.trim().is_empty())
+                        .collect()
+                })
                 .unwrap_or_default();
-            let offered = |l: &String| {
-                question.options.contains(l)
-                    || (question.approval && l.as_str() == crate::APPROVAL_BY_AUTO)
+            let offered = |l: &str| {
+                question.options.iter().any(|o| o == l)
+                    || (question.approval && l == crate::APPROVAL_BY_AUTO)
             };
             let typed = given.iter().any(|l| !offered(l));
             let answer = if given.is_empty() {
@@ -1045,6 +1051,7 @@ pub fn input_outcome(
                 .iter()
                 .find(|a| a.question_id == question.id)
                 .and_then(|a| a.note.as_deref())
+                .map(without_files)
                 .map(single_line)
                 .filter(|n| !n.is_empty() && !given.is_empty());
             let answer = match note {
@@ -1063,6 +1070,11 @@ pub fn input_outcome(
         return InputOutcome::Unrecorded;
     }
     InputOutcome::Answered(lines)
+}
+
+fn without_files(said: &str) -> &str {
+    said.find(crate::attachment_mentions::ATTACHMENT_MARKER)
+        .map_or(said, |at| said[..at].trim_end())
 }
 
 /// What a one-line surface calls a set of questions: the first one's

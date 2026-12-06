@@ -24,6 +24,7 @@ local references = require("@ds/references")
 local T = require("@ds/transcript")
 local HtmlPicks = require("@ds/html_picks")
 local Pages = require("@app/screens/chat/pages")
+local Outgoing = require("@app/screens/chat/outgoing")
 
 local M = {}
 
@@ -358,9 +359,11 @@ function M.bind(b: Bind): { [string]: any }
 			if id and a then
 				local picks = b.chosen:peek()
 				b.chosen:set({})
-				store.answer(id, a.request, answer):after(function() end, function(err: any)
+				local typed, carried = shared.take(id)
+				local files = Outgoing.parts(typed, "", carried).attachments
+				store.answer(id, a.request, { values = answer.values, text = answer.text, note = answer.note, attachments = files }):after(function() end, function(err: any)
 					b.chosen:set(picks)
-					answer.keep()
+					shared.restore(typed, carried)
 					say("ds.pills.answer_failed", err)
 				end)
 			end

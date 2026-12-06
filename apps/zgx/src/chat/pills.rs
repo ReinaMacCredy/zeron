@@ -19,10 +19,16 @@ pub(super) struct Wizard {
 }
 
 struct Page {
-    question: String,
     labels: Vec<String>,
     typed: bool,
     note: Option<String>,
+    answer: Json,
+}
+
+#[derive(Default)]
+struct Files {
+    paths: Vec<String>,
+    images: usize,
 }
 
 struct Pills {
@@ -317,6 +323,24 @@ fn decided(decision: &str, questions: &[Json], args: &Value) -> Option<Result<Ve
     }))
 }
 
+fn page_answer(question: &str, labels: &[String], typed: bool, note: Option<&str>, unsaid: &str, takes_note: bool, files: &Files) -> Json {
+    let attach = |words: &str| with_attachments(words, &files.paths, files.images);
+    let (labels, note) = if files.paths.is_empty() {
+        (labels.to_vec(), note.map(str::to_owned))
+    } else if typed || labels.is_empty() {
+        (vec![attach(labels.first().map_or("", String::as_str))], None)
+    } else if takes_note {
+        (labels.to_vec(), Some(attach(unsaid)))
+    } else {
+        let said = [labels.join(", "), unsaid.to_owned()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+        (vec![attach(&said)], None)
+    };
+    match note {
+        Some(note) => json!({ "questionId": question, "labels": labels, "note": note }),
+        None => json!({ "questionId": question, "labels": labels }),
+    }
+}
+
 fn is_plan(questions: &[Json]) -> bool {
     questions.iter().any(|q| q["approval"].as_bool() == Some(true) && q["header"].as_str() == Some(zeron_proto::PLAN_APPROVAL_HEADER))
 }
@@ -527,13 +551,16 @@ impl Chats {
         }
         let (answers, took_page) = match decided(&decision, questions, args) {
             Some(answers) => (answers?, false),
-            None => match self.take_page(id, request, questions, args) {
-                Some(answers) => (answers, true),
-                None => {
-                    self.publish_answers();
-                    return Ok(());
+            None => {
+                let files = self.answer_files(id, args).await?;
+                match self.take_page(id, request, questions, args, &files) {
+                    Some(answers) => (answers, true),
+                    None => {
+                        self.publish_answers();
+                        return Ok(());
+                    }
                 }
-            },
+            }
         };
         self.mark_answered(id, request, true);
         self.publish_answers();
@@ -562,7 +589,28 @@ impl Chats {
         }
     }
 
-    fn take_page(&self, id: &str, request: &str, questions: &[Json], args: &Value) -> Option<Vec<Json>> {
+    async fn answer_files(&self, id: &str, args: &Value) -> Result<Files, Outcome> {
+        let mut files = Files::default();
+        let target = self.chat(id).and_then(|chat| self.target(&chat));
+        for a in args.field("attachments").map(Value::list).unwrap_or_default() {
+            let path = a.field("path").map(text).unwrap_or_default();
+            if path.is_empty() {
+                continue;
+            }
+            if a.field("kind").map(text).as_deref() == Some("image") {
+                files.images += 1;
+            }
+            if a.field("on_host").is_some_and(Value::truthy) {
+                files.paths.push(path);
+                continue;
+            }
+            let name = a.field("name").map(text).unwrap_or_else(|| path.clone());
+            files.paths.push(upload(&path, &name, target.as_deref()).await?);
+        }
+        Ok(files)
+    }
+
+    fn take_page(&self, id: &str, request: &str, questions: &[Json], args: &Value, files: &Files) -> Option<Vec<Json>> {
         let mut labels: Vec<String> = args.field("values").map(Value::list).unwrap_or_default().iter().map(text).collect();
         let words = args.field("text").map(text).unwrap_or_default();
         let typed = labels.is_empty() && !words.trim().is_empty();
@@ -576,23 +624,12 @@ impl Chats {
         }
         let asked = questions.get(wizard.pages.len());
         let question = asked.and_then(|q| q["id"].as_str()).unwrap_or_default().to_owned();
-        let note = args
-            .field("note")
-            .map(text)
-            .or_else(|| (!typed).then_some(words))
-            .map(|n| n.trim().to_owned())
-            .filter(|n| !n.is_empty() && !labels.is_empty() && asked.is_some_and(|q| q["allowNote"].as_bool() == Some(true)));
-        wizard.pages.push(Page { question, labels, typed, note });
-        (wizard.pages.len() >= questions.len()).then(|| {
-            wizard
-                .pages
-                .iter()
-                .map(|p| match &p.note {
-                    Some(note) => json!({ "questionId": p.question, "labels": p.labels, "note": note }),
-                    None => json!({ "questionId": p.question, "labels": p.labels }),
-                })
-                .collect()
-        })
+        let takes_note = asked.is_some_and(|q| q["allowNote"].as_bool() == Some(true));
+        let unsaid = args.field("note").map(text).or_else(|| (!typed).then(|| words.clone())).map(|n| n.trim().to_owned()).unwrap_or_default();
+        let note = Some(unsaid.clone()).filter(|n| !n.is_empty() && !labels.is_empty() && takes_note);
+        let answer = page_answer(&question, &labels, typed, note.as_deref(), &unsaid, takes_note, files);
+        wizard.pages.push(Page { labels, typed, note, answer });
+        (wizard.pages.len() >= questions.len()).then(|| wizard.pages.iter().map(|p| p.answer.clone()).collect())
     }
 
     fn mark_answered(&self, id: &str, request: &str, answered: bool) {
@@ -666,7 +703,7 @@ pub(super) mod tests {
     fn a_chat_not_open_waiting_is_listed_with_its_page() {
         let chats = with_waiting("c", "r", two_pages());
         assert_eq!(page(&chats), Some(1.));
-        chats.take_page("c", "r", two_pages().as_array().unwrap(), &answer_of(&["A"], ""));
+        chats.take_page("c", "r", two_pages().as_array().unwrap(), &answer_of(&["A"], ""), &Files::default());
         assert_eq!(page(&chats), Some(2.));
     }
 
@@ -676,13 +713,13 @@ pub(super) mod tests {
         let questions = two_pages();
         let questions = questions.as_array().unwrap();
         let back = |request: &str| chats.page_back(&Value::record([("id", Value::from("c")), ("request", Value::from(request))]));
-        assert!(chats.take_page("c", "r", questions, &answer_of(&["A"], "")).is_none());
+        assert!(chats.take_page("c", "r", questions, &answer_of(&["A"], ""), &Files::default()).is_none());
         assert!(matches!(back("old"), Value::Nil));
         let picked = back("r");
         assert!(matches!(picked.field("chosen"), Some(Value::List(l)) if l.len() == 1));
         assert_eq!(picked.field("text").map(text).as_deref(), Some(""));
         assert_eq!(page(&chats), Some(1.));
-        assert!(chats.take_page("c", "r", questions, &answer_of(&[], " use dev ")).is_none());
+        assert!(chats.take_page("c", "r", questions, &answer_of(&[], " use dev "), &Files::default()).is_none());
         let typed = back("r");
         assert!(matches!(typed.field("chosen"), Some(Value::List(l)) if l.is_empty()));
         assert_eq!(typed.field("text").map(text).as_deref(), Some("use dev"));
@@ -693,19 +730,31 @@ pub(super) mod tests {
     fn a_note_goes_with_a_pick_only_where_the_question_takes_one() {
         let noted = json!([{ "id": "q1", "question": "How?", "options": ["A", "B"], "allowNote": true }]);
         let chats = with_waiting("c", "r", noted.clone());
-        let answers = chats.take_page("c", "r", noted.as_array().unwrap(), &answer_of(&["B"], " but no new deps ")).expect("one page");
+        let answers = chats.take_page("c", "r", noted.as_array().unwrap(), &answer_of(&["B"], " but no new deps "), &Files::default()).expect("one page");
         assert_eq!(answers, vec![json!({ "questionId": "q1", "labels": ["B"], "note": "but no new deps" })]);
         let chats = with_waiting("c", "r", noted.clone());
         let card = Value::record([("values", Value::List(vec![Value::from("A")].into())), ("note", Value::from("soon"))]);
-        assert_eq!(chats.take_page("c", "r", noted.as_array().unwrap(), &card).expect("one page")[0]["note"], "soon");
+        assert_eq!(chats.take_page("c", "r", noted.as_array().unwrap(), &card, &Files::default()).expect("one page")[0]["note"], "soon");
         let chats = with_waiting("c", "r", noted.clone());
-        let typed = chats.take_page("c", "r", noted.as_array().unwrap(), &answer_of(&[], "neither")).expect("one page");
+        let typed = chats.take_page("c", "r", noted.as_array().unwrap(), &answer_of(&[], "neither"), &Files::default()).expect("one page");
         assert_eq!(typed, vec![json!({ "questionId": "q1", "labels": ["neither"] })], "typed alone is the answer");
 
         let plain = json!([{ "id": "q1", "question": "How?", "options": ["A", "B"] }]);
         let chats = with_waiting("c", "r", plain.clone());
-        let answers = chats.take_page("c", "r", plain.as_array().unwrap(), &answer_of(&["B"], "ignored")).expect("one page");
+        let answers = chats.take_page("c", "r", plain.as_array().unwrap(), &answer_of(&["B"], "ignored"), &Files::default()).expect("one page");
         assert_eq!(answers, vec![json!({ "questionId": "q1", "labels": ["B"] })]);
+
+        let shot = Files { paths: vec!["/up/a-Image_1.png".into()], images: 1 };
+        let trailer = "\n\nAttached images (local files — open them to view):\n- /up/a-Image_1.png";
+        let chats = with_waiting("c", "r", plain.clone());
+        let typed = chats.take_page("c", "r", plain.as_array().unwrap(), &answer_of(&[], "Image 1 all three"), &shot).expect("one page");
+        assert_eq!(typed[0]["labels"], json!([format!("Image 1 all three{trailer}")]), "a typed answer carries its picture's path");
+        let chats = with_waiting("c", "r", plain.clone());
+        let picked = chats.take_page("c", "r", plain.as_array().unwrap(), &answer_of(&["B"], "like this"), &shot).expect("one page");
+        assert_eq!(picked[0]["labels"], json!([format!("B\n\nlike this{trailer}")]), "no note to carry it: the pick goes as words");
+        let chats = with_waiting("c", "r", noted.clone());
+        let noted_pick = chats.take_page("c", "r", noted.as_array().unwrap(), &answer_of(&["B"], ""), &shot).expect("one page");
+        assert_eq!(noted_pick[0], json!({ "questionId": "q1", "labels": ["B"], "note": format!("See the attached image(s).{trailer}") }));
     }
 
     #[test]
@@ -724,8 +773,8 @@ pub(super) mod tests {
         let chats = with_waiting("c", "r", two_pages());
         let questions = two_pages();
         let questions = questions.as_array().unwrap();
-        chats.take_page("c", "r", questions, &answer_of(&["A"], ""));
-        let answers = chats.take_page("c", "r", questions, &answer_of(&["C"], "")).expect("the last page");
+        chats.take_page("c", "r", questions, &answer_of(&["A"], ""), &Files::default());
+        let answers = chats.take_page("c", "r", questions, &answer_of(&["C"], ""), &Files::default()).expect("the last page");
         assert_eq!(answers.len(), 2);
         chats.mark_answered("c", "r", true);
         assert_eq!(page(&chats), None, "out of the list while it goes");
@@ -735,7 +784,7 @@ pub(super) mod tests {
         chats.mark_answered("c", "r", true);
         let next = input_entry("r2", two_pages());
         chats.land_ask("c", std::iter::once(&next));
-        chats.take_page("c", "r2", questions, &answer_of(&["B"], ""));
+        chats.take_page("c", "r2", questions, &answer_of(&["B"], ""), &Files::default());
         chats.answer_failed("c", "r", true);
         assert_eq!(page(&chats), Some(2.), "r's failure leaves r2's page");
     }
@@ -744,7 +793,7 @@ pub(super) mod tests {
     fn a_question_has_one_wizard_and_an_answer_here_takes_its_row_away() {
         let chats = with_waiting("c", "r", two_pages());
         let questions = two_pages();
-        chats.take_page("c", "r", questions.as_array().unwrap(), &answer_of(&["A"], ""));
+        chats.take_page("c", "r", questions.as_array().unwrap(), &answer_of(&["A"], ""), &Files::default());
         assert_eq!(chats.pages_answered("c", "r"), 1);
         assert_eq!(chats.pages_answered("c", "other"), 0);
         chats.mark_answered("c", "r", true);
