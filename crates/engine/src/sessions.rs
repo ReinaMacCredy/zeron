@@ -12918,6 +12918,55 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_goal_clear_queued_from_another_device_is_taken_at_the_host_s_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        core.workspace
+            .create_chat("g", None, Some(&core.device_id), None, Some(dir.path().display().to_string()))
+            .unwrap();
+        core.sessions.inner.set_status("g", SessionStatus::Working, true);
+        core.sessions.read_goal("g", &GoalReading::Set { condition: "six lines".into() });
+        let handle = core.doc_host.open("g").unwrap();
+        handle
+            .doc()
+            .push_queued(&zeron_doc::QueuedMessage {
+                config: None,
+                id: "from-phone".into(),
+                text: "/goal clear".into(),
+                attachments: Vec::new(),
+                hold_for_turn_end: false,
+                issued_by: "phone".into(),
+                issued_at: now_ms(),
+                edited_at: None,
+                delivery_gate: None,
+                from_chat_id: None,
+                computer_generation: None,
+                delegated_tasks: Vec::new(),
+                task_steps: Vec::new(),
+                input_request: None,
+                engine_sent: false,
+            })
+            .unwrap();
+        core.doc_host.drain_queue(&handle).await;
+        assert!(handle.doc().read_queue().unwrap().is_empty(), "the row never waits for the loop to end");
+        let mine: Vec<_> = handle
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.id == "from-phone")
+            .collect();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].role, MessageRole::User);
+    }
+
     #[test]
     fn a_claude_run_s_memory_folder_is_read_back_from_the_journal() {
         use super::*;
