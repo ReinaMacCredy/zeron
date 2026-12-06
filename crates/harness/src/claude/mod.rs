@@ -1981,9 +1981,10 @@ async fn run_session(session: Session) {
                             swallowed_init = true;
                         }
                         if !ours
-                            && std::mem::take(&mut swallowed_init)
+                            && swallowed_init
                             && matches!(frame, Frame::Assistant(_) | Frame::User(_) | Frame::StreamEvent(_))
                         {
+                            swallowed_init = false;
                             if !turn_open {
                                 turn.note_wake();
                             }
