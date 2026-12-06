@@ -4027,10 +4027,11 @@ impl SessionsEngine {
             if row.device_id != self.inner.device_id
                 || row.status != SessionStatus::Idle
                 || row.compacting
-                || row.updated_at < since
-                || !self
-                    .cache_state(&row.chat_id)
-                    .is_some_and(|(stats, tokens)| warm(&stats, tokens))
+                || row.goal.is_none()
+                    && (row.updated_at < since
+                        || !self
+                            .cache_state(&row.chat_id)
+                            .is_some_and(|(stats, tokens)| warm(&stats, tokens)))
             {
                 continue;
             }
