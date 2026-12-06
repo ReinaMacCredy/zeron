@@ -7173,6 +7173,7 @@ impl Inner {
             }
             if status == SessionStatus::Working
                 && !was_active
+                && !compacting
                 && let Some(goal) = entry.goal.as_mut()
             {
                 goal.paused = None;
@@ -12718,6 +12719,9 @@ mod tests {
         read("imp", GoalReading::Cap);
         read("imp", standing(None, None, None));
         sessions.inner.goal_turn_ended("imp", DoneStatus::Completed);
+        sessions.inner.set_status("imp", SessionStatus::Idle, false);
+        sessions.inner.set_working_compacting("imp");
+        assert_eq!(sessions.goal("imp").unwrap().paused, Some(GoalPause::Cap), "a compaction is no message");
         sessions.inner.set_status("imp", SessionStatus::Idle, false);
         let goal = sessions.goal("imp").unwrap();
         assert_eq!(goal.turns, 9);
