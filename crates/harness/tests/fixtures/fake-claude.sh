@@ -58,8 +58,10 @@ case "$first" in
   for arg in "$@"; do
     case "$arg" in --disallowedTools=*) disallowed=${arg#--disallowedTools=} ;; esac
     [ "$prev" = "--disallowedTools" ] && disallowed=$arg
+    config=$arg
+    [ "$prev" = "--mcp-config" ] && [ -f "$arg" ] && config=$(cat "$arg")
     prev=$arg
-    case "$arg" in *'"ZERON_SIDE_CHATS_ONLY":"1"'*) server='side chats only' ;; esac
+    case "$config" in *'"ZERON_SIDE_CHATS_ONLY":"1"'*) server='side chats only' ;; esac
   done
   tools='"Bash"'
   case ",$disallowed," in *,Agent,*) ;; *) tools="$tools,\"Task\"" ;; esac
@@ -99,6 +101,8 @@ case "$first" in
     esac
     shift
   done
+  [ -f "$mcp_json" ] || exit 1
+  mcp_json=$(cat "$mcp_json")
   case "$mcp_json" in *'"zeron"'*'"mcp"'*'"--chat"'*'"chat-42"'*) ;; *) exit 1 ;; esac
   case "$mcp_json" in *'"env":{"ZERON_RUN_SECRET":"s3cret"}'*) ;; *) exit 1 ;; esac
   [ "$strict" = false ] || exit 1
