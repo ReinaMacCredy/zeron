@@ -221,6 +221,7 @@ pub struct TurnControl {
     /// and it falls back to a fresh session in-place.
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     goal: std::sync::Arc<GoalControl>,
+    agent_ids: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
 
 #[derive(Default)]
@@ -271,6 +272,21 @@ impl TurnControl {
         while !self.take_goal_clear() {
             self.goal.wake.notified().await;
         }
+    }
+
+    pub fn set_agent_ids(&self, ids: std::collections::HashMap<String, String>) {
+        *self
+            .agent_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = ids;
+    }
+
+    pub fn agent_id(&self, spawn: &str) -> Option<String> {
+        self.agent_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(spawn)
+            .cloned()
     }
 
     /// Host: end the in-flight turn, keeping the runtime and its background work.

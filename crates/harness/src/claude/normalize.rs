@@ -1048,6 +1048,17 @@ impl Normalizer {
             .map(|(task, _)| task.clone())
     }
 
+    pub fn agent_ids(&self) -> std::collections::HashMap<String, String> {
+        self.agent_tasks
+            .iter()
+            .map(|(task, spawn)| (spawn.clone(), task.clone()))
+            .collect()
+    }
+
+    pub fn agents_known(&self) -> usize {
+        self.agent_tasks.len()
+    }
+
     /// The transcript a tagged frame feeds: the typed fork's chip, for any
     /// `forked-command-*` id while it runs (the name after the prefix "can
     /// differ from the one you typed"); the spawn a resumed agent maps back
@@ -3784,6 +3795,62 @@ mod tests {
             want,
             "by a name the spawn never gave"
         );
+    }
+
+    #[test]
+    fn a_relayed_message_reaches_its_agent_in_the_recorded_lead_turn() {
+        let frames: Vec<&str> = include_str!("testdata/relay-lead-2.1.337.jsonl")
+            .lines()
+            .collect();
+        let spawn = "toolu_01G862S3VerSTtZRYSzptpeM";
+        let steers = |norm: &mut Normalizer, raw: &str| -> Vec<String> {
+            feed_one(norm, raw)
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::Subagent {
+                        parent_tool_use_id,
+                        event,
+                    } if parent_tool_use_id == spawn => match *event {
+                        AgentEvent::UserMessage { text } => Some(text),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        let spawned = || {
+            let mut norm = Normalizer::new();
+            for raw in &frames[..4] {
+                feed_one(&mut norm, raw);
+            }
+            norm
+        };
+        let mut norm = spawned();
+        assert_eq!(
+            norm.agent_ids().get(spawn).map(String::as_str),
+            Some("aead437ae46a833c1")
+        );
+        let said = "Change of plan: reply with the word BETA instead of ALPHA.";
+        let sent: Vec<String> = frames[4..]
+            .iter()
+            .flat_map(|raw| steers(&mut norm, raw))
+            .collect();
+        assert_eq!(sent, [said]);
+        let reworded = frames[5].replace(
+            &format!("\"message\":\"{said}\""),
+            "\"message\":\"Reply BETA, not ALPHA.\"",
+        );
+        assert_ne!(reworded, frames[5]);
+        assert_eq!(
+            steers(&mut spawned(), &reworded),
+            ["Reply BETA, not ALPHA."]
+        );
+        let mut norm = spawned();
+        let missed: Vec<String> = [frames[4], frames[7]]
+            .iter()
+            .flat_map(|raw| steers(&mut norm, raw))
+            .collect();
+        assert!(missed.is_empty(), "{missed:?}");
     }
 
     #[test]

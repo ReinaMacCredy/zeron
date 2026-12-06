@@ -1197,6 +1197,7 @@ impl ClaudeHarness {
         } = launcher.launch(&request)?;
         // The host looks at what this process runs before stopping it idle.
         controls.turn.set_agent_pid(child.id());
+        controls.turn.set_agent_ids(normalizer.agent_ids());
 
         let lock_dir = refresh_lock::config_dir_for(&launcher.env(&request));
         if !title_only {
@@ -2186,7 +2187,11 @@ async fn run_session(session: Session) {
                         );
                         continue;
                     }
+                    let agents = norm.agents_known();
                     let events = norm.normalize(frame, interrupted || stopping.is_some());
+                    if norm.agents_known() != agents {
+                        turn.set_agent_ids(norm.agent_ids());
+                    }
                     // The session is the CLI's now: nothing left to replay.
                     if norm.started() {
                         restore_fallback = false;
