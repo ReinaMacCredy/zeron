@@ -4936,6 +4936,23 @@
       "side_chats": "Side chats",
       "show_more": "Show {n} more"
     },
+    "goal": {
+      "title": "Goal",
+      "clear": "Clear",
+      "stop_and_clear": "Stop and clear",
+      "stop_and_clear_tip": "Stops this turn, then clears the goal",
+      "paused_stopped": "Paused · you stopped it",
+      "paused_cap": "Paused · 9 checks without progress",
+      "not_checked": "Not checked yet",
+      "checked": "{n, plural, one {# turn} other {# turns}} · last check: {reason}",
+      "show_all": "Show all",
+      "show_less": "Show less",
+      "hint_paused": "Any message starts it again.",
+      "pill_not_checked": "not checked",
+      "pill_turns": "{n, plural, one {# turn} other {# turns}}",
+      "pill_paused": "paused",
+      "pill_label": "Goal · {state}"
+    },
     "init": {
       "couldnt_show": "{what} couldn't be shown",
       "home": "The new chat page",

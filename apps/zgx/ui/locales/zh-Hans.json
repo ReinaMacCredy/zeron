@@ -4936,6 +4936,23 @@
       "side_chats": "侧边聊天",
       "show_more": "再显示 {n} 个"
     },
+    "goal": {
+      "title": "目标",
+      "clear": "清除",
+      "stop_and_clear": "停止并清除",
+      "stop_and_clear_tip": "停止本轮，然后清除目标",
+      "paused_stopped": "已暂停 · 你停止了它",
+      "paused_cap": "已暂停 · 9 次检查均无进展",
+      "not_checked": "尚未检查",
+      "checked": "{n, plural, other {# 轮}} · 上次检查：{reason}",
+      "show_all": "显示全部",
+      "show_less": "收起",
+      "hint_paused": "发送任意消息即可重新开始。",
+      "pill_not_checked": "未检查",
+      "pill_turns": "{n, plural, other {# 轮}}",
+      "pill_paused": "已暂停",
+      "pill_label": "目标 · {state}"
+    },
     "init": {
       "couldnt_show": "无法显示{what}",
       "home": "新建对话页面",

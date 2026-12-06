@@ -24,6 +24,7 @@ local instructions = require("@app/screens/instructions/store")
 local InstructionsDialog = require("@app/screens/instructions/dialog")
 local memory = require("@app/screens/memory/store")
 local MemoryDialog = require("@app/screens/memory/dialog")
+local Goal = require("@app/screens/chat/goal")
 
 local M = {}
 
@@ -538,6 +539,7 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 		rounded = ui.raw(16, WHY),
 		origin = { 1, 0 },
 		pointer_events = "auto",
+		Goal.Section { chat = props.session, rule = divider },
 		row {
 			id = "chat-card-device",
 			icon = function(): string
@@ -764,6 +766,15 @@ M.Corner = ui.component(function(props: { session: () -> string? }): Node
 	local reduced = motion.reduced_now()
 	local close_ms = math.max(motion.ms(CLOSE_MS), 1)
 	local held = ui.use_state(M.open:peek())
+	ui.effect(function()
+		local drawn = if M.open:get() then props.session() else nil
+		if Goal.card_chat:peek() ~= drawn then
+			Goal.card_chat:set(drawn)
+		end
+	end)
+	ui.on_cleanup(function()
+		Goal.card_chat:set(nil)
+	end)
 	local at = ui.computed(function(): number
 		return if M.open:get() then 1 else 0
 	end)
