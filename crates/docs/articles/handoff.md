@@ -38,7 +38,7 @@ Zeron opens a new chat on that device, titled after the source with **(cont.)** 
 - The branch keeps its name when it is free on that device and only moves forward. Otherwise the work lands on a new `zeron/` branch.
 - Changes arrive unstaged. Files git ignores stay behind, and a move carries up to 50 MB of work that origin does not have.
 
-The source chat stays where it is, with a note reading **Continued on** and the device and new chat. Its checkout is not changed. The move is refused while the chat's agent, its subagents, or its background tasks are still running.
+The source chat stays where it is, with a note reading **Continued on** and the device and new chat. Its checkout is not changed. The move is refused while the chat's agent, its subagents, or its background tasks are still running. A side chat, and a chat another chat delegated work to, stays with the chat that opened it.
 
 You can also tell the agent to move the work. It asks you in a card which device to continue on, with **Stay on this device** as the last choice, and the move runs when its turn ends; what the agent says is left to do becomes the new chat's first message. Stopping the turn, or sending a message before it ends, cancels the move, and the chat notes that it was not moved.
 

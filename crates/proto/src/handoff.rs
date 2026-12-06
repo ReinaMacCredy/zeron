@@ -10,6 +10,7 @@ pub const CONTINUE_ON_ANOTHER_DEVICE: &str = "Continue on another device";
 pub const MOVE_QUESTION: &str = "Continue this chat on another device? Its conversation, branch and uncommitted changes go along once this turn ends.";
 pub const MOVE_STAY: &str = "Stay on this device";
 pub const MOVE_OFFLINE: &str = "Offline";
+pub const MOVE_CHILD: &str = "A chat that another chat opened stays with that chat.";
 pub const MOVE_STOPPED: &str = "Not continued on another device: the turn was stopped.";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +31,7 @@ pub fn move_targets(chat: &Chat, spaces: &[Space], devices: &[Device]) -> Vec<Mo
         .and_then(|id| spaces.iter().find(|space| space.id == id))
         .and_then(|space| space.repository_id.as_deref())
         .filter(|id| !id.starts_with("local:"));
+    let child = chat.opened_from().is_some() || chat.delegated_by().is_some();
     devices
         .iter()
         .filter(|device| {
@@ -42,7 +44,9 @@ pub fn move_targets(chat: &Chat, spaces: &[Space], devices: &[Device]) -> Vec<Mo
                         && space.repository_id.as_deref() == Some(repository)
                 })
             });
+            let space = space.filter(|_| !child);
             let reason = match (repository, space) {
+                _ if child => Some(MOVE_CHILD.to_string()),
                 (_, Some(_)) => None,
                 (None, _) => Some(
                     "Only a chat in a git project that other devices also have can move with its code."

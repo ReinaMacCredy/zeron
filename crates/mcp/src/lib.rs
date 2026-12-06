@@ -3184,6 +3184,10 @@ impl ThreadTools {
             .await?;
         reply["message"] = json!(if reply["accepted"] == true {
             "The person accepted. The move runs when this turn ends: end your turn now."
+        } else if reply["timedOut"] == true {
+            "The person did not answer, so the card is closed and nothing moves."
+        } else if reply["said"].is_string() {
+            "The person answered in their own words instead of picking a device (`said`): nothing moves."
         } else {
             "The person kept this chat on this device: nothing moves."
         });

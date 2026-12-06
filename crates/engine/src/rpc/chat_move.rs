@@ -168,17 +168,16 @@ impl EngineRpc {
             .sessions
             .raise_input(&chat.id, &request_id, vec![question])
             .map_err(failed)?;
-        let said = match tokio::time::timeout(ASK_USER_WAIT, answers).await {
-            Ok(answers) => answers
-                .unwrap_or_default()
-                .into_iter()
-                .next()
-                .and_then(|answer| answer.labels.into_iter().next()),
-            Err(_) => {
-                self.sessions.settle_input(&chat.id, &request_id);
-                None
-            }
-        };
+        let asked = tokio::time::timeout(ASK_USER_WAIT, answers).await;
+        let timed_out = asked.is_err();
+        if timed_out {
+            self.sessions.settle_input(&chat.id, &request_id);
+        }
+        let said = asked
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|answers| answers.into_iter().next())
+            .and_then(|answer| answer.labels.into_iter().next());
         let Some(target) = ready
             .iter()
             .find(|target| said.as_deref() == Some(label(target).as_str()))
@@ -186,6 +185,7 @@ impl EngineRpc {
             return RpcReply::value(&serde_json::json!({
                 "accepted": false,
                 "said": said.filter(|said| said != MOVE_STAY),
+                "timedOut": timed_out,
             }));
         };
         let target = (*target).clone();
