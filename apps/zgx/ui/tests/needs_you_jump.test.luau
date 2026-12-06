@@ -174,3 +174,49 @@ test("next session that needs you: nothing waits, nothing moves", function()
 	expect(app:has('"Nothing needs you"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+test("next session that needs you: a goal paused by the cap needs you until seen; landing opens its pill, or with the card open its section", function()
+	local app = open({})
+	local capped = { condition = "Every cart test passes", turns = 9, last_reason = "Two reload tests still time out.", paused = "cap" }
+	chats(app, function(c)
+		if c.id == "b1" then
+			c.status = nil
+		elseif c.id == "a2" or c.id == "a3" then
+			c.status = "done"
+			c.goal = table.clone(capped)
+		end
+	end)
+	app:set_state("fixture.chats", { a2 = { session = { id = "a2" } }, a3 = { session = { id = "a3" } } })
+	app:frames(10)
+	expect(app:text("#live-pill-count")).to_be("2")
+	expect(app:tree('#shell-sidebar >> role:button "Write the docs"')).to_contain("Asking")
+	press(app)
+	expect(at(app)).to_be("/session/a2")
+	expect(app:has(".pills-goal-panel")).to_be(true)
+	expect(app:state("chat_goal_want")).to_be(nil)
+	expect(app:state("calls")).to_contain("seen:a2")
+	chats(app, function(c)
+		if c.id == "a2" then
+			c.status = nil
+		end
+	end)
+	expect(app:text("#live-pill-count")).to_be("1")
+	app:click("#chat-toggle-card")
+	app:frames(30)
+	expect(app:has("#chat-card-goal")).to_be(true)
+	press(app)
+	expect(at(app)).to_be("/session/a3")
+	expect(app:state("chat_goal_want")).to_be(nil)
+	expect(app:has(".pills-goal-panel")).to_be(false)
+	expect(app:has("#chat-goal-flash")).to_be(true)
+	expect(app:state("calls")).to_contain("seen:a3")
+	chats(app, function(c)
+		if c.id == "a3" then
+			c.status = nil
+		end
+	end)
+	expect(app:has('role:button "1 working"')).to_be(true)
+	press(app)
+	expect(app:has('"Nothing needs you"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

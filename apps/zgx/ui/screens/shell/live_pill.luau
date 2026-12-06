@@ -369,6 +369,12 @@ end
 local function open_thread(r: any, close: () -> ())
 	close()
 	route.open_session(r.id)
+	if r.kind == "goal" then
+		local goal = boundary.load("@app/screens/chat/goal")
+		if goal then
+			goal.land(r.id)
+		end
+	end
 end
 
 local function right_of(r: any, clock: State<number>, expanded: any, close: () -> ()): Node

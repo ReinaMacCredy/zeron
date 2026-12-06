@@ -309,6 +309,12 @@ local function sidebar_limit(): number
 				end
 			end
 		end
+		if r.kind == "goal" then
+			local goal: any = boundary.load("@app/screens/chat/goal")
+			if goal then
+				goal.land(r.id)
+			end
+		end
 	end
 	do
 		local live: any = boundary.load("@app/screens/shell/live_pill")

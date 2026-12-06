@@ -14,11 +14,18 @@ local ASK = "$zeron.status.connecting"
 local OPEN_MS = 240
 local OPEN_EASE = "cubicBezier(.33, 1, .68, 1)"
 local LONG = 70
+local FLASH_HOLD_MS, FLASH_FADE_MS = 605, 495
 
 M.card_chat = ui.shared("chat.goal.card_chat", nil :: string?)
 M.card_chat:set(nil)
 local clearing = ui.shared("chat.goal.clearing", {} :: { [string]: boolean })
 clearing:set({})
+M.want = ui.state("chat_goal_want", nil :: string?)
+M.want:set(nil)
+
+function M.land(id: string)
+	M.want:set(id)
+end
 
 local function row_of(id: string?): any
 	if not id then
@@ -228,6 +235,36 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 	}
 end)
 
+local Flash = ui.component(function(props: { chat: string }): Node
+	local ring = ui.use_state(0)
+	ui.effect(function()
+		if M.want:get() ~= props.chat or M.card_chat:get() ~= props.chat then
+			return
+		end
+		M.want:set(nil)
+		if motion.reduced_now() then
+			return
+		end
+		ring:set(1)
+		anime.animate(ring, { value = 0, delay = FLASH_HOLD_MS, duration = FLASH_FADE_MS, ease = "out(2)" })
+	end)
+	return ui.div {
+		id = "chat-goal-flash",
+		absolute = true,
+		left = 0,
+		top = 0,
+		right = 0,
+		bottom = 0,
+		pointer_events = "none",
+		rounded = ui.raw(10, WHY),
+		border = ui.raw(1.5, WHY),
+		border_color = ASK,
+		opacity = function(): number
+			return ring:get()
+		end,
+	}
+end)
+
 function M.Section(props: { chat: () -> string?, rule: () -> Node }): Node
 	return ui.presence(function(): string?
 		return props.chat()
@@ -251,6 +288,7 @@ function M.Section(props: { chat: () -> string?, rule: () -> Node }): Node
 						w_full = true,
 						min_w = 0,
 						ui.column {
+							relative = true,
 							w_full = true,
 							min_w = 0,
 							px = ui.raw(10, WHY),
@@ -260,6 +298,7 @@ function M.Section(props: { chat: () -> string?, rule: () -> Node }): Node
 									return id
 								end,
 							},
+							Flash { chat = id },
 						},
 						props.rule(),
 					}
