@@ -7759,6 +7759,7 @@ dependencies = [
  "zatex",
  "zeron-cli",
  "zeron-computer-host",
+ "zeron-doc",
  "zeron-docs",
  "zeron-launch",
  "zeron-notify",

@@ -981,6 +981,9 @@ impl Pending {
                 ],
             );
         }
+        if let Some(relay) = zeron_proto::agent_messages::relayed(&self.words) {
+            return relay_row(&self.id, &relay, Value::Nil, now_seconds() as f64);
+        }
         // (Its passages as chips, as the sent message shows them.)
         let Said { words, from_visual, quotes, picks, comments, badges, chats, steered } = said(&self.words);
         Value::record([
@@ -3792,7 +3795,11 @@ impl View {
                 // through the machine coming up, as its reply's does
                 // (`from_its_send`), never again from the machine's start.
                 let cloud = chats.chat(&open.id).is_some_and(|c| on_cloud(&c));
+                let relay = last["id"].as_str().and_then(zeron_proto::agent_messages::relay_row).is_some();
+                // A relay entry is her words already with the agent, which runs while its lead's session does.
+                let lead_running = open.id.split_once("--sub--").is_some_and(|(lead, _)| chats.running(lead));
                 let waiting = match turn {
+                    _ if relay => (last["status"].as_str() != Some("aborted") && (running || fresh || lead_running)).then_some(("working", sent)),
                     Some(turn) if running && turn + 1. >= sent => Some(("working", if cloud { sent.min(turn) } else { turn })),
                     _ if running || fresh || awaited => Some(("sending", sent)),
                     _ => None,
@@ -4787,7 +4794,7 @@ impl View {
             .queue
             .iter()
             .filter(|q| q["id"].as_str().is_some_and(|i| items.iter().any(|x| x == i)))
-            .filter(|q| q["text"].as_str().and_then(zeron_proto::agent_messages::relayed).is_none())
+            .filter(|q| relay_queued(q).is_none())
             .collect();
         if rows.len() < 2 {
             return None;
@@ -7336,37 +7343,51 @@ fn user_text(entry: &Json) -> String {
         .join("\n\n")
 }
 
+fn from_another_chat(entry: &Json) -> bool {
+    entry["fromChatId"].as_str().is_some_and(|from| !from.is_empty())
+}
+
 fn relay_agent(entry: &Json) -> Option<String> {
-    if entry["role"].as_str() != Some("user") {
+    if entry["role"].as_str() != Some("user") || from_another_chat(entry) {
         return None;
     }
     zeron_proto::agent_messages::relayed(&user_text(entry)).map(|r| r.agent_id.to_owned())
 }
 
-fn without_relay_send(entry: &Json, agent: &str) -> Option<Option<Json>> {
+fn relay_queued(q: &Json) -> Option<zeron_proto::agent_messages::Relayed<'_>> {
+    if q["engineSent"].as_bool() != Some(true) {
+        return None;
+    }
+    zeron_proto::agent_messages::relayed(q["text"].as_str()?)
+}
+
+fn without_relay_send(entry: &Json, agent: &str) -> Option<Json> {
     let parts = entry["parts"].as_array()?;
-    let sends = |p: &Json| {
+    let send = parts.iter().position(|p| {
         p["kind"].as_str() == Some("tool")
             && p["call"]["name"].as_str() == Some("SendMessage")
             && ["to", "recipient"].iter().any(|k| p["call"]["input"][*k].as_str() == Some(agent))
-    };
-    if !parts.iter().any(sends) {
-        return None;
-    }
-    let rest: Vec<Json> = parts.iter().filter(|p| !sends(p)).cloned().collect();
-    if !rest.iter().any(|p| p["kind"].as_str() == Some("tool") && !tool_search(p)) {
-        return Some(None);
-    }
+    })?;
+    let other_tool = parts.iter().enumerate().any(|(at, p)| at != send && p["kind"].as_str() == Some("tool") && !tool_search(p));
+    let rest: Vec<Json> = parts.iter().enumerate().filter(|(at, p)| *at != send && (other_tool || !tool_search(p))).map(|(_, p)| p.clone()).collect();
     let mut kept = entry.clone();
     kept["parts"] = Json::Array(rest);
-    Some(Some(kept))
+    Some(kept)
 }
 
 fn built_relayed(entry: &Json, agent: &str, context: &Rc<RowContext>, fold: bool) -> Built {
     match without_relay_send(entry, agent) {
-        Some(Some(rest)) => built_for(&rest, context, fold),
-        Some(None) => Built::default(),
+        Some(rest) if rest["parts"].as_array().is_some_and(Vec::is_empty) => Built::default(),
+        Some(rest) => built_for(&rest, context, fold),
         None => built_for(entry, context, fold),
+    }
+}
+
+fn relay_outcome(id: &str, entry: &Json) -> Value {
+    match zeron_proto::agent_messages::relay_row(id) {
+        Some(_) if entry["status"].as_str() == Some("aborted") => Value::from("not_sent"),
+        Some(_) => Value::from("sent"),
+        None => Value::Nil,
     }
 }
 
@@ -7446,7 +7467,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             if text.trim() == zeron_proto::RESUME_PROMPT {
                 return Some(with_fields(resumed_row(id), [("clock", clock)]));
             }
-            if let Some(relay) = zeron_proto::agent_messages::relayed(&text) {
+            if !from_another_chat(entry)
+                && let Some(relay) = zeron_proto::agent_messages::relayed(&text)
+            {
                 return Some(relay_row(id, &relay, clock, created));
             }
             // A visual's words are its script's: shown as written, none of them read as a sender, a file or a chip.
@@ -7461,6 +7484,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                     ("created", Value::Num(created)),
                     ("copy", copy_value(words)),
                     ("clock", clock),
+                    ("relay", relay_outcome(id, entry)),
                 ]));
             }
             // The shipping app's `wake_task_ids`, `step_handback_threads`.
@@ -7518,11 +7542,7 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("steps", if steps.is_empty() { Value::Nil } else { Value::List(steps.iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>().into()) }),
                 ("reports", if reports.is_empty() { Value::Nil } else { Value::List(reports.iter().map(|(chat, note)| Value::record([("chat", Value::from(chat.as_str())), ("note", Value::from(note.as_str()))])).collect::<Vec<_>>().into()) }),
                 ("clock", clock),
-                ("relay", match zeron_proto::agent_messages::relay_row(id) {
-                    Some(_) if entry["status"].as_str() == Some("aborted") => Value::from("not_sent"),
-                    Some(_) => Value::from("sent"),
-                    None => Value::Nil,
-                }),
+                ("relay", relay_outcome(id, entry)),
             ]))
         }
         "assistant" => {
@@ -9927,8 +9947,9 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
         .iter()
         .map(|q| {
             let mut fields = vec![("id", s(&q["id"])), ("text", s(&q["text"]))];
-            if let Some(relay) = q["text"].as_str().and_then(zeron_proto::agent_messages::relayed) {
+            if let Some(relay) = relay_queued(q) {
                 fields[1] = ("text", Value::from(relay.text));
+                fields.push(("relay", Value::Bool(true)));
             }
             let paths = row_paths(q);
             if !paths.is_empty() {
@@ -10842,21 +10863,79 @@ mod tests {
         assert_eq!(text_of(&row, "title"), "Label Orion");
         assert_eq!(text_of(&row, "text"), "Use the Latin names");
         assert_eq!(relay_agent(&said(&ask)).as_deref(), Some("a1"));
-        let send = |to: &str| json!({ "kind": "tool", "id": format!("s-{to}"), "call": { "kind": "unknown", "name": "SendMessage", "input": { "to": to, "message": "Use the Latin names" } } });
-        let words = json!({ "kind": "text", "id": "w", "text": "Sent." });
+        let mut peer = said(&ask);
+        peer["fromChatId"] = json!("c2");
+        assert_ne!(text_of(&message(&peer, None).unwrap(), "line"), "relay");
+        assert_eq!(relay_agent(&peer), None);
+        let sent = |id: &str, to: &str| {
+            let mut parts = Vec::new();
+            zeron_doc::fold_event_into_parts(
+                &mut parts,
+                &zeron_proto::AgentEvent::ToolCall {
+                    id: id.into(),
+                    call: zeron_proto::ToolCall::Unknown {
+                        name: "SendMessage".into(),
+                        input: Some(json!({ "content": "Change of plan: reply with the word BETA instead …", "message": "Change of plan: reply with the word BETA instead of ALPHA.", "recipient": to, "recipient_kind": "agent", "summary": "Relay change: reply BETA instead of ALPHA", "to": to, "type": "message" })),
+                    },
+                },
+            );
+            let zeron_doc::MessagePart::Tool { call, .. } = &mut parts[0] else { unreachable!() };
+            *call = zeron_doc::sanitize_tool_call(call);
+            serde_json::to_value(&parts[0]).unwrap()
+        };
+        let send = |to: &str| sent(&format!("s-{to}"), to);
+        let words = json!({ "kind": "text", "id": "w", "text": "Sent. It will switch to BETA." });
+        let thought = json!({ "kind": "reasoning", "id": "th", "text": "Pass it on." });
+        let search = json!({ "kind": "tool", "id": "ts", "call": { "kind": "unknown", "name": "ToolSearch", "input": null } });
         let reply = |parts: Vec<Json>| json!({ "id": "a1r", "role": "assistant", "parts": parts });
-        assert_eq!(without_relay_send(&reply(vec![send("a1"), words.clone()]), "a1"), Some(None));
-        assert_eq!(without_relay_send(&reply(vec![send("a2"), words.clone()]), "a1"), None);
+        let kept = |parts: Vec<Json>| without_relay_send(&reply(parts), "a1").map(|e| e["parts"].clone());
+        assert_eq!(kept(vec![thought.clone(), search.clone(), send("a1"), words.clone()]), Some(json!([thought, words])));
+        assert_eq!(kept(vec![send("a2"), words.clone()]), None);
+        let again = sent("s-again", "a1");
+        assert_eq!(kept(vec![search.clone(), send("a1"), again.clone(), words.clone()]), Some(json!([search, again, words])));
         let read = json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
-        let kept = without_relay_send(&reply(vec![send("a1"), read.clone(), words.clone()]), "a1").unwrap().unwrap();
-        assert_eq!(kept["parts"], json!([read, words]));
+        assert_eq!(kept(vec![send("a1"), read.clone(), words.clone()]), Some(json!([read, words])));
         let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, cwd: None });
-        assert!(built_relayed(&reply(vec![send("a1"), words.clone()]), "a1", &context, false).row.is_none());
-        assert!(built_for(&reply(vec![send("a1"), words.clone()]), &context, false).row.is_some());
+        assert!(built_relayed(&reply(vec![search.clone(), send("a1")]), "a1", &context, false).row.is_none());
+        let folded = built_relayed(&reply(vec![thought.clone(), search.clone(), send("a1"), words.clone()]), "a1", &context, false).row.expect("her lead's words stay");
+        let whole = built_for(&reply(vec![thought.clone(), search.clone(), send("a1"), words.clone()]), &context, false).row.unwrap();
+        assert_ne!(folded, whole);
         assert!(built_relayed(&reply(vec![send("a1"), read.clone(), words.clone()]), "a1", &context, false).row.is_some());
         let entry = |status: &str| json!({ "id": "relay-q1", "role": "user", "status": status, "parts": [{ "kind": "text", "text": "Use the Latin names" }] });
         assert_eq!(text_of(&message(&entry("complete"), None).unwrap(), "relay"), "sent");
         assert_eq!(text_of(&message(&entry("aborted"), None).unwrap(), "relay"), "not_sent");
+        let visual = json!({ "id": "relay-q2", "role": "user", "status": "aborted", "parts": [{ "kind": "text", "text": "Use the Latin names\n\n(Sent from \"Chart\", not typed.)" }] });
+        assert_eq!(text_of(&message(&visual, None).unwrap(), "relay"), "not_sent");
+        let pending = Pending::sending("q1", &ask, &Value::Nil).value();
+        assert_eq!((text_of(&pending, "line"), text_of(&pending, "text")), ("relay".to_owned(), "Use the Latin names".to_owned()));
+        let queued = |from: Option<&str>| {
+            serde_json::to_value(zeron_doc::QueuedMessage {
+                config: None,
+                id: "q1".into(),
+                text: ask.clone(),
+                attachments: Vec::new(),
+                hold_for_turn_end: true,
+                issued_by: "d".into(),
+                issued_at: 0,
+                edited_at: None,
+                delivery_gate: None,
+                from_chat_id: from.map(str::to_owned),
+                computer_generation: None,
+                delegated_tasks: Vec::new(),
+                task_steps: Vec::new(),
+                input_request: None,
+                engine_sent: from.is_none(),
+            })
+            .unwrap()
+        };
+        let chats = Chats::default();
+        let tray = |q: Json| {
+            let open = Open { id: "c".to_owned(), queue: vec![q], ..Open::default() };
+            let Some(Value::List(rows)) = session_value(&chats, &open, false, false, None).field("queue").cloned() else { panic!("no queue") };
+            (text_of(&rows[0], "text"), rows[0].field("relay").cloned())
+        };
+        assert_eq!(tray(queued(None)), ("Use the Latin names".to_owned(), Some(Value::Bool(true))));
+        assert_eq!(tray(queued(Some("c2"))).1, None);
     }
 
     #[test]
@@ -13868,6 +13947,52 @@ mod tests {
         view.publish_messages();
         assert_eq!(ids(&view), ["u1", "a1", "fork-seam", "u2"]);
         CHATS.with(|c| c.chats.borrow_mut().clear());
+    }
+
+    #[test]
+    fn a_relay_in_the_agents_tab_reads_its_agent_working_never_sending() {
+        use super::{CHATS, Entry, Open, View, draft_value, now_seconds};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = View {
+            session: app.host.shared("t.session", Value::Nil),
+            messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("t.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(None),
+            pending: RefCell::default(),
+            editing: RefCell::default(),
+            generation: Cell::new(0),
+            snapshot: Cell::new(false),
+            stats: app.host.shared("t.stats", Value::Nil),
+            token_rate: app.host.shared("t.rate", Value::Nil),
+            turn_tokens: app.host.shared("t.turn_tokens", Value::Nil),
+            on_screen: Cell::new(true),
+            predicts: false,
+        };
+        let now = now_seconds() as f64;
+        let trailer = |id: &str, status: &str, ago: f64| {
+            let entries = vec![
+                Entry::new(json!({ "id": "a0", "role": "assistant", "status": "complete", "createdAt": (now - 600.) * 1000., "parts": [{ "kind": "text", "id": "t", "text": "Working on it." }] })),
+                Entry::new(json!({ "id": id, "role": "user", "status": status, "createdAt": (now - ago) * 1000., "parts": [{ "kind": "text", "id": "t0", "text": "Use the Latin names" }] })),
+            ];
+            *view.open.borrow_mut() = Some(Open { id: "lead--sub--s1".into(), entries, heard: true, ..Open::default() });
+            view.publish_messages();
+            let Value::List(rows) = view.messages.get() else { panic!("no list") };
+            rows.last().and_then(|r| r.field("waiting")).map(crate::auth::text)
+        };
+        assert_eq!(trailer("relay-q1", "complete", 1.), Some("working".to_owned()));
+        assert_eq!(trailer("relay-q1", "aborted", 1.), None);
+        assert_eq!(trailer("u1", "complete", 1.), Some("sending".to_owned()));
+        assert_eq!(trailer("relay-q1", "complete", 600.), None);
+        CHATS.with(|c| c.sessions.borrow_mut().insert("lead".into(), json!({ "status": "working", "updatedAt": now * 1000. })));
+        assert_eq!(trailer("relay-q1", "complete", 600.), Some("working".to_owned()));
+        assert_eq!(trailer("relay-q1", "aborted", 600.), None);
+        CHATS.with(|c| c.sessions.borrow_mut().clear());
     }
 
     /// The app's entry sums are the engine's (`zeron_doc::entry_sum`): a
