@@ -1130,6 +1130,19 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
             fail_starts: Default::default(),
         },
     );
+    let on_disk = {
+        let raw = loro::LoroDoc::new();
+        raw.import(
+            &core
+                .doc_host
+                .store()
+                .load_snapshot(&agent)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        SessionDoc::from_doc(raw).read_entries().unwrap()
+    };
     let said: Vec<(String, String, Option<MessageStatus>)> = core
         .doc_host
         .open(&agent)
@@ -1164,6 +1177,16 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
             entry("msg-user-1", "Use the Latin names", MessageStatus::Aborted),
             entry("row-queued", "Sort them too", MessageStatus::Aborted),
         ]
+    );
+    assert_eq!(
+        on_disk
+            .iter()
+            .map(|e| (&e.id, e.status))
+            .collect::<Vec<_>>(),
+        said.iter()
+            .map(|(id, _, status)| (id, *status))
+            .collect::<Vec<_>>(),
+        "each settled relay is on disk before the ledger forgets it"
     );
     let lead = core.doc_host.open(CHAT).unwrap();
     let rows: Vec<String> = lead

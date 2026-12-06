@@ -34,8 +34,15 @@ impl Relays {
         all
     }
 
-    pub fn take_cut_off(&mut self) -> HashMap<String, Vec<Relay>> {
-        std::mem::take(&mut self.cut_off)
+    pub fn cut_off(&self) -> Vec<(String, Relay)> {
+        self.cut_off
+            .iter()
+            .flat_map(|(chat, relays)| relays.iter().map(|r| (chat.clone(), r.clone())))
+            .collect()
+    }
+
+    pub fn forget_cut_off(&mut self, chat: &str, row: &str) {
+        forget(&mut self.cut_off, chat, row);
     }
 
     pub fn expect(&mut self, chat: &str, row: &str, spawn: &str, text: &str) {
@@ -71,38 +78,49 @@ impl Relays {
             .is_some_and(|all| all.iter().any(|r| r.row == row))
     }
 
-    pub fn dropped(&mut self, chat: &str, row: &str) -> Option<Relay> {
-        let all = self.live.get_mut(chat)?;
-        let at = all.iter().position(|r| r.row == row && !r.taken)?;
-        let relay = all.remove(at);
-        if all.is_empty() {
-            self.live.remove(chat);
-        }
-        Some(relay)
+    pub fn waiting(&self, chat: &str, row: &str) -> Option<Relay> {
+        self.live
+            .get(chat)?
+            .iter()
+            .find(|r| r.row == row && !r.taken)
+            .cloned()
     }
 
-    pub fn delivered(&mut self, chat: &str, spawn: &str) -> Option<Relay> {
-        let all = self.live.get_mut(chat)?;
-        let at = all.iter().position(|r| r.taken && r.spawn == spawn)?;
-        let relay = all.remove(at);
-        if all.is_empty() {
-            self.live.remove(chat);
-        }
-        Some(relay)
+    pub fn delivered(&self, chat: &str, spawn: &str, sent: &str) -> Option<Relay> {
+        let taken: Vec<&Relay> = self
+            .live
+            .get(chat)?
+            .iter()
+            .filter(|r| r.taken && r.spawn == spawn)
+            .collect();
+        taken
+            .iter()
+            .find(|r| r.text.trim() == sent.trim())
+            .or(taken.first())
+            .map(|r| (*r).clone())
     }
 
-    pub fn turn_ended(&mut self, chat: &str) -> Vec<Relay> {
-        let Some(all) = self.live.get_mut(chat) else {
-            return Vec::new();
-        };
-        let (missed, waiting): (Vec<Relay>, Vec<Relay>) =
-            std::mem::take(all).into_iter().partition(|r| r.taken);
-        if waiting.is_empty() {
-            self.live.remove(chat);
-        } else {
-            *all = waiting;
+    pub fn missed(&self, chat: &str) -> Vec<Relay> {
+        self.live
+            .get(chat)
+            .into_iter()
+            .flatten()
+            .filter(|r| r.taken)
+            .cloned()
+            .collect()
+    }
+
+    pub fn forget(&mut self, chat: &str, row: &str) {
+        forget(&mut self.live, chat, row);
+    }
+}
+
+fn forget(relays: &mut HashMap<String, Vec<Relay>>, chat: &str, row: &str) {
+    if let Some(all) = relays.get_mut(chat) {
+        all.retain(|r| r.row != row);
+        if all.is_empty() {
+            relays.remove(chat);
         }
-        missed
     }
 }
 
@@ -116,42 +134,57 @@ mod tests {
         relays.expect("lead", "r1", "spawn-a", "Use the Latin names.");
         relays.expect("lead", "r2", "spawn-a", "And sort them.");
         assert_eq!(
-            relays.delivered("lead", "spawn-a"),
+            relays.delivered("lead", "spawn-a", "Use the Latin names."),
             None,
             "still in the lead's queue"
         );
         assert!(
-            relays.turn_ended("lead").is_empty(),
+            relays.missed("lead").is_empty(),
             "a turn that never took it does not fail it"
         );
         relays.taken("lead", "r1");
-        assert_eq!(relays.delivered("lead", "spawn-b"), None);
         assert_eq!(
-            relays.delivered("lead", "spawn-a").map(|r| r.row),
-            Some("r1".into())
+            relays.delivered("lead", "spawn-b", "Use the Latin names."),
+            None
         );
+        assert_eq!(
+            relays
+                .delivered("lead", "spawn-a", "Latin, please")
+                .map(|r| r.row),
+            Some("r1".into()),
+            "words the lead reworded fall back to the first taken"
+        );
+        relays.forget("lead", "r1");
         relays.taken("lead", "r2");
         relays.untaken("lead", "r2");
         assert!(
-            relays.turn_ended("lead").is_empty(),
+            relays.missed("lead").is_empty(),
             "a dispatch that failed gave it back"
         );
         relays.taken("lead", "r2");
-        let missed = relays.turn_ended("lead");
         assert_eq!(
-            missed
+            relays
+                .missed("lead")
                 .iter()
                 .map(|r| (r.row.as_str(), r.text.as_str()))
                 .collect::<Vec<_>>(),
             [("r2", "And sort them.")]
         );
+        relays.forget("lead", "r2");
         assert!(relays.live.is_empty());
         relays.expect("lead", "r3", "spawn-a", "Stop there.");
         assert!(relays.expects("lead", "r3"));
         assert_eq!(
-            relays.dropped("lead", "r3").map(|r| r.text),
+            relays.waiting("lead", "r3").map(|r| r.text),
             Some("Stop there.".into())
         );
+        relays.taken("lead", "r3");
+        assert_eq!(
+            relays.waiting("lead", "r3"),
+            None,
+            "taken, no longer waiting"
+        );
+        relays.forget("lead", "r3");
         assert!(!relays.expects("lead", "r3") && relays.live.is_empty());
     }
 }

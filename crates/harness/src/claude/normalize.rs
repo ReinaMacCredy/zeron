@@ -3936,6 +3936,22 @@ mod tests {
             ),
             Vec::<String>::new()
         );
+        let accepted: Vec<String> = include_str!("testdata/relay-lead-2.1.337.jsonl")
+            .lines()
+            .skip(5)
+            .take(2)
+            .map(|raw| raw.replace("aead437ae46a833c1", "af7435f34f107c262"))
+            .collect();
+        let mut norm = Normalizer::new();
+        steers(&mut norm, &owned(&blocked[..4]));
+        let mut turn = owned(&blocked[7..9]);
+        turn.extend(accepted);
+        turn.push(blocked[9].to_owned());
+        assert_eq!(
+            steers(&mut norm, &turn),
+            ["Change of plan: reply with the word BETA instead of ALPHA."],
+            "of two sends to one agent in a turn, only the accepted one steers"
+        );
     }
 
     #[test]

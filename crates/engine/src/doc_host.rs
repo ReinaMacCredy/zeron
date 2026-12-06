@@ -5158,7 +5158,7 @@ impl DocHost {
         let handle = match self.push_thread_row_as(&row, chat_id, None, &prompt, Vec::new()) {
             Ok(handle) => handle,
             Err(err) => {
-                sessions.relay_dropped(chat_id, &row);
+                sessions.forget_relay(chat_id, &row);
                 return Err(err);
             }
         };
@@ -5675,10 +5675,10 @@ impl DocHost {
     }
 
     fn settle_dropped_relay(&self, chat_id: &str, row: &str) {
-        let Some((spawn, text)) = self
-            .sessions()
-            .and_then(|sessions| sessions.relay_dropped(chat_id, row))
-        else {
+        let Some(sessions) = self.sessions() else {
+            return;
+        };
+        let Some((spawn, text)) = sessions.waiting_relay(chat_id, row) else {
             return;
         };
         let running = self
@@ -5698,6 +5698,7 @@ impl DocHost {
                 })
             });
         self.write_relay_not_sent(chat_id, &spawn, row, &text, !running);
+        sessions.forget_relay(chat_id, row);
     }
 
     pub(crate) fn settle_cut_off_relay(&self, chat_id: &str, spawn: &str, row: &str, text: &str) {
@@ -5720,6 +5721,19 @@ impl DocHost {
             .is_some_and(|entries| entries.iter().any(|e| e.id == entry));
         if !written {
             self.write_relay_not_sent(chat_id, spawn, row, text, true);
+        }
+    }
+
+    pub(crate) fn save_relay_outcome(&self, doc_id: &str) {
+        if let Ok(handle) = self.open(doc_id) {
+            self.durable_now(&handle);
+        }
+    }
+
+    /// The relay ledger forgets a relay right after its outcome entry; without a durable outbox the entry would wait for the coalesced save.
+    fn durable_now(&self, handle: &ChatDocHandle) {
+        if self.inner.config.edge.is_none() || handle.room_gen < 2 {
+            self.save_snapshot(handle);
         }
     }
 
@@ -5760,6 +5774,7 @@ impl DocHost {
             tracing::warn!(doc = %doc_id, error = %err, "relay outcome not written");
             return;
         }
+        self.durable_now(&handle);
         // A finished agent's tab reads its uploaded transcript first, which lacks this entry.
         if frozen
             && let Ok(entries) = doc.read_entries()

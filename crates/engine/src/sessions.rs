@@ -2023,10 +2023,14 @@ impl SessionsEngine {
         lock(&self.inner.relays).expects(chat_id, row)
     }
 
-    pub fn relay_dropped(&self, chat_id: &str, row: &str) -> Option<(String, String)> {
-        self.inner
-            .edit_relays(|relays| relays.dropped(chat_id, row))
+    pub fn waiting_relay(&self, chat_id: &str, row: &str) -> Option<(String, String)> {
+        lock(&self.inner.relays)
+            .waiting(chat_id, row)
             .map(|r| (r.spawn, r.text))
+    }
+
+    pub fn forget_relay(&self, chat_id: &str, row: &str) {
+        self.inner.edit_relays(|relays| relays.forget(chat_id, row));
     }
 
     /// The restart ended the lead's CLI and every agent it ran, so a message it had not delivered never will be.
@@ -2034,10 +2038,11 @@ impl SessionsEngine {
         let Some(host) = self.inner.doc_host() else {
             return;
         };
-        for (chat_id, relays) in self.inner.edit_relays(relays::Relays::take_cut_off) {
-            for relay in relays {
-                host.settle_cut_off_relay(&chat_id, &relay.spawn, &relay.row, &relay.text);
-            }
+        let cut_off = lock(&self.inner.relays).cut_off();
+        for (chat_id, relay) in cut_off {
+            host.settle_cut_off_relay(&chat_id, &relay.spawn, &relay.row, &relay.text);
+            self.inner
+                .edit_relays(|relays| relays.forget_cut_off(&chat_id, &relay.row));
         }
     }
 
@@ -11188,10 +11193,17 @@ async fn drive_run(
                 if let AgentEvent::UserMessage { text } = sub_event.as_ref() {
                     // A steer splits ENTRIES, not parts — handled at the
                     // sink level (the fold ignores UserMessage).
-                    let id = inner
-                        .edit_relays(|relays| relays.delivered(&chat_id, parent_tool_use_id))
+                    let relay = lock(&inner.relays).delivered(&chat_id, parent_tool_use_id, text);
+                    let id = relay
+                        .as_ref()
                         .map(|r| zeron_proto::agent_messages::relay_entry_id(&r.row));
                     sink.push_user(&device_id, text, id, MessageStatus::Complete);
+                    if let Some(relay) = relay {
+                        if let Some(host) = inner.doc_host() {
+                            host.save_relay_outcome(&sink.doc_id);
+                        }
+                        inner.edit_relays(|relays| relays.forget(&chat_id, &relay.row));
+                    }
                     continue;
                 }
                 if let AgentEvent::ContextUsage { tokens, window } = sub_event.as_ref() {
@@ -11643,11 +11655,14 @@ async fn drive_run(
             }
             AgentEvent::Done { status, .. } => {
                 inner.goal_turn_ended(&chat_id, *status);
-                let missed = inner.edit_relays(|relays| relays.turn_ended(&chat_id));
+                let missed = lock(&inner.relays).missed(&chat_id);
                 for relay in missed {
                     if let Some(sink) = subagents.get_mut(&relay.spawn) {
                         let id = zeron_proto::agent_messages::relay_entry_id(&relay.row);
                         sink.push_user(&device_id, &relay.text, Some(id), MessageStatus::Aborted);
+                        if let Some(host) = inner.doc_host() {
+                            host.save_relay_outcome(&sink.doc_id);
+                        }
                     } else if let Some(host) = inner.doc_host() {
                         let frozen = !running_chips.contains(&relay.spawn);
                         host.write_relay_not_sent(
@@ -11658,6 +11673,7 @@ async fn drive_run(
                             frozen,
                         );
                     }
+                    inner.edit_relays(|relays| relays.forget(&chat_id, &relay.row));
                 }
                 closed_tools.clear();
                 open_waits.clear();
@@ -14389,6 +14405,14 @@ mod tests {
         ))
         .unwrap();
         let missed = relay(&sub, "Sort them too").await;
+        let second = relay(&sub, "Name the files").await;
+        feed.send(tagged(
+            "spawn-1",
+            AgentEvent::UserMessage {
+                text: "Name the files".into(),
+            },
+        ))
+        .unwrap();
         let orphan = relay(&vega, "Keep the old names").await;
         let removed = queue(&sub, "Stop there").await;
         assert!(
@@ -14421,13 +14445,55 @@ mod tests {
                 .into_iter()
                 .find(|e| e.id == id)
         };
-        let all = [(&sub, &sent), (&sub, &missed), (&vega, &orphan), (&sub, &removed)];
+        let all = [
+            (&sub, &sent),
+            (&sub, &missed),
+            (&sub, &second),
+            (&vega, &orphan),
+            (&sub, &removed),
+        ];
+        let ledger = || {
+            core.sessions
+                .inner
+                .journal
+                .relays::<serde_json::Value>()
+                .len()
+        };
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while all.iter().any(|(doc, row)| entry(doc, row).is_none())
+        while (ledger() > 0 || all.iter().any(|(doc, row)| entry(doc, row).is_none()))
             && tokio::time::Instant::now() < deadline
         {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+        let on_disk = |doc: &str, row: &str| {
+            let id = zeron_proto::agent_messages::relay_entry_id(row);
+            let raw = loro::LoroDoc::new();
+            let bytes = core
+                .doc_host
+                .store()
+                .load_snapshot(doc)
+                .unwrap()
+                .unwrap_or_default();
+            raw.import(&bytes).ok()?;
+            SessionDoc::from_doc(raw)
+                .read_entries()
+                .ok()?
+                .into_iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.status)
+        };
+        assert_eq!(ledger(), 0);
+        assert_eq!(
+            all.map(|(doc, row)| on_disk(doc, row)),
+            [
+                Some(MessageStatus::Complete),
+                Some(MessageStatus::Aborted),
+                Some(MessageStatus::Complete),
+                Some(MessageStatus::Aborted),
+                Some(MessageStatus::Aborted),
+            ],
+            "each outcome is on disk before the ledger forgets its relay"
+        );
         let said = |e: &SessionMessageEntry| (crate::sessions::entry_text(e), e.status);
         let not_sent = |words: &str| Some((words.to_owned(), Some(MessageStatus::Aborted)));
         assert_eq!(
@@ -14438,6 +14504,11 @@ mod tests {
             ))
         );
         assert_eq!(entry(&sub, &missed).as_ref().map(said), not_sent("Sort them too"));
+        assert_eq!(
+            entry(&sub, &second).as_ref().map(said),
+            Some(("Name the files".to_owned(), Some(MessageStatus::Complete))),
+            "claimed by its words, not by the first relay the turn took"
+        );
         assert_eq!(entry(&vega, &orphan).as_ref().map(said), not_sent("Keep the old names"));
         assert_eq!(entry(&sub, &removed).as_ref().map(said), not_sent("Stop there"));
         use zeron_proto::capability_errors as refused;
