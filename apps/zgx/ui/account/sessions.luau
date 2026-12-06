@@ -101,7 +101,7 @@ export type Chat = {
 	turn_fresh: boolean?,
 	goal: Goal?,
 }
-export type Goal = { condition: string, turns: number, last_reason: string?, paused: string? }
+export type Goal = { condition: string, turns: number, last_reason: string?, paused: string?, running: boolean? }
 -- ("agent" and "process": its own runtime's; "chat": a child chat it
 -- delegated to, with which, where, on what agent, and since when.)
 export type WaitingOn = { id: string, kind: string, label: string, chat: string?, device: string?, harness_name: string?, since: number? }

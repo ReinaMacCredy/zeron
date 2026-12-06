@@ -4941,6 +4941,7 @@
     "goal": {
       "title": "目标",
       "clear": "清除",
+      "clear_tip": "发送 /goal clear",
       "stop_and_clear": "停止并清除",
       "stop_and_clear_tip": "停止本轮，然后清除目标",
       "paused_stopped": "已暂停 · 你停止了它",

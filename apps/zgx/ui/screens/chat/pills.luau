@@ -1547,12 +1547,19 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local goal_exit_ms = if goal_reduced then motion.FADE else 220
 	-- Out of the row while no pill shows: an empty slot's gap alone tips ds/composer's pill-row reach past a pill's width.
 	local goal_slot_gone = ui.use_state(not Goal.pill_shown(bind.id()))
+	local goal_shown = ui.use_state(Goal.pill_shown(bind.id()))
 	ui.effect(function()
-		if Goal.pill_shown(bind.id()) then
+		local shown = Goal.pill_shown(bind.id())
+		if goal_shown:peek() ~= shown then
+			goal_shown:set(shown)
+		end
+	end)
+	ui.effect(function()
+		if goal_shown:get() then
 			goal_slot_gone:set(false)
 		else
 			ui.after(goal_exit_ms, function()
-				if not Goal.pill_shown(bind.id()) then
+				if not goal_shown:peek() then
 					goal_slot_gone:set(true)
 				end
 			end)

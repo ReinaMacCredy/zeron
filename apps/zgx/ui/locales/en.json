@@ -4941,6 +4941,7 @@
     "goal": {
       "title": "Goal",
       "clear": "Clear",
+      "clear_tip": "Sends /goal clear",
       "stop_and_clear": "Stop and clear",
       "stop_and_clear_tip": "Stops this turn, then clears the goal",
       "paused_stopped": "Paused · you stopped it",

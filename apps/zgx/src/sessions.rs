@@ -223,6 +223,7 @@ struct RowWith {
     sleep: Option<(bool, i64)>,
     running_subagents: u32,
     goal: Option<zeron_proto::SessionGoal>,
+    goal_running: bool,
     side_chats: usize,
     working_side_chats: u32,
     known_project: bool,
@@ -813,6 +814,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         sleep: None,
         running_subagents: 0,
         goal: session.and_then(|s| s.goal.clone()),
+        goal_running: session.is_some_and(turn_running),
         side_chats: 0,
         working_side_chats: 0,
         known_project: false,
@@ -850,7 +852,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("status", status.map_or(Value::Nil, Value::from)),
         ("errored", Value::Bool(with.errored)),
         ("stopped", Value::Bool(with.stopped)),
-        ("goal", with.goal.as_ref().map_or(Value::Nil, goal_value)),
+        ("goal", with.goal.as_ref().map_or(Value::Nil, |goal| goal_value(goal, with.goal_running))),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
         ("harness", opt(harness)),
@@ -931,6 +933,7 @@ fn top_row(
         sleep: sleep_of(c, marks, at),
         running_subagents: zeron_proto::view::running_subagents(session, at),
         goal: session.and_then(|s| s.goal.clone()),
+        goal_running: session.is_some_and(turn_running),
         side_chats,
         working_side_chats,
         known_project: project.is_some(),
@@ -1006,7 +1009,7 @@ fn top_row(
         // Its subagents streaming now (the sidebar's pill), and its side
         // chats: how many, how many working.
         ("running_subagents", Value::from(with.running_subagents as f64)),
-        ("goal", with.goal.as_ref().map_or(Value::Nil, goal_value)),
+        ("goal", with.goal.as_ref().map_or(Value::Nil, |goal| goal_value(goal, with.goal_running))),
         ("side_chats", Value::from(with.side_chats as f64)),
         ("working_side_chats", Value::from(with.working_side_chats as f64)),
         ("fan", fan_value(&with.fan)),
@@ -2372,6 +2375,8 @@ struct Live {
     stale: bool,
     started: Option<i64>,
     tasks: Tasks,
+    goal: Option<zeron_proto::SessionGoal>,
+    goal_running: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -2483,6 +2488,8 @@ fn live_of(s: &Session, at: chrono::DateTime<chrono::Utc>) -> Live {
         stale: zeron_proto::view::session_stale(s, at),
         started: started(s, at),
         tasks: Tasks::of(s, at),
+        goal: s.goal.clone(),
+        goal_running: s.goal.is_some() && turn_running(s),
     }
 }
 
@@ -2605,7 +2612,12 @@ fn sleep_of(chat: &Json, marks: SeenMarks, now: chrono::DateTime<chrono::Utc>) -
     }
 }
 
-fn goal_value(goal: &zeron_proto::SessionGoal) -> Value {
+fn turn_running(session: &Session) -> bool {
+    matches!(session.status, zeron_proto::SessionStatus::Working | zeron_proto::SessionStatus::AwaitingInput)
+        && !session.held_by_subagents
+}
+
+fn goal_value(goal: &zeron_proto::SessionGoal, running: bool) -> Value {
     let paused = goal.paused.map(|paused| match paused {
         zeron_proto::GoalPause::Stopped => "stopped",
         zeron_proto::GoalPause::Cap => "cap",
@@ -2615,6 +2627,7 @@ fn goal_value(goal: &zeron_proto::SessionGoal) -> Value {
         ("turns", Value::from(goal.turns as f64)),
         ("last_reason", goal.last_reason.as_deref().map_or(Value::Nil, Value::from)),
         ("paused", paused.map_or(Value::Nil, Value::from)),
+        ("running", Value::Bool(running)),
     ])
 }
 

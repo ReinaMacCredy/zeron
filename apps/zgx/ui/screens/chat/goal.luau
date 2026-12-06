@@ -14,9 +14,10 @@ local OPEN_MS = 240
 local OPEN_EASE = "cubicBezier(.33, 1, .68, 1)"
 local LONG = 70
 
--- The chat whose Workspace card is drawn now, open: its goal shows there, never as a pill.
 M.card_chat = ui.shared("chat.goal.card_chat", nil :: string?)
 M.card_chat:set(nil)
+local clearing = ui.shared("chat.goal.clearing", {} :: { [string]: boolean })
+clearing:set({})
 
 local function row_of(id: string?): any
 	if not id then
@@ -36,8 +37,14 @@ function M.of(id: string?): sessions.Goal?
 end
 
 local function running(id: string?): boolean
-	local c = row_of(id)
-	return c ~= nil and (c.status == "working" or c.status == "input")
+	local g = M.of(id)
+	return g ~= nil and g.running == true
+end
+
+local function mark_clearing(id: string, on: boolean)
+	local now = table.clone(clearing:peek())
+	now[id] = if on then true else nil
+	clearing:set(now)
 end
 
 function M.pill_shown(id: string?): boolean
@@ -71,18 +78,17 @@ end
 
 M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> ())? }): Node
 	local all = ui.use_state(false)
-	local busy = ui.use_state(false)
 	local function goal(): sessions.Goal?
 		return M.of(props.chat())
 	end
 	local function clear()
 		local id = props.chat()
-		if not id or busy:peek() then
+		if not id or clearing:peek()[id] then
 			return
 		end
-		busy:set(true)
+		mark_clearing(id, true)
 		local function done()
-			busy:set(false)
+			mark_clearing(id, false)
 		end
 		sessions.clear_goal(id):after(done, done)
 		if props.on_cleared then
@@ -104,7 +110,8 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 			hover = { color = "$text.primary", bg = "$hover" },
 			focus = control.ring,
 			disabled = function(): boolean
-				return busy:get()
+				local id = props.chat()
+				return id ~= nil and clearing:get()[id] == true
 			end,
 			on_click = clear,
 			ui.text { locale.t(words), wrap = false, text_size = ui.raw(12, WHY) },
@@ -112,7 +119,7 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 	end
 	local function more(): boolean
 		local g = goal()
-		return g ~= nil and (g.last_reason ~= nil or #g.condition > LONG)
+		return g ~= nil and (g.last_reason ~= nil or (utf8.len(g.condition) or #g.condition) > LONG)
 	end
 	return ui.column {
 		class = "chat-goal",
@@ -132,7 +139,7 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 			end, function(which: string): Node
 				return if which == "stop"
 					then action("chat-goal-stop-clear", "chat.goal.stop_and_clear", "chat.goal.stop_and_clear_tip")
-					else action("chat-goal-clear", "chat.goal.clear", nil)
+					else action("chat-goal-clear", "chat.goal.clear", "chat.goal.clear_tip")
 			end),
 		},
 		ui.text {
@@ -215,7 +222,6 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 	}
 end)
 
--- The Workspace card's top section: built again for each chat, so a switch shows its goal at once and only a goal set or cleared here moves.
 function M.Section(props: { chat: () -> string?, rule: () -> Node }): Node
 	return ui.presence(function(): string?
 		return props.chat()
