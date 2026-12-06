@@ -5376,8 +5376,13 @@ impl SessionsEngine {
             }
         });
         self.inner.update_goal(chat_id, |goal| *goal = None);
-        let stopped = if stopped_turn { ". The running turn was stopped." } else { "" };
-        self.write_system_note(chat_id, &format!("Goal cleared: {}{stopped}", held.condition), None);
+        let condition = held.condition.trim_end();
+        let stopped = match (stopped_turn, condition.ends_with(['.', '!', '?'])) {
+            (false, _) => "",
+            (true, true) => " The running turn was stopped.",
+            (true, false) => ". The running turn was stopped.",
+        };
+        self.write_system_note(chat_id, &format!("Goal cleared: {condition}{stopped}"), None);
         self.ask_goal_clear(chat_id);
         true
     }
