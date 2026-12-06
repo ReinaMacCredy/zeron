@@ -1292,13 +1292,20 @@ fn spawn_badge(call: &ToolCall) -> Option<serde_json::Value> {
         ToolCall::Unknown { input, .. } | ToolCall::Mcp { input, .. } => input.as_ref()?,
         _ => return None,
     };
-    let kept: serde_json::Map<String, serde_json::Value> = SUBAGENT_INPUT_KEEP
+    let mut kept: serde_json::Map<String, serde_json::Value> = SUBAGENT_INPUT_KEEP
         .iter()
         .filter_map(|key| {
             let value = input.get(key)?.as_str()?.trim();
             (!value.is_empty()).then(|| ((*key).to_owned(), serde_json::Value::from(value)))
         })
         .collect();
+    if input
+        .get("run_in_background")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        kept.insert("run_in_background".into(), true.into());
+    }
     (!kept.is_empty()).then(|| serde_json::Value::Object(kept))
 }
 
@@ -1874,6 +1881,7 @@ mod tests {
                 "subagent_type": "Explore",
                 "model": "haiku",
                 "effort": "high",
+                "run_in_background": true,
                 "prompt": "a very long private prompt",
             })),
         };
@@ -1886,6 +1894,7 @@ mod tests {
                     "model": "haiku",
                     "subagent_type": "Explore",
                     "effort": "high",
+                    "run_in_background": true,
                 })),
             }
         );
