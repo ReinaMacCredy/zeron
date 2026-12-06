@@ -2522,12 +2522,13 @@ async fn run_session(session: Session) {
     }
 
     // A turn end still held when the CLI exited is the run's real end.
+    let goal_read_held = held_done.is_none() && goal_hold.is_some();
     if let Some(done) = held_done.take().or_else(|| goal_hold.take())
         && !event_tx.is_closed()
         && event_tx.send(Ok(done)).await.is_ok()
     {
         turn_open = false;
-        done_after_interrupt |= interrupted;
+        done_after_interrupt |= interrupted && goal_read_held;
     }
 
     // Terminal bookkeeping: never end the stream without a Done unless the
