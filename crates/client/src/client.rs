@@ -1497,6 +1497,7 @@ impl Client {
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         };
         let id = chat.id.clone();
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;

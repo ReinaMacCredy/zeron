@@ -230,6 +230,7 @@ struct Devices {
     root: PathBuf,
     here: PathBuf,
     there: PathBuf,
+    rooms: String,
     _registry: zeron_sync::registry::mock_server::MockRegistryServer,
     _tmp: tempfile::TempDir,
 }
@@ -339,6 +340,7 @@ async fn two_devices_with_one_turn() -> Devices {
         root,
         here,
         there,
+        rooms,
         _registry: registry,
         _tmp: tmp,
     }
@@ -354,6 +356,7 @@ async fn a_chat_continues_on_another_device_with_its_branch_and_uncommitted_chan
         there,
         _registry,
         _tmp,
+        ..
     } = two_devices_with_one_turn().await;
 
     git(&here, &["switch", "-q", "-c", "parser-rewrite"]);
@@ -429,6 +432,10 @@ async fn a_chat_continues_on_another_device_with_its_branch_and_uncommitted_chan
         "the moved chat to show on a",
     )
     .await;
+    assert_eq!(
+        move_state(&a.core, "chat-src"),
+        Some(zeron_proto::ChatMoveState::Moved)
+    );
 
     let again = a
         .client
@@ -465,8 +472,73 @@ fn open_question(core: &EngineCore, chat: &str) -> Option<(String, Vec<String>)>
         })
 }
 
+async fn ask_in_a_turn(
+    a: &Engine,
+    here: &Path,
+    message: &str,
+    turns: usize,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (release, gate) = tokio::sync::oneshot::channel();
+    *a.gate.lock().unwrap() = Some(gate);
+    a.core
+        .doc_host
+        .queue_command("chat-src", run(message, "carry on", here.to_str().unwrap()))
+        .expect("queue run");
+    wait_for(
+        || a.secrets.lock().unwrap().len() == turns && a.core.sessions.turn_in_flight("chat-src"),
+        "the asking turn",
+    )
+    .await;
+    let secret = a.secrets.lock().unwrap().last().cloned().unwrap();
+    let client = zeron_rpc::memory_client(a.core.rpc_service());
+    let asked = tokio::spawn(async move {
+        client
+                .call(
+                    methods::REQUEST_MOVE_CHAT,
+                    json!({ "chatId": "chat-src", "runSecret": secret, "continuation": "finish the parser" }),
+                )
+                .await
+    });
+    wait_for(
+        || open_question(&a.core, "chat-src").is_some(),
+        "the move card",
+    )
+    .await;
+    let (request_id, options) = open_question(&a.core, "chat-src").unwrap();
+    assert_eq!(options.len(), 2, "{options:?}");
+    assert_eq!(options[1], zeron_proto::handoff::MOVE_STAY);
+    a.core
+        .doc_host
+        .queue_command(
+            "chat-src",
+            SessionCommandPayload::RespondInput {
+                request_id,
+                answers: vec![zeron_proto::UserInputAnswer {
+                    question_id: "device".into(),
+                    labels: vec![options[0].clone()],
+                    note: None,
+                }],
+            },
+        )
+        .expect("answer");
+    let reply = asked.await.unwrap().expect("the ask answers");
+    assert_eq!(reply["accepted"], true, "{reply}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    release
+}
+
+fn move_state(core: &EngineCore, chat: &str) -> Option<zeron_proto::ChatMoveState> {
+    core.workspace
+        .chat(chat)
+        .ok()
+        .flatten()
+        .and_then(|chat| chat.moved)
+        .map(|moved| moved.state)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_agent_asks_and_the_move_waits_for_its_turn_or_goes_with_a_stop_or_a_newer_message() {
+async fn an_agent_asks_and_the_move_waits_for_its_turn_and_a_stop_or_a_newer_message_keeps_the_chat()
+ {
     let devices = two_devices_with_one_turn().await;
     let (a, b, here) = (&devices.a, &devices.b, &devices.here);
     std::fs::write(here.join("notes.md"), "half done\n").unwrap();
@@ -480,58 +552,81 @@ async fn an_agent_asks_and_the_move_waits_for_its_turn_or_goes_with_a_stop_or_a_
             .collect()
     };
 
-    let ask_in_a_turn = |message: &'static str, turns: usize| {
-        let (release, gate) = tokio::sync::oneshot::channel();
-        *a.gate.lock().unwrap() = Some(gate);
-        a.core
-            .doc_host
-            .queue_command("chat-src", run(message, "carry on", here.to_str().unwrap()))
-            .expect("queue run");
-        async move {
-            wait_for(
-                || a.secrets.lock().unwrap().len() == turns && a.core.sessions.turn_in_flight("chat-src"),
-                "the asking turn",
-            )
-            .await;
-            let secret = a.secrets.lock().unwrap().last().cloned().unwrap();
-            let client = zeron_rpc::memory_client(a.core.rpc_service());
-            let asked = tokio::spawn(async move {
-                client
-                    .call(
-                        methods::REQUEST_MOVE_CHAT,
-                        json!({ "chatId": "chat-src", "runSecret": secret, "continuation": "finish the parser" }),
-                    )
-                    .await
-            });
-            wait_for(|| open_question(&a.core, "chat-src").is_some(), "the move card").await;
-            let (request_id, options) = open_question(&a.core, "chat-src").unwrap();
-            assert_eq!(options.len(), 2, "{options:?}");
-            assert_eq!(options[1], zeron_proto::handoff::MOVE_STAY);
-            a.core
-                .doc_host
-                .queue_command(
-                    "chat-src",
-                    SessionCommandPayload::RespondInput {
-                        request_id,
-                        answers: vec![zeron_proto::UserInputAnswer {
-                            question_id: "device".into(),
-                            labels: vec![options[0].clone()],
-                            note: None,
-                        }],
-                    },
-                )
-                .expect("answer");
-            let reply = asked.await.unwrap().expect("the ask answers");
-            assert_eq!(reply["accepted"], true, "{reply}");
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            release
-        }
-    };
+    let release = ask_in_a_turn(a, here, "msg-2", 2).await;
+    assert_eq!(
+        move_state(&a.core, "chat-src"),
+        Some(zeron_proto::ChatMoveState::Pending)
+    );
+    a.core
+        .doc_host
+        .queue_message("chat-src", "one more thing", Vec::new())
+        .expect("a message under the asking turn");
+    let _ = release.send(());
+    wait_for(
+        || {
+            texts(&a.core, "chat-src", MessageRole::System)
+                .iter()
+                .any(|note| note.contains("a newer message reached this chat"))
+        },
+        "the outrun move's note",
+    )
+    .await;
+    assert_eq!(move_state(&a.core, "chat-src"), None);
+    wait_for(
+        || {
+            a.secrets.lock().unwrap().len() == 3
+                && !a.core.sessions.turn_in_flight("chat-src")
+                && a.core
+                    .doc_host
+                    .open("chat-src")
+                    .unwrap()
+                    .doc()
+                    .read_queue()
+                    .unwrap()
+                    .is_empty()
+        },
+        "the queued message's own turn",
+    )
+    .await;
+    assert!(
+        moved().is_empty(),
+        "a message under the asking turn keeps the chat"
+    );
 
-    let release = ask_in_a_turn("msg-2", 2).await;
+    let _held = ask_in_a_turn(a, here, "msg-3", 4).await;
+    a.core
+        .doc_host
+        .queue_command(
+            "chat-src",
+            SessionCommandPayload::Interrupt { teardown: false },
+        )
+        .expect("stop");
+    wait_for(
+        || {
+            texts(&a.core, "chat-src", MessageRole::System)
+                .iter()
+                .any(|note| note.contains(zeron_proto::handoff::MOVE_STOPPED))
+        },
+        "the stopped move's note",
+    )
+    .await;
+    wait_for(
+        || !a.core.sessions.turn_in_flight("chat-src"),
+        "the stopped turn to end",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(moved().is_empty(), "a stopped turn moves nothing");
+    assert_eq!(move_state(&a.core, "chat-src"), None);
+
+    let release = ask_in_a_turn(a, here, "msg-4", 5).await;
     assert!(moved().is_empty(), "nothing moves under the asking turn");
     let _ = release.send(());
-    wait_for(|| !b.runs.lock().unwrap().is_empty(), "the continuation on b").await;
+    wait_for(
+        || !b.runs.lock().unwrap().is_empty(),
+        "the continuation on b",
+    )
+    .await;
     let (_, prompt) = b.runs.lock().unwrap()[0].clone();
     assert!(prompt.contains("finish the parser"), "{prompt}");
     assert!(prompt.contains("rewrite the parser"), "{prompt}");
@@ -554,50 +649,72 @@ async fn an_agent_asks_and_the_move_waits_for_its_turn_or_goes_with_a_stop_or_a_
         "the agent's words, not the person's"
     );
     wait_for(
-        || !a.core.sessions.turn_in_flight("chat-src"),
-        "the source to settle",
+        || move_state(&a.core, "chat-src") == Some(zeron_proto::ChatMoveState::Moved),
+        "the source to read as moved",
     )
     .await;
 
-    let _held = ask_in_a_turn("msg-3", 3).await;
     a.core
         .doc_host
-        .queue_command("chat-src", SessionCommandPayload::Interrupt { teardown: false })
-        .expect("stop");
-    wait_for(
-        || {
-            texts(&a.core, "chat-src", MessageRole::System)
-                .iter()
-                .any(|note| note.contains(zeron_proto::handoff::MOVE_STOPPED))
-        },
-        "the stopped move's note",
-    )
-    .await;
-    wait_for(
-        || !a.core.sessions.turn_in_flight("chat-src"),
-        "the stopped turn to end",
-    )
-    .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert_eq!(moved().len(), 1, "a stopped turn moves nothing");
-
-    let release = ask_in_a_turn("msg-4", 4).await;
+        .queue_command("chat-src", run("msg-5", "one more", here.to_str().unwrap()))
+        .expect("queue run");
     a.core
         .doc_host
-        .queue_message("chat-src", "one more thing", Vec::new())
-        .expect("a message under the asking turn");
-    let _ = release.send(());
-    wait_for(
-        || {
-            texts(&a.core, "chat-src", MessageRole::System)
-                .iter()
-                .any(|note| note.contains("a newer message reached this chat"))
-        },
-        "the outrun move's note",
-    )
-    .await;
-    assert_eq!(moved().len(), 1, "a message under the asking turn keeps the chat");
+        .queue_message("chat-src", "and another", Vec::new())
+        .expect("queue message");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        a.secrets.lock().unwrap().len(),
+        5,
+        "a moved chat takes no turn"
+    );
+    let chats = a.core.workspace.read_chats().unwrap();
+    assert!(zeron_proto::handoff::moved_copies(&chats).contains("chat-src"));
+    let again = a
+        .client
+        .call(
+            methods::MOVE_CHAT,
+            json!({ "sourceChatId": "chat-src", "chatId": "chat-again", "toDeviceId": "dev-b" }),
+        )
+        .await
+        .expect_err("a moved chat does not move again");
+    assert!(again.to_string().contains("Continue it there"), "{again}");
 
     devices.a.core.shutdown().await;
     devices.b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_waiting_for_its_turn_survives_an_engine_restart() {
+    let Devices {
+        a,
+        b,
+        root,
+        here,
+        rooms,
+        _registry,
+        _tmp,
+        ..
+    } = two_devices_with_one_turn().await;
+    let _held = ask_in_a_turn(&a, &here, "msg-2", 2).await;
+    a.core.shutdown().await;
+    drop(a);
+    assert!(b.runs.lock().unwrap().is_empty());
+
+    let a = engine(&root.join("data-a"), "dev-a", &rooms, &_registry.url());
+    wait_for(
+        || !b.runs.lock().unwrap().is_empty(),
+        "the continuation on b",
+    )
+    .await;
+    let (_, prompt) = b.runs.lock().unwrap()[0].clone();
+    assert!(prompt.contains("finish the parser"), "{prompt}");
+    wait_for(
+        || move_state(&a.core, "chat-src") == Some(zeron_proto::ChatMoveState::Moved),
+        "the source to read as moved",
+    )
+    .await;
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
 }

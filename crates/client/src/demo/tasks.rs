@@ -243,6 +243,7 @@ fn lead_chat(
         sleep: None,
         plan: None,
         plan_pending: false,
+        moved: None,
     }
 }
 

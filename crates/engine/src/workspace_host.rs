@@ -1460,6 +1460,7 @@ impl WorkspaceHost {
                 sleep: None,
                 plan: None,
                 plan_pending: false,
+                moved: None,
             })
         })?;
         Ok(())
@@ -1524,6 +1525,7 @@ impl WorkspaceHost {
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         };
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
@@ -1589,6 +1591,7 @@ impl WorkspaceHost {
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         };
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
@@ -1701,6 +1704,7 @@ impl WorkspaceHost {
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         };
         self.mutate(|doc| doc.upsert_chat(&chat))?;
         Ok(chat)
@@ -2223,6 +2227,14 @@ impl WorkspaceHost {
     /// Canonical checkout identity for the chat's cwd (diff grouping key).
     pub fn set_chat_checkout(&self, chat_id: &str, checkout_id: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_chat_checkout(chat_id, checkout_id))?)
+    }
+
+    pub fn set_chat_move(
+        &self,
+        chat_id: &str,
+        moved: Option<&zeron_proto::ChatMove>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_move(chat_id, moved))?)
     }
 
     pub fn set_chat_work_tree(

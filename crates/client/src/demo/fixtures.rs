@@ -1165,6 +1165,7 @@ pub(crate) fn seed(
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         };
         doc.upsert_chat(&chat)?;
         if chat.id == super::review::OWNER {

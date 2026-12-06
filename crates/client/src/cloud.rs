@@ -708,6 +708,7 @@ impl Client {
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         };
         self.inner.registry_write(|doc| doc.upsert_chat(&chat))?;
         Ok(chat_id)

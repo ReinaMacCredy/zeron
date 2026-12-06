@@ -810,6 +810,8 @@ pub(crate) struct RawChat {
     plan: Option<zeron_proto::ChatPlan>,
     #[serde(default, deserialize_with = "lenient")]
     plan_pending: Option<bool>,
+    #[serde(default, deserialize_with = "lenient")]
+    moved: Option<zeron_proto::ChatMove>,
 }
 
 fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -889,6 +891,7 @@ impl From<RawChat> for Chat {
             }),
             plan: raw.plan,
             plan_pending: raw.plan_pending.unwrap_or_default(),
+            moved: raw.moved,
         }
     }
 }
@@ -1084,6 +1087,7 @@ mod tests {
             sleep: None,
             plan: None,
             plan_pending: false,
+            moved: None,
         }
     }
 
