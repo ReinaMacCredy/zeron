@@ -136,6 +136,34 @@ test("a subagent opens as a tab to read, with no composer", function()
 	expect(tostring(app:state("test_files_calls"))).to_contain("read:notes.md")
 end)
 
+test("a message to an agent that the engine refuses says why under Not sent, and an unknown refusal says only Not sent", function()
+	local app = open()
+	app:command("agent_background")
+	app:frames(20)
+	app:click('#session-lanes >> role:button "Open subagent Label Orion and Taurus"')
+	app:frames(30)
+	local box = ".subagent-tab >> role:textbox"
+	local function shows(words: string): boolean
+		for line in app:tree(".subagent-tab"):gmatch("[^\n]+") do
+			if line:find(words, 1, true) and not line:find("hidden%s*$") then
+				return true
+			end
+		end
+		return false
+	end
+	app:type(box, "Too late")
+	app:key("Enter")
+	app:frames(20)
+	expect(shows("Not sent")).to_be(true)
+	expect(shows("This agent had already finished.")).to_be(true)
+	expect(app:text(box)).to_be("Too late")
+	app:click('.subagent-tab >> role:button "Send to this agent"')
+	app:frames(20)
+	expect(shows("Not sent")).to_be(true)
+	expect(shows("This agent had already finished.")).to_be(false)
+	expect(app:text(box)).to_be("Too late")
+end)
+
 test("a running background agent takes a message through its lead, its caption following it, until it finishes", function()
 	local app = open()
 	app:command("agent_background")

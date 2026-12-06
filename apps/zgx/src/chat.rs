@@ -5376,6 +5376,23 @@ async fn stop_waiting(id: String) -> Result<Value, Outcome> {
     Ok(Value::Bool(answer["stopped"].as_bool() == Some(true)))
 }
 
+fn relay_refusal(error: &str) -> Outcome {
+    use zeron_proto::capability_errors as refused;
+    let code = error.strip_prefix("capability error: ");
+    [
+        refused::AGENT_MESSAGE_EMPTY,
+        refused::AGENT_MESSAGE_MOVED,
+        refused::AGENT_MESSAGE_NO_AGENT,
+        refused::AGENT_MESSAGE_FINISHED,
+        refused::AGENT_MESSAGE_FOREGROUND,
+        refused::AGENT_MESSAGE_UNREACHABLE,
+        refused::AGENT_MESSAGE_PAUSED,
+    ]
+    .into_iter()
+    .find(|known| code == Some(*known))
+    .unwrap_or_else(|| engine::outcome(error))
+}
+
 async fn message_agent(args: Value) -> Result<Value, Outcome> {
     let field = |key: &str| args.field(key).map(text).unwrap_or_default();
     let (id, subagent, words) = (field("session"), field("subagent"), field("text"));
@@ -5390,7 +5407,7 @@ async fn message_agent(args: Value) -> Result<Value, Outcome> {
     let answer = engine::get()
         .call("MessageSubagent", params)
         .await
-        .map_err(|e| engine::outcome(&e))?;
+        .map_err(|e| relay_refusal(&e))?;
     let row = answer["id"].as_str().ok_or("failed")?;
     Ok(Value::from(zeron_proto::agent_messages::relay_entry_id(row).as_str()))
 }
@@ -10936,6 +10953,13 @@ mod tests {
         };
         assert_eq!(tray(queued(None)), ("Use the Latin names".to_owned(), Some(Value::Bool(true))));
         assert_eq!(tray(queued(Some("c2"))).1, None);
+        let paused = zeron_rpc::RpcError::Capability(
+            zeron_proto::capability_errors::AGENT_MESSAGE_PAUSED.into(),
+        );
+        assert_eq!(relay_refusal(&paused.to_string()), "agent_message.paused");
+        let older_host = zeron_rpc::RpcError::UnknownMethod("MessageSubagent".into());
+        assert_eq!(relay_refusal(&older_host.to_string()), "failed");
+        assert_eq!(relay_refusal("offline"), "offline");
     }
 
     #[test]

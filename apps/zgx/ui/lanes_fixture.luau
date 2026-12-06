@@ -448,8 +448,13 @@ ui.command { id = "relay_queued", title = "The first message waits in the lead's
 	store.session:set(s)
 end }
 local relayed = 0
+local refused = 0
 stub_store.message_agent = function(session: string, subagent: string, title: string, text: string): any
 	note(`message_agent:{session}:{subagent}:{title}:{text}`)
+	if text == "Too late" then
+		refused += 1
+		return settled(false, if refused == 1 then "agent_message.finished" else "failed")
+	end
 	relayed += 1
 	return settled(true, `relay-r{relayed}`)
 end

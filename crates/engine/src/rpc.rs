@@ -7126,7 +7126,10 @@ impl EngineRpc {
                 let id = self
                     .doc_host
                     .relay_to_agent(&p.chat_id, &p.subagent, &p.title, &p.text)
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                    .map_err(|e| match e {
+                        crate::EngineError::Refused(code) => RpcError::Capability(code.into()),
+                        e => RpcError::Failed(e.to_string()),
+                    })?;
                 RpcReply::value(&serde_json::json!({ "id": id }))
             }
             methods::CLOSE_PICK_PAGE => {

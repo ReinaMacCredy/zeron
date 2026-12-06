@@ -14440,6 +14440,22 @@ mod tests {
         assert_eq!(entry(&sub, &missed).as_ref().map(said), not_sent("Sort them too"));
         assert_eq!(entry(&vega, &orphan).as_ref().map(said), not_sent("Keep the old names"));
         assert_eq!(entry(&sub, &removed).as_ref().map(said), not_sent("Stop there"));
+        use zeron_proto::capability_errors as refused;
+        let refusal =
+            |to: &str, text: &str| match core.doc_host.relay_to_agent(chat, to, "Label Vega", text)
+            {
+                Err(crate::EngineError::Refused(code)) => code,
+                other => panic!("{other:?}"),
+            };
+        assert_eq!(
+            refusal(&vega, "Keep going"),
+            refused::AGENT_MESSAGE_FINISHED
+        );
+        assert_eq!(refusal(&sub, "  "), refused::AGENT_MESSAGE_EMPTY);
+        assert_eq!(
+            refusal("chat-relay--sub--none", "Hello"),
+            refused::AGENT_MESSAGE_NO_AGENT
+        );
         core.sessions.shutdown().await;
     }
 

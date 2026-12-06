@@ -194,6 +194,8 @@ pub enum EngineError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Other(String),
+    #[error("refused: {0}")]
+    Refused(&'static str),
 }
 
 /// Epoch millis now — the doc/journal timestamp base.

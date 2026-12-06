@@ -22,6 +22,13 @@ pub mod capability_errors {
     pub const TOOL_OUTPUT_UNAVAILABLE: &str = "tool_output.unavailable";
     /// `ReadToolOutput`: the command has no result yet.
     pub const TOOL_OUTPUT_NOT_FINISHED: &str = "tool_output.not_finished";
+    pub const AGENT_MESSAGE_EMPTY: &str = "agent_message.empty";
+    pub const AGENT_MESSAGE_MOVED: &str = "agent_message.moved";
+    pub const AGENT_MESSAGE_NO_AGENT: &str = "agent_message.no_agent";
+    pub const AGENT_MESSAGE_FINISHED: &str = "agent_message.finished";
+    pub const AGENT_MESSAGE_FOREGROUND: &str = "agent_message.foreground";
+    pub const AGENT_MESSAGE_UNREACHABLE: &str = "agent_message.unreachable";
+    pub const AGENT_MESSAGE_PAUSED: &str = "agent_message.paused";
 }
 pub mod background;
 pub mod delegation;

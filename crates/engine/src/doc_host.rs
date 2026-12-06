@@ -5101,12 +5101,13 @@ impl DocHost {
         title: &str,
         text: &str,
     ) -> Result<String, EngineError> {
+        use zeron_proto::capability_errors as refused;
         let text = text.trim();
         if text.is_empty() {
-            return Err(EngineError::Other("nothing to send".into()));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_EMPTY));
         }
-        if let Some(why) = self.moved_away(chat_id) {
-            return Err(EngineError::Other(why));
+        if self.moved_away(chat_id).is_some() {
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_MOVED));
         }
         let sessions = self
             .sessions()
@@ -5130,28 +5131,24 @@ impl DocHost {
                 _ => None,
             });
         let Some((spawn, call, status)) = spawn else {
-            return Err(EngineError::Other("no such agent in this chat".into()));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_NO_AGENT));
         };
         if status != Some(SubagentStatus::Running) {
-            return Err(EngineError::Other("this agent has finished".into()));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_FINISHED));
         }
         // A foreground agent holds the lead's turn: the message could only reach it after it ended.
         let background = matches!(&call, zeron_proto::ToolCall::Unknown { input: Some(input), .. }
             if input["run_in_background"].as_bool() == Some(true));
         if !background {
-            return Err(EngineError::Other(
-                "this agent runs in the lead's turn".into(),
-            ));
+            return Err(EngineError::Refused(refused::AGENT_MESSAGE_FOREGROUND));
         }
         let agent = sessions
             .agent_id(chat_id, &spawn)
-            .ok_or_else(|| EngineError::Other("this agent can't be reached now".into()))?;
+            .ok_or(EngineError::Refused(refused::AGENT_MESSAGE_UNREACHABLE))?;
         let lead = self.open(chat_id)?;
         if lead.queue_paused.load(Ordering::Acquire) {
             if lead.doc.read_queue()?.iter().any(|row| !self.is_relay_row(chat_id, row)) {
-                return Err(EngineError::Other(
-                    "the lead's queue is paused: send or remove its messages first".into(),
-                ));
+                return Err(EngineError::Refused(refused::AGENT_MESSAGE_PAUSED));
             }
             lead.queue_paused.store(false, Ordering::Release);
         }

@@ -1252,6 +1252,16 @@ local function put_relay(chat: string, id: string, change: (r: any) -> any?)
 	relays:set(all)
 end
 
+local REFUSED: { [string]: string } = {
+	["agent_message.empty"] = "chat.lane_tab.agent_message.refused.empty",
+	["agent_message.moved"] = "chat.lane_tab.agent_message.refused.moved",
+	["agent_message.no_agent"] = "chat.lane_tab.agent_message.refused.no_agent",
+	["agent_message.finished"] = "chat.lane_tab.agent_message.refused.finished",
+	["agent_message.foreground"] = "chat.lane_tab.agent_message.refused.foreground",
+	["agent_message.unreachable"] = "chat.lane_tab.agent_message.refused.unreachable",
+	["agent_message.paused"] = "chat.lane_tab.agent_message.refused.paused",
+}
+
 local function trimmed(s: string): string
 	return string.match(s, "^%s*(.-)%s*$") or s
 end
@@ -1362,9 +1372,10 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 		table.insert(kept, { id = id, text = text, at = ui.now() / 1000 })
 		all[chat] = kept
 		relays:set(all)
-		local function failed()
+		local function failed(why: any?)
 			put_relay(chat, id, function(r: any): any?
 				r.failed = true
+				r.why = if type(why) == "string" then REFUSED[why] else nil
 				return r
 			end)
 			if trimmed(draft:peek()) == "" then
@@ -1473,6 +1484,18 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 					color = if r.failed then "$danger" else "$text.secondary",
 				},
 			},
+			ui.show(function(): boolean
+				return r.why ~= nil
+			end, ui.text {
+				function(): string
+					return if r.why then locale.s(r.why) else ""
+				end,
+				class = "relay-refused",
+				max_w = "92%",
+				wrap = true,
+				text_size = ui.raw(11, "the mockup's .cap2"),
+				color = "$text.secondary",
+			}),
 		}
 	end
 	local function send_button(): Node
