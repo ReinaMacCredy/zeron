@@ -6,7 +6,7 @@ local PER_CHAR = 0.035
 local AGENTS_LINES = { "Run `make test` before you commit.", "Prices are integers in cents." }
 local AGENTS_TYPED = "Do not edit files under `dist/`."
 local CLAUDE_TYPED = "Ask before you change the schema."
-local AGENTS_W, CLAUDE_X, CLAUDE_W = 62, 70, 118
+local AGENTS_W, CLAUDE_X, CLAUDE_W = 72, 80, 132
 
 local function row(copy: string | () -> string, ink: string, shown: () -> number): Node
 	return ui.row {

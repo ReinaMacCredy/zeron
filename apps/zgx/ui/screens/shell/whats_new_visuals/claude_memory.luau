@@ -1,13 +1,13 @@
 local K = require("@app/screens/shell/whats_new_visuals/kit")
 
-local WIDTH, HEIGHT, LIST_W, ROW_H, LIST_TOP = 330, 146, 112, 18, 14
+local WIDTH, HEIGHT, LIST_W, ROW_H, LIST_TOP = 330, 160, 112, 18, 14
 local FADE_IN, FADE_OUT, GLIDE = 180, 120, 200
 local SHARED = " \u{b7} also used by other Claude sessions in this folder or repository, including the terminal"
 
 local NOTES = {
-	{ at = -1, title = "Prices are stored in cents", file = "prices-in-cents.md", saved = "Saved 1 minute ago", body = "Prices are integers in cents. Convert only at the edge of the UI." },
-	{ at = 1.5, title = "Tests use the fake payment server", file = "fake-payments.md", saved = "Saved 2 hours ago", body = "make test needs the fake payment server. make dev starts it on port 4010." },
-	{ at = 3.3, title = "Do not edit files under dist/", file = "dist-is-built.md", saved = "Saved yesterday", body = "dist/ is built by make build. Change the sources instead." },
+	{ at = -1, title = "Prices are stored in cents", file = "prices-in-cents.md", saved = "Saved 1 minute ago", body = "Prices are integers in cents." },
+	{ at = 1.5, title = "Tests use the fake payment server", file = "fake-payments.md", saved = "Saved 2 hours ago", body = "make test needs the fake payment server." },
+	{ at = 3.3, title = "Do not edit files under dist/", file = "dist-is-built.md", saved = "Saved yesterday", body = "dist/ is built by make build." },
 }
 
 local function button(label: string): Node
@@ -31,7 +31,7 @@ local function detail(clock: K.Clock, i: number): Node
 		end,
 		ui.text { n.title, text_size = K.raw(10.5), weight = "$font.weight.semibold", color = "$text.primary", truncate = true, min_w = 0 },
 		ui.text { `~/.claude/projects/-shop/memory/{n.file}`, text_size = K.raw(8), font = "$font.mono", color = "$text.secondary", truncate = true, min_w = 0 },
-		K.clip(8.5, "$text.secondary", n.saved .. SHARED),
+		ui.text { n.saved .. SHARED, text_size = K.raw(8.5), color = "$text.secondary", truncate = true, min_w = 0 },
 		ui.row { shrink = 0, gap = K.sp(4), button("Edit"), button("Delete") },
 		ui.column {
 			grow = 1,
@@ -41,6 +41,7 @@ local function detail(clock: K.Clock, i: number): Node
 			border = 1,
 			border_color = "$border",
 			bg = "$zeron.whats_new.raised",
+			overflow = "hidden",
 			ui.text { n.body, wrap = true, text_size = K.raw(9.5), color = "$text.primary" },
 		},
 	}
