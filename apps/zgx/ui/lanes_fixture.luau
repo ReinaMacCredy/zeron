@@ -410,6 +410,68 @@ end }
 stub_store.retry = function(id: string, message: string)
 	note(`retry:{id}:{message}`)
 end
+local function spawned(status: string)
+	local msgs = table.clone(store.messages:peek() :: any)
+	local reply = table.clone(msgs[2])
+	local tools = table.clone(reply.tools)
+	local spawn = { id = "t4", kind = "agent", verb = "Ran a subagent", subagent = { ref = "chat-1--sub--3", title = "Label Orion and Taurus", status = status, background = "true" } }
+	local at: number? = nil
+	for i, t in tools do
+		if t.id == "t4" then
+			at = i
+		end
+	end
+	if at then
+		tools[at] = spawn
+	else
+		table.insert(tools, spawn)
+	end
+	reply.tools = tools
+	msgs[2] = reply
+	store.messages:set(msgs)
+end
+ui.command { id = "agent_background", title = "A background agent runs", run = function()
+	spawned("running")
+end }
+ui.command { id = "agent_done", title = "The background agent finished", run = function()
+	spawned("done")
+end }
+ui.command { id = "lead_busy", title = "The lead works", run = function()
+	local s = table.clone(store.session:peek() :: any)
+	s.running = true
+	store.session:set(s)
+end }
+local relayed = 0
+stub_store.message_agent = function(session: string, subagent: string, title: string, text: string): any
+	note(`message_agent:{session}:{subagent}:{title}:{text}`)
+	relayed += 1
+	return settled(true, `relay-r{relayed}`)
+end
+local function agent_says(row: any)
+	local slot = SLOTS["chat-1--sub--3"]
+	if slot then
+		lanes.view(slot).messages:push(row)
+	end
+end
+ui.command { id = "relay_sent", title = "The lead passed the first message on", run = function()
+	agent_says({ id = "relay-r1", role = "user", text = "Use the Latin names", relay = "sent" })
+end }
+ui.command { id = "agent_replies", title = "The agent answers", run = function()
+	agent_says({ id = "a-r1", role = "assistant", text = "Latin names it is." })
+end }
+ui.command { id = "relay_reworded", title = "The lead passed the second message on in its own words", run = function()
+	agent_says({ id = "relay-r2", role = "user", text = "Please use the Latin names.", relay = "sent" })
+end }
+ui.command { id = "relay_missed", title = "The lead's turn ended without passing the third on", run = function()
+	agent_says({ id = "relay-r3", role = "user", text = "Sort them too", relay = "not_sent" })
+end }
+ui.command { id = "side_relay", title = "The side chat's transcript holds a relay", run = function()
+	local slot = SLOTS["side-a"]
+	if slot then
+		lanes.view(slot).messages:push({ id = "relay-row", role = "system", line = "relay", title = "Label Orion and Taurus", text = "Use the Latin names", created = ui.now() / 1000 })
+	end
+end }
+
 -- `@` and `/`: what's in the project, what the agent lists.
 local files_stub = require("@app/screens/files/api") :: any
 files_stub.search = function(target: any, query: string): any

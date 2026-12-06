@@ -954,7 +954,8 @@
       "rewind_here": "Rewind to here",
       "fork_here": "Fork from here",
       "edit_field": "Your message",
-      "edit_send": "Send"
+      "edit_send": "Send",
+      "relay": "You to {title}: {text}"
     },
     "user_message": {
       "open_named": "Open {name}",
@@ -5091,7 +5092,19 @@
       "open_parent": "Open parent",
       "this_chat": "this chat",
       "sidechat_of": "Sidechat of {title} · source transcript copied as reference-only context",
-      "opened_by": "Opened by {title}"
+      "opened_by": "Opened by {title}",
+      "agent_message": {
+        "placeholder": "Message this agent",
+        "send": "Send to this agent",
+        "via": "Goes through the lead: one lead turn per message.",
+        "sending": "Sending through the lead",
+        "waiting": "Waiting for the lead to finish its step",
+        "sent_next": "Sent through the lead · arrives at its next step",
+        "sent": "Sent through the lead",
+        "reworded": "Sent through the lead, reworded",
+        "not_sent": "Not sent",
+        "finished": "This agent has finished. Message the lead to change what it did."
+      }
     },
     "lanes": {
       "subagent": "Subagent",

@@ -1224,6 +1224,288 @@ local function context_of(chat: string): string?
 	return locale.s("chat.lane_tab.sidechat_of", { title = p.title })
 end
 
+local relays = ui.state("chat_lane_agent_relays", {} :: { [string]: { any } })
+-- ui.state outlives a reload, and nothing is on its way after one.
+relays:set({})
+
+local function relays_of(chat: string): { any }
+	return relays:get()[chat] or {}
+end
+
+local function put_relay(chat: string, id: string, change: (r: any) -> any?)
+	local all = table.clone(relays:peek())
+	local out = {}
+	for _, r in all[chat] or {} do
+		if r.id == id then
+			local next = change(table.clone(r))
+			if next then
+				table.insert(out, next)
+			end
+		else
+			table.insert(out, r)
+		end
+	end
+	all[chat] = out
+	relays:set(all)
+end
+
+local function trimmed(s: string): string
+	return string.match(s, "^%s*(.-)%s*$") or s
+end
+
+local function sub_status(tab: any): string?
+	for _, s in lanes.subagents() do
+		if s.ref == tab.chat then
+			return s.status
+		end
+	end
+	return nil
+end
+
+local function relay_caption(chat: string, view: any): (m: any, now: any) -> Node
+	return function(m: any, now: any): Node
+		local function said(): (string, boolean)
+			local row = now:get()
+			if row.relay == "not_sent" then
+				return "chat.lane_tab.agent_message.not_sent", true
+			end
+			for _, r in relays_of(chat) do
+				if r.entry == m.id and trimmed(r.text) ~= trimmed(row.text or "") then
+					return "chat.lane_tab.agent_message.reworded", false
+				end
+			end
+			local list = view.messages
+			local n = list:len()
+			for i = (list:index_of("id", m.id) or n) + 1, n do
+				local x = list:at(i)
+				if x and x.role ~= "user" then
+					return "chat.lane_tab.agent_message.sent", false
+				end
+			end
+			return "chat.lane_tab.agent_message.sent_next", false
+		end
+		return ui.row {
+			class = "relay-caption",
+			w_full = true,
+			justify = "end",
+			pt = ui.raw(3, "the mockup's .sent gap"),
+			ui.text {
+				function(): string
+					return locale.s((said()))
+				end,
+				text_size = ui.raw(11, "the mockup's .cap2"),
+				color = function(): string
+					local _, danger = said()
+					return if danger then "$danger" else "$text.secondary"
+				end,
+			},
+		}
+	end
+end
+
+local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
+	local tab, view = props.tab, props.view
+	local chat, data = tab.chat, tab.data or {}
+	local slot = tab.id
+	local draft = ui.use_state("")
+	local function parent_session(): any
+		local s = store.session:get()
+		return if s and s.id == data.parent then s else nil
+	end
+	local function lead_busy(): boolean
+		local s = parent_session()
+		if s then
+			return s.running == true
+		end
+		local c: any = if data.parent then sessions.find(sessions.now:get(), data.parent) else nil
+		return c ~= nil and c.status == "working"
+	end
+	local function shape(): string
+		local status = sub_status(tab)
+		if data.frozen or status == "done" or status == "failed" or status == "stopped" then
+			return "finished"
+		end
+		if status ~= "running" and status ~= "working" then
+			return "none"
+		end
+		local background = data.background == true or data.background == "true"
+		return if background and not Moved.closed(parent_session()) then "box" else "none"
+	end
+	local function send()
+		local text = draft:peek()
+		if trimmed(text) == "" or not data.parent then
+			return
+		end
+		local id = `relay-local-{ui.now()}`
+		draft:set("")
+		local all = table.clone(relays:peek())
+		local kept = {}
+		for _, r in all[chat] or {} do
+			if not r.failed then
+				table.insert(kept, r)
+			end
+		end
+		table.insert(kept, { id = id, text = text, at = ui.now() / 1000 })
+		all[chat] = kept
+		relays:set(all)
+		local function failed()
+			put_relay(chat, id, function(r: any): any?
+				r.failed = true
+				return r
+			end)
+			if trimmed(draft:peek()) == "" then
+				draft:set(text)
+			end
+		end
+		local p = store.message_agent(data.parent, chat, tab.title or "", text)
+		if not p then
+			failed()
+			return
+		end
+		p:after(function(entry: any)
+			if type(entry) ~= "string" then
+				failed()
+				return
+			end
+			put_relay(chat, id, function(r: any): any?
+				r.entry = entry
+				return r
+			end)
+		end, failed)
+	end
+	ui.effect(function()
+		for _, r in relays_of(chat) do
+			if r.entry and not r.settled then
+				local at = view.messages:index_of("id", r.entry)
+				local row = if at then view.messages:at(at) else nil
+				if row then
+					ui.after(0, function()
+						put_relay(chat, r.id, function(x: any): any?
+							x.settled = true
+							return x
+						end)
+						if row.relay == "not_sent" and trimmed(draft:peek()) == "" then
+							draft:set(r.text)
+						end
+					end)
+				end
+			end
+		end
+	end)
+	local pending = ui.computed(function(): { any }
+		local out = {}
+		for _, r in relays_of(chat) do
+			if not r.settled then
+				table.insert(out, r)
+			end
+		end
+		return out
+	end)
+	local function bubble(r: any): Node
+		return ui.column {
+			id = `agent-relay-{r.id}`,
+			class = "agent-relay-pending",
+			w_full = true,
+			items = "end",
+			gap = ui.raw(3, "the mockup's .sent gap"),
+			on_mount = T.rise_once(r.id, r.at),
+			ui.div {
+				max_w = "92%",
+				px = "$space.4",
+				py = "$space.2",
+				rounded = "$zeron.prose.bubble.radius",
+				bg = "$zeron.prose.bubble.bg",
+				ui.text { r.text, literal = true, wrap = true, text_size = "$zeron.prose.size", color = "$text.primary" },
+			},
+			ui.row {
+				class = "relay-caption",
+				gap = ui.raw(5, "the mockup's .cap2 gap"),
+				items = "center",
+				ui.show(function(): boolean
+					return not r.failed
+				end, ds.StatusIcon { kind = "working", size = 11 }),
+				ui.text {
+					function(): string
+						if r.failed then
+							return locale.s("chat.lane_tab.agent_message.not_sent")
+						end
+						return locale.s(if lead_busy() then "chat.lane_tab.agent_message.waiting" else "chat.lane_tab.agent_message.sending")
+					end,
+					text_size = ui.raw(11, "the mockup's .cap2"),
+					color = if r.failed then "$danger" else "$text.secondary",
+				},
+			},
+		}
+	end
+	local function send_button(): Node
+		return ds.Button {
+			id = `agent-message-send-{slot}`,
+			shape = "pill",
+			size = "sm",
+			icon = true,
+			tone = "primary",
+			label = locale.t("chat.lane_tab.agent_message.send"),
+			tooltip = locale.s("chat.lane_tab.agent_message.send"),
+			disabled = function(): boolean
+				return trimmed(draft:get()) == ""
+			end,
+			on_click = send,
+			ds.Icon { name = "arrow-up", size = 13 },
+		}
+	end
+	return ui.presence(shape, function(k: string): Node
+		if k == "finished" then
+			return ui.column {
+				class = "agent-finished",
+				w_full = true,
+				px = ui.raw(10, "the mockup's .pf inset"),
+				pb = ui.raw(10, "the mockup's .pf inset"),
+				ui.text {
+					locale.t("chat.lane_tab.agent_message.finished"),
+					w_full = true,
+					wrap = true,
+					border_sides = { 1, 0, 0, 0 },
+					border_color = "$border",
+					pt = ui.raw(10, "the mockup's .hintline"),
+					px = ui.raw(4, "the mockup's .hintline"),
+					text_size = "$font.size.xs",
+					color = "$text.secondary",
+				},
+			}
+		end
+		if k == "none" then
+			return ui.div {}
+		end
+		return ui.column {
+			class = "agent-message-box",
+			w_full = true,
+			px = ui.raw(10, "the mockup's .pf inset"),
+			pb = ui.raw(10, "the mockup's .pf inset"),
+			gap = "$space.2",
+			ui.each(pending, bubble),
+			ds.TextField {
+				value = draft,
+				placeholder = locale.t("chat.lane_tab.agent_message.placeholder"),
+				name = locale.t("chat.lane_tab.agent_message.placeholder"),
+				w_full = true,
+				rounded = ui.raw(14, "the mockup's .mbox"),
+				trailing = send_button(),
+				on_commit = function()
+					send()
+				end,
+			},
+			ui.text {
+				locale.t("chat.lane_tab.agent_message.via"),
+				w_full = true,
+				wrap = true,
+				px = ui.raw(4, "the mockup's .via"),
+				text_size = ui.raw(11, "the mockup's .via"),
+				color = "$text.secondary",
+			},
+		}
+	end, { w_full = true, shrink = 0 })
+end)
+
 M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 	local tab = props.tab
 	local slot, chat = tab.id, tab.chat
@@ -1374,6 +1656,7 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		on_retry = function(message: string)
 			store.retry(chat, message)
 		end,
+		relay_caption = if tab.kind == "subagent" then relay_caption(chat, view) else nil,
 		-- (A split's pane: the keys stay with this chat, in the window's composer.)
 		on_jump = if split
 			then function()
@@ -1437,7 +1720,16 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		return view.session:peek()
 	end))
 	if tab.kind == "subagent" then
-		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, transcript }
+		return ui.column {
+			id = `lane-{slot}`,
+			class = "lane-tab subagent-tab",
+			provide = { session = chat },
+			grow = 1,
+			w_full = true,
+			min_h = 0,
+			ui.column { w_full = true, grow = 1, min_h = 0, transcript },
+			AgentFoot { tab = tab, view = view },
+		}
 	end
 	return ui.column {
 		id = `lane-{slot}`,

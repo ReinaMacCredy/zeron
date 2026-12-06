@@ -97,7 +97,7 @@ function M.subagents_of(messages: { any }): { any }
 			local sub = t.subagent
 			if sub and sub.ref and not seen[sub.ref] then
 				seen[sub.ref] = true
-				table.insert(out, { ref = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), status = sub.status, at = at, model = sub.model, kind = sub.kind, agent = sub.agent })
+				table.insert(out, { ref = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), status = sub.status, at = at, model = sub.model, kind = sub.kind, agent = sub.agent, background = sub.background })
 			end
 		end
 	end
@@ -119,7 +119,7 @@ local published = ui.shared("chat.subagents", {} :: { any })
 local subagents = ui.computed(function(): { any }
 	local out: { any } = {}
 	for _, s in published:get() do
-		table.insert(out, { ref = s.ref, title = s.title or locale.s("chat.lanes.subagent"), status = s.status, at = s.at, model = s.model, kind = s.kind, agent = s.agent })
+		table.insert(out, { ref = s.ref, title = s.title or locale.s("chat.lanes.subagent"), status = s.status, at = s.at, model = s.model, kind = s.kind, agent = s.agent, background = s.background })
 	end
 	return out
 end)
@@ -361,7 +361,7 @@ end
 -- upload first.
 function M.open_subagent(session: string, sub: any)
 	local frozen = sub.status == "done" or sub.status == "failed"
-	M.open(session, { kind = "subagent", id = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), data = { frozen = frozen, parent = session, agent = sub.agent } })
+	M.open(session, { kind = "subagent", id = sub.ref, title = sub.title or locale.s("chat.lanes.subagent"), data = { frozen = frozen, parent = session, agent = sub.agent, background = sub.background == "true" } })
 end
 
 M.child_row = sessions.child

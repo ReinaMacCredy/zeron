@@ -139,6 +139,8 @@ export type Message = {
 	reports: { { chat: string, note: string } }?,
 	clock: string?,
 	continued_on: string?,
+	relay: string?,
+	created: number?,
 }
 
 export type Props = {
@@ -273,6 +275,7 @@ export type Props = {
 	on_visual_send: ((text: string, title: string) -> boolean)?,
 	-- A review's findings, where the host put its `review` row (screens/chat/review's Block); without it the row is empty.
 	review_block: ((m: Message) -> Node)?,
+	relay_caption: ((m: Message, now: State<Message>) -> Node)?,
 	over: ((t: Handle) -> Node)?,
 	branch: Branch?,
 }
@@ -566,6 +569,45 @@ local function line_row(hint: string?, now: () -> any, key: string?, find: Rows.
 			color = "$text.tertiary",
 		},
 		rule(),
+	}
+end
+
+local RELAY_EASE = "cubicBezier(0.33, 1, 0.68, 1)"
+-- Once per message: a row built again (scrolled back, reopened) stands still.
+local risen: { [string]: boolean } = {}
+local function rise_once(id: string, created: number?): ((el: any) -> ())?
+	if risen[id] or created == nil or ui.now() / 1000 - created > 3 then
+		return nil
+	end
+	return function(el)
+		risen[id] = true
+		if motion.reduced_now() then
+			anime.animate(el, motion.params({ opacity = { 0, 1 }, duration = motion.FADE }))
+		else
+			anime.animate(el, motion.params({ opacity = { 0, 1 }, y = { 6, 0 }, duration = 220, ease = RELAY_EASE }))
+		end
+	end
+end
+
+local function relay_line(m: Message): Node
+	local said = locale.s("ds.transcript.relay", { title = "\u{E000}", text = m.text or "" })
+	local before, after = string.match(said, "^(.-)\u{E000}(.*)$")
+	return ui.row {
+		class = "transcript-relay",
+		w_full = true,
+		gap = ui.raw(6, "the mockup's .fwd-row gap"),
+		items = "start",
+		text_size = "$font.size.xs",
+		color = "$text.secondary",
+		on_mount = rise_once(m.id, m.created),
+		ui.div { shrink = 0, mt = ui.raw(2, "the mockup's .fwd-row icon offset"), aria_hidden = true, Icon { name = "lucide-corner-down-right", size = 12 } },
+		ui.rich {
+			ui.span { before or said, literal = true },
+			ui.span { if before then m.title or "" else "", literal = true, color = "$text.primary" },
+			ui.span { after or "", literal = true },
+			min_w = 0,
+			shrink = 1,
+		},
 	}
 end
 
@@ -4093,6 +4135,7 @@ local function Transcript(props: Props): Node
 						on_enable = props.on_computer_enable,
 					}
 					elseif m.role == "system" and m.line == "review" then (if props.review_block then props.review_block(m) else ui.div {})
+					elseif m.role == "system" and m.line == "relay" then relay_line(m)
 					elseif m.role == "system" then line_row(m.hint, function(): any
 						return state:get()
 					end, `{m.id}:row`, find_for)
@@ -4182,6 +4225,7 @@ local function Transcript(props: Props): Node
 								}
 							end else nil,
 						},
+						if m.relay and props.relay_caption then props.relay_caption(m, state) else nil,
 						strip(m, state, hovered, branch_actions(m, state)),
 						waiting_line(state, props.on_retry, props.working, compaction_wait, wait_since_of, props.turn_state),
 					})
@@ -4665,6 +4709,7 @@ end
 
 return {
 	Transcript = Transcript,
+	rise_once = rise_once,
 	-- An offset past any conversation's end, which the list clamps to it.
 	-- (`math.huge` is the end too since zgx beff48c5b; a finite one also
 	-- reads as a plain number in state.)

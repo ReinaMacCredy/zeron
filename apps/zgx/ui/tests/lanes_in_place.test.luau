@@ -136,6 +136,75 @@ test("a subagent opens as a tab to read, with no composer", function()
 	expect(tostring(app:state("test_files_calls"))).to_contain("read:notes.md")
 end)
 
+test("a running background agent takes a message through its lead, its caption following it, until it finishes", function()
+	local app = open()
+	app:command("agent_background")
+	app:frames(20)
+	app:click('#session-lanes >> role:button "Open subagent Label Orion and Taurus"')
+	app:frames(30)
+	local box = ".subagent-tab >> role:textbox"
+	local function shows(words: string): boolean
+		for line in app:tree(".subagent-tab"):gmatch("[^\n]+") do
+			if line:find(words, 1, true) and not line:find("hidden%s*$") then
+				return true
+			end
+		end
+		return false
+	end
+	expect(app:has(box)).to_be(true)
+	expect(shows("Goes through the lead: one lead turn per message.")).to_be(true)
+	app:type(box, "Use the Latin names")
+	app:key("Enter")
+	app:frames(30)
+	expect(calls(app)).to_contain("message_agent:chat-1:chat-1--sub--3:Label Orion and Taurus:Use the Latin names")
+	expect(app:text(box)).to_be("")
+	expect(shows("Use the Latin names")).to_be(true)
+	expect(shows("Sending through the lead")).to_be(true)
+	app:command("lead_busy")
+	app:frames(10)
+	expect(shows("Waiting for the lead to finish its step")).to_be(true)
+	app:command("relay_sent")
+	app:frames(30)
+	expect(shows("Waiting for the lead to finish its step")).to_be(false)
+	expect(shows("Sent through the lead · arrives at its next step")).to_be(true)
+	local said = 0
+	for _ in app:tree(".subagent-tab"):gmatch('text "Use the Latin names"') do
+		said += 1
+	end
+	expect(said).to_be(1)
+	app:command("agent_replies")
+	app:frames(30)
+	expect(shows("arrives at its next step")).to_be(false)
+	expect(shows("Sent through the lead")).to_be(true)
+	app:type(box, "Use Latin names")
+	app:key("Enter")
+	app:frames(20)
+	app:command("relay_reworded")
+	app:frames(30)
+	expect(shows("Please use the Latin names.")).to_be(true)
+	expect(shows("Sent through the lead, reworded")).to_be(true)
+	app:type(box, "Sort them too")
+	app:key("Enter")
+	app:frames(20)
+	expect(app:text(box)).to_be("")
+	app:command("relay_missed")
+	app:frames(30)
+	expect(shows("Not sent")).to_be(true)
+	expect(app:text(box)).to_be("Sort them too")
+	app:command("agent_done")
+	app:frames(30)
+	expect(app:has(box)).to_be(false)
+	expect(shows("This agent has finished. Message the lead")).to_be(true)
+	app:click('#session-lanes >> role:button "Open side chat Looking at the tests"')
+	app:frames(30)
+	app:command("side_relay")
+	app:frames(30)
+	local lead = app:tree(".side-chat-tab")
+	expect(lead).to_contain("Label Orion and Taurus")
+	expect(lead).to_contain("You to ")
+	expect(app:error()).to_be_nil()
+end)
+
 test("New side chat opens at once and is made by its first message, not before", function()
 	local app = open()
 	app:click('#session-lanes >> role:button "New side chat"')

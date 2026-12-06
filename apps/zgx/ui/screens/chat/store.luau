@@ -393,6 +393,10 @@ function M.stop_task(session: string, task: string): any
 	return ui.call("chat.stop_task", { session = session, task = task })
 end
 
+function M.message_agent(session: string, subagent: string, title: string, text: string): any
+	return ui.call("chat.message_agent", { session = session, subagent = subagent, title = title, text = text })
+end
+
 -- `op`: "switch", "wait", "hold" (Cancel), "arm", "cancel".
 function M.limit(id: string, op: string): any
 	local ok, p = pcall(ui.call, "chat.limit", { id = id, op = op })

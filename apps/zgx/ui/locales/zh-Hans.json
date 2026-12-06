@@ -954,7 +954,8 @@
       "rewind_here": "回退到这里",
       "fork_here": "从这里分叉",
       "edit_field": "你的消息",
-      "edit_send": "发送"
+      "edit_send": "发送",
+      "relay": "你发给 {title}：{text}"
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -5091,7 +5092,19 @@
       "open_parent": "打开父线程",
       "this_chat": "此对话",
       "sidechat_of": "{title} 的侧边对话 · 源对话已复制为仅供参考的上下文",
-      "opened_by": "由 {title} 打开"
+      "opened_by": "由 {title} 打开",
+      "agent_message": {
+        "placeholder": "给这个智能体发消息",
+        "send": "发给这个智能体",
+        "via": "经由主智能体转达：每条消息占用主智能体一轮。",
+        "sending": "正在经由主智能体发送",
+        "waiting": "正在等主智能体完成当前这一步",
+        "sent_next": "已经由主智能体发送 · 将在它的下一步送达",
+        "sent": "已经由主智能体发送",
+        "reworded": "已经由主智能体发送，措辞有改动",
+        "not_sent": "未发送",
+        "finished": "这个智能体已完成。要改动它做的事，请给主智能体发消息。"
+      }
     },
     "lanes": {
       "subagent": "子智能体",

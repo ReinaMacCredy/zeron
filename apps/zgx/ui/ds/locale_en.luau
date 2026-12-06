@@ -780,6 +780,7 @@ return {
 	["ds.transcript.fork_here"] = "Fork from here",
 	["ds.transcript.edit_field"] = "Your message",
 	["ds.transcript.edit_send"] = "Send",
+	["ds.transcript.relay"] = "You to {title}: {text}",
 	["ds.user_message.open_named"] = "Open {name}",
 	["ds.user_message.appshot_label"] = "{app} Appshot: {title}",
 	["ds.user_message.appshot"] = "{app} · Appshot",
