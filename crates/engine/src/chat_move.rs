@@ -1,4 +1,8 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +13,16 @@ pub const MAX_BUNDLE_BYTES: u64 = 50 * 1024 * 1024;
 pub const BUNDLE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 
 const REF_PREFIX: &str = "refs/zeron/move/";
+const MAX_SUBMODULE_DEPTH: usize = 16;
+const SUBMODULE_LIMIT: Duration = Duration::from_secs(120);
+const UNATTENDED: [(&str, &str); 6] = [
+    ("GCM_INTERACTIVE", "never"),
+    ("GIT_ASKPASS", ""),
+    ("GIT_LFS_SKIP_SMUDGE", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("SSH_ASKPASS", ""),
+    ("SSH_ASKPASS_REQUIRE", "never"),
+];
 const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "Zeron"),
     ("GIT_AUTHOR_EMAIL", "zeron@localhost"),
@@ -38,7 +52,11 @@ fn failed(message: impl Into<String>) -> EngineError {
     EngineError::Other(message.into())
 }
 
-async fn git(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, EngineError> {
+async fn git_output(
+    cwd: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<std::process::Output, EngineError> {
     let mut cmd = tokio::process::Command::new("git");
     #[cfg(windows)]
     {
@@ -48,10 +66,13 @@ async fn git(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, 
     }
     cmd.current_dir(cwd).args(args).envs(env.iter().copied());
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let output = cmd
-        .output()
+    cmd.output()
         .await
-        .map_err(|e| failed(format!("git {} failed to start: {e}", args[0])))?;
+        .map_err(|e| failed(format!("git {} failed to start: {e}", args[0])))
+}
+
+async fn git(cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String, EngineError> {
+    let output = git_output(cwd, args, env).await?;
     if !output.status.success() {
         return Err(failed(format!(
             "git {}: {}",
@@ -66,6 +87,181 @@ fn is_sha(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+async fn refuse_lfs(repo: &Path, tree: &str) -> Result<(), EngineError> {
+    let found = git_output(
+        repo,
+        &[
+            "grep",
+            "--quiet",
+            "--all-match",
+            "--extended-regexp",
+            "-e",
+            r"^version https://(git-lfs[.]github[.]com|hawser[.]github[.]com)/spec/v1\r?$",
+            "-e",
+            r"^oid sha256:[0-9a-f]{64}\r?$",
+            "-e",
+            r"^size [0-9]+\r?$",
+            tree,
+            "--",
+        ],
+        &[],
+    )
+    .await?;
+    match found.status.code() {
+        Some(1) => Ok(()),
+        Some(0) => Err(failed(
+            "Chat moves do not support repositories with Git LFS files.",
+        )),
+        _ => Err(failed(
+            "The checkout could not be checked for Git LFS files.",
+        )),
+    }
+}
+
+async fn gitlinks(repo: &Path, tree: &str) -> Result<BTreeMap<String, String>, EngineError> {
+    let listing = git(repo, &["ls-tree", "-r", "-z", "--full-tree", tree], &[]).await?;
+    Ok(listing
+        .split('\0')
+        .filter_map(|entry| {
+            let (meta, path) = entry.split_once('\t')?;
+            let sha = meta.strip_prefix("160000 commit ")?;
+            Some((path.to_string(), sha.to_string()))
+        })
+        .collect())
+}
+
+async fn index_gitlinks(
+    repo: &Path,
+) -> Result<(BTreeMap<String, String>, BTreeSet<String>), EngineError> {
+    let listing = git(repo, &["ls-files", "--stage", "-z", "--full-name"], &[]).await?;
+    let mut staged = BTreeMap::new();
+    let mut unmerged = BTreeSet::new();
+    for entry in listing.split('\0') {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let Some(rest) = meta.strip_prefix("160000 ") else {
+            continue;
+        };
+        match rest.split_once(' ') {
+            Some((sha, "0")) => {
+                staged.insert(path.to_string(), sha.to_string());
+            }
+            _ => {
+                unmerged.insert(path.to_string());
+            }
+        }
+    }
+    Ok((staged, unmerged))
+}
+
+async fn declared_submodules(repo: &Path, tree: &str) -> Result<BTreeSet<String>, EngineError> {
+    let blob = format!("{tree}:.gitmodules");
+    let listing = git_output(
+        repo,
+        &[
+            "config",
+            "--blob",
+            &blob,
+            "--null",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+        ],
+        &[],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&listing.stdout)
+        .split('\0')
+        .filter_map(|record| record.split_once('\n'))
+        .map(|(_, path)| path.trim_end_matches('/').to_string())
+        .collect())
+}
+
+type Checked = Pin<Box<dyn Future<Output = Result<(), EngineError>> + Send>>;
+
+fn check_gitlinks(
+    dir: PathBuf,
+    links: BTreeMap<String, String>,
+    declared: BTreeSet<String>,
+    tip: Option<BTreeMap<String, String>>,
+    prefix: String,
+    depth: usize,
+) -> Checked {
+    Box::pin(async move {
+        for (path, sha) in &links {
+            let sub = dir.join(path);
+            let shown = if prefix.is_empty() {
+                path.clone()
+            } else {
+                format!("{prefix}/{path}")
+            };
+            let has_git = sub.join(".git").exists();
+            if !declared.contains(path) {
+                if has_git || tip.as_ref().is_some_and(|tip| tip.get(path) != Some(sha)) {
+                    return Err(failed(format!(
+                        "{shown} is an embedded git repository without a .gitmodules entry. Remove it or add it as a submodule, then move the chat again."
+                    )));
+                }
+            } else if has_git {
+                if depth > MAX_SUBMODULE_DEPTH {
+                    return Err(failed(format!(
+                        "Submodule nesting at {shown} is too deep to move."
+                    )));
+                }
+                if prefix.is_empty()
+                    && git(&sub, &["rev-parse", "--verify", "HEAD"], &[]).await.ok().as_ref()
+                        != Some(sha)
+                {
+                    return Err(failed(format!(
+                        "Submodule {shown} changed while preparing the move. Try moving the chat again."
+                    )));
+                }
+                refuse_lfs(&sub, "HEAD").await?;
+                let nested = gitlinks(&sub, "HEAD").await?;
+                if !nested.is_empty() {
+                    let declared = declared_submodules(&sub, "HEAD").await?;
+                    check_gitlinks(sub.clone(), nested, declared, None, shown.clone(), depth + 1)
+                        .await?;
+                }
+                let dirty = git(
+                    &sub,
+                    &[
+                        "--no-optional-locks",
+                        "status",
+                        "--porcelain=v2",
+                        "-z",
+                        "--ignore-submodules=none",
+                        "--untracked-files=normal",
+                    ],
+                    &[],
+                )
+                .await?;
+                if !dirty.is_empty() {
+                    return Err(failed(format!(
+                        "Submodule {shown} has uncommitted changes. Commit and push them in the submodule, then move the chat again."
+                    )));
+                }
+                let unpushed =
+                    git(&sub, &["rev-list", "-n", "1", "HEAD", "--not", "--remotes"], &[]).await;
+                if !matches!(unpushed.as_deref(), Ok("")) {
+                    return Err(failed(format!(
+                        "Submodule {shown} is at commit {}, which is not on any remote tracking branch. Push the submodule commits (or fetch its remote branches), then move the chat again.",
+                        &sha[..sha.len().min(12)]
+                    )));
+                }
+                continue;
+            }
+            let leftover = std::fs::read_dir(&sub).is_ok_and(|mut entries| entries.next().is_some());
+            if leftover {
+                return Err(failed(format!(
+                    "Submodule {shown} is not initialized but contains files that would be left behind. Remove or move them, then move the chat again."
+                )));
+            }
+        }
+        Ok(())
+    })
+}
+
 pub async fn pack(cwd: &Path, bundle: &Path, id: &str) -> Result<WorkPackage, EngineError> {
     let tip = git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], &[])
         .await
@@ -74,6 +270,15 @@ pub async fn pack(cwd: &Path, bundle: &Path, id: &str) -> Result<WorkPackage, En
         .await
         .ok()
         .filter(|branch| !branch.is_empty());
+    let top = PathBuf::from(git(cwd, &["rev-parse", "--show-toplevel"], &[]).await?);
+    refuse_lfs(&top, &tip).await?;
+    let (staged, unmerged) = index_gitlinks(&top).await?;
+    if !unmerged.is_empty() {
+        return Err(failed(format!(
+            "Submodule {} has merge conflicts. Resolve them, then move the chat again.",
+            unmerged.into_iter().collect::<Vec<_>>().join(", ")
+        )));
+    }
     let index = bundle.with_extension("index");
     let index_path = index.to_string_lossy().to_string();
     let index_env = [("GIT_INDEX_FILE", index_path.as_str())];
@@ -90,6 +295,33 @@ pub async fn pack(cwd: &Path, bundle: &Path, id: &str) -> Result<WorkPackage, En
         }
         git(cwd, &["add", "-A", ":/"], &index_env).await?;
         let tree = git(cwd, &["write-tree"], &index_env).await?;
+        refuse_lfs(&top, &tree).await?;
+        let links = gitlinks(&top, &tree).await?;
+        if !links.is_empty() || !staged.is_empty() {
+            let at_tip = gitlinks(&top, &tip).await?;
+            let paths: BTreeSet<&String> =
+                at_tip.keys().chain(staged.keys()).chain(links.keys()).collect();
+            for path in paths {
+                let in_index = staged.get(path);
+                if in_index == at_tip.get(path) || in_index == links.get(path) {
+                    continue;
+                }
+                return Err(failed(if in_index.is_none() {
+                    format!(
+                        "Submodule {path} is staged for removal while its directory remains. Remove the directory or commit the removal, then move the chat again."
+                    )
+                } else {
+                    format!(
+                        "Submodule {path} has a staged commit change that differs from its working tree. Commit it or update the submodule checkout, then move the chat again."
+                    )
+                }));
+            }
+            if !links.is_empty() {
+                let declared = declared_submodules(&top, &tree).await?;
+                check_gitlinks(top.clone(), links, declared, Some(at_tip), String::new(), 0)
+                    .await?;
+            }
+        }
         git(
             cwd,
             &[
@@ -248,6 +480,22 @@ async fn land(undo: &mut Undo<'_>, bundle: &Path) -> Result<Landed, EngineError>
             "The moved work doesn't match what the other device described.",
         ));
     }
+    refuse_lfs(repo, &package.snapshot).await?;
+    let links = gitlinks(repo, &package.snapshot).await?;
+    let mut submodules = Vec::new();
+    if !links.is_empty() {
+        let at_tip = gitlinks(repo, &package.tip).await?;
+        let declared = declared_submodules(repo, &package.snapshot).await?;
+        for (path, sha) in &links {
+            if declared.contains(path) {
+                submodules.push(path.as_str());
+            } else if at_tip.get(path) != Some(sha) {
+                return Err(failed(format!(
+                    "{path} is an embedded git repository without a .gitmodules entry and cannot be moved."
+                )));
+            }
+        }
+    }
     let worktree = repos.create_worktree(repo, &package.tip).await?;
     let path = PathBuf::from(&worktree.path);
     undo.worktree = Some(path.clone());
@@ -291,6 +539,23 @@ async fn land(undo: &mut Undo<'_>, bundle: &Path) -> Result<Landed, EngineError>
         &[],
     )
     .await?;
+    if !submodules.is_empty() {
+        let mut update = vec!["submodule", "update", "--init", "--recursive", "--"];
+        update.extend(&submodules);
+        match tokio::time::timeout(SUBMODULE_LIMIT, git(&path, &update, &UNATTENDED)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                return Err(failed(format!(
+                    "The submodules could not be checked out here ({err}). Push the submodule commits and check repository access on this device, then move the chat again."
+                )));
+            }
+            Err(_) => {
+                return Err(failed(
+                    "Checking out the submodules took too long. Check network speed or repository access on this device, then move the chat again.",
+                ));
+            }
+        }
+    }
     git(&path, &["reset", "--quiet"], &[]).await?;
     let checkout_id = repos
         .checkout_identity(&path)
@@ -478,5 +743,78 @@ mod tests {
             run(&rig.there, &["branch", "--list", "feature", "zeron/*"]).await,
             ""
         );
+    }
+
+    #[tokio::test]
+    async fn a_repository_with_git_lfs_files_is_refused() {
+        let rig = rig().await;
+        std::fs::write(
+            rig.here.join("model.bin"),
+            format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        let err = pack(&rig.here, &rig.bundle, "move-4").await.unwrap_err();
+        assert!(err.to_string().contains("Git LFS"), "{err}");
+        assert_eq!(run(&rig.here, &["for-each-ref", "refs/zeron"]).await, "");
+    }
+
+    #[tokio::test]
+    async fn a_submodule_moves_at_its_pushed_commit_and_a_dirty_or_unpushed_one_is_refused() {
+        unsafe { std::env::set_var("GIT_ALLOW_PROTOCOL", "file:https:ssh:git") };
+        let rig = rig().await;
+        let root = rig.here.parent().unwrap().to_path_buf();
+        let lib = root.join("lib.git");
+        run(&root, &["init", "--quiet", "--bare", "-b", "main", "lib.git"]).await;
+        let lib_seed = root.join("lib-seed");
+        std::fs::create_dir_all(&lib_seed).unwrap();
+        run(&lib_seed, &["init", "--quiet", "-b", "main"]).await;
+        std::fs::write(lib_seed.join("lib.txt"), "one\n").unwrap();
+        run(&lib_seed, &["add", "-A"]).await;
+        run(&lib_seed, &["commit", "--quiet", "-m", "lib"]).await;
+        run(&lib_seed, &["push", "--quiet", &lib.to_string_lossy(), "main"]).await;
+        run(
+            &rig.here,
+            &["submodule", "--quiet", "add", &lib.to_string_lossy(), "vendor/lib"],
+        )
+        .await;
+        run(&rig.here, &["commit", "--quiet", "-m", "vendor the lib"]).await;
+        let sub = rig.here.join("vendor/lib");
+
+        std::fs::write(sub.join("scratch.txt"), "dirty\n").unwrap();
+        let err = pack(&rig.here, &rig.bundle, "move-5").await.unwrap_err();
+        assert!(err.to_string().contains("uncommitted changes"), "{err}");
+
+        std::fs::remove_file(sub.join("scratch.txt")).unwrap();
+        std::fs::write(sub.join("lib.txt"), "two\n").unwrap();
+        run(&sub, &["commit", "--quiet", "-am", "lib two"]).await;
+        let bumped = run(&sub, &["rev-parse", "HEAD"]).await;
+        let err = pack(&rig.here, &rig.bundle, "move-6").await.unwrap_err();
+        assert!(err.to_string().contains("not on any remote tracking branch"), "{err}");
+
+        run(&sub, &["push", "--quiet", "origin", "HEAD:main"]).await;
+        let package = pack(&rig.here, &rig.bundle, "move-7").await.unwrap();
+        let worktrees = run(&rig.there, &["worktree", "list"]).await;
+        let away = root.join("lib-away.git");
+        std::fs::rename(&lib, &away).unwrap();
+        let err = apply(&rig.repos, &rig.there, &rig.bundle, &package)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("could not be checked out"), "{err}");
+        assert_eq!(run(&rig.there, &["worktree", "list"]).await, worktrees);
+
+        std::fs::rename(&away, &lib).unwrap();
+        let landed = apply(&rig.repos, &rig.there, &rig.bundle, &package)
+            .await
+            .unwrap();
+        let path = PathBuf::from(&landed.path);
+        assert_eq!(run(&path.join("vendor/lib"), &["rev-parse", "HEAD"]).await, bumped);
+        assert_eq!(
+            std::fs::read_to_string(path.join("vendor/lib/lib.txt")).unwrap(),
+            "two\n"
+        );
+        assert_eq!(status(&path).await, ["M vendor/lib"]);
     }
 }
