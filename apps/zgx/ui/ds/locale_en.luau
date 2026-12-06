@@ -432,6 +432,7 @@ return {
 	["ds.sidebar.drop_to_unpin"] = "Drop here to unpin",
 	["ds.sidebar.by"] = "by",
 	["ds.sidebar.asking"] = "Asking",
+	["ds.sidebar.goal_paused"] = "Goal paused",
 	["ds.sidebar.queued"] = "Queued",
 	["ds.sidebar.tree.ahead"] = "{n, plural, one {# commit not in {base}} other {# commits not in {base}}}",
 	["ds.sidebar.tree.merged"] = "In {base}",

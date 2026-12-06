@@ -1648,7 +1648,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				return "actions"
 			end
 			local st = cur().status
-			return if st and st ~= "waiting" then `state:{st}` else "time"
+			return if st and st ~= "waiting" then `state:{st}{if st == "input" and cur().ask_label then "|goal" else ""}` else "time"
 		end
 		local function card_corner(): Node
 			return ui.presence(corner_kind, function(kind: string): Node
@@ -1667,7 +1667,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 						color = "$text.tertiary",
 					}
 				end
-				local st = string.sub(kind, 7)
+				local st = string.match(string.sub(kind, 7), "^[^|]+") or ""
 				-- (Zeron's blue here, where the rail's ring stays the quiet working hue.)
 				local hue: any = if st == "working" then ui.raw("#2b7fff", "Zeron's working blue in a card's corner") else `$zeron.status.{st}`
 				return ui.row {
@@ -1968,8 +1968,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					items = "center",
 					justify = "center",
 					ui.presence(function(): string
-						return cur().status or "idle"
-					end, function(kind: string): Node
+						local st = cur().status or "idle"
+						return if st == "input" and cur().ask_label then "input|goal" else st
+					end, function(key: string): Node
+						local kind = string.match(key, "^[^|]+") or "idle"
 						local word = if kind == "idle" then nil else state_word(kind)
 						if kind == "working" then
 							return ui.div { label = word, status.StatusIcon { kind = "working", size = 12 } }
