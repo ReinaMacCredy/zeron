@@ -941,7 +941,7 @@ fn top_row(
     // chat among those with none.
     let project = c["spaceId"].as_str().filter(|s| known.contains(s));
     let marks = rows.get(id).map_or_else(|| seen_marks(c), |row| row.marks);
-    let status = status_of(marks, session, at);
+    let status = status_of(marks, session, at).filter(|status| !(continued && matches!(*status, "done" | "failed")));
     let with = RowWith {
         status,
         stale: session.is_some_and(|s| zeron_proto::view::session_stale(s, at)),

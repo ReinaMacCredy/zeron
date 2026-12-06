@@ -958,6 +958,13 @@ test("the chat showing continued on another device: out of the list, its tab and
 	local app = shell_with({ "Fix the build", "Write the docs" })
 	expect(app:has('#shell-sidebar >> role:button "Write the docs"')).to_be(true)
 	local now = table.clone(app:state("sessions") :: any)
+	local places = table.clone(now.places)
+	places.pinned = { "a2" }
+	now.places = places
+	app:set_state("sessions", now)
+	app:frames(20)
+	expect(app:has('#shell-sidebar >> role:button "Write the docs"')).to_be(true)
+	now = table.clone(now)
 	local chats = {}
 	for _, c in now.chats do
 		local row = table.clone(c)

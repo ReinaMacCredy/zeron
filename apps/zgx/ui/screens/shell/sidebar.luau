@@ -635,7 +635,7 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	local just_group = if just then by[just] else nil
 	local listed: { [any]: boolean } = {}
 	for _, c in now.chats do
-		local group = if c.project then by[c.project] else nil
+		local group = if c.project and not c.continued then by[c.project] else nil
 		if group then
 			listed[group] = true
 		end
