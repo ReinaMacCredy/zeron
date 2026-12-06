@@ -3017,6 +3017,7 @@ mod tests {
         Session {
             blocked_on_wait: false,
             goal: None,
+            goal_clear_owed: false,
             last_completed_turn: None,
             chat_id: "child".into(),
             device_id: "dev".into(),

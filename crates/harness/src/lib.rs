@@ -243,10 +243,12 @@ impl TurnControl {
 
     pub fn note_goal(&self, reading: &zeron_proto::GoalReading) {
         match reading {
-            zeron_proto::GoalReading::Set { .. } => self.set_goal(true),
-            zeron_proto::GoalReading::Status { active } => self.set_goal(*active),
+            zeron_proto::GoalReading::Set { .. } | zeron_proto::GoalReading::Check { .. } => {
+                self.set_goal(true)
+            }
+            zeron_proto::GoalReading::Status { active, .. } => self.set_goal(*active),
             zeron_proto::GoalReading::Cleared => self.set_goal(false),
-            zeron_proto::GoalReading::Check { .. } | zeron_proto::GoalReading::Cap => {}
+            zeron_proto::GoalReading::Cap => {}
         }
     }
 

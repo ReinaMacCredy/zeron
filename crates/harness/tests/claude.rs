@@ -2547,7 +2547,12 @@ async fn a_goal_turn_ends_after_its_hidden_status_read_and_a_hidden_clear_is_no_
             &GoalReading::Check {
                 feedback: format!("[{condition}]: Only one of six lines is there.")
             },
-            &GoalReading::Status { active: true },
+            &GoalReading::Status {
+                active: true,
+                condition: Some(condition.into()),
+                turns: Some(1),
+                last_reason: Some("Only one of six lines is there.".into()),
+            },
         ],
         "{first:?}"
     );

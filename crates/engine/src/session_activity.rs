@@ -42,9 +42,10 @@ impl SessionsEngine {
                     .iter()
                     .map(|row| (row.chat_id.as_str(), row))
                     .collect();
+                let natives = native.borrow_and_update().clone();
                 let mut current = project(
                     &inner.device_id,
-                    &native.borrow_and_update(),
+                    &natives,
                     &terminals.borrow_and_update(),
                     now,
                 );
@@ -86,7 +87,7 @@ impl SessionsEngine {
                         } != *row
                     }) {
                         if workspace.chat(&row.chat_id).ok().flatten().is_some() {
-                            workspace.record_session(row);
+                            record(&workspace, row, &natives);
                         } else {
                             unpublished.insert(row.chat_id.clone());
                         }
@@ -102,7 +103,7 @@ impl SessionsEngine {
                         cleared.terminal_activity = None;
                         cleared.status = SessionStatus::Idle;
                         cleared.updated_at = Utc::now();
-                        workspace.record_session(&cleared);
+                        record(&workspace, &cleared, &natives);
                     }
                 }
                 tx.send_if_modified(|rows| {
@@ -143,7 +144,8 @@ impl SessionsEngine {
         let Some(tx) = self.inner.activity_tx.get() else {
             return;
         };
-        let mut final_rows = self.inner.sessions_tx.borrow().clone();
+        let natives = self.inner.sessions_tx.borrow().clone();
+        let mut final_rows = natives.clone();
         for old in tx.borrow().iter() {
             if !final_rows.iter().any(|row| row.chat_id == old.chat_id) {
                 let mut cleared = old.clone();
@@ -157,12 +159,28 @@ impl SessionsEngine {
         if let Some(workspace) = self.inner.workspace() {
             for row in &final_rows {
                 if workspace.chat(&row.chat_id).ok().flatten().is_some() {
-                    workspace.record_session(row);
+                    record(&workspace, row, &natives);
                 }
             }
         }
         tx.send_replace(final_rows);
     }
+}
+
+fn record(workspace: &crate::WorkspaceHost, row: &Session, natives: &[Session]) {
+    if natives.iter().any(|native| native.chat_id == row.chat_id) {
+        workspace.record_session(row);
+        return;
+    }
+    let stored = workspace.read_sessions().ok().and_then(|rows| {
+        rows.into_iter()
+            .find(|stored| stored.chat_id == row.chat_id && stored.device_id == row.device_id)
+    });
+    workspace.record_session(&Session {
+        goal: stored.as_ref().and_then(|stored| stored.goal.clone()),
+        goal_clear_owed: stored.is_some_and(|stored| stored.goal_clear_owed),
+        ..row.clone()
+    });
 }
 
 /// Whether a row holds a lease the clock refreshes: a terminal program
@@ -207,6 +225,7 @@ fn project(
             waiting: None,
             blocked_on_wait: false,
             goal: None,
+            goal_clear_owed: false,
         });
         row.terminal_activity = Some(activity.clone());
         // OSC 7501 has no heartbeat requirement. The PTY owner supplies the
@@ -291,6 +310,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             goal: None,
+            goal_clear_owed: false,
         };
         let activity = TerminalActivity {
             terminal_id: "pty".into(),

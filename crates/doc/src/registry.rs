@@ -2123,6 +2123,7 @@ impl RegistryDoc {
             ("waiting", serde_json::to_value(&session.waiting)?),
             ("blockedOnWait", json!(session.blocked_on_wait)),
             ("goal", serde_json::to_value(&session.goal)?),
+            ("goalClearOwed", json!(session.goal_clear_owed)),
         ]);
         self.write(KIND_SESSIONS, &session.chat_id.clone(), OpKind::Upsert, set);
         Ok(())

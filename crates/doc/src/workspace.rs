@@ -925,6 +925,8 @@ pub(crate) struct RawSession {
     blocked_on_wait: bool,
     #[serde(default, deserialize_with = "lenient_goal")]
     goal: Option<zeron_proto::SessionGoal>,
+    #[serde(default)]
+    goal_clear_owed: bool,
 }
 
 fn lenient_goal<'de, D>(deserializer: D) -> Result<Option<zeron_proto::SessionGoal>, D::Error>
@@ -964,6 +966,7 @@ impl From<RawSession> for Session {
             waiting: raw.waiting,
             blocked_on_wait: raw.blocked_on_wait,
             goal: raw.goal,
+            goal_clear_owed: raw.goal_clear_owed,
         }
     }
 }
@@ -1134,6 +1137,7 @@ mod tests {
             waiting: None,
             blocked_on_wait: false,
             goal: None,
+            goal_clear_owed: false,
         }
     }
 

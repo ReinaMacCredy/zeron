@@ -91,6 +91,7 @@ pub(crate) fn session(chat: &str, status: SessionStatus, outcome: Option<DoneSta
         waiting: None,
         blocked_on_wait: false,
         goal: None,
+        goal_clear_owed: false,
     }
 }
 

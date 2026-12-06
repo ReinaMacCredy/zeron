@@ -393,6 +393,7 @@ pub(super) fn background_session(chat_id: &str) -> Option<Session> {
         return Some(Session {
             blocked_on_wait: false,
             goal: None,
+            goal_clear_owed: false,
             last_completed_turn: None,
             chat_id: chat_id.into(),
             device_id: super::fixtures::STUDIO.into(),
@@ -414,6 +415,7 @@ pub(super) fn background_session(chat_id: &str) -> Option<Session> {
     (chat_id == "chat-home").then(|| Session {
         blocked_on_wait: false,
         goal: None,
+        goal_clear_owed: false,
         last_completed_turn: None,
         chat_id: chat_id.into(),
         device_id: super::fixtures::MAC.into(),

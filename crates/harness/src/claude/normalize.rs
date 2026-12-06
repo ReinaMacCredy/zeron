@@ -537,29 +537,82 @@ pub(crate) fn goal_answer(f: &MessageFrame) -> Option<Option<GoalReading>> {
     let run = f
         .local_command_run
         .as_ref()
-        .filter(|run| run.command == "goal" && f.parent_tool_use_id.is_none())?;
+        .filter(|run| run.command.as_str() == Some("goal") && f.parent_tool_use_id.is_none())?;
     let text = result_text(&f.message.content);
     let text = text.trim();
-    let args = run.args.trim();
+    let args = run.args.as_str().unwrap_or_default().trim();
     Some(if let Some(set) = text.strip_prefix("Goal set: ") {
         Some(GoalReading::Set {
             condition: if args.is_empty() { set.trim() } else { args }.to_owned(),
         })
     } else if text.starts_with("Goal cleared") {
         Some(GoalReading::Cleared)
-    } else if text.starts_with("Goal active: ") {
-        Some(GoalReading::Status { active: true })
+    } else if let Some(rest) = text.strip_prefix("Goal active: ") {
+        Some(goal_standing(rest, false))
+    } else if let Some(rest) = text.strip_prefix("Goal paused: ") {
+        Some(goal_standing(rest, true))
     } else if text.starts_with("No goal set") {
         Some(
             if GOAL_CLEAR_WORDS.contains(&args.to_lowercase().as_str()) {
                 GoalReading::Cleared
             } else {
-                GoalReading::Status { active: false }
+                GoalReading::Status {
+                    active: false,
+                    condition: None,
+                    turns: None,
+                    last_reason: None,
+                }
             },
         )
     } else {
         None
     })
+}
+
+fn goal_standing(rest: &str, paused: bool) -> GoalReading {
+    const LAST: &str = "\nLast check: ";
+    const SEND: &str = "\nSend a message to continue";
+    const WHY: &str = "\nClaude's reason: ";
+    let (rest, why) = match rest.rfind(WHY).filter(|_| paused) {
+        Some(at) => (&rest[..at], Some(&rest[at + WHY.len()..])),
+        None => (rest, None),
+    };
+    let rest = match rest.rfind(SEND).filter(|_| paused) {
+        Some(at) => &rest[..at],
+        None => rest,
+    };
+    let (head, last) = match rest.find(LAST) {
+        Some(at) => (&rest[..at], Some(&rest[at + LAST.len()..])),
+        None => (rest, None),
+    };
+    let head = head.trim();
+    let counted = head
+        .strip_suffix(')')
+        .and_then(|head| head.rsplit_once(" ("))
+        .and_then(|(condition, count)| Some((condition, goal_turns(count)?)));
+    let (condition, turns) = match counted {
+        Some((condition, turns)) => (condition, Some(turns)),
+        None => (head, None),
+    };
+    GoalReading::Status {
+        active: true,
+        condition: Some(condition.trim().to_owned()).filter(|c| !c.is_empty()),
+        turns,
+        last_reason: why
+            .or(last)
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+fn goal_turns(count: &str) -> Option<u32> {
+    if count == "not yet evaluated" {
+        return Some(0);
+    }
+    let (n, unit) = count.split_once(' ')?;
+    matches!(unit, "turn" | "turns").then_some(())?;
+    n.parse().ok()
 }
 
 fn goal_check(f: &MessageFrame) -> Option<GoalReading> {
@@ -5035,8 +5088,8 @@ mod tests {
                     Set { .. } => "set",
                     Check { .. } => "check",
                     Cap => "cap",
-                    Status { active: true } => "active",
-                    Status { active: false } => "none",
+                    Status { active: true, .. } => "active",
+                    Status { active: false, .. } => "none",
                     Cleared => "cleared",
                 })
                 .collect()
@@ -5104,6 +5157,43 @@ mod tests {
                 }
             }
         }
+        let (imp, _) = goal_readings(fixture("imp"));
+        let Some(Check { feedback: ninth }) = imp.iter().rfind(|r| matches!(r, Check { .. })) else {
+            panic!("imp: no check");
+        };
+        assert_eq!(
+            imp.last(),
+            Some(&Status {
+                active: true,
+                condition: Some(never.to_owned()),
+                turns: Some(9),
+                last_reason: Some(ninth.strip_prefix(&format!("[{never}]: ")).unwrap().trim().to_owned()),
+            })
+        );
+        let (int, _) = goal_readings(fixture("int"));
+        assert!(matches!(&int[2], Status { turns: Some(1), condition: Some(c), last_reason: Some(_), .. } if c == lines));
+        let odd = "fix the (2 turns) parser\nand its tests";
+        assert_eq!(
+            super::goal_standing(&format!("{odd} (not yet evaluated)"), false),
+            Status { active: true, condition: Some(odd.to_owned()), turns: Some(0), last_reason: None }
+        );
+        assert_eq!(
+            super::goal_standing(
+                &format!("{odd} (3 turns)\nLast check: two still fail\nSend a message to continue, or run /goal clear.\nClaude's reason: needs your token"),
+                true
+            ),
+            Status {
+                active: true,
+                condition: Some(odd.to_owned()),
+                turns: Some(3),
+                last_reason: Some("needs your token".to_owned()),
+            }
+        );
+        let null_args = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Goal cleared: x"}]},"parent_tool_use_id":null,"local_command_run":{"command":"goal","args":null}}"#;
+        let super::super::wire::Frame::Assistant(answer) = super::super::wire::parse_frame(null_args).unwrap() else {
+            panic!("not an assistant frame");
+        };
+        assert_eq!(super::goal_answer(&answer), Some(Some(Cleared)));
         let feedback = fixture("imp")
             .lines()
             .filter(|line| line.contains("Stop hook feedback"))

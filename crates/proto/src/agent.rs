@@ -1877,7 +1877,16 @@ pub enum GoalReading {
     Set { condition: String },
     Check { feedback: String },
     Cap,
-    Status { active: bool },
+    #[serde(rename_all = "camelCase")]
+    Status {
+        active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turns: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_reason: Option<String>,
+    },
     Cleared,
 }
 

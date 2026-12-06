@@ -225,9 +225,9 @@ pub(crate) struct MessageFrame {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct LocalCommandRun {
     #[serde(default)]
-    pub command: String,
+    pub command: Value,
     #[serde(default)]
-    pub args: String,
+    pub args: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
