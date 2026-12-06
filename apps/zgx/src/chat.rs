@@ -3799,7 +3799,7 @@ impl View {
                 // A relay entry is her words already with the agent, which runs while its lead's session does.
                 let lead_running = open.id.split_once("--sub--").is_some_and(|(lead, _)| chats.running(lead));
                 let waiting = match turn {
-                    _ if relay => (last["status"].as_str() != Some("aborted") && (running || fresh || lead_running)).then_some(("working", sent)),
+                    _ if relay => (!self.snapshot.get() && last["status"].as_str() != Some("aborted") && (running || fresh || lead_running)).then_some(("working", sent)),
                     Some(turn) if running && turn + 1. >= sent => Some(("working", if cloud { sent.min(turn) } else { turn })),
                     _ if running || fresh || awaited => Some(("sending", sent)),
                     _ => None,
@@ -13957,7 +13957,7 @@ mod tests {
         use std::rc::Rc;
         use zgx_script::{ScriptHost, Value, testing::TestApp};
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
-        let view = View {
+        let view = Rc::new(View {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -13973,7 +13973,7 @@ mod tests {
             turn_tokens: app.host.shared("t.turn_tokens", Value::Nil),
             on_screen: Cell::new(true),
             predicts: false,
-        };
+        });
         let now = now_seconds() as f64;
         let trailer = |id: &str, status: &str, ago: f64| {
             let entries = vec![
@@ -13992,7 +13992,44 @@ mod tests {
         CHATS.with(|c| c.sessions.borrow_mut().insert("lead".into(), json!({ "status": "working", "updatedAt": now * 1000. })));
         assert_eq!(trailer("relay-q1", "complete", 600.), Some("working".to_owned()));
         assert_eq!(trailer("relay-q1", "aborted", 600.), None);
+        view.snapshot.set(true);
+        assert_eq!(trailer("relay-q1", "complete", 1.), None);
+        view.snapshot.set(false);
         CHATS.with(|c| c.sessions.borrow_mut().clear());
+        let mut parts = Vec::new();
+        zeron_doc::fold_event_into_parts(
+            &mut parts,
+            &zeron_proto::AgentEvent::ToolCall {
+                id: "s1".into(),
+                call: zeron_proto::ToolCall::Unknown { name: "SendMessage".into(), input: Some(json!({ "message": "Use the Latin names", "to": "a1", "type": "message" })) },
+            },
+        );
+        let zeron_doc::MessagePart::Tool { call, .. } = &mut parts[0] else { unreachable!() };
+        *call = zeron_doc::sanitize_tool_call(call);
+        let send = serde_json::to_value(&parts[0]).unwrap();
+        let ask = zeron_proto::agent_messages::relay_message("a1", "Label Orion", "Use the Latin names");
+        let relay = json!({ "id": "q1", "role": "user", "createdAt": now * 1000., "parts": [{ "kind": "text", "id": "t0", "text": ask }] });
+        let thought = json!({ "kind": "reasoning", "id": "th", "text": "Pass it on." });
+        let words = json!({ "kind": "text", "id": "w", "text": "Sent." });
+        let reply = |status: &str, parts: Vec<serde_json::Value>| json!({ "id": "r1", "role": "assistant", "status": status, "createdAt": now * 1000. + 500., "parts": parts });
+        let tools = |view: &View| {
+            let Value::List(rows) = view.messages.get() else { panic!("no list") };
+            let row = rows.iter().find(|r| r.field("id") == Some(&Value::from("r1"))).cloned();
+            row.map(|r| match r.field("tools") {
+                Some(Value::List(tools)) => tools.iter().filter_map(|t| t.field("kind")).map(crate::auth::text).collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+        };
+        *view.open.borrow_mut() = Some(Open { id: "lead".into(), ..Open::default() });
+        view.heard_frame(json!({ "reset": [relay.clone(), reply("complete", vec![thought.clone(), send.clone(), words.clone()])] }));
+        view.publish_messages();
+        assert_eq!(tools(&view), Some(vec!["thought".to_owned()]), "one frame");
+        *view.open.borrow_mut() = Some(Open { id: "lead".into(), ..Open::default() });
+        view.heard_frame(json!({ "reset": [relay.clone(), reply("streaming", vec![thought.clone()])] }));
+        view.publish_messages();
+        view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("complete", vec![thought, send, words])] }));
+        view.publish_messages();
+        assert_eq!(tools(&view), Some(vec!["thought".to_owned()]), "two frames");
     }
 
     /// The app's entry sums are the engine's (`zeron_doc::entry_sum`): a
