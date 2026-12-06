@@ -466,7 +466,7 @@ fn open_question(core: &EngineCore, chat: &str) -> Option<(String, Vec<String>)>
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_agent_asks_and_the_move_waits_for_its_turn_or_goes_with_a_stop() {
+async fn an_agent_asks_and_the_move_waits_for_its_turn_or_goes_with_a_stop_or_a_newer_message() {
     let devices = two_devices_with_one_turn().await;
     let (a, b, here) = (&devices.a, &devices.b, &devices.here);
     std::fs::write(here.join("notes.md"), "half done\n").unwrap();
@@ -580,6 +580,23 @@ async fn an_agent_asks_and_the_move_waits_for_its_turn_or_goes_with_a_stop() {
     .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(moved().len(), 1, "a stopped turn moves nothing");
+
+    let release = ask_in_a_turn("msg-4", 4).await;
+    a.core
+        .doc_host
+        .queue_message("chat-src", "one more thing", Vec::new())
+        .expect("a message under the asking turn");
+    let _ = release.send(());
+    wait_for(
+        || {
+            texts(&a.core, "chat-src", MessageRole::System)
+                .iter()
+                .any(|note| note.contains("a newer message reached this chat"))
+        },
+        "the outrun move's note",
+    )
+    .await;
+    assert_eq!(moved().len(), 1, "a message under the asking turn keeps the chat");
 
     devices.a.core.shutdown().await;
     devices.b.core.shutdown().await;
