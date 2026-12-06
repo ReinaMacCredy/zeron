@@ -2699,13 +2699,13 @@ fn tasks_refuse_invalid_fields() {
         );
     }
     let mut wide = task("t2", "Wide");
-    wide.notes = "語".repeat(9_000);
+    wide.notes = "😀".repeat(9_000);
     assert!(
         doc.create_task(&wide).is_err(),
         "multibyte notes past the room's op budget never reach the queue"
     );
     let wide_notes = zeron_proto::TaskPatch {
-        notes: Some("語".repeat(9_000)),
+        notes: Some("😀".repeat(9_000)),
         ..Default::default()
     };
     assert!(doc.update_task("t1", &wide_notes, ts(3_001)).is_err());
@@ -3051,8 +3051,8 @@ fn a_closed_plan_keeps_its_steps_and_the_next_plan_counts_only_its_own() {
     assert_eq!(doc.task_step("a4").unwrap().plan, 1);
 
     let wide = zeron_proto::ChatPlan {
-        overview: "語".repeat(3_000),
-        closed: vec![closed(&"語".repeat(2_500))],
+        overview: "😀".repeat(4_500),
+        closed: vec![closed(&"😀".repeat(4_000))],
         ..Default::default()
     };
     doc.write_plan("lead", &wide, &[], false, false, ts(6_000))
@@ -3077,7 +3077,7 @@ fn an_oversize_plan_is_refused_on_its_chat_and_writes_nothing() {
     let mut doc = RegistryDoc::new("a");
     doc.upsert_chat(&chat("lead", "a")).unwrap();
     let wide = zeron_proto::ChatPlan {
-        overview: "語".repeat(9_000),
+        overview: "😀".repeat(9_000),
         ..Default::default()
     };
     let pending = doc.pending_ops_len();
