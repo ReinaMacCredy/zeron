@@ -669,7 +669,7 @@ async fn an_agent_asks_and_the_move_waits_for_its_turn_and_a_stop_or_a_newer_mes
         "a moved chat takes no turn"
     );
     let chats = a.core.workspace.read_chats().unwrap();
-    assert!(zeron_proto::handoff::moved_copies(&chats).contains("chat-src"));
+    assert!(zeron_proto::handoff::moved_copies(chats.iter().map(zeron_proto::handoff::move_row)).contains("chat-src"));
     let again = a
         .client
         .call(

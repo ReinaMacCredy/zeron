@@ -16,10 +16,18 @@ pub const MOVE_READ_ONLY: &str = "This copy is read-only.";
 pub const MOVE_KEEP_HERE: &str = "Keep it here";
 pub const MOVE_DISMISS: &str = "Dismiss";
 
+impl ChatMove {
+    pub fn closes(&self) -> bool {
+        matches!(self.state, ChatMoveState::Moving | ChatMoveState::Moved)
+    }
+
+    pub fn continues_as(&self) -> Option<&str> {
+        (self.state == ChatMoveState::Moved).then_some(self.chat_id.as_str())
+    }
+}
+
 pub fn move_closes(chat: &Chat) -> Option<&ChatMove> {
-    chat.moved.as_ref().filter(|moved| {
-        matches!(moved.state, ChatMoveState::Moving | ChatMoveState::Moved)
-    })
+    chat.moved.as_ref().filter(|moved| moved.closes())
 }
 
 pub fn move_refusal(moved: &ChatMove) -> String {
@@ -86,19 +94,27 @@ pub fn move_banner(chat: &Chat) -> Option<MoveBanner> {
     })
 }
 
-pub fn moved_copies(chats: &[Chat]) -> std::collections::HashSet<&str> {
-    chats
+pub fn moved_copies<'a>(
+    rows: impl IntoIterator<Item = (&'a str, bool, Option<&'a str>)>,
+) -> std::collections::HashSet<&'a str> {
+    let rows: Vec<_> = rows.into_iter().collect();
+    let listed: std::collections::HashSet<&str> = rows
         .iter()
-        .filter(|chat| {
-            chat.moved.as_ref().is_some_and(|moved| {
-                moved.state == ChatMoveState::Moved
-                    && chats
-                        .iter()
-                        .any(|other| other.id == moved.chat_id && !other.archived)
-            })
-        })
-        .map(|chat| chat.id.as_str())
+        .filter(|(_, archived, _)| !archived)
+        .map(|(id, ..)| *id)
+        .collect();
+    rows.iter()
+        .filter(|(_, _, continuation)| continuation.is_some_and(|id| listed.contains(id)))
+        .map(|(id, ..)| *id)
         .collect()
+}
+
+pub fn move_row(chat: &Chat) -> (&str, bool, Option<&str>) {
+    (
+        chat.id.as_str(),
+        chat.archived,
+        chat.moved.as_ref().and_then(ChatMove::continues_as),
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

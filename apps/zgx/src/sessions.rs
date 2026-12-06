@@ -566,6 +566,13 @@ fn wake_at(chat: &Json) -> Option<i64> {
     chat["sleep"]["until"].as_str().and_then(unix_seconds).map(|until| until + 1)
 }
 
+fn continues_as(chat: &Json) -> Option<&str> {
+    use serde::Deserialize;
+    let moved = &chat["moved"];
+    let state = zeron_proto::ChatMoveState::deserialize(&moved["state"]).ok()?;
+    (state == zeron_proto::ChatMoveState::Moved).then(|| moved["chatId"].as_str()).flatten()
+}
+
 /// Where a chat shows in the scripts' lists.
 #[derive(PartialEq, Debug)]
 enum Place {
@@ -683,6 +690,7 @@ struct Layout {
     sleepers: HashSet<String>,
     /// The chats each chat opened (`createdByChatId`): their rows name it.
     opened: HashMap<String, Vec<String>>,
+    continued: HashMap<String, String>,
     /// The lists as given.
     chats: Value,
     children: Value,
@@ -715,6 +723,7 @@ impl Layout {
             kids: Vec::new(),
             sleepers: HashSet::new(),
             opened: HashMap::new(),
+            continued: HashMap::new(),
             chats: Value::Nil,
             children: Value::Nil,
             archived: Value::Nil,
@@ -730,6 +739,9 @@ impl Layout {
             }
             if let Some(opener) = c["createdByChatId"].as_str() {
                 layout.opened.entry(opener.to_owned()).or_default().push(id.to_owned());
+            }
+            if let Some(continuation) = continues_as(c) {
+                layout.continued.insert(id.to_owned(), continuation.to_owned());
             }
             let place = place_of(c);
             if let Place::Child(parent) = &place {
@@ -749,6 +761,7 @@ impl Layout {
         layout.children = layout.children_value();
         let counts = |layout: &Layout, id: &str| layout.parent_at.get(id).map_or((0, 0), |&i| (layout.kids[i].ids.len(), layout.kids[i].working));
         let created_by = |c: &Json| c["createdByChatId"].as_str().map(|opener| openers.title(opener).to_owned());
+        let moved_away = zeron_proto::handoff::moved_copies(all.iter().filter_map(|c| Some((c["id"].as_str()?, c["archived"].as_bool().unwrap_or(false), continues_as(c)))));
         // Archived, the most recently moved first (Settings → Archived), by
         // when each moved as its row was last built.
         // (Each entry by its own place: a list naming a chat twice, which
@@ -759,7 +772,7 @@ impl Layout {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 // (A side chat whose parent isn't listed stands at the top too.)
-                Place::Top | Place::Child(_) if !openers.hides(c) => {
+                Place::Top | Place::Child(_) if !openers.hides(c) && !(moved_away.contains(id) && !layout.parent_at.contains_key(id)) => {
                     let (side_chats, working) = counts(&layout, id);
                     let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id));
                     layout.top_at.insert(id.to_owned(), layout.top.len());
@@ -1160,6 +1173,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.move", move |args| {
         let a = a.clone();
         async move { a.move_to(args).await }
+    });
+    let a = s.clone();
+    host.async_action("sessions.cancel_move", move |args| {
+        let a = a.clone();
+        async move { a.cancel_move(args).await }
     });
     let a = s.clone();
     host.async_action("sessions.fork_from", move |args| {
@@ -1627,7 +1645,7 @@ impl Sessions {
             if let Some(l) = layout.as_mut() {
                 let same = entry.is_some_and(|c| {
                     let place = place_of(c);
-                    place != Place::Gone && l.place.get(*id) == Some(&place)
+                    place != Place::Gone && l.place.get(*id) == Some(&place) && l.continued.get(*id).map(String::as_str) == continues_as(c)
                 });
                 if !same {
                     *layout = None;
@@ -2058,6 +2076,16 @@ impl Sessions {
         }
         engine::get().call("MoveChat", params).await?;
         Ok(Value::from(id.as_str()))
+    }
+
+    async fn cancel_move(&self, args: Value) -> Result<Value, String> {
+        let chat = args.field("chat").map(text).filter(|s| !s.is_empty()).ok_or("That chat is no longer here.")?;
+        let mut params = json!({ "chatId": chat });
+        if let Some(host) = device_of(&self.chats.borrow(), &chat) {
+            params["targetDeviceId"] = Json::from(host);
+        }
+        engine::get().call("CancelMoveChat", params).await?;
+        Ok(Value::Nil)
     }
 
     async fn fork_from(&self, args: Value) -> Result<Value, String> {
@@ -3842,7 +3870,14 @@ mod bench {
                         let mut c = at.map_or_else(|| json!({ "id": chat, "deviceId": "dev-2", "createdAt": iso(now - 100) }), |at| chats[at].clone());
                         // (Mostly what a chat's entry does while it works: a
                         // message, a look.)
-                        match rng.next(16) {
+                        match rng.next(17) {
+                            16 => {
+                                c["moved"] = if rng.next(3) == 0 {
+                                    Json::Null
+                                } else {
+                                    json!({ "state": (["moved", "moved", "moving", "failed"][rng.next(4) as usize]), "deviceId": "dev-3", "device": "D", "chatId": id(rng.next(48)) })
+                                }
+                            }
                             0 | 9..=12 => c["lastMessageAt"] = json!(iso(now - rng.next(3) as i64)),
                             13..=15 => c["lastSeenAt"] = json!(iso(now - rng.next(3) as i64)),
                             1 => c["lastSeenAt"] = json!(iso(now - rng.next(3) as i64)),
@@ -3999,6 +4034,35 @@ mod bench {
         let ids = |list: &str| v.field(list).unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect::<Vec<_>>();
         assert_eq!(ids("chats"), vec!["x"]);
         assert_eq!(ids("archived"), vec!["x"]);
+    }
+
+    #[test]
+    fn a_moved_chat_leaves_the_list_while_its_continuation_is_listed() {
+        let s = Sessions::default();
+        let at = "2026-11-01T10:00:00Z";
+        let moved = |to: &str| json!({ "state": "moved", "deviceId": "mini", "device": "Mac mini", "chatId": to });
+        let mut chats = json!([
+            { "id": "src", "deviceId": "d", "createdAt": at, "moved": moved("next") },
+            { "id": "parent", "deviceId": "d", "createdAt": at, "moved": moved("parent-next") },
+            { "id": "side", "parentChatId": "parent", "deviceId": "d", "createdAt": at },
+            { "id": "parent-next", "deviceId": "mini", "createdAt": at },
+            { "id": "asked", "deviceId": "d", "createdAt": at, "moved": { "state": "pending", "deviceId": "mini", "device": "Mac mini", "chatId": "asked-next" } },
+            { "id": "asked-next", "deviceId": "mini", "createdAt": at },
+        ]);
+        s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
+        let shown = |s: &Sessions| s.value().field("chats").unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect::<Vec<_>>();
+        assert_eq!(shown(&s), ["src", "parent", "parent-next", "asked", "asked-next"], "nothing to continue in yet; a parent keeps its side chats; a move not made hides nothing");
+        let mut hear = |s: &Sessions, row: Json| {
+            let changes = Changes { changed: vec![row], removed: vec![], reordered: false };
+            applied(&mut chats, "id", &changes);
+            s.heard_list(Slot::Chats, &Frame::for_tests(&chats, Some(&changes), "id"));
+        };
+        hear(&s, json!({ "id": "next", "deviceId": "mini", "createdAt": at }));
+        assert_eq!(shown(&s), ["parent", "parent-next", "asked", "asked-next", "next"]);
+        hear(&s, json!({ "id": "asked", "deviceId": "d", "createdAt": at, "moved": moved("asked-next") }));
+        assert_eq!(shown(&s), ["parent", "parent-next", "asked-next", "next"]);
+        hear(&s, json!({ "id": "next", "deviceId": "mini", "createdAt": at, "archived": true }));
+        assert_eq!(shown(&s), ["src", "parent", "parent-next", "asked-next"]);
     }
 
     /// A clock put back: a chat's live change judged the same at a later

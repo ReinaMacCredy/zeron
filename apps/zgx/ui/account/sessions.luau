@@ -215,6 +215,10 @@ function M.move(chat: string, device: string): any
 	return ui.call("sessions.move", { chat = chat, device = device })
 end
 
+function M.cancel_move(chat: string): any
+	return ui.call("sessions.cancel_move", { chat = chat })
+end
+
 function M.fork_from(source: string, entry: string, id: string?): any
 	return ui.call("sessions.fork_from", { source = source, entry = entry, id = id })
 end

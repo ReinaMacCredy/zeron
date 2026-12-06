@@ -5038,6 +5038,18 @@
         "checks_failing": "Checks failing"
       }
     },
+    "move": {
+      "pending": "Moves to {device} when this turn ends",
+      "keep_here": "Keep it here",
+      "moving": "Moving to {device}…",
+      "moved": "This chat continues on {device}. This copy is read-only.",
+      "open": "Open on {device}",
+      "failed": "Could not move to {device}",
+      "failed_why": "Could not move to {device}: {error}",
+      "note_moved": "Continues on {device}",
+      "note_moving": "Moving to {device}",
+      "couldnt_cancel": "Couldn't cancel the move"
+    },
     "link_notice": {
       "offline_intent": "Offline — messages will send when you're back online.",
       "offline": "Offline",

@@ -5038,6 +5038,18 @@
         "checks_failing": "检查失败"
       }
     },
+    "move": {
+      "pending": "本轮结束后移到{device}",
+      "keep_here": "留在这里",
+      "moving": "正在移到{device}…",
+      "moved": "这个对话已在{device}上继续。此副本为只读。",
+      "open": "在{device}上打开",
+      "failed": "无法移到{device}",
+      "failed_why": "无法移到{device}：{error}",
+      "note_moved": "已在{device}上继续",
+      "note_moving": "正在移到{device}",
+      "couldnt_cancel": "无法取消移动"
+    },
     "link_notice": {
       "offline_intent": "离线中——恢复连接后将发送消息。",
       "offline": "离线",

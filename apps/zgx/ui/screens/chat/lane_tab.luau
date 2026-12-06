@@ -25,6 +25,7 @@ local Where = require("@app/screens/chat/where")
 local Dock = require("@app/screens/chat/dock")
 local Pills = require("@app/screens/chat/pills")
 local CloudTray = require("@app/screens/chat/cloud_tray")
+local Moved = require("@app/screens/chat/moved")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
 local FileLinks = require("@app/screens/chat/file_links")
@@ -452,6 +453,14 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	}
 	local tray = ui.state(`chat_split_tray_{chat}`, nil :: any)
 	local session = view.session
+	local function move_shown(): boolean
+		return shown_notice:peek() == nil and Moved.of(session:peek()) ~= nil
+	end
+	local function move_act()
+		Moved.act(session:peek(), function(why: string?)
+			notice:set({ tone = "danger", text = why or locale.s("chat.move.couldnt_cancel"), dismissable = true })
+		end)
+	end
 	-- (Its words written through first, so the draft's read-back above keeps them.)
 	local function set_cargo(list: { any })
 		Shared.set_draft_of(chat, "text", draft:peek())
@@ -1169,6 +1178,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			if mine then
 				return mine
 			end
+			local moving = Moved.notice(session:get(), sessions.now:get())
+			if moving then
+				return moving
+			end
 			local link = machine.cloud_link(Draft.has_text(draft))
 			return if link then LinkNotice.of { cloud = link } else nil
 		end),
@@ -1181,17 +1194,27 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end,
 		disabled = function(): boolean
 			local s = session:get()
-			return s ~= nil and (s.state == "missing" or s.state == "offline")
+			return s ~= nil and (s.state == "missing" or s.state == "offline" or Moved.closed(s))
 		end,
 		mentions = if completions then completions.lists else nil,
 		on_mention = if completions then completions.on_mention else nil,
 		mention_empty = if completions then completions.empty else nil,
 		mention_sections = if completions then completions.sections else nil,
 		on_dismiss_notice = function()
+			if move_shown() then
+				move_act()
+				return
+			end
 			notice:set(nil)
 			Shared.refuse_in(chat, nil)
 		end,
-		on_notice_action = machine.wake,
+		on_notice_action = function()
+			if move_shown() then
+				move_act()
+			else
+				machine.wake()
+			end
+		end,
 		alerts = machine.alerts,
 		on_alert_action = machine.on_alert,
 		on_dismiss_alert = machine.dismiss,
