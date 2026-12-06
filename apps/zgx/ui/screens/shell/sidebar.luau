@@ -990,6 +990,10 @@ local delete_sides = ui.state("shell_delete_sides", 0)
 local sleep_custom = ui.state("shell_sleep_custom_ids", {} :: { string })
 local sleep_custom_at = ui.state("shell_sleep_custom_at", nil :: number?)
 local sleep_custom_open = ui.state("shell_sleep_custom_open", false)
+local moving = ui.state("shell_moving", nil :: string?)
+local move_targets = ui.state("shell_move_targets", {} :: { any })
+local move_to = ui.state("shell_move_to", nil :: string?)
+local move_open = ui.state("shell_move_open", false)
 local new_title = ui.state("shell_rename_title", "")
 
 local function chat(id: string): sessions.Chat?
@@ -1433,6 +1437,32 @@ local function ask_delete(ids: { string })
 	end
 end
 
+local function device_online(id: string): boolean
+	for _, d in sessions.now:peek().devices do
+		if d.id == id then
+			return d.online == true
+		end
+	end
+	return false
+end
+local function ask_move(id: string)
+	sessions.move_targets(id):after(function(found: any)
+		local targets: { any } = if type(found) == "table" then found else {}
+		local first: string? = nil
+		for _, t in targets do
+			if not first and t.ready and device_online(t.device) then
+				first = t.device
+			end
+		end
+		moving:set(id)
+		move_targets:set(targets)
+		move_to:set(first)
+		move_open:set(true)
+	end, function(err: any)
+		ds.toast.show { title = locale.s("shell.sidebar.move.couldnt_ask"), body = if type(err) == "string" and err ~= "" then err else nil, tone = "danger" }
+	end)
+end
+
 -- A session's menu, as the gallery's (Zeron's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1502,6 +1532,13 @@ local function menu_of(wanted: { string }): { any }?
 			label = locale.s("shell.sidebar.menu.move_to"),
 			icon = "folder-with-files",
 			submenu = sections_menu(ids),
+		},
+		one ~= nil and not side and #sessions.now:peek().devices > 1 and {
+			label = locale.s("shell.sidebar.menu.continue_on_device"),
+			icon = "monitor",
+			on_select = function()
+				ask_move(ids[1])
+			end,
 		},
 		not side and activity.on:peek() and sleep_entry(chats),
 		stop_waiting_entry(chats),
@@ -1828,6 +1865,68 @@ local function sleep_dialog(): Node
 	}
 end
 
+local function move_dialog(): Node
+	local function target(): any
+		local to = move_to:get()
+		for _, t in move_targets:get() do
+			if t.device == to then
+				return t
+			end
+		end
+		return nil
+	end
+	return ds.Dialog {
+		open = move_open,
+		title = ui.t("shell.sidebar.move.title") :: any,
+		body = ui.t("shell.sidebar.move.body") :: any,
+		size = "sm",
+		confirm = {
+			label = function(): string
+				local t = target()
+				return if t then locale.s("shell.sidebar.move.confirm_to", { device = t.name }) else locale.s("shell.sidebar.move.confirm")
+			end,
+			disabled = function(): boolean
+				return target() == nil
+			end,
+			on_click = function()
+				local id, t = moving:peek(), target()
+				moving:set(nil)
+				if not id or not t then
+					return
+				end
+				ds.toast.show { title = locale.s("shell.sidebar.move.moving", { device = t.name }) }
+				sessions.move(id, t.device):after(function(made: any)
+					if type(made) == "string" and made ~= "" then
+						route.open_session(made)
+					end
+				end, function(err: any)
+					ds.toast.show {
+						title = locale.s("shell.sidebar.move.couldnt", { device = t.name }),
+						body = if type(err) == "string" and err ~= "" then err else nil,
+						tone = "danger",
+					}
+				end)
+			end,
+		},
+		build = function(): Node
+			local options: { any } = {}
+			for _, t in move_targets:peek() do
+				local online = device_online(t.device)
+				table.insert(options, {
+					value = t.device,
+					label = t.name,
+					description = if not t.ready then t.reason elseif not online then locale.s("shell.sidebar.move.offline") else nil,
+					disabled = not t.ready or not online,
+				})
+			end
+			if #options == 0 then
+				return ui.text { locale.s("shell.sidebar.move.none"), w_full = true, wrap = true, text_size = "$font.size.md", line_height = 20, color = "$text.secondary" }
+			end
+			return ds.RadioGroup { value = move_to, options = options, label = ui.t("shell.sidebar.move.pick") :: any }
+		end,
+	}
+end
+
 local function rename_dialog(): Node
 	local function done()
 		local id = renaming:peek()
@@ -2091,6 +2190,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 	table.insert(holder, rename_dialog())
 	table.insert(holder, delete_dialog())
 	table.insert(holder, sleep_dialog())
+	table.insert(holder, move_dialog())
 	table.insert(holder, project_dialogs())
 	return ui.div(holder)
 end)

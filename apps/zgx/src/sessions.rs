@@ -1152,6 +1152,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { a.fork(args).await }
     });
     let a = s.clone();
+    host.async_action("sessions.move_targets", move |args| {
+        let a = a.clone();
+        async move { a.move_targets(args).await }
+    });
+    let a = s.clone();
+    host.async_action("sessions.move", move |args| {
+        let a = a.clone();
+        async move { a.move_to(args).await }
+    });
+    let a = s.clone();
     host.async_action("sessions.fork_from", move |args| {
         let a = a.clone();
         async move { a.fork_from(args).await }
@@ -2024,6 +2034,29 @@ impl Sessions {
         let id = field("id").filter(|id| plain_id(id)).unwrap_or_else(new_id);
         let params = fork_params(&self.chats.borrow(), &id, &source, field("parent").as_deref());
         engine::get().call("ForkSideChat", params).await?;
+        Ok(Value::from(id.as_str()))
+    }
+
+    async fn move_targets(&self, args: Value) -> Result<Value, String> {
+        let chat = args.field("chat").map(text).unwrap_or_default();
+        let reply = engine::get().call("MoveChatTargets", json!({ "chatId": chat })).await?;
+        let targets = reply["targets"].as_array().into_iter().flatten().map(|target| {
+            let word = |key: &str| target[key].as_str().map_or(Value::Nil, Value::from);
+            Value::record([("device", word("deviceId")), ("name", word("name")), ("ready", Value::Bool(target["spaceId"].is_string())), ("reason", word("reason"))])
+        });
+        Ok(Value::List(targets.collect::<Vec<_>>().into()))
+    }
+
+    async fn move_to(&self, args: Value) -> Result<Value, String> {
+        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
+        let source = field("chat").ok_or("That chat is no longer here.")?;
+        let device = field("device").ok_or("Pick a device to continue on.")?;
+        let id = new_id();
+        let mut params = json!({ "sourceChatId": source, "chatId": id, "toDeviceId": device });
+        if let Some(host) = device_of(&self.chats.borrow(), &source) {
+            params["targetDeviceId"] = Json::from(host);
+        }
+        engine::get().call("MoveChat", params).await?;
         Ok(Value::from(id.as_str()))
     }
 
