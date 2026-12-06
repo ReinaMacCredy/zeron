@@ -732,6 +732,7 @@ impl Layout {
         // them): each as a row of its own, and how many there are and how
         // many work now, on the parent's row.
         let openers = openers(all);
+        let mut holds: HashSet<&str> = HashSet::new();
         for c in all {
             let Some(id) = c["id"].as_str() else { continue };
             if !c["sleep"].is_null() {
@@ -745,6 +746,12 @@ impl Layout {
             }
             let place = place_of(c);
             if let Place::Child(parent) = &place {
+                if !c["delegation"].is_object()
+                    && c["childKind"].as_str() != Some("subagent")
+                    && let Some(parent) = c["parentChatId"].as_str()
+                {
+                    holds.insert(parent);
+                }
                 child_row(rows, c, id, parent, live(id), at);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
@@ -772,7 +779,7 @@ impl Layout {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 // (A side chat whose parent isn't listed stands at the top too.)
-                Place::Top | Place::Child(_) if !openers.hides(c) && !(moved_away.contains(id) && !layout.parent_at.contains_key(id)) => {
+                Place::Top | Place::Child(_) if !openers.hides(c) && !(moved_away.contains(id) && !holds.contains(id)) => {
                     let (side_chats, working) = counts(&layout, id);
                     let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id));
                     layout.top_at.insert(id.to_owned(), layout.top.len());
@@ -4046,23 +4053,26 @@ mod bench {
             { "id": "parent", "deviceId": "d", "createdAt": at, "moved": moved("parent-next") },
             { "id": "side", "parentChatId": "parent", "deviceId": "d", "createdAt": at },
             { "id": "parent-next", "deviceId": "mini", "createdAt": at },
+            { "id": "lead", "deviceId": "d", "createdAt": at, "moved": moved("lead-next") },
+            { "id": "worker", "parentChatId": "lead", "childKind": "subagent", "deviceId": "d", "createdAt": at },
+            { "id": "lead-next", "deviceId": "mini", "createdAt": at },
             { "id": "asked", "deviceId": "d", "createdAt": at, "moved": { "state": "pending", "deviceId": "mini", "device": "Mac mini", "chatId": "asked-next" } },
             { "id": "asked-next", "deviceId": "mini", "createdAt": at },
         ]);
         s.heard_list(Slot::Chats, &Frame::for_tests(&chats, None, "id"));
         let shown = |s: &Sessions| s.value().field("chats").unwrap().list().iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect::<Vec<_>>();
-        assert_eq!(shown(&s), ["src", "parent", "parent-next", "asked", "asked-next"], "nothing to continue in yet; a parent keeps its side chats; a move not made hides nothing");
+        assert_eq!(shown(&s), ["src", "parent", "parent-next", "lead-next", "asked", "asked-next"], "nothing to continue in yet; a side chat keeps its parent, a subagent's chat does not; a move not made hides nothing");
         let mut hear = |s: &Sessions, row: Json| {
             let changes = Changes { changed: vec![row], removed: vec![], reordered: false };
             applied(&mut chats, "id", &changes);
             s.heard_list(Slot::Chats, &Frame::for_tests(&chats, Some(&changes), "id"));
         };
         hear(&s, json!({ "id": "next", "deviceId": "mini", "createdAt": at }));
-        assert_eq!(shown(&s), ["parent", "parent-next", "asked", "asked-next", "next"]);
+        assert_eq!(shown(&s), ["parent", "parent-next", "lead-next", "asked", "asked-next", "next"]);
         hear(&s, json!({ "id": "asked", "deviceId": "d", "createdAt": at, "moved": moved("asked-next") }));
-        assert_eq!(shown(&s), ["parent", "parent-next", "asked-next", "next"]);
+        assert_eq!(shown(&s), ["parent", "parent-next", "lead-next", "asked-next", "next"]);
         hear(&s, json!({ "id": "next", "deviceId": "mini", "createdAt": at, "archived": true }));
-        assert_eq!(shown(&s), ["src", "parent", "parent-next", "asked-next"]);
+        assert_eq!(shown(&s), ["src", "parent", "parent-next", "lead-next", "asked-next"]);
     }
 
     /// A clock put back: a chat's live change judged the same at a later
