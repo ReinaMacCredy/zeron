@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Relay {
     pub row: String,
     pub spawn: String,
@@ -8,12 +10,36 @@ pub(crate) struct Relay {
     taken: bool,
 }
 
-#[derive(Default)]
-pub(crate) struct Relays(HashMap<String, Vec<Relay>>);
+#[derive(Default, Clone, PartialEq)]
+pub(crate) struct Relays {
+    live: HashMap<String, Vec<Relay>>,
+    cut_off: HashMap<String, Vec<Relay>>,
+}
 
 impl Relays {
+    pub fn restored(saved: HashMap<String, Vec<Relay>>) -> Self {
+        Self {
+            live: HashMap::new(),
+            cut_off: saved,
+        }
+    }
+
+    pub fn saved(&self) -> HashMap<String, Vec<Relay>> {
+        let mut all = self.cut_off.clone();
+        for (chat, relays) in &self.live {
+            all.entry(chat.clone())
+                .or_default()
+                .extend(relays.iter().cloned());
+        }
+        all
+    }
+
+    pub fn take_cut_off(&mut self) -> HashMap<String, Vec<Relay>> {
+        std::mem::take(&mut self.cut_off)
+    }
+
     pub fn expect(&mut self, chat: &str, row: &str, spawn: &str, text: &str) {
-        self.0.entry(chat.to_owned()).or_default().push(Relay {
+        self.live.entry(chat.to_owned()).or_default().push(Relay {
             row: row.to_owned(),
             spawn: spawn.to_owned(),
             text: text.to_owned(),
@@ -31,7 +57,7 @@ impl Relays {
 
     fn mark(&mut self, chat: &str, row: &str, taken: bool) {
         if let Some(relay) = self
-            .0
+            .live
             .get_mut(chat)
             .and_then(|all| all.iter_mut().find(|r| r.row == row))
         {
@@ -40,39 +66,39 @@ impl Relays {
     }
 
     pub fn expects(&self, chat: &str, row: &str) -> bool {
-        self.0
+        self.live
             .get(chat)
             .is_some_and(|all| all.iter().any(|r| r.row == row))
     }
 
     pub fn dropped(&mut self, chat: &str, row: &str) -> Option<Relay> {
-        let all = self.0.get_mut(chat)?;
+        let all = self.live.get_mut(chat)?;
         let at = all.iter().position(|r| r.row == row && !r.taken)?;
         let relay = all.remove(at);
         if all.is_empty() {
-            self.0.remove(chat);
+            self.live.remove(chat);
         }
         Some(relay)
     }
 
     pub fn delivered(&mut self, chat: &str, spawn: &str) -> Option<Relay> {
-        let all = self.0.get_mut(chat)?;
+        let all = self.live.get_mut(chat)?;
         let at = all.iter().position(|r| r.taken && r.spawn == spawn)?;
         let relay = all.remove(at);
         if all.is_empty() {
-            self.0.remove(chat);
+            self.live.remove(chat);
         }
         Some(relay)
     }
 
     pub fn turn_ended(&mut self, chat: &str) -> Vec<Relay> {
-        let Some(all) = self.0.get_mut(chat) else {
+        let Some(all) = self.live.get_mut(chat) else {
             return Vec::new();
         };
         let (missed, waiting): (Vec<Relay>, Vec<Relay>) =
             std::mem::take(all).into_iter().partition(|r| r.taken);
         if waiting.is_empty() {
-            self.0.remove(chat);
+            self.live.remove(chat);
         } else {
             *all = waiting;
         }
@@ -119,13 +145,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("r2", "And sort them.")]
         );
-        assert!(relays.0.is_empty());
+        assert!(relays.live.is_empty());
         relays.expect("lead", "r3", "spawn-a", "Stop there.");
         assert!(relays.expects("lead", "r3"));
         assert_eq!(
             relays.dropped("lead", "r3").map(|r| r.text),
             Some("Stop there.".into())
         );
-        assert!(!relays.expects("lead", "r3") && relays.0.is_empty());
+        assert!(!relays.expects("lead", "r3") && relays.live.is_empty());
     }
 }

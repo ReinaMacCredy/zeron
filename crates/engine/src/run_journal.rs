@@ -38,6 +38,7 @@ const AGENT_COMPACTS_FILE: &str = "agent-compacts.json";
 const MISSION_TURNS_FILE: &str = "mission-turns.json";
 const GOAL_HOSTS_FILE: &str = "goal-hosts.json";
 const CHAT_MOVES_FILE: &str = "chat-moves.json";
+const RELAYS_FILE: &str = "relays.json";
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -303,6 +304,14 @@ impl RunJournal {
 
     pub fn save_mission_turns(&self, turns: &HashMap<String, String>) {
         self.write_map(MISSION_TURNS_FILE, turns);
+    }
+
+    pub fn relays<T: serde::de::DeserializeOwned>(&self) -> HashMap<String, T> {
+        self.read_map(RELAYS_FILE)
+    }
+
+    pub fn save_relays<T: Serialize>(&self, relays: &HashMap<String, T>) {
+        self.write_map(RELAYS_FILE, relays);
     }
 
     pub fn goal_hosts<T: serde::de::DeserializeOwned>(&self) -> HashMap<String, T> {

@@ -914,7 +914,7 @@ async fn switched_code_mode_replaces_the_parked_session() {
 
 /// Same manufactured kill -9 state as above, but FRESH: the streaming entry
 /// crashed moments ago, inside the 12h revival window.
-fn seed_fresh_crash(dir: &std::path::Path) {
+fn seed_fresh_crash(dir: &std::path::Path, prompt: &str) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join("device-id"), "dev-crash").unwrap();
     let now = std::time::SystemTime::now()
@@ -929,7 +929,7 @@ fn seed_fresh_crash(dir: &std::path::Path) {
             role: MessageRole::User,
             parts: vec![MessagePart::Text {
                 id: "t0".into(),
-                text: "long task".into(),
+                text: prompt.into(),
             }],
             created_at: now - 60_000,
             device_id: "dev-crash".into(),
@@ -991,7 +991,7 @@ fn seed_fresh_crash(dir: &std::path::Path) {
 async fn fresh_crash_auto_resumes_and_notes_the_interruption() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("data");
-    seed_fresh_crash(&dir);
+    seed_fresh_crash(&dir, "long task");
 
     let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
     let core = assemble_with_tools(
@@ -1059,6 +1059,146 @@ async fn fresh_crash_auto_resumes_and_notes_the_interruption() {
         revived.mcp.is_some(),
         "a run revived at boot launches with the zeron tool server"
     );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data");
+    let relay =
+        |row: &str| zeron_proto::agent_messages::relay_message("a1", "Wait for go.txt", row);
+    seed_fresh_crash(&dir, &relay("Use the Latin names"));
+    let agent = format!("{CHAT}--sub--spawn-1");
+    {
+        let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
+        let lead = SessionDoc::init(CHAT).unwrap();
+        lead.import(&store.load_snapshot(CHAT).unwrap().unwrap())
+            .unwrap();
+        for (row, words) in [
+            ("row-queued", "Sort them too"),
+            ("row-orphan", "Keep the old names"),
+        ] {
+            let mut queued = zeron_doc::QueuedMessage::new(row, relay(words), "dev-crash");
+            queued.engine_sent = true;
+            queued.hold_for_turn_end = true;
+            lead.push_queued(&queued).unwrap();
+        }
+        store
+            .save_snapshot(CHAT, &lead.export_snapshot().unwrap())
+            .unwrap();
+        let sub = SessionDoc::init(&agent).unwrap();
+        sub.push_message(&SessionMessageEntry {
+            id: zeron_proto::agent_messages::relay_entry_id("row-delivered"),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "Keep going".into(),
+            }],
+            created_at: 1,
+            device_id: "dev-crash".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        store
+            .save_snapshot(&agent, &sub.export_snapshot().unwrap())
+            .unwrap();
+        let ledger = |row: &str, text: &str, taken: bool| serde_json::json!({ "row": row, "spawn": "spawn-1", "text": text, "taken": taken });
+        RunJournal::open(dir.join("orgs/dev-org/dev-user/journals"))
+            .unwrap()
+            .save_relays(&std::collections::HashMap::from([(
+                CHAT.to_owned(),
+                vec![
+                    ledger("msg-user-1", "Use the Latin names", true),
+                    ledger("row-queued", "Sort them too", false),
+                    ledger("row-delivered", "Keep going", true),
+                ],
+            )]));
+    }
+
+    let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
+    let core = assemble_with_tools(
+        &dir,
+        RecordingHarness {
+            requests: requests.clone(),
+            session_id: "hs-after-crash".into(),
+            fail_starts: Default::default(),
+        },
+    );
+    let said: Vec<(String, String, Option<MessageStatus>)> = core
+        .doc_host
+        .open(&agent)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            let text = e
+                .parts
+                .iter()
+                .find_map(|p| match p {
+                    MessagePart::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (e.id, text, e.status)
+        })
+        .collect();
+    let entry = |row: &str, text: &str, status| {
+        (
+            zeron_proto::agent_messages::relay_entry_id(row),
+            text.to_owned(),
+            Some(status),
+        )
+    };
+    assert_eq!(
+        said,
+        [
+            entry("row-delivered", "Keep going", MessageStatus::Complete),
+            entry("msg-user-1", "Use the Latin names", MessageStatus::Aborted),
+            entry("row-queued", "Sort them too", MessageStatus::Aborted),
+        ]
+    );
+    let lead = core.doc_host.open(CHAT).unwrap();
+    let rows: Vec<String> = lead
+        .doc()
+        .read_queue()
+        .unwrap()
+        .into_iter()
+        .map(|q| q.id)
+        .collect();
+    assert_eq!(rows, ["row-orphan"]);
+    let aborted = entries_now(&core)
+        .into_iter()
+        .find(|e| e.status == Some(MessageStatus::Aborted))
+        .expect("crashed entry stays, stamped aborted");
+    assert!(aborted.parts.iter().any(|p| matches!(
+        p,
+        MessagePart::Error { message, .. }
+            if message.contains("engine restart") && !message.contains("resuming")
+    )));
+    assert!(
+        RunJournal::open(dir.join("orgs/dev-org/dev-user/journals"))
+            .unwrap()
+            .relays::<serde_json::Value>()
+            .is_empty()
+    );
+    assert!(
+        core.doc_host
+            .send_queued_now(CHAT, "row-orphan")
+            .await
+            .unwrap()
+    );
+    assert!(lead.doc().read_queue().unwrap().is_empty());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let recorded = requests.lock().unwrap().clone();
+    assert!(recorded.is_empty(), "{recorded:#?}");
     core.shutdown().await;
 }
 

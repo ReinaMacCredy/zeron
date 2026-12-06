@@ -1564,6 +1564,7 @@ impl SessionsEngine {
         let mission_turns = journal.mission_turns();
         let goal_hosts = journal.goal_hosts();
         let chat_moves = journal.chat_moves();
+        let relays = relays::Relays::restored(journal.relays());
         Self {
             inner: Arc::new(Inner {
                 voice: crate::voice::VoiceManager::default(),
@@ -1596,7 +1597,7 @@ impl SessionsEngine {
                 pending_branches: Mutex::new(HashMap::new()),
                 memory_folders: Mutex::new(HashMap::new()),
                 goal_caps_unheld: Mutex::new(HashSet::new()),
-                relays: Mutex::new(relays::Relays::default()),
+                relays: Mutex::new(relays),
                 goal_hosts: Mutex::new(goal_hosts),
                 forked_at: Mutex::new(HashMap::new()),
                 sidechat_contexts: Mutex::new(HashMap::new()),
@@ -2005,15 +2006,17 @@ impl SessionsEngine {
     }
 
     pub fn expect_relay(&self, chat_id: &str, row: &str, spawn: &str, text: &str) {
-        lock(&self.inner.relays).expect(chat_id, row, spawn, text);
+        self.inner
+            .edit_relays(|relays| relays.expect(chat_id, row, spawn, text));
     }
 
     pub fn relay_taken(&self, chat_id: &str, row: &str) {
-        lock(&self.inner.relays).taken(chat_id, row);
+        self.inner.edit_relays(|relays| relays.taken(chat_id, row));
     }
 
     pub fn relay_untaken(&self, chat_id: &str, row: &str) {
-        lock(&self.inner.relays).untaken(chat_id, row);
+        self.inner
+            .edit_relays(|relays| relays.untaken(chat_id, row));
     }
 
     pub fn relay_expected(&self, chat_id: &str, row: &str) -> bool {
@@ -2021,9 +2024,21 @@ impl SessionsEngine {
     }
 
     pub fn relay_dropped(&self, chat_id: &str, row: &str) -> Option<(String, String)> {
-        lock(&self.inner.relays)
-            .dropped(chat_id, row)
+        self.inner
+            .edit_relays(|relays| relays.dropped(chat_id, row))
             .map(|r| (r.spawn, r.text))
+    }
+
+    /// The restart ended the lead's CLI and every agent it ran, so a message it had not delivered never will be.
+    fn settle_cut_off_relays(&self) {
+        let Some(host) = self.inner.doc_host() else {
+            return;
+        };
+        for (chat_id, relays) in self.inner.edit_relays(relays::Relays::take_cut_off) {
+            for relay in relays {
+                host.settle_cut_off_relay(&chat_id, &relay.spawn, &relay.row, &relay.text);
+            }
+        }
     }
 
     /// Ask the chat's live run to stop one background task: a process the
@@ -5550,6 +5565,7 @@ impl SessionsEngine {
                 self.inner.journal.clear_shutdown_interrupt(&chat_id);
             }
         }
+        self.settle_cut_off_relays();
         let mut recovered = 0usize;
         for (chat_id, shutdown_at) in cut_off {
             self.inner.journal.clear_shutdown_interrupt(&chat_id);
@@ -5634,8 +5650,10 @@ impl SessionsEngine {
                         && !(crashed && tail.finished)
                         && prompt.as_ref().is_some_and(|(_, text, _)| {
                             // `/computer-use` is the engine's own invocation, not the provider's.
-                            crate::computer::activation::parse_computer_invocation(text).is_some()
-                                || !native_command(text, *harness_id)
+                            (crate::computer::activation::parse_computer_invocation(text).is_some()
+                                || !native_command(text, *harness_id))
+                                // Its agent ended with the restart: Claude Code would resume that closed work.
+                                && zeron_proto::agent_messages::relayed(text).is_none()
                         }) =>
                 {
                     if tail.awaiting_input {
@@ -6202,6 +6220,16 @@ impl Inner {
         if owed.agent_compacted {
             lock(&self.agent_compacted).insert(chat_id.to_string());
         }
+    }
+
+    fn edit_relays<R>(&self, edit: impl FnOnce(&mut relays::Relays) -> R) -> R {
+        let mut relays = lock(&self.relays);
+        let before = relays.clone();
+        let result = edit(&mut relays);
+        if *relays != before {
+            self.journal.save_relays(&relays.saved());
+        }
+        result
     }
 
     fn edit_agent_compacts<R>(
@@ -11160,8 +11188,8 @@ async fn drive_run(
                 if let AgentEvent::UserMessage { text } = sub_event.as_ref() {
                     // A steer splits ENTRIES, not parts — handled at the
                     // sink level (the fold ignores UserMessage).
-                    let id = lock(&inner.relays)
-                        .delivered(&chat_id, parent_tool_use_id)
+                    let id = inner
+                        .edit_relays(|relays| relays.delivered(&chat_id, parent_tool_use_id))
                         .map(|r| zeron_proto::agent_messages::relay_entry_id(&r.row));
                     sink.push_user(&device_id, text, id, MessageStatus::Complete);
                     continue;
@@ -11615,7 +11643,7 @@ async fn drive_run(
             }
             AgentEvent::Done { status, .. } => {
                 inner.goal_turn_ended(&chat_id, *status);
-                let missed = lock(&inner.relays).turn_ended(&chat_id);
+                let missed = inner.edit_relays(|relays| relays.turn_ended(&chat_id));
                 for relay in missed {
                     if let Some(sink) = subagents.get_mut(&relay.spawn) {
                         let id = zeron_proto::agent_messages::relay_entry_id(&relay.row);

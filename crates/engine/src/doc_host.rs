@@ -5703,6 +5703,24 @@ impl DocHost {
         self.write_relay_not_sent(chat_id, &spawn, row, &text, !running);
     }
 
+    pub(crate) fn settle_cut_off_relay(&self, chat_id: &str, spawn: &str, row: &str, text: &str) {
+        if let Ok(lead) = self.open(chat_id)
+            && lead.doc.remove_queued(row).unwrap_or(false)
+        {
+            lead.publish_queue();
+            self.save_snapshot(&lead);
+        }
+        let entry = zeron_proto::agent_messages::relay_entry_id(row);
+        let written = self
+            .open(&crate::sessions::subagent_doc_id(chat_id, spawn))
+            .ok()
+            .and_then(|agent| agent.doc.read_entries().ok())
+            .is_some_and(|entries| entries.iter().any(|e| e.id == entry));
+        if !written {
+            self.write_relay_not_sent(chat_id, spawn, row, text, true);
+        }
+    }
+
     pub(crate) fn write_relay_not_sent(
         &self,
         chat_id: &str,
@@ -6626,6 +6644,16 @@ impl DocHost {
         let Some(sessions) = self.sessions() else {
             return Err(EngineError::Other("sessions engine not wired".into()));
         };
+        // A relay no ledger holds was queued before a restart ended its agent.
+        if item.engine_sent
+            && zeron_proto::agent_messages::relayed(&item.text).is_some()
+            && !sessions.relay_expected(&handle.chat_id, &item.id)
+        {
+            tracing::info!(chat = %handle.chat_id, row = %item.id, "relay from before a restart dropped");
+            lock(&handle.steered_rows).retain(|row| row != &item.id);
+            handle.publish_queue();
+            return Ok(());
+        }
         if typed_by_person(item)
             && self.take_goal_clear(&sessions, handle, Some(&item.id), &item.text, item.issued_at)
         {
