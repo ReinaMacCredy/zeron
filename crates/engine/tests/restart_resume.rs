@@ -1068,8 +1068,26 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
     let dir = tmp.path().join("data");
     let relay =
         |row: &str| zeron_proto::agent_messages::relay_message("a1", "Wait for go.txt", row);
+    let elsewhere = "chat-elsewhere";
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("device-id"), "dev-crash").unwrap();
+    {
+        let core = assemble_with_tools(
+            &dir,
+            RecordingHarness {
+                requests: Default::default(),
+                session_id: "hs-first".into(),
+                fail_starts: Default::default(),
+            },
+        );
+        core.workspace
+            .create_chat(elsewhere, None, Some("dev-other"), None, None)
+            .unwrap();
+        core.shutdown().await;
+    }
     seed_fresh_crash(&dir, &relay("Use the Latin names"));
     let agent = format!("{CHAT}--sub--spawn-1");
+    let agent_elsewhere = format!("{elsewhere}--sub--spawn-9");
     {
         let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
         let lead = SessionDoc::init(CHAT).unwrap();
@@ -1086,6 +1104,14 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
         }
         store
             .save_snapshot(CHAT, &lead.export_snapshot().unwrap())
+            .unwrap();
+        let other = SessionDoc::init(elsewhere).unwrap();
+        let mut queued =
+            zeron_doc::QueuedMessage::new("row-elsewhere", relay("Wait for me"), "dev-other");
+        queued.engine_sent = true;
+        other.push_queued(&queued).unwrap();
+        store
+            .save_snapshot(elsewhere, &other.export_snapshot().unwrap())
             .unwrap();
         let sub = SessionDoc::init(&agent).unwrap();
         sub.push_message(&SessionMessageEntry {
@@ -1111,14 +1137,20 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
         let ledger = |row: &str, text: &str, taken: bool| serde_json::json!({ "row": row, "spawn": "spawn-1", "text": text, "taken": taken });
         RunJournal::open(dir.join("orgs/dev-org/dev-user/journals"))
             .unwrap()
-            .save_relays(&std::collections::HashMap::from([(
-                CHAT.to_owned(),
-                vec![
-                    ledger("msg-user-1", "Use the Latin names", true),
-                    ledger("row-queued", "Sort them too", false),
-                    ledger("row-delivered", "Keep going", true),
-                ],
-            )]));
+            .save_relays(&std::collections::HashMap::from([
+                (
+                    CHAT.to_owned(),
+                    vec![
+                        ledger("msg-user-1", "Use the Latin names", true),
+                        ledger("row-queued", "Sort them too", false),
+                        ledger("row-delivered", "Keep going", true),
+                    ],
+                ),
+                (
+                    elsewhere.to_owned(),
+                    vec![serde_json::json!({ "row": "row-elsewhere", "spawn": "spawn-9", "text": "Wait for me", "taken": false })],
+                ),
+            ]));
     }
 
     let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
@@ -1187,6 +1219,31 @@ async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
             .map(|(id, _, status)| (id, *status))
             .collect::<Vec<_>>(),
         "each settled relay is on disk before the ledger forgets it"
+    );
+    let queued_elsewhere: Vec<String> = core
+        .doc_host
+        .open(elsewhere)
+        .unwrap()
+        .doc()
+        .read_queue()
+        .unwrap()
+        .into_iter()
+        .map(|q| q.id)
+        .collect();
+    assert_eq!(
+        queued_elsewhere,
+        ["row-elsewhere"],
+        "another device hosts it"
+    );
+    assert!(
+        core.doc_host
+            .open(&agent_elsewhere)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .is_empty(),
+        "this device no longer hosts that chat, so it writes no outcome"
     );
     let lead = core.doc_host.open(CHAT).unwrap();
     let rows: Vec<String> = lead

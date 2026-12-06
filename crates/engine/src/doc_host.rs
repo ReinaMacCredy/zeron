@@ -5702,6 +5702,9 @@ impl DocHost {
     }
 
     pub(crate) fn settle_cut_off_relay(&self, chat_id: &str, spawn: &str, row: &str, text: &str) {
+        if !self.is_host(chat_id) || self.moved_away(chat_id).is_some() {
+            return;
+        }
         if let Ok(lead) = self.open(chat_id)
             && lead.doc.remove_queued(row).unwrap_or(false)
         {
