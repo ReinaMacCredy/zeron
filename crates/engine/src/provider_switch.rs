@@ -35,9 +35,6 @@ pub async fn apply(
     if switching {
         sessions.switch_harness(&chat_id).await?;
     }
-    if config.harness != HarnessId::ClaudeCode {
-        sessions.drop_goal(chat_id);
-    }
     let handle = (note.is_some() && doc_host.is_host(&chat_id))
         .then(|| doc_host.open(&chat_id))
         .transpose()?;

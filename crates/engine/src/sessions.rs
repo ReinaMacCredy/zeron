@@ -1849,6 +1849,42 @@ impl SessionsEngine {
         });
     }
 
+    pub fn follow_chat_agents(&self, mut chats: watch::Receiver<Vec<zeron_proto::Chat>>) {
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else { return };
+                let held: Vec<String> = lock(&inner.statuses)
+                    .iter()
+                    .filter(|(_, row)| row.goal.is_some())
+                    .map(|(chat_id, _)| chat_id.clone())
+                    .collect();
+                let left: Vec<String> = {
+                    let chats = chats.borrow_and_update();
+                    held.into_iter()
+                        .filter(|chat_id| {
+                            chats.iter().any(|chat| {
+                                &chat.id == chat_id
+                                    && chat
+                                        .config
+                                        .as_ref()
+                                        .is_some_and(|config| config.harness != HarnessId::ClaudeCode)
+                            })
+                        })
+                        .collect()
+                };
+                let sessions = SessionsEngine { inner };
+                for chat_id in left {
+                    sessions.drop_goal(&chat_id);
+                }
+                drop(sessions);
+                if chats.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
     /// Wire the turn-start listener (called once at engine assembly).
     pub fn defer_start(&self, chat_id: &str, at: i64) -> bool {
         self.inner
@@ -5296,7 +5332,12 @@ impl SessionsEngine {
     }
 
     pub fn drop_goal(&self, chat_id: &str) {
-        self.inner.update_goal(chat_id, |goal| *goal = None);
+        let held = lock(&self.inner.statuses)
+            .get(chat_id)
+            .is_some_and(|row| row.goal.is_some());
+        if held {
+            self.inner.update_goal(chat_id, |goal| *goal = None);
+        }
     }
 
     pub fn finish_goal_clear(&self, chat_id: &str, stopped_turn: bool) -> bool {
