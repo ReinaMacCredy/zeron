@@ -5197,19 +5197,28 @@ mod tests {
                 last_reason: None
             }
         );
+        let paused = serde_json::json!({
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": format!(
+                "Goal paused: {odd} (3 turns)\nLast check: two still fail\nSend a message to continue, or run /goal clear.\nClaude's reason: needs your token"
+            )}]},
+            "parent_tool_use_id": null,
+            "local_command_run": {"command": "goal", "args": ""}
+        })
+        .to_string();
+        let super::super::wire::Frame::Assistant(paused) =
+            super::super::wire::parse_frame(&paused).unwrap()
+        else {
+            panic!("not an assistant frame");
+        };
         assert_eq!(
-            super::goal_standing(
-                &format!(
-                    "{odd} (3 turns)\nLast check: two still fail\nSend a message to continue, or run /goal clear.\nClaude's reason: needs your token"
-                ),
-                true
-            ),
-            Status {
+            super::goal_answer(&paused),
+            Some(Some(Status {
                 active: true,
                 condition: Some(odd.to_owned()),
                 turns: Some(3),
                 last_reason: Some("needs your token".to_owned()),
-            }
+            }))
         );
         let notice = |text: &str| {
             normalize_one(&format!(
