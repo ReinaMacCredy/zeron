@@ -78,6 +78,7 @@ impl SessionsEngine {
                 // arrives (the chats watch wakes this loop) — not at the
                 // chat's next transition.
                 let mut unpublished = std::collections::HashSet::new();
+                let mut stored = None;
                 for row in &current {
                     // The hold is host-local and the registry never stores it.
                     if previous_by_id.get(row.chat_id.as_str()).is_none_or(|old| {
@@ -87,7 +88,7 @@ impl SessionsEngine {
                         } != *row
                     }) {
                         if workspace.chat(&row.chat_id).ok().flatten().is_some() {
-                            record(&workspace, row, &natives);
+                            record(&workspace, row, &natives, &mut stored);
                         } else {
                             unpublished.insert(row.chat_id.clone());
                         }
@@ -103,7 +104,7 @@ impl SessionsEngine {
                         cleared.terminal_activity = None;
                         cleared.status = SessionStatus::Idle;
                         cleared.updated_at = Utc::now();
-                        record(&workspace, &cleared, &natives);
+                        record(&workspace, &cleared, &natives, &mut stored);
                     }
                 }
                 tx.send_if_modified(|rows| {
@@ -157,9 +158,10 @@ impl SessionsEngine {
         }
         final_rows.sort_by(|a, b| a.chat_id.cmp(&b.chat_id));
         if let Some(workspace) = self.inner.workspace() {
+            let mut stored = None;
             for row in &final_rows {
                 if workspace.chat(&row.chat_id).ok().flatten().is_some() {
-                    record(&workspace, row, &natives);
+                    record(&workspace, row, &natives, &mut stored);
                 }
             }
         }
@@ -167,17 +169,23 @@ impl SessionsEngine {
     }
 }
 
-fn record(workspace: &crate::WorkspaceHost, row: &Session, natives: &[Session]) {
+fn record(
+    workspace: &crate::WorkspaceHost,
+    row: &Session,
+    natives: &[Session],
+    stored: &mut Option<Vec<Session>>,
+) {
     if natives.iter().any(|native| native.chat_id == row.chat_id) {
         workspace.record_session(row);
         return;
     }
-    let stored = workspace.read_sessions().ok().and_then(|rows| {
-        rows.into_iter()
-            .find(|stored| stored.chat_id == row.chat_id && stored.device_id == row.device_id)
-    });
+    let goal = stored
+        .get_or_insert_with(|| workspace.read_sessions().unwrap_or_default())
+        .iter()
+        .find(|stored| stored.chat_id == row.chat_id && stored.device_id == row.device_id)
+        .and_then(|stored| stored.goal.clone());
     workspace.record_session(&Session {
-        goal: stored.and_then(|stored| stored.goal),
+        goal,
         ..row.clone()
     });
 }
