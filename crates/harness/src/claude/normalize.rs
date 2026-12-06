@@ -2090,6 +2090,7 @@ impl Normalizer {
             }
 
             Frame::Result(f) => {
+                self.held_steers.clear();
                 self.goal_break = false;
                 self.text_tail = false;
                 let held = self
@@ -3875,6 +3876,12 @@ mod tests {
             .flat_map(|raw| steers(&mut norm, raw))
             .collect();
         assert!(missed.is_empty(), "{missed:?}");
+        let mut norm = spawned();
+        let late: Vec<String> = [frames[5], frames[7], frames[6]]
+            .iter()
+            .flat_map(|raw| steers(&mut norm, raw))
+            .collect();
+        assert!(late.is_empty(), "a result after its turn ended: {late:?}");
     }
 
     #[test]
