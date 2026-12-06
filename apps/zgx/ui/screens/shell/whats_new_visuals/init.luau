@@ -39,6 +39,7 @@ local VISUALS: { [string]: Visual } = {
 	["instructions-dialog"] = require("@app/screens/shell/whats_new_visuals/instructions_dialog"),
 	["claude-memory"] = require("@app/screens/shell/whats_new_visuals/claude_memory"),
 	["claude-settings-json"] = require("@app/screens/shell/whats_new_visuals/claude_settings_json"),
+	["chat-move"] = require("@app/screens/shell/whats_new_visuals/chat_move"),
 }
 
 function M.has(id: string?): boolean

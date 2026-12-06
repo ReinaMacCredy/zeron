@@ -1,4 +1,4 @@
-Handoff moves a conversation to another agent. You can switch agents in the same chat, continue in a fresh thread with any agent, or hand a loose chat to a project.
+Handoff moves a conversation to another agent. You can switch agents in the same chat, continue in a fresh thread with any agent, hand a loose chat to a project, or continue the chat on another of your devices with its code.
 
 ## Open the handoff menu
 
@@ -28,10 +28,26 @@ The new chat opens in the same folder and branch, titled after the source with *
 
 The new thread runs in the project's folder. Instead of a text copy, it gets a link to the source chat, and the agent reads the source with Zeron's thread tools. The source chat notes where it was handed off to.
 
+## Continue on another device
+
+With more than one device in your workspace, right-click a chat in the sidebar and choose **Continue on another device…**. The dialog lists your other devices; pick one and click **Continue on** and its name. A device that is **Offline**, or that does not have this chat's repository as a project yet, is listed with the reason and cannot be picked.
+
+Zeron opens a new chat on that device, titled after the source with **(cont.)** added, and switches to it. Unlike the other handoffs, the code goes along:
+
+- The chat runs in a new worktree of that device's project, with the source chat's branch, the commits you have not pushed, and your uncommitted changes.
+- The branch keeps its name when it is free on that device and only moves forward. Otherwise the work lands on a new `zeron/` branch.
+- Changes arrive unstaged. Files git ignores stay behind, and a move carries up to 50 MB of work that origin does not have.
+
+The source chat stays where it is, with a note reading **Continued on** and the device and new chat. Its checkout is not changed. The move is refused while the chat's agent, its subagents, or its background tasks are still running.
+
+You can also tell the agent to move the work. It asks you in a card which device to continue on, with **Stay on this device** as the last choice, and the move runs when its turn ends; what the agent says is left to do becomes the new chat's first message. Stopping the turn, or sending a message before it ends, cancels the move, and the chat notes that it was not moved.
+
+On iPhone and Android, the devices are in the **Hand off thread** menu under **Continue on another device**.
+
 ## The handoff divider
 
 The new thread opens with a divider reading **Continued from** and the source title, with chips naming the agent it came from and the agent it went to. Click the divider to expand it and see **From**, **To**, **Context**, and the **Transferred context** itself.
 
 ![The handoff divider](handoff-divider.jpg)
 
-> Handoff keeps the conversation, not the runtime: open files, tool output, and the old agent's prompt cache stay behind.
+> Handoff keeps the conversation, not the runtime: open files, tool output, and the old agent's prompt cache stay behind. Only **Continue on another device** also brings the code.
