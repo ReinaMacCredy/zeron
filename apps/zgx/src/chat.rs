@@ -7396,7 +7396,19 @@ fn without_relay_send(entry: &Json, agent: &str) -> Option<Json> {
             parts
                 .iter()
                 .position(|p| sends(p) && p["call"]["input"].is_null())
-        })?;
+        });
+    let Some(send) = send else {
+        let loading = parts.iter().any(tool_search)
+            && parts
+                .iter()
+                .all(|p| p["kind"].as_str() != Some("tool") || tool_search(p));
+        if !loading {
+            return None;
+        }
+        let mut kept = entry.clone();
+        kept["parts"] = Json::Array(parts.iter().filter(|p| !tool_search(p)).cloned().collect());
+        return Some(kept);
+    };
     let other_tool = parts.iter().enumerate().any(|(at, p)| at != send && p["kind"].as_str() == Some("tool") && !tool_search(p));
     let rest: Vec<Json> = parts.iter().enumerate().filter(|(at, p)| *at != send && (other_tool || !tool_search(p))).map(|(_, p)| p.clone()).collect();
     let mut kept = entry.clone();
@@ -14094,9 +14106,75 @@ mod tests {
         *view.open.borrow_mut() = Some(Open { id: "lead".into(), ..Open::default() });
         view.heard_frame(json!({ "reset": [relay.clone(), reply("streaming", vec![thought.clone()])] }));
         view.publish_messages();
-        view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("complete", vec![thought, send, words])] }));
+        view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("complete", vec![thought.clone(), send.clone(), words.clone()])] }));
         view.publish_messages();
         assert_eq!(tools(&view), Some(vec!["thought".to_owned()]), "two frames");
+        let mut parts = Vec::new();
+        zeron_doc::fold_event_into_parts(
+            &mut parts,
+            &zeron_proto::AgentEvent::ToolCall {
+                id: "ts".into(),
+                call: zeron_proto::ToolCall::Unknown {
+                    name: "ToolSearch".into(),
+                    input: Some(json!({ "query": "select:SendMessage" })),
+                },
+            },
+        );
+        let zeron_doc::MessagePart::Tool { call, .. } = &mut parts[0] else {
+            unreachable!()
+        };
+        *call = zeron_doc::sanitize_tool_call(call);
+        let search = serde_json::to_value(&parts[0]).unwrap();
+        let upsert = |parts: Vec<serde_json::Value>| {
+            view.heard_frame(json!({ "append": [], "count": 2, "remove": [], "upsert": [reply("streaming", parts)] }));
+            view.publish_messages();
+            tools(&view)
+        };
+        *view.open.borrow_mut() = Some(Open {
+            id: "lead".into(),
+            ..Open::default()
+        });
+        view.heard_frame(
+            json!({ "reset": [relay.clone(), reply("streaming", vec![thought.clone()])] }),
+        );
+        view.publish_messages();
+        assert_eq!(tools(&view), Some(vec!["thought".to_owned()]), "thinking");
+        assert_eq!(
+            upsert(vec![thought.clone(), search.clone()]),
+            Some(vec!["thought".to_owned()]),
+            "the search that loads SendMessage"
+        );
+        assert_eq!(
+            upsert(vec![
+                thought.clone(),
+                search.clone(),
+                send.clone(),
+                words.clone()
+            ]),
+            Some(vec!["thought".to_owned()]),
+            "the send"
+        );
+        let reset = |parts: Vec<serde_json::Value>| {
+            *view.open.borrow_mut() = Some(Open {
+                id: "lead".into(),
+                ..Open::default()
+            });
+            view.heard_frame(json!({ "reset": [relay.clone(), reply("streaming", parts)] }));
+            view.publish_messages();
+            tools(&view)
+        };
+        assert_eq!(
+            reset(vec![search.clone()]),
+            None,
+            "a search alone has no row"
+        );
+        let read =
+            json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
+        assert_eq!(
+            reset(vec![thought, search, read]),
+            Some(vec!["thought".to_owned(), "read".to_owned()]),
+            "a search beside another tool is a row's as ever"
+        );
     }
 
     /// The app's entry sums are the engine's (`zeron_doc::entry_sum`): a
