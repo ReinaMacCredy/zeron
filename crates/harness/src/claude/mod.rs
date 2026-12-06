@@ -1851,7 +1851,7 @@ async fn run_session(session: Session) {
     let mut goal_hold: Option<AgentEvent> = None;
     let mut late_answers = 0usize;
     let mut swallowed_init = false;
-    let mut command_running = false;
+    let mut command_running: Option<String> = None;
     if clear_goal_first {
         hidden.push_back(HiddenGoal::Clear);
     }
@@ -1949,8 +1949,16 @@ async fn run_session(session: Session) {
                         continue;
                     }
                     match &frame {
-                        Frame::CommandLifecycle(cmd) if cmd.state == "started" => command_running = true,
-                        Frame::Result(_) if hidden_answer.is_none() => command_running = false,
+                        Frame::CommandLifecycle(cmd) if cmd.state == "started" => {
+                            command_running = Some(cmd.command_uuid.clone())
+                        }
+                        Frame::CommandLifecycle(cmd)
+                            if Commands::is_terminal(&cmd.state)
+                                && command_running.as_deref() == Some(cmd.command_uuid.as_str()) =>
+                        {
+                            command_running = None
+                        }
+                        Frame::Result(_) if hidden_answer.is_none() => command_running = None,
                         _ => {}
                     }
                     if hidden_deadline.is_none() && !hidden.is_empty() {
@@ -1960,10 +1968,10 @@ async fn run_session(session: Session) {
                         let ours = match &frame {
                             Frame::System(system) => {
                                 system.subtype == "init"
-                                    && !command_running
+                                    && command_running.is_none()
                                     && (goal_hold.is_some() || !turn_open)
                             }
-                            Frame::Assistant(answer) if !command_running => {
+                            Frame::Assistant(answer) if command_running.is_none() => {
                                 match normalize::goal_answer(answer) {
                                     Some(reading)
                                         if !matches!(reading, Some(zeron_proto::GoalReading::Set { .. })) =>
