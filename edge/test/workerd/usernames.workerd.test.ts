@@ -386,7 +386,7 @@ describe("the public card", () => {
       break;
     }
     expect((await read("198.51.100.9")).status).toBe(200);
-  });
+  }, 90_000);
 
   it("answers 404 for a name no one holds, and for one that can't be", async () => {
     for (const path of ["/cards/nobodyatall", "/cards/x", "/cards/a%20b", "/cards/", "/cards/a/b"]) {

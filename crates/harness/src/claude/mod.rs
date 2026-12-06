@@ -1320,6 +1320,10 @@ impl Launcher {
         // from the user's own key, `GH_TOKEN`, …). Never a Claude.ai
         // subscription token: those stay inside the CLI's own login.
         crate::apply_run_env(&mut cmd, &request.env);
+        if request.env.contains_key("ANTHROPIC_API_KEY") && request.env.contains_key("ANTHROPIC_BASE_URL") {
+            cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
+            cmd.env_remove("CLAUDE_CODE_OAUTH_TOKEN");
+        }
         let code_mode = self.code_mode(request);
         if code_mode {
             cmd.env_remove("CLAUDE_CODE_ENTRYPOINT");

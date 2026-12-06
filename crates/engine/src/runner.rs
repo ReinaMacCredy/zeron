@@ -629,6 +629,7 @@ pub struct TokenRequest {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantRequest {
+    pub supports_claude_base_url: bool,
     pub provider: String,
     pub device_id: String,
     pub ts: i64,
@@ -736,6 +737,7 @@ impl RunnerIdentity {
         let ts = self.next_ts();
         let message = Self::grant_message(self.user_id(), self.device_id(), provider, ts);
         GrantRequest {
+            supports_claude_base_url: true,
             provider: provider.into(),
             device_id: self.device_id().into(),
             ts,
@@ -752,6 +754,7 @@ impl RunnerIdentity {
         let message =
             Self::grant_message(self.user_id(), self.device_id(), &providers.join(","), ts);
         GrantsRequest {
+            supports_claude_base_url: true,
             providers,
             device_id: self.device_id().into(),
             ts,
@@ -763,6 +766,7 @@ impl RunnerIdentity {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantsRequest {
+    pub supports_claude_base_url: bool,
     pub providers: Vec<String>,
     pub device_id: String,
     pub ts: i64,

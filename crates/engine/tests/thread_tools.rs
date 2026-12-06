@@ -3810,7 +3810,7 @@ impl Harness for PublishingHarness {
     async fn run(
         &self,
         request: RunRequest,
-        controls: RunControls,
+        _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         *self.secret.lock().unwrap() = request.mcp.as_ref().and_then(|server| {
             server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
