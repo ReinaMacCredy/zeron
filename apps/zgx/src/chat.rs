@@ -665,7 +665,7 @@ struct SubagentOff {
 }
 
 /// `pills::subagent_row`'s words, `ref` first.
-const SUBAGENT_WORDS: [&str; 8] = ["ref", "call", "title", "status", "model", "kind", "agent", "reasoning"];
+const SUBAGENT_WORDS: [&str; 9] = ["ref", "call", "title", "status", "model", "kind", "agent", "reasoning", "background"];
 
 impl SubagentOff {
     fn of(sub: &Value) -> Option<Self> {
@@ -1521,6 +1521,13 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     // app's `stop_background_task`): whether it's stopping.
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
     host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.message_agent", move |args| {
+        let allowed = crate::plugins::preview::refuse("chat.message_agent");
+        async move {
+            allowed?;
+            message_agent(args).await.map_err(String::from)
+        }
+    });
     host.async_action("chat.clear_goal", move |id| {
         let allowed = crate::plugins::preview::refuse("chat.clear_goal");
         async move {
@@ -3704,6 +3711,7 @@ impl View {
             let mut seam = None;
             // The latest prompt and when it was sent (seconds).
             let mut prompt: Option<(String, f64)> = None;
+            let mut relay_to: Option<String> = None;
             for (at, e) in entries.iter_mut().enumerate() {
                 if cut.as_deref() == Some(&*e.id) {
                     break;
@@ -3720,13 +3728,18 @@ impl View {
                 {
                     prompt = Some((e.id.to_string(), json["createdAt"].as_f64().unwrap_or(0.) / 1000.));
                 }
+                let relaying = relay_to.take();
                 let row = match (built.get(&e.id), &e.json) {
                     (Some(row), _) => row.clone(),
                     (None, Some(json)) => {
                         // Changed by part patches alone: its other parts are as
                         // they were built, and aren't looked at again.
                         let patched = e.patched.take();
-                        let row = trusting(patched.as_ref(), || built_for(json, &context, at < whole_from));
+                        let row = match relaying.as_deref().and_then(|agent| without_relay_send(json, agent)) {
+                            Some(Some(rest)) => built_for(&rest, &context, at < whole_from),
+                            Some(None) => Built::default(),
+                            None => trusting(patched.as_ref(), || built_for(json, &context, at < whole_from)),
+                        };
                         built.insert(e.id.clone(), row.clone());
                         e.patched = Some(std::collections::HashSet::new());
                         row
@@ -3736,6 +3749,7 @@ impl View {
                 if let Some(row) = &row.row {
                     seen.row(row);
                 }
+                relay_to = e.json.as_ref().and_then(relay_agent);
                 list.extend(row.row.map(|row| from_its_send(shown_as(row, aliases), &e.id, prompt.as_ref())));
                 seen.add(row.subagents.as_deref());
                 if e.fork_import {
@@ -4768,6 +4782,7 @@ impl View {
             .queue
             .iter()
             .filter(|q| q["id"].as_str().is_some_and(|i| items.iter().any(|x| x == i)))
+            .filter(|q| q["text"].as_str().and_then(zeron_proto::agent_messages::relayed).is_none())
             .collect();
         if rows.len() < 2 {
             return None;
@@ -5347,6 +5362,25 @@ async fn stop_waiting(id: String) -> Result<Value, Outcome> {
         .await
         .map_err(|e| engine::outcome(&e))?;
     Ok(Value::Bool(answer["stopped"].as_bool() == Some(true)))
+}
+
+async fn message_agent(args: Value) -> Result<Value, Outcome> {
+    let field = |key: &str| args.field(key).map(text).unwrap_or_default();
+    let (id, subagent, words) = (field("session"), field("subagent"), field("text"));
+    if id.is_empty() || subagent.is_empty() || words.trim().is_empty() {
+        return Err("missing");
+    }
+    let chats = CHATS.with(Rc::clone);
+    let mut params = json!({ "chatId": id, "subagent": subagent, "title": field("title"), "text": words });
+    if let Some(t) = chats.chat(&id).and_then(|c| chats.target(&c)) {
+        params["targetDeviceId"] = json!(t);
+    }
+    let answer = engine::get()
+        .call("MessageSubagent", params)
+        .await
+        .map_err(|e| engine::outcome(&e))?;
+    let row = answer["id"].as_str().ok_or("failed")?;
+    Ok(Value::from(zeron_proto::agent_messages::relay_entry_id(row).as_str()))
 }
 
 async fn clear_goal(id: String) -> Result<Value, Outcome> {
@@ -7274,6 +7308,55 @@ fn shown_as(row: Value, shown_as: &HashMap<String, String>) -> Value {
     }
 }
 
+fn relay_row(id: &str, relay: &zeron_proto::agent_messages::Relayed, clock: Value, created: f64) -> Value {
+    Value::record([
+        ("id", Value::from(id)),
+        ("role", Value::from("system")),
+        ("line", Value::from("relay")),
+        ("title", Value::from(relay.title)),
+        ("text", Value::from(relay.text)),
+        ("clock", clock),
+        ("created", Value::Num(created)),
+    ])
+}
+
+fn user_text(entry: &Json) -> String {
+    entry["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["kind"].as_str() == Some("text"))
+        .filter_map(|p| p["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn relay_agent(entry: &Json) -> Option<String> {
+    if entry["role"].as_str() != Some("user") {
+        return None;
+    }
+    zeron_proto::agent_messages::relayed(&user_text(entry)).map(|r| r.agent_id.to_owned())
+}
+
+fn without_relay_send(entry: &Json, agent: &str) -> Option<Option<Json>> {
+    let parts = entry["parts"].as_array()?;
+    let sends = |p: &Json| {
+        p["kind"].as_str() == Some("tool")
+            && p["call"]["name"].as_str() == Some("SendMessage")
+            && ["to", "recipient"].iter().any(|k| p["call"]["input"][*k].as_str() == Some(agent))
+    };
+    if !parts.iter().any(sends) {
+        return None;
+    }
+    let rest: Vec<Json> = parts.iter().filter(|p| !sends(p)).cloned().collect();
+    if !rest.iter().any(|p| p["kind"].as_str() == Some("tool") && !tool_search(p)) {
+        return Some(None);
+    }
+    let mut kept = entry.clone();
+    kept["parts"] = Json::Array(rest);
+    Some(Some(kept))
+}
+
 fn resumed_row(id: &str) -> Value {
     Value::record([
         ("id", Value::from(id)),
@@ -7350,6 +7433,9 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
             if text.trim() == zeron_proto::RESUME_PROMPT {
                 return Some(with_fields(resumed_row(id), [("clock", clock)]));
             }
+            if let Some(relay) = zeron_proto::agent_messages::relayed(&text) {
+                return Some(relay_row(id, &relay, clock, created));
+            }
             // A visual's words are its script's: shown as written, none of them read as a sender, a file or a chip.
             if let (words, Some(from)) = split_visual_label(&text) {
                 return Some(Value::record([
@@ -7419,6 +7505,11 @@ pub(crate) fn message(entry: &Json, model: Option<&str>) -> Option<Value> {
                 ("steps", if steps.is_empty() { Value::Nil } else { Value::List(steps.iter().map(|id| Value::from(id.as_str())).collect::<Vec<_>>().into()) }),
                 ("reports", if reports.is_empty() { Value::Nil } else { Value::List(reports.iter().map(|(chat, note)| Value::record([("chat", Value::from(chat.as_str())), ("note", Value::from(note.as_str()))])).collect::<Vec<_>>().into()) }),
                 ("clock", clock),
+                ("relay", match zeron_proto::agent_messages::relay_row(id) {
+                    Some(_) if entry["status"].as_str() == Some("aborted") => Value::from("not_sent"),
+                    Some(_) => Value::from("sent"),
+                    None => Value::Nil,
+                }),
             ]))
         }
         "assistant" => {
@@ -9396,6 +9487,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
                 ("kind", subagent_kind(&part["call"]).map_or(Value::Nil, Value::from)),
                 ("agent", subagent_mark(&part["call"]).map_or(Value::Nil, |mark| Value::from(mark.as_str()))),
                 ("reasoning", subagent_reasoning(&part["call"]).map_or(Value::Nil, |level| Value::from(level.as_str()))),
+                ("background", if part["call"]["input"]["run_in_background"].as_bool() == Some(true) { Value::from("true") } else { Value::Nil }),
             ]),
         ));
     }
@@ -9822,6 +9914,10 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
         .iter()
         .map(|q| {
             let mut fields = vec![("id", s(&q["id"])), ("text", s(&q["text"]))];
+            if let Some(relay) = q["text"].as_str().and_then(zeron_proto::agent_messages::relayed) {
+                fields[1] = ("text", Value::from(relay.text));
+                fields.push(("relay", Value::from(relay.title)));
+            }
             let paths = row_paths(q);
             if !paths.is_empty() {
                 fields.push(("cargo", attachments_value(&paths)));
@@ -10723,6 +10819,28 @@ mod tests {
         assert!(!offers_resume(false, false, true, Some(&user)));
         assert!(!offers_resume(true, false, false, Some(&user)));
         assert!(!offers_resume(false, true, false, Some(&user)));
+    }
+
+    #[test]
+    fn a_relay_is_a_quiet_row_and_the_leads_send_folds_under_it() {
+        let said = |words: &str| json!({ "id": "u1", "role": "user", "parts": [{ "kind": "text", "text": words }] });
+        let ask = zeron_proto::agent_messages::relay_message("a1", "Label Orion", "Use the Latin names");
+        let row = message(&said(&ask), None).unwrap();
+        assert_eq!(text_of(&row, "line"), "relay");
+        assert_eq!(text_of(&row, "title"), "Label Orion");
+        assert_eq!(text_of(&row, "text"), "Use the Latin names");
+        assert_eq!(relay_agent(&said(&ask)).as_deref(), Some("a1"));
+        let send = |to: &str| json!({ "kind": "tool", "id": format!("s-{to}"), "call": { "kind": "unknown", "name": "SendMessage", "input": { "to": to, "message": "Use the Latin names" } } });
+        let words = json!({ "kind": "text", "id": "w", "text": "Sent." });
+        let reply = |parts: Vec<Json>| json!({ "id": "a1r", "role": "assistant", "parts": parts });
+        assert_eq!(without_relay_send(&reply(vec![send("a1"), words.clone()]), "a1"), Some(None));
+        assert_eq!(without_relay_send(&reply(vec![send("a2"), words.clone()]), "a1"), None);
+        let read = json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
+        let kept = without_relay_send(&reply(vec![send("a1"), read.clone(), words.clone()]), "a1").unwrap().unwrap();
+        assert_eq!(kept["parts"], json!([read, words]));
+        let entry = |status: &str| json!({ "id": "relay-q1", "role": "user", "status": status, "parts": [{ "kind": "text", "text": "Use the Latin names" }] });
+        assert_eq!(text_of(&message(&entry("complete"), None).unwrap(), "relay"), "sent");
+        assert_eq!(text_of(&message(&entry("aborted"), None).unwrap(), "relay"), "not_sent");
     }
 
     #[test]

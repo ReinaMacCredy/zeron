@@ -290,6 +290,7 @@ pub(super) fn subagent_row(sub: &Value, tool: &Value, at: Value, recent: bool) -
         ("kind", field("kind")),
         ("agent", field("agent")),
         ("reasoning", field("reasoning")),
+        ("background", field("background")),
         ("at", at),
         ("recent", Value::Bool(recent)),
     ])
