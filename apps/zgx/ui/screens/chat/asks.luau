@@ -359,11 +359,17 @@ function M.bind(b: Bind): { [string]: any }
 			if id and a then
 				local picks = b.chosen:peek()
 				b.chosen:set({})
-				local typed, carried = shared.take(id)
-				local files = Outgoing.parts(typed, "", carried).attachments
+				local carried: { any } = {}
+				for _, item in shared.peek_cargo(id) do
+					if item.path and item.shown and references.find_chip(answer.text, item.shown) then
+						table.insert(carried, item)
+					end
+				end
+				local files = Outgoing.parts("", "", carried).attachments
 				store.answer(id, a.request, { values = answer.values, text = answer.text, note = answer.note, attachments = files }):after(function() end, function(err: any)
 					b.chosen:set(picks)
-					shared.restore(typed, carried)
+					shared.restore_cargo_of(id, carried)
+					shared.set_draft_of(id, "text", answer.text)
 					say("ds.pills.answer_failed", err)
 				end)
 			end

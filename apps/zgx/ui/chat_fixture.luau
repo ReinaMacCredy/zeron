@@ -1047,6 +1047,9 @@ stub.answer = function(id: string, request: string, answer: any?): any
 	note(`answer:{id}:{request}`)
 	local a = answer or {}
 	note(`answered:{id}:{request}:{table.concat(a.values or {}, "+")}:{a.note or ""}:{a.text or ""}`)
+	for _, f in a.attachments or {} do
+		note(`answer_file:{id}:{request}:{f.kind}:{f.path}`)
+	end
 	if not INLINE[request] then
 		-- (A question answered is gone.)
 		publish(id, { ask = ui.null })
