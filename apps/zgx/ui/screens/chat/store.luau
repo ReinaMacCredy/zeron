@@ -306,7 +306,7 @@ function M.question_back(id: string, request: string): any
 	return ui.call("chat.question_back", { id = id, request = request })
 end
 
-function M.answer(id: string, request: string, answer: { values: { string }, text: string, note: string? }): any
+function M.answer(id: string, request: string, answer: { values: { string }, text: string, note: string?, attachments: { any }? }): any
 	return ui.call("chat.respond", {
 		id = id,
 		request = request,
@@ -314,6 +314,7 @@ function M.answer(id: string, request: string, answer: { values: { string }, tex
 		values = answer.values,
 		text = answer.text,
 		note = answer.note,
+		attachments = answer.attachments,
 	})
 end
 

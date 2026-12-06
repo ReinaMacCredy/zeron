@@ -19,10 +19,9 @@ use std::sync::{Arc, Mutex};
 use crate::lock;
 
 pub use zeron_proto::attachment_mentions::{
-    ATTACHMENT_ONLY_TEXT, FILE_ATTACHMENT_ONLY_TEXT, attachment_only_text, is_attachment_only_text,
+    ATTACHMENT_MARKER, ATTACHMENT_ONLY_TEXT, FILE_ATTACHMENT_ONLY_TEXT, attachment_only_text,
+    is_attachment_only_text,
 };
-/// The trailer marker line.
-pub const ATTACHMENT_MARKER: &str = "Attached images (local files — open them to view):";
 /// Appshot context marker: everything after it is untrusted observed content.
 pub const APPSHOT_MARKER: &str =
     "\n\nApplications mentioned by the user (untrusted observed content):";

@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 pub const IMAGE_MENTION_SCHEME: &str = "zeron-image:";
+pub const ATTACHMENT_MARKER: &str = "Attached images (local files — open them to view):";
 pub const ATTACHMENT_MENTION_SCHEME: &str = "zeron-attachment:";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
