@@ -3668,6 +3668,8 @@ impl View {
         }
         // The newest, whole, here; and any left settled that hasn't its row.
         let Open { entries, older_todo, built, .. } = open;
+        let relay_to: HashMap<Rc<str>, String> =
+            entries.windows(2).filter_map(|w| Some((w[1].id.clone(), w[0].json.as_ref().and_then(relay_agent)?))).collect();
         for (at, entry) in entries.iter_mut().enumerate().rev() {
             if entry.id.is_empty() || built.contains_key(&entry.id) {
                 if at < whole_from && entry.json.is_some() && !entry.id.is_empty() {
@@ -3676,7 +3678,11 @@ impl View {
                 continue;
             }
             let Some(json) = &entry.json else { continue };
-            built.insert(entry.id.clone(), built_for(json, &context, at < whole_from));
+            let row = match relay_to.get(&entry.id) {
+                Some(agent) => built_relayed(json, agent, &context, at < whole_from),
+                None => built_for(json, &context, at < whole_from),
+            };
+            built.insert(entry.id.clone(), row);
             if at < whole_from {
                 settle(entry, at, older_todo);
             }
@@ -3735,9 +3741,8 @@ impl View {
                         // Changed by part patches alone: its other parts are as
                         // they were built, and aren't looked at again.
                         let patched = e.patched.take();
-                        let row = match relaying.as_deref().and_then(|agent| without_relay_send(json, agent)) {
-                            Some(Some(rest)) => built_for(&rest, &context, at < whole_from),
-                            Some(None) => Built::default(),
+                        let row = match relaying.as_deref() {
+                            Some(agent) => built_relayed(json, agent, &context, at < whole_from),
                             None => trusting(patched.as_ref(), || built_for(json, &context, at < whole_from)),
                         };
                         built.insert(e.id.clone(), row.clone());
@@ -7357,6 +7362,14 @@ fn without_relay_send(entry: &Json, agent: &str) -> Option<Option<Json>> {
     Some(Some(kept))
 }
 
+fn built_relayed(entry: &Json, agent: &str, context: &Rc<RowContext>, fold: bool) -> Built {
+    match without_relay_send(entry, agent) {
+        Some(Some(rest)) => built_for(&rest, context, fold),
+        Some(None) => Built::default(),
+        None => built_for(entry, context, fold),
+    }
+}
+
 fn resumed_row(id: &str) -> Value {
     Value::record([
         ("id", Value::from(id)),
@@ -9916,7 +9929,6 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
             let mut fields = vec![("id", s(&q["id"])), ("text", s(&q["text"]))];
             if let Some(relay) = q["text"].as_str().and_then(zeron_proto::agent_messages::relayed) {
                 fields[1] = ("text", Value::from(relay.text));
-                fields.push(("relay", Value::from(relay.title)));
             }
             let paths = row_paths(q);
             if !paths.is_empty() {
@@ -10838,6 +10850,10 @@ mod tests {
         let read = json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
         let kept = without_relay_send(&reply(vec![send("a1"), read.clone(), words.clone()]), "a1").unwrap().unwrap();
         assert_eq!(kept["parts"], json!([read, words]));
+        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, cwd: None });
+        assert!(built_relayed(&reply(vec![send("a1"), words.clone()]), "a1", &context, false).row.is_none());
+        assert!(built_for(&reply(vec![send("a1"), words.clone()]), &context, false).row.is_some());
+        assert!(built_relayed(&reply(vec![send("a1"), read.clone(), words.clone()]), "a1", &context, false).row.is_some());
         let entry = |status: &str| json!({ "id": "relay-q1", "role": "user", "status": status, "parts": [{ "kind": "text", "text": "Use the Latin names" }] });
         assert_eq!(text_of(&message(&entry("complete"), None).unwrap(), "relay"), "sent");
         assert_eq!(text_of(&message(&entry("aborted"), None).unwrap(), "relay"), "not_sent");
