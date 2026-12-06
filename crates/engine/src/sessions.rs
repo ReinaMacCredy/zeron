@@ -4248,6 +4248,9 @@ impl SessionsEngine {
         label: &'static str,
     ) -> Result<CompactOutcome, EngineError> {
         let started = Some(std::time::Instant::now());
+        if let Some(why) = self.inner.doc_host().and_then(|host| host.moved_away(chat_id)) {
+            return Err(EngineError::Other(why));
+        }
         {
             let mut pending = lock(&self.inner.compacting);
             if pending.contains(chat_id) {
@@ -4559,6 +4562,9 @@ impl SessionsEngine {
     ) -> Result<RewindOutcome, EngineError> {
         let (host, _ws) = self.branch_context()?;
         let harness = self.branching_harness(&host, chat_id)?;
+        if let Some(why) = host.moved_away(chat_id) {
+            return Err(EngineError::Other(why));
+        }
         if self.turn_in_flight(chat_id) {
             return Err(EngineError::Other(
                 "Stop the running turn before rewinding.".into(),

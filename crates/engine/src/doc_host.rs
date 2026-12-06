@@ -5187,11 +5187,11 @@ impl DocHost {
                 )
             })
         });
-        let archived = self
+        let closed = self
             .workspace()
             .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
-            .is_none_or(|chat| chat.archived);
-        !busy && !archived
+            .is_none_or(|chat| chat.archived || zeron_proto::handoff::move_closes(&chat).is_some());
+        !busy && !closed
     }
 
     pub async fn queue_continuation(

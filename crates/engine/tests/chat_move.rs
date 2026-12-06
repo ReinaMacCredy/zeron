@@ -668,6 +668,14 @@ async fn an_agent_asks_and_the_move_waits_for_its_turn_and_a_stop_or_a_newer_mes
         5,
         "a moved chat takes no turn"
     );
+    assert!(
+        a.core
+            .sessions
+            .compact("chat-src", None)
+            .await
+            .is_err_and(|err| err.to_string().contains("Continue it there")),
+        "a moved chat takes no compaction"
+    );
     let chats = a.core.workspace.read_chats().unwrap();
     assert!(zeron_proto::handoff::moved_copies(chats.iter().map(zeron_proto::handoff::move_row)).contains("chat-src"));
     let again = a
