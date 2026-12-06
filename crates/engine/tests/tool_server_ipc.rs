@@ -46,13 +46,12 @@ impl Harness for EnvHarness {
     }
     async fn run(
         &self,
-        _request: RunRequest,
+        request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let env = controls
-            .tool_server
-            .as_ref()
-            .map(|server| server.env.clone())
+        let env: Vec<(String, String)> = request
+            .mcp
+            .map(|server| server.env.into_iter().collect())
             .unwrap_or_default();
         self.0.lock().unwrap().push(env);
         let interrupt = controls.interrupt.clone();
@@ -94,6 +93,8 @@ fn run_payload() -> SessionCommandPayload {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         },
         message_id: "m-lead".into(),
     }
@@ -128,7 +129,7 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
     let server = zeron_engine::serve_ipc(port, dir.path(), core.rpc_service())
         .await
         .unwrap();
-    core.sessions.set_tool_server_port(port);
+    core.sessions.set_ipc_port(port);
     core.sessions
         .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(dir.path()));
 

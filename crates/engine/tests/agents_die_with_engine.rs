@@ -119,6 +119,8 @@ fn request(mode: &str, work: &Path) -> RunRequest {
         ]
         .into(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -130,7 +132,7 @@ fn controls() -> RunControls {
         steering,
         interrupt: CancellationToken::new(),
         request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     }

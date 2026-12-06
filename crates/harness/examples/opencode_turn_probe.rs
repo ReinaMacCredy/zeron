@@ -68,6 +68,8 @@ async fn main() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut harness = OpencodeHarness::new();
     if let Some(exe) = exe {
@@ -101,7 +103,7 @@ async fn main() {
                 }),
                 steering,
                 interrupt: interrupt.clone(),
-                tool_server: None,
+                hook_command: None,
                 stop_tasks: None,
                 turn: Default::default(),
             },

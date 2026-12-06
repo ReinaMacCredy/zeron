@@ -36,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
         }),
         steering,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -63,6 +63,8 @@ async fn main() -> anyhow::Result<()> {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     println!("Running real Devin ACP with {model}");
     let mut stream = harness.run(request, controls).await?;

@@ -39,6 +39,8 @@ fn request(harness: HarnessId, prompt: &str, cwd: &str) -> RunRequest {
         computer_control: false,
         disabled_tools: Vec::new(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 

@@ -249,6 +249,8 @@ fn start_child_with(core: &EngineCore, prompt: &str, access: AccessMode) {
                     extra_mcp: Vec::new(),
                     code_mode: false,
                     zeron_mcp_only: false,
+                    system_instructions: None,
+                    disable_native_subagents: false,
                 },
                 message_id: format!("msg-{prompt}"),
             },

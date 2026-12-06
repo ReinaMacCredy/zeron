@@ -104,6 +104,8 @@ async fn a_run_is_torn_down_only_once_no_login_refresh_is_in_flight() {
         computer_control: false,
         disabled_tools: vec![],
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let (_steer, steering) = tokio::sync::mpsc::channel(1);
     let controls = RunControls {
@@ -113,7 +115,7 @@ async fn a_run_is_torn_down_only_once_no_login_refresh_is_in_flight() {
         interrupt: CancellationToken::new(),
         request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
         turn: Default::default(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
     };
     let stream = ClaudeHarness::new()

@@ -64,13 +64,15 @@ async fn main() -> anyhow::Result<()> {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let controls = RunControls {
         realtime: None,
         execution_lease: None,
         steering,
         interrupt: interrupt.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         request_input: Box::new(|_| {
             let (tx, rx) = oneshot::channel();

@@ -95,6 +95,8 @@ fn start(core: &EngineCore, cwd: &std::path::Path, prompt: String) {
                     disabled_tools: Vec::new(),
                     env: Default::default(),
                     extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
                 },
             },
         )

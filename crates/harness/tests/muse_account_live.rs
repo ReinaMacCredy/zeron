@@ -94,6 +94,8 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
         disabled_tools: vec![],
         env: env.clone(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let (steer, steering) = tokio::sync::mpsc::channel(8);
     let controls = RunControls {
@@ -106,7 +108,7 @@ async fn an_approved_device_login_runs_real_turns_and_signs_out() {
             let _ = tx.send(vec![]);
             rx
         }),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: TurnControl::default(),
     };
@@ -195,7 +197,7 @@ async fn a_real_turn_reports_the_subscriptions_usage() {
             let _ = tx.send(vec![]);
             rx
         }),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: TurnControl::default(),
     };
@@ -222,6 +224,8 @@ async fn a_real_turn_reports_the_subscriptions_usage() {
         disabled_tools: vec![],
         env,
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = MuseHarness::new()
         .with_executable(std::path::PathBuf::from(bin))

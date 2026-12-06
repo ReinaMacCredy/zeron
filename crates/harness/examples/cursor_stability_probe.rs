@@ -24,7 +24,7 @@ async fn turn(
         execution_lease: None,
         steering,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         request_input: Box::new(|_| {
             let (tx, rx) = oneshot::channel();
@@ -58,6 +58,8 @@ async fn turn(
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = harness
         .run(request, controls)
@@ -157,7 +159,7 @@ async fn parked(harness: &CursorHarness, count: usize) {
         execution_lease: None,
         steering,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         request_input: Box::new(|_| {
             let (tx, rx) = oneshot::channel();
@@ -193,6 +195,8 @@ async fn parked(harness: &CursorHarness, count: usize) {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = harness.run(request, controls).await.unwrap();
     let mut id = String::new();
@@ -282,7 +286,7 @@ async fn burst(harness: &CursorHarness, count: usize, cancel: bool) {
         execution_lease: None,
         steering,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         request_input: Box::new(|_| {
             let (tx, rx) = oneshot::channel();
@@ -322,6 +326,8 @@ async fn burst(harness: &CursorHarness, count: usize, cancel: bool) {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = harness.run(request, controls).await.unwrap();
     let producer = tokio::spawn(async move {
@@ -435,7 +441,7 @@ async fn history(harness: &CursorHarness, count: usize) {
         execution_lease: None,
         steering,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         request_input: Box::new(|_| {
             let (tx, rx) = oneshot::channel();
@@ -472,6 +478,8 @@ async fn history(harness: &CursorHarness, count: usize) {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = harness.run(request, controls).await.unwrap();
     let (start_tx, start_rx) = oneshot::channel();

@@ -42,7 +42,7 @@ async fn main() {
         }),
         steering,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -77,6 +77,8 @@ async fn main() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = OpencodeHarness::new()
         .run(request, controls)

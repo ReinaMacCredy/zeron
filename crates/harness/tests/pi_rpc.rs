@@ -35,6 +35,8 @@ fn request(cwd: &std::path::Path, prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
@@ -52,7 +54,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
                 rx
             }),
             turn: Default::default(),
-            tool_server: None,
+            hook_command: None,
             stop_tasks: None,
         },
         tx,

@@ -181,6 +181,8 @@ mod tests {
             output_truncated: false,
             output_lines: None,
             preview_paths: Vec::new(),
+            privacy_suppressed: false,
+            execution_key: None,
         }
     }
 

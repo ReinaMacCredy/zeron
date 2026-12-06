@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+#[cfg(test)]
 use tokio::sync::mpsc;
 use zeron_proto::tools::{ToolGroup, ZERON_TOOL_PREFIX, group_live};
 use zeron_rpc::{RpcError, methods};
@@ -24,9 +25,12 @@ pub(crate) const INSTALL_PLUGIN: &str = "install_plugin";
 pub(crate) const UPDATE_PLUGIN: &str = "update_plugin";
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
 const FIRST_RETRY: Duration = Duration::from_millis(300);
+#[cfg(test)]
 const MAX_RETRY: Duration = Duration::from_secs(30);
 
+#[cfg(test)]
 pub(crate) fn list_changed_notification() -> Value {
     json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
 }
@@ -306,6 +310,7 @@ impl ThreadTools {
             .is_some_and(|before| before != names)
     }
 
+    #[cfg(test)]
     pub(crate) async fn watch_plugin_tools(&self, changed: mpsc::Sender<()>) {
         let mut retry = FIRST_RETRY;
         loop {

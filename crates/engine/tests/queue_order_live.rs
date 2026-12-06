@@ -148,6 +148,8 @@ impl Rig {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         }
     }
 

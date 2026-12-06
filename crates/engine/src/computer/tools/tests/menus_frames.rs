@@ -753,49 +753,6 @@ fn production_source(harness_id: &str) -> String {
 }
 
 #[test]
-fn covers_every_harness_that_forwards_the_tool_server() {
-    let mut forwarding: Vec<String> = std::fs::read_dir(harness_src())
-        .unwrap()
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|harness_id| {
-            harness_src().join(harness_id).join("mod.rs").exists()
-                && production_source(harness_id).contains("tool_server")
-        })
-        .collect();
-    forwarding.sort();
-    assert_eq!(forwarding, TOOL_SERVER_HARNESSES);
-}
-
-#[test]
-fn every_harness_forwards_the_tool_server_env_it_was_handed() {
-    let sites: &[(&str, &[&str])] = &[
-        ("acp", &["\"env\":server.env.iter()"]),
-        ("claude", &["server.mcp_config_json(\"zeron\")"]),
-        (
-            "codex",
-            &[
-                "\"mcp_servers.zeron.env\"",
-                "Value::Object(server.env_map())",
-            ],
-        ),
-    ];
-    for (harness_id, needles) in sites {
-        let source: String = production_source(harness_id).split_whitespace().collect();
-        for needle in *needles {
-            assert!(
-                source.contains(needle),
-                "{harness_id} no longer forwards ToolServer.env via {needle:?}"
-            );
-        }
-    }
-    let lib = std::fs::read_to_string(harness_src().join("lib.rs")).unwrap();
-    let lib: String = lib.split_whitespace().collect();
-    assert!(lib.contains("\"env\":self.env_map(),"));
-}
-
-#[test]
 fn no_harness_names_a_computer_capability_or_the_run_secret_itself() {
     for harness_id in TOOL_SERVER_HARNESSES {
         let source = production_source(harness_id);

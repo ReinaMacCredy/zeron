@@ -202,6 +202,8 @@ fn run_payload(prompt: &str, message_id: &str, cwd: &str) -> SessionCommandPaylo
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         },
         message_id: message_id.into(),
     }

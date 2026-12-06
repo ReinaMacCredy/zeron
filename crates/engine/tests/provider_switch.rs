@@ -195,6 +195,8 @@ fn run_payload(prompt: &str, message_id: &str, cwd: &str) -> SessionCommandPaylo
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         },
         message_id: message_id.into(),
     }
@@ -704,7 +706,7 @@ async fn a_chat_handed_off_to_a_project_points_at_itself_unless_read_thread_is_o
     const COPIED: &str = "chat-copied";
     let tmp = tempfile::tempdir().unwrap();
     let rig = rig(tmp.path()).await;
-    rig.core.sessions.set_tool_server_port(1);
+    rig.core.sessions.set_ipc_port(1);
     let project = tmp.path().join("api");
     std::fs::create_dir(&project).unwrap();
     let project_path = project.to_string_lossy().into_owned();

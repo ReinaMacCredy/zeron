@@ -43,6 +43,7 @@ struct Seen {
     secret: Option<String>,
     guidance: Option<String>,
     steer: bool,
+    mcp: Option<zeron_proto::McpServer>,
 }
 
 #[derive(Default)]
@@ -106,18 +107,11 @@ impl Harness for ComputerHarness {
         request: RunRequest,
         mut controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let secret = controls.tool_server.as_ref().and_then(|server| {
-            server
-                .env
-                .iter()
-                .find(|(name, _)| name == zeron_rpc::COMPUTER_RUN_SECRET_ENV)
-                .map(|(_, value)| value.clone())
+        let secret = request.mcp.as_ref().and_then(|server| {
+            server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
         });
         let computer = request.computer_control;
-        let guidance = controls
-            .tool_server
-            .as_ref()
-            .and_then(|server| server.guidance.clone());
+        let guidance = request.system_instructions.clone();
         self.0.seen.lock().unwrap().push(Seen {
             prompt: request.prompt.clone(),
             computer,
@@ -125,6 +119,7 @@ impl Harness for ComputerHarness {
             secret,
             guidance,
             steer: false,
+            mcp: request.mcp.clone(),
         });
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let probe = self.0.clone();
@@ -175,6 +170,7 @@ impl Harness for ComputerHarness {
                             secret: None,
                             guidance: None,
                             steer: true,
+                            mcp: None,
                         });
                         if probe.swallow_steers.load(std::sync::atomic::Ordering::SeqCst) {
                             continue;
@@ -259,7 +255,7 @@ fn rig_in(
             .create_chat(CHAT, Some("space-cu"), None, None, None),
     }
     .expect("chat");
-    core.sessions.set_tool_server_port(1);
+    core.sessions.set_ipc_port(1);
     Rig {
         core,
         probe,
@@ -309,6 +305,8 @@ fn request(prompt: &str, mode: AccessMode) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -819,6 +817,49 @@ async fn the_run_secret_names_only_the_live_run_and_is_revoked_by_a_stop() {
     rig.command("stop", SessionCommandPayload::Interrupt { teardown: false }, None);
     rig.applied("stop").await;
     assert_eq!(rig.core.sessions.computer_run(CHAT, &secret), None);
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_engine_s_endpoint_serves_a_computer_run_its_tools_and_keeps_the_secret() {
+    let rig = rig();
+    rig.core
+        .sessions
+        .serve_mcp_endpoint(rig.core.rpc_service())
+        .await
+        .unwrap();
+    let computer = rig.core.computer.clone();
+    wait_for(|| computer.service().is_some(), "the computer service").await;
+    rig.run(
+        "c1",
+        "/computer-use open Calculator",
+        AccessMode::FullAccess,
+        None,
+    );
+    let seen = rig.saw(1).await;
+    assert!(seen.computer);
+    assert!(seen.secret.is_none(), "the run secret stays in the engine");
+    let http = seen
+        .mcp
+        .and_then(|server| server.http)
+        .expect("a computer run keeps Zeron's MCP server, from the engine's endpoint");
+    let listed = reqwest::Client::new()
+        .post(&http.url)
+        .header("authorization", &http.headers["Authorization"])
+        .header("accept", "application/json, text/event-stream")
+        .header("content-type", "application/json")
+        .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        listed.contains("\"name\":\"computer"),
+        "the catalog the run's secret opens is listed: {listed}"
+    );
+    assert!(listed.contains("\"name\":\"create_chat\""), "{listed}");
     rig.core.shutdown().await;
 }
 

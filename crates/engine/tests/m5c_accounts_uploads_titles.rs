@@ -990,6 +990,8 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     core.sessions
         .dispatch(chat_id, HarnessId::Mock, request, None)
@@ -1046,6 +1048,8 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     core.sessions
         .dispatch(chat_id, HarnessId::Mock, request, None)

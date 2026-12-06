@@ -211,6 +211,8 @@ fn ask(model: &str, cwd: &str) -> RunRequest {
         mcp: None,
         extra_mcp: vec![],
         env: Default::default(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 

@@ -43,7 +43,7 @@ async fn silent_npm_enoent_death_surfaces_decoded_error() {
         request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
         steering,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -70,6 +70,8 @@ async fn silent_npm_enoent_death_surfaces_decoded_error() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
 
     let err = match harness.run(request, controls).await {

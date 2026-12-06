@@ -469,10 +469,6 @@ struct Inner {
     tokens: Arc<dyn zeron_rpc::TokenSource>,
     http: reqwest::Client,
     cache: Mutex<HashMap<VaultProvider, Cached>>,
-    /// One grant request in flight per device: the vault's replay fence
-    /// rejects a `ts` that isn't above the last accepted one, so concurrent
-    /// signed requests could race each other into `stale`.
-    grant_gate: tokio::sync::Mutex<()>,
     /// Serializes writes of the managed files.
     files: tokio::sync::Mutex<FileState>,
     /// The user's git identity, looked up once per GitHub login.
@@ -539,7 +535,6 @@ impl CredentialBroker {
                 tokens,
                 http: crate::runner::http_client(),
                 cache: Mutex::new(HashMap::new()),
-                grant_gate: tokio::sync::Mutex::new(()),
                 files: tokio::sync::Mutex::new(FileState::default()),
                 git_identity: tokio::sync::Mutex::new(None),
                 refresher: Mutex::new(None),
@@ -676,7 +671,7 @@ impl CredentialBroker {
                 .grant_within(VaultProvider::Antigravity, GRANT_SLACK, Some(RUN_REVALIDATE))
                 .await;
         }
-        let _gate = self.inner.grant_gate.lock().await;
+        let _gate = self.inner.identity.lock_grant().await;
         let fetched = self.fetch(VaultProvider::Antigravity).await;
         self.record(VaultProvider::Antigravity, fetched)
     }
@@ -705,7 +700,7 @@ impl CredentialBroker {
         if let Some(hit) = self.cached(provider, min_validity, max_age) {
             return hit;
         }
-        let _gate = self.inner.grant_gate.lock().await;
+        let _gate = self.inner.identity.lock_grant().await;
         if let Some(hit) = self.cached(provider, min_validity, max_age) {
             return hit;
         }
@@ -741,7 +736,7 @@ impl CredentialBroker {
             }
             return out;
         }
-        let _gate = self.inner.grant_gate.lock().await;
+        let _gate = self.inner.identity.lock_grant().await;
         wanted.retain(|&provider| match hit(provider) {
             Some(outcome) => {
                 out.insert(provider, outcome);

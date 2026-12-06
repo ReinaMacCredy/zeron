@@ -174,6 +174,8 @@ async fn steering_never_aborts_a_running_tool() {
                     disabled_tools: Vec::new(),
                     env: Default::default(),
                     extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
                 },
             },
         )

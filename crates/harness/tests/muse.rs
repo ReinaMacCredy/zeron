@@ -69,6 +69,8 @@ fn request(dir: &Path, scenario: &str, prompt: &str) -> RunRequest {
         computer_control: false,
         disabled_tools: vec![],
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -113,7 +115,7 @@ fn controls(answers: Vec<UserInputAnswer>) -> (RunControls, Controls) {
                 rx
             }),
             turn: turn.clone(),
-            tool_server: None,
+            hook_command: None,
             stop_tasks: None,
         },
         Controls {

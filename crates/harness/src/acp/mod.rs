@@ -5550,27 +5550,9 @@ fn prompt_turn(
     prompt: &PromptInput,
     prompt_id: Option<String>,
 ) -> BoxFuture<'static, Result<Value, HarnessError>> {
-    prompt_turn_with_context(client, session_id, None, prompt, prompt_id)
-}
-
-fn prompt_turn_with_context(
-    client: RpcClient,
-    session_id: String,
-    host_context: Option<&str>,
-    prompt: &PromptInput,
-    prompt_id: Option<String>,
-) -> BoxFuture<'static, Result<Value, HarnessError>> {
-    let mut blocks = Vec::new();
-    if let Some(context) = host_context {
-        blocks.push(json!({
-            "type": "text",
-            "text": format!("<zeron_host_context>\n{context}\n</zeron_host_context>"),
-        }));
-    }
-    blocks.extend(prompt.blocks());
     let mut params = json!({
         "sessionId": session_id,
-        "prompt": blocks,
+        "prompt": prompt.blocks(),
     });
     if let Some(id) = prompt_id {
         params["_meta"] = json!({ "promptId": id, "requestId": id });
@@ -5607,10 +5589,16 @@ fn mode_preferences(mode: zeron_proto::AccessMode) -> &'static [&'static str] {
 struct PromptInput {
     text: String,
     images: Vec<Value>,
+    instructions_attached: bool,
 }
 
 impl PromptInput {
-    async fn new(text: String, attachments: &[String], inline_images: bool) -> Self {
+    async fn new(
+        text: String,
+        attachments: &[String],
+        inline_images: bool,
+        instructions_attached: bool,
+    ) -> Self {
         let images = if inline_images && !attachments.is_empty() {
             match crate::pi::load_images(attachments).await {
                 Value::Array(images) => images,
@@ -5619,7 +5607,11 @@ impl PromptInput {
         } else {
             Vec::new()
         };
-        Self { text, images }
+        Self {
+            text,
+            images,
+            instructions_attached,
+        }
     }
 
     fn blocks(&self) -> Vec<Value> {
@@ -5632,13 +5624,16 @@ impl PromptInput {
     fn join(prompts: impl IntoIterator<Item = PromptInput>) -> Self {
         let mut texts = Vec::new();
         let mut images = Vec::new();
+        let mut instructions_attached = false;
         for prompt in prompts {
             texts.push(prompt.text);
             images.extend(prompt.images);
+            instructions_attached |= prompt.instructions_attached;
         }
         Self {
             text: texts.join("\n\n"),
             images,
+            instructions_attached,
         }
     }
 }
@@ -7000,7 +6995,6 @@ async fn run_session(session: Session) {
         mut steering,
         interrupt,
         turn: turn_control,
-        tool_server,
         ..
     } = controls;
     let request_input = std::sync::Arc::new(request_input);
@@ -7023,28 +7017,11 @@ async fn run_session(session: Session) {
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(load_session_supported(&init));
 
-        // The thread tools ride ACP's own `mcpServers` list (stdio shape:
-        // name, command, args, env); discovery sessions never carry them.
-        let mcp_servers: Vec<Value> = tool_server
-            .iter()
-            .map(|server| {
-                json!({
-                    "name": "zeron",
-                    "command": server.command,
-                    "args": server.args,
-                    "env": server
-                        .env
-                        .iter()
-                        .map(|(name, value)| json!({ "name": name, "value": value }))
-                        .collect::<Vec<_>>(),
-                })
-            })
-            .chain(acp_session_mcp_servers(
-                None,
-                &request.extra_mcp,
-                takes_http_mcp(&init),
-            ))
-            .collect();
+        let mcp_servers = acp_session_mcp_servers(
+            request.mcp.as_ref(),
+            &request.extra_mcp,
+            takes_http_mcp(&init),
+        );
         let inline_images =
             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
 
@@ -7299,23 +7276,32 @@ async fn run_session(session: Session) {
     // The prompt in flight (re-sent by a preempt when the agent drops an
     // unstarted cancelled prompt). When an unrestorable resumed session fell
     // back to a fresh one, send the host's transcript-wrapped recovery prompt.
-    let initial_prompt = recovered_prompt.as_deref().unwrap_or(&request.prompt);
+    let mut prompt_instructions = crate::PromptInstructions::new(
+        harness,
+        request.system_instructions.as_deref(),
+        request.resume.as_deref(),
+        recovered_prompt.is_some(),
+    );
+    prompt_instructions.bind_session_id(&session_id);
+    let raw_initial_prompt = crate::skill_mentions_as_slash(
+        recovered_prompt.as_deref().unwrap_or(&request.prompt),
+        &skills,
+    );
+    let (initial_prompt, initial_instructions_attached) = prompt_instructions.prepare(
+        &raw_initial_prompt,
+        crate::starts_with_slash_command(&raw_initial_prompt),
+    );
     let mut current_prompt = PromptInput::new(
-        prompt_transform(
-            request.reasoning,
-            &crate::skill_mentions_as_slash(initial_prompt, &skills),
-        ),
+        prompt_transform(request.reasoning, &initial_prompt),
         &request.attachments,
         inline_images,
+        initial_instructions_attached,
     )
     .await;
     let mut turn: Option<BoxFuture<'static, Result<Value, HarnessError>>> = Some({
-        prompt_turn_with_context(
+        prompt_turn(
             client.clone(),
             session_id.clone(),
-            tool_server
-                .as_ref()
-                .and_then(|server| server.guidance.as_deref()),
             &current_prompt,
             current_prompt_id.clone(),
         )
@@ -7456,6 +7442,9 @@ async fn run_session(session: Session) {
                 if res.is_err() && client.is_closed() {
                     break 'main;
                 }
+                if res.is_ok() && std::mem::take(&mut current_prompt.instructions_attached) {
+                    prompt_instructions.acknowledge_sent(true);
+                }
                 prompt_settled_at = Some(tokio::time::Instant::now());
                 // The settled prompt's tool calls are over with it; a tool
                 // still reported open would read as an unowned turn.
@@ -7498,6 +7487,7 @@ async fn run_session(session: Session) {
                     if interrupted || stopping {
                         // Winding down; abandoned like any queued steer.
                     } else if outcome != "promptRequired" {
+                        prompt_instructions.acknowledge_sent(text.instructions_attached);
                         let (prev, next) = rotate(&mut assistant_message_id);
                         if !send(
                             &event_tx,
@@ -7747,6 +7737,7 @@ async fn run_session(session: Session) {
                     // tolerated by design.
                     let events =
                         session_update_events(&method, &params, &session_id, &mut subagents);
+                    let mut saw_turn_progress = false;
                     for ev in events {
                         track_open_tools(&ev, &mut open_tools, &mut streaming);
                         if (preempt_sent
@@ -7757,9 +7748,22 @@ async fn run_session(session: Session) {
                         {
                             continue;
                         }
+                        if is_turn_progress_event(&ev) {
+                            saw_turn_progress = true;
+                        }
                         if !send(&event_tx, ev).await {
                             break 'main;
                         }
+                    }
+                    // Only genuine non-boilerplate turn progress for the active
+                    // prompt proves the provider accepted its instructions.
+                    if turn.is_some()
+                        && !boilerplate
+                        && saw_turn_progress
+                        && progress_seq == prompt_seq
+                        && std::mem::take(&mut current_prompt.instructions_attached)
+                    {
+                        prompt_instructions.acknowledge_sent(true);
                     }
                     // Antigravity keeps a sliding stall watchdog across the whole
                     // turn whenever no local tool or user question is open, so a
@@ -7815,6 +7819,9 @@ async fn run_session(session: Session) {
                         && let Ok(res @ Ok(_)) =
                             tokio::time::timeout(Duration::from_millis(50), &mut fut).await
                     {
+                        if std::mem::take(&mut current_prompt.instructions_attached) {
+                            prompt_instructions.acknowledge_sent(true);
+                        }
                         let (prev, _next) = rotate(&mut assistant_message_id);
                         let _ = send(
                             &event_tx,
@@ -7867,6 +7874,7 @@ async fn run_session(session: Session) {
                     // The run is winding down, or its turn stopping: the
                     // steer is abandoned like any queued steer.
                 } else if outcome != "promptRequired" {
+                    prompt_instructions.acknowledge_sent(text.instructions_attached);
                     // Injected into a live turn → a Steered boundary. But if
                     // the turn ended while the call was in flight, the
                     // injection was consumed by THAT turn — its output
@@ -8234,14 +8242,18 @@ async fn run_session(session: Session) {
                         }
                     }
                     // Same transform as the initial prompt: Claude's
-                    // Ultrathink prefix rides every steer too.
+                    // Ultrathink prefix rides every steer too, plus any
+                    // deferred `<zeron_cli>` instructions if turn 1 was a command.
+                    let rewritten = crate::skill_mentions_as_slash(&msg.prompt, &skills);
+                    let (delivered, steer_instructions_attached) = prompt_instructions.prepare(
+                        &rewritten,
+                        crate::starts_with_slash_command(&rewritten),
+                    );
                     let prompt = PromptInput::new(
-                        prompt_transform(
-                            request.reasoning,
-                            &crate::skill_mentions_as_slash(&msg.prompt, &skills),
-                        ),
+                        prompt_transform(request.reasoning, &delivered),
                         &msg.attachments,
                         inline_images,
+                        steer_instructions_attached,
                     )
                     .await;
                     if turn.is_none() && cancel_flush_deadline.is_some() {
@@ -10908,5 +10920,52 @@ mod mcp_injection_tests {
         let init = json!({ "agentCapabilities": { "mcpCapabilities": { "http": true } } });
         assert!(takes_http_mcp(&init));
         assert!(!takes_http_mcp(&json!({ "agentCapabilities": {} })));
+    }
+
+    #[test]
+    fn only_genuine_turn_progress_events_acknowledge_prompt_instructions() {
+        assert!(is_turn_progress_event(&AgentEvent::TextDelta {
+            text: "hi".into(),
+        }));
+        assert!(is_turn_progress_event(&AgentEvent::ReasoningDelta {
+            text: "thinking".into(),
+        }));
+        assert!(is_turn_progress_event(&AgentEvent::ToolCall {
+            id: "t1".into(),
+            call: zeron_proto::ToolCall::Exec {
+                command: "ls".into(),
+            },
+        }));
+        assert!(is_turn_progress_event(&AgentEvent::ToolResult {
+            id: "t1".into(),
+            output: Some("ok".into()),
+            is_error: false,
+            exit_code: Some(0),
+            diff: None,
+            preview_paths: Vec::new(),
+            image_payloads: Vec::new(),
+        }));
+        // Empty deltas and non-progress events must NOT acknowledge.
+        assert!(!is_turn_progress_event(&AgentEvent::TextDelta {
+            text: String::new(),
+        }));
+        assert!(!is_turn_progress_event(&AgentEvent::ReasoningDelta {
+            text: String::new(),
+        }));
+        assert!(!is_turn_progress_event(&AgentEvent::AssistantMessageCompleted {
+            assistant_message_id: "m1".into(),
+        }));
+    }
+}
+
+/// True only when an emitted [`AgentEvent`] represents genuine active-turn
+/// execution progress (non-empty text/reasoning or tool execution), so empty
+/// or boilerplate session notifications never prematurely acknowledge prompt
+/// instructions.
+fn is_turn_progress_event(ev: &AgentEvent) -> bool {
+    match ev {
+        AgentEvent::TextDelta { text } | AgentEvent::ReasoningDelta { text } => !text.is_empty(),
+        AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. } => true,
+        _ => false,
     }
 }

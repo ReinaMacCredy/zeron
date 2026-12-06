@@ -39,7 +39,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -82,6 +82,8 @@ async fn probe_once(harness: Box<dyn Harness>) -> ProbeOutcome {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = match harness.run(req, controls).await {
         Ok(s) => s,

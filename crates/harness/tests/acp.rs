@@ -60,6 +60,24 @@ fn request(prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
+    }
+}
+
+fn zeron_server() -> zeron_proto::McpServer {
+    zeron_proto::McpServer {
+        name: "zeron".into(),
+        command: "/opt/zeron/zeron".into(),
+        args: vec![
+            "mcp".into(),
+            "--chat".into(),
+            "chat-42".into(),
+            "--port".into(),
+            "27654".into(),
+        ],
+        env: [("ZERON_RUN_SECRET".to_owned(), "s3cret".to_owned())].into(),
+        http: None,
     }
 }
 
@@ -84,7 +102,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -117,22 +135,12 @@ fn dones(events: &[AgentEvent]) -> Vec<(DoneStatus, Option<String>)> {
 
 #[tokio::test]
 async fn thread_tools_ride_the_session_new_mcp_servers_list() {
-    let (mut with_tools, _steer, _token) = controls();
-    with_tools.tool_server = Some(zeron_harness::ToolServer {
-        command: "/opt/zeron/zeron".into(),
-        args: vec![
-            "mcp".into(),
-            "--chat".into(),
-            "chat-42".into(),
-            "--port".into(),
-            "27654".into(),
-        ],
-        env: vec![("ZERON_RUN_SECRET".into(), "s3cret".into())],
-        guidance: None,
-    });
+    let (with_tools, _steer, _token) = controls();
+    let mut req = request("scenario:mcp");
+    req.mcp = Some(zeron_server());
     // The fixture answers "tools on" only when session/new named the zeron
     // server with its command and args; otherwise it refuses the prompt.
-    let events = run_to_end(&harness(), request("scenario:mcp"), with_tools).await;
+    let events = run_to_end(&harness(), req, with_tools).await;
     assert!(
         events
             .iter()
@@ -562,20 +570,11 @@ async fn grok_session_carries_its_permission_mode() {
 #[tokio::test]
 async fn computer_runs_get_host_context_and_skip_the_prompt_for_recorded_shapes() {
     let outcome = |harness: AcpHarness, computer_control: bool| async move {
-        let (mut controls, _) = answering_controls(Some("No"));
-        controls.tool_server = Some(zeron_harness::ToolServer {
-            command: "/opt/zeron/zeron".into(),
-            args: vec![
-                "mcp".into(),
-                "--chat".into(),
-                "chat-42".into(),
-                "--port".into(),
-                "27654".into(),
-            ],
-            env: vec![("ZERON_RUN_SECRET".into(), "s3cret".into())],
-            guidance: computer_control.then(|| "## Zeron computer use\nbody".to_owned()),
-        });
+        let (controls, _) = answering_controls(Some("No"));
         let mut req = request("scenario:computer");
+        req.mcp = Some(zeron_server());
+        req.system_instructions =
+            computer_control.then(|| "## Zeron computer use\nbody".to_owned());
         req.access = zeron_proto::AccessMode::Supervised;
         req.auto_approve = false;
         req.computer_control = computer_control;

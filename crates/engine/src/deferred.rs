@@ -252,6 +252,9 @@ impl DeferredEngine {
                     if served_ipc_port.is_some() {
                         runtime.core().sessions.set_ipc_token_file(ipc_token_file);
                     }
+                    if let Err(err) = runtime.core().sessions.serve_mcp_endpoint(service.clone()).await {
+                        tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeron mcp`");
+                    }
                     on_ready(&runtime);
                     *runtime_slot.lock().await = Some(runtime);
                     if assembled.set(service).is_err() {

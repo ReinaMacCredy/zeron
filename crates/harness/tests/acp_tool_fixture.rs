@@ -11,9 +11,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
-use zeron_harness::{
-    AcpHarness, CancellationToken, Harness, RunControls, SteerMessage, ToolServer,
-};
+use zeron_harness::{AcpHarness, CancellationToken, Harness, RunControls, SteerMessage};
 use zeron_proto::{AgentEvent, DoneStatus, McpServer, RunRequest, SandboxLevel};
 
 /// A stdio MCP server offering the one tool named by `$STUB_TOOL`. Its call
@@ -105,6 +103,8 @@ fn request(prompt: &str, cwd: &Path, env: &[(&str, &str)]) -> RunRequest {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect(),
+            system_instructions: None,
+            disable_native_subagents: false,
     }
 }
 
@@ -122,7 +122,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
         steering: steer_rx,
         interrupt: token.clone(),
         turn: Default::default(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
     };
     (controls, steer_tx, token)
@@ -130,14 +130,7 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
 
 /// The turn's reply text, once it completes.
 async fn reply(req: RunRequest) -> String {
-    let (mut controls, _steer, _token) = controls();
-    // The driver takes Zeron's own server from the tool server, not `mcp`.
-    controls.tool_server = req.mcp.clone().map(|mcp| ToolServer {
-        command: mcp.command,
-        args: mcp.args,
-        env: mcp.env.into_iter().collect(),
-        guidance: None,
-    });
+    let (controls, _steer, _token) = controls();
     let harness = AcpHarness::grok().with_executable(fixture_path());
     let mut stream = harness.run(req, controls).await.expect("run starts");
     let mut text = String::new();

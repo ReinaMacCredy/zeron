@@ -46,7 +46,7 @@ async fn silent_agent_errors_via_the_prompt_stall_watchdog() {
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -73,6 +73,8 @@ async fn silent_agent_errors_via_the_prompt_stall_watchdog() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let harness = AcpHarness::grok().with_executable(fixture_path());
     let stream = harness.run(request, controls).await.expect("run starts");
@@ -148,7 +150,7 @@ for raw in sys.stdin:
     let token = CancellationToken::new();
     let agy_controls = RunControls {
         stop_tasks: Default::default(),
-        tool_server: None,
+        hook_command: None,
         realtime: None,
         execution_lease: None,
         request_input: Box::new(move |_| {
@@ -183,6 +185,8 @@ for raw in sys.stdin:
         resume: None,
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let agy = AcpHarness::antigravity()
         .with_executable(&agy_script)
@@ -278,7 +282,7 @@ for raw in sys.stdin:
     let token = CancellationToken::new();
     let timer_controls = RunControls {
         stop_tasks: Default::default(),
-        tool_server: None,
+        hook_command: None,
         realtime: None,
         execution_lease: None,
         request_input: Box::new(move |_| {
@@ -318,6 +322,8 @@ for raw in sys.stdin:
         resume: None,
         env: timer_env,
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let agy_timer = AcpHarness::antigravity()
         .with_executable(&timer_script)
@@ -418,7 +424,7 @@ for raw in sys.stdin:
     let token = CancellationToken::new();
     let ccpa_controls = RunControls {
         stop_tasks: Default::default(),
-        tool_server: None,
+        hook_command: None,
         realtime: None,
         execution_lease: None,
         request_input: Box::new(move |_| {
@@ -458,6 +464,8 @@ for raw in sys.stdin:
         resume: None,
         env: ccpa_env,
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let agy_ccpa = AcpHarness::antigravity()
         .with_executable(&ccpa_script)

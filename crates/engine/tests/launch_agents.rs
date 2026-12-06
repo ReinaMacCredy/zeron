@@ -140,7 +140,7 @@ fn assemble(dir: &std::path::Path, ledger: &Arc<Ledger>) -> EngineCore {
     }));
     let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
-    core.sessions.set_tool_server_port(27699);
+    core.sessions.set_ipc_port(27699);
     core
 }
 
@@ -168,6 +168,8 @@ fn request(prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         resume: None,
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 

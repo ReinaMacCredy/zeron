@@ -2474,12 +2474,23 @@ async fn run_session(session: Session) {
     // The live prompt's delivery: a stop or interrupt cancels it, so a
     // retry can never post the stopped prompt again.
     let mut delivery = tokio_util::sync::CancellationToken::new();
+    let mut prompt_instructions = crate::PromptInstructions::new(
+        HarnessId::Opencode,
+        request.system_instructions.as_deref(),
+        request.resume.as_deref(),
+        false,
+    );
+    prompt_instructions.bind_session_id(&session_id);
+    let (initial_prompt, initial_instructions_attached) = prompt_instructions.prepare(
+        &request.prompt,
+        initial_native_command_selected || crate::starts_with_slash_command(&request.prompt),
+    );
     let first_post = post_prompt(
         &server,
         &session_id,
         dir,
         &commands,
-        &request.prompt,
+        &initial_prompt,
         initial_native_command_selected,
         turn_generation,
         &updates_tx,
@@ -2494,7 +2505,10 @@ async fn run_session(session: Session) {
     )
     .await;
     let awaiting_ack = match first_post {
-        Ok(awaiting_ack) => awaiting_ack,
+        Ok(awaiting_ack) => {
+            prompt_instructions.acknowledge_sent(initial_instructions_attached);
+            awaiting_ack
+        }
         Err(e) => {
             let _ = send(
                 &event_tx,
@@ -2617,6 +2631,10 @@ async fn run_session(session: Session) {
                     break $label;
                 }
                 let steer = texts.join("\n\n");
+                let (steer, steer_instructions_attached) = prompt_instructions.prepare(
+                    &steer,
+                    native_command_selected || crate::starts_with_slash_command(&steer),
+                );
                 let adopted = match config {
                     Some(next) => adopt_config(&server, &session_id, dir, &next, &mut plan)
                         .await
@@ -2648,6 +2666,7 @@ async fn run_session(session: Session) {
                 };
                 match sent {
                     Ok(awaiting_ack) => {
+                        prompt_instructions.acknowledge_sent(steer_instructions_attached);
                         turn = TurnState::begin(stall, awaiting_ack);
                         continue $label;
                     }
@@ -3037,13 +3056,17 @@ async fn run_session(session: Session) {
                                 None => Ok(()),
                             };
                             delivery = tokio_util::sync::CancellationToken::new();
+                            let (delivered, steer_instructions_attached) = prompt_instructions.prepare(
+                                &prompt,
+                                native_command_selected || crate::starts_with_slash_command(&prompt),
+                            );
                             let sent = match adopted {
                                 Ok(()) => post_prompt(
                                     &server,
                                     &session_id,
                                     dir,
                                     &commands,
-                                    &prompt,
+                                    &delivered,
                                     native_command_selected,
                                     turn_generation,
                                     &updates_tx,
@@ -3060,7 +3083,11 @@ async fn run_session(session: Session) {
                                 Err(e) => Err(e),
                             };
                             match sent {
-                                Ok(awaiting_ack) => turn = TurnState::begin(stall, awaiting_ack),
+                                Ok(awaiting_ack) => {
+                                    prompt_instructions
+                                        .acknowledge_sent(steer_instructions_attached);
+                                    turn = TurnState::begin(stall, awaiting_ack);
+                                }
                                 Err(error) => {
                                     let message = error.to_string();
                                     let _ = send(

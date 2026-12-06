@@ -14,14 +14,18 @@
 #![recursion_limit = "256"]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+#[cfg(test)]
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+#[cfg(test)]
 use futures::StreamExt;
+#[cfg(test)]
 use futures::stream::FuturesUnordered;
 use serde_json::{Value, json};
+#[cfg(test)]
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use zeron_proto::chat_mentions::chat_mention_link;
 use zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES;
@@ -35,14 +39,33 @@ use zeron_proto::{
 use zeron_rpc::{RpcClient, methods};
 
 mod bots;
+pub mod cli;
 mod docs;
 pub mod http;
+mod jsonrpc;
 mod mcp_servers;
 mod plugins;
+pub mod pool;
 pub mod proxy;
 mod themes;
+mod tools;
+mod transcript;
 pub mod ui_driver;
 mod visual;
+mod zeron;
+
+pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
+pub use jsonrpc::{cli_instructions, serve_stdio};
+pub use pool::{
+    ExternalMcpPool, PoolFuture, PooledCallResult, PooledServerInfo, PooledToolSchema,
+    PooledToolSummary,
+};
+pub use tools::{
+    AuthenticatedToolDispatch, BlockingWaitObserver, ListedTool, ToolDef, ToolDispatchObserver,
+    Tools,
+};
+pub use transcript::{RenderOptions, RenderedMessage, render_entries};
+pub use zeron::{Delegation, Origin, Zeron};
 
 /// The MCP revision this server was written against; a client's own value
 /// is echoed back when it names one.
@@ -71,26 +94,10 @@ const MODEL_LIST_WAIT: Duration = Duration::from_secs(20);
 const LISTED_MODELS: usize = 8;
 const UNAVAILABLE_HARNESS: &str = "Harness is not installed or is switched off.";
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Delegation {
-    #[default]
-    Off,
-    Parent,
-    Child,
-}
-
 const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child chats. Start a standalone chat (`create_thread`), or act on a chat that isn't your child (`peer: true`), only when the person asks or there is no other way.";
 const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, and don't message the other chat to report. If you have `report_progress`, it leaves that chat a short note while you work: at a milestone, not at every step, and with `wake: true` only when it must know before you finish. Ask a question only if you can't go on.";
 
 impl Delegation {
-    pub fn env_value(self) -> Option<&'static str> {
-        match self {
-            Delegation::Off => None,
-            Delegation::Parent => Some("parent"),
-            Delegation::Child => Some("child"),
-        }
-    }
-
     pub fn instructions(self) -> Option<&'static str> {
         match self {
             Delegation::Off => None,
@@ -108,10 +115,87 @@ impl Delegation {
     }
 }
 
+pub type RunSecretSource = std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolTransport {
+    Cli,
+    Bridge,
+    Mcp,
+}
+
+pub fn transport_instructions(
+    bridge: bool,
+    external_pool: bool,
+    external_servers: &[String],
+) -> String {
+    let mut out = if bridge {
+        String::from(
+            "You are running in a Zeron chat. Zeron's own tools (threads and chats, delegation, tasks, plans, pages, devices, themes, plugins) are reached through two MCP tools, because your sandboxed shell cannot reach Zeron:\n\
+             - `zeron_discover` with `{ \"kind\": \"zeron\", \"search\"?, \"tool\"? }` lists them, or returns one tool's arguments; read a tool's arguments before its first use\n\
+             - `zeron_call` with `{ \"kind\": \"zeron\", \"tool\": \"<name>\", \"arguments\": {...} }` runs one as this chat\n",
+        )
+    } else {
+        String::from(
+            "You are running in a Zeron chat. Zeron's own tools (threads and chats, delegation, tasks, plans, pages, devices, themes, plugins) are not in your tool list: run them with the `zeron` CLI in your shell, which is already signed in as this chat:\n\
+             - `zeron tool list [--search <q>]` lists them\n\
+             - `zeron tool schema <name>` prints one tool's arguments; read them before the tool's first use\n\
+             - `zeron tool call <name> '<json>'` runs one; for a long prompt or message use `zeron tool call <name> --stdin` with the JSON on stdin\n",
+        )
+    };
+    match (bridge, external_pool) {
+        (true, true) => out.push_str("- `zeron_discover` and `zeron_call` with `{ \"kind\": \"mcp\", \"server\"?, \"tool\"?, \"arguments\"? }` list and call the tools of connected external MCP servers\n"),
+        (true, false) => out.push_str("Connected external MCP servers are in your tool list directly: call those tools there, not through `zeron_call`.\n"),
+        (false, _) => out.push_str("- `zeron mcp servers`, `zeron mcp tools [server]`, `zeron mcp schema <server> <tool>` and `zeron mcp call <server> <tool> --stdin` list and call the tools of connected external MCP servers\n"),
+    }
+    out.push_str(if bridge {
+        "Wherever these instructions name a Zeron tool (`create_chat`, `ask_user`, `list_threads`), call it through `zeron_call`."
+    } else {
+        "Wherever these instructions name a Zeron tool (`create_chat`, `ask_user`, `list_threads`), run it with `zeron tool call`."
+    });
+    if !external_servers.is_empty() {
+        out.push_str("\n\nConnected external MCP servers: ");
+        out.push_str(&external_servers.join(", "));
+        out.push('.');
+    }
+    out
+}
+
+pub fn run_instructions(
+    transport: ToolTransport,
+    waits: bool,
+    side_chats_only: bool,
+    external_pool: bool,
+    external_servers: &[String],
+) -> Option<String> {
+    let mut blocks = Vec::new();
+    if transport != ToolTransport::Mcp {
+        blocks.push(transport_instructions(
+            transport == ToolTransport::Bridge,
+            external_pool,
+            external_servers,
+        ));
+    }
+    if waits {
+        let form = match transport {
+            ToolTransport::Cli => " (`zeron tool call wait_on_background '{\"task_ids\":[...]}'`)",
+            ToolTransport::Bridge => " (`zeron_call { tool: \"wait_on_background\", arguments: { task_ids: [...] } }`)",
+            ToolTransport::Mcp => "",
+        };
+        blocks.push(format!("Before ending a turn while background work you'll come back to is still running (tests, a build, a long check), call `wait_on_background` with its task ids{form} so this chat reads as waiting rather than finished; never for a dev server or a watcher."));
+    }
+    if side_chats_only {
+        blocks.push("Your own subagent tools are turned off in Zeron's settings: where you would start a subagent, delegate through Zeron chats instead, with `create_chats` (or `create_chat`).".to_owned());
+    }
+    (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+}
+
 pub struct ThreadTools {
-    client: RpcClient,
+    client: std::sync::Arc<RpcClient>,
     chat_id: String,
     run_secret: Option<String>,
+    secret_source: Option<RunSecretSource>,
+    bound_secret: tokio::sync::Mutex<Option<String>>,
     computer_calls: Mutex<HashSet<String>>,
     ui_driver_calls: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     ipc_port: Option<u16>,
@@ -121,6 +205,30 @@ pub struct ThreadTools {
     bot_switches: tokio::sync::OnceCell<(bool, bool)>,
     reports: tokio::sync::OnceCell<bool>,
     delegation: Delegation,
+}
+
+struct ComputerCallGuard<'a> {
+    tools: &'a ThreadTools,
+    key: String,
+    request_id: Value,
+}
+
+impl Drop for ComputerCallGuard<'_> {
+    fn drop(&mut self) {
+        if !self.tools.computer_calls.lock().unwrap().remove(&self.key) {
+            return;
+        }
+        let (Some(secret), Ok(runtime)) =
+            (self.tools.secret(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        let client = self.tools.client.clone();
+        let params = json!({ "chatId": self.tools.chat_id, "runSecret": secret, "requestId": self.request_id });
+        runtime.spawn(async move {
+            let _ = client.call(methods::CANCEL_COMPUTER_ACTION, params).await;
+        });
+    }
 }
 
 /// `ReasoningLevel`'s serde names, spelled out so the schema can list them.
@@ -850,13 +958,15 @@ fn thread_tool_list() -> Value {
 impl ThreadTools {
     pub fn new(client: RpcClient, chat_id: impl Into<String>) -> Self {
         Self {
-            client,
+            client: std::sync::Arc::new(client),
             chat_id: chat_id.into(),
             // The secret reaches this process in its env, not its argv; Claude's inline
             // `--mcp-config` does put it on the claude argv (SPEC d43: identity, not a sandbox).
             run_secret: std::env::var(zeron_rpc::COMPUTER_RUN_SECRET_ENV)
                 .ok()
                 .filter(|secret| !secret.is_empty()),
+            secret_source: None,
+            bound_secret: tokio::sync::Mutex::new(None),
             computer_calls: Mutex::new(HashSet::new()),
             ui_driver_calls: Mutex::new(HashMap::new()),
             ipc_port: None,
@@ -873,6 +983,48 @@ impl ThreadTools {
     pub fn with_run_secret(mut self, secret: Option<String>) -> Self {
         self.run_secret = secret;
         self
+    }
+
+    // Read at each call and rebound as it changes: one MCP grant outlives the runs of a reused runtime.
+    pub fn with_run_secret_source(mut self, source: RunSecretSource) -> Self {
+        self.secret_source = Some(source);
+        self
+    }
+
+    pub fn with_waits_on_background(mut self, waits: bool) -> Self {
+        self.waits_on_background = waits;
+        self
+    }
+
+    fn secret(&self) -> Option<String> {
+        match &self.secret_source {
+            Some(source) => source(),
+            None => self.run_secret.clone(),
+        }
+    }
+
+    async fn ensure_bound(&self) {
+        if self.secret_source.is_none() {
+            return;
+        }
+        let Some(secret) = self.secret() else {
+            return;
+        };
+        let mut bound = self.bound_secret.lock().await;
+        if bound.as_deref() == Some(secret.as_str()) {
+            return;
+        }
+        match self
+            .client
+            .call(
+                methods::BIND_RUN,
+                json!({ "chatId": self.chat_id, "runSecret": secret }),
+            )
+            .await
+        {
+            Ok(_) => *bound = Some(secret),
+            Err(error) => tracing::warn!(%error, chat = %self.chat_id, "the engine did not bind these tools to the chat's run"),
+        }
     }
 
     pub fn with_delegation(mut self, delegation: Delegation) -> Self {
@@ -945,9 +1097,8 @@ impl ThreadTools {
         let Some(path) = ui_driver::compare_path(map)? else {
             return Ok(args.clone());
         };
-        let secret = self
-            .run_secret
-            .as_deref()
+        let secret = &self
+            .secret()
             .ok_or("app_inspect `compare` reads `path` only in a live Zeron run; pass `html`")?;
         let page = self
             .call_engine(
@@ -1007,7 +1158,7 @@ impl ThreadTools {
         {
             list.push(wait_on_background_tool());
         }
-        if let Some(secret) = &self.run_secret
+        if let Some(secret) = &self.secret()
             && let Ok(catalog) = self
                 .client
                 .call(
@@ -1072,6 +1223,11 @@ impl ThreadTools {
         });
         let key = request_id.to_string();
         self.computer_calls.lock().unwrap().insert(key.clone());
+        let _cancel_if_dropped = ComputerCallGuard {
+            tools: self,
+            key: key.clone(),
+            request_id: request_id.clone(),
+        };
         let result = if self.disabled_tools().await.contains(tool) {
             turned_off(tool)
         } else {
@@ -1086,8 +1242,9 @@ impl ThreadTools {
         result
     }
 
+    #[cfg(test)]
     async fn cancel_computer_action(&self, request_id: &Value) {
-        let Some(secret) = &self.run_secret else {
+        let Some(secret) = self.secret() else {
             return;
         };
         if !self
@@ -1105,6 +1262,53 @@ impl ThreadTools {
                 json!({ "chatId": self.chat_id, "runSecret": secret, "requestId": request_id }),
             )
             .await;
+    }
+
+    pub async fn list_tools(&self) -> Value {
+        self.ensure_bound().await;
+        self.tools().await
+    }
+
+    pub async fn call_tool(&self, name: &str, args: Value, request_id: &Value) -> Option<Value> {
+        self.ensure_bound().await;
+        if let Some(secret) = self.secret()
+            && ZERON_COMPUTER_TOOL_NAMES.contains(&name)
+        {
+            return Some(self.computer_action(&secret, name, args, request_id).await);
+        }
+        let disabled = self.tool_settings().await;
+        let switch = zeron_proto::tools::action_label(name, &args).unwrap_or(name);
+        if disabled.as_ref().is_some_and(|disabled| {
+            disabled.contains(switch) || plugins::switched_off(name, disabled)
+        }) {
+            return Some(turned_off(switch));
+        }
+        if name == "device" && args["action"] == "screenshot" {
+            return Some(self.device_screenshot(&args).await);
+        }
+        if name == html_render::PREVIEW_TOOL {
+            return Some(self.html_preview(&args).await);
+        }
+        if name == docs::TOOL {
+            return Some(docs::mcp_result(&args));
+        }
+        if let Some(tool) = ui_driver::Tool::named(name) {
+            if disabled.is_none() {
+                let text = format!(
+                    "{name} stays off while Zeron's tool settings cannot be read; retry in a moment."
+                );
+                return Some(json!({ "content": [{ "type": "text", "text": text }], "isError": true }));
+            }
+            return self.ui_driver_call(tool, &args, request_id).await;
+        }
+        let (text, is_error) = match self.call(name, &args).await {
+            Ok(value) => (
+                serde_json::to_string_pretty(&value).unwrap_or_default(),
+                false,
+            ),
+            Err(message) => (message, true),
+        };
+        Some(json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }))
     }
 
     pub async fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -2895,9 +3099,8 @@ impl ThreadTools {
     // Like device_screenshot: only the image block carries the PNG.
     pub async fn html_preview(&self, args: &Value) -> Value {
         let result = async {
-            let secret = self
-                .run_secret
-                .as_deref()
+            let secret = &self
+                .secret()
                 .ok_or("html_preview needs a live Zeron run")?;
             let mut params = json!({ "chatId": self.chat_id, "runSecret": secret });
             for key in [
@@ -2971,9 +3174,8 @@ impl ThreadTools {
     }
 
     async fn html_render(&self, args: &Value) -> Result<Value, String> {
-        let secret = self
-            .run_secret
-            .as_deref()
+        let secret = &self
+            .secret()
             .ok_or("html_render needs a live Zeron run")?;
         let close: Vec<String> = match &args["close"] {
             Value::Null => Vec::new(),
@@ -3094,9 +3296,8 @@ impl ThreadTools {
     }
 
     pub async fn ask_user(&self, args: &Value) -> Result<Value, String> {
-        let secret = self
-            .run_secret
-            .as_deref()
+        let secret = &self
+            .secret()
             .ok_or("ask_user needs a live Zeron run")?;
         if !args["forThread"].is_null() {
             return self.ask_for_thread(secret, &args["forThread"]).await;
@@ -3168,9 +3369,8 @@ impl ThreadTools {
     }
 
     pub async fn move_thread(&self, args: &Value) -> Result<Value, String> {
-        let secret = self
-            .run_secret
-            .as_deref()
+        let secret = &self
+            .secret()
             .ok_or("move_thread needs a live Zeron run")?;
         let mut reply = self
             .call_engine(
@@ -3319,9 +3519,8 @@ fn asked(reply: &Value, questions: &[Value]) -> Value {
 
 impl ThreadTools {
     pub async fn request_secret(&self, args: &Value) -> Result<Value, String> {
-        let secret = self
-            .run_secret
-            .as_deref()
+        let secret = &self
+            .secret()
             .ok_or("request_secret needs a live Zeron run")?;
         let text = |key: &str| {
             args[key]
@@ -4029,9 +4228,8 @@ impl ThreadTools {
             Some("close") => methods::DEVICE_TOOL_CLOSE,
             _ => return Err("action must be list, open, screenshot or close".into()),
         };
-        let secret = self
-            .run_secret
-            .as_deref()
+        let secret = &self
+            .secret()
             .ok_or("device tools need a live Zeron run")?;
         let mut params = json!({ "chatId": self.chat_id, "runSecret": secret });
         for key in ["hostId", "deviceId", "platform", "shutdown"] {
@@ -5052,9 +5250,8 @@ fn tool_label(part: &Value) -> String {
     }
 }
 
-/// Serve MCP over one line-delimited JSON-RPC pair until the reader closes.
-/// EOF drops calls still in flight: closing the engine link lets it interrupt them.
-pub async fn serve<R, W>(reader: R, mut writer: W, tools: &ThreadTools) -> std::io::Result<()>
+#[cfg(test)]
+async fn serve<R, W>(reader: R, mut writer: W, tools: &ThreadTools) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -5101,7 +5298,7 @@ where
     }
 }
 
-/// `None` for notifications (no id), which get no reply.
+#[cfg(test)]
 async fn respond(request: &Value, tools: &ThreadTools) -> Option<Value> {
     let params = &request["params"];
     if request["method"] == "notifications/cancelled" {
@@ -5137,53 +5334,10 @@ async fn respond(request: &Value, tools: &ThreadTools) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            if let Some(secret) = tools.run_secret.as_deref()
-                && ZERON_COMPUTER_TOOL_NAMES.contains(&name)
-            {
-                let result = tools.computer_action(secret, name, args, &id).await;
-                return Some(ok(id, result));
-            }
-            let disabled = tools.tool_settings().await;
-            let switch = zeron_proto::tools::action_label(name, &args).unwrap_or(name);
-            if disabled.as_ref().is_some_and(|disabled| {
-                disabled.contains(switch) || plugins::switched_off(name, disabled)
-            }) {
-                return Some(ok(id, turned_off(switch)));
-            }
-            if name == "device" && args["action"] == "screenshot" {
-                return Some(ok(id, tools.device_screenshot(&args).await));
-            }
-            if name == html_render::PREVIEW_TOOL {
-                return Some(ok(id, tools.html_preview(&args).await));
-            }
-            if name == docs::TOOL {
-                return Some(ok(id, docs::mcp_result(&args)));
-            }
-            if let Some(tool) = ui_driver::Tool::named(name) {
-                if disabled.is_none() {
-                    let text = format!(
-                        "{name} stays off while Zeron's tool settings cannot be read; retry in a moment."
-                    );
-                    let result =
-                        json!({ "content": [{ "type": "text", "text": text }], "isError": true });
-                    return Some(ok(id, result));
-                }
-                return tools
-                    .ui_driver_call(tool, &args, &id)
-                    .await
-                    .map(|result| ok(id, result));
-            }
-            let (text, is_error) = match tools.call(name, &args).await {
-                Ok(value) => (
-                    serde_json::to_string_pretty(&value).unwrap_or_default(),
-                    false,
-                ),
-                Err(message) => (message, true),
-            };
-            ok(
-                id,
-                json!({ "content": [{ "type": "text", "text": text }], "isError": is_error }),
-            )
+            return tools
+                .call_tool(name, args, &id)
+                .await
+                .map(|result| ok(id, result));
         }
         other => error(id, -32601, format!("method not found: {other}")),
     })
@@ -5198,10 +5352,12 @@ fn turned_off(name: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 
+#[cfg(test)]
 fn ok(id: Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
+#[cfg(test)]
 fn error(id: Value, code: i64, message: String) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }

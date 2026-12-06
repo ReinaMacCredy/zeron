@@ -319,6 +319,8 @@ fn queue_run(core: &EngineCore, chat_id: &str, command_id: &str, message_id: &st
                     disabled_tools: Vec::new(),
                     env: Default::default(),
                     extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
                 },
                 message_id: message_id.into(),
             },
@@ -3807,15 +3809,11 @@ impl Harness for PublishingHarness {
     }
     async fn run(
         &self,
-        _request: RunRequest,
+        request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        *self.secret.lock().unwrap() = controls.tool_server.as_ref().and_then(|server| {
-            server
-                .env
-                .iter()
-                .find(|(name, _)| name == zeron_rpc::COMPUTER_RUN_SECRET_ENV)
-                .map(|(_, value)| value.clone())
+        *self.secret.lock().unwrap() = request.mcp.as_ref().and_then(|server| {
+            server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
         });
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<AgentEvent, HarnessError>>(8);
         let release = self.release.clone();
@@ -3884,7 +3882,7 @@ async fn a_published_page_lands_on_its_tool_part_and_leaves_with_the_chat() {
         input: serde_json::json!({ "html": "<p>chart</p>", "title": "Chart", "height": 420 }),
     }));
     let core = &rig.core;
-    core.sessions.set_tool_server_port(1);
+    core.sessions.set_ipc_port(1);
     queue_human_run(core, "lead", "cmd-1", "msg-1");
     wait_for(|| secret.lock().unwrap().is_some(), "the run secret").await;
     let secret = secret.lock().unwrap().clone().unwrap();
@@ -4007,7 +4005,7 @@ async fn a_page_file_shown_by_path_is_read_in_the_chats_folder_and_lands_on_its_
             Some(folder.path().to_string_lossy().into_owned()),
         )
         .expect("paged chat");
-    core.sessions.set_tool_server_port(1);
+    core.sessions.set_ipc_port(1);
     queue_human_run(core, "paged", "cmd-1", "msg-1");
     wait_for(|| secret.lock().unwrap().is_some(), "the run secret").await;
     let secret = secret.lock().unwrap().clone().unwrap();
@@ -4082,15 +4080,10 @@ impl Harness for GuidanceHarness {
     }
     async fn run(
         &self,
-        _request: RunRequest,
-        controls: RunControls,
+        request: RunRequest,
+        _controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        *self.guidance.lock().unwrap() = Some(
-            controls
-                .tool_server
-                .as_ref()
-                .and_then(|server| server.guidance.clone()),
-        );
+        *self.guidance.lock().unwrap() = Some(request.system_instructions.clone());
         Ok(futures::stream::iter(vec![Ok(AgentEvent::Done {
             status: DoneStatus::Completed,
             result: None,
@@ -4108,7 +4101,7 @@ async fn a_run_carries_the_host_prompt_then_the_chat_instructions() {
         guidance: guidance.clone(),
     }));
     let core = &rig.core;
-    core.sessions.set_tool_server_port(1);
+    core.sessions.set_ipc_port(1);
     core.registry
         .set_system_prompt("Reply in Vietnamese.")
         .unwrap();

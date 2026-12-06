@@ -82,7 +82,7 @@ async fn real_pi_mock_lifecycle() {
                 .unwrap();
                 rx
             }),
-            tool_server: None,
+            hook_command: None,
             stop_tasks: None,
             turn: Default::default(),
         };
@@ -109,6 +109,8 @@ async fn real_pi_mock_lifecycle() {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         let previous_session = session.clone();
         let mut stream = harness.run(request, controls).await.unwrap();
@@ -195,7 +197,7 @@ async fn real_pi_mock_lifecycle() {
         steering,
         interrupt: CancellationToken::new(),
         request_input: Box::new(|_| oneshot::channel().1),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -222,6 +224,8 @@ async fn real_pi_mock_lifecycle() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let events: Vec<_> = tokio::time::timeout(
         Duration::from_secs(20),
@@ -280,7 +284,7 @@ async fn real_pi_steering_bursts_share_the_next_model_call() {
         steering,
         interrupt: CancellationToken::new(),
         request_input: Box::new(|_| oneshot::channel().1),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -307,6 +311,8 @@ async fn real_pi_steering_bursts_share_the_next_model_call() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = harness.run(request, controls).await.unwrap();
     let calls = cwd.join("probe-model-calls.jsonl");

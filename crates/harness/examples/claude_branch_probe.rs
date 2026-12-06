@@ -29,7 +29,7 @@ async fn run(harness: &ClaudeHarness, request: RunRequest) -> Outcome {
                 request_input: Box::new(|_| panic!("probe must not ask for input")),
                 steering,
                 interrupt: CancellationToken::new(),
-                tool_server: None,
+                hook_command: None,
                 stop_tasks: None,
                 turn: Default::default(),
             },
@@ -103,6 +103,8 @@ fn request(prompt: &str, cwd: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 

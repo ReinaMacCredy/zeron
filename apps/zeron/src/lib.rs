@@ -125,13 +125,13 @@ async fn mcp_cli(chat: String, ipc_port: u16) -> anyhow::Result<()> {
     {
         tracing::warn!(%error, chat = %chat, "the engine did not bind this server to its run");
     }
-    let tools = zeron_mcp::ThreadTools::new(client, chat).with_ipc_port(ipc_port);
-    zeron_mcp::serve(
-        tokio::io::BufReader::new(tokio::io::stdin()),
-        tokio::io::stdout(),
-        &tools,
-    )
-    .await?;
+    let mut origin = zeron_mcp::Origin::from_env();
+    origin.chat_id = Some(chat.clone());
+    let zeron = zeron_mcp::Zeron::new(ipc_port, Some(paths::data_dir()), origin);
+    let thread = zeron_mcp::ThreadTools::new(client, chat).with_ipc_port(ipc_port);
+    let tools = zeron_mcp::Tools::new(std::sync::Arc::new(zeron))
+        .with_thread_tools(std::sync::Arc::new(thread));
+    zeron_mcp::serve_stdio(std::sync::Arc::new(tools)).await?;
     Ok(())
 }
 

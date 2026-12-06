@@ -59,6 +59,8 @@ fn run_request(prompt: &str, cwd: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -149,7 +151,7 @@ fn assemble(dir: &std::path::Path, harness: RecordingHarness) -> EngineCore {
     registry.register(Arc::new(harness));
     let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
-    core.sessions.set_tool_server_port(27699);
+    core.sessions.set_ipc_port(27699);
     core
 }
 
@@ -765,7 +767,7 @@ async fn switched_native_subagents_replace_the_parked_session() {
     let core = EngineCore::assemble(&dir, registry.clone(), HarnessId::ClaudeCode, None)
         .expect("engine core assembles");
     // A served IPC port: runs carry Zeron's own MCP server.
-    core.sessions.set_tool_server_port(27699);
+    core.sessions.set_ipc_port(27699);
     pre_title(&core);
 
     queue_run(&core, "first", "/tmp", "msg-user-1");
@@ -819,7 +821,7 @@ async fn a_parked_side_chat_is_replaced_when_native_subagents_switch() {
     }));
     let core = EngineCore::assemble(&dir, registry.clone(), HarnessId::ClaudeCode, None)
         .expect("engine core assembles");
-    core.sessions.set_tool_server_port(27699);
+    core.sessions.set_ipc_port(27699);
     core.workspace
         .create_space("space-restart", &core.device_id, "/tmp", None, false)
         .expect("create space row");
@@ -1427,6 +1429,8 @@ async fn real_claude_remembers_codeword_across_engine_restart() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let assemble_real = || {
         EngineCore::assemble(

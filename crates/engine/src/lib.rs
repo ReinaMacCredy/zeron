@@ -388,7 +388,7 @@ impl EngineCore {
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
         if let Some(port) = tool_server_port {
-            sessions.set_tool_server_port(port);
+            sessions.set_ipc_port(port);
         }
         sessions.set_async_delegation(async_delegation.clone());
         sessions.set_delegations(delegation::Delegations::open(profile.store_root()));
@@ -475,6 +475,12 @@ impl EngineCore {
         sessions.set_plugins(plugins.clone());
         let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
+        if let Some(bin_dir) = managed::ensure_cli_shim(data_dir) {
+            zeron_harness::set_zeron_cli_bin_dir(bin_dir);
+            sessions.set_cli_shim_ready(true);
+        } else {
+            sessions.set_cli_shim_ready(false);
+        }
         sessions.set_doc_host(doc_host.clone());
         let resume_schedule = resume_schedule::ResumeSchedule::open(data_dir);
         sessions.set_resume_schedule(resume_schedule.clone());
@@ -1788,6 +1794,14 @@ impl Engine {
             .core()
             .sessions
             .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
+        if let Err(err) = runtime
+            .core()
+            .sessions
+            .serve_mcp_endpoint(runtime.core().rpc_service())
+            .await
+        {
+            tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeron mcp`");
+        }
         update_trial::prove_and_commit(runtime.core(), &config);
         wake_update::start(runtime.core());
         let corruption_watch = watch_store_corruption(

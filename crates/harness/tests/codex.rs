@@ -127,6 +127,8 @@ fn request(prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -154,7 +156,7 @@ fn controls(
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -737,7 +739,7 @@ async fn approvals_round_trip_as_input_requests() {
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -2089,8 +2091,10 @@ async fn collect_until_done(
 
 #[tokio::test]
 async fn thread_tools_ride_codex_config_overrides_on_a_normal_run() {
-    let (mut with_tools, _steer, token) = controls("Yes");
-    with_tools.tool_server = Some(zeron_harness::ToolServer {
+    let (with_tools, _steer, token) = controls("Yes");
+    let mut req = request("scenario:mcp");
+    req.mcp = Some(zeron_proto::McpServer {
+        name: "zeron".into(),
         command: "/opt/zeron/zeron".into(),
         args: vec![
             "mcp".into(),
@@ -2099,13 +2103,13 @@ async fn thread_tools_ride_codex_config_overrides_on_a_normal_run() {
             "--port".into(),
             "27654".into(),
         ],
-        env: vec![("ZERON_RUN_SECRET".into(), "s3cret".into())],
-        guidance: None,
+        env: [("ZERON_RUN_SECRET".to_owned(), "s3cret".to_owned())].into(),
+        http: None,
     });
     // The fixture fails the turn unless thread/start carries the zeron
     // server overrides and leaves the user's own server enabled.
     let stream = harness()
-        .run(request("scenario:mcp"), with_tools)
+        .run(req, with_tools)
         .await
         .unwrap();
     let events = collect_until_done(stream).await;
@@ -2663,14 +2667,14 @@ async fn idle_voice_runtime_has_no_initial_turn_and_preserves_mcp() {
         .with_graces(Duration::from_millis(10), Duration::from_millis(100));
     let mut req = request("must never be submitted");
     req.cwd = dir.path().display().to_string();
-    let (mut controls, steer, token) = controls("Yes");
-    let (voice, bridge, _events) = zeron_harness::codex::realtime::channel();
-    controls.tool_server = Some(zeron_harness::ToolServer {
+    req.mcp = Some(zeron_proto::McpServer {
+        name: "zeron".into(),
         command: "zeron".into(),
         args: vec!["mcp".into()],
-        env: Vec::new(),
-        guidance: None,
+        ..Default::default()
     });
+    let (mut controls, steer, token) = controls("Yes");
+    let (voice, bridge, _events) = zeron_harness::codex::realtime::channel();
     controls.realtime = Some(bridge);
     let mut stream = driver.start_idle(req, controls).await.unwrap();
     assert!(matches!(
@@ -2730,8 +2734,8 @@ async fn a_side_chats_only_thread_starts_without_agent_tools() {
         let dir = tempfile::tempdir().unwrap();
         let mut req = request("delegate this");
         req.cwd = dir.path().display().to_string();
-        let (mut controls, _steer, token) = controls("Yes");
-        controls.tool_server = Some(zeron_harness::ToolServer {
+        req.mcp = Some(zeron_proto::McpServer {
+            name: "zeron".into(),
             command: "zeron".into(),
             args: vec!["mcp".into()],
             env: side_chats_only
@@ -2743,8 +2747,9 @@ async fn a_side_chats_only_thread_starts_without_agent_tools() {
                 })
                 .into_iter()
                 .collect(),
-            guidance: None,
+            http: None,
         });
+        let (controls, _steer, token) = controls("Yes");
         let mut stream = driver.run(req, controls).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while let Some(event) = stream.next().await {
@@ -2947,14 +2952,14 @@ async fn external_voice_keeps_canonical_events_without_any_local_helper() {
     let driver = CodexHarness::new().with_executable(binary);
     let mut req = request("");
     req.cwd = dir.path().display().to_string();
-    let (mut controls, _steer, token) = controls("Yes");
-    let (voice, bridge, mut events) = channel();
-    controls.tool_server = Some(zeron_harness::ToolServer {
+    req.mcp = Some(zeron_proto::McpServer {
+        name: "zeron".into(),
         command: "zeron".into(),
         args: vec!["mcp".into()],
-        env: Vec::new(),
-        guidance: None,
+        ..Default::default()
     });
+    let (mut controls, _steer, token) = controls("Yes");
+    let (voice, bridge, mut events) = channel();
     controls.realtime = Some(bridge);
     let mut stream = driver.start_idle(req, controls).await.unwrap();
     assert!(matches!(

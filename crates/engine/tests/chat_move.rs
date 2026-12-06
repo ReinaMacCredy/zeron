@@ -60,12 +60,8 @@ impl Harness for Recorder {
             .lock()
             .unwrap()
             .push((request.cwd.clone(), request.prompt.clone()));
-        let secret = controls.tool_server.as_ref().and_then(|server| {
-            server
-                .env
-                .iter()
-                .find(|(name, _)| name == zeron_rpc::COMPUTER_RUN_SECRET_ENV)
-                .map(|(_, value)| value.clone())
+        let secret = request.mcp.as_ref().and_then(|server| {
+            server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
         });
         self.secrets.lock().unwrap().extend(secret);
         let gate = self.gate.lock().unwrap().take();
@@ -124,7 +120,7 @@ fn engine(dir: &Path, device: &str, rooms: &str, registry_url: &str) -> Engine {
     }));
     let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
         .expect("engine assembles");
-    core.sessions.set_tool_server_port(1);
+    core.sessions.set_ipc_port(1);
     core.workspace.connect_registry_url(registry_url);
     let mut links =
         LinkCacheConfig::new(rooms.to_string(), Arc::new(StaticToken("test-user".into())));
@@ -219,6 +215,8 @@ fn run(message_id: &str, prompt: &str, cwd: &str) -> SessionCommandPayload {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         },
         message_id: message_id.into(),
     }

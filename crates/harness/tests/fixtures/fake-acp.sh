@@ -356,7 +356,7 @@ case "$promptline" in
   # computer permission in the recorded shape selects allow_once, anything
   # else is asked through the input bridge (the test answers No).
   ctx=0
-  has "$promptline" '"prompt":[{"text":"<zeron_host_context>\n## Zeron computer use' && ctx=1
+  has "$promptline" '"prompt":[{"text":"<zeron_cli>\n## Zeron computer use' && ctx=1
   outcome="ctx=$ctx"
   for req in '61 mcp__zeron__computer_click' '62 mcp__zeron__list_threads'; do
     set -- $req

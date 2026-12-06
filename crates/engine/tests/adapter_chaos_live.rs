@@ -137,6 +137,8 @@ impl Suite {
             computer_control: false,
             disabled_tools: Vec::new(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         }
     }
 
@@ -1222,6 +1224,8 @@ fn restart_request(name: &str, cwd: &str, prompt: &str) -> RunRequest {
         computer_control: false,
         disabled_tools: Vec::new(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 

@@ -203,6 +203,8 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
         output_lines: None,
         review: None,
         chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
     };
     let mut w = worker(390.0);
     w.input = TranscriptInput {
@@ -912,6 +914,8 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         output_lines: None,
         review: None,
         chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
     };
     let spawn = |status: SubagentStatus| spawn_with(status, None);
     let frame_with = |part: MessagePart, harness: Option<zeron_proto::HarnessId>| {
@@ -1030,6 +1034,8 @@ fn computer_part(id: &str, tool: &str, input: Option<serde_json::Value>, is_erro
         output_truncated: false,
         preview_paths: Vec::new(),
         review: None,
+        privacy_suppressed: false,
+        execution_key: None,
     }
 }
 
@@ -2322,6 +2328,8 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         output_truncated: false,
         preview_paths: Vec::new(),
         review: None,
+        privacy_suppressed: false,
+        execution_key: None,
     };
     view.set_viewport(390.0, 1.0);
     view.set_input(TranscriptInput {
@@ -2403,6 +2411,8 @@ fn mentions_chip_card_and_fold_once_the_reply_settles() {
         output_lines: None,
         review: None,
         chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
     };
     let thread = tool("k1", zeron_proto::ToolCall::Mcp { server: "zeron".into(), tool: "create_thread".into(), input: Some(serde_json::json!({ "title": "Audit the goal card video" })) }, "mt-1");
     let other = tool("k0", zeron_proto::ToolCall::Mcp { server: "zeron".into(), tool: "create_thread".into(), input: Some(serde_json::json!({ "title": "Write the notes" })) }, "mt-0");

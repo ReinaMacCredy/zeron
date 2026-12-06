@@ -46,6 +46,8 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
         }
         EngineCommand::Mcp { chat, port } => crate::run_mcp(chat, port),
         EngineCommand::Hook { chat, port } => crate::run_hook(chat, port),
+        EngineCommand::McpPool(args) => zeron_mcp::cli::run_mcp_command(&args),
+        EngineCommand::Tool(args) => zeron_mcp::cli::run_tool_command(&args),
         EngineCommand::McpServers(command) => {
             let runtime = tokio::runtime::Runtime::new()?;
             let config = engine_config_from_env();

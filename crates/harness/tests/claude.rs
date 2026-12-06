@@ -61,6 +61,8 @@ fn request(prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -88,7 +90,7 @@ fn controls(
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -111,8 +113,10 @@ async fn run_to_end(
 
 #[tokio::test]
 async fn thread_tools_ride_an_additive_mcp_config_on_a_normal_run() {
-    let (mut with_tools, _steer, _token) = controls("A");
-    with_tools.tool_server = Some(zeron_harness::ToolServer {
+    let (with_tools, _steer, _token) = controls("A");
+    let mut req = request("scenario:mcp");
+    req.mcp = Some(zeron_proto::McpServer {
+        name: "zeron".into(),
         command: "/opt/zeron/zeron".into(),
         args: vec![
             "mcp".into(),
@@ -121,12 +125,12 @@ async fn thread_tools_ride_an_additive_mcp_config_on_a_normal_run() {
             "--port".into(),
             "27654".into(),
         ],
-        env: vec![("ZERON_RUN_SECRET".into(), "s3cret".into())],
-        guidance: None,
+        env: [("ZERON_RUN_SECRET".to_owned(), "s3cret".to_owned())].into(),
+        http: None,
     });
     // The fixture exits 1 (no result frame) unless --mcp-config names the
     // zeron server with the chat and no --strict-mcp-config is present.
-    let events = run_to_end(&harness(), request("scenario:mcp"), with_tools).await;
+    let events = run_to_end(&harness(), req, with_tools).await;
     assert!(
         events.iter().any(|e| matches!(
             e,
@@ -168,14 +172,15 @@ async fn computer_guidance_rides_the_appended_system_prompt_only_on_a_computer_r
         })
     };
     let run = |scenario: &'static str, guidance: Option<&'static str>| async move {
-        let (mut controls, _steer, _token) = controls("A");
-        controls.tool_server = Some(zeron_harness::ToolServer {
+        let (controls, _steer, _token) = controls("A");
+        let mut req = request(scenario);
+        req.mcp = Some(zeron_proto::McpServer {
+            name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
-            env: Vec::new(),
-            guidance: guidance.map(str::to_owned),
+            ..Default::default()
         });
-        let mut req = request(scenario);
+        req.system_instructions = guidance.map(str::to_owned);
         req.computer_control = guidance.is_some();
         run_to_end(&harness(), req, controls).await
     };
@@ -328,8 +333,10 @@ async fn happy_path_normalizes_events_and_tags_subagents() {
 async fn a_side_chats_only_run_launches_without_subagent_tools() {
     let mut tools = Vec::new();
     for side_chats_only in [false, true] {
-        let (mut controls, _steer, _token) = controls("A");
-        controls.tool_server = Some(zeron_harness::ToolServer {
+        let (controls, _steer, _token) = controls("A");
+        let mut req = request("scenario:native-subagents");
+        req.mcp = Some(zeron_proto::McpServer {
+            name: "zeron".into(),
             command: "zeron".into(),
             args: vec!["mcp".into()],
             env: side_chats_only
@@ -341,12 +348,8 @@ async fn a_side_chats_only_run_launches_without_subagent_tools() {
                 })
                 .into_iter()
                 .collect(),
-            guidance: None,
+            http: None,
         });
-        let mut req = request("scenario:native-subagents");
-        if side_chats_only {
-            req.disabled_tools = vec!["Agent".into(), "Task".into(), "Workflow".into()];
-        }
         let events = run_to_end(&harness(), req, controls).await;
         tools.push(
             events
@@ -497,7 +500,7 @@ async fn ask_user_question_round_trips_through_the_control_channel() {
         }),
         steering: steer_rx,
         interrupt: token.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -546,7 +549,7 @@ async fn questions_closed_unanswered_deny_the_tool() {
         }),
         steering: steer_rx,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -784,15 +787,12 @@ async fn error_codes_map_to_readable_messages() {
             _ => None,
         })
         .collect();
-    assert!(
-        errors.contains(&"Claude usage limit reached — try again after the limit resets."),
-        "assistant error code not mapped: {errors:?}"
-    );
-    assert!(
-        errors.contains(
-            &"Claude 5-hour limit reached — the turn was blocked. Try again after it resets."
-        ),
-        "rejected rate_limit_event not mapped: {errors:?}"
+    // The assistant's error code shows the limit; the rejected
+    // rate_limit_event after it is the same limit, so it is not shown again.
+    assert_eq!(
+        errors,
+        ["Claude usage limit reached — try again after the limit resets."],
+        "usage limit not shown exactly once: {errors:?}"
     );
 
     // Empty `errors` array on the result falls back to subtype wording.

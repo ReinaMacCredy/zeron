@@ -111,6 +111,12 @@ enum Command {
     /// or `zeron app record start|stop [--path <file.json>] --target <t>`.
     #[command(name = "app", alias = "ui", hide = true)]
     Ui(UiCommand),
+    /// Call Zeron's own agent tools statelessly (`list`, `schema`, `call`) from
+    /// an agent shell using `ZERON_RUN_FILE` (or `ZERON_MCP_URL` + token).
+    Tool {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Make, sign, check and list plugins (through the running Zeron).
     Plugin {
         #[command(subcommand)]
@@ -321,6 +327,26 @@ pub enum McpCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// List connected external MCP servers from an agent run (fast stateless CLI).
+    Servers {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// List or search tools on connected external MCP servers (fast stateless CLI).
+    Tools {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Print the full inputSchema for one external MCP tool (fast stateless CLI).
+    Schema {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Call one external MCP tool via the engine pool (fast stateless CLI).
+    Call {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 /// `zeron mcp add`'s arguments: exactly one of a preset's id, `--url` or
@@ -438,6 +464,10 @@ pub enum EngineCommand {
     Hook { chat: String, port: Option<u16> },
     /// `zeron mcp <subcommand>`: the MCP servers Zeron gives agents.
     McpServers(McpCommand),
+    /// `zeron mcp servers|tools|schema|call`: stateless agent pool CLI.
+    McpPool(Vec<String>),
+    /// `zeron tool list|schema|call`: stateless Zeron tool CLI.
+    Tool(Vec<String>),
     Plugin(PluginCommand),
     Template(TemplateCommand),
     DiscoverModels(String),
@@ -537,6 +567,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
                     Command::Mcp { .. }
                         | Command::Hook { .. }
                         | Command::Ui(_)
+                        | Command::Tool { .. }
                         | Command::Plugin { .. }
                         | Command::Template { .. }
                         | Command::DiscoverModels { .. }
@@ -561,6 +592,26 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Status) => engine(EngineCommand::Status),
         Some(Command::Sync) => engine(EngineCommand::Sync),
         Some(Command::Quiesce) => engine(EngineCommand::Quiesce),
+        Some(Command::Mcp { command: Some(McpCommand::Servers { args }), .. }) => {
+            let mut full = vec!["servers".to_owned()];
+            full.extend(args);
+            engine(EngineCommand::McpPool(full))
+        }
+        Some(Command::Mcp { command: Some(McpCommand::Tools { args }), .. }) => {
+            let mut full = vec!["tools".to_owned()];
+            full.extend(args);
+            engine(EngineCommand::McpPool(full))
+        }
+        Some(Command::Mcp { command: Some(McpCommand::Schema { args }), .. }) => {
+            let mut full = vec!["schema".to_owned()];
+            full.extend(args);
+            engine(EngineCommand::McpPool(full))
+        }
+        Some(Command::Mcp { command: Some(McpCommand::Call { args }), .. }) => {
+            let mut full = vec!["call".to_owned()];
+            full.extend(args);
+            engine(EngineCommand::McpPool(full))
+        }
         Some(Command::Mcp { command: Some(command), .. }) => engine(EngineCommand::McpServers(command)),
         Some(Command::Mcp { chat: Some(chat), port, command: None }) => {
             engine(EngineCommand::Mcp { chat, port })
@@ -571,6 +622,7 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
         Some(Command::Hook { chat, port }) => engine(EngineCommand::Hook { chat, port }),
         Some(Command::Ui(command)) => Launch::Ui(command),
         Some(Command::Triage { dry_run }) => Launch::Triage { dry_run },
+        Some(Command::Tool { args }) => engine(EngineCommand::Tool(args)),
         Some(Command::DiscoverModels { harness }) => engine(EngineCommand::DiscoverModels(harness)),
         Some(Command::Plugin { command }) => engine(EngineCommand::Plugin(command)),
         Some(Command::Template { command }) => engine(EngineCommand::Template(command)),
@@ -610,6 +662,7 @@ impl Command {
             | Self::Quiesce
             | Self::Mcp { .. }
             | Self::Hook { .. }
+            | Self::Tool { .. }
             | Self::Plugin { .. }
             | Self::Template { .. }
             | Self::DiscoverModels { .. } => true,

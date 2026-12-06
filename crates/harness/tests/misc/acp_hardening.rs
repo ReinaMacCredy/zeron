@@ -56,6 +56,8 @@ fn request(mode: &str) -> RunRequest {
         computer_control: false,
         disabled_tools: vec![],
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -117,7 +119,7 @@ async fn start(harness: &AcpHarness, req: RunRequest) -> Run {
         steering: steer_rx,
         interrupt: interrupt.clone(),
         turn: turn.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
     };
     let stream = harness.run(req, controls).await.expect("run starts");

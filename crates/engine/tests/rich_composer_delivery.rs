@@ -172,6 +172,8 @@ fn request(prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 fn rich_text(label: &str) -> (String, String) {

@@ -16,6 +16,9 @@
 use zeron_cli::{Engines, Launch};
 
 fn main() -> anyhow::Result<()> {
+    if let Some(result) = zeron_mcp::cli::try_fast_path() {
+        return result;
+    }
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--noop-browser") => Ok(()),

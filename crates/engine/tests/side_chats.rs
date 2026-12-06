@@ -186,7 +186,7 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
     );
     client.call(methods::FORK_SIDE_CHAT, params).await.unwrap();
     assert_eq!(target.doc().read_entries().unwrap().len(), 3);
-    core.sessions.set_tool_server_port(27699);
+    core.sessions.set_ipc_port(27699);
     core.sessions
         .set_ipc_token_file(std::path::PathBuf::from("/data/ipc-token"));
     core.sessions
@@ -216,6 +216,8 @@ async fn fork_is_frozen_durable_idempotent_and_has_an_independent_provider_sessi
                 disabled_tools: Vec::new(),
                 env: Default::default(),
                 extra_mcp: Vec::new(),
+                system_instructions: None,
+                disable_native_subagents: false,
             },
             Some("side-user".into()),
         )
@@ -533,6 +535,8 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
         output_lines: None,
         review: None,
         chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
     };
     core.doc_host
         .open("main")
@@ -677,6 +681,8 @@ async fn side_turn(
                 disabled_tools: Vec::new(),
                 env: Default::default(),
                 extra_mcp: Vec::new(),
+                system_instructions: None,
+                disable_native_subagents: false,
             },
             Some(message_id.into()),
         )
@@ -895,6 +901,8 @@ async fn warm_side_chat_sends_owed_fork_history_once() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let settle = |count: usize| {
         let seen = seen.clone();
@@ -1090,6 +1098,8 @@ async fn orphaned_history_steer_still_owes_the_history() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     core.sessions
         .dispatch(
@@ -1164,7 +1174,7 @@ async fn native_subagents_off_reaches_side_chats_and_claimed_chats_too() {
     let core =
         EngineCore::assemble(dir.path(), registry.clone(), HarnessId::ClaudeCode, None).unwrap();
     // A served IPC port: runs carry Zeron's own MCP server.
-    core.sessions.set_tool_server_port(27699);
+    core.sessions.set_ipc_port(27699);
     registry
         .set_native_subagents(HarnessId::ClaudeCode, false)
         .unwrap();
@@ -1220,6 +1230,8 @@ async fn native_subagents_off_reaches_side_chats_and_claimed_chats_too() {
                     disabled_tools: Vec::new(),
                     env: Default::default(),
                     extra_mcp: Vec::new(),
+                    system_instructions: None,
+                    disable_native_subagents: false,
                 },
                 Some(format!("{chat}-u1")),
             )

@@ -57,6 +57,8 @@ fn request(cwd: &Path) -> RunRequest {
         .into_iter()
         .collect(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -72,7 +74,7 @@ fn controls() -> RunControls {
         }),
         steering,
         interrupt: CancellationToken::new(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     }

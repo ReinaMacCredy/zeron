@@ -200,6 +200,8 @@ fn request(prompt: &str) -> RunRequest {
         forked_at: None,
         computer_control: false,
         disabled_tools: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 

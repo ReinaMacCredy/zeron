@@ -849,6 +849,8 @@ mod tests {
             role: zeron_doc::MessageRole::Assistant,
             parts: vec![zeron_doc::MessagePart::Tool {
                 chats: Vec::new(),
+                privacy_suppressed: false,
+                execution_key: None,
                 id: "p1".into(),
                 call: zeron_proto::ToolCall::Mcp {
                     server: "zeron".into(),

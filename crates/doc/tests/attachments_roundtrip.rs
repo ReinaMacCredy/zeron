@@ -29,6 +29,8 @@ fn run_request_attachments_survive_command_round_trip() {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     doc.queue_command(&SessionCommandEntry {
         id: "c1".into(),

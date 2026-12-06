@@ -84,7 +84,7 @@ use zeron_proto::{
 
 use crate::jsonrpc::{Incoming, RpcClient, transport_lost};
 use crate::process::{Child, Command, Stdio};
-use crate::{Harness, HarnessError, RunControls, ToolServer};
+use crate::{Harness, HarnessError, RunControls};
 use catalog::{
     REASONING_LEVELS, permissions, sandbox_mode, sandbox_policy_value, static_models, to_effort,
 };
@@ -147,11 +147,42 @@ fn agent_tools_off() -> [(String, Value); 3] {
     AGENT_TOOLS.map(|key| (key.to_owned(), Value::Bool(false)))
 }
 
+/// Dotted `thread/start` config overrides that add an injected MCP server
+/// to the user's `mcp_servers` table.
+fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
+    let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
+    // The engine serves Zeron's tools itself over Streamable HTTP, which
+    // Codex speaks: no server process. These overrides ride `thread/start`
+    // on the app-server's stdin, never the command line.
+    let transport = match &mcp.http {
+        Some(http) => vec![
+            (key("url"), http.url.clone().into()),
+            (key("http_headers"), json!(http.headers)),
+        ],
+        None => vec![
+            (key("command"), mcp.command.clone().into()),
+            (key("args"), json!(mcp.args)),
+            (key("env"), json!(mcp.env)),
+        ],
+    };
+    transport.into_iter().chain([
+        // Codex gives up on a tool call after 60 s by default, and a Zeron
+        // `wait_for_turn` (or a send that waits) may block for up to an hour
+        // while another chat works: past the longest wait, plus margin.
+        (key("tool_timeout_sec"), ZERON_TOOL_TIMEOUT_SECS.into()),
+        // A cold start (a fresh machine paging the binary in) can outlast
+        // the 10 s default before the server answers `initialize`.
+        (key("startup_timeout_sec"), 30.into()),
+    ])
+    .collect()
+}
+
 /// Dotted `thread/start` config overrides for extra MCP servers
-/// ([`RunRequest::extra_mcp`], plugins and managed servers). Unlike Zeron's own
-/// server they get no `default_tools_approval_mode` or custom timeout: their
-/// tools are approved (or refused) under the chat's access mode like any
-/// user-configured server.
+/// ([`RunRequest::extra_mcp`], plugins and opt-in direct servers). Unlike
+/// Zeron's own server they get no `default_tools_approval_mode` or custom
+/// `tool_timeout_sec` (their tools are approved or refused under the chat's
+/// access mode), but they do get a 30 s `startup_timeout_sec` so cold starts
+/// and upstream OAuth refreshes don't trip Codex's 10 s handshake default.
 fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, Value)> {
     extras
         .iter()
@@ -161,16 +192,22 @@ fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, 
                 Some(http) => vec![
                     (key("url"), http.url.clone().into()),
                     (key("http_headers"), json!(http.headers)),
+                    (key("startup_timeout_sec"), 30.into()),
                 ],
                 None => vec![
                     (key("command"), mcp.command.clone().into()),
                     (key("args"), json!(mcp.args)),
                     (key("env"), json!(mcp.env)),
+                    (key("startup_timeout_sec"), 30.into()),
                 ],
             }
         })
         .collect()
 }
+
+/// The longest a Zeron MCP tool may take: its longest wait (an hour) plus
+/// margin for the reply.
+const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 
 /// How long a run waits for Codex to say which MCP servers its plugins
 /// bring. A local marketplace answers in milliseconds; a remote one asks
@@ -868,6 +905,8 @@ impl Harness for CodexHarness {
             && live.plan == next.plan
             && live.code_mode == next.code_mode
             && live.zeron_mcp_only == next.zeron_mcp_only
+            && live.system_instructions == next.system_instructions
+            && live.disable_native_subagents == next.disable_native_subagents
     }
     /// `turn/start` carries model, effort and service tier, and each sticks
     /// for later turns — so a change applies from the next turn without a
@@ -1063,6 +1102,10 @@ impl CodexHarness {
                 HarnessError::Protocol("nothing to compact: no codex thread to resume".into())
             })?;
         request.sandbox = zeron_proto::SandboxLevel::DangerFullAccess;
+        request.mcp = None;
+        request.extra_mcp.clear();
+        request.system_instructions = None;
+        request.disable_native_subagents = false;
         let AppServer {
             child,
             client,
@@ -1458,7 +1501,6 @@ async fn send(tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>, ev: AgentEven
 
 fn thread_params(
     request: &RunRequest,
-    tool_server: Option<&ToolServer>,
     one_shot: Option<&str>,
     approval_policy: &str,
     service_tier: Option<&str>,
@@ -1495,53 +1537,57 @@ fn thread_params(
                 "features.memories": false
             }),
         );
-    } else if let Some(server) = tool_server {
-        // The thread tools as a config-layer MCP server: dotted keys
-        // merge over the user's own `mcp_servers` table instead of
-        // replacing it. Title-only runs never get it.
-        let overrides = p
-            .entry("config")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .expect("config overrides are an object");
-        overrides.insert(
-            "mcp_servers.zeron.command".into(),
-            Value::String(server.command.clone()),
-        );
-        overrides.insert("mcp_servers.zeron.args".into(), json!(server.args));
-        if !server.env.is_empty() {
-            overrides.insert(
-                "mcp_servers.zeron.env".into(),
-                Value::Object(server.env_map()),
-            );
+    } else {
+        if let Some(mcp) = &request.mcp {
+            let overrides = p
+                .entry("config")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("config overrides are an object");
+            overrides.extend(codex_mcp_overrides(mcp));
+            let drive_unprompted = run_access(request).is_full_access();
+            for tool in PREAPPROVED_ZERON_TOOLS
+                .into_iter()
+                .chain(drive_unprompted.then_some(UI_DRIVE_TOOL))
+            {
+                overrides.insert(
+                    format!("mcp_servers.{}.tools.{tool}.approval_mode", mcp.name),
+                    "approve".into(),
+                );
+            }
         }
-        // wait_threads blocks up to 30 min; Codex's own per-call ceiling
-        // would cut it short (`tool_timeout_sec` in the 0.154.0 schema).
-        overrides.insert("mcp_servers.zeron.tool_timeout_sec".into(), json!(1800));
-        // A cold start (a fresh machine paging the binary in) can outlast
-        // the 10 s default before the server answers `initialize`.
-        overrides.insert("mcp_servers.zeron.startup_timeout_sec".into(), json!(30));
-        let drive_unprompted = run_access(request).is_full_access();
-        for tool in PREAPPROVED_ZERON_TOOLS
-            .into_iter()
-            .chain(drive_unprompted.then_some(UI_DRIVE_TOOL))
+        // Delegation goes through Zeron chats only. The engine doesn't ask this
+        // of Codex yet: see `crate::switches_native_subagents`.
+        if request.disable_native_subagents
+            || request
+                .mcp
+                .as_ref()
+                .is_some_and(zeron_proto::McpServer::side_chats_only)
         {
-            overrides.insert(
-                format!("mcp_servers.zeron.tools.{tool}.approval_mode"),
-                "approve".into(),
-            );
-        }
-        if server.side_chats_only() {
-            overrides.extend(agent_tools_off());
+            p.entry("config")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("config overrides are an object")
+                .extend(agent_tools_off());
         }
         if request.computer_control {
             // One computer surface per run: Codex's bundled plugins would compete with Zeron's.
+            let overrides = p
+                .entry("config")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("config overrides are an object");
             for plugin in COMPETING_BUNDLED_PLUGINS {
                 overrides.insert(format!("plugins.{plugin}.enabled"), false.into());
             }
         }
-        if let Some(guidance) = &server.guidance {
-            p.insert("developerInstructions".into(), guidance.clone().into());
+        if let Some(instructions) = request
+            .system_instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            p.insert("developerInstructions".into(), instructions.into());
         }
     }
     if one_shot.is_none() && !request.extra_mcp.is_empty() {
@@ -1724,7 +1770,6 @@ async fn run_session(session: Session) {
         mut steering,
         interrupt,
         turn,
-        tool_server,
         ..
     } = controls;
     let request_input = Arc::new(request_input);
@@ -1737,7 +1782,6 @@ async fn run_session(session: Session) {
 
     let start_params = thread_params(
         &request,
-        tool_server.as_ref(),
         one_shot,
         approval_policy,
         start_tier.as_deref(),
@@ -1886,7 +1930,6 @@ async fn run_session(session: Session) {
                 .iter()
                 .chain(&request.extra_mcp)
                 .map(|server| server.name.as_str())
-                .chain(tool_server.as_ref().map(|_| "zeron"))
                 .collect();
             if let Some(servers) = config["config"]["mcp_servers"].as_object() {
                 let overrides = start_params
@@ -3991,6 +4034,8 @@ mod tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         }
     }
 
@@ -4185,16 +4230,21 @@ mod tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         }
     }
 
-    fn tool_server(guidance: Option<&str>) -> ToolServer {
-        ToolServer {
+    fn with_zeron(mut request: RunRequest, instructions: Option<&str>) -> RunRequest {
+        request.mcp = Some(zeron_proto::McpServer {
+            name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
-            env: Vec::new(),
-            guidance: guidance.map(str::to_owned),
-        }
+            env: Default::default(),
+            http: None,
+        });
+        request.system_instructions = instructions.map(str::to_owned);
+        request
     }
 
     #[test]
@@ -4208,24 +4258,23 @@ mod tests {
             http: None,
         }];
         let key = "mcp_servers.plugin-focus.command";
-        let alone = thread_params(&request, None, None, "never", None);
+        let alone = thread_params(&request, None, "never", None);
         assert_eq!(alone["config"][key], "/data/plugins/server");
-        let both = thread_params(&request, Some(&tool_server(None)), None, "never", None);
+        let both = thread_params(&with_zeron(request.clone(), None), None, "never", None);
         assert_eq!(both["config"][key], "/data/plugins/server");
         assert_eq!(
             both["config"]["mcp_servers.zeron.command"],
             "/opt/zeron/zeron"
         );
-        let one_shot = thread_params(&request, None, Some("title"), "never", None);
+        let one_shot = thread_params(&request, Some("title"), "never", None);
         assert!(one_shot["config"].get(key).is_none());
     }
 
     #[test]
     fn a_computer_run_carries_guidance_and_suppresses_the_bundled_plugin() {
-        let server = tool_server(Some("## Zeron computer use"));
+        let guided = || with_zeron(computer_request(true), Some("## Zeron computer use"));
         let on = thread_params(
-            &computer_request(true),
-            Some(&server),
+            &guided(),
             None,
             "untrusted",
             None,
@@ -4246,8 +4295,7 @@ mod tests {
         assert_eq!(fork["config"], on["config"]);
 
         let off = thread_params(
-            &computer_request(false),
-            Some(&tool_server(None)),
+            &with_zeron(computer_request(false), None),
             None,
             "untrusted",
             None,
@@ -4259,12 +4307,11 @@ mod tests {
         }
         let mut full_request = computer_request(false);
         full_request.access = zeron_proto::AccessMode::FullAccess;
-        let full = thread_params(&full_request, Some(&tool_server(None)), None, "never", None);
+        let full = thread_params(&with_zeron(full_request, None), None, "never", None);
         let mut auto_request = computer_request(false);
         auto_request.access = zeron_proto::AccessMode::AutoAcceptEdits;
         let auto = thread_params(
-            &auto_request,
-            Some(&tool_server(None)),
+            &with_zeron(auto_request, None),
             None,
             "untrusted",
             None,
@@ -4289,7 +4336,7 @@ mod tests {
         assert!(fork.get("developerInstructions").is_none());
         assert_eq!(fork["config"], off["config"]);
 
-        let bare = thread_params(&computer_request(false), None, None, "never", None);
+        let bare = thread_params(&computer_request(false), None, "never", None);
         assert!(bare.get("config").is_none() && bare.get("developerInstructions").is_none());
         assert_eq!(
             fork_params(&bare, "th", "t").keys().collect::<Vec<_>>(),
@@ -4297,8 +4344,7 @@ mod tests {
         );
 
         let title = thread_params(
-            &computer_request(true),
-            Some(&server),
+            &guided(),
             Some(crate::TITLE_INSTRUCTIONS),
             "never",
             None,
@@ -4316,7 +4362,7 @@ mod tests {
         let mut request = computer_request(false);
         for access in AccessMode::ALL {
             request.access = access;
-            let params = thread_params(&request, None, None, permissions(access, false).0, None);
+            let params = thread_params(&request, None, permissions(access, false).0, None);
             assert_eq!(params["approvalsReviewer"], "user");
         }
         let allowed = |access| {
@@ -4499,12 +4545,12 @@ mod mcp_injection_tests {
                 .any(|k| k.ends_with("default_tools_approval_mode")),
             "a plugin's tools are never pre-approved"
         );
-        assert_eq!(overrides.len(), 3);
+        assert_eq!(overrides["mcp_servers.plugin-focus.startup_timeout_sec"], 30);
+        assert_eq!(overrides.len(), 4);
     }
 
     #[test]
-    fn codex_extra_mcp_overrides_emit_http_url_and_headers_without_auto_approve_or_custom_timeout()
-    {
+    fn codex_extra_mcp_overrides_emit_http_url_headers_and_startup_timeout_without_auto_approve() {
         let http_extra = zeron_proto::McpServer {
             name: "linear".into(),
             command: "/opt/zeron/zeron".into(),
@@ -4526,11 +4572,11 @@ mod mcp_injection_tests {
             overrides["mcp_servers.linear.http_headers"],
             json!({ "Authorization": "Bearer run-token" })
         );
+        assert_eq!(overrides["mcp_servers.linear.startup_timeout_sec"], 30);
         assert!(!overrides.contains_key("mcp_servers.linear.command"));
         assert!(!overrides.contains_key("mcp_servers.linear.default_tools_approval_mode"));
         assert!(!overrides.contains_key("mcp_servers.linear.tool_timeout_sec"));
-        assert!(!overrides.contains_key("mcp_servers.linear.startup_timeout_sec"));
-        assert_eq!(overrides.len(), 2);
+        assert_eq!(overrides.len(), 3);
     }
 }
 

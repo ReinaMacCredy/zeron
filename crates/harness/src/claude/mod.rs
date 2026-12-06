@@ -91,7 +91,7 @@ use wire::{
 };
 
 /// Appended to a chat's system prompt (where Zeron's server offers
-/// `wait_on_background`: [`crate::ToolServer::waits_on_background`]): the text Sonnet and Opus were live-probed acting
+/// `wait_on_background`: [`zeron_proto::McpServer::waits_on_background`]): the text Sonnet and Opus were live-probed acting
 /// on. The CLI starts a turn of its own when a background task ends, so a
 /// turn that ends on one isn't the agent's last.
 const WAIT_ON_BACKGROUND_NOTE: &str = "\
@@ -235,11 +235,12 @@ fn carries_secret(server: &zeron_proto::McpServer) -> bool {
 
 /// The `--mcp-config` JSON for Zeron's own server plus the extra servers
 /// ([`RunRequest::extra_mcp`]: plugins' and managed ones), or `None` when
-/// there are none. Zeron's own server wins a name clash.
-fn mcp_servers_config_arg(
+/// there are none, and whether it carries a credential. Zeron's own server
+/// wins a name clash.
+fn mcp_servers_config(
     mcp: Option<&zeron_proto::McpServer>,
     extras: &[zeron_proto::McpServer],
-) -> Option<String> {
+) -> Option<(String, bool)> {
     if mcp.is_none() && extras.is_empty() {
         return None;
     }
@@ -247,7 +248,16 @@ fn mcp_servers_config_arg(
     for server in extras.iter().chain(mcp) {
         servers.insert(server.name.clone(), mcp_server_entry(server));
     }
-    Some(serde_json::json!({ "mcpServers": servers }).to_string())
+    let secret = extras.iter().chain(mcp).any(carries_secret);
+    Some((serde_json::json!({ "mcpServers": servers }).to_string(), secret))
+}
+
+#[cfg(test)]
+fn mcp_servers_config_arg(
+    mcp: Option<&zeron_proto::McpServer>,
+    extras: &[zeron_proto::McpServer],
+) -> Option<String> {
+    mcp_servers_config(mcp, extras).map(|(config, _)| config)
 }
 
 /// `config` in an owner-only file of its own (`0600`, in a `0700` directory
@@ -266,6 +276,67 @@ fn private_mcp_config(config: &str) -> std::io::Result<(crate::scratch::ScratchD
     let mut file = options.open(&path)?;
     file.write_all(config.as_bytes())?;
     Ok((dir, path))
+}
+
+/// What [`mcp_config_args`] decided.
+struct McpConfigArgs {
+    /// `--mcp-config <path or JSON>`, or nothing.
+    args: Vec<std::ffi::OsString>,
+    /// The private file's directory, kept until the run ends.
+    dir: Option<crate::scratch::ScratchDir>,
+    /// Zeron's own server was configured but left out (see below).
+    zeron_left_out: bool,
+}
+
+/// The `--mcp-config` arguments for Zeron's own server and the plugins'
+/// native ones. A config carrying a credential (a run's MCP token) goes in
+/// an owner-only file made by `write`, never inline: the command line is
+/// visible to every local user in `ps`. Should that file not be made, the
+/// run fails closed: the servers carrying a credential are left out (with a
+/// warning) and the chat goes on without their tools.
+fn mcp_config_args(
+    mcp: Option<&zeron_proto::McpServer>,
+    extras: &[zeron_proto::McpServer],
+    write: impl FnOnce(&str) -> std::io::Result<(crate::scratch::ScratchDir, PathBuf)>,
+) -> McpConfigArgs {
+    let mut out = McpConfigArgs {
+        args: Vec::new(),
+        dir: None,
+        zeron_left_out: false,
+    };
+    let Some((config, secret)) = mcp_servers_config(mcp, extras) else {
+        return out;
+    };
+    if !secret {
+        out.args = vec!["--mcp-config".into(), config.into()];
+        return out;
+    }
+    match write(&config) {
+        Ok((dir, path)) => {
+            out.args = vec!["--mcp-config".into(), path.into()];
+            out.dir = Some(dir);
+        }
+        Err(err) => {
+            let mcp_kept = mcp.filter(|server| !carries_secret(server));
+            let extras_kept: Vec<_> = extras
+                .iter()
+                .filter(|server| !carries_secret(server))
+                .cloned()
+                .collect();
+            out.zeron_left_out = mcp.is_some() && mcp_kept.is_none();
+            tracing::warn!(
+                target: "zeron_harness::claude",
+                error = %err,
+                left_out = extras.len() - extras_kept.len() + usize::from(out.zeron_left_out),
+                "no private MCP config file: starting without the MCP servers that carry a token"
+            );
+            if let Some((config, secret)) = mcp_servers_config(mcp_kept, &extras_kept) {
+                debug_assert!(!secret);
+                out.args = vec!["--mcp-config".into(), config.into()];
+            }
+        }
+    }
+    out
 }
 
 /// The `--model` value: the 1M context window is selected via a model-id
@@ -613,9 +684,30 @@ impl ClaudeHarness {
             args.push("--settings".into());
             args.push(Value::Object(settings).to_string());
         }
-        if !request.disabled_tools.is_empty() {
+        let mut disallowed = request.disabled_tools.clone();
+        // Delegation goes through Zeron chats only. A bare tool name
+        // "removes the matching tools from Claude's context"
+        // (https://code.claude.com/docs/en/cli-reference), so the model
+        // never calls them: a call refused at run time would stay
+        // running (#893). The model calls the spawn tool `Agent`, the
+        // init frame lists it as `Task`, and `Workflow` runs agents of
+        // its own; with the rule, the init frame lists neither `Task`
+        // nor `Workflow` (live-verified 2.1.310).
+        if request.disable_native_subagents
+            || request
+                .mcp
+                .as_ref()
+                .is_some_and(zeron_proto::McpServer::side_chats_only)
+        {
+            for tool in ["Agent", "Task", "Workflow"] {
+                if !disallowed.iter().any(|t| t == tool) {
+                    disallowed.push(tool.to_owned());
+                }
+            }
+        }
+        if !disallowed.is_empty() {
             args.push("--disallowedTools".into());
-            args.push(request.disabled_tools.join(","));
+            args.push(disallowed.join(","));
         }
         args
     }
@@ -630,7 +722,6 @@ impl ClaudeHarness {
             overrides: self.launch.clone(),
             hook: None,
             one_shot: None,
-            tool_server: None,
             prompt_suggestions: false,
             code_mode_headless: false,
         }
@@ -953,6 +1044,8 @@ impl Harness for ClaudeHarness {
     fn same_runtime(&self, live: &RunRequest, next: &RunRequest) -> bool {
         self.reconfigures_in_place(live, next)
             && Self::launch_args(live, None, false) == Self::launch_args(next, None, false)
+            && live.system_instructions == next.system_instructions
+            && live.disable_native_subagents == next.disable_native_subagents
     }
     /// Model, context window, effort, fast mode, thinking, ultracode and
     /// plan mode all change on the live process (`set_model`,
@@ -1144,12 +1237,10 @@ impl ClaudeHarness {
         let exe = self.resolve_executable()?;
         let mut launcher = self.launcher(&exe);
         launcher.hook = controls
-            .tool_server
-            .as_ref()
-            .filter(|_| one_shot.is_none())
-            .and_then(|server| server.hook_command());
+            .hook_command
+            .clone()
+            .filter(|_| one_shot.is_none());
         launcher.one_shot = one_shot;
-        launcher.tool_server = controls.tool_server.clone();
         launcher.prompt_suggestions = one_shot.is_none() && controls.turn.prompt_suggestions() && {
             let exe = exe.clone();
             tokio::task::spawn_blocking(move || suggests_prompts(&exe))
@@ -1280,7 +1371,6 @@ struct Launcher {
     overrides: crate::LaunchOverrides,
     hook: Option<String>,
     one_shot: Option<&'static str>,
-    tool_server: Option<crate::ToolServer>,
     prompt_suggestions: bool,
     code_mode_headless: bool,
 }
@@ -1400,70 +1490,56 @@ impl Launcher {
             if !managed_mcp_config() {
                 cmd.arg("--strict-mcp-config");
             }
-        } else if let Some(server) = &self.tool_server {
-            // Additive on purpose: `--strict-mcp-config` here would drop the
-            // user's own MCP servers. The CLI kills any MCP call after
-            // MCP_TOOL_TIMEOUT (default 5 min, cap 30 min; read from 2.1.274);
-            // wait_threads blocks up to 30 min, so raise it to the cap.
-            cmd.args(["--mcp-config", &server.mcp_config_json("zeron")]);
-            cmd.env("MCP_TOOL_TIMEOUT", "1800000");
-            // When to say it waits on background work (the Zeron tool
-            // `wait_on_background`), where that tool is offered. Its own
-            // description and the server's instructions say so too, but
-            // neither reaches the model before it decides to end a turn:
-            // live-probed on 2.1.319, Sonnet never called it with those
-            // alone, and Sonnet and Opus both did with this note.
-            let wait_note = server.waits_on_background().then_some(WAIT_ON_BACKGROUND_NOTE);
-            let appended: Vec<&str> = [server.guidance.as_deref(), wait_note]
-                .into_iter()
-                .flatten()
-                .collect();
-            if !appended.is_empty() {
-                cmd.args(["--append-system-prompt", &appended.join("\n\n")]);
+        } else {
+            // Zeron's own server (and the plugins' native ones) ride beside
+            // the user's configured servers (no `--strict-mcp-config`): the
+            // CLI merges an inline JSON config with settings-sourced ones.
+            // A config with a run's MCP token goes in an owner-only file:
+            // inline JSON would sit on the command line.
+            let config =
+                mcp_config_args(request.mcp.as_ref(), &request.extra_mcp, private_mcp_config);
+            cmd.args(&config.args);
+            mcp_config = config.dir;
+            if request.mcp.is_some() && !config.zeron_left_out {
+                // The CLI cuts MCP calls at 5 min by default; 30 min is its cap (2.1.274).
+                cmd.env("MCP_TOOL_TIMEOUT", "1800000");
             }
-        }
-        if self.one_shot.is_none() && request.zeron_mcp_only {
             // Only Zeron's MCP servers: the CLI loads those from
             // `--mcp-config` alone, its user's and project's servers, its
             // plugins' and claude.ai's connectors left out (its skills and
             // slash commands stay: live-checked on 2.1.325). An admin's
             // managed MCP config refuses the flag, so then only the
             // connectors go, which the environment switch also covers.
-            if !managed_mcp_config() {
-                cmd.arg("--strict-mcp-config");
-            }
-            cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
-        }
-        if self.one_shot.is_none()
-            && let Some(config) = mcp_servers_config_arg(None, &request.extra_mcp)
-        {
-            // A repeated flag adds to the first: the CLI loads every config (live-verified 2.1.318).
-            if !request.extra_mcp.iter().any(carries_secret) {
-                cmd.args(["--mcp-config", &config]);
-            } else {
-                match private_mcp_config(&config) {
-                    Ok((dir, path)) => {
-                        cmd.arg("--mcp-config").arg(path);
-                        mcp_config = Some(dir);
+            if request.zeron_mcp_only {
+                if !managed_mcp_config() {
+                    // `--strict-mcp-config` expects an explicit `--mcp-config`;
+                    // in CLI-first mode (`mcp: None`, `extra_mcp: []`) pass an
+                    // empty server table just like a one-shot.
+                    if config.args.is_empty() {
+                        cmd.args(["--mcp-config", "{\"mcpServers\":{}}"]);
                     }
-                    Err(err) => {
-                        let kept: Vec<_> = request
-                            .extra_mcp
-                            .iter()
-                            .filter(|server| !carries_secret(server))
-                            .cloned()
-                            .collect();
-                        tracing::warn!(
-                            target: "zeron_harness::claude",
-                            error = %err,
-                            left_out = request.extra_mcp.len() - kept.len(),
-                            "no private MCP config file: starting without the MCP servers that carry a token"
-                        );
-                        if let Some(config) = mcp_servers_config_arg(None, &kept) {
-                            cmd.args(["--mcp-config", &config]);
-                        }
-                    }
+                    cmd.arg("--strict-mcp-config");
                 }
+                cmd.env("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+            }
+            // Host-stamped developer/CLI instructions (including background-wait
+            // and side-chats-only guidance when enabled). Falls back to the
+            // legacy `WAIT_ON_BACKGROUND_NOTE` when only `request.mcp` carries
+            // `waits_on_background` (legacy MCP mode / unit tests).
+            if let Some(instr) = request
+                .system_instructions
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                cmd.args(["--append-system-prompt", instr]);
+            } else if !config.zeron_left_out
+                && request
+                    .mcp
+                    .as_ref()
+                    .is_some_and(zeron_proto::McpServer::waits_on_background)
+            {
+                cmd.args(["--append-system-prompt", WAIT_ON_BACKGROUND_NOTE]);
             }
         }
         if !request.cwd.is_empty() {
@@ -2982,6 +3058,8 @@ mod tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         let line = |harness: &ClaudeHarness| {
             let cmd = harness.launcher(&exe).command(&request);
@@ -3057,6 +3135,8 @@ mod tests {
                 disabled_tools: Vec::new(),
                 env: Default::default(),
                 extra_mcp: Vec::new(),
+                system_instructions: None,
+                disable_native_subagents: false,
             };
             if let Some(choice) = choice {
                 request
@@ -3120,6 +3200,8 @@ mod tests {
                 disabled_tools: Vec::new(),
                 env: Default::default(),
                 extra_mcp: Vec::new(),
+                system_instructions: None,
+                disable_native_subagents: false,
             }
         };
         let settings = |request: &RunRequest| {
@@ -3198,6 +3280,8 @@ mod tests {
             disabled_tools: tools.iter().map(|t| t.to_string()).collect(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         let disallowed = |request: &RunRequest| {
             let args = ClaudeHarness::launch_args(request, None, false);
@@ -3245,6 +3329,8 @@ mod tests {
                 disabled_tools: Vec::new(),
                 env: Default::default(),
                 extra_mcp: Vec::new(),
+                system_instructions: None,
+                disable_native_subagents: false,
             };
             harness
                 .launcher(&exe)
@@ -3379,6 +3465,8 @@ mod tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         let args = |cmd: &Command| -> Vec<String> {
             cmd.as_std()
@@ -3467,6 +3555,8 @@ mod tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         let run = |request: &RunRequest| {
             let cmd = harness.launcher(&exe).command(request);
@@ -3731,39 +3821,96 @@ mod tests {
 
     #[test]
     fn a_chats_run_is_told_when_to_say_it_waits_and_nothing_else_is() {
-        let request = access_tests::request(zeron_proto::AccessMode::FullAccess, false);
         let harness = ClaudeHarness::new();
-        let appended = |server: Option<crate::ToolServer>| {
+        let launched = |request: &RunRequest| -> Vec<String> {
+            harness
+                .launcher(std::path::Path::new("claude"))
+                .command(request)
+                .as_std()
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        };
+        let appended = |mcp: Option<zeron_proto::McpServer>, instructions: Option<&str>| {
+            let mut request = access_tests::request(zeron_proto::AccessMode::FullAccess, false);
+            request.mcp = mcp;
+            request.system_instructions = instructions.map(str::to_owned);
+            let args = launched(&request);
+            args.iter()
+                .position(|a| a == "--append-system-prompt")
+                .map(|i| args[i + 1].clone())
+        };
+        let server = |env: &[(&str, &str)]| zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron".into(),
+            args: vec!["mcp".into(), "--chat".into(), "c1".into()],
+            env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            http: None,
+        };
+        let chat = (zeron_proto::McpServer::CHAT_ID_ENV, "c1");
+        let waits = (zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV, "1");
+        assert_eq!(
+            appended(Some(server(&[chat, waits])), None).as_deref(),
+            Some(WAIT_ON_BACKGROUND_NOTE)
+        );
+        assert_eq!(
+            appended(Some(server(&[chat, waits])), Some("guide")).as_deref(),
+            Some("guide")
+        );
+        assert_eq!(appended(None, Some("guide")).as_deref(), Some("guide"));
+        assert_eq!(appended(Some(server(&[chat])), None), None);
+        assert_eq!(appended(Some(server(&[waits])), None), None);
+        assert_eq!(appended(Some(server(&[])), None), None);
+        assert_eq!(appended(None, None), None);
+
+        let mut cli = access_tests::request(zeron_proto::AccessMode::FullAccess, false);
+        cli.zeron_mcp_only = true;
+        cli.system_instructions = Some("use zeron tool".into());
+        cli.disable_native_subagents = true;
+        let args = launched(&cli);
+        let after = |flag: &str| {
+            args.iter()
+                .position(|a| a == flag)
+                .map(|i| args[i + 1].as_str())
+        };
+        assert_eq!(after("--append-system-prompt"), Some("use zeron tool"));
+        assert_eq!(after("--disallowedTools"), Some("Agent,Task,Workflow"));
+        if !managed_mcp_config() {
+            assert_eq!(after("--mcp-config"), Some("{\"mcpServers\":{}}"));
+            assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        }
+    }
+
+    #[test]
+    fn the_hook_rides_the_settings_with_or_without_zeron_server() {
+        let harness = ClaudeHarness::new();
+        let hook = "'/opt/zeron/zeron' 'hook' '--chat' 'c1' '--port' '4242'";
+        let zeron = zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron".into(),
+            ..Default::default()
+        };
+        for mcp in [None, Some(zeron)] {
+            let mut request = access_tests::request(zeron_proto::AccessMode::FullAccess, false);
+            request.mcp = mcp;
             let mut launcher = harness.launcher(std::path::Path::new("claude"));
-            launcher.tool_server = server;
+            launcher.hook = Some(hook.into());
             let cmd = launcher.command(&request);
             let args: Vec<String> = cmd
                 .as_std()
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
-            args.iter()
-                .position(|a| a == "--append-system-prompt")
-                .map(|i| args[i + 1].clone())
-        };
-        let server = |env: &[(&str, &str)], guidance: Option<&str>| crate::ToolServer {
-            command: "/opt/zeron/zeron".into(),
-            args: vec!["mcp".into(), "--chat".into(), "c1".into()],
-            env: env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
-            guidance: guidance.map(str::to_owned),
-        };
-        let waits = (zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV, "1");
-        assert_eq!(
-            appended(Some(server(&[waits], None))).as_deref(),
-            Some(WAIT_ON_BACKGROUND_NOTE)
-        );
-        assert_eq!(
-            appended(Some(server(&[waits], Some("guide")))),
-            Some(format!("guide\n\n{WAIT_ON_BACKGROUND_NOTE}"))
-        );
-        assert_eq!(appended(Some(server(&[], Some("guide")))).as_deref(), Some("guide"));
-        assert_eq!(appended(Some(server(&[], None))), None);
-        assert_eq!(appended(None), None);
+            let at = args.iter().position(|a| a == "--settings").unwrap();
+            let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
+            for event in ["PostToolUse", "PreCompact"] {
+                assert_eq!(
+                    settings["hooks"][event][0]["hooks"][0]["command"], hook,
+                    "{event} with mcp {:?}",
+                    request.mcp.is_some()
+                );
+            }
+        }
     }
 }
 
@@ -3797,6 +3944,8 @@ mod access_tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         }
     }
 
@@ -3952,7 +4101,7 @@ mod resolution_tests {
     }
 
     #[test]
-    fn plugin_servers_load_beside_the_tool_server_but_never_on_a_one_shot() {
+    fn plugin_servers_load_beside_zeron_server_but_never_on_a_one_shot() {
         let mut request = access_tests::request(zeron_proto::AccessMode::FullAccess, false);
         request.extra_mcp = vec![zeron_proto::McpServer {
             name: "plugin-focus".into(),
@@ -3961,8 +4110,8 @@ mod resolution_tests {
             env: Default::default(),
             http: None,
         }];
-        let configs = |launcher: &Launcher| -> Vec<String> {
-            let cmd = launcher.command(&request);
+        let configs = |launcher: &Launcher, request: &RunRequest| -> Vec<String> {
+            let cmd = launcher.command(request);
             let args: Vec<String> = cmd
                 .as_std()
                 .get_args()
@@ -3975,21 +4124,30 @@ mod resolution_tests {
         };
         let harness = ClaudeHarness::new();
         let mut launcher = harness.launcher(std::path::Path::new("claude"));
-        let alone = configs(&launcher);
+        let alone = configs(&launcher, &request);
         assert_eq!(alone.len(), 1);
         assert!(alone[0].contains("plugin-focus"));
-        launcher.tool_server = Some(crate::ToolServer {
+        request.mcp = Some(zeron_proto::McpServer {
+            name: "zeron".into(),
             command: "/opt/zeron/zeron".into(),
             args: vec!["mcp".into()],
-            env: Vec::new(),
-            guidance: None,
+            env: Default::default(),
+            http: None,
         });
-        let both = configs(&launcher);
-        assert_eq!(both.len(), 2);
-        assert!(both[0].contains("/opt/zeron/zeron") && !both[0].contains("plugin-focus"));
-        assert!(both[1].contains("plugin-focus"));
+        let both = configs(&launcher, &request);
+        assert_eq!(both.len(), 1);
+        assert!(both[0].contains("/opt/zeron/zeron") && both[0].contains("plugin-focus"));
+        if let Some(zeron) = request.mcp.as_mut() {
+            zeron.env.insert(
+                zeron_proto::McpServer::TOKEN_ENV.into(),
+                "secret-token".into(),
+            );
+        }
+        let tokened = configs(&launcher, &request);
+        assert_eq!(tokened.len(), 1);
+        assert!(!tokened[0].contains("secret-token") && !tokened[0].starts_with('{'));
         launcher.one_shot = Some("title");
-        let one_shot = configs(&launcher);
+        let one_shot = configs(&launcher, &request);
         assert_eq!(one_shot, ["{\"mcpServers\":{}}"]);
     }
     #[test]

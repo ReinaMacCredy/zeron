@@ -274,7 +274,7 @@ local function reveal(path: string)
 	local ok, promise = pcall(ui.call, "image.reveal", { path = path })
 	if ok and promise then
 		promise:after(nil, function(err: any)
-			toast.show { title = locale.s("ds.lightbox.reveal_failed"), body = tostring(err), tone = "danger" }
+			toast.show { title = locale.s("ds.lightbox.reveal_failed", { platform = locale.platform() }), body = tostring(err), tone = "danger" }
 		end)
 	end
 end
@@ -538,7 +538,7 @@ local Frame = ui.component(function(props: FrameProps): Node
 			ui.show(function(): boolean
 				local p = now()
 				return p.here == true and p.path ~= nil
-			end, control_button("folder", locale.t("ds.reply_picture.show_in_finder"), inner, function()
+			end, control_button("folder", locale.t("ds.reply_picture.show_in_finder", { platform = locale.platform() }), inner, function()
 				local p = now()
 				if p.path then
 					reveal(p.path)
@@ -603,7 +603,7 @@ local Frame = ui.component(function(props: FrameProps): Node
 				end })
 			end
 			if p.here and p.path then
-				table.insert(entries, { label = locale.t("ds.reply_picture.show_in_finder"), icon = "folder", on_select = function()
+				table.insert(entries, { label = locale.t("ds.reply_picture.show_in_finder", { platform = locale.platform() }), icon = "folder", on_select = function()
 					reveal(p.path :: string)
 				end })
 			end

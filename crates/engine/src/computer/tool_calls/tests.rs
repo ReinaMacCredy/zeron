@@ -54,19 +54,13 @@ impl Harness for ProbeHarness {
     }
     async fn run(
         &self,
-        _request: RunRequest,
+        request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let secret = controls
-            .tool_server
+        let secret = request
+            .mcp
             .as_ref()
-            .and_then(|server| {
-                server
-                    .env
-                    .iter()
-                    .find(|(name, _)| name == zeron_rpc::COMPUTER_RUN_SECRET_ENV)
-                    .map(|(_, value)| value.clone())
-            })
+            .and_then(|server| server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned())
             .unwrap_or_default();
         self.0.secrets.lock().unwrap().push(secret);
         let finish = Arc::new(tokio::sync::Notify::new());
@@ -145,6 +139,8 @@ fn request(prompt: &str) -> RunRequest {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     }
 }
 
@@ -166,7 +162,7 @@ impl Rig {
         core.workspace
             .create_chat(CHAT, Some("space-tools"), None, None, None)
             .expect("chat");
-        core.sessions.set_tool_server_port(1);
+        core.sessions.set_ipc_port(1);
         let computer = core.computer.clone();
         wait_for(|| computer.service().is_some(), "the computer service").await;
         if let Some(backend) = backend {

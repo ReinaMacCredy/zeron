@@ -322,6 +322,8 @@ pub(crate) async fn run_one_shot(
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         // A Cloud device's credential broker supplies the CLI's login.
         registry
@@ -480,7 +482,7 @@ pub(crate) async fn collect_text(
         }),
         steering: steer_rx,
         interrupt: interrupt.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         turn: Default::default(),
     };
@@ -606,6 +608,8 @@ mod tests {
             disabled_tools: Vec::new(),
             env: Default::default(),
             extra_mcp: Vec::new(),
+            system_instructions: None,
+            disable_native_subagents: false,
         };
         let result = collect_text(&harness, request, None, zeron_harness::TITLE_INSTRUCTIONS).await;
         assert!(

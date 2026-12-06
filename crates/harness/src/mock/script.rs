@@ -484,7 +484,7 @@ mod tests {
             }),
             steering,
             interrupt,
-            tool_server: None,
+            hook_command: None,
             stop_tasks: None,
             turn: Default::default(),
         }
@@ -614,7 +614,7 @@ mod tests {
             }),
             steering,
             interrupt: tokio_util::sync::CancellationToken::new(),
-            tool_server: None,
+            hook_command: None,
             stop_tasks: None,
             turn: Default::default(),
         };

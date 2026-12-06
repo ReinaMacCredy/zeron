@@ -18,7 +18,7 @@ async fn live_run(cancel: bool) {
         execution_lease: None,
         steering,
         interrupt: interrupt.clone(),
-        tool_server: None,
+        hook_command: None,
         stop_tasks: None,
         request_input: Box::new(|_| {
             let (tx, rx) = oneshot::channel();
@@ -42,6 +42,8 @@ async fn live_run(cancel: bool) {
         disabled_tools: Vec::new(),
         env: Default::default(),
         extra_mcp: Vec::new(),
+        system_instructions: None,
+        disable_native_subagents: false,
     };
     let mut stream = zeron_harness::PiHarness::new()
         .run(request, controls)
