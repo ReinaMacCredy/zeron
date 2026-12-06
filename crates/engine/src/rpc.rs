@@ -7088,8 +7088,8 @@ impl EngineRpc {
             methods::CLEAR_GOAL => {
                 let p: StopWaitingParams = parse_params(params)?;
                 let cleared = self
-                    .sessions
-                    .clear_goal(&p.chat_id)
+                    .doc_host
+                    .clear_goal(&self.sessions, &p.chat_id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "cleared": cleared }))

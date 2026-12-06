@@ -7710,8 +7710,14 @@ impl DocHost {
                 request,
                 message_id,
             } => {
-                if sessions.takes_goal_clear(chat_id, &request.prompt) {
-                    return Ok((SessionCommandStatus::Applied, Some("goal cleared".into())));
+                if sessions.running_goal_clear(chat_id, &request.prompt) {
+                    return self.typed_goal_clear(
+                        sessions,
+                        handle,
+                        Some(message_id.as_str()),
+                        &request.prompt,
+                        entry.issued_at,
+                    );
                 }
                 let mut request = request.clone();
                 request.computer_control = self.computer_control_for(
@@ -8159,6 +8165,51 @@ impl DocHost {
         Ok(())
     }
 
+    /// Claude Code holds a `/goal clear` sent mid-loop until the loop ends, so the turn is stopped as Stop does.
+    pub async fn clear_goal(
+        &self,
+        sessions: &SessionsEngine,
+        chat_id: &str,
+    ) -> Result<bool, EngineError> {
+        const STOP_SETTLE: std::time::Duration = std::time::Duration::from_secs(15);
+        if sessions.goal(chat_id).is_none() {
+            return Ok(false);
+        }
+        let running = sessions.turn_in_flight(chat_id);
+        if running {
+            self.queue_command(chat_id, SessionCommandPayload::Interrupt { teardown: false })?;
+            let deadline = tokio::time::Instant::now() + STOP_SETTLE;
+            while sessions.turn_in_flight(chat_id) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        Ok(sessions.finish_goal_clear(chat_id, running))
+    }
+
+    fn typed_goal_clear(
+        &self,
+        sessions: &SessionsEngine,
+        handle: &Arc<ChatDocHandle>,
+        message_id: Option<&str>,
+        prompt: &str,
+        issued_at: i64,
+    ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
+        if let Some(message_id) = message_id
+            && let Err(err) = handle.write_user_message(message_id, prompt, issued_at.min(now_ms()))
+        {
+            tracing::warn!(chat = %handle.chat_id, error = %err, "typed goal clear's message write failed");
+        }
+        let host = self.clone();
+        let sessions = sessions.clone();
+        let chat = handle.chat_id.clone();
+        tokio::spawn(async move {
+            if let Err(err) = host.clear_goal(&sessions, &chat).await {
+                tracing::warn!(chat = %chat, error = %err, "goal clear failed");
+            }
+        });
+        Ok((SessionCommandStatus::Applied, Some("goal cleared".into())))
+    }
+
     /// Put a typed prompt in front of a live agent: steer it in, or — with no
     /// live steerable run — deliver the durable command as the next turn.
     /// After an engine restart `last_request` is empty too, so rebuild the run
@@ -8177,8 +8228,8 @@ impl DocHost {
         computer_generation: Option<u64>,
     ) -> Result<(SessionCommandStatus, Option<String>), EngineError> {
         let chat_id = &handle.chat_id;
-        if sessions.takes_goal_clear(chat_id, prompt) {
-            return Ok((SessionCommandStatus::Applied, Some("goal cleared".into())));
+        if sessions.running_goal_clear(chat_id, prompt) {
+            return self.typed_goal_clear(sessions, handle, message_id.as_deref(), prompt, issued_at);
         }
         // Explicit steering uses the run mailbox when the agent reads it
         // mid-turn. A turn-boundary agent would read it only after the turn,

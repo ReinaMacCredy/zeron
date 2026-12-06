@@ -5216,20 +5216,12 @@ impl SessionsEngine {
         }
     }
 
-    /// Claude Code holds a `/goal clear` sent mid-loop until the loop ends.
-    pub async fn clear_goal(&self, chat_id: &str) -> Result<bool, EngineError> {
-        if self.inner.goal_of(chat_id).is_none() {
-            return Ok(false);
-        }
-        let running = self.turn_in_flight(chat_id);
-        if running {
-            self.stop_turn(chat_id).await?;
-        }
+    pub fn finish_goal_clear(&self, chat_id: &str, stopped_turn: bool) -> bool {
         let Some(held) = self.inner.goal_of(chat_id) else {
-            return Ok(false);
+            return false;
         };
         self.inner.update_goal(chat_id, |goal| *goal = None);
-        let stopped = if running { ". The running turn was stopped." } else { "" };
+        let stopped = if stopped_turn { ". The running turn was stopped." } else { "" };
         self.write_system_note(chat_id, &format!("Goal cleared: {}{stopped}", held.condition), None);
         let live = lock(&self.inner.runs).get(chat_id).map(|h| h.turn.clone());
         match live {
@@ -5238,21 +5230,11 @@ impl SessionsEngine {
                 lock(&self.inner.goal_clears_owed).insert(chat_id.to_owned());
             }
         }
-        Ok(true)
+        true
     }
 
-    pub fn takes_goal_clear(&self, chat_id: &str, prompt: &str) -> bool {
-        if !is_goal_clear(prompt) || !self.turn_in_flight(chat_id) || self.goal(chat_id).is_none() {
-            return false;
-        }
-        let engine = self.clone();
-        let chat = chat_id.to_owned();
-        tokio::spawn(async move {
-            if let Err(err) = engine.clear_goal(&chat).await {
-                tracing::warn!(chat = %chat, error = %err, "goal clear failed");
-            }
-        });
-        true
+    pub fn running_goal_clear(&self, chat_id: &str, prompt: &str) -> bool {
+        is_goal_clear(prompt) && self.turn_in_flight(chat_id) && self.goal(chat_id).is_some()
     }
 
     pub fn write_system_note(&self, chat_id: &str, text: &str, hint: Option<&str>) {
@@ -6834,9 +6816,8 @@ impl Inner {
     }
 
     fn update_goal(&self, chat_id: &str, change: impl FnOnce(&mut Option<SessionGoal>)) {
-        let stored = (!lock(&self.statuses).contains_key(chat_id))
-            .then(|| self.stored_session(chat_id))
-            .flatten();
+        let known = lock(&self.statuses).contains_key(chat_id);
+        let stored = (!known).then(|| self.stored_session(chat_id)).flatten();
         let session = {
             let mut statuses = lock(&self.statuses);
             if let Some(old) = stored {
@@ -7071,7 +7052,8 @@ impl Inner {
         let waiting = (status == SessionStatus::Idle)
             .then(|| self.compose_waiting(chat_id, delegated))
             .flatten();
-        let stored_goal = (!lock(&self.statuses).contains_key(chat_id))
+        let known = lock(&self.statuses).contains_key(chat_id);
+        let stored_goal = (!known)
             .then(|| self.stored_session(chat_id).and_then(|s| s.goal))
             .flatten();
         let session = {
