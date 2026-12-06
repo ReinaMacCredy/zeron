@@ -158,6 +158,7 @@ pub mod methods {
     pub const MOVE_CHAT_TARGETS: &str = "MoveChatTargets";
     pub const MOVE_CHAT: &str = "MoveChat";
     pub const REQUEST_MOVE_CHAT: &str = "RequestMoveChat";
+    pub const CANCEL_MOVE_CHAT: &str = "CancelMoveChat";
     pub const ADOPT_MOVED_CHAT: &str = "AdoptMovedChat";
     pub const READ_MOVE_BUNDLE: &str = "ReadMoveBundle";
     // Thread tools (peer chats, d25). IPC-only; the caller identity comes from

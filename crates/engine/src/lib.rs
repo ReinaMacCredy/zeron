@@ -879,9 +879,9 @@ impl EngineCore {
                 }
             }
         });
-        let mut service: Arc<dyn RpcService> = Arc::new(RelayRpc {
-            inner: self.rpc_service(),
-        });
+        let rpc = self.rpc_service();
+        rpc.resume_chat_moves();
+        let mut service: Arc<dyn RpcService> = Arc::new(RelayRpc { inner: rpc });
         // Cloud runner: requests served to remote devices are the heartbeat's
         // `clients` activity (idle sleep), counted at the relay boundary.
         if let Some(activity) = self.relay_activity() {

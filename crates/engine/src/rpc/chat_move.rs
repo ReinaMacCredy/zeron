@@ -2,10 +2,13 @@ use std::path::Path;
 
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use zeron_proto::{Chat, ChatConfig, HarnessId, SessionStatus};
+use std::time::Duration;
+
+use zeron_proto::{Chat, ChatConfig, ChatMove, ChatMoveState, HarnessId, SessionStatus};
 
 use super::*;
 use crate::chat_move::{self, WorkPackage};
+use crate::sessions::ChatMoveNote;
 use crate::workspace_host::{HandoffPlace, linked_worktree_root};
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +48,8 @@ struct ReadMoveBundleParams {
     offset: u64,
 }
 
+const MOVE_RETRY: Duration = Duration::from_secs(30);
+
 fn failed(err: impl std::fmt::Display) -> RpcError {
     RpcError::Failed(err.to_string())
 }
@@ -59,6 +64,30 @@ fn bundles() -> std::sync::MutexGuard<'static, std::collections::HashMap<String,
     BUNDLES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+static LANDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct Landing(String);
+
+impl Landing {
+    fn claim(chat_id: &str) -> Option<Self> {
+        LANDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chat_id.to_string())
+            .then(|| Self(chat_id.to_string()))
+    }
+}
+
+impl Drop for Landing {
+    fn drop(&mut self) {
+        LANDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,28 +219,59 @@ impl EngineRpc {
         };
         let target = (*target).clone();
         let after_user = self.doc_host.last_user_entry(&chat.id).map_err(failed)?;
-        let token = self.sessions.arm_move(&chat.id);
-        let reply = serde_json::json!({ "accepted": true, "device": target.name });
+        let pending = ChatMove {
+            state: ChatMoveState::Pending,
+            device_id: target.device_id,
+            device: target.name.clone(),
+            chat_id: crate::new_id(),
+            error: None,
+        };
+        let move_id = pending.chat_id.clone();
+        self.sessions.note_chat_move(
+            &chat.id,
+            ChatMoveNote {
+                move_id: move_id.clone(),
+                continuation: p.continuation,
+                after_user,
+                moving: false,
+                sent: false,
+            },
+        );
+        self.workspace
+            .set_chat_move(&chat.id, Some(&pending))
+            .map_err(failed)?;
         let rpc = self.clone();
         self.doc_host.spawn_worker(async move {
-            rpc.run_armed_move(chat.id, token, target, after_user, p.continuation)
-                .await;
+            rpc.settle_move(chat.id, move_id).await;
         });
-        RpcReply::value(&reply)
+        RpcReply::value(&serde_json::json!({ "accepted": true, "device": target.name }))
     }
 
-    async fn run_armed_move(
-        self,
-        chat_id: String,
-        token: String,
-        target: zeron_proto::handoff::MoveTarget,
-        after_user: Option<String>,
-        continuation: Option<String>,
-    ) {
+    fn end_move(&self, chat_id: &str, moved: Option<&ChatMove>) {
+        self.sessions.drop_chat_move(chat_id, false);
+        if let Err(err) = self.workspace.set_chat_move(chat_id, moved) {
+            tracing::warn!(chat = %chat_id, error = %err, "chat move state not written");
+        }
+    }
+
+    fn note_in_chat(&self, chat_id: &str, note: &str) {
+        if let Err(err) = self.doc_host.open(chat_id).and_then(|handle| {
+            Ok(handle.write_system_note(&crate::new_id(), note, None, crate::now_ms())?)
+        }) {
+            tracing::warn!(chat = %chat_id, error = %err, "chat move note failed");
+        }
+    }
+
+    async fn settle_move(self, chat_id: String, move_id: String) {
+        let armed = |rpc: &Self| {
+            rpc.sessions
+                .chat_move_note(&chat_id)
+                .filter(|note| note.move_id == move_id && !note.moving)
+        };
         let mut sessions = self.sessions.watch_sessions();
         loop {
             sessions.borrow_and_update();
-            if !self.sessions.move_armed(&chat_id, &token) {
+            if armed(&self).is_none() {
                 return;
             }
             if !self.sessions.turn_in_flight(&chat_id) {
@@ -221,44 +281,214 @@ impl EngineRpc {
                 return;
             }
         }
-        if !self.sessions.take_armed_move(&chat_id, &token) {
+        let Some(note) = armed(&self) else {
             return;
-        }
-        let moved = match self
+        };
+        let pending = self
+            .workspace
+            .chat(&chat_id)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.moved)
+            .filter(|moved| moved.state == ChatMoveState::Pending && moved.chat_id == move_id);
+        let Some(pending) = pending else {
+            self.sessions.drop_chat_move(&chat_id, false);
+            return;
+        };
+        let device = pending.device.clone();
+        let refused = match self
             .doc_host
-            .since_user(&chat_id, after_user.as_deref())
+            .since_user(&chat_id, note.after_user.as_deref())
             .await
         {
             Ok(crate::doc_host::Since::Quiet)
                 if self.sessions.agent_compact_waiting(&chat_id) =>
             {
-                Err("this turn also queued a compaction".to_string())
+                Some("this turn also queued a compaction".to_string())
             }
             Ok(crate::doc_host::Since::Quiet) => self
-                .move_chat(serde_json::json!({
-                    "sourceChatId": chat_id,
-                    "chatId": crate::new_id(),
-                    "toDeviceId": target.device_id,
-                    "continuation": continuation,
-                }))
+                .depart(&chat_id, pending, note.continuation)
                 .await
-                .map(drop)
-                .map_err(|err| match err {
+                .err()
+                .filter(|_| armed(&self).is_some())
+                .map(|err| match err {
                     RpcError::Failed(message) => message,
                     other => other.to_string(),
                 }),
-            Ok(_) => Err("a newer message reached this chat".to_string()),
-            Err(err) => Err(err.to_string()),
+            Ok(_) => Some("a newer message reached this chat".to_string()),
+            Err(err) => Some(err.to_string()),
         };
-        let Err(err) = moved else {
-            return;
-        };
-        let note = zeron_proto::handoff::move_failed_message(&target.name, &err);
-        if let Err(err) = self.doc_host.open(&chat_id).and_then(|handle| {
-            Ok(handle.write_system_note(&crate::new_id(), &note, None, crate::now_ms())?)
-        }) {
-            tracing::warn!(chat = %chat_id, error = %err, "move failure note failed");
+        if let Some(why) = refused {
+            self.end_move(&chat_id, None);
+            self.note_in_chat(
+                &chat_id,
+                &zeron_proto::handoff::move_failed_message(&device, &why),
+            );
         }
+    }
+
+    async fn depart(
+        &self,
+        chat_id: &str,
+        mut moved: ChatMove,
+        continuation: Option<String>,
+    ) -> Result<Chat, RpcError> {
+        moved.state = ChatMoveState::Moving;
+        moved.error = None;
+        let before = self.sessions.chat_move_note(chat_id);
+        self.sessions.note_chat_move(
+            chat_id,
+            ChatMoveNote {
+                move_id: moved.chat_id.clone(),
+                continuation,
+                after_user: None,
+                moving: true,
+                sent: false,
+            },
+        );
+        if let Err(err) = self.doc_host.close_for_move(chat_id, &moved).await {
+            match before {
+                Some(note) => self.sessions.note_chat_move(chat_id, note),
+                None => {
+                    self.sessions.drop_chat_move(chat_id, false);
+                }
+            }
+            return Err(failed(err));
+        }
+        let outcome = self.try_finish_move(chat_id, &moved, true).await;
+        if let Err(err @ (RpcError::Transport(_) | RpcError::Closed)) = &outcome {
+            let message = format!(
+                "{} stopped answering mid-move ({err}). Zeron keeps trying, and this chat stays closed until it knows.",
+                moved.device
+            );
+            self.retry_move(chat_id.to_string(), moved, MOVE_RETRY);
+            return Err(failed(message));
+        }
+        outcome
+    }
+
+    fn retry_move(&self, chat_id: String, moved: ChatMove, mut wait: Duration) {
+        let rpc = self.clone();
+        self.doc_host.spawn_worker(async move {
+            loop {
+                tokio::time::sleep(wait).await;
+                wait = MOVE_RETRY;
+                let certain = rpc
+                    .sessions
+                    .chat_move_note(&chat_id)
+                    .is_some_and(|note| !note.sent);
+                match rpc.try_finish_move(&chat_id, &moved, certain).await {
+                    Err(RpcError::Transport(_) | RpcError::Closed) => {}
+                    Err(_) if !certain => {}
+                    _ => return,
+                }
+            }
+        });
+    }
+
+    async fn try_finish_move(
+        &self,
+        chat_id: &str,
+        moved: &ChatMove,
+        certain: bool,
+    ) -> Result<Chat, RpcError> {
+        let outcome = match self.workspace.chat(&moved.chat_id).map_err(failed)? {
+            Some(chat) => Ok(chat),
+            None => Box::pin(self.carry_chat(chat_id, moved)).await,
+        };
+        match &outcome {
+            Ok(chat) => {
+                self.end_move(
+                    chat_id,
+                    Some(&ChatMove {
+                        state: ChatMoveState::Moved,
+                        ..moved.clone()
+                    }),
+                );
+                self.note_in_chat(
+                    chat_id,
+                    &format!(
+                        "Continued on {} › {}",
+                        moved.device,
+                        chat.title.as_deref().unwrap_or("chat")
+                    ),
+                );
+            }
+            Err(RpcError::Transport(_) | RpcError::Closed) => {}
+            Err(err) if certain => {
+                let error = match err {
+                    RpcError::Failed(message) => message.clone(),
+                    other => other.to_string(),
+                };
+                self.end_move(
+                    chat_id,
+                    Some(&ChatMove {
+                        state: ChatMoveState::Failed,
+                        error: Some(error),
+                        ..moved.clone()
+                    }),
+                );
+            }
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "chat move still unknown");
+            }
+        }
+        outcome
+    }
+
+    pub(crate) fn resume_chat_moves(&self) {
+        if !self.sessions.resume_chat_moves_once() {
+            return;
+        }
+        for (chat_id, note) in self.sessions.chat_move_notes() {
+            let moved = self
+                .workspace
+                .chat(&chat_id)
+                .ok()
+                .flatten()
+                .and_then(|chat| chat.moved)
+                .filter(|moved| moved.chat_id == note.move_id);
+            match moved {
+                Some(moved) if moved.state == ChatMoveState::Pending => {
+                    let move_id = note.move_id.clone();
+                    self.sessions.note_chat_move(
+                        &chat_id,
+                        ChatMoveNote {
+                            moving: false,
+                            sent: false,
+                            ..note
+                        },
+                    );
+                    let rpc = self.clone();
+                    self.doc_host.spawn_worker(async move {
+                        rpc.settle_move(chat_id, move_id).await;
+                    });
+                }
+                Some(moved) if moved.state == ChatMoveState::Moving => {
+                    self.retry_move(chat_id, moved, Duration::ZERO);
+                }
+                _ => {
+                    self.sessions.drop_chat_move(&chat_id, false);
+                }
+            }
+        }
+    }
+
+    pub(super) fn cancel_move_chat(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: MoveChatTargetsParams = parse_params(params)?;
+        let chat = self
+            .workspace
+            .chat(&p.chat_id)
+            .map_err(failed)?
+            .filter(|chat| chat.device_id == self.doc_host.device_id())
+            .ok_or_else(|| failed("This device doesn't run that chat."))?;
+        if let Some(moved) = zeron_proto::handoff::move_closes(&chat) {
+            return Err(failed(zeron_proto::handoff::move_refusal(moved)));
+        }
+        if chat.moved.is_some() {
+            self.end_move(&chat.id, None);
+        }
+        RpcReply::value(&serde_json::json!({}))
     }
 
     pub(super) async fn move_chat(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
@@ -272,6 +502,37 @@ impl EngineRpc {
             .map_err(failed)?
             .filter(|chat| chat.device_id == self.doc_host.device_id())
             .ok_or_else(|| failed("This device doesn't run that chat."))?;
+        if let Some(moved) = zeron_proto::handoff::move_closes(&source) {
+            return Err(failed(zeron_proto::handoff::move_refusal(moved)));
+        }
+        let target = self
+            .move_targets(&source)?
+            .into_iter()
+            .find(|target| target.device_id == p.to_device_id)
+            .ok_or_else(|| {
+                failed("That device's Zeron can't take a moved chat. Update it first.")
+            })?;
+        if target.space_id.is_none() {
+            return Err(failed(target.reason.unwrap_or_default()));
+        }
+        let moving = ChatMove {
+            state: ChatMoveState::Moving,
+            device_id: target.device_id,
+            device: target.name,
+            chat_id: p.chat_id,
+            error: None,
+        };
+        // Boxed: inline, this future overflows the RPC dispatcher's stack in debug builds.
+        let chat = Box::pin(self.depart(&source.id, moving, p.continuation)).await?;
+        RpcReply::value(&chat)
+    }
+
+    async fn carry_chat(&self, chat_id: &str, moved: &ChatMove) -> Result<Chat, RpcError> {
+        let source = self
+            .workspace
+            .chat(chat_id)
+            .map_err(failed)?
+            .ok_or_else(|| failed("This chat is gone."))?;
         if let Some(session) = self.sessions.session_status(&source.id)
             && (session.waiting.is_some()
                 || matches!(
@@ -285,16 +546,16 @@ impl EngineRpc {
                 "This chat is still working. Wait for its turn, sub-agents and background tasks to finish, or stop them: they change the files a move would pack.",
             ));
         }
-        let target = self
-            .move_targets(&source)?
-            .into_iter()
-            .find(|target| target.device_id == p.to_device_id)
-            .ok_or_else(|| {
-                failed("That device's Zeron can't take a moved chat. Update it first.")
-            })?;
-        let Some(space_id) = target.space_id else {
-            return Err(failed(target.reason.unwrap_or_default()));
+        let open = Chat {
+            moved: None,
+            ..source.clone()
         };
+        let space_id = self
+            .move_targets(&open)?
+            .into_iter()
+            .find(|target| target.device_id == moved.device_id)
+            .and_then(|target| target.space_id)
+            .ok_or_else(|| failed(format!("{} can no longer take this chat.", moved.device)))?;
         let folder = source
             .work_path()
             .filter(|path| Path::new(path).is_dir())
@@ -316,9 +577,10 @@ impl EngineRpc {
         let package = chat_move::pack(Path::new(&folder), &bundle, &move_id)
             .await
             .map_err(failed)?;
+        let note = self.sessions.chat_move_note(chat_id);
         let adopt = AdoptMovedChatParams {
             move_id: move_id.clone(),
-            chat_id: p.chat_id,
+            chat_id: moved.chat_id.clone(),
             from_device_id: self.doc_host.device_id().to_string(),
             source_chat_id: source.id.clone(),
             source_title: title,
@@ -334,12 +596,16 @@ impl EngineRpc {
                 .as_ref()
                 .and_then(|config| config.model.clone()),
             config: source.config.clone(),
-            continuation: p.continuation,
+            continuation: note.as_ref().and_then(|note| note.continuation.clone()),
         };
+        if let Some(note) = note {
+            self.sessions
+                .note_chat_move(chat_id, ChatMoveNote { sent: true, ..note });
+        }
         bundles().insert(move_id.clone(), bundle);
         let reply = self
             .forward(
-                &p.to_device_id,
+                &moved.device_id,
                 methods::ADOPT_MOVED_CHAT,
                 serde_json::to_value(&adopt).map_err(failed)?,
             )
@@ -348,18 +614,7 @@ impl EngineRpc {
         let RpcReply::Value(value) = reply? else {
             return Err(failed("That device answered the move with a stream."));
         };
-        let chat: Chat = serde_json::from_value(value.clone()).map_err(failed)?;
-        let note = format!(
-            "Continued on {} › {}",
-            target.name,
-            chat.title.as_deref().unwrap_or("chat")
-        );
-        if let Err(err) = self.doc_host.open(&source.id).and_then(|handle| {
-            Ok(handle.write_system_note(&crate::new_id(), &note, None, crate::now_ms())?)
-        }) {
-            tracing::warn!(chat = %source.id, error = %err, "move source note failed");
-        }
-        Ok(RpcReply::Value(value))
+        serde_json::from_value(value).map_err(failed)
     }
 
     pub(super) async fn adopt_moved_chat(
@@ -370,6 +625,8 @@ impl EngineRpc {
         if let Some(existing) = self.workspace.chat(&p.chat_id).map_err(failed)? {
             return RpcReply::value(&existing);
         }
+        let _landing = Landing::claim(&p.chat_id)
+            .ok_or_else(|| failed("That move is still landing on this device."))?;
         let space = self
             .workspace
             .space(&p.space_id)

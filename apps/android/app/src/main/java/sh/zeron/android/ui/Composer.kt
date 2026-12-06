@@ -388,7 +388,7 @@ fun Composer(
             model = draft,
             placeholder = when {
                 editingId != null -> "Edit queued message"
-                else -> "Message ${row?.harnessLabel ?: "the agent"}"
+                else -> row?.moveComposerNote ?: "Message ${row?.harnessLabel ?: "the agent"}"
             },
             action = when {
                 editingId != null -> ComposerAction.Send
@@ -408,6 +408,7 @@ fun Composer(
             attach = editingId == null,
             focusRequester = focus,
             prediction = if (editingId == null) c.prediction else null,
+            enabled = row?.moveComposerNote == null,
         ) {
             if (running && editingId == null) DeliveryChip(delivery, canSteer) { delivery = it }
             SessionChips(client, handle, c, row, switches, onOpenPicker = { picker = true }, onOpenFindings = onOpenFindings)

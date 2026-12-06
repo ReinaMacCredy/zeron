@@ -2431,6 +2431,10 @@ for _, w in { { "says_consulting", { consulting = true } }, { "says_starting", {
 end
 local made_chats = 0
 local sessions_stub = sessions :: any
+sessions_stub.cancel_move = function(chat: string): any
+	note(`cancel_move:{chat}`)
+	return { after = function(_: any, done: (any) -> ()) done(nil) end }
+end
 -- A new chat on Cloud being made: `slow_cloud_create` holds Cloud's answer
 -- until `cloud_create_lands` (or `cloud_create_refused`); `cloud_creates_fail`
 -- refuses the next at once.

@@ -553,6 +553,21 @@ pub struct SessionRow {
     /// Waiting on a background process its agent said it waits on: the
     /// person may stop waiting (`CoreClient::stop_waiting`).
     pub waits_on_process: bool,
+    #[uniffi(default = None)]
+    pub move_banner: Option<MoveBanner>,
+    #[uniffi(default = None)]
+    pub move_chat_id: Option<String>,
+    #[uniffi(default = None)]
+    pub move_composer_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MoveBanner {
+    pub title: String,
+    pub detail: Option<String>,
+    pub open: Option<String>,
+    pub cancel: Option<String>,
+    pub failed: bool,
 }
 
 impl From<&zc::SessionRow> for SessionRow {
@@ -609,6 +624,15 @@ impl From<&zc::SessionRow> for SessionRow {
             sleep_until_ms: r.sleep_until_ms,
             woke_at_ms: r.woke_at_ms,
             waits_on_process: r.waits_on_process,
+            move_banner: r.move_banner.as_ref().map(|b| MoveBanner {
+                title: b.title.clone(),
+                detail: b.detail.clone(),
+                open: b.open.clone(),
+                cancel: b.cancel.clone(),
+                failed: b.failed,
+            }),
+            move_chat_id: r.move_chat_id.clone(),
+            move_composer_note: r.move_composer_note.clone(),
         }
     }
 }

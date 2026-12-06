@@ -79,7 +79,10 @@ final class CoreSessionSource: SessionSource {
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.resumable = c.live.resumable
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
-        next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
+        next.placeholder = row?.moveComposerNote ?? "Message \(row?.harnessLabel ?? "the agent")"
+        next.closed = row?.moveComposerNote != nil
+        next.move = row?.moveBanner
+        next.moveChatId = row?.moveChatId
         var chips: [ComposerChip] = []
         let config = client.sessionConfig(chatId: chatId)
         loadProfiles(config)

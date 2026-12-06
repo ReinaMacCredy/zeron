@@ -447,6 +447,32 @@ pub struct Chat {
     pub plan: Option<ChatPlan>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan_pending: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub moved: Option<ChatMove>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMove {
+    pub state: ChatMoveState,
+    pub device_id: String,
+    pub device: String,
+    pub chat_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatMoveState {
+    Pending,
+    Moving,
+    Moved,
+    Failed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -5219,11 +5219,11 @@ impl DocHost {
                 )
             })
         });
-        let archived = self
+        let closed = self
             .workspace()
             .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
-            .is_none_or(|chat| chat.archived);
-        !busy && !archived
+            .is_none_or(|chat| chat.archived || zeron_proto::handoff::move_closes(&chat).is_some());
+        !busy && !closed
     }
 
     pub async fn queue_continuation(
@@ -5282,7 +5282,10 @@ impl DocHost {
     ) -> Result<bool, EngineError> {
         let handle = self.open(chat_id)?;
         let drain = handle.drain_lock.lock().await;
-        if self.since_user_locked(&handle, after_user)? != Since::Quiet || !owed() {
+        if self.since_user_locked(&handle, after_user)? != Since::Quiet
+            || self.moved_away(chat_id).is_some()
+            || !owed()
+        {
             return Ok(false);
         }
         handle.doc.push_queued(&QueuedMessage {
@@ -6132,6 +6135,9 @@ impl DocHost {
         // lock next re-reads the queue and the status, so a drain that became
         // unnecessary while it waited simply finds nothing to do.
         let _drain = handle.drain_lock.lock().await;
+        if self.moved_away(&handle.chat_id).is_some() {
+            return;
+        }
         self.take_queued_goal_clears(&sessions, handle);
         self.thaw_recovered_queue(handle, &sessions);
         if handle.queue_paused.load(Ordering::Acquire) {
@@ -6373,7 +6379,10 @@ impl DocHost {
         handle.queue_paused.store(true, Ordering::Release);
         self.cancel_held_sends(handle);
         sessions.cancel_agent_compact(&handle.chat_id);
-        if sessions.disarm_move(&handle.chat_id)
+        if sessions.drop_chat_move(&handle.chat_id, true).is_some()
+            && self
+                .workspace()
+                .is_none_or(|ws| ws.set_chat_move(&handle.chat_id, None).is_ok())
             && let Err(err) = handle.write_system_note(
                 &new_id(),
                 zeron_proto::handoff::MOVE_STOPPED,
@@ -7333,6 +7342,38 @@ impl DocHost {
     /// ours; a chat with no row is claimable (claim-on-first-command). Without a
     /// wired workspace host (bare-DocHost tests) every open chat is ours — M2's
     /// behavior, now the degenerate case.
+    pub(crate) fn moved_away(&self, chat_id: &str) -> Option<String> {
+        let chat = self.workspace()?.chat(chat_id).ok()??;
+        zeron_proto::handoff::move_closes(&chat).map(zeron_proto::handoff::move_refusal)
+    }
+
+    pub(crate) async fn close_for_move(
+        &self,
+        chat_id: &str,
+        moving: &zeron_proto::ChatMove,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        if let Some(why) = self.moved_away(chat_id) {
+            return Err(EngineError::Other(why));
+        }
+        if self
+            .sessions()
+            .is_some_and(|sessions| sessions.turn_in_flight(chat_id))
+            || !handle.doc.read_queue()?.is_empty()
+        {
+            return Err(EngineError::Other(
+                "A message is waiting in this chat. Let it run or remove it, then move the chat."
+                    .into(),
+            ));
+        }
+        let workspace = self
+            .workspace()
+            .ok_or_else(|| EngineError::Other("This device has no workspace yet.".into()))?;
+        workspace.set_chat_move(chat_id, Some(moving))?;
+        Ok(())
+    }
+
     pub(crate) fn is_host(&self, chat_id: &str) -> bool {
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
     }
@@ -7803,6 +7844,13 @@ impl DocHost {
                 SessionCommandStatus::Applied,
                 Some("cancelled by the Stop sent after it".into()),
             ));
+        }
+        if matches!(
+            entry.payload,
+            SessionCommandPayload::Run { .. } | SessionCommandPayload::Steer { .. }
+        ) && let Some(why) = self.moved_away(chat_id)
+        {
+            return Ok((SessionCommandStatus::Rejected, Some(why)));
         }
         match &entry.payload {
             SessionCommandPayload::Run {

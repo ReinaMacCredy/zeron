@@ -830,6 +830,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 sleep: None,
                 plan: None,
                 plan_pending: false,
+                moved: None,
             })
             .unwrap();
         legacy

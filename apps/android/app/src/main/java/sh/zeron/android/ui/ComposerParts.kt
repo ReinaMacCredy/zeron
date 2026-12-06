@@ -108,6 +108,7 @@ fun ComposerSurface(
     focusRequester: FocusRequester = remember { FocusRequester() },
     prediction: String? = null,
     onFocusChange: (Boolean) -> Unit = {},
+    enabled: Boolean = true,
     chips: @Composable RowScope.() -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -131,7 +132,7 @@ fun ComposerSurface(
         attachOpen = true
     }
     val card = alwaysCard || focused || attachOpen || model.images.isNotEmpty() || model.pasted.isNotEmpty() || model.quotes.isNotEmpty()
-    val ghost = predictionPlaceholder(prediction, model.text)
+    val ghost = if (enabled) predictionPlaceholder(prediction, model.text) else null
     Column(modifier.fillMaxWidth()) {
     Surface(
         shape = RoundedCornerShape(28.dp),
@@ -144,7 +145,7 @@ fun ComposerSurface(
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 56.dp)) {
                 if (!card) {
                     Spacer(Modifier.width(4.dp))
-                    AttachToggle(attachOpen, attach) { toggleAttach() }
+                    AttachToggle(attachOpen, attach && enabled) { toggleAttach() }
                 } else {
                     Spacer(Modifier.width(20.dp))
                 }
@@ -178,6 +179,7 @@ fun ComposerSurface(
                     BasicTextField(
                         model.value,
                         { if (!model.stagesPaste(it)) model.value = it },
+                        enabled = enabled,
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                         visualTransformation = remember(model, accent) { MentionTint(model, accent) },
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -201,7 +203,7 @@ fun ComposerSurface(
                 }
                 if (!card) {
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction)
+                    ActionButton(action, model.hasContent, onAction, enabled)
                     Spacer(Modifier.width(8.dp))
                 } else {
                     Spacer(Modifier.width(16.dp))
@@ -212,7 +214,7 @@ fun ComposerSurface(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 4.dp, end = 8.dp, bottom = 8.dp),
                 ) {
-                    AttachToggle(attachOpen, attach) { toggleAttach() }
+                    AttachToggle(attachOpen, attach && enabled) { toggleAttach() }
                     Row(
                         Modifier
                             .weight(1f)
@@ -234,7 +236,7 @@ fun ComposerSurface(
                         content = chips,
                     )
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction)
+                    ActionButton(action, model.hasContent, onAction, enabled)
                 }
             }
         }

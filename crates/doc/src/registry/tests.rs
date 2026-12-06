@@ -296,6 +296,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         sleep: None,
         plan: None,
         plan_pending: false,
+        moved: None,
     }
 }
 

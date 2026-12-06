@@ -37,6 +37,7 @@ use zeron_proto::{AgentEvent, ToolCall};
 const AGENT_COMPACTS_FILE: &str = "agent-compacts.json";
 const MISSION_TURNS_FILE: &str = "mission-turns.json";
 const GOAL_HOSTS_FILE: &str = "goal-hosts.json";
+const CHAT_MOVES_FILE: &str = "chat-moves.json";
 
 #[derive(Debug, thiserror::Error)]
 pub enum JournalError {
@@ -286,6 +287,14 @@ impl RunJournal {
 
     pub fn save_agent_compacts<T: Serialize>(&self, compacts: &HashMap<String, T>) {
         self.write_map(AGENT_COMPACTS_FILE, compacts);
+    }
+
+    pub fn chat_moves<T: serde::de::DeserializeOwned>(&self) -> HashMap<String, T> {
+        self.read_map(CHAT_MOVES_FILE)
+    }
+
+    pub fn save_chat_moves<T: Serialize>(&self, moves: &HashMap<String, T>) {
+        self.write_map(CHAT_MOVES_FILE, moves);
     }
 
     pub fn mission_turns(&self) -> HashMap<String, String> {

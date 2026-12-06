@@ -115,6 +115,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         sleep: None,
         plan: None,
         plan_pending: false,
+        moved: None,
     };
     (device, space, chat)
 }

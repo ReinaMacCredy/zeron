@@ -4499,6 +4499,7 @@ fn forwardable(method: &str) -> bool {
         methods::FORK_SIDE_CHAT
             | methods::CONTINUE_IN_NEW_THREAD
             | methods::MOVE_CHAT
+            | methods::CANCEL_MOVE_CHAT
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -6129,6 +6130,7 @@ impl EngineRpc {
             }
             methods::MOVE_CHAT_TARGETS => self.move_chat_targets(params),
             methods::MOVE_CHAT => self.move_chat(params).await,
+            methods::CANCEL_MOVE_CHAT => self.cancel_move_chat(params),
             methods::REQUEST_MOVE_CHAT => self.request_move_chat(params).await,
             methods::ADOPT_MOVED_CHAT => self.adopt_moved_chat(params).await,
             methods::READ_MOVE_BUNDLE => self.read_move_bundle(params).await,

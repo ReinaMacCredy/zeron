@@ -95,6 +95,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         sleep: None,
         plan: None,
         plan_pending: false,
+        moved: None,
     }
 }
 

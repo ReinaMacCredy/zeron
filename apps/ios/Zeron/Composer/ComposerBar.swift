@@ -88,6 +88,16 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var canSteer = false { didSet { refreshAction(animated: false) } }
     var preferredDelivery: DeliveryMode = .queue { didSet { refreshAction(animated: false) } }
     var placeholder = "Message" { didSet { refreshPlaceholder() } }
+    var closed = false {
+        didSet {
+            guard closed != oldValue else { return }
+            textView.isEditable = !closed
+            attachButton.isEnabled = !closed
+            if closed { textView.resignFirstResponder() }
+            refreshPlaceholder()
+            refreshAction(animated: true)
+        }
+    }
     var prediction: String? { didSet { if prediction != oldValue { refreshPlaceholder() } } }
     var chips: [ComposerChip] = [] { didSet { if chips != oldValue { rebuildChips() } } }
     /// Chips with a menu open it on tap (native, glassy, lazily loaded).
@@ -885,7 +895,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private func refreshPlaceholder() {
-        let ghost = predictionPlaceholder(prediction: prediction, text: textView.text)
+        let ghost = closed ? nil : predictionPlaceholder(prediction: prediction, text: textView.text)
         placeholderLabel.text = ghost ?? placeholder
         placeholderLabel.isHidden = !textView.text.isEmpty
         placeholderLabel.isUserInteractionEnabled = ghost != nil
@@ -927,7 +937,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     private func refreshAction(animated: Bool) {
         let action: Action = running ? (hasContent ? .queue : .stop) : (resumable && !hasContent ? .resume : .send)
-        let enabled = action == .stop || action == .resume || hasContent
+        let enabled = !closed && (action == .stop || action == .resume || hasContent)
         let steering = action == .queue && preferredDelivery == .steer && canSteer
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
@@ -1009,7 +1019,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private func send(_ mode: DeliveryMode) {
-        guard hasContent else { return }
+        guard hasContent, !closed else { return }
         if let catalog = slashCatalog, let command = typedWorkspaceCommand(catalog: catalog, text: textView.text) {
             textView.text = ""
             setSuggestionsVisible(false)

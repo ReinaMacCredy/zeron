@@ -63,6 +63,7 @@ local M = {}
 export type Chat = {
 	id: string,
 	title: string,
+	continued: boolean?,
 	project: string?,
 	device: string,
 	branch: string?,
@@ -216,6 +217,10 @@ end
 
 function M.move(chat: string, device: string): any
 	return ui.call("sessions.move", { chat = chat, device = device })
+end
+
+function M.cancel_move(chat: string): any
+	return ui.call("sessions.cancel_move", { chat = chat })
 end
 
 function M.fork_from(source: string, entry: string, id: string?): any

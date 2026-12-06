@@ -1640,6 +1640,14 @@ impl RegistryDoc {
                     .transpose()?
                     .unwrap_or(Value::Null),
             ),
+            (
+                "moved",
+                chat.moved
+                    .as_ref()
+                    .map(serde_json::to_value)
+                    .transpose()?
+                    .unwrap_or(Value::Null),
+            ),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -1954,6 +1962,30 @@ impl RegistryDoc {
         config: &ChatConfig,
     ) -> Result<bool, DocError> {
         self.write_chat_config(chat_id, config, true)
+    }
+
+    pub fn set_chat_move(
+        &mut self,
+        chat_id: &str,
+        moved: Option<&zeron_proto::ChatMove>,
+    ) -> Result<bool, DocError> {
+        let Some(current) = self.chat(chat_id)? else {
+            return Ok(false);
+        };
+        if current.moved.as_ref() == moved {
+            return Ok(true);
+        }
+        let value = moved
+            .map(serde_json::to_value)
+            .transpose()?
+            .unwrap_or(Value::Null);
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("moved", value)]),
+        );
+        Ok(true)
     }
 
     pub fn set_chat_work_tree(

@@ -1697,6 +1697,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func applyDraftProfile(deviceId: String, config: ChatConfig, profileId: String) async throws  -> ChatConfig
     
+    func cancelMove(chatId: String) async throws 
+    
     func continueInNewThread(sourceChatId: String, harness: String?, model: String?, targetSpaceId: String?) async throws  -> String
     
     func createSidechat(sourceChatId: String) async throws  -> String
@@ -3381,6 +3383,22 @@ open func applyDraftProfile(deviceId: String, config: ChatConfig, profileId: Str
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeChatConfig_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func cancelMove(chatId: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_cancel_move(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -17571,6 +17589,72 @@ public func FfiConverterTypeModelSwitchPrompt_lower(_ value: ModelSwitchPrompt) 
 }
 
 
+public struct MoveBanner: Equatable, Hashable {
+    public var title: String
+    public var detail: String?
+    public var `open`: String?
+    public var cancel: String?
+    public var failed: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, detail: String?, `open`: String?, cancel: String?, failed: Bool) {
+        self.title = title
+        self.detail = detail
+        self.`open` = `open`
+        self.cancel = cancel
+        self.failed = failed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MoveBanner: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMoveBanner: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MoveBanner {
+        return
+            try MoveBanner(
+                title: FfiConverterString.read(from: &buf), 
+                detail: FfiConverterOptionString.read(from: &buf), 
+                open: FfiConverterOptionString.read(from: &buf), 
+                cancel: FfiConverterOptionString.read(from: &buf), 
+                failed: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MoveBanner, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterOptionString.write(value.detail, into: &buf)
+        FfiConverterOptionString.write(value.`open`, into: &buf)
+        FfiConverterOptionString.write(value.cancel, into: &buf)
+        FfiConverterBool.write(value.failed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoveBanner_lift(_ buf: RustBuffer) throws -> MoveBanner {
+    return try FfiConverterTypeMoveBanner.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMoveBanner_lower(_ value: MoveBanner) -> RustBuffer {
+    return FfiConverterTypeMoveBanner.lower(value)
+}
+
+
 public struct MoveTarget: Equatable, Hashable {
     public var deviceId: String
     public var name: String
@@ -22013,6 +22097,9 @@ public struct SessionRow: Equatable, Hashable {
      * person may stop waiting (`CoreClient::stop_waiting`).
      */
     public var waitsOnProcess: Bool
+    public var moveBanner: MoveBanner?
+    public var moveChatId: String?
+    public var moveComposerNote: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -22081,7 +22168,7 @@ public struct SessionRow: Equatable, Hashable {
         /**
          * Waiting on a background process its agent said it waits on: the
          * person may stop waiting (`CoreClient::stop_waiting`).
-         */waitsOnProcess: Bool) {
+         */waitsOnProcess: Bool, moveBanner: MoveBanner? = nil, moveChatId: String? = nil, moveComposerNote: String? = nil) {
         self.id = id
         self.revision = revision
         self.title = title
@@ -22129,6 +22216,9 @@ public struct SessionRow: Equatable, Hashable {
         self.sleepUntilMs = sleepUntilMs
         self.wokeAtMs = wokeAtMs
         self.waitsOnProcess = waitsOnProcess
+        self.moveBanner = moveBanner
+        self.moveChatId = moveChatId
+        self.moveComposerNote = moveComposerNote
     }
 
     
@@ -22193,7 +22283,10 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 roomGen: FfiConverterUInt32.read(from: &buf), 
                 sleepUntilMs: FfiConverterOptionInt64.read(from: &buf), 
                 wokeAtMs: FfiConverterOptionInt64.read(from: &buf), 
-                waitsOnProcess: FfiConverterBool.read(from: &buf)
+                waitsOnProcess: FfiConverterBool.read(from: &buf), 
+                moveBanner: FfiConverterOptionTypeMoveBanner.read(from: &buf), 
+                moveChatId: FfiConverterOptionString.read(from: &buf), 
+                moveComposerNote: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -22245,6 +22338,9 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.sleepUntilMs, into: &buf)
         FfiConverterOptionInt64.write(value.wokeAtMs, into: &buf)
         FfiConverterBool.write(value.waitsOnProcess, into: &buf)
+        FfiConverterOptionTypeMoveBanner.write(value.moveBanner, into: &buf)
+        FfiConverterOptionString.write(value.moveChatId, into: &buf)
+        FfiConverterOptionString.write(value.moveComposerNote, into: &buf)
     }
 }
 
@@ -35245,6 +35341,30 @@ fileprivate struct FfiConverterOptionTypeModelSwitchPrompt: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeMoveBanner: FfiConverterRustBuffer {
+    typealias SwiftType = MoveBanner?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeMoveBanner.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeMoveBanner.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePrChip: FfiConverterRustBuffer {
     typealias SwiftType = PrChip?
 
@@ -40563,6 +40683,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_apply_draft_profile() != 61298) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_cancel_move() != 37249) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_continue_in_new_thread() != 58949) {

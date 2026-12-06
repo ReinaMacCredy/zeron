@@ -35,6 +35,7 @@ local sessions = require("@account/sessions")
 local Roster = require("@app/screens/chat/roster")
 local cloud = require("@account/cloud")
 local LinkNotice = require("@app/screens/chat/link_notice")
+local Moved = require("@app/screens/chat/moved")
 local Compaction = require("@ds/compaction")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local Held = require("@app/screens/chat/held")
@@ -821,6 +822,10 @@ local function Composer(): Node
 			return { tone = "warning", text = why }
 		end
 		local s = open()
+		local moving = Moved.notice(s, sessions.now:get())
+		if moving then
+			return moving
+		end
 		if s and s.notice then
 			if s.notice.refused then
 				local said = table.clone(s.notice)
@@ -840,6 +845,12 @@ local function Composer(): Node
 			intent = Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0,
 		}
 	end)
+
+	local function move_act()
+		Moved.act(open(), function(why: string?)
+			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.move.couldnt_cancel", dismissable = true }
+		end)
+	end
 
 	-- The models looked up once: not again on each reload after a lookup
 	-- that failed (the composer made again).
@@ -1955,7 +1966,7 @@ local function Composer(): Node
 				if new_chat() and project:get() == Where.NO_PROJECT then
 					return ui.t("chat.composer.no_project_placeholder"):get()
 				end
-				return ui.t("chat.composer.placeholder"):get()
+				return (if new_chat() then nil else Moved.note(open())) or ui.t("chat.composer.placeholder"):get()
 			end) :: any,
 			expanded = shown_new,
 			snap = snap,
@@ -2318,18 +2329,27 @@ local function Composer(): Node
 			on_deny = asks.on_deny,
 			notice = notice,
 			on_dismiss_notice = function()
+				if (notice:peek() or {}).move then
+					move_act()
+					return
+				end
 				own_notice:set(nil)
 				shared.refused:set(nil)
 			end,
-			-- (The only notice with an action: a sleeping machine's Wake.)
-			on_notice_action = machine.wake,
+			on_notice_action = function()
+				if (notice:peek() or {}).move then
+					move_act()
+				else
+					machine.wake()
+				end
+			end,
 			alerts = machine.alerts,
 			on_alert_action = machine.on_alert,
 			on_dismiss_alert = machine.dismiss,
 			disabled = function(): boolean
 				local s = store.session:get()
 				local id = session_id:get()
-				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline")
+				return id ~= nil and s ~= nil and s.id == id and (s.state == "missing" or s.state == "offline" or Moved.closed(s))
 			end,
 			focus = shared.focus,
 			mentions = completions.lists,

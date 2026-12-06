@@ -34,6 +34,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     var isCompanion = false
     /// A Cloud chat out of credits says so once, above the composer.
     private let creditsNotice = CloudCreditsNotice()
+    private let moveNotice = MoveNotice()
     private let bottom = UIStackView()
     private var bottomRest: NSLayoutConstraint?
     private let jump = Glass.circleButton(symbol: "arrow.down", size: 40, pointSize: 15)
@@ -285,7 +286,21 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             CloudRoutes.openBilling(app: self.app, from: self)
         }
         creditsNotice.isHidden = true
-        for v in [creditsNotice, needsYouRow!, bannerRow!, pillRow!, queue, questions, composer] { bottom.addArrangedSubview(v) }
+        moveNotice.onOpen = { [weak self] in
+            guard let self, let id = self.shown.moveChatId else { return }
+            self.router?.openSession(id)
+        }
+        moveNotice.onCancel = { [weak self] in
+            guard let self, let client = self.app.client else { return }
+            let id = self.chatId
+            Task { @MainActor [weak self] in
+                do { try await client.cancelMove(chatId: id) } catch {
+                    Toast.show(Self.hostFailure(error, fallback: "Couldn't reach the host. Try again."), in: self?.view.window)
+                }
+            }
+        }
+        moveNotice.isHidden = true
+        for v in [creditsNotice, needsYouRow!, bannerRow!, pillRow!, queue, questions, moveNotice, composer] { bottom.addArrangedSubview(v) }
         questions.isHidden = true
         queue.isHidden = true
         // Hidden panels start dematerialized so their first appearance grows in.
@@ -1249,6 +1264,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         still.working = c.running
         composer.canSteer = c.canSteer
         composer.placeholder = c.placeholder
+        composer.closed = c.closed
         composer.prediction = editingQueueId == nil ? c.prediction : nil
         composer.chips = c.chips
         composer.comments = c.comments
@@ -1275,10 +1291,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.pillRow.isHidden = !rowWanted
             self.pill.banner = banner
             self.creditsNotice.isHidden = !self.cloudOutOfCredits
+            self.moveNotice.configure(c.move, canOpen: c.moveChatId != nil)
+            self.moveNotice.isHidden = c.move == nil
             self.bottom.layoutIfNeeded()
             self.view.layoutIfNeeded()
         }
-        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || rowShown != rowWanted || bannerShown != bannerUp
+        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || rowShown != rowWanted || bannerShown != bannerUp || (old.move == nil) != (c.move == nil)
         // Panels materialize when their content appears; a first render (the
         // session reopened with a queue or an open question) shows them at
         // once — they used to stay dematerialized, so the queue "vanished"
@@ -1665,6 +1683,78 @@ final class CloudCreditsNotice: UIView {
         shake.values = [0, -8, 8, -5, 5, -2, 0]
         shake.duration = 0.4
         layer.add(shake, forKey: "nudge")
+    }
+}
+
+final class MoveNotice: UIView {
+    var onOpen: (() -> Void)?
+    var onCancel: (() -> Void)?
+    private let glass = Glass.surface()
+    private let title = UILabel()
+    private let detail = UILabel()
+    private lazy var openButton = Self.button(id: "move-open", filled: true) { [weak self] in self?.onOpen?() }
+    private lazy var cancelButton = Self.button(id: "move-cancel", filled: false) { [weak self] in self?.onCancel?() }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glass)
+        title.font = Fonts.ui(.sansMedium, 14)
+        title.numberOfLines = 0
+        detail.font = Fonts.ui(.sans, 13)
+        detail.textColor = Palette.secondary
+        detail.numberOfLines = 0
+        let labels = UIStackView(arrangedSubviews: [title, detail])
+        labels.axis = .vertical
+        labels.spacing = 2
+        labels.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        let row = UIStackView(arrangedSubviews: [labels, cancelButton, openButton])
+        row.alignment = .center
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        glass.contentView.addSubview(row)
+        NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -6),
+        ])
+        accessibilityIdentifier = "move-notice"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ banner: MoveBanner?, canOpen: Bool) {
+        title.text = banner?.title
+        title.textColor = banner?.failed == true ? Palette.danger : Palette.text
+        detail.text = banner?.detail
+        detail.isHidden = banner?.detail == nil
+        openButton.configuration?.title = banner?.open
+        openButton.isHidden = banner?.open == nil || !canOpen
+        cancelButton.configuration?.title = banner?.cancel
+        cancelButton.isHidden = banner?.cancel == nil
+    }
+
+    private static func button(id: String, filled: Bool, action: @escaping () -> Void) -> UIButton {
+        var c: UIButton.Configuration = filled ? .filled() : .plain()
+        c.baseBackgroundColor = Palette.text
+        c.baseForegroundColor = filled ? Palette.background : Palette.text
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+            var a = a
+            a.font = Fonts.ui(.sansSemibold, 13)
+            return a
+        }
+        let button = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.accessibilityIdentifier = id
+        return button
     }
 }
 

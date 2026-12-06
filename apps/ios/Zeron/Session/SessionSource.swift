@@ -58,6 +58,9 @@ struct SessionChrome: Equatable {
     var error: String?
     var limitPill: LimitPill?
     var prediction: String?
+    var move: MoveBanner?
+    var moveChatId: String?
+    var closed = false
 
     struct Comments: Equatable {
         let title: String
@@ -103,6 +106,7 @@ struct SessionChrome: Equatable {
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.limitPill == b.limitPill && a.prediction == b.prediction
             && a.comments == b.comments && a.agents == b.agents && a.emptyNotice == b.emptyNotice
+            && a.move == b.move && a.moveChatId == b.moveChatId && a.closed == b.closed
     }
 }
 

@@ -685,6 +685,11 @@ impl CoreClient {
         on_runtime(async move { client.move_chat(&source_chat_id, &to_device_id).await }).await
     }
 
+    pub async fn cancel_move(&self, chat_id: String) -> CoreResult<()> {
+        let client = self.client.clone();
+        on_runtime(async move { client.cancel_move(&chat_id).await }).await
+    }
+
     pub async fn continue_in_new_thread(
         &self,
         source_chat_id: String,

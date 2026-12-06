@@ -9899,6 +9899,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
         ("limit", open.limit.as_ref().map_or(Value::Nil, |row| with_fields(limit_value(chats, row), [("compacts", Value::Bool(compacts_before_resume(chats, open, harness)))]))),
         ("limits", Value::List(open.limits.iter().map(|row| limit_value(chats, row)).collect::<Vec<_>>().into())),
         ("work_tree", work_tree_value(&chat["workTree"])),
+        ("move", move_value(&chat["moved"])),
         ("context", context_tokens.zip(context_window).filter(|(_, w)| *w > 0.).map_or(Value::Nil, |(t, w)| Value::Num((t / w).min(1.)))),
         ("context_tokens", context_tokens.map_or(Value::Nil, Value::Num)),
         ("context_window", context_window.map_or(Value::Nil, Value::Num)),
@@ -10087,6 +10088,24 @@ fn limit_value(chats: &Chats, row: &Json) -> Value {
         ("target", target.as_deref().map_or(Value::Nil, Value::from)),
         ("to_mark", mark.as_deref().map_or(Value::Nil, Value::from)),
         ("harness", harness.as_deref().map_or(Value::Nil, Value::from)),
+    ])
+}
+
+fn move_value(moved: &Json) -> Value {
+    use serde::Deserialize;
+    let Ok(moved) = zeron_proto::ChatMove::deserialize(moved) else { return Value::Nil };
+    let state = match moved.state {
+        zeron_proto::ChatMoveState::Pending => "pending",
+        zeron_proto::ChatMoveState::Moving => "moving",
+        zeron_proto::ChatMoveState::Moved => "moved",
+        zeron_proto::ChatMoveState::Failed => "failed",
+    };
+    Value::record([
+        ("state", Value::from(state)),
+        ("device", Value::from(moved.device.as_str())),
+        ("chat", Value::from(moved.chat_id.as_str())),
+        ("error", moved.error.as_deref().map_or(Value::Nil, Value::from)),
+        ("closed", Value::Bool(moved.closes())),
     ])
 }
 
@@ -13300,6 +13319,24 @@ mod tests {
         let v = session_value(&chats, &open, false, false, None);
         assert_eq!(v.field("context_window").and_then(Value::as_f64), Some(400_000.));
         assert_eq!(v.field("context").and_then(Value::as_f64), Some(0.25));
+    }
+
+    #[test]
+    fn a_chat_s_move_reads_as_its_registry_row_writes_it() {
+        let moved = zeron_proto::ChatMove {
+            state: zeron_proto::ChatMoveState::Moving,
+            device_id: "mini".into(),
+            device: "Mac mini".into(),
+            chat_id: "next".into(),
+            error: None,
+        };
+        let chats = Chats::default();
+        chats.chats.borrow_mut().insert("c".to_owned(), json!({ "id": "c", "moved": serde_json::to_value(&moved).unwrap() }));
+        let open = Open { id: "c".to_owned(), ..Open::default() };
+        let v = session_value(&chats, &open, false, false, None);
+        let said = |key: &str| v.field("move").and_then(|m| m.field(key)).map(text);
+        assert_eq!((said("state"), said("device"), said("chat")), (Some("moving".to_owned()), Some("Mac mini".to_owned()), Some("next".to_owned())));
+        assert!(matches!(v.field("move").and_then(|m| m.field("closed")), Some(Value::Bool(true))));
     }
 
     #[test]

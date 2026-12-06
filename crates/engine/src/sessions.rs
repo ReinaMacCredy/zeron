@@ -77,6 +77,20 @@ struct GoalHost {
     clear_owed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChatMoveNote {
+    pub move_id: String,
+    #[serde(default)]
+    pub continuation: Option<String>,
+    #[serde(default)]
+    pub after_user: Option<String>,
+    #[serde(default)]
+    pub moving: bool,
+    #[serde(default)]
+    pub sent: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompactQueued {
@@ -1025,7 +1039,8 @@ struct Inner {
     /// harness may still be compacting behind the timeout.
     compaction_timed_out: Mutex<std::collections::HashSet<String>>,
     agent_compacts: Mutex<HashMap<String, AgentCompact>>,
-    armed_moves: Mutex<HashMap<String, String>>,
+    chat_moves: Mutex<HashMap<String, ChatMoveNote>>,
+    chat_moves_resumed: std::sync::atomic::AtomicBool,
     mission_turns: Mutex<HashMap<String, String>>,
     /// Skips one reminder so a summary still over the floor cannot re-compact on its own continuation.
     agent_compacted: Mutex<std::collections::HashSet<String>>,
@@ -1546,6 +1561,7 @@ impl SessionsEngine {
         let agent_compacts = journal.agent_compacts();
         let mission_turns = journal.mission_turns();
         let goal_hosts = journal.goal_hosts();
+        let chat_moves = journal.chat_moves();
         Self {
             inner: Arc::new(Inner {
                 voice: crate::voice::VoiceManager::default(),
@@ -1585,7 +1601,8 @@ impl SessionsEngine {
                 compacting: Mutex::new(std::collections::HashSet::new()),
                 compaction_timed_out: Mutex::new(std::collections::HashSet::new()),
                 agent_compacts: Mutex::new(agent_compacts),
-                armed_moves: Mutex::new(HashMap::new()),
+                chat_moves: Mutex::new(chat_moves),
+                chat_moves_resumed: std::sync::atomic::AtomicBool::new(false),
                 mission_turns: Mutex::new(mission_turns),
                 agent_compacted: Mutex::new(std::collections::HashSet::new()),
                 compact_owed: Mutex::new(HashMap::new()),
@@ -4121,27 +4138,40 @@ impl SessionsEngine {
             .cancel_agent_compact(chat_id, "this turn was stopped");
     }
 
-    pub(crate) fn arm_move(&self, chat_id: &str) -> String {
-        let token = new_id();
-        lock(&self.inner.armed_moves).insert(chat_id.to_string(), token.clone());
-        token
+    pub(crate) fn note_chat_move(&self, chat_id: &str, note: ChatMoveNote) {
+        let mut moves = lock(&self.inner.chat_moves);
+        moves.insert(chat_id.to_string(), note);
+        self.inner.journal.save_chat_moves(&moves);
     }
 
-    pub(crate) fn move_armed(&self, chat_id: &str, token: &str) -> bool {
-        lock(&self.inner.armed_moves).get(chat_id).map(String::as_str) == Some(token)
+    pub(crate) fn chat_move_note(&self, chat_id: &str) -> Option<ChatMoveNote> {
+        lock(&self.inner.chat_moves).get(chat_id).cloned()
     }
 
-    pub(crate) fn take_armed_move(&self, chat_id: &str, token: &str) -> bool {
-        let mut armed = lock(&self.inner.armed_moves);
-        let current = armed.get(chat_id).map(String::as_str) == Some(token);
-        if current {
-            armed.remove(chat_id);
+    pub(crate) fn chat_move_notes(&self) -> Vec<(String, ChatMoveNote)> {
+        lock(&self.inner.chat_moves)
+            .iter()
+            .map(|(chat_id, note)| (chat_id.clone(), note.clone()))
+            .collect()
+    }
+
+    pub(crate) fn drop_chat_move(&self, chat_id: &str, pending_only: bool) -> Option<ChatMoveNote> {
+        let mut moves = lock(&self.inner.chat_moves);
+        if pending_only && moves.get(chat_id).is_none_or(|note| note.moving) {
+            return None;
         }
-        current
+        let dropped = moves.remove(chat_id);
+        if dropped.is_some() {
+            self.inner.journal.save_chat_moves(&moves);
+        }
+        dropped
     }
 
-    pub(crate) fn disarm_move(&self, chat_id: &str) -> bool {
-        lock(&self.inner.armed_moves).remove(chat_id).is_some()
+    pub(crate) fn resume_chat_moves_once(&self) -> bool {
+        !self
+            .inner
+            .chat_moves_resumed
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
     }
 
     pub(crate) fn agent_compact_waiting(&self, chat_id: &str) -> bool {
@@ -4289,6 +4319,9 @@ impl SessionsEngine {
         label: &'static str,
     ) -> Result<CompactOutcome, EngineError> {
         let started = Some(std::time::Instant::now());
+        if let Some(why) = self.inner.doc_host().and_then(|host| host.moved_away(chat_id)) {
+            return Err(EngineError::Other(why));
+        }
         {
             let mut pending = lock(&self.inner.compacting);
             if pending.contains(chat_id) {
@@ -4600,6 +4633,9 @@ impl SessionsEngine {
     ) -> Result<RewindOutcome, EngineError> {
         let (host, _ws) = self.branch_context()?;
         let harness = self.branching_harness(&host, chat_id)?;
+        if let Some(why) = host.moved_away(chat_id) {
+            return Err(EngineError::Other(why));
+        }
         if self.turn_in_flight(chat_id) {
             return Err(EngineError::Other(
                 "Stop the running turn before rewinding.".into(),

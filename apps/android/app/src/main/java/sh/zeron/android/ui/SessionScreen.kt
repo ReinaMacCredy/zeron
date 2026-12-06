@@ -528,6 +528,13 @@ fun SessionScreen(
                         ) }
                     CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
                 }
+                row?.moveBanner?.let { banner ->
+                    MoveNotice(
+                        banner,
+                        onOpen = row.moveChatId?.let { id -> { onOpenChat(id) } },
+                        onCancel = { extras.launch("Couldn't reach the host. Try again.") { core.cancelMove(chatId) } },
+                    )
+                }
                 val input = composer.openInput
                 // The panel replaces the composer while the agent asks.
                 if (input != null) {
@@ -841,6 +848,25 @@ fun signInTarget(model: AppModel, chatId: String): AccountsTarget? {
     if (row.isCloud) return sh.zeron.android.core.CloudStore.agents.firstOrNull { it.harness == harness }?.let { AccountsTarget.Cloud(it) }
     val label = row.harnessLabel ?: uniffi.zeron_core.agentLoginRules(harness).name.ifEmpty { harness }
     return AccountsTarget.Device(row.deviceId, model.deviceName(row.deviceId), harness, label)
+}
+
+@Composable
+private fun MoveNotice(banner: uniffi.zeron_core.MoveBanner, onOpen: (() -> Unit)?, onCancel: () -> Unit) {
+    Surface(
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        color = if (banner.failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (banner.failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(),
+    ) {
+        Row(Modifier.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(banner.title, style = MaterialTheme.typography.labelLarge)
+                banner.detail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            }
+            banner.cancel?.let { androidx.compose.material3.TextButton(onClick = onCancel) { Text(it) } }
+            if (onOpen != null) banner.open?.let { androidx.compose.material3.Button(onClick = onOpen, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp)) { Text(it) } }
+        }
+    }
 }
 
 /** "Out of Cloud credits" with its one way forward; a refused send shakes it. */
