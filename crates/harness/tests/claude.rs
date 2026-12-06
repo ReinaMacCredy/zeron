@@ -2502,6 +2502,126 @@ async fn a_stopped_turn_keeps_the_process_and_its_background_work() {
     );
 }
 
+#[tokio::test]
+async fn a_goal_turn_ends_after_its_hidden_status_read_and_a_hidden_clear_is_no_turn() {
+    use zeron_harness::TurnControl;
+    use zeron_proto::GoalReading;
+    let condition = "lines.txt has the six lines one to six";
+    let (mut controls, steer, _token) = controls("A");
+    let turn = TurnControl::default();
+    controls.turn = turn.clone();
+    let mut stream = harness()
+        .run(request("/goal scenario:goal"), controls)
+        .await
+        .expect("run starts");
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("event in time")
+            .map(|r| r.expect("stream event"))
+    };
+    let mut first = Vec::new();
+    loop {
+        match next().await {
+            Some(done @ AgentEvent::Done { .. }) => {
+                first.push(done);
+                break;
+            }
+            Some(event) => first.push(event),
+            None => panic!("stream ended before the turn did"),
+        }
+    }
+    let goals: Vec<&GoalReading> = first
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Goal { reading } => Some(reading),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        goals,
+        [
+            &GoalReading::Set {
+                condition: condition.into()
+            },
+            &GoalReading::Check {
+                feedback: format!("[{condition}]: Only one of six lines is there.")
+            },
+            &GoalReading::Status { active: true },
+        ],
+        "{first:?}"
+    );
+    assert!(
+        matches!(
+            first.last(),
+            Some(AgentEvent::Done {
+                status: DoneStatus::Completed,
+                ..
+            })
+        ),
+        "{first:?}"
+    );
+    assert!(turn.goal());
+
+    turn.clear_goal();
+    assert_eq!(
+        next().await,
+        Some(AgentEvent::Goal {
+            reading: GoalReading::Cleared
+        })
+    );
+    assert!(!turn.goal());
+
+    steer.send(SteerMessage::text("next")).await.unwrap();
+    let mut second = Vec::new();
+    loop {
+        match next().await {
+            Some(done @ AgentEvent::Done { .. }) => {
+                second.push(done);
+                break;
+            }
+            Some(event) => second.push(event),
+            None => panic!("stream ended before the next turn did"),
+        }
+    }
+    assert!(
+        second.contains(&AgentEvent::TextDelta {
+            text: "no goal now".into()
+        }),
+        "{second:?}"
+    );
+    assert!(
+        !second.iter().any(|e| matches!(e, AgentEvent::Goal { .. })),
+        "{second:?}"
+    );
+    drop(steer);
+    assert!(next().await.is_none());
+}
+
+#[tokio::test]
+async fn a_goal_clear_owed_before_launch_goes_ahead_of_the_prompt_unseen() {
+    use zeron_harness::TurnControl;
+    let (mut controls, steer, _token) = controls("A");
+    drop(steer);
+    let turn = TurnControl::default();
+    turn.set_goal(true);
+    turn.clear_goal();
+    controls.turn = turn.clone();
+    let events = run_to_end(&harness(), request("plain"), controls).await;
+    let dones = events
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Done { .. }))
+        .count();
+    assert_eq!(dones, 1, "{events:?}");
+    assert!(events.contains(&AgentEvent::Goal {
+        reading: zeron_proto::GoalReading::Cleared
+    }));
+    assert!(events.contains(&AgentEvent::TextDelta {
+        text: "plain answer".into()
+    }));
+    assert!(!turn.goal());
+}
+
 fn done(events: &[AgentEvent]) -> (DoneStatus, Option<String>, Option<String>) {
     match events
         .iter()

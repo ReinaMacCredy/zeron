@@ -563,7 +563,6 @@ fn repair_lone_surrogates(line: &str) -> Option<String> {
 
 /// A stdin user turn: `{"type":"user","message":{...},"parent_tool_use_id":null}`.
 /// Steering = another such line mid-run (consumed at a step boundary).
-#[cfg(test)]
 pub(crate) fn user_message_line(text: &str) -> String {
     json!({
         "type": "user",

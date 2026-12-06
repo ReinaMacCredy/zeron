@@ -220,9 +220,55 @@ pub struct TurnControl {
     /// a driver ONLY when resuming `RunRequest::resume` fails as unrestorable
     /// and it falls back to a fresh session in-place.
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    goal: std::sync::Arc<GoalControl>,
+}
+
+#[derive(Default)]
+struct GoalControl {
+    tracked: std::sync::atomic::AtomicBool,
+    clear: std::sync::atomic::AtomicBool,
+    wake: tokio::sync::Notify,
 }
 
 impl TurnControl {
+    pub fn set_goal(&self, tracked: bool) {
+        self.goal
+            .tracked
+            .store(tracked, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn goal(&self) -> bool {
+        self.goal.tracked.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn note_goal(&self, reading: &zeron_proto::GoalReading) {
+        match reading {
+            zeron_proto::GoalReading::Set { .. } => self.set_goal(true),
+            zeron_proto::GoalReading::Status { active } => self.set_goal(*active),
+            zeron_proto::GoalReading::Cleared => self.set_goal(false),
+            zeron_proto::GoalReading::Check { .. } | zeron_proto::GoalReading::Cap => {}
+        }
+    }
+
+    pub fn clear_goal(&self) {
+        self.goal
+            .clear
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.goal.wake.notify_one();
+    }
+
+    pub fn take_goal_clear(&self) -> bool {
+        self.goal
+            .clear
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    pub async fn goal_clear_requested(&self) {
+        while !self.take_goal_clear() {
+            self.goal.wake.notified().await;
+        }
+    }
+
     /// Host: end the in-flight turn, keeping the runtime and its background work.
     pub fn stop_turn(&self) {
         self.stop.notify_one();

@@ -1215,6 +1215,10 @@ impl ClaudeHarness {
         } else {
             self.skill_names(&request.prompt).await
         };
+        let clear_goal_first = !title_only && controls.turn.take_goal_clear();
+        if clear_goal_first {
+            stdin.line(wire::user_message_line("/goal clear"));
+        }
         let first_command = uuid::Uuid::new_v4().to_string();
         let first = wire::prompt_line(
             &apply_ultrathink(
@@ -1238,6 +1242,7 @@ impl ClaudeHarness {
             child,
             stdout_lines,
             first_command,
+            clear_goal_first,
             stdin,
             event_tx,
             controls,
@@ -1703,6 +1708,7 @@ struct Session {
     stdout_lines: crate::lossy_lines::LossyLines<crate::process::ChildStdout>,
     /// The uuid the opening prompt was written with.
     first_command: String,
+    clear_goal_first: bool,
     stdin: Stdin,
     event_tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
     controls: RunControls,
@@ -1732,6 +1738,7 @@ async fn run_session(session: Session) {
         mut child,
         mut stdout_lines,
         first_command,
+        clear_goal_first,
         mut stdin,
         event_tx,
         controls,
@@ -1837,6 +1844,15 @@ async fn run_session(session: Session) {
     let mut shells = background::BackgroundShells::default();
     let mut task_stops_sent = 0u64;
     let mut first_lines = 0u8;
+    // Written without a uuid, so the CLI reports no lifecycle and replays nothing.
+    let mut hidden: std::collections::VecDeque<HiddenGoal> = std::collections::VecDeque::new();
+    let mut hidden_answer: Option<Option<zeron_proto::GoalReading>> = None;
+    let mut hidden_deadline: Option<tokio::time::Instant> = None;
+    let mut goal_hold: Option<AgentEvent> = None;
+    if clear_goal_first {
+        hidden.push_back(HiddenGoal::Clear);
+        hidden_deadline = Some(tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
+    }
 
     'main: loop {
         if std::mem::take(&mut relaunch) {
@@ -1929,6 +1945,50 @@ async fn run_session(session: Session) {
                         restore_fallback = false;
                         relaunch = true;
                         continue;
+                    }
+                    if !hidden.is_empty() {
+                        let ours = match &frame {
+                            Frame::System(system) => {
+                                system.subtype == "init" && (goal_hold.is_some() || !turn_open)
+                            }
+                            Frame::Assistant(answer) => match normalize::goal_answer(answer) {
+                                Some(reading) => {
+                                    hidden_answer = Some(reading);
+                                    true
+                                }
+                                None => false,
+                            },
+                            Frame::Result(_) => hidden_answer.is_some(),
+                            _ => false,
+                        };
+                        if ours && matches!(frame, Frame::Result(_)) {
+                            let reading = hidden_answer.take().flatten();
+                            let was = hidden.pop_front();
+                            hidden_deadline = (!hidden.is_empty())
+                                .then(|| tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
+                            if let Some(reading) = reading {
+                                turn.note_goal(&reading);
+                                if event_tx.send(Ok(AgentEvent::Goal { reading })).await.is_err() {
+                                    break 'main;
+                                }
+                            }
+                            if was == Some(HiddenGoal::Read)
+                                && let Some(done) = goal_hold.take()
+                            {
+                                if commands_waiting(&commands, &pending_steers) {
+                                    held_done = Some(done);
+                                } else {
+                                    if event_tx.send(Ok(done)).await.is_err() {
+                                        break 'main;
+                                    }
+                                    turn_open = false;
+                                }
+                            }
+                            continue;
+                        }
+                        if ours {
+                            continue;
+                        }
                     }
                     if let Frame::ControlResponse(response) = &frame {
                         let response = &response.response;
@@ -2082,14 +2142,13 @@ async fn run_session(session: Session) {
                             ev => ev,
                         };
                         let is_done = matches!(ev, AgentEvent::Done { .. });
+                        if let AgentEvent::Goal { reading } = &ev {
+                            turn.note_goal(reading);
+                        }
                         // A message queued behind a turn that just ended
                         // starts another: that result is a steer boundary,
                         // not the end of the turn.
-                        let boundary = if commands.reported {
-                            commands.waiting()
-                        } else {
-                            !pending_steers.is_empty()
-                        };
+                        let boundary = commands_waiting(&commands, &pending_steers);
                         // New content is a new turn's: its result is its own.
                         if stop_done_at.is_some()
                             && match &ev {
@@ -2117,6 +2176,21 @@ async fn run_session(session: Session) {
                                 active_since_stop = false;
                             }
                             stop_settle_at = None;
+                        }
+                        if is_done
+                            && !interrupted
+                            && !title_only
+                            && steering_open
+                            && goal_hold.is_none()
+                            && turn.goal()
+                        {
+                            if !stdin.line(wire::user_message_line("/goal")) {
+                                break 'main;
+                            }
+                            hidden.push_back(HiddenGoal::Read);
+                            hidden_deadline = Some(tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
+                            goal_hold = Some(ev);
+                            continue;
                         }
                         if event_tx.send(Ok(ev)).await.is_err() {
                             break 'main; // consumer gone — reap below
@@ -2269,11 +2343,37 @@ async fn run_session(session: Session) {
                 // its steers were just cancelled, so it ends stopped — once
                 // the stop settles. A turn the CLI had already begun for
                 // those steers reports first, and that report is the end.
-                if let Some(mut done) = held_done.take() {
+                if let Some(mut done) = held_done.take().or_else(|| goal_hold.take()) {
                     if let AgentEvent::Done { status, .. } = &mut done {
                         *status = DoneStatus::Interrupted;
                     }
                     stopped_end = Some(done);
+                }
+            },
+
+            _ = turn.goal_clear_requested(), if steering_open && !interrupted => {
+                if !stdin.line(wire::user_message_line("/goal clear")) {
+                    break 'main;
+                }
+                hidden.push_back(HiddenGoal::Clear);
+                hidden_deadline = Some(tokio::time::Instant::now() + HIDDEN_GOAL_WAIT);
+            },
+
+            _ = tokio::time::sleep_until(hidden_deadline.unwrap_or_else(tokio::time::Instant::now)),
+                if hidden_deadline.is_some() => {
+                tracing::warn!(target: "zeron_harness::claude", "a hidden /goal went unanswered");
+                hidden_deadline = None;
+                hidden.clear();
+                hidden_answer = None;
+                if let Some(done) = goal_hold.take() {
+                    if commands_waiting(&commands, &pending_steers) {
+                        held_done = Some(done);
+                    } else {
+                        if event_tx.send(Ok(done)).await.is_err() {
+                            break 'main;
+                        }
+                        turn_open = false;
+                    }
                 }
             },
 
@@ -2379,7 +2479,7 @@ async fn run_session(session: Session) {
     }
 
     // A turn end still held when the CLI exited is the run's real end.
-    if let Some(done) = held_done.take()
+    if let Some(done) = held_done.take().or_else(|| goal_hold.take())
         && !event_tx.is_closed()
         && event_tx.send(Ok(done)).await.is_ok()
     {
@@ -2442,6 +2542,25 @@ async fn run_session(session: Session) {
     turn.set_agent_pid(None);
     if let Some(handle) = escalation {
         handle.abort();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HiddenGoal {
+    Read,
+    Clear,
+}
+
+const HIDDEN_GOAL_WAIT: Duration = Duration::from_secs(30);
+
+fn commands_waiting(
+    commands: &Commands,
+    pending_steers: &std::collections::VecDeque<String>,
+) -> bool {
+    if commands.reported {
+        commands.waiting()
+    } else {
+        !pending_steers.is_empty()
     }
 }
 

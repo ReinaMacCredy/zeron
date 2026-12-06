@@ -348,6 +348,50 @@ case "$first" in
   cat >/dev/null
   ;;
 
+*'"content":"/goal clear"'*)
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-gc"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Goal cleared: lines.txt has the six lines one to six"}]},"parent_tool_use_id":null,"session_id":"sess-gc","uuid":"gc-a1","local_command_run":{"command":"goal","args":"clear"}}'
+  emit '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"Goal cleared: lines.txt has the six lines one to six","usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-gc"}'
+  read -r prompt || exit 1
+  pid=$(uuid_of "$prompt")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$pid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-gc"}'
+  emit '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"plain answer"}}}'
+  emit '{"type":"result","subtype":"success","is_error":false,"result":"plain answer","usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-gc"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$pid\",\"state\":\"completed\"}"
+  cat >/dev/null
+  ;;
+
+*scenario:goal*)
+  fid=$(uuid_of "$first")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Goal set: lines.txt has the six lines one to six"}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-a1","local_command_run":{"command":"goal","args":"lines.txt has the six lines one to six"}}'
+  emit '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"added one"}}}'
+  emit '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[lines.txt has the six lines one to six]: Only one of six lines is there."}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-u1","isSynthetic":true}'
+  emit '{"type":"result","subtype":"success","is_error":false,"num_turns":6,"terminal_reason":"completed","result":"added one","usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-goal"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$fid\",\"state\":\"completed\"}"
+  read -r status || exit 1
+  case "$status" in *'"content":"/goal"'*) ;; *) exit 31 ;; esac
+  case "$status" in *'"uuid"'*) exit 32 ;; esac
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Goal active: lines.txt has the six lines one to six (1 turn)\nLast check: Only one of six lines is there."}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-a2","local_command_run":{"command":"goal","args":""}}'
+  emit '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"Goal active: lines.txt has the six lines one to six (1 turn)","usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-goal"}'
+  read -r clear || exit 1
+  case "$clear" in *'"content":"/goal clear"'*) ;; *) exit 33 ;; esac
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"assistant","message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Goal cleared: lines.txt has the six lines one to six"}]},"parent_tool_use_id":null,"session_id":"sess-goal","uuid":"g-a3","local_command_run":{"command":"goal","args":"clear"}}'
+  emit '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"Goal cleared: lines.txt has the six lines one to six","usage":{"input_tokens":0,"output_tokens":0},"session_id":"sess-goal"}'
+  read -r next || exit 1
+  nid=$(uuid_of "$next")
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$nid\",\"state\":\"started\"}"
+  emit '{"type":"system","subtype":"init","model":"claude-haiku-4-5","tools":[],"cwd":"/tmp","session_id":"sess-goal"}'
+  emit '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"no goal now"}}}'
+  emit '{"type":"result","subtype":"success","is_error":false,"result":"no goal now","usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-goal"}'
+  emit "{\"type\":\"command_lifecycle\",\"command_uuid\":\"$nid\",\"state\":\"completed\"}"
+  cat >/dev/null
+  ;;
+
 *scenario:stop-held*)
   # "Send now" while a turn's result is held for a queued steer: the CLI is
   # slow to answer the stop, had already begun the steer's turn, and that
