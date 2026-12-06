@@ -58,7 +58,7 @@ visual = "agent-message"
 [[entry.features]]
 id = "upstream-0-3-25"
 title = "From upstream Zeron 0.3.24 and 0.3.25: a Claude API key with its own address, and delegated chats on their creator's model"
-description = "When you add a Claude API key in Settings, Providers, the dialog has an optional Base URL for a gateway or another Anthropic-compatible endpoint, and a run with that key uses the key alone, never your Claude login. A chat an agent opens with create_chat and no model named runs on the model of the chat that opened it, and a Claude usage limit is shown once, in Claude Code's own words, naming the model that ran out. Agents can also run Zeron's tools from their shell with the zeron tool command."
+description = "When you add a Claude API key in Settings, Providers, the dialog has an optional Base URL for a gateway or another Anthropic-compatible endpoint, and a run with that key uses the key alone, never your Claude login. A chat an agent opens with create_chat and no model named runs on the model of the chat that opened it, and a Claude usage limit is shown once, in Claude Code's own words, naming the model that ran out."
 details = "A sync write the server refuses for good no longer holds back the writes queued after it, and a session row too large to sync is cut to fit instead of being refused again on every reconnect. An idle chat whose MCP server was started through a shell script that execs it now closes like any other. On Linux and Windows the app no longer uses Mac-only words, and on Linux under Wayland popups open where they should."
 
 [[entry.improvements]]
