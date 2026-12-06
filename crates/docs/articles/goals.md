@@ -33,6 +33,6 @@ Any message starts a paused goal again. **Clear** removes it.
 
 ## When a goal ends
 
-When a check ends the goal, the pill and the Goal section go away, and a line in the chat marks where it ended. If a turn ends in an error, Claude Code drops the goal and the card goes away without a line.
+When a check ends the goal, the pill and the Goal section go away, and a line in the chat marks where it ended. When Claude Code drops the goal after a turn that failed, the card goes away without a line.
 
 > The goal belongs to the Claude Code session of that chat. It is still shown after Zeron restarts, and a chat you switch to another agent drops it.
