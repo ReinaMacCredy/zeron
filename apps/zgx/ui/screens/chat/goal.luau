@@ -4,6 +4,7 @@ local Tooltip = require("@ds/tooltip")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local motion = require("@ds/motion")
+local toast = require("@ds/toast")
 local sessions = require("@account/sessions")
 
 local M = {}
@@ -90,7 +91,12 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 		local function done()
 			mark_clearing(id, false)
 		end
-		sessions.clear_goal(id):after(done, done)
+		sessions.clear_goal(id):after(function(cleared: any)
+			done()
+			if cleared ~= true and M.of(id) ~= nil then
+				toast.show { title = locale.s("chat.goal.not_stopped") }
+			end
+		end, done)
 		if props.on_cleared then
 			props.on_cleared()
 		end

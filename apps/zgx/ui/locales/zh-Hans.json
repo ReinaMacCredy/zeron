@@ -4944,6 +4944,7 @@
       "clear_tip": "发送 /goal clear",
       "stop_and_clear": "停止并清除",
       "stop_and_clear_tip": "停止本轮，然后清除目标",
+      "not_stopped": "无法停止本轮，目标仍然有效。",
       "paused_stopped": "已暂停 · 你停止了它",
       "paused_cap": "已暂停 · 9 次检查均无进展",
       "not_checked": "尚未检查",

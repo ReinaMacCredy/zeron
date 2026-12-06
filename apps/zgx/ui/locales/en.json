@@ -4944,6 +4944,7 @@
       "clear_tip": "Sends /goal clear",
       "stop_and_clear": "Stop and clear",
       "stop_and_clear_tip": "Stops this turn, then clears the goal",
+      "not_stopped": "Couldn't stop the turn. The goal is still set.",
       "paused_stopped": "Paused · you stopped it",
       "paused_cap": "Paused · 9 checks without progress",
       "not_checked": "Not checked yet",
