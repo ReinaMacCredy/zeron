@@ -119,7 +119,7 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 	end
 	local function more(): boolean
 		local g = goal()
-		return g ~= nil and (g.last_reason ~= nil or (utf8.len(g.condition) or #g.condition) > LONG)
+		return g ~= nil and ((g.turns > 0 and g.last_reason ~= nil) or (utf8.len(g.condition) or #g.condition) > LONG)
 	end
 	return ui.column {
 		class = "chat-goal",
