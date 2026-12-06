@@ -1140,6 +1140,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
         ToolCall::Unknown { name, .. } => ToolCall::Unknown {
             name: name.clone(),
             input: spawn_badge(call)
+                .or_else(|| send_badge(call))
                 .or_else(|| skill_badge(call))
                 .or_else(|| plan_badge(call))
                 .or_else(|| zeron_badge(call))
@@ -1273,6 +1274,20 @@ fn skill_badge(call: &ToolCall) -> Option<serde_json::Value> {
         Some(path) => serde_json::json!({ "skill": skill, "path": path }),
         None => serde_json::json!({ "skill": skill }),
     })
+}
+
+fn send_badge(call: &ToolCall) -> Option<serde_json::Value> {
+    let ToolCall::Unknown { name, input: Some(input) } = call else {
+        return None;
+    };
+    if name != "SendMessage" {
+        return None;
+    }
+    let (key, to) = ["to", "recipient"].into_iter().find_map(|key| {
+        let to = input.get(key)?.as_str()?.trim();
+        (!to.is_empty()).then_some((key, to))
+    })?;
+    Some(serde_json::json!({ key: to }))
 }
 
 /// The only slice of a tool input allowed into the doc: a subagent spawn's
@@ -2021,6 +2036,39 @@ mod tests {
             sanitize_tool_call(&ToolCall::Mcp { server: "zeron".into(), tool: "plan".into(), input: Some(write) }),
             ToolCall::Mcp { input: Some(input), .. } if input == serde_json::json!({ "action": "write", "stepCount": 1 })
         ));
+        let call = ToolCall::Unknown {
+            name: "SendMessage".into(),
+            input: Some(serde_json::json!({
+                "content": "Change of plan: reply with the word BETA instead …",
+                "message": "Change of plan: reply with the word BETA instead of ALPHA.",
+                "recipient": "a989ca34b4c8bca29",
+                "recipient_kind": "agent",
+                "summary": "Relay change: reply BETA instead of ALPHA",
+                "to": "a989ca34b4c8bca29",
+                "type": "message",
+            })),
+        };
+        let clean = sanitize_tool_call(&call);
+        assert_eq!(
+            clean,
+            ToolCall::Unknown {
+                name: "SendMessage".into(),
+                input: Some(serde_json::json!({ "to": "a989ca34b4c8bca29" })),
+            }
+        );
+        assert_eq!(sanitize_tool_call(&clean), clean);
+        let recipient = sanitize_tool_call(&ToolCall::Unknown {
+            name: "SendMessage".into(),
+            input: Some(serde_json::json!({ "recipient": "a1", "message": "hi" })),
+        });
+        assert_eq!(
+            recipient,
+            ToolCall::Unknown {
+                name: "SendMessage".into(),
+                input: Some(serde_json::json!({ "recipient": "a1" })),
+            }
+        );
+        assert_eq!(sanitize_tool_call(&recipient), recipient);
     }
 
     #[test]
