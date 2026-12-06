@@ -21,7 +21,7 @@
 
 local material = require("@self/material")
 
-export type Kind = "menu" | "island" | "popup" | "surface"
+export type Kind = "menu" | "island" | "popup" | "solid" | "surface"
 
 local function frosted(): boolean
 	return material.see_through()
@@ -56,10 +56,14 @@ function M.style(props: { [any]: any }, kind: Kind?): { [any]: any }
 		return props
 	end
 	props.rounded = props.rounded or "$radius.lg"
-	if kind == "popup" then
+	if kind == "solid" then
+		props.bg = "$zeron.popup.solid"
+	elseif kind == "popup" then
 		props.bg = function()
 			return if material.see_through() then "$zeron.popup.tint" else "$zeron.popup.solid"
 		end
+	end
+	if kind == "popup" or kind == "solid" then
 		props.border = 1
 		props.border_color = "$border"
 		props.shadow = "$zeron.menu.shadow"

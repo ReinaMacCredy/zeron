@@ -586,7 +586,7 @@ local function actions(m: Mention): Node
 end
 
 function M.preview(m: Mention): Node
-	return HoverCard.Card {
+	return HoverCard.Solid {
 		class = "mention-preview",
 		w = ui.raw(300, "the mockup's hover card"),
 		rounded = ui.raw(10, "the mockup's hover card"),
