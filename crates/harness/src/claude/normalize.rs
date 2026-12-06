@@ -915,6 +915,7 @@ pub(crate) struct Normalizer {
     rejected_windows: std::collections::BTreeMap<String, Option<i64>>,
     rate_limited: bool,
     goal_break: bool,
+    text_tail: bool,
     /// The main channel's assistant-level error, held until the `result`
     /// frame: when that carries the CLI's `API Error:` text it supersedes the
     /// code mapping, otherwise the mapping surfaces then. Every observed
@@ -955,6 +956,7 @@ impl Normalizer {
             rejected_windows: std::collections::BTreeMap::new(),
             rate_limited: false,
             goal_break: false,
+            text_tail: false,
             pending_error: None,
             turn_error_shown: false,
             retry_noticed: false,
@@ -1705,23 +1707,34 @@ impl Normalizer {
                     };
                 }
                 match f.event.delta.kind.as_str() {
-                    "text_delta" if std::mem::take(&mut self.goal_break) => vec![AgentEvent::TextDelta {
-                        text: format!("\n\n{}", f.event.delta.text),
-                    }],
-                    "text_delta" => vec![AgentEvent::TextDelta {
-                        text: f.event.delta.text,
-                    }],
-                    "thinking_delta" => vec![AgentEvent::ReasoningDelta {
-                        text: f.event.delta.thinking,
-                    }],
+                    "text_delta" => {
+                        let parted = std::mem::take(&mut self.goal_break) && self.text_tail;
+                        self.text_tail = true;
+                        vec![AgentEvent::TextDelta {
+                            text: if parted {
+                                format!("\n\n{}", f.event.delta.text)
+                            } else {
+                                f.event.delta.text
+                            },
+                        }]
+                    }
+                    "thinking_delta" => {
+                        self.text_tail &= f.event.delta.thinking.is_empty();
+                        vec![AgentEvent::ReasoningDelta {
+                            text: f.event.delta.thinking,
+                        }]
+                    }
                     // A big tool input (a 90-line Write) streams as a long run
                     // of input_json_delta frames with nothing else — minutes of
                     // apparent silence that reads as a stalled run. Surface
                     // them as empty reasoning deltas: the engine treats those
                     // as pure liveness heartbeats (never journaled/rendered).
-                    "input_json_delta" => vec![AgentEvent::ReasoningDelta {
-                        text: String::new(),
-                    }],
+                    "input_json_delta" => {
+                        self.text_tail = false;
+                        vec![AgentEvent::ReasoningDelta {
+                            text: String::new(),
+                        }]
+                    }
                     _ => Vec::new(),
                 }
             }
@@ -1749,6 +1762,7 @@ impl Normalizer {
                     if b.kind != "tool_use" {
                         continue;
                     }
+                    self.text_tail = false;
                     match b.name.as_str() {
                         "mcp__zeron__computer" => {
                             self.computer_scripts.insert(b.id.clone());
@@ -2047,6 +2061,7 @@ impl Normalizer {
 
             Frame::Result(f) => {
                 self.goal_break = false;
+                self.text_tail = false;
                 let held = self
                     .pending_error
                     .take()
@@ -5169,21 +5184,46 @@ mod tests {
                     );
                 }
             }
-            let mut after_check = false;
-            for event in &events {
-                match event {
-                    AgentEvent::Goal {
-                        reading: Check { .. },
-                    } => after_check = true,
-                    AgentEvent::TextDelta { text } if after_check => {
-                        assert!(text.starts_with("\n\n"), "{name}: {text}");
-                        after_check = false;
-                    }
-                    AgentEvent::Done { .. } => after_check = false,
-                    _ => {}
-                }
-            }
         }
+        let mut norm = Normalizer::new();
+        let mut said = |line: &str| -> Vec<String> {
+            norm.normalize(crate::claude::wire::parse_frame(line).unwrap(), false)
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::TextDelta { text } => Some(text),
+                    _ => None,
+                })
+                .collect()
+        };
+        let delta = |kind: &str, field: &str, text: &str| {
+            format!(
+                r#"{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"{kind}","{field}":"{text}"}}}}}}"#
+            )
+        };
+        let check = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Stop hook feedback:\n[two lines]: One."}]},"parent_tool_use_id":null,"isSynthetic":true}"#;
+        let result = r#"{"type":"result","subtype":"success","result":"ok","session_id":"s"}"#;
+        assert_eq!(said(&delta("text_delta", "text", "One.")), ["One."]);
+        said(check);
+        assert_eq!(
+            said(&delta("text_delta", "text", "Two.")),
+            ["\n\nTwo."],
+            "a check between two texts parts them"
+        );
+        assert_eq!(said(&delta("text_delta", "text", " More.")), [" More."]);
+        said(check);
+        said(&delta("thinking_delta", "thinking", "hmm"));
+        assert_eq!(
+            said(&delta("text_delta", "text", "Three.")),
+            ["Three."],
+            "reasoning parts them already"
+        );
+        said(check);
+        said(result);
+        assert_eq!(
+            said(&delta("text_delta", "text", "Next.")),
+            ["Next."],
+            "the next turn starts clean"
+        );
         let (imp, _) = goal_readings(fixture("imp"));
         let Some(Check { feedback: ninth }) = imp.iter().rfind(|r| matches!(r, Check { .. }))
         else {
