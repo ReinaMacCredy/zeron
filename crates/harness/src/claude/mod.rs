@@ -198,7 +198,7 @@ fn mcp_server_entry(server: &zeron_proto::McpServer) -> Value {
 /// Whether an entry carries a credential (a run's gateway token), so the
 /// config must not ride the command line, where `ps` shows it to every local user.
 fn carries_secret(server: &zeron_proto::McpServer) -> bool {
-    server.http.is_some() || server.env.contains_key(zeron_proto::McpServer::TOKEN_ENV)
+    server.carries_secret()
 }
 
 /// The `--mcp-config` JSON for Zeron's own server plus the extra servers

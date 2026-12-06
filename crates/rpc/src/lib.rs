@@ -23,7 +23,7 @@ pub use device_room::{
 };
 pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
 
-pub const COMPUTER_RUN_SECRET_ENV: &str = "ZERON_RUN_SECRET";
+pub const COMPUTER_RUN_SECRET_ENV: &str = zeron_proto::McpServer::RUN_SECRET_ENV;
 
 /// RPC method names — single source of truth for both ends.
 /// Full surface: docs/research/feature-inventory.md §2.

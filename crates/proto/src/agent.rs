@@ -898,7 +898,7 @@ pub struct McpServer {
     pub http: Option<McpHttp>,
 }
 
-const SECRET_ENV: [&str; 1] = [McpServer::TOKEN_ENV];
+const SECRET_ENV: [&str; 2] = [McpServer::TOKEN_ENV, McpServer::RUN_SECRET_ENV];
 
 impl std::fmt::Debug for McpServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -975,6 +975,11 @@ impl McpServer {
     pub const TOKEN_ENV: &'static str = "ZERON_MCP_TOKEN";
     pub const TOKEN_FILE_ENV: &'static str = "ZERON_MCP_TOKEN_FILE";
     pub const RUN_FILE_ENV: &'static str = "ZERON_RUN_FILE";
+    pub const RUN_SECRET_ENV: &'static str = "ZERON_RUN_SECRET";
+
+    pub fn carries_secret(&self) -> bool {
+        self.http.is_some() || SECRET_ENV.iter().any(|key| self.env.contains_key(*key))
+    }
 
     pub const SIDE_CHATS_ONLY_ENV: &'static str = "ZERON_SIDE_CHATS_ONLY";
 
