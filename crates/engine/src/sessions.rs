@@ -1861,6 +1861,7 @@ impl SessionsEngine {
                     .filter(|(_, row)| row.goal.is_some())
                     .map(|(chat_id, _)| chat_id.clone())
                     .collect();
+                let sessions = SessionsEngine { inner };
                 let left: Vec<String> = {
                     let chats = chats.borrow_and_update();
                     held.into_iter()
@@ -1871,11 +1872,10 @@ impl SessionsEngine {
                                         .config
                                         .as_ref()
                                         .is_some_and(|config| config.harness != HarnessId::ClaudeCode)
-                            })
+                            }) && sessions.live_harness(chat_id) != Some(HarnessId::ClaudeCode)
                         })
                         .collect()
                 };
-                let sessions = SessionsEngine { inner };
                 for chat_id in left {
                     sessions.drop_goal(&chat_id);
                 }
@@ -4047,7 +4047,7 @@ impl SessionsEngine {
         }
     }
 
-    /// A restart leaves an idle chat on a warm cache without a status row; its stored row returns with no registry write.
+    /// A restart leaves an idle chat without a status row; one on a warm cache, or holding a goal, gets its stored row back with no registry write.
     pub(crate) fn surface_idle_chats(
         &self,
         warm: impl Fn(&zeron_proto::SessionStats, u64) -> bool,
@@ -5301,9 +5301,12 @@ impl SessionsEngine {
                     return None;
                 }
                 let same = held.as_ref().is_some_and(|held| {
-                    condition
-                        .as_deref()
-                        .is_none_or(|condition| condition.trim() == held.condition.trim())
+                    let kept = held.condition.trim();
+                    condition.as_deref().map(str::trim).is_none_or(|read| {
+                        read == kept
+                            || turns.is_none()
+                                && read.strip_prefix(kept).is_some_and(|rest| rest.starts_with(" ("))
+                    })
                 });
                 if same {
                     self.inner.update_goal(chat_id, |goal| {
