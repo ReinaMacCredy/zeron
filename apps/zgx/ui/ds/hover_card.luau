@@ -16,7 +16,9 @@
 --
 -- `Card` and `Tip` (the small one words take: ds/tooltip) are the same
 -- surface; each takes a column's props and children. `frame(props)` adds
--- it to props of the caller's own.
+-- it to props of the caller's own. `Solid` is the one exception: the same
+-- frame with its fill opaque on glass too (a chat mention's card, as its
+-- mockup draws it).
 
 local glass = require("@self/glass")
 

@@ -2360,6 +2360,8 @@ fn a_session_op_never_moves_past_a_notification_gating_chat_op() {
     for i in 0..20 {
         doc.set_chat_last_message("chat-1", &format!("m{i}"), ts(40_000 + i), 3)
             .unwrap();
+        doc.set_chat_last_reply("chat-1", Some(&format!("r{i}")))
+            .unwrap();
         touch(&mut doc, 40_000 + i * 1_000);
     }
     assert!(
