@@ -3070,6 +3070,7 @@ impl SessionsEngine {
             },
             Some(review),
         );
+        lock(&self.inner.goal_caps_unheld).remove(chat_id);
         if harness_id == HarnessId::ClaudeCode {
             controls.turn.set_goal(self.inner.goal_of(chat_id).is_some());
             if self.inner.goal_clear_owed(chat_id) {
@@ -6971,6 +6972,7 @@ impl Inner {
     }
 
     fn goal_turn_ended(&self, chat_id: &str, status: DoneStatus) {
+        lock(&self.goal_caps_unheld).remove(chat_id);
         if status == DoneStatus::Interrupted {
             self.update_goal(chat_id, |goal| {
                 if let Some(goal) = goal.as_mut().filter(|goal| goal.paused.is_none()) {
@@ -12811,6 +12813,16 @@ mod tests {
             sessions.goal("swap").map(|g| (g.condition, g.turns, g.last_reason)),
             Some(("three lines".to_owned(), 1, None)),
             "a status naming another condition replaces the held goal"
+        );
+
+        sessions.inner.set_status("stale", SessionStatus::Working, true);
+        read("stale", GoalReading::Cap);
+        sessions.inner.goal_turn_ended("stale", DoneStatus::Completed);
+        read("stale", standing(Some("four lines"), Some(2), None));
+        assert_eq!(
+            sessions.goal("stale").map(|g| g.paused),
+            Some(None),
+            "a cap seen in an earlier turn with no goal held is gone"
         );
 
         sessions.inner.set_status("owed", SessionStatus::Idle, false);
