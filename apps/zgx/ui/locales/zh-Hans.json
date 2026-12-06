@@ -4490,6 +4490,7 @@
         "panel_copy_link": "复制链接",
         "shell_next_session": "下一个会话",
         "shell_previous_session": "上一个会话",
+        "shell_next_needs_you": "下一个需要你的会话",
         "session_n": "会话 {i}",
         "shell_palette": "搜索",
         "shell_settings": "设置",

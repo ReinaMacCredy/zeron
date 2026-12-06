@@ -4490,6 +4490,7 @@
         "panel_copy_link": "Copy Link",
         "shell_next_session": "Next session",
         "shell_previous_session": "Previous session",
+        "shell_next_needs_you": "Next session that needs you",
         "session_n": "Session {i}",
         "shell_palette": "Search",
         "shell_settings": "Settings",
