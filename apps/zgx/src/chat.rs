@@ -7380,11 +7380,23 @@ fn relay_queued(q: &Json) -> Option<zeron_proto::agent_messages::Relayed<'_>> {
 
 fn without_relay_send(entry: &Json, agent: &str) -> Option<Json> {
     let parts = entry["parts"].as_array()?;
-    let send = parts.iter().position(|p| {
-        p["kind"].as_str() == Some("tool")
-            && p["call"]["name"].as_str() == Some("SendMessage")
-            && ["to", "recipient"].iter().any(|k| p["call"]["input"][*k].as_str() == Some(agent))
-    })?;
+    let sends = |p: &Json| {
+        p["kind"].as_str() == Some("tool") && p["call"]["name"].as_str() == Some("SendMessage")
+    };
+    let send = parts
+        .iter()
+        .position(|p| {
+            sends(p)
+                && ["to", "recipient"]
+                    .iter()
+                    .any(|k| p["call"]["input"][*k].as_str() == Some(agent))
+        })
+        // A doc written before the filter kept `to` holds no input for the send.
+        .or_else(|| {
+            parts
+                .iter()
+                .position(|p| sends(p) && p["call"]["input"].is_null())
+        })?;
     let other_tool = parts.iter().enumerate().any(|(at, p)| at != send && p["kind"].as_str() == Some("tool") && !tool_search(p));
     let rest: Vec<Json> = parts.iter().enumerate().filter(|(at, p)| *at != send && (other_tool || !tool_search(p))).map(|(_, p)| p.clone()).collect();
     let mut kept = entry.clone();
@@ -10884,7 +10896,7 @@ mod tests {
         peer["fromChatId"] = json!("c2");
         assert_ne!(text_of(&message(&peer, None).unwrap(), "line"), "relay");
         assert_eq!(relay_agent(&peer), None);
-        let sent = |id: &str, to: &str| {
+        let filtered = |id: &str, input: Json| {
             let mut parts = Vec::new();
             zeron_doc::fold_event_into_parts(
                 &mut parts,
@@ -10892,13 +10904,19 @@ mod tests {
                     id: id.into(),
                     call: zeron_proto::ToolCall::Unknown {
                         name: "SendMessage".into(),
-                        input: Some(json!({ "content": "Change of plan: reply with the word BETA instead …", "message": "Change of plan: reply with the word BETA instead of ALPHA.", "recipient": to, "recipient_kind": "agent", "summary": "Relay change: reply BETA instead of ALPHA", "to": to, "type": "message" })),
+                        input: Some(input),
                     },
                 },
             );
             let zeron_doc::MessagePart::Tool { call, .. } = &mut parts[0] else { unreachable!() };
             *call = zeron_doc::sanitize_tool_call(call);
             serde_json::to_value(&parts[0]).unwrap()
+        };
+        let sent = |id: &str, to: &str| {
+            filtered(
+                id,
+                json!({ "content": "Change of plan: reply with the word BETA instead …", "message": "Change of plan: reply with the word BETA instead of ALPHA.", "recipient": to, "recipient_kind": "agent", "summary": "Relay change: reply BETA instead of ALPHA", "to": to, "type": "message" }),
+            )
         };
         let send = |to: &str| sent(&format!("s-{to}"), to);
         let words = json!({ "kind": "text", "id": "w", "text": "Sent. It will switch to BETA." });
@@ -10912,6 +10930,31 @@ mod tests {
         assert_eq!(kept(vec![search.clone(), send("a1"), again.clone(), words.clone()]), Some(json!([search, again, words])));
         let read = json!({ "kind": "tool", "id": "r", "call": { "kind": "readFile", "path": "a.rs" } });
         assert_eq!(kept(vec![send("a1"), read.clone(), words.clone()]), Some(json!([read, words])));
+        let old = filtered(
+            "s-old",
+            json!({ "message": "Change of plan: reply with the word BETA instead of ALPHA.", "summary": "Relay change: reply BETA instead of ALPHA" }),
+        );
+        assert!(
+            old["call"].get("input").is_none(),
+            "what a doc kept before 093ffcef1: {old}"
+        );
+        assert_eq!(
+            kept(vec![
+                thought.clone(),
+                search.clone(),
+                old.clone(),
+                words.clone()
+            ]),
+            Some(json!([thought, words]))
+        );
+        assert_eq!(
+            kept(vec![send("a2"), old.clone(), words.clone()]),
+            Some(json!([send("a2"), words]))
+        );
+        assert_eq!(
+            kept(vec![old.clone(), send("a1"), words.clone()]),
+            Some(json!([old, words]))
+        );
         let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, cwd: None });
         assert!(built_relayed(&reply(vec![search.clone(), send("a1")]), "a1", &context, false).row.is_none());
         let folded = built_relayed(&reply(vec![thought.clone(), search.clone(), send("a1"), words.clone()]), "a1", &context, false).row.expect("her lead's words stay");
