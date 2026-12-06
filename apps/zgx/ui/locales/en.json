@@ -4316,6 +4316,18 @@
       "update_notice": "The update notice",
       "star": "Star on GitHub",
       "copied": "{what} copied",
+      "move": {
+        "title": "Continue on another device",
+        "body": "A new chat opens there with this conversation and its code: the branch, commits you have not pushed, and uncommitted changes. Ignored files stay here.",
+        "pick": "Device to continue on",
+        "offline": "Offline",
+        "none": "No other device can take this chat yet. Sign in to Zeron on another machine and update it.",
+        "confirm": "Move chat",
+        "confirm_to": "Continue on {device}",
+        "moving": "Moving to {device}…",
+        "couldnt": "Couldn't continue on {device}",
+        "couldnt_ask": "Couldn't look for other devices"
+      },
       "menu": {
         "sections": "Sections",
         "new_section": "New section",
@@ -4329,6 +4341,7 @@
         "pin": "Pin",
         "unpin": "Unpin",
         "move_to": "Move to",
+        "continue_on_device": "Continue on another device…",
         "archive_working": "Stop it first: its agent is still working",
         "archive_working_some": "{n, plural, one {Stop it first: # of them is still working} other {Stop them first: # of them are still working}}",
         "delete": "Delete…",

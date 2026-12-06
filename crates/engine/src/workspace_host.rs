@@ -188,6 +188,8 @@ fn device_capabilities() -> Vec<String> {
     let mut capabilities = zeron_proto::capabilities::current();
     if crate::runner::session().is_some() {
         capabilities.push(zeron_proto::CLOUD_SESSION_CAPABILITY.to_string());
+    } else {
+        capabilities.push(zeron_proto::capabilities::CHAT_MOVE_V1.to_string());
     }
     if crate::doc_host::relay_layer_enabled() {
         capabilities.push(zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_string());
@@ -328,6 +330,14 @@ fn without_mission(config: Option<ChatConfig>) -> Option<ChatConfig> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct HandoffPlace {
+    pub cwd: Option<String>,
+    pub branch: Option<String>,
+    pub checkout_id: Option<String>,
+    pub space_id: Option<String>,
 }
 
 /// A chat row's stored harness-native session (see
@@ -1593,9 +1603,58 @@ impl WorkspaceHost {
         config: Option<ChatConfig>,
         space: Option<&Space>,
     ) -> Result<Chat, EngineError> {
-        let seed = source
-            .title
-            .as_deref()
+        let place = match space {
+            Some(space) => HandoffPlace {
+                cwd: Some(space.path.clone()),
+                branch: None,
+                checkout_id: None,
+                space_id: Some(space.id.clone()),
+            },
+            None => HandoffPlace {
+                cwd: source.cwd.clone(),
+                branch: source.branch.clone(),
+                checkout_id: source.checkout_id.clone(),
+                space_id: source.space_id.clone(),
+            },
+        };
+        self.insert_handoff_chat(
+            source.title.as_deref(),
+            &source.device_id,
+            new_chat_id,
+            from,
+            config,
+            place,
+        )
+    }
+
+    pub fn create_moved_chat(
+        &self,
+        source_title: &str,
+        new_chat_id: &str,
+        from: HarnessId,
+        config: Option<ChatConfig>,
+        place: HandoffPlace,
+    ) -> Result<Chat, EngineError> {
+        self.insert_handoff_chat(
+            Some(source_title),
+            &self.inner.config.device_id,
+            new_chat_id,
+            from,
+            config,
+            place,
+        )
+    }
+
+    fn insert_handoff_chat(
+        &self,
+        source_title: Option<&str>,
+        device_id: &str,
+        new_chat_id: &str,
+        from: HarnessId,
+        config: Option<ChatConfig>,
+        place: HandoffPlace,
+    ) -> Result<Chat, EngineError> {
+        let seed = source_title
             .map(str::trim)
             .filter(|title| !title.is_empty())
             .unwrap_or("chat");
@@ -1604,18 +1663,15 @@ impl WorkspaceHost {
             .filter(|config| config.harness != from)
             .map(|_| vec![from])
             .unwrap_or_default();
-        let (cwd, branch, checkout_id, space_id) = match space {
-            Some(space) => (Some(space.path.clone()), None, None, Some(space.id.clone())),
-            None => (
-                source.cwd.clone(),
-                source.branch.clone(),
-                source.checkout_id.clone(),
-                source.space_id.clone(),
-            ),
-        };
+        let HandoffPlace {
+            cwd,
+            branch,
+            checkout_id,
+            space_id,
+        } = place;
         let chat = Chat {
             id: new_chat_id.to_string(),
-            device_id: source.device_id.clone(),
+            device_id: device_id.to_string(),
             title: Some(format!("{seed} (cont.)")),
             archived: false,
             cwd: cwd.clone(),

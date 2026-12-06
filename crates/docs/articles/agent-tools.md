@@ -7,7 +7,7 @@ The tools come in seven groups, the same ones you see in Settings > Context & to
 | Group | What the agent can do |
 | --- | --- |
 | **Threads** | List, read, and rename your chats, start a new chat, message another chat, wait for or watch chats, stop a chat's turn, archive or settle chats, and answer another chat's pending question. |
-| **Questions, terminal, actions and tasks** | Ask you questions and wait for the answers, use this chat's terminals in the terminal panel, manage the project's Actions menu, write and assign tasks on your Tasks list, change this chat's auto-compact window, compact its own context, and read these Docs and the release notes to answer how Zeron works. |
+| **Questions, terminal, actions and tasks** | Ask you questions and wait for the answers, use this chat's terminals in the terminal panel, manage the project's Actions menu, write and assign tasks on your Tasks list, change this chat's auto-compact window, compact its own context, ask to continue the chat on another device, and read these Docs and the release notes to answer how Zeron works. |
 | **Delegation** | Run child agents on any installed provider and model, check on or cancel them, write a plan and run its steps, start a code review, report what it did about review findings, and manage agent profiles when you ask. |
 | **Pages and visuals** | Show live HTML pages and native charts, tables, and mockups inline in the thread. |
 | **Device hub** | Open iOS Simulators and Android Emulators in the Device panel, take screenshots of them, and close them. |
@@ -32,6 +32,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `project_actions` | Manage the project's saved Actions. See [Projects and worktrees](zeron://docs/projects). |
 | | `tasks` | Write, update, and assign tasks. See [Tasks](zeron://docs/tasks). |
 | | `context_settings`, `compact` | Read the chat's context settings and set its auto-compact window, and compact its own context. See [Compaction and context](zeron://docs/compaction). |
+| | `move_thread` | Ask you to continue this chat on another of your devices, with its branch and uncommitted changes. You pick the device in a card, and the move runs when the agent's turn ends. See [Hand off a thread](zeron://docs/handoff). |
 | | `docs` | Read these Docs and the release notes to answer how Zeron works and the full reference for `show_visual`. |
 | **Delegation** | `list_projects`, `orchestrator_capabilities` | Look up your projects, the agents installed on this device, and their models: a short list per agent (the models in use plus the first eight), with a count of the rest and a search for any of them. |
 | | `create_chat`, `create_chats`, `task_status`, `cancel_task` | Start child agents in the background, read how they are doing, and stop one. See [Delegation and subagents](zeron://docs/delegation). |
