@@ -76,6 +76,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,6 +121,8 @@ fun SessionScreen(
     onShowCompanions: ((CompanionSection?) -> Unit)? = null,
     onNeedsYou: () -> Unit = {},
     onOpenRoute: (String) -> Unit = {},
+    drawerButton: (@Composable () -> Unit)? = null,
+    titleOverride: (@Composable (openMenu: () -> Unit) -> Unit)? = null,
 ) {
     val client by model.client.collectAsState()
     val core = client ?: return
@@ -177,7 +180,6 @@ fun SessionScreen(
     var reviewOptions by remember(chatId) { mutableStateOf(false) }
     var findings by remember(chatId) { mutableStateOf<FindingsRequest?>(null) }
     var changes by remember(chatId) { mutableStateOf<String?>(null) }
-    var agentsSheet by remember(chatId) { mutableStateOf(false) }
     var info by remember(chatId) { mutableStateOf(false) }
     var projectActions by remember(chatId) { mutableStateOf(false) }
     var limitFor by remember(chatId) { mutableStateOf<String?>(null) }
@@ -311,17 +313,22 @@ fun SessionScreen(
         }
     }
     fun openTerminal() = onOpenTerminal(chatId, model.terminals.tabs(chatId).firstOrNull { it.isLive }?.ref?.id)
+    fun openActivity() {
+        onShowCompanions?.invoke(null) ?: run {
+            companionsSheet = null
+            showCompanions = true
+        }
+    }
     LaunchedEffect(chatId) {
         val which = openCompanion ?: return@LaunchedEffect
         delay(800)
         when {
-            which == "companions" -> onShowCompanions?.invoke(null) ?: run { showCompanions = true }
+            which == "companions" || which == "agents" || which == "agents-sheet" -> openActivity()
             which == "terminal" -> onOpenTerminal(chatId, null)
             which == "config" -> claudeConfig = ConfigRequest()
             which == "review" -> reviewOptions = true
             which == "findings" -> findings = FindingsRequest(null)
             which == "changes" -> changes = "Changes"
-            which == "agents-sheet" -> agentsSheet = true
             which == "info" -> info = true
             which == "actions" -> projectActions = true
             which == "stop" -> stopComputer = true
@@ -337,11 +344,26 @@ fun SessionScreen(
         }
     }
 
-    val project = row?.project?.name ?: "No project"
     val parentTitle = remember(workspace, parentId) { parentId?.let { model.row(it)?.title } }
-    val headerTitle = if (parentId != null) childHeading(row) else composer.title
-    val subtitle = parentTitle ?: composer.host.name?.let { "$project @ $it" } ?: project
+    val headerTitle = if (parentId != null) row?.takeIf { it.hasTitle }?.title ?: childHeading(row) else composer.title
     var overflow by remember { mutableStateOf(false) }
+    val roster = sh.zeron.android.ui.session.rememberRoster(model, chatId, handle, ticking = false)
+    val activity = remember(roster.value, companions, composer.review) {
+        val runs = roster.value?.agents.orEmpty()
+        sh.zeron.android.ui.session.ActivitySummary(
+            asks = companions.askingAgents,
+            working = runs.count { it.state == uniffi.zeron_core.AgentRunState.WORKING && !it.delegated } +
+                companions.agents.count { it.isDelegated && it.state == uniffi.zeron_core.SubagentState.RUNNING && !it.asks },
+            shells = roster.value?.shells?.size ?: 0,
+            terminals = companions.terminals.size,
+            sideChats = companions.sideChats.size,
+            review = composer.review?.let { it.busy || it.action == uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS } == true,
+        )
+    }
+    var shownActivity by remember(chatId) { mutableStateOf(activity) }
+    if (!activity.isEmpty) shownActivity = activity
+    var queueOpen by remember(chatId) { mutableStateOf(false) }
+    LaunchedEffect(composer.queue.isEmpty()) { if (composer.queue.isEmpty()) queueOpen = false }
 
     val scrolled by remember { derivedStateOf { transcript.offset > 1f } }
     val headerColor by animateColorAsState(
@@ -358,31 +380,20 @@ fun SessionScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TonalCircleButton(ZIcons.Back, "Back", onClick = onBack, container = MaterialTheme.colorScheme.surfaceContainerHighest)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(headerTitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMediumEmphasized)
-                    Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (drawerButton != null && parentId == null) {
+                    drawerButton()
+                } else {
+                    TonalCircleButton(ZIcons.Back, "Back", onClick = onBack, size = 44.dp, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                 }
-                if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
-                    sh.zeron.android.voice.VoiceHeaderButton(model.voice, onOpenStage = onOpenVoice, onOpenSettings = onVoiceSettings)
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                }
-                androidx.compose.material3.BadgedBox(
-                    badge = {
-                        if (companions.askingAgents > 0) {
-                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.askingAgents}") }
-                        } else if (companions.runningAgents > 0) {
-                            androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${companions.runningAgents}") }
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                    if (titleOverride != null) {
+                        titleOverride { overflow = true }
+                    } else {
+                        TitlePill(row?.harness ?: "claude-code", headerTitle, onClick = { overflow = true }) {
+                            TitleLine(row, parentTitle?.let { lead -> listOfNotNull(lead, row?.deviceName ?: composer.host.name).joinToString(" \u00B7 ") }, composer.host.name)
                         }
-                    },
-                ) {
-                    TonalCircleButton(ZIcons.Companions, "Agents, side chats and terminals", onClick = { onShowCompanions?.invoke(null) ?: run { showCompanions = true } }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
-                }
-                androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                Box {
-                    TonalCircleButton(ZIcons.More, "More", onClick = { overflow = true }, container = MaterialTheme.colorScheme.surfaceContainerHighest)
+                    }
                     if (overflow) {
-                        val roster = remember { runCatching { handle.backgroundRoster(System.currentTimeMillis()) }.getOrNull() }
                         val compactBlocked = composer.compactBlocked
                         sh.zeron.android.ui.session.SessionMenu(
                             true,
@@ -398,8 +409,14 @@ fun SessionScreen(
                                     sh.zeron.android.ui.session.SessionMenuItem("Session Info", ZIcons.Info) { info = true },
                                     sh.zeron.android.ui.session.SessionMenuItem("Terminal", ZIcons.Terminal) { openTerminal() },
                                     sh.zeron.android.ui.session.SessionMenuItem("Project Actions", ZIcons.Command) { projectActions = true },
+                                    row?.pullRequest?.let { pr ->
+                                        sh.zeron.android.ui.session.SessionMenuItem("Open Pull Request #${pr.number}", ZIcons.PullRequest) { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(pr.url)) }
+                                    },
+                                    row?.pullRequest?.let { pr ->
+                                        sh.zeron.android.ui.session.SessionMenuItem("Copy Pull Request Link", ZIcons.Copy) { clipboard.setText(AnnotatedString(pr.url)) }
+                                    },
                                     sh.zeron.android.ui.session.SessionMenuItem("Copy Transcript", ZIcons.Copy) { transcript.frame?.let { clipboard.setText(AnnotatedString(it.plainText())) } },
-                                    roster?.summary?.let { sum -> sh.zeron.android.ui.session.SessionMenuItem(roster.title, ZIcons.Bot, subtitle = sum) { agentsSheet = true } },
+                                    sh.zeron.android.ui.session.SessionMenuItem("Activity", ZIcons.Companions, subtitle = activity.line.ifEmpty { null }) { openActivity() },
                                     composer.review?.let { r -> sh.zeron.android.ui.session.SessionMenuItem(r.menuLabel, ZIcons.Check) { reviewOptions = true } },
                                     if (row?.sidechatOf == null) sh.zeron.android.ui.session.SessionMenuItem(uniffi.zeron_core.newSidechatLabel(), ZIcons.Chat) { sidechat = SidechatRequest(null) } else null,
                                     remember { runCatching { handle.handoffBlocked() }.getOrDefault(true) }.let { blocked ->
@@ -417,6 +434,21 @@ fun SessionScreen(
                             ),
                         )
                     }
+                }
+                if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
+                    sh.zeron.android.voice.VoiceHeaderButton(model.voice, onOpenStage = onOpenVoice, onOpenSettings = onVoiceSettings, size = 44.dp)
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                }
+                androidx.compose.material3.BadgedBox(
+                    badge = {
+                        if (companions.askingAgents > 0) {
+                            androidx.compose.material3.Badge(containerColor = warningColor(), contentColor = MaterialTheme.colorScheme.surface) { Text("${companions.askingAgents}") }
+                        } else if (activity.working > 0) {
+                            androidx.compose.material3.Badge(containerColor = MaterialTheme.colorScheme.primary) { Text("${activity.working}") }
+                        }
+                    },
+                ) {
+                    TonalCircleButton(ZIcons.Companions, "Activity", onClick = ::openActivity, size = 44.dp, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                 }
             }
         }
@@ -469,36 +501,31 @@ fun SessionScreen(
                     .imePadding()
                     .navigationBarsPadding(),
             ) {
-                androidx.compose.animation.AnimatedVisibility(cloudOutOfCredits) {
+                if (cloudOutOfCredits) {
                     CloudCreditsNotice(nudges, onAddCredits = onOpenBilling)
+                } else {
+                    Banner(
+                        composer,
+                        connectivity?.state,
+                        onRetry = { runCatching { handle.retryDelivery() } },
+                        cloud = if (isCloud) model.cloud else null,
+                        chatId = chatId,
+                        deviceId = row?.deviceId,
+                        compactNotice = extras.compactNotice,
+                        onNotice = { extras.compactNotice = null },
+                        onLimit = { limitActions = true },
+                        onOffer = { compactOffer = true },
+                    )
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    sh.zeron.android.ui.session.AgentsPill(
-                        model,
-                        chatId,
-                        onOpenChat = onOpenChat,
-                        onOpenSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
-                        onOpenTerminal = { terminal -> onOpenTerminal(chatId, terminal) },
-                        extras = extras,
-                        openCard = openCompanion == "agents",
-                        onOpenFindings = { findings = FindingsRequest(it) },
-                    )
-                    NeedsYouPill(model, chatId, onClick = onNeedsYou)
-                }
-                Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { Banner(
-                            composer,
-                            connectivity?.state,
-                            onRetry = { runCatching { handle.retryDelivery() } },
-                            cloud = if (isCloud) model.cloud else null,
-                            chatId = chatId,
-                            deviceId = row?.deviceId,
-                            compactNotice = extras.compactNotice,
-                            onNotice = { extras.compactNotice = null },
-                            onLimit = { limitActions = true },
-                            onOffer = { compactOffer = true },
-                        ) }
-                    CompanionStrip(companions, onTap = { section -> onShowCompanions?.invoke(section) ?: run { companionsSheet = section; showCompanions = true } }, modifier = if (companions.isEmpty) Modifier else Modifier.padding(vertical = 6.dp))
+                    AnimatedVisibility(!activity.isEmpty, enter = fadeIn() + scaleIn(initialScale = 0.92f), exit = fadeOut() + scaleOut(targetScale = 0.92f)) {
+                        Box(Modifier.padding(vertical = 4.dp)) { sh.zeron.android.ui.session.ActivityPill(shownActivity, onClick = ::openActivity) }
+                    }
+                    val queued = composer.queue.size
+                    AnimatedVisibility(queued > 0, enter = fadeIn() + scaleIn(initialScale = 0.92f), exit = fadeOut() + scaleOut(targetScale = 0.92f)) {
+                        Box(Modifier.padding(vertical = 4.dp)) { sh.zeron.android.ui.session.QueuePill(maxOf(queued, 1), queueOpen) { queueOpen = !queueOpen } }
+                    }
+                    if (drawerButton == null) NeedsYouPill(model, chatId, onClick = onNeedsYou)
                 }
                 row?.moveBanner?.let { banner ->
                     MoveNotice(
@@ -527,6 +554,8 @@ fun SessionScreen(
                         onOpenFindings = { findings = FindingsRequest(null) },
                         onOpenChanges = { changes = it },
                         quotes = quotes,
+                        queueOpen = queueOpen,
+                        reviewChip = drawerButton == null,
                     )
                 }
             }
@@ -590,23 +619,11 @@ fun SessionScreen(
     if (projectActions) sh.zeron.android.ui.session.ProjectActionsSheet(extras) { projectActions = false }
     limitFor?.let { id -> sh.zeron.android.ui.session.LimitCardSheet(extras, id, onOpenChat = { if (it != chatId) onOpenChat(it) }) { limitFor = null } }
     sidechat?.let { r -> sh.zeron.android.ui.session.SidechatSheet(extras, r.prompt, onOpenChat = onOpenSideChat) { sidechat = null } }
-    if (agentsSheet) {
-        sh.zeron.android.ui.session.AgentsSheet(
-            model,
-            chatId,
-            extras,
-            onOpenChat = onOpenChat,
-            onOpenSubagent = { doc, title, running -> onOpenSubagent(chatId, doc, title, running) },
-            onOpenTerminal = { terminal -> onOpenTerminal(chatId, terminal) },
-            onOpenFindings = { findings = FindingsRequest(it) },
-        ) { agentsSheet = false }
-    }
-
     if (showCompanions) {
         CompanionsSheet(
             model,
             chatId,
-            title = if (parentId != null) childHeading(row) else composer.title,
+            title = "Activity",
             initialSection = companionsSheet,
             onDismiss = {
                 showCompanions = false
@@ -615,6 +632,15 @@ fun SessionScreen(
             onOpenSubagent = { a -> a.docId?.let { onOpenSubagent(chatId, it, a.title, a.state == uniffi.zeron_core.SubagentState.RUNNING) } },
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = { tab -> onOpenTerminal(chatId, tab?.ref?.id) },
+            review = composer.review,
+            onReview = {
+                when (composer.review?.action) {
+                    uniffi.zeron_core.ReviewChipAction.OPEN_FINDINGS -> findings = FindingsRequest(null)
+                    uniffi.zeron_core.ReviewChipAction.START -> extras.launch("Couldn't reach the review. Try again.") { handle.startReview() }
+                    else -> Unit
+                }
+            },
+            onStopReview = { extras.launch("Couldn't reach the review. Try again.") { handle.stopReview() } },
         )
     }
 
@@ -655,6 +681,47 @@ fun SessionScreen(
                         .padding(24.dp),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TitlePill(harness: String, title: String, onClick: () -> Unit, line: @Composable () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.heightIn(min = 44.dp),
+    ) {
+        Row(Modifier.padding(start = 12.dp, end = 16.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            sh.zeron.android.design.HarnessMark(harness, 18.dp)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+            Column {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                line()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TitleLine(row: uniffi.zeron_core.SessionRow?, lead: String?, host: String?) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val style = MaterialTheme.typography.labelMedium
+    if (lead != null) return Text("\u21B3 $lead", style = style, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val pr = row?.pullRequest
+    val place = listOfNotNull(row?.project?.name ?: host, if (pr == null) row?.branch?.takeIf { it.isNotEmpty() } else null).joinToString(" \u00B7 ")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (place.isNotEmpty()) Text(place, style = style, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (pr != null) {
+            val tone = when (pr.state) {
+                uniffi.zeron_core.PullRequestState.OPEN -> successColor()
+                uniffi.zeron_core.PullRequestState.MERGED -> MaterialTheme.colorScheme.primary
+                uniffi.zeron_core.PullRequestState.CLOSED -> MaterialTheme.colorScheme.error
+            }
+            if (place.isNotEmpty()) Text(" \u00B7 ", style = style, color = muted)
+            ZIcon(ZIcons.PullRequest, null, Modifier.size(12.dp), tint = tone)
+            Text("${pr.number}", style = style, color = tone, maxLines = 1)
         }
     }
 }

@@ -40,6 +40,12 @@ class HomeModel private constructor(context: Context, private val model: AppMode
     private val _settledOpen = MutableStateFlow(prefs.getBoolean("settledOpen", false))
     val settledOpen: StateFlow<Boolean> = _settledOpen.asStateFlow()
 
+    private val _tasksPinned = MutableStateFlow(prefs.getBoolean("tasksPinned", false))
+    val tasksPinned: StateFlow<Boolean> = _tasksPinned.asStateFlow()
+
+    private val _botId = MutableStateFlow(prefs.getString("botId", null))
+    val botId: StateFlow<String?> = _botId.asStateFlow()
+
     private val _icons = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
     val icons: StateFlow<Map<String, ImageBitmap>> = _icons.asStateFlow()
     private val iconDevices = HashSet<String>()
@@ -83,6 +89,16 @@ class HomeModel private constructor(context: Context, private val model: AppMode
     fun toggleLead(id: String) {
         _closedLeads.value = if (id in _closedLeads.value) _closedLeads.value - id else _closedLeads.value + id
         prefs.edit().putStringSet("closedLeads", _closedLeads.value).apply()
+    }
+
+    fun setTasksPinned(pinned: Boolean) {
+        _tasksPinned.value = pinned
+        prefs.edit().putBoolean("tasksPinned", pinned).apply()
+    }
+
+    fun setBotId(id: String) {
+        _botId.value = id
+        prefs.edit().putString("botId", id).apply()
     }
 
     fun setSettledOpen(open: Boolean) {

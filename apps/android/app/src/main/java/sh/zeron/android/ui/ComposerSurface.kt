@@ -11,6 +11,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -70,7 +71,7 @@ enum class ComposerAction { Send, Queue, Stop, Resume }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () -> Unit, enabled: Boolean = true, onLongClick: (() -> Unit)? = null) {
     val haptics = LocalHapticFeedback.current
     AnimatedContent(
         action == ComposerAction.Stop && !hasText,
@@ -91,6 +92,36 @@ internal fun ActionButton(action: ComposerAction, hasText: Boolean, onClick: () 
                 ),
                 modifier = Modifier.size(40.dp),
             ) { sh.zeron.android.design.ZIcon(sh.zeron.android.design.ZIcons.Stop, "Stop", Modifier.size(18.dp)) }
+        } else if (onLongClick != null) {
+            val on = enabled && hasText
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .combinedClickable(
+                        enabled = on,
+                        role = androidx.compose.ui.semantics.Role.Button,
+                        onClickLabel = if (action == ComposerAction.Queue) "Queue" else "Send",
+                        onLongClickLabel = "Delivery options",
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                            onClick()
+                        },
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClick()
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                sh.zeron.android.design.ZIcon(
+                    sh.zeron.android.design.ZIcons.Send,
+                    if (action == ComposerAction.Queue) "Queue" else "Send",
+                    Modifier.size(22.dp),
+                    tint = if (on) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                )
+            }
         } else {
             FilledIconButton(
                 onClick = {

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,7 +26,6 @@ import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -49,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -92,8 +94,6 @@ fun ZeronRoot(model: AppModel) {
 object Routes {
     const val HOME = "home"
     const val CHAT = "chat/{id}"
-    const val NEW = "new"
-    const val SEARCH = "search"
     const val SETTINGS = "settings"
     const val ARCHIVED = "archived"
     const val VOICE = "voice"
@@ -114,6 +114,7 @@ object Routes {
     const val WHATS_NEW = "whatsnew"
     const val DOCS = "docs"
     const val DOC = "doc/{id}"
+    const val APPEARANCE = "appearance"
     fun chat(id: String) = "chat/$id"
     fun providers(target: String?) = "providers" + (target?.let { "?target=${Uri.encode(it)}" } ?: "")
     fun accounts(target: String, signIn: Boolean) = "accounts/${Uri.encode(target)}?signin=$signIn"
@@ -129,14 +130,14 @@ object Routes {
     fun settingsPage(route: String): String? = when {
         route == "whatsnew" -> WHATS_NEW
         route == "docs" -> DOCS
+        route == "appearance" -> APPEARANCE
         route.startsWith("doc:") -> doc(route.removePrefix("doc:"))
         route.startsWith("page:") -> route.removePrefix("page:").split('@', limit = 2).let { hostPage(it[0].ifEmpty { "mac" }, it.getOrNull(1)) }
         else -> null
     }
 }
 
-enum class HomeTab { Sessions, Tasks, Settings }
-
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun MainNav(model: AppModel) {
     val nav = rememberNavController()
@@ -161,7 +162,32 @@ private fun MainNav(model: AppModel) {
             }
         }
     }
-    var homeTab by rememberSaveable { mutableStateOf(HomeTab.Sessions) }
+    val home = remember(model) { sh.zeron.android.core.HomeModel.of(context, model) }
+    val tasksPinned by home.tasksPinned.collectAsState()
+    val tabs = remember(tasksPinned) { listOfNotNull(PhoneTab.Home, PhoneTab.Bot, if (tasksPinned) PhoneTab.Tasks else null, PhoneTab.More) }
+    var tab by rememberSaveable { mutableStateOf(PhoneTab.Home) }
+    val shownTab = if (tab in tabs) tab else PhoneTab.More
+    var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    var drawerSearching by rememberSaveable { mutableStateOf(false) }
+    var composePending by remember { mutableStateOf(false) }
+    var homeComposing by remember { mutableStateOf(false) }
+    LaunchedEffect(wide) { if (wide) drawerOpen = false }
+    fun showTab(t: PhoneTab) {
+        drawerOpen = false
+        drawerSearching = false
+        nav.popBackStack(Routes.HOME, inclusive = false)
+        tab = t
+    }
+    fun openFromDrawer(id: String) {
+        drawerOpen = false
+        drawerSearching = false
+        nav.popBackStack(Routes.HOME, inclusive = false)
+        nav.navigate(Routes.chat(id))
+    }
+    fun compose() {
+        showTab(PhoneTab.Home)
+        composePending = true
+    }
     var taskPending by rememberSaveable { mutableStateOf<String?>(null) }
     var needsYou by remember { mutableStateOf(false) }
     var needsYouExcluding by remember { mutableStateOf<String?>(null) }
@@ -189,21 +215,25 @@ private fun MainNav(model: AppModel) {
     fun openTasks(path: String) {
         if (path.startsWith("task:")) taskPending = path.removePrefix("task:")
         if (wide) return shell.openPage("tasks")
-        nav.popBackStack(Routes.HOME, inclusive = false)
-        homeTab = HomeTab.Tasks
+        if (tasksPinned) return showTab(PhoneTab.Tasks)
+        showTab(PhoneTab.More)
+        nav.navigate(Routes.TASKS)
     }
 
     fun openRoute(route: String) {
         val parts = route.split(':')
         val settingsPage = Routes.settingsPage(route)
         when {
-            route == "new" -> if (wide) shell.newSession() else nav.navigate(Routes.NEW)
-            route == "search" -> if (wide) shell.searching = true else nav.navigate(Routes.SEARCH)
+            route == "new" -> if (wide) shell.newSession() else compose()
+            route == "search" -> if (wide) shell.searching = true else {
+                drawerSearching = true
+                drawerOpen = true
+            }
             route == "settings" || route == "more" -> if (wide) {
                 shell.settings = Routes.SETTINGS
             } else {
-                nav.popBackStack(Routes.HOME, inclusive = false)
-                homeTab = HomeTab.Settings
+                drawerOpen = false
+                nav.navigate(Routes.SETTINGS) { launchSingleTop = true }
             }
             route == "archived" -> nav.navigate(Routes.ARCHIVED)
             route == "needs-you" -> {
@@ -233,7 +263,7 @@ private fun MainNav(model: AppModel) {
             settingsPage != null -> if (wide) {
                 shell.settings = settingsPage
             } else {
-                homeTab = HomeTab.Settings
+                drawerOpen = false
                 nav.navigate(settingsPage)
             }
             else -> openCloudRoute(route, parts)
@@ -257,7 +287,7 @@ private fun MainNav(model: AppModel) {
     var sendPending by rememberSaveable { mutableStateOf(model.launch.sendOnOpen) }
     /** A session page with its companions wired to the nav stack (phone) or the inspector (large screens). */
     @Composable
-    fun Session(id: String, onBack: () -> Unit, beside: Boolean = false) {
+    fun Session(id: String, onBack: () -> Unit, beside: Boolean = false, titleOverride: (@Composable (openMenu: () -> Unit) -> Unit)? = null) {
         SessionScreen(
             model,
             id,
@@ -280,6 +310,8 @@ private fun MainNav(model: AppModel) {
                 needsYou = true
             },
             onOpenRoute = ::openRoute,
+            drawerButton = if (beside) null else ({ DrawerButton(rememberDrawerCount(model, id)) { drawerOpen = true } }),
+            titleOverride = titleOverride,
         )
     }
 
@@ -288,8 +320,8 @@ private fun MainNav(model: AppModel) {
             if (e.type != KeyEventType.KeyDown || !(e.isCtrlPressed || e.isMetaPressed)) return@onPreviewKeyEvent false
             val chat = if (wide) shell.selected else nav.currentBackStackEntry?.takeIf { it.destination.route == Routes.CHAT }?.arguments?.getString("id")
             when {
-                e.key == Key.N -> true.also { if (wide) shell.newSession() else nav.navigate(Routes.NEW) }
-                e.key == Key.F && e.isShiftPressed -> true.also { if (wide) shell.searching = true else nav.navigate(Routes.SEARCH) }
+                e.key == Key.N -> true.also { openRoute("new") }
+                e.key == Key.F && e.isShiftPressed -> true.also { openRoute("search") }
                 e.key == Key.B && wide -> true.also { shell.sidebar = !shell.sidebar }
                 e.key == Key.J && chat != null -> true.also {
                     val live = model.terminals.tabs(chat).firstOrNull { it.isLive }?.ref?.id
@@ -300,40 +332,80 @@ private fun MainNav(model: AppModel) {
             }
         },
     ) {
+    val reduceMotion = rememberReduceMotion()
+    val behind = androidx.compose.animation.core.animateFloatAsState(if (drawerOpen && !wide) 1f else 0f, shellSpec(360, reduceMotion), label = "drawer-behind")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                val p = behind.value
+                alpha = 1f - p
+                translationX = 36.dp.toPx() * p
+                renderEffect = if (p > 0f && !reduceMotion) androidx.compose.ui.graphics.BlurEffect(12.dp.toPx() * p, 12.dp.toPx() * p) else null
+            }
+            .then(if (drawerOpen && !wide) Modifier.clearAndSetSemantics {} else Modifier),
+    ) {
     NavHost(nav, startDestination = Routes.HOME) {
         composable(Routes.HOME) {
             if (!wide) {
-                Home(
-                    model,
-                    open,
-                    onSettings = { homeTab = HomeTab.Settings },
-                    onSearch = { nav.navigate(Routes.SEARCH) },
-                    onNew = { nav.navigate(Routes.NEW) },
-                    onArchived = { nav.navigate(Routes.ARCHIVED) },
-                    onVoice = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
-                    onVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
-                    onOpenRoute = ::openRoute,
-                    tab = homeTab,
-                    onTab = { homeTab = it },
-                    tasks = {
-                        sh.zeron.android.ui.tasks.TasksScreen(
+                val drawerCount = rememberDrawerCount(model)
+                val tasksBadge = sh.zeron.android.ui.tasks.rememberTasksBadge(model)
+                val drawerButton: @Composable () -> Unit = { DrawerButton(drawerCount) { drawerOpen = true } }
+                val imeUp = androidx.compose.foundation.layout.WindowInsets.isImeVisible
+                androidx.activity.compose.BackHandler(enabled = shownTab != PhoneTab.Home) { tab = PhoneTab.Home }
+                PhoneShell(
+                    tabs,
+                    shownTab,
+                    onTab = { tab = it },
+                    showBar = !imeUp && !(shownTab == PhoneTab.Home && homeComposing),
+                    badge = { t ->
+                        when (t) {
+                            PhoneTab.Tasks -> tasksBadge
+                            PhoneTab.More -> if (tasksPinned) 0 else tasksBadge
+                            else -> 0
+                        }
+                    },
+                ) { t ->
+                    when (t) {
+                        PhoneTab.Home -> NewSessionScreen(
+                            model,
+                            onClose = null,
+                            onCreated = open,
+                            onOpenBilling = { nav.navigate(Routes.BILLING) },
+                            focusOnAppear = composePending,
+                            onFocusRequested = { composePending = false },
+                            onOpenRoute = ::openRoute,
+                            inTab = true,
+                            leading = drawerButton,
+                            onComposing = { homeComposing = it },
+                            needsYou = drawerCount,
+                            onNeedsYou = { openRoute("needs-you") },
+                        )
+                        PhoneTab.Bot -> BotPage(
+                            model,
+                            leading = drawerButton,
+                            onOpenChat = open,
+                            onOpenBilling = { nav.navigate(Routes.BILLING) },
+                            onOpenRoute = ::openRoute,
+                        ) { chat, title -> Session(chat, onBack = {}, titleOverride = title) }
+                        PhoneTab.Tasks -> sh.zeron.android.ui.tasks.TasksScreen(
                             model,
                             onOpenChat = open,
                             openTask = taskPending?.also { taskPending = null },
+                            leading = drawerButton,
                         )
-                    },
-                    settings = {
-                        SettingsScreen(
+                        PhoneTab.More -> MoreScreen(
                             model,
-                            onArchived = { nav.navigate(Routes.ARCHIVED) },
-                            onOpenVoiceSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
-                            onOpenProviders = { nav.navigate(Routes.providers(null)) },
-                            onOpenCloud = { nav.navigate(Routes.CLOUD) },
-                            onOpenBilling = { nav.navigate(Routes.BILLING) },
+                            tasksPinned = tasksPinned,
+                            tasksBadge = tasksBadge,
+                            leading = drawerButton,
+                            onPinTasks = home::setTasksPinned,
+                            onTasks = { openRoute("tasks") },
+                            onSettings = { openRoute("settings") },
                             onOpenRoute = ::openRoute,
                         )
-                    },
-                )
+                    }
+                }
             } else {
                 TabletShell(
                     model,
@@ -347,7 +419,7 @@ private fun MainNav(model: AppModel) {
                                 open(id)
                             })
                         } else {
-                            Home(
+                            SessionsPage(
                                 model,
                                 open,
                                 selected = shell.selected,
@@ -414,7 +486,15 @@ private fun MainNav(model: AppModel) {
         }
         composable(Routes.CHAT) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
-            Session(id, onBack = { nav.popBackStack() })
+            val lead = model.row(id)?.parentChatId?.takeIf { model.row(it) != null }
+            val below = nav.previousBackStackEntry?.takeIf { it.destination.route == Routes.CHAT }?.arguments?.getString("id")
+            val toLead = lead != null && lead != below
+            val back = {
+                nav.popBackStack()
+                if (toLead) nav.navigate(Routes.chat(lead))
+            }
+            androidx.activity.compose.BackHandler(enabled = toLead) { back() }
+            Session(id, onBack = back)
         }
         composable(
             Routes.TERMINAL,
@@ -460,32 +540,48 @@ private fun MainNav(model: AppModel) {
                 wallpaper = model.wallpaper,
             )
         }
-        composable(Routes.NEW) {
-            NewSessionScreen(
-                model,
-                onClose = { nav.popBackStack() },
-                onCreated = { id ->
-                    nav.popBackStack()
-                    open(id)
-                },
-                onOpenBilling = { nav.navigate(Routes.BILLING) },
-                onOpenRoute = ::openRoute,
-            )
-        }
-        composable(Routes.SEARCH) {
-            SearchScreen(model, onBack = { nav.popBackStack() }, onOpen = { id ->
-                if (wide) nav.popBackStack()
-                open(id)
-            })
-        }
         composable(Routes.WELCOME, arguments = listOf(navArgument("step") { type = NavType.StringType; nullable = true })) { entry ->
             OnboardingScreen(model, entry.arguments?.getString("step")) { startSession ->
                 nav.popBackStack()
-                if (startSession) {
-                    if (wide) shell.newSession() else nav.navigate(Routes.NEW)
-                }
+                if (startSession) openRoute("new")
             }
         }
+    }
+    }
+    if (!wide) {
+        val current = nav.currentBackStackEntryAsState().value?.destination?.route
+        SessionsDrawer(
+            model,
+            open = drawerOpen,
+            searching = drawerSearching,
+            onSearching = { drawerSearching = it },
+            tabs = tabs,
+            current = if (current == Routes.HOME) shownTab else null,
+            onTab = ::showTab,
+            onOpen = ::openFromDrawer,
+            onNew = ::compose,
+            onSettings = { openRoute("settings") },
+            onArchived = {
+                drawerOpen = false
+                nav.navigate(Routes.ARCHIVED)
+            },
+            onOpenRoute = { route ->
+                drawerOpen = false
+                openRoute(route)
+            },
+            onClose = { drawerOpen = false },
+            actions = {
+                if (sh.zeron.android.voice.rememberVoiceVisible(model.voice)) {
+                    sh.zeron.android.voice.VoiceHeaderButton(
+                        model.voice,
+                        onOpenStage = { nav.navigate(Routes.VOICE) { launchSingleTop = true } },
+                        onOpenSettings = { nav.navigate(Routes.VOICE_SETTINGS) },
+                        size = 40.dp,
+                        container = Color.Transparent,
+                    )
+                }
+            },
+        )
     }
     shell.settings?.let { start ->
         SettingsDialog(model, start, onDismiss = { shell.settings = null }, openChat = { id ->
@@ -543,6 +639,9 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
     }
     composable(Routes.HOST_PAGE, arguments = listOf(navArgument("page") { type = NavType.StringType }, navArgument("host") { type = NavType.StringType; nullable = true })) { entry ->
         HostPageScreen(model, entry.arguments?.getString("page") ?: "mac", entry.arguments?.getString("host"), onBack = ::back, onOpenRoute = ::route)
+    }
+    composable(Routes.APPEARANCE) {
+        AppearanceScreen(model, onBack = ::back)
     }
     composable(Routes.WHATS_NEW) {
         sh.zeron.android.ui.help.WhatsNewScreen(model, onBack = ::back, onOpenRoute = ::route)
@@ -626,64 +725,12 @@ private fun androidx.compose.foundation.layout.BoxScope.Toasts(model: AppModel, 
     val entry by nav.currentBackStackEntryAsState()
     val inset = when (entry?.destination?.route) {
         Routes.HOME -> if (tabs) 176.dp else 96.dp
-        Routes.CHAT, Routes.NEW -> 96.dp
+        Routes.CHAT -> 96.dp
         Routes.TERMINAL, Routes.SUBAGENT -> 72.dp
         Routes.WELCOME -> 120.dp
         else -> 16.dp
     }
     SnackbarHost(host, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = inset))
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun Home(
-    model: AppModel,
-    open: (String) -> Unit,
-    selected: String? = null,
-    onSettings: () -> Unit,
-    onSearch: () -> Unit,
-    onNew: () -> Unit,
-    onArchived: () -> Unit,
-    onVoice: () -> Unit,
-    onVoiceSettings: () -> Unit,
-    onOpenRoute: (String) -> Unit,
-    tab: HomeTab = HomeTab.Sessions,
-    onTab: ((HomeTab) -> Unit)? = null,
-    tasks: @Composable () -> Unit = {},
-    settings: @Composable () -> Unit = {},
-) {
-    androidx.activity.compose.BackHandler(enabled = onTab != null && tab != HomeTab.Sessions) { onTab?.invoke(HomeTab.Sessions) }
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                HomeTab.Sessions -> SessionsPage(model, open, selected, onSettings, onSearch, onNew, onArchived, onVoice, onVoiceSettings, onOpenRoute, tabs = onTab != null)
-                HomeTab.Tasks -> tasks()
-                HomeTab.Settings -> settings()
-            }
-        }
-        if (onTab != null) {
-            val badge = sh.zeron.android.ui.tasks.rememberTasksBadge(model)
-            androidx.compose.material3.NavigationBar {
-                for (t in HomeTab.entries) {
-                    NavigationBarItem(
-                        selected = t == tab,
-                        onClick = { onTab(t) },
-                        icon = {
-                            val icon = when (t) {
-                                HomeTab.Sessions -> ZIcons.TabSessions
-                                HomeTab.Tasks -> ZIcons.TabTasks
-                                HomeTab.Settings -> ZIcons.TabSettings
-                            }
-                            androidx.compose.material3.BadgedBox(badge = { if (t == HomeTab.Tasks && badge > 0) androidx.compose.material3.Badge { Text("$badge") } }) {
-                                ZIcon(icon, null, Modifier.size(24.dp))
-                            }
-                        },
-                        label = { Text(t.name) },
-                    )
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -699,7 +746,6 @@ private fun SessionsPage(
     onVoice: () -> Unit,
     onVoiceSettings: () -> Unit,
     onOpenRoute: (String) -> Unit,
-    tabs: Boolean,
 ) {
     var fabExpanded by rememberSaveable { mutableStateOf(true) }
     val fabScroll = remember {
@@ -740,7 +786,7 @@ private fun SessionsPage(
             expanded = fabExpanded,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .then(if (tabs) Modifier else Modifier.navigationBarsPadding())
+                .navigationBarsPadding()
                 .padding(16.dp),
         )
     }

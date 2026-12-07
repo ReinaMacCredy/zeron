@@ -109,6 +109,9 @@ fun ComposerSurface(
     prediction: String? = null,
     onFocusChange: (Boolean) -> Unit = {},
     enabled: Boolean = true,
+    restTrailing: (@Composable () -> Unit)? = null,
+    onActionLongClick: (() -> Unit)? = null,
+    actionMenu: @Composable () -> Unit = {},
     chips: @Composable RowScope.() -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -202,8 +205,15 @@ fun ComposerSurface(
                     )
                 }
                 if (!card) {
+                    if (model.text.isEmpty()) restTrailing?.let {
+                        Spacer(Modifier.width(8.dp))
+                        it()
+                    }
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction, enabled)
+                    Box {
+                        ActionButton(action, model.hasContent, onAction, enabled, onActionLongClick)
+                        actionMenu()
+                    }
                     Spacer(Modifier.width(8.dp))
                 } else {
                     Spacer(Modifier.width(16.dp))
@@ -236,7 +246,10 @@ fun ComposerSurface(
                         content = chips,
                     )
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction, enabled)
+                    Box {
+                        ActionButton(action, model.hasContent, onAction, enabled, onActionLongClick)
+                        actionMenu()
+                    }
                 }
             }
         }

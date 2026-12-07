@@ -109,7 +109,7 @@ fun Pill(label: String, selected: Boolean, onClick: () -> Unit, count: Int? = nu
     }
 }
 
-class NavItem(val label: String, @DrawableRes val icon: Int, val selected: Boolean, val onClick: () -> Unit)
+class NavItem(val label: String, @DrawableRes val icon: Int, val selected: Boolean, val badge: Int = 0, val onClick: () -> Unit)
 
 @Composable
 fun FloatingNavBar(items: List<NavItem>, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
@@ -136,7 +136,9 @@ fun FloatingNavBar(items: List<NavItem>, modifier: Modifier = Modifier, trailing
                         modifier = Modifier.weight(1f),
                     ) {
                         Column(Modifier.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            ZIcon(item.icon, null, Modifier.size(24.dp))
+                            androidx.compose.material3.BadgedBox(badge = { if (item.badge > 0) androidx.compose.material3.Badge { Text("${item.badge}") } }) {
+                                ZIcon(item.icon, null, Modifier.size(24.dp))
+                            }
                             Spacer(Modifier.height(2.dp))
                             Text(item.label, style = if (item.selected) MaterialTheme.typography.labelMediumEmphasized else MaterialTheme.typography.labelMedium)
                         }

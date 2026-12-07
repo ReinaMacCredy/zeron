@@ -94,6 +94,13 @@ object ZIcons {
     val GitHub = R.drawable.zi_github
     val Zeron = R.drawable.zi_zeron
     val Menu = R.drawable.zi_menu
+    val Grid = R.drawable.zi_widget
+    val Usage = R.drawable.zi_speedometer
+    val Docs = R.drawable.zi_lucide_book_open
+    val Star = R.drawable.zi_star
+    val StarFilled = R.drawable.zi_star_bold
+    val Bolt = R.drawable.zi_bolt
+    val BoltFilled = R.drawable.zi_bolt_bold
 }
 
 @Composable

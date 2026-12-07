@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -167,6 +168,32 @@ private fun SessionsSearchBar(
     }
 }
 
+private val DRAWER_BAR_HEIGHT = 64.dp
+
+@Composable
+private fun DrawerActions(
+    onPullRequests: () -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+    menu: @Composable (open: Boolean, dismiss: () -> Unit) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var open by remember { mutableStateOf(false) }
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.statusBarsPadding().padding(end = 16.dp, top = 8.dp),
+    ) {
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onPullRequests) { ZIcon(ZIcons.PullRequest, "Pull requests", Modifier.size(22.dp)) }
+            actions()
+            Box {
+                IconButton(onClick = { open = true }) { ZIcon(ZIcons.More, "Session options", Modifier.size(22.dp)) }
+                menu(open) { open = false }
+            }
+        }
+    }
+}
+
 private enum class Filter(val label: String) { All("All"), NeedsYou("Needs you"), Working("Working"), Pinned("Pinned") }
 
 fun liveSummary(ws: WorkspaceSnapshot): String? {
@@ -214,7 +241,9 @@ fun SessionsScreen(
     onSettings: () -> Unit = {},
     searchActions: @Composable RowScope.() -> Unit = {},
     onOpenRoute: (String) -> Unit = {},
+    header: (LazyListScope.() -> Unit)? = null,
 ) {
+    val drawer = header != null
     val home = HomeModel.of(LocalContext.current, model)
     val workspace by model.workspace.collectAsState()
     val client by model.client.collectAsState()
@@ -227,6 +256,7 @@ fun SessionsScreen(
     val settledOpen by home.settledOpen.collectAsState()
     val icons by home.icons.collectAsState()
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
+    var device by rememberSaveable { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     var newSection by remember { mutableStateOf<String?>(null) }
     var renameSection by remember { mutableStateOf<uniffi.zeron_core.SectionView?>(null) }
@@ -239,7 +269,11 @@ fun SessionsScreen(
     val ws = workspace
     val counts = remember(ws) { ws?.let { liveCounts(it) } ?: (0 to 0) }
     val today = remember(ws, client) { client?.todayPage() }
-    val asking = remember(ws) { ws?.let { NeedsYou.waiting(it, null) }.orEmpty() }
+    val devices = remember(ws) { ws?.let { w -> frontRows(w).map { it.deviceId }.distinct() }.orEmpty() }
+    val onDevice = device?.takeIf { drawer && devices.size > 1 && it in devices }
+    fun keep(row: SessionRow): Boolean =
+        onDevice == null || row.deviceId == onDevice || ws?.front?.nested?.get(row.id).orEmpty().any { it.deviceId == onDevice }
+    val asking = remember(ws, onDevice) { ws?.let { NeedsYou.waiting(it, null) }.orEmpty().filter(::keep) }
 
     LaunchedEffect(client) { home.apply(client) }
     LaunchedEffect(client) { home.refreshToday() }
@@ -311,7 +345,10 @@ fun SessionsScreen(
         ) {
             LazyColumn(
                 state = list,
-                contentPadding = PaddingValues(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + SEARCH_BAR_HEIGHT + 16.dp, bottom = 112.dp),
+                contentPadding = PaddingValues(
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + if (drawer) DRAWER_BAR_HEIGHT else SEARCH_BAR_HEIGHT + 16.dp,
+                    bottom = if (drawer) 136.dp else 112.dp,
+                ),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (subtitle != null) {
@@ -335,7 +372,19 @@ fun SessionsScreen(
                         }
                     }
                 }
-                item("filters") {
+                header?.invoke(this)
+                if (drawer && devices.size > 1) {
+                    item("devices") {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Pill("All", onDevice == null, onClick = { device = null })
+                            for (id in devices) Pill(model.deviceName(id), onDevice == id, onClick = { device = id })
+                        }
+                    }
+                }
+                if (!drawer) item("filters") {
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -357,8 +406,9 @@ fun SessionsScreen(
                 if (ws == null) return@LazyColumn
                 val front = ws.front
                 val nested = front.nested
-                fun entries(rows: List<SessionRow>) = withChildren(rows, nested, closedLeads)
+                fun entries(rows: List<SessionRow>) = withChildren(rows.filter(::keep), nested, closedLeads)
                 fun local(id: String) = Fold(id in collapsedGroups) { model.setGroupCollapsed(id, id !in collapsedGroups) }
+                fun hidden(rows: List<SessionRow>) = onDevice != null && rows.none(::keep)
                 when (filter) {
                     Filter.All -> {
                         if (today != null && today.greeting.isNotEmpty()) {
@@ -372,13 +422,14 @@ fun SessionsScreen(
                                 if (pulls != null) item("needs-you/prs") { PullRequestAttention(pulls) { onOpenRoute("prs") } }
                             }
                         }
-                        if (front.pinned.isNotEmpty()) {
+                        if (front.pinned.isNotEmpty() && !hidden(front.pinned)) {
                             group(
                                 "pinned", "Pinned", entries(front.pinned), actions, local("pinned"),
                                 menu = listOf(MenuAction("Reorder…", ZIcons.Sort) { reorder = true }),
                             )
                         }
                         front.sections.forEachIndexed { at, section ->
+                            if (hidden(section.sessions)) return@forEachIndexed
                             group(
                                 section.id, section.name, entries(section.sessions), actions,
                                 Fold(section.collapsed) { model.setSectionCollapsed(section.id, !section.collapsed) },
@@ -392,14 +443,15 @@ fun SessionsScreen(
                         }
                         when (organization) {
                             SidebarOrganization.BY_PROJECT, SidebarOrganization.BY_DEVICE -> for (g in front.groups) {
+                                if (hidden(g.sessions)) continue
                                 group("group:${g.id}", g.name, entries(g.sessions), actions, local("group:${g.id}"))
                             }
-                            SidebarOrganization.IN_ONE_LIST, SidebarOrganization.INBOX -> if (front.recent.isNotEmpty()) {
+                            SidebarOrganization.IN_ONE_LIST, SidebarOrganization.INBOX -> if (front.recent.isNotEmpty() && !hidden(front.recent)) {
                                 val headed = front.pinned.isNotEmpty() || front.sections.isNotEmpty() || asking.isNotEmpty() || pulls != null
                                 group("recent", if (headed) "Recent" else null, entries(front.recent), actions, if (headed) local("recent") else null)
                             }
                         }
-                        if (front.settled.isNotEmpty()) {
+                        if (front.settled.isNotEmpty() && !hidden(front.settled)) {
                             val total = front.settled.size
                             val shown = shelfVisible(settledShown.toUInt(), total.toUInt()).toInt()
                             group(
@@ -423,7 +475,7 @@ fun SessionsScreen(
                     Filter.Pinned -> group("f", null, entries(front.pinned), actions)
                 }
                 val empty = when (filter) {
-                    Filter.All -> frontRows(ws).isEmpty()
+                    Filter.All -> frontRows(ws).none(::keep)
                     Filter.NeedsYou -> counts.second == 0
                     Filter.Working -> counts.first == 0
                     Filter.Pinned -> front.pinned.isEmpty()
@@ -432,13 +484,7 @@ fun SessionsScreen(
             }
         }
         StatusBarScrim(list)
-        SessionsSearchBar(
-            onSearch = onSearch,
-            onSettings = onSettings,
-            onPullRequests = { onOpenRoute("prs") },
-            account = model.accountName,
-            actions = searchActions,
-            menu = { open, dismiss ->
+        val options: @Composable (Boolean, () -> Unit) -> Unit = { open, dismiss ->
                 OptionsMenu(
                     open, dismiss,
                     organization = organization,
@@ -453,11 +499,22 @@ fun SessionsScreen(
                     },
                     onArchived = onArchived,
                 )
-            },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .graphicsLayer { translationY = -barHidden },
-        )
+            }
+        if (drawer) {
+            DrawerActions(onPullRequests = { onOpenRoute("prs") }, actions = searchActions, menu = options, modifier = Modifier.align(Alignment.TopEnd))
+        } else {
+            SessionsSearchBar(
+                onSearch = onSearch,
+                onSettings = onSettings,
+                onPullRequests = { onOpenRoute("prs") },
+                account = model.accountName,
+                actions = searchActions,
+                menu = options,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { translationY = -barHidden },
+            )
+        }
         whatsNew?.let { card ->
             WhatsNewFloatingCard(
                 card,
@@ -470,7 +527,7 @@ fun SessionsScreen(
                     home.dismissWhatsNew(card.version)
                     whatsNew = null
                 },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).then(if (drawer) Modifier.navigationBarsPadding() else Modifier).padding(start = 16.dp, end = 16.dp, bottom = if (drawer) 84.dp else 88.dp),
             )
         }
     }

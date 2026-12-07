@@ -77,6 +77,7 @@ fun TasksScreen(
     onOpenChat: (String) -> Unit,
     openTask: String? = null,
     onBack: (() -> Unit)? = null,
+    leading: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
@@ -98,6 +99,9 @@ fun TasksScreen(
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
                 TonalCircleButton(ZIcons.Back, "Back", onClick = onBack, size = 44.dp)
+                Spacer(Modifier.width(12.dp))
+            } else if (leading != null) {
+                leading()
                 Spacer(Modifier.width(12.dp))
             }
             SingleChoiceSegmentedButtonRow(Modifier.width(200.dp)) {
