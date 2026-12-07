@@ -167,7 +167,7 @@ final class CoreSessionSource: SessionSource {
         }
         next.error = c.queueError
         let roster = handle.backgroundRoster(nowMs: nowMs())
-        next.agents = roster.summary.map { SessionChrome.Agents(summary: $0, state: roster.state) }
+        next.background = .init(roster: roster, review: c.review)
         next.emptyNotice = switch c.transcriptLoad {
         case .ready: nil
         case .syncing: .syncing
@@ -672,26 +672,6 @@ final class CoreSessionSource: SessionSource {
         })
         alert.preferredAction = alert.actions.last
         onPresent?(alert)
-    }
-
-    func agentsAction(open: @escaping (String) -> Void) -> UIAction? {
-        let roster = handle.backgroundRoster(nowMs: nowMs())
-        guard let summary = roster.summary else { return nil }
-        return UIAction(title: roster.title, subtitle: summary, image: UIImage(systemName: "person.2")) { [weak self] _ in
-            guard let self else { return }
-            self.onPresent?(AgentsSheetViewController(handle: self.handle, open: open, findings: { [weak self] taskId in
-                self?.findingsSheet(taskId: taskId)
-            }).wrapped)
-        }
-    }
-
-    func agentsCard(open: @escaping (String) -> Void) -> AgentsCard? {
-        AgentsCard(
-            handle: handle,
-            open: open,
-            findings: { [weak self] taskId in self?.findingsSheet(taskId: taskId).map { ReviewUI.wrap($0) } },
-            present: { [weak self] vc in self?.onPresent?(vc) }
-        )
     }
 
     func reviewAction() -> UIAction? {

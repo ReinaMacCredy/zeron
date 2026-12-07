@@ -84,8 +84,8 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer is UIScreenEdgePanGestureRecognizer else { return true }
-        let nav = selectedTab?.viewController as? UINavigationController
-        return nav?.viewControllers.count == 1 && presentedViewController == nil
+        guard presentedViewController == nil, let nav = selectedTab?.viewController as? UINavigationController else { return false }
+        return nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true
     }
 
     @objc private func edgeOpensDrawer(_ pan: UIScreenEdgePanGestureRecognizer) {
@@ -141,6 +141,11 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     private func root(_ page: UIViewController) -> UINavigationController {
         let nav = Self.nav(page)
         page.loadViewIfNeeded()
+        page.navigationItem.leftBarButtonItems = [drawerButton()] + (page.navigationItem.leftBarButtonItems ?? [])
+        return nav
+    }
+
+    func drawerButton() -> UIBarButtonItem {
         let item = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal"), primaryAction: UIAction { [weak self] _ in
             self?.showDrawer()
         })
@@ -148,8 +153,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         item.accessibilityIdentifier = "drawer-button"
         drawerItems.add(item)
         updateDrawerBadges()
-        page.navigationItem.leftBarButtonItems = [item] + (page.navigationItem.leftBarButtonItems ?? [])
-        return nav
+        return item
     }
 
     private func updateDrawerBadges() {

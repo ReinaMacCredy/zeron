@@ -591,9 +591,9 @@ final class WorkingIndicatorView: UIView {
         let secs = since.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0
         let text = NSMutableAttributedString(string: divider ? word : "\(word)…", attributes: [.font: label.font as Any, .foregroundColor: Palette.secondary])
         if divider, since != nil {
-            text.append(NSAttributedString(string: " · \(StatusPill.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
+            text.append(NSAttributedString(string: " · \(NoticeLine.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
         } else if secs > 0 {
-            text.append(NSAttributedString(string: "  \(StatusPill.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
+            text.append(NSAttributedString(string: "  \(NoticeLine.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
         }
         if let rate {
             let small = Fonts.ui(.sans, UIFontMetrics(forTextStyle: .body).scaledValue(for: 11))

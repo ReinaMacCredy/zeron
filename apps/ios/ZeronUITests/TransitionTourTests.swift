@@ -16,7 +16,9 @@ final class TransitionTourTests: XCTestCase {
         app.cells.matching(identifier: "session-chat-cjk").firstMatch.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 5))
         sleep(2)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        sleep(1)
+        app.buttons["drawer-nav-sessions"].tap()
         sleep(2)
         // Tabs.
         app.tabBars.buttons["More"].tap()
@@ -48,7 +50,9 @@ extension TransitionTourTests {
         sleep(1)
         app.cells.matching(identifier: "session-chat-cjk").firstMatch.tap()
         sleep(2)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        sleep(1)
+        app.buttons["drawer-nav-sessions"].tap()
         sleep(2)
     }
 }

@@ -24,7 +24,7 @@ final class DevicesFlowTests: XCTestCase {
     }
 
     private func openMenu(_ app: XCUIApplication) {
-        let menu = app.buttons["session-menu"]
+        let menu = app.buttons["session-title"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
     }

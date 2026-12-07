@@ -2,13 +2,16 @@ import UIKit
 
 final class CompanionsViewController: UIViewController, UICollectionViewDelegate {
     enum Section: Int, CaseIterable {
-        case agents, sideChats, terminals
+        case needsYou, agents, chats, terminals, sideChats, review
 
         var title: String {
             switch self {
-            case .agents: "Agents"
-            case .sideChats: "Side chats"
+            case .needsYou: "Needs you"
+            case .agents: "Agents in this turn"
+            case .chats: "Chats it started"
             case .terminals: "Terminals"
+            case .sideChats: "Side chats"
+            case .review: "Review"
             }
         }
     }
@@ -19,10 +22,12 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     private enum Item: Hashable {
         case header(Section)
-        case agent(String)
+        case run(String)
+        case shell(String)
         case delegated(String)
         case sideChat(String)
         case terminal(ObjectIdentifier)
+        case review
         case action(Action)
         case empty(Section)
     }
@@ -35,8 +40,16 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     var close: (() -> Void)?
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
-    private var agents: [String: SubagentRow] = [:]
+    private var subagents: [SubagentRow] = []
+    private var transcripts: [String: SubagentRow] = [:]
     private var delegated: [String: SubagentRow] = [:]
+    private var runs: [String: AgentRunRow] = [:]
+    private var runOrder: [String] = []
+    private var shells: [String: ShellRow] = [:]
+    private var shellOrder: [String] = []
+    private var background = SessionChrome.Background()
+    private var review: ReviewChipView?
+    private var reviewers: Set<String> = []
     private var askers: [String: Asker] = [:]
     private var held: [String: (requestId: String, at: Date)] = [:]
     private var sides: [String: SessionRowVM] = [:]
@@ -45,6 +58,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     private var ticker: Timer?
     private var forking = false
     private let inSheet: Bool
+    private lazy var handle: SessionHandle? = app.client.flatMap { client in
+        client.session(chatId: chatId) ?? (try? client.openSession(chatId: chatId))
+    }
 
     init(app: AppModel, chatId: String, inSheet: Bool) {
         self.app = app
@@ -58,8 +74,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = inSheet ? .clear : Palette.background
-        navigationItem.title = app.row(chatId)?.title ?? "Session"
-        navigationItem.subtitle = "Agents, side chats & terminals"
+        view.accessibilityIdentifier = "activity-sheet"
+        navigationItem.title = "Activity"
         navigationItem.largeTitleDisplayMode = .never
         if inSheet {
             navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
@@ -82,9 +98,19 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let header = UICollectionView.CellRegistration<CompanionHeaderCell, Section> { [weak self] cell, _, section in
             cell.configure(title: section.title, button: self?.headerButton(section))
         }
-        let agent = UICollectionView.CellRegistration<CompanionCell, String> { [weak self] cell, _, id in
-            guard let row = self?.agents[id] else { return }
-            cell.configure(agent: row)
+        let run = UICollectionView.CellRegistration<RunCell, String> { [weak self] cell, _, id in
+            guard let self, let row = self.runs[id] else { return }
+            cell.configure(run: row, id: "activity-run-\(self.runOrder.firstIndex(of: id) ?? 0)", opens: self.opens(row), stoppable: row.canStop)
+            cell.onStop = { [weak self] in self?.stopRun(id) }
+        }
+        let shell = UICollectionView.CellRegistration<RunCell, String> { [weak self] cell, _, id in
+            guard let self, let row = self.shells[id] else { return }
+            cell.configure(shell: row, id: "activity-shell-\(self.shellOrder.firstIndex(of: id) ?? 0)")
+            cell.onStop = { [weak self] in self?.stopRun(id) }
+        }
+        let reviewCell = UICollectionView.CellRegistration<RunCell, Item> { [weak self] cell, _, _ in
+            guard let review = self?.review else { return }
+            cell.configure(review: review)
         }
         let delegatedCell = UICollectionView.CellRegistration<DelegatedAgentCell, String> { [weak self] cell, _, id in
             guard let self, let row = self.delegated[id] else { return }
@@ -108,9 +134,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let empty = UICollectionView.CellRegistration<UICollectionViewListCell, Section> { cell, _, section in
             var c = UIListContentConfiguration.cell()
             c.text = switch section {
-            case .agents: "No subagents yet"
             case .sideChats: "Ask something on the side without derailing the main thread."
             case .terminals: "A shell on this session's computer, in its folder."
+            case .needsYou, .agents, .chats, .review: nil
             }
             c.textProperties.font = Fonts.ui(.sans, 14)
             c.textProperties.color = Palette.tertiary
@@ -123,7 +149,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, item in
             switch item {
             case let .header(s): cv.dequeueConfiguredReusableCell(using: header, for: path, item: s)
-            case let .agent(id): cv.dequeueConfiguredReusableCell(using: agent, for: path, item: id)
+            case let .run(id): cv.dequeueConfiguredReusableCell(using: run, for: path, item: id)
+            case let .shell(id): cv.dequeueConfiguredReusableCell(using: shell, for: path, item: id)
+            case .review: cv.dequeueConfiguredReusableCell(using: reviewCell, for: path, item: item)
             case let .delegated(id): cv.dequeueConfiguredReusableCell(using: delegatedCell, for: path, item: id)
             case let .sideChat(id): cv.dequeueConfiguredReusableCell(using: side, for: path, item: id)
             case let .terminal(id): cv.dequeueConfiguredReusableCell(using: terminal, for: path, item: id)
@@ -153,7 +181,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         super.viewDidAppear(animated)
         app.client?.warmDirect(chatId: chatId)
         ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        ticker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
         if let section = initialSection {
             initialSection = nil
             if let path = dataSource.indexPath(for: .header(section)) {
@@ -168,16 +198,20 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     private func tick() {
+        let shape = (runOrder, shellOrder, review == nil)
+        let changed = readRoster()
+        guard shape == (runOrder, shellOrder, review == nil) else { return reload() }
         var s = dataSource.snapshot()
-        let live = agents.values.filter { $0.state == .running }.map { Item.agent($0.id) }
-            + delegated.filter { $0.value.state == .running }.map { Item.delegated($0.key) }
-        guard !live.isEmpty else { return }
-        s.reconfigureItems(live.filter { s.indexOfItem($0) != nil })
+        let live = changed + delegated.filter { $0.value.state == .running }.map { Item.delegated($0.key) }
+        let shown = live.filter { s.indexOfItem($0) != nil }
+        updateTitle()
+        guard !shown.isEmpty else { return }
+        s.reconfigureItems(shown)
         dataSource.apply(s, animatingDifferences: false)
     }
 
     private func headerButton(_ section: Section) -> UIButton? {
-        guard section != .agents else { return nil }
+        guard section == .sideChats || section == .terminals else { return nil }
         let button = UIButton(configuration: {
             var c = UIButton.Configuration.glass()
             c.image = UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
@@ -212,22 +246,39 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
+    private func readRoster() -> [Item] {
+        let roster = handle?.backgroundRoster(nowMs: nowMs())
+        let chip = handle?.composer().review
+        let own = roster?.agents.filter { !$0.delegated } ?? []
+        reviewers = Set((roster?.agents ?? []).filter { $0.delegated && $0.review != nil }.map(\.taskId))
+        let oldRuns = runs
+        let oldShells = shells
+        let oldReview = review
+        runOrder = Self.unique(own.map(\.taskId))
+        runs = Dictionary(own.map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
+        shellOrder = Self.unique((roster?.shells ?? []).map(\.taskId))
+        shells = Dictionary((roster?.shells ?? []).map { ($0.taskId, $0) }, uniquingKeysWith: { a, _ in a })
+        background = roster.map { SessionChrome.Background(roster: $0, review: chip) } ?? SessionChrome.Background()
+        review = background.review ? chip : nil
+        return runs.filter { oldRuns[$0.key] != $0.value }.map { .run($0.key) }
+            + shells.filter { oldShells[$0.key] != $0.value }.map { .shell($0.key) }
+            + (oldReview != review ? [.review] : [])
+    }
+
+    private static func unique(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        return ids.filter { seen.insert($0).inserted }
+    }
+
     private func reload(animated: Bool = true) {
-        let allAgents = app.sessionSubagents(chatId)
-        let agentRows = allAgents.filter { $0.chatId == nil }
-        let delegatedRows = allAgents.filter { $0.chatId != nil }
-        let ordered = agentRows.enumerated().sorted { a, b in
-            let (ra, rb) = (a.element.state == .running, b.element.state == .running)
-            return ra != rb ? ra : a.offset > b.offset
-        }.map(\.element)
+        subagents = app.sessionSubagents(chatId)
+        let kids = subagents.filter { $0.chatId != nil }
+        transcripts = Dictionary(subagents.filter { $0.chatId == nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let sideRows = app.sideChats(of: chatId)
         let tabs = app.terminals.tabs(for: chatId)
-        var changed: [Item] = []
-        let oldAgents = agents
-        agents = Dictionary(agentRows.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        changed += agents.filter { oldAgents[$0.key] != $0.value }.map { .agent($0.key) }
+        var changed = readRoster()
         let oldDelegated = delegated
-        delegated = Dictionary(delegatedRows.compactMap { r in r.chatId.map { ($0, r) } }, uniquingKeysWith: { a, _ in a })
+        delegated = Dictionary(kids.compactMap { r in r.chatId.map { ($0, r) } }, uniquingKeysWith: { a, _ in a })
         changed += syncAskers().map { .delegated($0) }
         changed += delegated.filter { oldDelegated[$0.key] != $0.value }.map { .delegated($0.key) }
         let oldSides = sides
@@ -236,30 +287,47 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         terminals = Dictionary(tabs.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { a, _ in a })
         changed += tabs.map { .terminal(ObjectIdentifier($0)) }
 
+        let kidIds = Self.unique(kids.compactMap(\.chatId))
+        let asking = kidIds.filter { id in delegated[id].map { $0.asks && $0.state == .running } ?? false }
+        let others = kidIds.filter { !asking.contains($0) }
         var s = NSDiffableDataSourceSnapshot<Section, Item>()
-        if !ordered.isEmpty || !delegatedRows.isEmpty {
-            s.appendSections([.agents])
-            s.appendItems([.header(.agents)] + ordered.map { .agent($0.id) } + delegatedRows.compactMap { $0.chatId.map(Item.delegated) }, toSection: .agents)
+        func add(_ section: Section, _ items: [Item]) {
+            guard !items.isEmpty else { return }
+            s.appendSections([section])
+            s.appendItems([.header(section)] + items, toSection: section)
         }
-        s.appendSections([.sideChats])
-        s.appendItems([.header(.sideChats)] + (sideRows.isEmpty ? [.empty(.sideChats)] : sideRows.map { .sideChat($0.id) }), toSection: .sideChats)
-        if sideRows.isEmpty {
-            s.appendItems([.action(.newSideChat), .action(.fork)], toSection: .sideChats)
-        }
-        s.appendSections([.terminals])
-        s.appendItems([.header(.terminals)] + (tabs.isEmpty ? [.empty(.terminals), .action(.newTerminal)] : tabs.map { .terminal(ObjectIdentifier($0)) }), toSection: .terminals)
+        add(.needsYou, asking.map(Item.delegated))
+        add(.agents, runOrder.map(Item.run) + shellOrder.map(Item.shell))
+        add(.chats, others.map(Item.delegated))
+        add(.terminals, tabs.isEmpty ? [.empty(.terminals), .action(.newTerminal)] : tabs.map { .terminal(ObjectIdentifier($0)) })
+        add(.sideChats, sideRows.isEmpty ? [.empty(.sideChats), .action(.newSideChat), .action(.fork)] : sideRows.map { .sideChat($0.id) })
+        add(.review, review == nil ? [] : [.review])
         let existing = Set(s.itemIdentifiers)
         changed = Array(Set(changed))
         s.reconfigureItems(changed.filter { existing.contains($0) && dataSource.snapshot().indexOfItem($0) != nil })
         dataSource.apply(s, animatingDifferences: animated && view.window != nil)
-        updateSheetTitle(agentRows: allAgents)
+        updateTitle()
+        for case let page as ReviewReloading in navigationController?.viewControllers ?? [] { page.reload() }
     }
 
-    private func updateSheetTitle(agentRows: [SubagentRow]) {
-        let asking = agentRows.filter { $0.asks && $0.state == .running }.count
-        let running = agentRows.filter { $0.state == .running }.count
-        navigationItem.subtitle = asking > 0 ? "\(asking) need\(asking == 1 ? "s" : "") you"
-            : running > 0 ? "\(running) agent\(running == 1 ? "" : "s") working" : "Agents, side chats & terminals"
+    private func updateTitle() {
+        let summary = ActivitySummary(children: subagents, background: background, terminals: terminals.count, sideChats: sides.count)
+        if navigationItem.subtitle != summary.line { navigationItem.subtitle = summary.line }
+    }
+
+    private func opens(_ run: AgentRunRow) -> Bool {
+        run.review != nil || transcripts[run.taskId]?.docId != nil
+    }
+
+    private func push(_ vc: UIViewController) {
+        navigationController?.pushViewController(vc, animated: true)
+    }
+
+    private func stopRun(_ taskId: String) {
+        guard let handle else { return }
+        BackgroundRuns.stop(handle, taskId: taskId, delegated: false, present: { [weak self] in self?.present($0, animated: true) }) { [weak self] in
+            self?.reload()
+        }
     }
 
     private final class Asker {
@@ -353,8 +421,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         switch dataSource.itemIdentifier(for: indexPath) {
         case .header, .empty, nil: false
-        case let .agent(id): agents[id]?.docId != nil
-        case .delegated: true
+        case let .run(id): runs[id].map(opens) ?? false
         default: true
         }
     }
@@ -364,11 +431,29 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
         UISelectionFeedbackGenerator().selectionChanged()
         switch item {
-        case let .agent(id):
-            guard let row = agents[id], let doc = row.docId else { return }
-            open?(SubagentViewController(app: app, parentId: chatId, docId: doc, title: row.title, running: row.state == .running))
+        case let .run(id):
+            guard let row = runs[id] else { return }
+            if row.review != nil, let handle, handle.reviewFindings(taskId: id) != nil {
+                push(ReviewFindingsViewController(handle: handle, taskId: id))
+            } else if let agent = transcripts[id], let doc = agent.docId {
+                open?(SubagentViewController(app: app, parentId: chatId, docId: doc, title: agent.title, running: agent.state == .running))
+            }
+        case let .shell(id):
+            guard let handle, let row = shells[id] else { return }
+            push(ShellOutputViewController(handle: handle, shell: row) { [weak self] in self?.stopRun(id) })
+        case .review:
+            guard let handle, let review else { return }
+            if review.action == .openFindings, handle.reviewFindings(taskId: nil) != nil {
+                push(ReviewFindingsViewController(handle: handle, taskId: nil))
+            } else {
+                push(ReviewOptionsViewController(handle: handle))
+            }
         case let .delegated(id):
-            openSideChat?(id)
+            if reviewers.contains(id), let handle, handle.reviewFindings(taskId: id) != nil {
+                push(ReviewFindingsViewController(handle: handle, taskId: id))
+            } else {
+                openSideChat?(id)
+            }
         case let .sideChat(id):
             openSideChat?(id)
         case let .terminal(id):
@@ -496,37 +581,6 @@ final class CompanionCell: UICollectionViewListCell {
         detail.font = Fonts.ui(.sans, TypeScale.size(13.5))
         detail.textColor = Palette.secondary
         trailing.font = Fonts.ui(.sansMedium, TypeScale.size(13))
-    }
-
-    func configure(agent row: SubagentRow) {
-        accent = false
-        styleText()
-        let symbol = row.state == .failed ? "xmark" : "checkmark"
-        icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
-        icon.tintColor = row.state == .failed ? Palette.danger : StatusTone.done
-        tile.backgroundColor = row.state == .running ? Palette.accentSoft : row.state == .failed ? Palette.color(.dangerWash) : Palette.chip
-        icon.isHidden = row.state == .running
-        glyph.isHidden = row.state != .running
-        glyph.kind = .spinner
-        title.text = row.title
-        let model = [row.model.map(SubagentFormat.model), row.kind].compactMap { $0 }.joined(separator: " · ")
-        switch row.state {
-        case .running:
-            let since = Date(timeIntervalSince1970: Double(row.startedAtMs) / 1000)
-            trailing.text = SubagentFormat.elapsed(since: since)
-            trailing.textColor = StatusTone.working
-            detail.text = row.tail ?? (model.isEmpty ? "Working" : model)
-        case .done:
-            trailing.text = nil
-            detail.text = model.isEmpty ? "Finished" : model
-        case .failed:
-            trailing.text = nil
-            detail.text = model.isEmpty ? "Didn't finish" : "Failed · \(model)"
-        }
-        chevron.isHidden = row.docId == nil
-        accessibilityIdentifier = "companion-agent"
-        accessibilityLabel = "\(row.title), \(row.state == .running ? "working" : row.state == .failed ? "failed" : "done")"
-        setNeedsLayout()
     }
 
     func configure(terminal tab: TerminalTab, host: String) {

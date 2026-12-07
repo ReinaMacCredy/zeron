@@ -10,24 +10,23 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let composer = ComposerBar()
     private let questions = QuestionPanel()
     private let queue = QueuePanel()
-    private let pill = StatusPill()
+    private let notice = NoticeLine()
     private let needsYou = NeedsYouPill()
     private var needsYouRow: UIStackView!
-    private let agentsPill = AgentsPill()
+    private let activity = ActivityPill()
+    private let queuePill = QueuePill()
     private var pillRow: UIStackView!
-    private var bannerRow: UIStackView!
-    private var agentsShown = false
-    private var agentsCard: AgentsCard?
-    private let agentsScrim = UIControl()
+    private var queueOpen = false
     private var pendingToken: AnyObject?
     private let still = ComputerStillPreview()
-    /// What's working alongside: subagents, side chats, terminals.
-    private let strip = CompanionStrip()
+    private let titleView = SessionTitleView()
     private var companionsItem: UIBarButtonItem!
-    private var menuItem: UIBarButtonItem!
+    private var drawerItem: UIBarButtonItem?
     private var companionTokens: [AnyObject] = []
+    private var subagents: [SubagentRow] = []
+    private var terminalCount = 0
+    private var sideChatCount = 0
     var isCompanion = false
-    private let creditsNotice = CloudCreditsNotice()
     private let moveNotice = MoveNotice()
     private let bottom = UIStackView()
     private var bottomRest: NSLayoutConstraint?
@@ -58,15 +57,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self?.saveDraft()
         }
         navigationItem.largeTitleDisplayMode = .never
-        navigationItem.titleView = UIView()
-        menuItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: sessionMenu(title: "", subtitle: ""))
-        menuItem.accessibilityIdentifier = "session-menu"
+        navigationItem.titleView = titleView
+        titleView.menu = sessionMenu(title: "", subtitle: "")
         companionsItem = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), primaryAction: UIAction { [weak self] _ in
             self?.showCompanions(section: nil)
         })
-        companionsItem.accessibilityLabel = "Agents, side chats and terminals"
+        companionsItem.accessibilityLabel = "Activity"
         companionsItem.accessibilityIdentifier = "session-companions"
-        companionsItem.menuRepresentation = UIAction(title: "Agents, Side Chats & Terminals", image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
+        companionsItem.menuRepresentation = UIAction(title: "Activity", image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
             self?.showCompanions(section: nil)
         }
         let voiceBar = VoiceBarItem(app: app, host: self)
@@ -189,7 +187,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             }
             let queued = self.shown.running && mode == .queue
             if self.cloudOutOfCredits {
-                self.creditsNotice.nudge()
+                self.notice.nudge()
                 return .kept
             }
             guard self.source.send(text: text, images: images, mode: mode) else { return .kept }
@@ -228,9 +226,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             if action == .edit { self.beginEdit(id) } else { self.source.queueAction(id, action) }
         }
         queue.loadImage = { [weak self] ref, view in self?.source.loadImage(ref, into: view) }
-        pill.onTap = { [weak self] in
+        notice.onTap = { [weak self] in
             guard let self else { return }
             if self.editingQueueId != nil { self.endEdit(commit: nil) }
+            guard !self.notice.credits else { return }
             if case .notDelivered = self.shown.banner { self.source.retryDelivery() }
             if case .limit = self.shown.banner { self.limitActions() }
             if case let .offer(title, body) = self.shown.banner { self.offerCompaction(title: title, body: body) }
@@ -247,28 +246,31 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottom.spacing = 8
         bottom.alignment = .fill
         bottom.translatesAutoresizingMaskIntoConstraints = false
-        strip.onTap = { [weak self] section in self?.showCompanions(section: section) }
-        pillRow = UIStackView(arrangedSubviews: [pill, agentsPill, UIView(), strip])
+        activity.addAction(UIAction { [weak self] _ in self?.showCompanions(section: nil) }, for: .touchUpInside)
+        queuePill.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.queueOpen.toggle()
+            self.render(animated: true)
+        }, for: .touchUpInside)
+        let gap = UIView()
+        gap.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        gap.widthAnchor.constraint(greaterThanOrEqualToConstant: 0).isActive = true
+        activity.setContentHuggingPriority(.required, for: .horizontal)
+        pillRow = UIStackView(arrangedSubviews: [activity, gap, queuePill])
         pillRow.axis = .horizontal
-        bannerRow = UIStackView(arrangedSubviews: [UIView()])
-        bannerRow.axis = .horizontal
-        bannerRow.isHidden = true
         needsYouRow = UIStackView(arrangedSubviews: [needsYou, UIView()])
         needsYouRow.axis = .horizontal
         needsYouRow.isHidden = true
         needsYou.addAction(UIAction { [weak self] _ in self?.openNeedsYou() }, for: .touchUpInside)
-        agentsPill.isHidden = true
-        agentsPill.addAction(UIAction { [weak self] _ in self?.toggleAgentsCard() }, for: .touchUpInside)
-        agentsScrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        agentsScrim.accessibilityIdentifier = "agents-card-scrim"
-        agentsScrim.addAction(UIAction { [weak self] _ in self?.closeAgentsCard(animated: true) }, for: .touchDown)
+        activity.isHidden = true
+        queuePill.isHidden = true
         pillRow.spacing = 6
         pillRow.alignment = .center
-        creditsNotice.onAddCredits = { [weak self] in
+        notice.onAddCredits = { [weak self] in
             guard let self else { return }
             CloudRoutes.openBilling(app: self.app, from: self)
         }
-        creditsNotice.isHidden = true
+        notice.isHidden = true
         moveNotice.onOpen = { [weak self] in
             guard let self, let id = self.shown.moveChatId else { return }
             self.router?.openSession(id)
@@ -283,7 +285,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             }
         }
         moveNotice.isHidden = true
-        for v in [creditsNotice, needsYouRow!, bannerRow!, pillRow!, queue, questions, moveNotice, composer] { bottom.addArrangedSubview(v) }
+        for v in [needsYouRow!, notice, pillRow!, queue, questions, moveNotice, composer] { bottom.addArrangedSubview(v) }
         questions.isHidden = true
         queue.isHidden = true
         questions.setGlassVisible(false, animated: false)
@@ -372,38 +374,68 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func syncCompanions(animated: Bool = true) {
-        let agents = app.sessionSubagents(chatId)
-        let tabs = app.terminals.tabs(for: chatId)
-        let sides = parentId == nil ? app.sideChats(of: chatId).count : 0
-        var state = CompanionStrip.State()
-        state.agents = agents.count
-        state.runningAgents = agents.filter { $0.state == .running }.count
-        state.askingAgents = agents.filter { $0.asks && $0.state == .running }.count
-        state.sideChats = sides
-        state.terminals = tabs.count
-        state.liveTerminals = tabs.filter(\.isLive).count
-        let wasEmpty = strip.state.isEmpty
-        if state != strip.state {
-            strip.apply(state)
-            if wasEmpty != state.isEmpty { render(animated: animated) }
-        }
-        companionsItem.badge = state.askingAgents > 0 ? {
-            var badge = UIBarButtonItem.Badge.count(state.askingAgents)
+        subagents = app.sessionSubagents(chatId)
+        terminalCount = app.terminals.tabs(for: chatId).count
+        sideChatCount = parentId == nil ? app.sideChats(of: chatId).count : 0
+        syncLeftItems()
+        if view.window != nil, navigationController?.topViewController === self { setPopGestures(enabled: drawerItem == nil) }
+        syncTitle()
+        let summary = activitySummary
+        if summary.isEmpty != activity.isHidden { render(animated: animated) } else { syncActivity(summary) }
+    }
+
+    private var activitySummary: ActivitySummary {
+        ActivitySummary(children: subagents, background: shown.background, terminals: terminalCount, sideChats: sideChatCount)
+    }
+
+    private func syncActivity(_ summary: ActivitySummary) {
+        activity.configure(summary)
+        companionsItem.badge = summary.asking > 0 ? {
+            var badge = UIBarButtonItem.Badge.count(summary.asking)
             badge.backgroundColor = Palette.warning
             badge.foregroundColor = Palette.dual(.white, .black)
             return badge
-        }() : state.runningAgents > 0 ? {
-            var badge = UIBarButtonItem.Badge.count(state.runningAgents)
+        }() : summary.working > 0 ? {
+            var badge = UIBarButtonItem.Badge.count(summary.working)
             badge.backgroundColor = Palette.accent
             badge.foregroundColor = .white
             return badge
         }() : nil
-        if parentId != nil, navigationItem.subtitle == nil {
-            let parent = parentId.flatMap { app.row($0)?.title } ?? ""
-            navigationItem.titleView = nil
-            navigationItem.title = app.row(chatId)?.delegated == true ? "Subagent" : "Side chat"
-            navigationItem.subtitle = parent
+    }
+
+    private func syncTitle() {
+        let row = app.row(chatId)
+        let line: NSAttributedString
+        if let parentId {
+            let lead = app.row(parentId)
+            let device = row?.deviceName ?? lead?.deviceName
+            let text = (["\u{21B3} \(lead?.title ?? "")"] + [device].compactMap { $0 }).joined(separator: " \u{00B7} ")
+            line = NSAttributedString(string: text, attributes: [.font: Fonts.ui(.sans, 11), .foregroundColor: Palette.tertiary])
+        } else {
+            line = Self.placeLine(row, fallback: shown.subtitle)
         }
+        titleView.configure(mark: BrandMarks.image(for: row?.harness, side: 16), title: shown.title, line: line)
+    }
+
+    private static func placeLine(_ row: SessionRow?, fallback: String) -> NSAttributedString {
+        let font = Fonts.ui(.sans, 11)
+        let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Palette.tertiary]
+        let text = NSMutableAttributedString()
+        if let name = row?.project?.name { text.append(NSAttributedString(string: name, attributes: plain)) }
+        let separator = { if text.length > 0 { text.append(NSAttributedString(string: " \u{00B7} ", attributes: plain)) } }
+        if let pr = row?.pullRequest {
+            separator()
+            let state: SessionRowVM.PR = switch pr.state { case .open: .open; case .merged: .merged; case .closed: .closed }
+            let tone = PRBadgeView.tone(state)
+            let icon = NSTextAttachment(image: PRIcon.image(side: 10).withTintColor(tone, renderingMode: .alwaysOriginal))
+            icon.bounds = CGRect(x: 0, y: (font.capHeight - 10) / 2, width: 10, height: 10)
+            text.append(NSAttributedString(attachment: icon))
+            text.append(NSAttributedString(string: "\u{2009}\(pr.number)", attributes: [.font: Fonts.ui(.sansSemibold, 11), .foregroundColor: tone]))
+        } else if let branch = row?.branch, !branch.isEmpty {
+            separator()
+            text.append(NSAttributedString(string: branch, attributes: plain))
+        }
+        return text.length > 0 ? text : NSAttributedString(string: fallback, attributes: plain)
     }
 
     func presentCompanion(_ vc: UIViewController) {
@@ -459,7 +491,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override var keyCommands: [UIKeyCommand]? {
         [
             UIKeyCommand(title: "Terminal", action: #selector(terminalCommand), input: "j", modifierFlags: .command),
-            UIKeyCommand(title: "Agents, Side Chats & Terminals", action: #selector(companionsCommand), input: "0", modifierFlags: [.command, .alternate]),
+            UIKeyCommand(title: "Activity", action: #selector(companionsCommand), input: "0", modifierFlags: [.command, .alternate]),
         ]
     }
 
@@ -469,6 +501,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         setAccessory(visible: false)
+        syncLeftItems()
+        syncNeedsYou(animated: false)
         // Coming back on screen (e.g. after a second copy of this chat was
         // popped and detached it): live again.
         if hasAppeared { source.reattach() }
@@ -616,6 +650,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         app.openChatIds.insert(chatId)
         if !isCompanion { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
         list.settleEdgeEffect()
+        setPopGestures(enabled: drawerItem == nil)
+        placeLeadBelow()
         #if DEBUG
         // Screenshots: open a companion once.
         let args = ProcessInfo.processInfo.arguments
@@ -644,7 +680,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         super.viewWillDisappear(animated)
         if editingQueueId != nil { endEdit(commit: nil) }
         saveDraft()
-        closeAgentsCard(animated: false)
+        setPopGestures(enabled: true)
         if isMovingFromParent { setAccessory(visible: true) }
     }
 
@@ -658,6 +694,42 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func didMove(toParent parent: UIViewController?) {
         super.didMove(toParent: parent)
         if parent == nil, !relocating { teardown() }
+        if parent != nil { syncLeftItems() }
+    }
+
+    var opensDrawer: Bool { drawerItem != nil }
+
+    private func syncLeftItems() {
+        if parentId == nil, let shell = mainShell {
+            let item = drawerItem ?? shell.drawerButton()
+            drawerItem = item
+            navigationItem.hidesBackButton = true
+            if navigationItem.leftBarButtonItems?.first !== item { navigationItem.leftBarButtonItems = [item] }
+        } else if let item = drawerItem {
+            drawerItem = nil
+            navigationItem.hidesBackButton = false
+            if navigationItem.leftBarButtonItems?.contains(where: { $0 === item }) == true { navigationItem.leftBarButtonItems = nil }
+        }
+    }
+
+    private func setPopGestures(enabled: Bool) {
+        guard let nav = navigationController else { return }
+        nav.interactivePopGestureRecognizer?.isEnabled = enabled
+        nav.interactiveContentPopGestureRecognizer?.isEnabled = enabled
+    }
+
+    private var leadChecked = false
+
+    private func placeLeadBelow() {
+        guard !leadChecked else { return }
+        leadChecked = true
+        guard mainShell != nil, let parentId, let nav = navigationController,
+              let i = nav.viewControllers.firstIndex(of: self), i > 0,
+              (nav.viewControllers[i - 1] as? SessionViewController)?.chatId != parentId,
+              let lead = SessionViewController(app: app, chatId: parentId) else { return }
+        var stack = nav.viewControllers
+        stack.insert(lead, at: i)
+        nav.setViewControllers(stack, animated: false)
     }
 
     private var tornDown = false
@@ -967,7 +1039,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             })
         }
         sheet.addAction(UIAlertAction(title: "Close", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = pill
+        sheet.popoverPresentationController?.sourceView = notice
         present(sheet, animated: true)
     }
 
@@ -1082,11 +1154,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             editingQueueId = id
             composer.images = []
             composer.text = text
+            render(animated: true)
             composer.placeholder = "Edit queued message"
             composer.prediction = nil
-            pill.banner = .editing
-            placeBanner(.editing)
-            pill.superview?.isHidden = false
             composer.becomeFirstResponder()
         }
     }
@@ -1163,8 +1233,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         if c.title != old.title || c.subtitle != old.subtitle || navigationItem.title == nil {
             navigationItem.title = c.title
-            menuItem.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
+            titleView.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
+        syncTitle()
         list.uploadProgress = c.uploadProgress
         renderEmptyNotice(c.emptyNotice)
         composer.running = c.running
@@ -1179,128 +1250,57 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.chipMenus = Dictionary(uniqueKeysWithValues: c.chips.map { chip in
             (chip.id, { [weak self] in self?.source.chipMenu(chip.id) })
         })
+        if c.queue.isEmpty { queueOpen = false }
         let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : cloudBanner(c.banner)
-        syncAgents(c.agents, animated: animated)
-        let bannerUp = placeBanner(banner)
-        let bannerShown = !bannerRow.isHidden
-        let rowShown = !pillRow.isHidden
-        let rowWanted = (banner != .none && !bannerUp) || !strip.state.isEmpty || agentsShown
+        let credits = editingQueueId == nil && cloudOutOfCredits
+        notice.show(banner, credits: credits)
+        let summary = activitySummary
+        syncActivity(summary)
+        let asking = c.questions != nil
+        let noticeWanted = credits || banner != .none
+        let queueWanted = !c.queue.isEmpty && !asking && (queueOpen || editingQueueId != nil)
+        let queuePillWanted = !c.queue.isEmpty && !asking
+        let rowWanted = !summary.isEmpty || queuePillWanted
+        let queueFlip = queue.isHidden == queueWanted
+        let structural = (old.questions == nil) != asking || old.queue.count != c.queue.count || notice.isHidden == noticeWanted || pillRow.isHidden == rowWanted || queueFlip || (old.move == nil) != (c.move == nil)
+        queuePill.configure(count: c.queue.count)
+        queuePill.setOpen(queueWanted, animated: animated)
         let changes = {
-            let asking = c.questions != nil
             self.questions.isHidden = !asking
             self.composer.isHidden = asking
             if let q = c.questions { self.questions.configure(q.items) }
-            self.queue.isHidden = c.queue.isEmpty || asking
+            self.queue.isHidden = !queueWanted
             self.queue.configure(c.queue)
-            self.pill.isHidden = banner == .none
-            self.bannerRow.isHidden = !bannerUp
+            self.notice.isHidden = !noticeWanted
+            self.activity.isHidden = summary.isEmpty
+            self.queuePill.isHidden = !queuePillWanted
             self.pillRow.isHidden = !rowWanted
-            self.pill.banner = banner
-            self.creditsNotice.isHidden = !self.cloudOutOfCredits
             self.moveNotice.configure(c.move, canOpen: c.moveChatId != nil)
             self.moveNotice.isHidden = c.move == nil
             self.bottom.layoutIfNeeded()
             self.view.layoutIfNeeded()
         }
-        let structural = (old.questions == nil) != (c.questions == nil) || old.queue.count != c.queue.count || (old.banner == .none) != (c.banner == .none) || rowShown != rowWanted || bannerShown != bannerUp || (old.move == nil) != (c.move == nil)
         // Panels materialize when their content appears; a first render (the
         // session reopened with a queue or an open question) shows them at
         // once — they used to stay dematerialized, so the queue "vanished"
         // after navigating away and back.
-        if (old.questions == nil) != (c.questions == nil) || !animated {
-            questions.setGlassVisible(c.questions != nil, animated: animated)
+        if (old.questions == nil) != asking || !animated {
+            questions.setGlassVisible(asking, animated: animated)
         }
-        if old.queue.isEmpty != c.queue.isEmpty || !animated {
-            queue.setGlassVisible(!c.queue.isEmpty, animated: animated)
+        if queueFlip || !animated {
+            queue.setGlassVisible(queueWanted, animated: animated)
         }
-        if animated, structural {
+        if animated, structural, UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: bottom, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState], animations: changes)
+        } else if animated, structural {
             UIView.animate(withDuration: 0.38, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
         } else {
             changes()
         }
     }
 
-    // A banner beside the agents pill crushes it to its glyph, so the banner takes the row above.
-    @discardableResult
-    private func placeBanner(_ banner: SessionChrome.Banner) -> Bool {
-        let up = banner != .none && agentsShown
-        let row: UIStackView = up ? bannerRow : pillRow
-        if pill.superview !== row { row.insertArrangedSubview(pill, at: 0) }
-        return up
-    }
-
-    private func syncAgents(_ agents: SessionChrome.Agents?, animated: Bool) {
-        if let agents { agentsPill.configure(agents) } else { closeAgentsCard(animated: animated) }
-        let show = agents != nil
-        guard agentsShown != show else { return }
-        agentsShown = show
-        let motion = animated && view.window != nil
-        if show {
-            agentsPill.isHidden = false
-            guard motion else {
-                agentsPill.alpha = 1
-                agentsPill.transform = .identity
-                return
-            }
-            agentsPill.alpha = 0
-            agentsPill.transform = UIAccessibility.isReduceMotionEnabled ? .identity : CGAffineTransform(translationX: 0, y: 4)
-            UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]) {
-                self.agentsPill.alpha = 1
-                self.agentsPill.transform = .identity
-            }
-        } else {
-            guard motion else { return agentsPill.isHidden = true }
-            UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
-                self.agentsPill.alpha = 0
-            }, completion: { _ in
-                if !self.agentsShown { self.agentsPill.isHidden = true }
-            })
-        }
-    }
-
-    private func toggleAgentsCard() {
-        if agentsCard != nil { return closeAgentsCard(animated: true) }
-        guard let card = source.agentsCard(open: { [weak self] id in self?.router?.openSession(id) }) else { return }
-        card.onClose = { [weak self] in self?.closeAgentsCard(animated: true) }
-        agentsCard = card
-        agentsPill.isSelected = true
-        agentsScrim.frame = view.bounds
-        view.addSubview(agentsScrim)
-        card.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(card)
-        NSLayoutConstraint.activate([
-            card.bottomAnchor.constraint(equalTo: pillRow.topAnchor, constant: -8),
-            card.leadingAnchor.constraint(equalTo: bottom.leadingAnchor),
-            card.trailingAnchor.constraint(equalTo: bottom.trailingAnchor),
-            card.topAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
-        ])
-        view.layoutIfNeeded()
-        UIAccessibility.post(notification: .layoutChanged, argument: card)
-        card.alpha = 0
-        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { card.alpha = 1 }
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        // Desktop SIDECAR_POPOVER_SLIDE: 220ms cubic-bezier(.32,.72,0,1).
-        card.transform = CGAffineTransform(translationX: 0, y: 10)
-        UIViewPropertyAnimator(duration: 0.22, controlPoint1: CGPoint(x: 0.32, y: 0.72), controlPoint2: CGPoint(x: 0, y: 1)) {
-            card.transform = .identity
-        }.startAnimation()
-    }
-
-    private func closeAgentsCard(animated: Bool) {
-        guard let card = agentsCard else { return }
-        agentsCard = nil
-        agentsPill.isSelected = false
-        agentsScrim.removeFromSuperview()
-        card.isUserInteractionEnabled = false
-        guard animated, view.window != nil else { return card.removeFromSuperview() }
-        UIView.animate(withDuration: 0.1, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
-            card.alpha = 0
-            if !UIAccessibility.isReduceMotionEnabled { card.transform = CGAffineTransform(translationX: 0, y: 4) }
-        }, completion: { _ in card.removeFromSuperview() })
-    }
-
     private func syncNeedsYou(animated: Bool) {
-        let waiting = NeedsYou.waiting(app, excluding: chatId)
+        let waiting = mainShell == nil ? NeedsYou.waiting(app, excluding: chatId) : []
         let show = !waiting.isEmpty
         if show { needsYou.configure(waiting, app: app) }
         guard needsYouRow.isHidden == show else { return }
@@ -1341,7 +1341,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let sheet = UIAlertController(title: title, message: body, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "Compact", style: .default) { [weak self] _ in self?.source.compact(focus: nil) })
         sheet.addAction(UIAlertAction(title: "Keep full history", style: .cancel) { [weak self] _ in self?.source.keepFullHistory() })
-        sheet.popoverPresentationController?.sourceView = pill
+        sheet.popoverPresentationController?.sourceView = notice
         present(sheet, animated: true)
     }
 
@@ -1371,8 +1371,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private func syncBarItems() {
         guard let voiceBar else { return }
         let vertical = onVerticalBar
-        var items: [UIBarButtonItem] = vertical ? [companionsItem] : [menuItem, companionsItem]
-        if voiceBar.visible { items.append(voiceBar.item) }
+        var items: [UIBarButtonItem] = [companionsItem]
+        if app.voice.live { items.append(voiceBar.item) }
         if vertical != (navigationItem.additionalOverflowItems != nil) {
             navigationItem.additionalOverflowItems = vertical ? UIDeferredMenuElement.uncached { [weak self] done in
                 guard let self else { return done([]) }
@@ -1417,7 +1417,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { _ in
                 UIPasteboard.general.string = self.engine.frame().plainText()
             },
-            self.source.agentsAction { [weak self] id in self?.router?.openSession(id) },
+            self.activityAction(),
             self.source.reviewAction(),
             self.sidechatAction(),
             self.source.handoffMenu { [weak self] id in self?.router?.openSession(id) },
@@ -1430,9 +1430,20 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
                 self.confirmDelete(app: self.app, self.chatId) { self.leave() }
             },
         ]
-        let all: [UIMenuElement] = stop + items.compactMap { $0 }
+        let voice = self.app.voice.available && !self.app.voice.live
+            ? [UIAction(title: "Voice", image: UIImage(systemName: "waveform")) { _ in self.openVoice(app: self.app, source: nil) }]
+            : []
+        let all: [UIMenuElement] = stop + voice + items.compactMap { $0 }
         guard let header else { return all }
         return [UIMenu(title: header, options: .displayInline, children: all)]
+    }
+
+    private func activityAction() -> UIAction? {
+        let summary = activitySummary
+        guard !summary.isEmpty else { return nil }
+        return UIAction(title: "Activity", subtitle: summary.line, image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
+            self?.showCompanions(section: nil)
+        }
     }
 
     private func fork() {
@@ -1502,67 +1513,6 @@ extension UIViewController {
         let y = view.convert(CGPoint(x: 0, y: middle), from: window).y
         let safeBottom = view.bounds.maxY - view.safeAreaInsets.bottom
         return (safeBottom - y - ComposerBar.restHeight / 2).rounded()
-    }
-}
-
-final class CloudCreditsNotice: UIView {
-    var onAddCredits: (() -> Void)?
-    private let glass = Glass.surface()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glass)
-        let icon = UIImageView(image: CloudUI.symbol("exclamationmark.triangle.fill", 13, weight: .semibold))
-        icon.tintColor = Palette.danger
-        icon.contentMode = .center
-        let label = UILabel()
-        label.text = "Out of Cloud credits"
-        label.font = Fonts.ui(.sansMedium, 14)
-        label.textColor = Palette.text
-        label.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
-        var c = UIButton.Configuration.filled()
-        c.title = "Add credits"
-        c.baseBackgroundColor = Palette.text
-        c.baseForegroundColor = Palette.background
-        c.cornerStyle = .capsule
-        c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12)
-        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
-            var a = a
-            a.font = Fonts.ui(.sansSemibold, 13)
-            return a
-        }
-        let button = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onAddCredits?() })
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        button.accessibilityIdentifier = "add-credits"
-        let row = UIStackView(arrangedSubviews: [icon, label, button])
-        row.alignment = .center
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-        glass.contentView.addSubview(row)
-        NSLayoutConstraint.activate([
-            glass.topAnchor.constraint(equalTo: topAnchor),
-            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
-            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -6),
-        ])
-        accessibilityIdentifier = "cloud-credits-notice"
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func nudge() {
-        UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        shake.values = [0, -8, 8, -5, 5, -2, 0]
-        shake.duration = 0.4
-        layer.add(shake, forKey: "nudge")
     }
 }
 
@@ -1638,13 +1588,33 @@ final class MoveNotice: UIView {
     }
 }
 
-/// Small glass capsule above the composer: working/elapsed, offline, retry.
-final class StatusPill: UIControl {
+final class NoticeLine: UIControl {
     var onTap: (() -> Void)?
-    var banner: SessionChrome.Banner = .none { didSet { if banner != oldValue { update() } } }
-    private let glass = Glass.surface()
-    private let grid = StatusGlyph(.trailer)
+    var onAddCredits: (() -> Void)?
+    private(set) var banner: SessionChrome.Banner = .none
+    private(set) var credits = false
+    private let glass = Glass.surface(radius: 16)
+    private let glyph = StatusGlyph(.none)
     private let label = UILabel()
+    private let row = UIStackView()
+    private lazy var button: UIButton = {
+        var c = UIButton.Configuration.filled()
+        c.title = "Add credits"
+        c.baseBackgroundColor = Palette.text
+        c.baseForegroundColor = Palette.background
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { a in
+            var a = a
+            a.font = Fonts.ui(.sansSemibold, 12.5)
+            return a
+        }
+        let button = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onAddCredits?() })
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.accessibilityIdentifier = "add-credits"
+        return button
+    }()
     private var timer: Timer?
 
     override init(frame: CGRect) {
@@ -1652,78 +1622,134 @@ final class StatusPill: UIControl {
         glass.isUserInteractionEnabled = false
         glass.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glass)
-        label.font = Fonts.ui(.sansMedium, 13)
+        label.font = Fonts.ui(.sans, 13)
         label.textColor = Palette.secondary
-        label.numberOfLines = 2
-        for v in [grid, label] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            glass.contentView.addSubview(v)
-        }
+        label.numberOfLines = 3
+        label.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        glyph.setContentHuggingPriority(.required, for: .horizontal)
+        button.isHidden = true
+        for v in [glyph, label, button] as [UIView] { row.addArrangedSubview(v) }
+        row.spacing = 9
+        row.alignment = .center
+        row.isLayoutMarginsRelativeArrangement = true
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 9, leading: 13, bottom: 9, trailing: 13)
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor),
             glass.bottomAnchor.constraint(equalTo: bottomAnchor),
             glass.leadingAnchor.constraint(equalTo: leadingAnchor),
             glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
-            grid.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 11),
-            grid.centerYAnchor.constraint(equalTo: glass.contentView.centerYAnchor),
-            grid.widthAnchor.constraint(equalToConstant: 12),
-            grid.heightAnchor.constraint(equalToConstant: 12),
-            label.leadingAnchor.constraint(equalTo: grid.trailingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -12),
-            label.centerYAnchor.constraint(equalTo: glass.contentView.centerYAnchor),
-            label.topAnchor.constraint(greaterThanOrEqualTo: glass.contentView.topAnchor, constant: 6),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glyph.widthAnchor.constraint(equalToConstant: 12),
+            glyph.heightAnchor.constraint(equalToConstant: 12),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
         ])
-        let compact = heightAnchor.constraint(equalToConstant: 30)
-        compact.priority = .defaultLow
-        compact.isActive = true
+        isAccessibilityElement = true
+        accessibilityIdentifier = "session-notice"
         addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func show(_ banner: SessionChrome.Banner, credits: Bool) {
+        guard banner != self.banner || credits != self.credits else { return }
+        self.banner = banner
+        self.credits = credits
+        update()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden, alpha > 0.01, isUserInteractionEnabled, self.point(inside: point, with: event) else { return nil }
+        if !button.isHidden, let hit = button.hitTest(convert(point, to: button), with: event) { return hit }
+        return self
+    }
+
+    private enum Tone { case busy, idle, danger, warn, input }
+
     private func update() {
         timer?.invalidate()
         timer = nil
-        switch banner {
-        case .none:
-            break
-        case let .working(since, word):
-            grid.kind = .trailer
-            let render = { [weak self] in
-                let secs = since.map { Int(Date().timeIntervalSince($0)) } ?? 0
-                self?.label.text = secs > 0 ? "\(word) · \(Self.elapsed(secs))" : "\(word)…"
+        button.isHidden = !credits
+        row.directionalLayoutMargins.trailing = credits ? 8 : 13
+        isAccessibilityElement = !credits
+        let tone: Tone
+        if credits {
+            tone = .danger
+            label.text = "Out of Cloud credits"
+        } else {
+            switch banner {
+            case .none:
+                tone = .idle
+                label.text = nil
+            case let .working(since, word):
+                tone = .busy
+                let render = { [weak self] in
+                    let secs = since.map { Int(Date().timeIntervalSince($0)) } ?? 0
+                    self?.label.text = secs > 0 ? "\(word) · \(Self.elapsed(secs))" : "\(word)…"
+                    self?.accessibilityLabel = self?.label.text
+                }
+                render()
+                timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in render() }
+            case .sending:
+                tone = .busy
+                label.text = "Sending to host…"
+            case .offline:
+                tone = .idle
+                label.text = "Offline — sends are saved"
+            case let .reconnecting(secs):
+                tone = .idle
+                label.text = "Reconnecting in \(secs)s"
+            case .notDelivered:
+                tone = .danger
+                label.text = "Not delivered · Tap to retry"
+            case let .failed(message):
+                tone = .danger
+                label.text = message
+            case .editing:
+                tone = .input
+                label.text = "Editing queued message · Tap to cancel"
+            case let .limit(text):
+                tone = .warn
+                label.text = text
+            case let .notice(message):
+                tone = .idle
+                label.text = message
+            case let .offer(title, body):
+                tone = .input
+                label.text = "\(title) · \(body)"
             }
-            render()
-            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in render() }
-        case .sending:
-            grid.kind = .trailer
-            label.text = "Sending to host…"
-        case .offline:
-            grid.kind = .dot(StatusTone.idle)
-            label.text = "Offline — sends are saved"
-        case let .reconnecting(secs):
-            grid.kind = .dot(StatusTone.idle)
-            label.text = "Reconnecting in \(secs)s"
-        case .notDelivered:
-            grid.kind = .dot(Palette.danger)
-            label.text = "Not delivered · Tap to retry"
-        case let .failed(message):
-            grid.kind = .dot(Palette.danger)
-            label.text = message
-        case .editing:
-            grid.kind = .dot(StatusTone.input)
-            label.text = "Editing queued message · Tap to cancel"
-        case let .limit(text):
-            grid.kind = .dot(Palette.warning)
-            label.text = text
-        case let .notice(message):
-            grid.kind = .dot(StatusTone.idle)
-            label.text = message
-        case let .offer(title, body):
-            grid.kind = .dot(StatusTone.input)
-            label.text = "\(title) · \(body)"
         }
+        glyph.kind = switch tone {
+        case .busy: .trailer
+        case .idle: .dot(StatusTone.idle)
+        case .danger: .dot(Palette.danger)
+        case .warn: .dot(Palette.warning)
+        case .input: .dot(StatusTone.input)
+        }
+        label.textColor = switch tone {
+        case .danger: Palette.danger
+        case .warn: Palette.warning
+        case .busy, .idle, .input: Palette.secondary
+        }
+        accessibilityLabel = label.text
+        accessibilityTraits = switch banner {
+        case .notDelivered, .editing, .limit, .offer: .button
+        default: .staticText
+        }
+    }
+
+    func nudge() {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
+        shake.values = [0, -8, 8, -5, 5, -2, 0]
+        shake.duration = 0.4
+        layer.add(shake, forKey: "nudge")
     }
 
     static func elapsed(_ s: Int) -> String {
@@ -1733,6 +1759,81 @@ final class StatusPill: UIControl {
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil { timer?.invalidate() } else { update() }
+    }
+}
+
+final class SessionTitleView: UIButton {
+    private let glass = Glass.surface(interactive: true)
+    private let mark = UIImageView()
+    private let title = UILabel()
+    private let line = UILabel()
+    private var detail = NSAttributedString()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        glass.isUserInteractionEnabled = false
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(glass)
+        mark.contentMode = .scaleAspectFit
+        mark.tintColor = Palette.text
+        title.font = Fonts.ui(.sansSemibold, 13.5)
+        title.textColor = Palette.text
+        for l in [title, line] {
+            l.lineBreakMode = .byTruncatingTail
+            l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        let text = UIStackView(arrangedSubviews: [title, line])
+        text.axis = .vertical
+        text.spacing = 1
+        let row = UIStackView(arrangedSubviews: [mark, text])
+        row.spacing = 8
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            glass.topAnchor.constraint(equalTo: topAnchor),
+            glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+            mark.widthAnchor.constraint(equalToConstant: 16),
+            mark.heightAnchor.constraint(equalToConstant: 16),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        translatesAutoresizingMaskIntoConstraints = false
+        showsMenuAsPrimaryAction = true
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityIdentifier = "session-title"
+        accessibilityHint = "Session menu"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(mark image: UIImage?, title text: String, line detail: NSAttributedString) {
+        guard image !== mark.image || title.text != text || !self.detail.isEqual(to: detail) else { return }
+        self.detail = detail
+        mark.image = image
+        mark.isHidden = image == nil
+        title.text = text
+        line.attributedText = detail
+        line.isHidden = detail.length == 0
+        accessibilityLabel = text
+        accessibilityValue = detail.string
+        invalidateIntrinsicContentSize()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let text = max(title.intrinsicContentSize.width, line.isHidden ? 0 : line.intrinsicContentSize.width)
+        return CGSize(width: min(236, 12 + (mark.isHidden ? 0 : 24) + ceil(text) + 16), height: 42)
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize { intrinsicContentSize }
+
+    override var isHighlighted: Bool {
+        didSet { alpha = isHighlighted ? 0.7 : 1 }
     }
 }
 

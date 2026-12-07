@@ -66,12 +66,24 @@ struct SessionChrome: Equatable {
 
     var comments: Comments?
 
-    struct Agents: Equatable {
-        let summary: String
-        let state: AgentRunState
+    struct Background: Equatable {
+        var agents = 0
+        var working = 0
+        var shells = 0
+        var review = false
+
+        init() {}
+
+        init(roster: BackgroundRosterView, review chip: ReviewChipView?) {
+            let own = roster.agents.filter { !$0.delegated }
+            agents = own.count
+            working = own.filter { $0.state == .working }.count
+            shells = roster.shells.count
+            review = chip.map { $0.busy || $0.action == .openFindings } ?? false
+        }
     }
 
-    var agents: Agents?
+    var background = Background()
     /// What to say in place of an empty transcript, if anything.
     var emptyNotice: EmptyNotice?
 
@@ -98,7 +110,7 @@ struct SessionChrome: Equatable {
             && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.limitPill == b.limitPill && a.prediction == b.prediction
-            && a.comments == b.comments && a.agents == b.agents && a.emptyNotice == b.emptyNotice
+            && a.comments == b.comments && a.background == b.background && a.emptyNotice == b.emptyNotice
             && a.move == b.move && a.moveChatId == b.moveChatId && a.closed == b.closed
     }
 }
@@ -153,8 +165,6 @@ protocol SessionSource: AnyObject {
     func compact(focus: String?)
     func keepFullHistory()
     func handoffMenu(open: @escaping (String) -> Void) -> UIMenuElement?
-    func agentsAction(open: @escaping (String) -> Void) -> UIAction?
-    func agentsCard(open: @escaping (String) -> Void) -> AgentsCard?
     func reviewAction() -> UIAction?
     func chatChanges() async -> ChatChangesView?
     func openChanges(from host: UIViewController, title: String)
@@ -189,8 +199,6 @@ extension SessionSource {
     func compact(focus: String?) {}
     func keepFullHistory() {}
     func handoffMenu(open: @escaping (String) -> Void) -> UIMenuElement? { nil }
-    func agentsAction(open: @escaping (String) -> Void) -> UIAction? { nil }
-    func agentsCard(open: @escaping (String) -> Void) -> AgentsCard? { nil }
     func reviewAction() -> UIAction? { nil }
     func chatChanges() async -> ChatChangesView? { nil }
     func openChanges(from host: UIViewController, title: String) {}

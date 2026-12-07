@@ -59,7 +59,7 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         input.typeText("let's fix the new worktree icon it makes no sense, also let's make it so that there's no descriptions the line is too long and wraps onto a fourth line")
         snapshot(app, "draft-focused")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
         let row = app.cells["session-chat-deploy"]
         XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 5))
         scrollTo(row, in: app.collectionViews.firstMatch)
@@ -337,7 +337,7 @@ final class SessionFlowTests: XCTestCase {
 
         cell.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-menu', 'BottomOverflowBarButtonItem'}")).firstMatch
+        let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-title', 'BottomOverflowBarButtonItem'}")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         snapshot(app, "session-bar")
         menu.tap()
@@ -474,7 +474,8 @@ final class SessionFlowTests: XCTestCase {
 
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         accessory.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
@@ -734,8 +735,13 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         input.typeText("Then add a TL;DR.")
         app.buttons["Queue message"].tap()
+        let queued = app.buttons["queue-pill"]
+        XCTAssertTrue(queued.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["More queue actions"].exists, "the queue rows stay closed behind the pill")
+        queued.tap()
         XCTAssertTrue(app.buttons["More queue actions"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(accessory.frame.minY, app.windows.firstMatch.frame.height * 0.6, "accessory sits above the tab bar")
@@ -743,6 +749,8 @@ final class SessionFlowTests: XCTestCase {
         let home = app.cells["session-chat-home"].firstMatch
         scrollTo(home, in: app.collectionViews.firstMatch)
         home.tap()
+        XCTAssertTrue(queued.waitForExistence(timeout: 5), "queue shows again after coming back")
+        queued.tap()
         let more = app.buttons["More queue actions"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         XCTAssertTrue(more.isHittable, "queue shows again after coming back")

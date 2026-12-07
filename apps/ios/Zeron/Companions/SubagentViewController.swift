@@ -160,7 +160,7 @@ enum SubagentFormat {
     }
 
     static func elapsed(since: Date, now: Date = Date()) -> String {
-        StatusPill.elapsed(max(0, Int(now.timeIntervalSince(since))))
+        NoticeLine.elapsed(max(0, Int(now.timeIntervalSince(since))))
     }
 }
 

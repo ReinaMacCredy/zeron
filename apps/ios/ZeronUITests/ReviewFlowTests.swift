@@ -88,7 +88,7 @@ final class ReviewFlowTests: XCTestCase {
     func testReviewOptionsStartAReview() {
         let app = launch()
         _ = reviewChip(app)
-        let menu = app.buttons["session-menu"]
+        let menu = app.buttons["session-title"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
         let entry = app.buttons["Review changes"]
@@ -132,7 +132,7 @@ final class ReviewFlowTests: XCTestCase {
     func testSessionInfoChangesRowOpensTheDiffWithCards() {
         let app = launch()
         _ = reviewChip(app)
-        let menu = app.buttons["session-menu"]
+        let menu = app.buttons["session-title"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
         let info = app.buttons["Session Info"]
@@ -164,20 +164,15 @@ final class ReviewFlowTests: XCTestCase {
         snapshot(app, "review-ios-settings-reviewer")
     }
 
-    func testAgentsSheetOpensTheReviewerFindings() {
+    func testActivitySheetOpensTheReviewerFindings() {
         let app = launch()
         _ = reviewChip(app)
-        let menu = app.buttons["session-menu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.tap()
-        let agents = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Agents'")).firstMatch
-        XCTAssertTrue(agents.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "1 fixed")).firstMatch.exists)
-        snapshot(app, "review-ios-agents-pill")
-        agents.tap()
-        let row = app.cells["agents-row-0"]
+        let button = app.buttons["session-companions"]
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        let row = app.cells["companion-delegated-chat-tabs-review"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
-        snapshot(app, "review-ios-agents-sheet")
+        snapshot(app, "review-ios-activity-sheet")
         row.tap()
         XCTAssertTrue(app.tables["review-findings"].waitForExistence(timeout: 10))
     }

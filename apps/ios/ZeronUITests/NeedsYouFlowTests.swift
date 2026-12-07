@@ -113,20 +113,18 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "step-question-answered")
     }
 
-    func testThePillSitsAboveTheKeyboardAndOpensTheSheet() {
+    func testTheDrawerButtonCountsOtherChatsInASession() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "the iPad keeps the pill above the composer")
         let app = launch("chat:chat-blog")
-        let pill = app.buttons["needs-you-pill"]
-        XCTAssertTrue(pill.waitForExistence(timeout: 20))
-        snapshot(app, "pill")
-        let composer = app.textViews["composer-input"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 5))
-        composer.tap()
-        _ = app.keyboards.firstMatch.waitForExistence(timeout: 5)
-        XCTAssertTrue(pill.isHittable)
-        snapshot(app, "pill-keyboard")
-        pill.tap()
-        XCTAssertTrue(app.tables["needs-you-list"].waitForExistence(timeout: 5))
-        snapshot(app, "pill-sheet")
+        let drawer = app.navigationBars.buttons["drawer-button"]
+        XCTAssertTrue(drawer.waitForExistence(timeout: 20))
+        expectation(for: NSPredicate(format: "value CONTAINS 'need'"), evaluatedWith: drawer)
+        waitForExpectations(timeout: 20)
+        XCTAssertFalse(app.buttons["needs-you-pill"].exists, "no pill above the composer on the phone")
+        snapshot(app, "drawer-count")
+        drawer.tap()
+        XCTAssertTrue(app.otherElements["drawer"].waitForExistence(timeout: 5))
+        snapshot(app, "drawer-from-session")
     }
 
     func testTheInlineHtmlPage() {
