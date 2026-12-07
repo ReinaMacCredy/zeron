@@ -355,10 +355,13 @@ final class SessionFlowTests: XCTestCase {
 
     func testNewProjectFolderBrowser() {
         let app = launch(["-route", "new"])
-        let chip = app.buttons["composer-chip-project"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 10))
-        chip.tap()
-        let add = app.buttons["New Project…"]
+        let pill = app.buttons["home-run-in"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        let sheet = app.tables["run-in-sheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        sheet.swipeUp()
+        let add = sheet.cells["run-in-new-project"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         let use = app.buttons["use-folder"]
@@ -369,35 +372,34 @@ final class SessionFlowTests: XCTestCase {
         firstFolder.tap()
         XCTAssertTrue(use.waitForExistence(timeout: 5))
         use.tap()
-        XCTAssertTrue(chip.waitForExistence(timeout: 10), "sheet dismissed after creating")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "back on Run in after creating")
         XCTAssertFalse(use.exists)
     }
 
     func testProjectPickerGroupsClonesAndHostPicksCheckout() {
         let app = launch(["-route", "new"])
-        let project = app.buttons["composer-chip-project"]
-        XCTAssertTrue(project.waitForExistence(timeout: 10))
-        project.tap()
-        let zeron = app.buttons.matching(NSPredicate(format: "label == 'zeron' OR label BEGINSWITH 'zeron,'"))
+        let pill = app.buttons["home-run-in"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        let sheet = app.tables["run-in-sheet"]
+        let projects = sheet.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-project-'"))
+        let zeron = projects.matching(NSPredicate(format: "label == 'zeron' OR label BEGINSWITH 'zeron,'"))
         XCTAssertTrue(zeron.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(zeron.count, 1, "one entry for both clones")
-        snapshot(app, "project-menu")
+        snapshot(app, "run-in-projects")
         zeron.firstMatch.tap()
-        let host = app.buttons["composer-chip-host"]
-        XCTAssertTrue(host.waitForExistence(timeout: 5))
-        host.tap()
+        sheet.swipeUp()
         func item(_ name: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            sheet.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-device-' AND label BEGINSWITH %@", name)).firstMatch
         }
         XCTAssertTrue(item("hetzner-01").waitForExistence(timeout: 5))
         XCTAssertTrue(item("MacBook Pro").exists)
         XCTAssertFalse(item("Mac Studio").exists, "only hosts with a checkout")
-        snapshot(app, "host-menu")
+        snapshot(app, "run-in-devices")
         item("hetzner-01").tap()
-        let moved = NSPredicate(format: "label CONTAINS 'hetzner-01'")
-        expectation(for: moved, evaluatedWith: host)
+        expectation(for: NSPredicate(format: "value == 'Current device'"), evaluatedWith: item("hetzner-01"))
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(project.label.contains("zeron"), "the project stays picked")
+        XCTAssertTrue((pill.value as? String ?? "").hasPrefix("zeron"), "the project stays picked")
         snapshot(app, "picked-clone")
     }
 
@@ -428,25 +430,32 @@ final class SessionFlowTests: XCTestCase {
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
-        let chip = app.buttons["composer-chip-effort"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        chip.tap()
-        let item = app.collectionViews.buttons.element(boundBy: 0)
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        let levels = NSPredicate(format: "label IN %@", ["Low", "Medium", "High", "Max"])
+        func openEffort() {
+            control.tap()
+            let effort = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Effort'")).firstMatch
+            XCTAssertTrue(effort.waitForExistence(timeout: 5))
+            effort.tap()
+        }
+        openEffort()
+        let item = app.collectionViews.buttons.matching(levels).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "effort levels load")
         snapshot(app, "effort-menu")
         item.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
-        chip.tap()
-        XCTAssertTrue(app.collectionViews.buttons.element(boundBy: 0).waitForExistence(timeout: 5))
+        openEffort()
+        XCTAssertTrue(app.collectionViews.buttons.matching(levels).firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    func testModelChipNamesAModelAtOnce() {
+    func testModelControlNamesAModelAtOnce() {
         let app = launch(["-route", "new"])
-        let chip = app.buttons["composer-chip-model"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 10))
-        XCTAssertFalse(chip.label.contains("Claude Code"), "chip shows a model, got \(chip.label)")
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        XCTAssertFalse(control.label.contains("Claude Code"), "the control shows a model, got \(control.label)")
     }
 
     func testNewSessionRemembersDraftWhenClosed() {
@@ -457,11 +466,12 @@ final class SessionFlowTests: XCTestCase {
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("Half-written idea")
-        let effort = app.buttons["composer-chip-effort"]
-        XCTAssertTrue(effort.waitForExistence(timeout: 5))
-        effort.tap()
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.tap()
+        app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reasoning effort'")).firstMatch.tap()
         app.buttons["Low"].firstMatch.tap()
-        XCTAssertTrue(effort.label.contains("Low"))
+        XCTAssertTrue(control.label.contains("Low"))
         app.buttons["drawer-button"].firstMatch.tap()
         app.buttons["drawer-nav-bots"].tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 5), "Home left compose")
@@ -470,7 +480,7 @@ final class SessionFlowTests: XCTestCase {
         accessory.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "Half-written idea", "typed text comes back")
-        XCTAssertTrue(app.buttons["composer-chip-effort"].label.contains("Low"), "picked effort comes back")
+        XCTAssertTrue(app.buttons["composer-model"].label.contains("Low"), "picked effort comes back")
 
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
@@ -484,13 +494,16 @@ final class SessionFlowTests: XCTestCase {
 
     func testEffortPickerInNewSession() {
         let app = launch(["-route", "new"])
-        let chip = app.buttons["composer-chip-effort"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 10))
-        chip.tap()
-        let item = app.collectionViews.buttons.element(boundBy: 0)
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        control.tap()
+        let effort = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reasoning effort'")).firstMatch
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.tap()
+        let item = app.collectionViews.buttons.matching(NSPredicate(format: "label IN %@", ["Low", "Medium", "High", "Max"])).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5))
         item.tap()
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -631,10 +644,10 @@ final class SessionFlowTests: XCTestCase {
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
-        let chip = app.buttons["composer-chip-model"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        chip.tap()
-        let item = app.collectionViews.buttons.element(boundBy: 0)
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.tap()
+        let item = app.collectionViews.buttons.matching(NSPredicate(format: "NOT (label BEGINSWITH 'Effort' OR label BEGINSWITH 'Access')")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "models load")
         item.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
@@ -715,11 +728,11 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         input.typeText("Half-written thought")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["composer-chip-model"].isHittable, "card toolbar while composing")
+        XCTAssertTrue(app.buttons["composer-model"].isHittable, "card toolbar while composing")
         app.scrollViews["transcript"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "keyboard dismissed")
         sleep(1)
-        XCTAssertFalse(app.buttons["composer-chip-model"].isHittable, "composer rests as the capsule")
+        XCTAssertFalse(app.buttons["composer-model"].isHittable, "composer rests as the capsule")
         XCTAssertTrue((input.value as? String ?? "").hasPrefix("Half-written"), "draft kept")
         snapshot(app, "composer-minimized")
     }

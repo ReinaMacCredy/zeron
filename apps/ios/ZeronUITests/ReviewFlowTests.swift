@@ -19,22 +19,13 @@ final class ReviewFlowTests: XCTestCase {
         add(shot)
     }
 
-    private func chipShot(_ app: XCUIApplication, _ name: String) {
-        let chips = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'composer-chip-'"))
-        if !app.buttons["composer-chip-review"].isHittable,
-           let visible = chips.allElementsBoundByIndex.first(where: { $0.isHittable }) {
-            visible.swipeLeft()
-        }
-        snapshot(app, name)
-    }
-
-    private func reviewChip(_ app: XCUIApplication) -> XCUIElement {
-        let input = app.textViews["composer-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 15))
-        input.tap()
-        let chip = app.buttons["composer-chip-review"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 15))
-        return chip
+    private func reviewRow(_ app: XCUIApplication) -> XCUIElement {
+        let activity = app.buttons["session-companions"]
+        XCTAssertTrue(activity.waitForExistence(timeout: 15))
+        activity.tap()
+        let row = app.cells["activity-review"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        return row
     }
 
     private func matching(_ query: XCUIElementQuery, prefix: String) -> XCUIElementQuery {
@@ -43,11 +34,12 @@ final class ReviewFlowTests: XCTestCase {
 
     func testFindingsSheetDismissAndDiffCardFix() {
         let app = launch()
-        let chip = reviewChip(app)
-        XCTAssertTrue(chip.label.contains("3 findings"), chip.label)
-        chipShot(app, "review-ios-chip-findings")
+        let row = reviewRow(app)
+        let title = row.staticTexts["activity-review-title"]
+        XCTAssertTrue(title.label.contains("3 findings"), title.label)
+        snapshot(app, "review-ios-activity-findings")
 
-        chip.tap()
+        row.tap()
         let list = app.tables["review-findings"]
         XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(app.navigationBars["Findings"].exists)
@@ -77,17 +69,16 @@ final class ReviewFlowTests: XCTestCase {
         XCTAssertTrue(staged.label.contains("2 comments"), staged.label)
         snapshot(app, "review-ios-staged-comments")
         staged.tap()
-        let row = app.collectionViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Status cache")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let comment = app.collectionViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Status cache")).firstMatch
+        XCTAssertTrue(comment.waitForExistence(timeout: 5))
         snapshot(app, "review-ios-staged-menu")
-        row.tap()
+        comment.tap()
         expectation(for: NSPredicate(format: "label CONTAINS %@", "1 comment"), evaluatedWith: staged)
         waitForExpectations(timeout: 5)
     }
 
     func testReviewOptionsStartAReview() {
         let app = launch()
-        _ = reviewChip(app)
         let menu = app.buttons["session-title"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
@@ -120,18 +111,18 @@ final class ReviewFlowTests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         start.tap()
-        let chip = app.buttons["composer-chip-review"]
-        expectation(for: NSPredicate(format: "label BEGINSWITH 'Reviewing'"), evaluatedWith: chip)
+        XCTAssertTrue(options.waitForNonExistence(timeout: 5))
+        let title = reviewRow(app).staticTexts["activity-review-title"]
+        expectation(for: NSPredicate(format: "label BEGINSWITH 'Reviewing'"), evaluatedWith: title)
         waitForExpectations(timeout: 10)
-        chipShot(app, "review-ios-chip-reviewing")
-        expectation(for: NSPredicate(format: "label CONTAINS 'finding'"), evaluatedWith: chip)
+        snapshot(app, "review-ios-activity-reviewing")
+        expectation(for: NSPredicate(format: "label CONTAINS 'finding'"), evaluatedWith: title)
         waitForExpectations(timeout: 20)
-        chipShot(app, "review-ios-chip-done")
+        snapshot(app, "review-ios-activity-done")
     }
 
     func testSessionInfoChangesRowOpensTheDiffWithCards() {
         let app = launch()
-        _ = reviewChip(app)
         let menu = app.buttons["session-title"]
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.tap()
@@ -166,7 +157,6 @@ final class ReviewFlowTests: XCTestCase {
 
     func testActivitySheetOpensTheReviewerFindings() {
         let app = launch()
-        _ = reviewChip(app)
         let button = app.buttons["session-companions"]
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()

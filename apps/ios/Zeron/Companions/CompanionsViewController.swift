@@ -111,6 +111,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let reviewCell = UICollectionView.CellRegistration<RunCell, Item> { [weak self] cell, _, _ in
             guard let review = self?.review else { return }
             cell.configure(review: review)
+            cell.onStop = { [weak self] in self?.stopReview() }
         }
         let delegatedCell = UICollectionView.CellRegistration<DelegatedAgentCell, String> { [weak self] cell, _, id in
             guard let self, let row = self.delegated[id] else { return }
@@ -321,6 +322,14 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     private func push(_ vc: UIViewController) {
         navigationController?.pushViewController(vc, animated: true)
+    }
+
+    private func stopReview() {
+        guard let handle else { return }
+        Task { @MainActor [weak self] in
+            do { try await handle.stopReview() } catch { ReviewUI.failure(error, in: self) }
+            self?.reload()
+        }
     }
 
     private func stopRun(_ taskId: String) {

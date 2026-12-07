@@ -143,10 +143,13 @@ final class SlashCommandFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Mac Studio is offline, so Claude Code can't answer /context."].waitForExistence(timeout: 3))
         XCTAssertEqual(input.value as? String, "/context", "kept for an online host")
         snapshot(app, "new-session-context-offline")
-        app.buttons["composer-chip-project"].tap()
-        let edge = app.buttons.matching(NSPredicate(format: "label == 'edge' OR label BEGINSWITH 'edge,'")).firstMatch
+        app.buttons["home-run-in"].tap()
+        XCTAssertTrue(app.tables["run-in-sheet"].waitForExistence(timeout: 5))
+        let edge = app.tables["run-in-sheet"].cells.matching(NSPredicate(format: "label == 'edge' OR label BEGINSWITH 'edge,'")).firstMatch
         XCTAssertTrue(edge.waitForExistence(timeout: 5))
         edge.tap()
+        app.navigationBars.buttons["Close"].tap()
+        XCTAssertTrue(app.tables["run-in-sheet"].waitForNonExistence(timeout: 5))
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.buttons["card-compact"].waitForExistence(timeout: 20), "a Claude command creates the chat and answers with its card")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'You: /context'")).firstMatch.exists, "never a turn")

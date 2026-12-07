@@ -45,6 +45,7 @@ struct ModelChoice: Equatable {
     let label: String
     let efforts: [String]
     var detail: String? = nil
+    let info: ModelInfo
 }
 
 final class NewSessionViewController: UIViewController, UIGestureRecognizerDelegate {
@@ -55,6 +56,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private let wallpaper = WallpaperView()
     private let mark = UIImageView()
     private let heroStack = UIStackView()
+    private let runInPill = RunInPill()
+    private weak var runIn: RunInSheet?
+    private weak var contextSheet: ContextSheetViewController?
+    private var refs: (key: String, names: [String])?
+    private var refsLoading: String?
     private var draft: NewSessionDraft
     private var models: [ModelChoice] = []
     private var harnesses: [HarnessInfo] = []
@@ -151,15 +157,19 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         hero.textAlignment = .center
         heroStack.addArrangedSubview(mark)
         heroStack.addArrangedSubview(hero)
+        heroStack.addArrangedSubview(runInPill)
         heroStack.axis = .vertical
         heroStack.spacing = 14
+        heroStack.setCustomSpacing(12, after: hero)
+        runInPill.addAction(UIAction { [weak self] _ in self?.openRunIn() }, for: .touchUpInside)
         heroStack.alignment = .center
         heroStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(wallpaper)
         view.addSubview(heroStack)
 
         composer.translatesAutoresizingMaskIntoConstraints = false
-        composer.chipsAlwaysVisible = true
+        composer.controlsAlwaysVisible = true
+        composer.onContextTap = { [weak self] in self?.openContext() }
         composer.mentionSearch = { [weak self] q in
             guard let self, let p = self.project else { return [] }
             return await self.app.searchFiles(deviceId: p.device, spaceId: p.id, query: q)
@@ -178,7 +188,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         composer.onWorkspaceCommand = { [weak self] command in
             guard let self else { return }
             switch command {
-            case .model: self.composer.openChip("model")
+            case .model: self.composer.openModelMenu()
             case .resume: self.router?.showSearch()
             case .settings: self.router?.showSettings()
             case .new, .diff, .files, .terminal, .rename, .stop: break
@@ -248,11 +258,13 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         }
         #endif
         cloudToken = app.cloud.observe { [weak self] in self?.loadModels() }
+        appToken = app.observe { [weak self] in self?.showPlace() }
         if app.cloud.info == nil { app.cloud.refresh() }
         loadModels()
     }
 
     private var cloudToken: AnyObject?
+    private var appToken: AnyObject?
 
     private var runsOnCloud: Bool {
         guard let p = project else { return false }
@@ -271,7 +283,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func loadModels() {
         let device = runsOnCloud ? Self.cloudModelsKey : deviceId
-        guard device != modelsDevice else { return refreshChips() }
+        guard device != modelsDevice else { return refreshControls() }
         modelsDevice = device
         let cloud = device == Self.cloudModelsKey
         if cloud {
@@ -287,7 +299,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             harnesses = Self.modelCache[device]?.harnesses ?? []
             models = Self.modelCache[device]?.models ?? Self.catalogModels()
         }
-        refreshChips()
+        refreshControls()
         Task { [weak self] in
             guard let self else { return }
             let fresh = cloud ? (harnesses: [], models: await self.app.cloudModels()) : await self.app.models(for: device)
@@ -296,7 +308,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             guard self.modelsDevice == device else { return }
             self.harnesses = fresh.harnesses
             self.models = fresh.models
-            self.refreshChips()
+            self.refreshControls()
         }
     }
 
@@ -304,7 +316,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private static func catalogModels() -> [ModelChoice] {
         fallbackHarnesses().filter(\.offered).flatMap { h in
-            fallbackModels(harness: h.id).map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description) }
+            fallbackModels(harness: h.id).map { ModelChoice(harness: h.id, harnessLabel: h.label, id: $0.id, label: $0.label, efforts: $0.reasoningLevels, detail: $0.description, info: $0) }
         }
     }
 
@@ -363,9 +375,12 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         let room = composer.frame.minY - 20 - view.safeAreaInsets.top
         let width = max(0, view.safeAreaLayoutGuide.layoutFrame.width - 48)
         let line = hero.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let showMark = room >= line + heroStack.spacing + mark.intrinsicContentSize.height
+        let pill: CGFloat = 32 + heroStack.customSpacing(after: hero)
+        let showMark = room >= line + pill + heroStack.spacing + mark.intrinsicContentSize.height
         if mark.isHidden == showMark { mark.isHidden = !showMark }
-        let alpha: CGFloat = room >= line ? 1 : 0
+        let showLine = room >= line + pill
+        if hero.isHidden == showLine { hero.isHidden = !showLine }
+        let alpha: CGFloat = room >= 32 ? 1 : 0
         if heroStack.alpha != alpha { heroStack.alpha = alpha }
     }
 
@@ -374,7 +389,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.view.map { !composer.owns($0) } ?? true
+        touch.view.map { !composer.owns($0) && !$0.isDescendant(of: runInPill) } ?? true
     }
 
     private var project: ProjectOption? { app.projectOptions.first { $0.id == draft.projectId } }
@@ -392,45 +407,110 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             .sorted { ($0.deviceName.lowercased(), $0.path) < ($1.deviceName.lowercased(), $1.path) }
     }
 
-    private func refreshChips() {
-        var chips: [ComposerChip] = []
-        if let p = project, runsOnCloud {
-            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(name: p.groupName, colorIndex: p.colorIndex)))
-            chips.append(ComposerChip(id: "host", title: "Cloud", symbol: "cloud"))
-            chips.append(ComposerChip(id: "branch", title: draft.branch.map { "From \($0)" } ?? "Default branch", symbol: nil, icon: BranchIcon.sized()))
-        } else if let p = project {
-            chips.append(ComposerChip(id: "project", title: p.groupName, symbol: nil, icon: ProjectTile.image(name: p.groupName, colorIndex: p.colorIndex)))
-            chips.append(ComposerChip(id: "host", title: p.deviceName, symbol: "desktopcomputer"))
-            if p.git {
-                chips.append(ComposerChip(id: "branch", title: draft.worktree ? "New worktree" : (draft.branch ?? "Current branch"), symbol: nil, icon: BranchIcon.sized()))
-            }
-        } else {
-            let host = app.hostOptions.first { $0.id == draft.hostId }
-            chips.append(ComposerChip(id: "project", title: "No project", symbol: "tray"))
-            chips.append(ComposerChip(id: "host", title: host?.name ?? "Choose host", symbol: "desktopcomputer"))
-        }
+    private func refreshControls() {
         let model = draftModel
-        let modelTitle = model?.label ?? draft.model.map { modelLabel(harness: draft.harness, model: $0) } ?? fallbackModels(harness: draft.harness).first?.label ?? HarnessNames.label(draft.harness)
-        let profile = profiles.first(where: \.active).map { "\($0.name)\($0.drift == nil ? "" : " •") · \(modelTitle)" }
-        chips.append(ComposerChip(id: "model", title: profile ?? modelTitle, symbol: nil, icon: BrandMarks.image(for: draft.harness, side: 13)))
+        var controls = ComposerControls(harness: draft.harness)
+        controls.model = model?.label ?? draft.model.map { modelLabel(harness: draft.harness, model: $0) } ?? fallbackModels(harness: draft.harness).first?.label ?? HarnessNames.label(draft.harness)
         if let efforts = model?.efforts, !efforts.isEmpty {
-            chips.append(ComposerChip(id: "effort", title: reasoningLabel(level: draft.effort ?? efforts[efforts.count / 2]), symbol: "gauge.with.dots.needle.67percent"))
+            controls.effort = reasoningLabel(level: draft.effort ?? efforts[efforts.count / 2])
         }
-        if let chip = CoreSessionSource.accessChip(draftAccess.current, plan: draftAccess.plan) {
-            chips.append(chip)
-        }
+        controls.context = draftContextCard.map(ComposerControls.Context.init(card:))
+        controls.access = CoreSessionSource.accessTag(draftAccess.current, plan: draftAccess.plan)
         composer.placeholder = "Describe the task"
-        composer.chips = chips
-        composer.chipMenus = [
-            "project": { [weak self] in self?.projectMenu() },
-            "host": { [weak self] in self?.hostMenu() },
-            "branch": { [weak self] in self?.branchMenu() },
-            "model": { [weak self] in self?.modelMenu() },
-            "effort": { [weak self] in self?.effortMenu() },
-            "permission": { [weak self] in self?.accessMenu() },
-        ]
+        composer.controls = controls
+        composer.modelMenu = { [weak self] in self?.modelMenu() }
+        composer.accessMenu = { [weak self] in self?.accessMenu() }
         mark.image = BrandMarks.image(for: draft.harness, side: 34)
+        loadRefs()
+        syncPlace()
+        contextSheet?.reload()
         loadProfiles()
+    }
+
+    private func syncPlace() {
+        showPlace()
+        runIn?.reload()
+    }
+
+    private func showPlace() {
+        let place = runInPlace
+        runInPill.show(icon: place.icon, text: place.text)
+    }
+
+    private var draftContextCard: ContextCard? {
+        draftModel.flatMap { contextCard(model: $0.info, config: draft.config, tokens: nil) }
+    }
+
+    private func openContext() {
+        guard draftContextCard != nil else { return }
+        let sheet = ContextSheetViewController(
+            content: { [weak self] in .init(card: self?.draftContextCard) },
+            toggleLong: { [weak self] in
+                guard let self, let info = self.draftModel?.info else { return }
+                self.draft.adopt(toggleLongContext(model: info, config: self.draft.config))
+                self.refreshControls()
+            },
+            pick: { [weak self] position in
+                guard let self, let info = self.draftModel?.info else { return }
+                self.draft.adopt(pickContext(model: info, config: self.draft.config, position: position))
+                self.refreshControls()
+            }
+        )
+        contextSheet = sheet
+        present(sheet.wrapped, animated: true)
+    }
+
+    private var runInPlace: (icon: UIImage?, text: String) {
+        guard let p = project else {
+            let host = app.hostOptions.first { $0.id == draft.hostId }
+            return (UIImage(systemName: "tray", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)), ["No project", host?.name].compactMap { $0 }.joined(separator: " · "))
+        }
+        let start: String? = runsOnCloud ? draft.branch : p.git ? (draft.worktree ? "worktree" : draft.branch ?? currentRefs?.first) : nil
+        let parts = [p.groupName, runsOnCloud ? "Cloud" : nil, start].compactMap { $0 }
+        return (ProjectTile.image(name: p.groupName, colorIndex: p.colorIndex, side: 16), parts.joined(separator: " · "))
+    }
+
+    private var refsKey: String? {
+        guard let p = project else { return nil }
+        if runsOnCloud { return p.githubRepo.map { "cloud|\($0)" } }
+        return p.git ? "local|\(p.id)" : nil
+    }
+
+    private var currentRefs: [String]? {
+        guard let key = refsKey, refs?.key == key else { return nil }
+        return refs?.names
+    }
+
+    private func loadRefs(force: Bool = false) {
+        guard let key = refsKey, let p = project, !key.hasPrefix("cloud|") || runIn != nil else { return }
+        guard force || (refs?.key != key && refsLoading != key) else { return }
+        refsLoading = key
+        let repo = p.githubRepo ?? ""
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let names = key.hasPrefix("cloud|") ? await self.app.cloudBranches(repo: repo) : await self.app.refs(projectId: p.id)
+            if self.refsLoading == key { self.refsLoading = nil }
+            self.refs = (key, names)
+            guard self.refsKey == key else { return }
+            self.syncPlace()
+        }
+    }
+
+    private func openRunIn() {
+        let sheet = RunInSheet { [weak self] in self?.runInGroups() ?? [] }
+        runIn = sheet
+        present(sheet.wrapped, animated: true)
+        loadRefs(force: true)
+    }
+
+    private func presentOnTop(_ vc: UIViewController) {
+        var top: UIViewController = self
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        top.present(vc, animated: true)
+    }
+
+    private func runInGroups() -> [RunInSheet.Group] {
+        [projectGroup(), startGroup(), deviceGroup()].compactMap { $0 }
     }
 
     private func loadProfiles() {
@@ -442,7 +522,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             let rows = await client.draftProfileRows(deviceId: device, config: config)
             guard let self, self.profilesFor?.device == device, self.profilesFor?.config == config, rows != self.profiles else { return }
             self.profiles = rows
-            self.refreshChips()
+            self.refreshControls()
         }
     }
 
@@ -466,7 +546,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         items.append(UIAction(title: labels.none, subtitle: labels.noneNote, image: UIImage(systemName: "person.crop.circle.badge.xmark"), state: none ? .on : .off) { [weak self] _ in
             guard let self, !none, let config = try? detachDraftProfile(config: self.draft.config) else { return }
             self.draft.adopt(config)
-            self.refreshChips()
+            self.refreshControls()
         })
         return UIMenu(title: labels.title, options: .displayInline, children: items)
     }
@@ -479,7 +559,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             do {
                 let applied = try await client.applyDraftProfile(deviceId: device, config: config, profileId: id)
                 self?.draft.adopt(applied)
-                self?.refreshChips()
+                self?.refreshControls()
             } catch {
                 Toast.show("\(error)", in: self?.view.window)
             }
@@ -494,14 +574,14 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             do {
                 try await client.saveDraftIntoProfile(deviceId: device, config: config, profileId: id)
                 self?.profilesFor = nil
-                self?.refreshChips()
+                self?.refreshControls()
             } catch {
                 Toast.show("\(error)", in: self?.view.window)
             }
         }
     }
 
-    private func projectMenu() -> UIMenu {
+    private func projectGroup() -> RunInSheet.Group {
         var groups: [[ProjectOption]] = []
         for p in app.projectOptions {
             if let i = groups.firstIndex(where: { $0[0].groupKey == p.groupKey }) {
@@ -512,22 +592,22 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         }
         groups.sort { $0[0].groupName.localizedCaseInsensitiveCompare($1[0].groupName) == .orderedAscending }
         let picked = project?.groupKey
-        var sections: [UIMenuElement] = [UIMenu(options: .displayInline, children: groups.map { members in
+        var rows: [RunInSheet.Row] = groups.enumerated().map { i, members in
             let first = members[0]
             var hosts: [String] = []
             for m in members where !hosts.contains(m.deviceName) { hosts.append(m.deviceName) }
-            return UIAction(title: first.groupName, subtitle: hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", "), image: ProjectTile.image(name: first.groupName, colorIndex: first.colorIndex, side: 18), state: first.groupKey == picked ? .on : .off) { [weak self] _ in
+            return RunInSheet.Row(id: "run-in-project-\(i)", title: first.groupName, subtitle: hosts.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }.joined(separator: ", "), image: ProjectTile.image(name: first.groupName, colorIndex: first.colorIndex, side: 20), checked: first.groupKey == picked) { [weak self] in
                 self?.pickProject(members)
             }
-        })]
-        sections.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: "No Project…", image: UIImage(systemName: "tray"), state: draft.projectId == nil ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                self.draft.projectId = nil
-                self.draft.hostId = self.draft.hostId ?? self.app.hostOptions.first(where: \.online)?.id ?? self.app.hostOptions.first?.id
-                self.loadModels()
-            },
-            UIAction(title: "New Cloud Project…", image: UIImage(systemName: "cloud"), attributes: app.cloud.available ? [] : .hidden) { [weak self] _ in
+        }
+        rows.append(RunInSheet.Row(id: "run-in-no-project", title: "No Project…", image: UIImage(systemName: "tray"), checked: draft.projectId == nil) { [weak self] in
+            guard let self else { return }
+            self.draft.projectId = nil
+            self.draft.hostId = self.draft.hostId ?? self.app.hostOptions.first(where: \.online)?.id ?? self.app.hostOptions.first?.id
+            self.loadModels()
+        })
+        if app.cloud.available {
+            rows.append(RunInSheet.Row(id: "run-in-new-cloud-project", title: "New Cloud Project…", image: UIImage(systemName: "cloud")) { [weak self] in
                 guard let self else { return }
                 let vc = CloudRepoPickerViewController(app: self.app)
                 vc.onCreated = { [weak self] id in
@@ -537,21 +617,21 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                     self?.draft.cloud = true
                     self?.loadModels()
                 }
-                self.present(UINavigationController(rootViewController: vc), animated: true)
-            },
-            UIAction(title: "New Project…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
-                guard let self else { return }
-                let vc = NewProjectViewController(app: self.app)
-                vc.onCreated = { [weak self] id in
-                    self?.draft.projectId = id
-                    self?.draft.hostId = nil
-                    self?.draft.branch = nil
-                    self?.loadModels()
-                }
-                self.present(UINavigationController(rootViewController: vc), animated: true)
-            },
-        ]))
-        return UIMenu(title: "Project", children: sections)
+                self.presentOnTop(UINavigationController(rootViewController: vc))
+            })
+        }
+        rows.append(RunInSheet.Row(id: "run-in-new-project", title: "New Project…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] in
+            guard let self else { return }
+            let vc = NewProjectViewController(app: self.app)
+            vc.onCreated = { [weak self] id in
+                self?.draft.projectId = id
+                self?.draft.hostId = nil
+                self?.draft.branch = nil
+                self?.loadModels()
+            }
+            self.presentOnTop(UINavigationController(rootViewController: vc))
+        })
+        return RunInSheet.Group(title: "Project", rows: rows)
     }
 
     private func pickProject(_ members: [ProjectOption]) {
@@ -577,69 +657,67 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         loadModels()
     }
 
-    private func hostMenu() -> UIMenu {
+    private func deviceGroup() -> RunInSheet.Group {
+        let dot = { (online: Bool) in
+            UIImage(systemName: "circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 8))?.withTintColor(online ? Palette.success : Palette.tertiary, renderingMode: .alwaysOriginal)
+        }
         let checkouts = self.checkouts.filter { !$0.isCloud }
-        if !checkouts.isEmpty || project != nil {
-            var items: [UIMenuElement] = checkouts.map { p in
+        guard checkouts.isEmpty, project == nil else {
+            var rows: [RunInSheet.Row] = checkouts.enumerated().map { i, p in
                 let shared = checkouts.filter { $0.device == p.device }.count > 1
-                return UIAction(title: p.deviceName, subtitle: shared ? p.path : (p.online ? "Online" : "Offline"), image: UIImage(systemName: "desktopcomputer"), state: p.id == draft.projectId && !runsOnCloud ? .on : .off) { [weak self] _ in
+                let state = p.online ? "Online" : "Offline"
+                let on = p.id == draft.projectId && !runsOnCloud
+                return RunInSheet.Row(id: "run-in-device-\(i)", title: p.deviceName, subtitle: shared ? "\(p.path) · \(state)" : state, image: dot(p.online), checked: on, note: on ? "Current device" : nil) { [weak self] in
                     self?.pickCheckout(p)
                 }
             }
             if cloudOffered {
                 let credits = app.cloud.credits.map { "\(CloudUI.credits($0)) credits left" } ?? "Its own machine"
-                items.append(UIMenu(options: .displayInline, children: [
-                    UIAction(title: "Cloud", subtitle: credits, image: UIImage(systemName: "cloud"), state: runsOnCloud ? .on : .off) { [weak self] _ in
-                        self?.pickCloud()
-                    },
-                ]))
+                rows.append(RunInSheet.Row(id: "run-in-cloud", title: "Cloud", subtitle: credits, image: UIImage(systemName: "cloud"), checked: runsOnCloud, note: runsOnCloud ? "Current device" : nil) { [weak self] in
+                    self?.pickCloud()
+                })
             }
-            return UIMenu(title: "Run on", children: items)
+            return RunInSheet.Group(title: "Run on", rows: rows)
         }
-        return UIMenu(title: "Run on", children: app.hostOptions.map { h in
-            UIAction(title: h.name, subtitle: h.online ? "Online" : "Offline", image: UIImage(systemName: "desktopcomputer"), state: h.id == draft.hostId ? .on : .off) { [weak self] _ in
+        return RunInSheet.Group(title: "Run on", rows: app.hostOptions.enumerated().map { i, h in
+            let on = h.id == draft.hostId
+            return RunInSheet.Row(id: "run-in-device-\(i)", title: h.name, subtitle: h.online ? "Online" : "Offline", image: dot(h.online), checked: on, note: on ? "Current device" : nil) { [weak self] in
                 self?.draft.hostId = h.id
                 self?.loadModels()
             }
         })
     }
 
-    private func branchMenu() -> UIMenu {
-        if runsOnCloud, let repo = project?.githubRepo {
-            return UIMenu(title: "Start from", children: [UIDeferredMenuElement { [weak self] done in
-                guard let self else { return done([]) }
-                Task { @MainActor in
-                    let branches = await self.app.cloudBranches(repo: repo)
-                    done([UIAction(title: "Default branch", state: self.draft.branch == nil ? .on : .off) { [weak self] _ in
-                        self?.draft.branch = nil
-                        self?.refreshChips()
-                    }] + branches.map { b in
-                        UIAction(title: b, state: b == self.draft.branch ? .on : .off) { [weak self] _ in
-                            self?.draft.branch = b
-                            self?.refreshChips()
-                        }
-                    })
+    private func startGroup() -> RunInSheet.Group? {
+        guard let p = project else { return nil }
+        let names = currentRefs
+        let loading = RunInSheet.Row(id: "run-in-branches-loading", title: "Loading branches…", enabled: false)
+        if runsOnCloud {
+            guard p.githubRepo != nil else { return nil }
+            var rows = [RunInSheet.Row(id: "run-in-default-branch", title: "Default branch", image: BranchIcon.sized(), checked: draft.branch == nil) { [weak self] in
+                self?.draft.branch = nil
+                self?.refreshControls()
+            }]
+            rows += (names ?? []).enumerated().map { i, b in
+                RunInSheet.Row(id: "run-in-branch-\(i)", title: b, image: BranchIcon.sized(), checked: b == draft.branch) { [weak self] in
+                    self?.draft.branch = b
+                    self?.refreshControls()
                 }
-            }])
+            }
+            return RunInSheet.Group(title: "Start from", rows: names == nil ? rows + [loading] : rows)
         }
-        return UIMenu(title: "Checkout", children: [
-            UIAction(title: "New worktree", state: draft.worktree ? .on : .off) { [weak self] _ in
-                self?.draft.worktree.toggle()
-                self?.refreshChips()
-            },
-            UIMenu(title: "Branch", options: .displayInline, children: [UIDeferredMenuElement { [weak self] done in
-                guard let self, let p = self.project else { return done([]) }
-                Task { @MainActor in
-                    let refs = await self.app.refs(projectId: p.id)
-                    done(refs.map { ref in
-                        UIAction(title: ref, state: ref == (self.draft.branch ?? refs.first) ? .on : .off) { [weak self] _ in
-                            self?.draft.branch = ref
-                            self?.refreshChips()
-                        }
-                    })
-                }
-            }]),
-        ])
+        guard p.git else { return nil }
+        let rows = (names ?? []).enumerated().map { i, ref in
+            RunInSheet.Row(id: "run-in-branch-\(i)", title: ref, image: BranchIcon.sized(), checked: ref == (draft.branch ?? names?.first)) { [weak self] in
+                self?.draft.branch = ref
+                self?.refreshControls()
+            }
+        }
+        let segment = RunInSheet.Segment(items: ["Current branch", "New worktree"], selected: draft.worktree ? 1 : 0) { [weak self] i in
+            self?.draft.worktree = i == 1
+            self?.refreshControls()
+        }
+        return RunInSheet.Group(title: "Start from", segment: segment, rows: names == nil ? [loading] : rows)
     }
 
     private var draftAccess: (current: AccessMode, offered: [AccessMode]?, plan: Bool?) {
@@ -652,10 +730,10 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         let access = draftAccess
         return CoreSessionSource.accessMenu(current: access.current, offered: access.offered, plan: access.plan, onPlan: { [weak self] on in
             self?.draft.plan = on
-            self?.refreshChips()
+            self?.refreshControls()
         }, onPick: { [weak self] mode in
             self?.draft.setAccess(mode)
-            self?.refreshChips()
+            self?.refreshControls()
         })
     }
 
@@ -667,24 +745,25 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func modelMenu() -> UIMenu {
         let byHarness = Dictionary(grouping: models, by: \.harness)
+        let settings = UIMenu(options: .displayInline, children: [effortMenu(), accessMenu()].compactMap { $0 })
         return UIMenu(children: [profileSection()].compactMap { $0 } + byHarness.keys.sorted().map { h in
             UIMenu(title: byHarness[h]!.first!.harnessLabel, options: .displayInline, children: byHarness[h]!.map { m in
                 UIAction(title: m.label, image: BrandMarks.image(for: h, side: 16), state: m.harness == draft.harness && m.id == draft.model ? .on : .off) { [weak self] _ in
                     self?.draft.harness = m.harness
                     self?.draft.model = m.id
                     self?.draft.effort = nil
-                    self?.refreshChips()
+                    self?.refreshControls()
                 }
             })
-        })
+        } + [settings])
     }
 
-    private func effortMenu() -> UIMenu {
-        let model = draftModel
-        return UIMenu(title: "Reasoning effort", children: (model?.efforts ?? []).map { e in
+    private func effortMenu() -> UIMenu? {
+        guard let efforts = draftModel?.efforts, !efforts.isEmpty else { return nil }
+        return UIMenu(title: "Reasoning effort", subtitle: reasoningLabel(level: draft.effort ?? efforts[efforts.count / 2]), image: UIImage(systemName: "gauge.with.dots.needle.67percent"), children: efforts.map { e in
             UIAction(title: reasoningLabel(level: e), state: e == draft.effort ? .on : .off) { [weak self] _ in
                 self?.draft.effort = e
-                self?.refreshChips()
+                self?.refreshControls()
             }
         })
     }

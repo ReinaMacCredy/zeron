@@ -23,12 +23,34 @@ enum DeliveryMode: String {
     case interrupt
 }
 
-struct ComposerChip: Equatable {
-    let id: String
-    let title: String
-    let symbol: String?
-    var tint: UIColor? = nil
-    var icon: UIImage? = nil
+struct ComposerControls: Equatable {
+    struct Context: Equatable {
+        var fraction: Double?
+        var label: String
+    }
+
+    struct Access: Equatable {
+        var title: String
+        var warning: Bool
+    }
+
+    var harness = "claude-code"
+    var model = ""
+    var effort: String?
+    var context: Context?
+    var access: Access?
+}
+
+extension ComposerControls.Context {
+    init(card: ContextCard) {
+        let labels = [card.shortLabel] + card.stops
+        self.init(fraction: nil, label: labels.indices.contains(Int(card.position)) ? labels[Int(card.position)] : card.shortLabel)
+    }
+
+    static func size(_ tokens: UInt64) -> String {
+        guard tokens >= 1_000_000 else { return "\(Int((Double(tokens) / 1000).rounded()))K" }
+        return (Double(tokens) / 1_000_000).formatted(.number.precision(.fractionLength(0...1))) + "M"
+    }
 }
 
 final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -47,7 +69,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     var onSend: ((String, [StagedImage], DeliveryMode) -> SendResult)?
     var onStop: (() -> Void)?
-    var onChipTap: ((String, UIView) -> Void)?
+    var onContextTap: (() -> Void)?
     var onCommentRemove: ((String) -> Void)?
     var onCommentsClear: (() -> Void)?
     var onHeightChange: (() -> Void)?
@@ -77,9 +99,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
     }
     var prediction: String? { didSet { if prediction != oldValue { refreshPlaceholder() } } }
-    var chips: [ComposerChip] = [] { didSet { if chips != oldValue { rebuildChips() } } }
-    var chipMenus: [String: () -> UIMenu?] = [:] { didSet { applyChipMenus() } }
-    var chipsAlwaysVisible = false { didSet { updateMode(animated: false) } }
+    var controls = ComposerControls() { didSet { if controls != oldValue { syncControls() } } }
+    var modelMenu: (() -> UIMenu?)? { didSet { applyMenus() } }
+    var accessMenu: (() -> UIMenu?)? { didSet { applyMenus() } }
+    var controlsAlwaysVisible = false { didSet { updateMode(animated: false) } }
     var images: [StagedImage] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var quotes: [String] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var comments: SessionChrome.Comments? { didSet { if comments != oldValue { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } } }
@@ -107,8 +130,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var commentsChipView: UIButton?
     private var collapseDelay: TimeInterval = 0
     private let toolbar = UIView()
-    private let chipStrip = UIStackView()
-    private let chipScroll = FadingScrollView()
+    private let controlRow = UIStackView()
+    private let modelButton = UIButton(type: .system)
+    private let contextGauge = ContextGauge()
+    private let accessTag = UIButton(type: .system)
     private var textHeight: NSLayoutConstraint!
     private var thumbsHeight: NSLayoutConstraint!
     private var toolbarHeight: NSLayoutConstraint!
@@ -219,14 +244,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         toolbar.clipsToBounds = true
         content.insertSubview(toolbar, at: 0)
-        chipScroll.showsHorizontalScrollIndicator = false
-        chipScroll.translatesAutoresizingMaskIntoConstraints = false
-        chipStrip.axis = .horizontal
-        chipStrip.spacing = 6
-        chipStrip.alignment = .center
-        chipStrip.translatesAutoresizingMaskIntoConstraints = false
-        chipScroll.addSubview(chipStrip)
-        toolbar.addSubview(chipScroll)
+        buildControls()
+        toolbar.addSubview(controlRow)
 
         actionButton.translatesAutoresizingMaskIntoConstraints = false
         actionButton.accessibilityIdentifier = "composer-send"
@@ -274,15 +293,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             actionButton.heightAnchor.constraint(equalToConstant: c),
             actionButton.widthAnchor.constraint(greaterThanOrEqualToConstant: c),
 
-            chipScroll.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 8),
-            chipScroll.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -8),
-            chipScroll.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
-            chipScroll.heightAnchor.constraint(equalToConstant: c),
-            chipStrip.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
-            chipStrip.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor),
-            chipStrip.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor),
-            chipStrip.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor),
-            chipStrip.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
+            controlRow.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 4),
+            controlRow.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -6),
+            controlRow.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
+            controlRow.heightAnchor.constraint(equalToConstant: c),
         ])
         compactConstraints = [
             attachButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
@@ -301,7 +315,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             textView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
         ]
         NSLayoutConstraint.activate(compactConstraints)
-        chipScroll.alpha = 0
+        controlRow.alpha = 0
         suggestions.isHidden = true
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         suggestions.onPick = { [weak self] pick in self?.insertMention(pick) }
@@ -348,7 +362,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// The card is for composing: focused, holding photos, or pinned open
     /// (new-session canvas). An unfocused draft rests as the capsule.
     private var wantsCard: Bool {
-        chipsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !quotes.isEmpty || hasComments
+        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !quotes.isEmpty || hasComments
     }
 
     private func updateMode(animated: Bool) {
@@ -364,7 +378,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
                 NSLayoutConstraint.activate(self.compactConstraints)
             }
             self.toolbarHeight.constant = card ? 50 : 0
-            self.chipScroll.alpha = card ? 1 : 0
+            self.controlRow.alpha = card ? 1 : 0
             self.textView.textContainerInset = card ? UIEdgeInsets(top: 14, left: 0, bottom: 6, right: 0) : UIEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
             self.glass.cornerConfiguration = .uniformCorners(radius: .fixed(card ? 26 : 25))
             self.recomputeTextHeight()
@@ -423,6 +437,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private func setSuggestionsVisible(_ visible: Bool) {
         guard suggestionsShown != visible else { return }
         suggestionsShown = visible
+        if !visible { suggestions.caption = nil }
         if visible && suggestions.isHidden {
             suggestions.alpha = 0
             suggestions.transform = CGAffineTransform(translationX: 0, y: 8)
@@ -523,62 +538,109 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         onFocusChange?(false)
     }
 
-    private func rebuildChips() {
-        chipStrip.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for chip in chips {
-            var config = UIButton.Configuration.filled()
-            config.title = chip.title
-            if let icon = chip.icon {
-                config.image = icon
-            } else if let symbol = chip.symbol {
-                config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold))
-            }
-            config.imagePadding = chip.id == "pr" ? 5 : 6
-            config.baseForegroundColor = chip.tint.map { $0.withAlphaComponent(0.85) } ?? Palette.text
-            config.baseBackgroundColor = chip.tint.map { $0.withAlphaComponent(0.1) } ?? Palette.controlFill
-            config.cornerStyle = .capsule
-            config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-                var a = attrs
-                let mono = chip.id == "pr"
-                a.font = Fonts.ui(mono ? .monoMedium : .sansMedium, mono ? 12.5 : 13.5)
-                return a
-            }
-            let b = UIButton(configuration: config)
-            b.accessibilityIdentifier = "composer-chip-\(chip.id)"
-            b.setContentHuggingPriority(.required, for: .horizontal)
-            b.setContentCompressionResistancePriority(.required, for: .horizontal)
-            b.addAction(UIAction { [weak self, weak b] _ in
-                guard let self, let b else { return }
-                self.onChipTap?(chip.id, b)
-            }, for: .touchUpInside)
-            chipStrip.addArrangedSubview(b)
+    private func buildControls() {
+        controlRow.axis = .horizontal
+        controlRow.spacing = 4
+        controlRow.alignment = .center
+        controlRow.translatesAutoresizingMaskIntoConstraints = false
+
+        var model = UIButton.Configuration.plain()
+        model.imagePadding = 6
+        model.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 8)
+        model.titleLineBreakMode = .byTruncatingTail
+        model.baseForegroundColor = Palette.text
+        modelButton.configuration = model
+        modelButton.accessibilityIdentifier = "composer-model"
+        modelButton.accessibilityHint = "Model, effort and access"
+        modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        contextGauge.accessibilityIdentifier = "composer-context"
+        contextGauge.addAction(UIAction { [weak self] _ in self?.onContextTap?() }, for: .touchUpInside)
+        contextGauge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        var access = UIButton.Configuration.filled()
+        access.cornerStyle = .capsule
+        access.imagePadding = 5
+        access.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
+        access.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var a = attrs
+            a.font = Fonts.ui(.sansSemibold, 12.5)
+            return a
         }
-        applyChipMenus()
+        accessTag.configuration = access
+        accessTag.accessibilityIdentifier = "composer-access"
+        accessTag.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        for v in [modelButton, contextGauge, accessTag] as [UIView] {
+            v.setContentHuggingPriority(.required, for: .horizontal)
+            controlRow.addArrangedSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            modelButton.heightAnchor.constraint(equalToConstant: Self.control),
+            contextGauge.heightAnchor.constraint(equalToConstant: 30),
+            accessTag.heightAnchor.constraint(equalToConstant: 28),
+        ])
+        syncControls()
+    }
+
+    private func syncControls() {
+        let c = controls
+        var title = AttributedString(c.model)
+        title.font = Fonts.ui(.sansSemibold, 13.5)
+        title.foregroundColor = Palette.text
+        if let effort = c.effort {
+            var tail = AttributedString(" " + effort)
+            tail.font = Fonts.ui(.sans, 13.5)
+            tail.foregroundColor = Palette.tertiary
+            title += tail
+        }
+        modelButton.configuration?.attributedTitle = title
+        modelButton.configuration?.image = BrandMarks.image(for: c.harness, side: 14)
+        modelButton.isHidden = c.model.isEmpty
+        modelButton.accessibilityLabel = [c.model, c.effort].compactMap { $0 }.joined(separator: ", ")
+
+        contextGauge.isHidden = c.context == nil
+        if let context = c.context { contextGauge.show(context) }
+
+        accessTag.isHidden = c.access == nil
+        if let access = c.access {
+            let ink = access.warning ? Palette.warning : Palette.accent
+            accessTag.configuration?.title = access.title
+            accessTag.configuration?.image = access.warning ? UIImage(systemName: "exclamationmark.triangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) : nil
+            accessTag.configuration?.baseForegroundColor = ink
+            accessTag.configuration?.baseBackgroundColor = access.warning ? Palette.warning.withAlphaComponent(0.13) : Palette.accentSoft
+            accessTag.accessibilityLabel = "Access: \(access.title)"
+        }
+    }
+
+    private func applyMenus() {
+        for (button, provider) in [(modelButton, modelMenu), (accessTag, accessMenu)] {
+            button.menu = provider?()
+            button.showsMenuAsPrimaryAction = button.menu != nil
+        }
+    }
+
+    func openModelMenu() {
+        guard modelButton.showsMenuAsPrimaryAction else { return }
+        modelButton.performPrimaryAction()
     }
 
     func beginFileMention() {
+        beginQuery("@")
+    }
+
+    func beginCommands() {
+        suggestions.caption = "Type to search commands, skills and files"
+        beginQuery("/")
+    }
+
+    private func beginQuery(_ prefix: String) {
         let text = textView.text ?? ""
         let gap = text.isEmpty || text.hasSuffix(" ") || text.hasSuffix("\n") ? "" : " "
-        self.text = text + gap + "@"
+        self.text = text + gap + prefix
         textView.selectedRange = NSRange(location: (textView.text as NSString).length, length: 0)
         _ = textView.becomeFirstResponder()
         updateMentionQuery()
-    }
-
-    func openChip(_ id: String) {
-        guard let b = chipStrip.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "composer-chip-\(id)" }) as? UIButton else { return }
-        if b.showsMenuAsPrimaryAction { b.performPrimaryAction() } else { onChipTap?(id, b) }
-    }
-
-    private func applyChipMenus() {
-        for case let b as UIButton in chipStrip.arrangedSubviews {
-            guard let id = b.accessibilityIdentifier?.replacingOccurrences(of: "composer-chip-", with: ""),
-                  let provider = chipMenus[id]
-            else { continue }
-            b.menu = provider()
-            b.showsMenuAsPrimaryAction = b.menu != nil
-        }
     }
 
     // MARK: Attachments
@@ -596,7 +658,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             let keys = self.keyboardFrame.flatMap { $0.height >= 200 ? $0 : nil }
             var keyboard = keys ?? fallback
             if let frame = self.keyboardFrame, frame.height < 200 { keyboard.origin.y = frame.minY - keyboard.height }
-            self.attachCard = AttachCard.present(in: window, input: self.textView, anchor: self.attachButton, composer: self, keyboard: keyboard, keysUp: keys != nil, picker: picker) { [weak self] in
+            let commands: (() -> Void)? = self.invocationCatalog == nil ? nil : { [weak self] in self?.beginCommands() }
+            self.attachCard = AttachCard.present(in: window, input: self.textView, anchor: self.attachButton, composer: self, keyboard: keyboard, keysUp: keys != nil, picker: picker, commands: commands) { [weak self] in
                 self?.attachCard = nil
                 self?.rotateAttach(open: false)
             }
@@ -1062,4 +1125,80 @@ private final class ThumbCell: UIView {
     }
 
     @objc private func open() { onOpen?() }
+}
+
+final class ContextGauge: UIControl {
+    private let ring = Ring()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 15
+        layer.cornerCurve = .continuous
+        ring.isUserInteractionEnabled = false
+        label.font = Fonts.ui(.sansMedium, 12.5)
+        let row = UIStackView(arrangedSubviews: [ring, label])
+        row.spacing = 5
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            ring.widthAnchor.constraint(equalToConstant: 15),
+            ring.heightAnchor.constraint(equalToConstant: 15),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = "Context"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ context: ComposerControls.Context) {
+        let f = context.fraction ?? 0
+        let ink = f >= 0.9 ? Palette.danger : f >= 0.75 ? Palette.warning : Palette.secondary
+        label.text = context.label
+        label.textColor = ink
+        ring.fraction = min(1, max(0, f))
+        ring.ink = ink
+        accessibilityValue = context.fraction == nil ? "\(context.label) window" : "\(context.label) used"
+    }
+
+    override var isHighlighted: Bool {
+        didSet { backgroundColor = isHighlighted ? Palette.controlFill : .clear }
+    }
+
+    private final class Ring: UIView {
+        var fraction: Double = 0 { didSet { if fraction != oldValue { setNeedsDisplay() } } }
+        var ink: UIColor = Palette.secondary { didSet { setNeedsDisplay() } }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isOpaque = false
+            backgroundColor = .clear
+            contentMode = .redraw
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func draw(_ rect: CGRect) {
+            let width: CGFloat = 2.6 * bounds.width / 20
+            let radius = 7.5 * bounds.width / 20
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let track = UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: true)
+            track.lineWidth = width
+            Palette.chip.setStroke()
+            track.stroke()
+            guard fraction > 0 else { return }
+            let start = -CGFloat.pi / 2
+            let arc = UIBezierPath(arcCenter: center, radius: radius, startAngle: start, endAngle: start + .pi * 2 * CGFloat(fraction), clockwise: true)
+            arc.lineWidth = width
+            arc.lineCapStyle = .round
+            ink.setStroke()
+            arc.stroke()
+        }
+    }
 }

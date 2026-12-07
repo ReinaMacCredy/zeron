@@ -35,6 +35,7 @@ final class AttachCard: UIView {
     private let picker: AttachmentPicker
     private let keyboard: CGRect
     private let onClose: () -> Void
+    private let commands: (() -> Void)?
     private let scrim = UIControl()
     private let card = Glass.surface(radius: AttachCard.menuRadius)
     private let menu = UIStackView()
@@ -47,21 +48,22 @@ final class AttachCard: UIView {
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
 
-    static func present(in window: UIWindow, input: UITextView, anchor: UIView, composer: UIView, keyboard: CGRect, keysUp: Bool, picker: AttachmentPicker, onClose: @escaping () -> Void) -> AttachCard {
-        let card = AttachCard(window: window, input: input, anchor: anchor, composer: composer, keyboard: keyboard, picker: picker, onClose: onClose)
+    static func present(in window: UIWindow, input: UITextView, anchor: UIView, composer: UIView, keyboard: CGRect, keysUp: Bool, picker: AttachmentPicker, commands: (() -> Void)?, onClose: @escaping () -> Void) -> AttachCard {
+        let card = AttachCard(window: window, input: input, anchor: anchor, composer: composer, keyboard: keyboard, picker: picker, commands: commands, onClose: onClose)
         window.addSubview(card)
         if keysUp, let keys = KeyboardWindow.over(window) { card.host(in: keys, appWindow: window) }
         card.open()
         return card
     }
 
-    private init(window: UIWindow, input: UITextView, anchor: UIView, composer: UIView, keyboard: CGRect, picker: AttachmentPicker, onClose: @escaping () -> Void) {
+    private init(window: UIWindow, input: UITextView, anchor: UIView, composer: UIView, keyboard: CGRect, picker: AttachmentPicker, commands: (() -> Void)?, onClose: @escaping () -> Void) {
         self.anchor = anchor
         self.composer = composer
         self.input = input
         self.picker = picker
         self.keyboard = keyboard
         self.onClose = onClose
+        self.commands = commands
         super.init(frame: window.bounds)
         autoresizingMask = [.flexibleWidth, .flexibleHeight]
         accessibilityViewIsModal = true
@@ -97,6 +99,11 @@ final class AttachCard: UIView {
         menu.addArrangedSubview(row("files", "Files", symbol: "paperclip") { [weak self] in
             self?.close { $0.presentFiles() }
         })
+        if let commands {
+            menu.addArrangedSubview(row("commands", "Commands", symbol: "slash.circle") { [weak self] in
+                self?.close { _ in commands() }
+            })
+        }
         if picker.canPaste {
             menu.addArrangedSubview(row("paste", "Paste image", symbol: "doc.on.clipboard") { [weak self] in
                 self?.close { $0.pasteImages() }
@@ -191,13 +198,19 @@ final class AttachCard: UIView {
             }
         } else {
             place(anchorRect, radius: nil)
-            UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            Self.grow(0.34) {
                 self.place(target, radius: Self.menuRadius)
                 self.card.effect = Glass.effect()
             }
-            UIView.animate(withDuration: 0.24, delay: 0.1, options: [.allowUserInteraction, .beginFromCurrentState]) { self.menu.alpha = 1 }
+            UIView.animate(withDuration: 0.2, delay: 0.08, options: [.allowUserInteraction, .beginFromCurrentState]) { self.menu.alpha = 1 }
         }
         UIAccessibility.post(notification: .screenChanged, argument: menu.arrangedSubviews.first)
+    }
+
+    private static func grow(_ duration: TimeInterval, _ change: @escaping () -> Void) {
+        let animator = UIViewPropertyAnimator(duration: duration, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1), animations: change)
+        animator.isUserInteractionEnabled = true
+        animator.startAnimation()
     }
 
     private func showPhotos() {
@@ -273,9 +286,7 @@ final class AttachCard: UIView {
                 shown.alpha = 1
             } completion: { _ in done() }
         } else {
-            UIView.animate(withDuration: 0.52, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-                self.place(target, radius: radius)
-            }
+            Self.grow(0.36) { self.place(target, radius: radius) }
             UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState]) { hidden.alpha = 0 } completion: { _ in done() }
             UIView.animate(withDuration: 0.26, delay: 0.12, options: [.beginFromCurrentState, .allowUserInteraction]) { shown.alpha = 1 }
         }

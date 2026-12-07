@@ -131,8 +131,10 @@ final class RunCell: UICollectionViewListCell {
         glyph.state = .working
         icon.isHidden = review.busy
         icon.image = UIImage(systemName: "checklist", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
-        stop.isHidden = true
-        chevron.isHidden = false
+        let stoppable = review.busy && review.stoppable
+        stop.isHidden = !stoppable
+        stop.accessibilityIdentifier = "activity-review-stop"
+        chevron.isHidden = stoppable
     }
 
     private func apply(id: String, mono: Bool, depth: UInt32, title text: String, line detail: String) {

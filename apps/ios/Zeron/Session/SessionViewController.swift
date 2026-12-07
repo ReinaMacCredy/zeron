@@ -211,9 +211,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         composer.onActionChange = { [weak self] in self?.render(animated: true) }
-        composer.onChipTap = { [weak self] id, _ in
-            guard let self else { return }
-            guard let sheet = self.source.chipSheet(id) else { return }
+        composer.onContextTap = { [weak self] in
+            guard let self, let sheet = self.source.contextSheet() else { return }
             self.present(sheet, animated: true)
         }
         questions.onSubmit = { [weak self] answers in
@@ -938,7 +937,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func run(_ command: WorkspaceCommand) {
         switch command {
-        case .model: composer.openChip("model")
+        case .model: composer.openModelMenu()
         case .new: router?.presentNewSession(prompt: nil)
         case .resume: router?.showSearch()
         case .settings: router?.showSettings()
@@ -1245,11 +1244,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.placeholder = c.placeholder
         composer.closed = c.closed
         composer.prediction = editingQueueId == nil ? c.prediction : nil
-        composer.chips = c.chips
+        composer.controls = c.controls
         composer.comments = c.comments
-        composer.chipMenus = Dictionary(uniqueKeysWithValues: c.chips.map { chip in
-            (chip.id, { [weak self] in self?.source.chipMenu(chip.id) })
-        })
+        composer.modelMenu = { [weak self] in self?.source.modelMenu() }
+        composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }
         let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : cloudBanner(c.banner)
         let credits = editingQueueId == nil && cloudOutOfCredits
@@ -1414,6 +1412,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             UIAction(title: "Session Info", image: UIImage(systemName: "info.circle")) { _ in self.openInfo() },
             UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openAgentTerminal(nil) },
             UIAction(title: "Project Actions", image: UIImage(systemName: "play.rectangle")) { _ in self.openProjectActions() },
+            self.source.pullRequestMenu(),
             UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { _ in
                 UIPasteboard.general.string = self.engine.frame().plainText()
             },
