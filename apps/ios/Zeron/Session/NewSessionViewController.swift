@@ -471,6 +471,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 guard let self, let info = self.draftModel?.info else { return }
                 self.draft.adopt(pickContext(model: info, config: self.draft.config, position: position))
                 self.refreshControls()
+            },
+            limit: { [weak self] limit in
+                guard let self, let info = self.draftModel?.info else { return }
+                self.draft.adopt(pickContextLimit(model: info, config: self.draft.config, limit: limit))
+                self.refreshControls()
             }
         )
         shownContextCard = card

@@ -207,6 +207,10 @@ final class CoreSessionSource: SessionSource {
                 guard let self, let model = self.currentModel else { return }
                 self.setConfig { $0 = pickContext(model: model, config: $0, position: position) }
             },
+            limit: { [weak self] limit in
+                guard let self, let model = self.currentModel else { return }
+                self.setConfig { $0 = pickContextLimit(model: model, config: $0, limit: limit) }
+            },
             compact: { [weak self] in self?.compact(focus: nil) },
             stats: { [weak self] in self?.contextSheet() }
         )

@@ -102,6 +102,8 @@ pub struct ContextCard {
     pub threshold_label: String,
     pub stops: Vec<String>,
     pub position: u32,
+    pub limits: Vec<String>,
+    pub limit: u32,
     pub warning: Option<String>,
 }
 
@@ -164,6 +166,8 @@ pub fn context_card(
         threshold_label: card.threshold_label,
         stops: card.stops,
         position: card.position as u32,
+        limits: card.limits,
+        limit: card.limit as u32,
         warning: card.warning,
     })
 }
@@ -172,6 +176,13 @@ pub fn context_card(
 pub fn pick_context(model: ModelInfo, config: ChatConfig, position: u32) -> ChatConfig {
     repick(&model, config, |options, picks| {
         model_picks::pick_context(options, picks, position as usize)
+    })
+}
+
+#[uniffi::export]
+pub fn pick_context_limit(model: ModelInfo, config: ChatConfig, limit: u32) -> ChatConfig {
+    repick(&model, config, |options, picks| {
+        model_picks::pick_context_limit(options, picks, limit as usize)
     })
 }
 

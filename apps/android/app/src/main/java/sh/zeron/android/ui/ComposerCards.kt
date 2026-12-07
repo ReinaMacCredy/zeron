@@ -15,6 +15,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -446,6 +447,7 @@ fun ContextCardPopup(
     compact: CompactAction?,
     onToggleLong: () -> Unit,
     onPick: (UInt) -> Unit,
+    onLimit: (UInt) -> Unit,
     onStats: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
@@ -482,6 +484,14 @@ fun ContextCardPopup(
                     }
                 }
                 Text("${c.windowLabel} \u00B7 ${c.thresholdLabel}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                if (c.limits.isNotEmpty()) {
+                    Text("Agent may extend to", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        (listOf("Off") + c.limits).forEachIndexed { i, label ->
+                            FilterChip(selected = i == c.limit.toInt(), onClick = { onLimit(i.toUInt()) }, label = { Text(label) })
+                        }
+                    }
+                }
                 c.warning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = warningTint()) }
             }
             compact?.let { a ->

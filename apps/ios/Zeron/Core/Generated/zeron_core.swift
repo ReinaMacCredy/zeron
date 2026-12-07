@@ -11796,17 +11796,21 @@ public struct ContextCard: Equatable, Hashable {
     public var thresholdLabel: String
     public var stops: [String]
     public var position: UInt32
+    public var limits: [String]
+    public var limit: UInt32
     public var warning: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(longContext: Bool, shortLabel: String, windowLabel: String, thresholdLabel: String, stops: [String], position: UInt32, warning: String?) {
+    public init(longContext: Bool, shortLabel: String, windowLabel: String, thresholdLabel: String, stops: [String], position: UInt32, limits: [String], limit: UInt32, warning: String?) {
         self.longContext = longContext
         self.shortLabel = shortLabel
         self.windowLabel = windowLabel
         self.thresholdLabel = thresholdLabel
         self.stops = stops
         self.position = position
+        self.limits = limits
+        self.limit = limit
         self.warning = warning
     }
 
@@ -11832,6 +11836,8 @@ public struct FfiConverterTypeContextCard: FfiConverterRustBuffer {
                 thresholdLabel: FfiConverterString.read(from: &buf), 
                 stops: FfiConverterSequenceString.read(from: &buf), 
                 position: FfiConverterUInt32.read(from: &buf), 
+                limits: FfiConverterSequenceString.read(from: &buf), 
+                limit: FfiConverterUInt32.read(from: &buf), 
                 warning: FfiConverterOptionString.read(from: &buf)
         )
     }
@@ -11843,6 +11849,8 @@ public struct FfiConverterTypeContextCard: FfiConverterRustBuffer {
         FfiConverterString.write(value.thresholdLabel, into: &buf)
         FfiConverterSequenceString.write(value.stops, into: &buf)
         FfiConverterUInt32.write(value.position, into: &buf)
+        FfiConverterSequenceString.write(value.limits, into: &buf)
+        FfiConverterUInt32.write(value.limit, into: &buf)
         FfiConverterOptionString.write(value.warning, into: &buf)
     }
 }
@@ -37417,6 +37425,16 @@ public func pickContext(model: ModelInfo, config: ChatConfig, position: UInt32) 
     )
 })
 }
+public func pickContextLimit(model: ModelInfo, config: ChatConfig, limit: UInt32) -> ChatConfig  {
+    return try!  FfiConverterTypeChatConfig_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_pick_context_limit(
+        FfiConverterTypeModelInfo_lower(model),
+        FfiConverterTypeChatConfig_lower(config),
+        FfiConverterUInt32.lower(limit),uniffiCallStatus
+    )
+})
+}
 /**
  * The phone draws only the empty-draft prediction; the desktop's inline
  * remainder needs a Tab key.
@@ -37866,6 +37884,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_pick_context() != 60832) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_pick_context_limit() != 36551) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_prediction_placeholder() != 31250) {

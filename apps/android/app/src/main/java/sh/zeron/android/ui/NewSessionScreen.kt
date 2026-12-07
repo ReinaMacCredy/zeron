@@ -427,6 +427,7 @@ fun NewSessionScreen(
                         compact = null,
                         onToggleLong = { draft = draft.adopt(uniffi.zeron_core.toggleLongContext(info, draft.config())) },
                         onPick = { position -> draft = draft.adopt(uniffi.zeron_core.pickContext(info, draft.config(), position)) },
+                        onLimit = { limit -> draft = draft.adopt(uniffi.zeron_core.pickContextLimit(info, draft.config(), limit)) },
                         onStats = null,
                         onDismiss = { contextOpen = false },
                     )

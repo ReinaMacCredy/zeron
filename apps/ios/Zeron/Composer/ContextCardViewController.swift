@@ -16,6 +16,7 @@ final class ContextCardViewController: ComposerCard {
     private let state: () -> State
     private let toggleLong: () -> Void
     private let pick: (UInt32) -> Void
+    private let limit: (UInt32) -> Void
     private let compact: (() -> Void)?
     private let stats: (() -> UIViewController?)?
     private var shown = State()
@@ -30,15 +31,18 @@ final class ContextCardViewController: ComposerCard {
     private let base = UIButton(type: .system)
     private let slider = StopSlider()
     private let caption = UILabel()
+    private let extendLabel = UILabel()
+    private let extendRow = UIStackView()
     private let warning = UILabel()
     private let actions = UIStackView()
     private let compactButton = UIButton(type: .system)
     private let blocked = UILabel()
 
-    init(state: @escaping () -> State, toggleLong: @escaping () -> Void, pick: @escaping (UInt32) -> Void, compact: (() -> Void)? = nil, stats: (() -> UIViewController?)? = nil) {
+    init(state: @escaping () -> State, toggleLong: @escaping () -> Void, pick: @escaping (UInt32) -> Void, limit: @escaping (UInt32) -> Void, compact: (() -> Void)? = nil, stats: (() -> UIViewController?)? = nil) {
         self.state = state
         self.toggleLong = toggleLong
         self.pick = pick
+        self.limit = limit
         self.compact = compact
         self.stats = stats
         super.init()
@@ -124,6 +128,12 @@ final class ContextCardViewController: ComposerCard {
         caption.textColor = Palette.tertiary
         caption.numberOfLines = 0
         caption.accessibilityIdentifier = "context-readout"
+        extendLabel.text = "Agent may extend to"
+        extendLabel.font = Fonts.ui(.sans, 12)
+        extendLabel.textColor = Palette.tertiary
+        extendRow.spacing = 6
+        extendRow.alignment = .center
+        extendRow.accessibilityIdentifier = "context-extend"
         warning.font = Fonts.ui(.sans, 12)
         warning.textColor = Palette.warning
         warning.numberOfLines = 0
@@ -150,11 +160,12 @@ final class ContextCardViewController: ComposerCard {
         blocked.textColor = Palette.tertiary
         blocked.numberOfLines = 0
 
-        for v in [header, bar, sizeRow, caption, warning, actions, blocked] as [UIView] { stack.addArrangedSubview(v) }
+        for v in [header, bar, sizeRow, caption, extendLabel, extendRow, warning, actions, blocked] as [UIView] { stack.addArrangedSubview(v) }
+        stack.setCustomSpacing(6, after: extendLabel)
+        stack.setCustomSpacing(10, after: extendRow)
         stack.setCustomSpacing(11, after: header)
         stack.setCustomSpacing(14, after: bar)
         stack.setCustomSpacing(10, after: sizeRow)
-        stack.setCustomSpacing(3, after: caption)
         stack.setCustomSpacing(12, after: warning)
         stack.setCustomSpacing(6, after: actions)
 
@@ -200,6 +211,24 @@ final class ContextCardViewController: ComposerCard {
             slider.configure(count: card.stops.count, current: short ? nil : Int(card.position) - 1, captions: card.stops)
             caption.text = "\(card.windowLabel) · \(card.thresholdLabel)"
         }
+        let limits = card?.limits ?? []
+        extendLabel.isHidden = limits.isEmpty
+        extendRow.isHidden = limits.isEmpty
+        stack.setCustomSpacing(limits.isEmpty ? 3 : 10, after: caption)
+        extendRow.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for (i, name) in (["Off"] + limits).enumerated() where !limits.isEmpty {
+            let on = Int(card?.limit ?? 0) == i
+            var config = Self.pill(name, tint: on ? Palette.accent : Palette.secondary, fill: on ? Palette.accentSoft : Palette.controlFill)
+            config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 11, bottom: 5, trailing: 11)
+            let chip = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+                UISelectionFeedbackGenerator().selectionChanged()
+                self?.limit(UInt32(i))
+            })
+            chip.accessibilityIdentifier = "context-extend-\(i)"
+            chip.accessibilityTraits = on ? [.button, .selected] : .button
+            extendRow.addArrangedSubview(chip)
+        }
+        if !limits.isEmpty { extendRow.addArrangedSubview(UIView()) }
         warning.text = card?.warning
         warning.isHidden = card?.warning == nil
 

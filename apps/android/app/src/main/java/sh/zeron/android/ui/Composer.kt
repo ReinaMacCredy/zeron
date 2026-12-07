@@ -442,6 +442,7 @@ fun Composer(
                 compact = CompactAction(c.compactBlocked, c.compacting) { onCompact(null) },
                 onToggleLong = { currentModel?.let { m -> switches.set(harness) { toggleLongContext(m, it) } } },
                 onPick = { position -> currentModel?.let { m -> switches.set(harness) { pickContext(m, it, position) } } },
+                onLimit = { limit -> currentModel?.let { m -> switches.set(harness) { uniffi.zeron_core.pickContextLimit(m, it, limit) } } },
                 onStats = {
                     contextCardOpen = false
                     statsSheet = true

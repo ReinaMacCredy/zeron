@@ -474,7 +474,13 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
         app.buttons["composer-context"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["context-readout"].waitForExistence(timeout: 5), "the ring opens the Context card")
-        XCTAssertTrue(app.descendants(matching: .any)["context-size"].exists)
+        let size = app.descendants(matching: .any)["context-size"]
+        XCTAssertTrue(size.exists)
+        size.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+        let extend = app.buttons["context-extend-1"]
+        XCTAssertTrue(extend.waitForExistence(timeout: 5), "below the last stop the card offers how far the agent may extend")
+        extend.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'asks at'")).firstMatch.waitForExistence(timeout: 5))
         snapshot(app, "context-card")
     }
 

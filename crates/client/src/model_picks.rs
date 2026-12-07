@@ -1,9 +1,9 @@
 use serde_json::{Map, Value};
 use zeron_proto::model_options::{
-    self, AUTO_COMPACT, CONTEXT_WINDOW, apply_pick, compact_applies, selected_choice,
+    self, ASK_AT, AUTO_COMPACT, CONTEXT_WINDOW, apply_pick, compact_applies, selected_choice,
 };
 
-use crate::catalog::ModelOption;
+use crate::catalog::{ModelOption, ModelOptionChoice};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextCard {
@@ -13,7 +13,22 @@ pub struct ContextCard {
     pub threshold_label: String,
     pub stops: Vec<String>,
     pub position: usize,
+    pub limits: Vec<String>,
+    pub limit: usize,
     pub warning: Option<String>,
+}
+
+fn place(long: &[&ModelOptionChoice], id: &str) -> usize {
+    long.iter().position(|c| c.id == id).map_or(0, |ix| ix + 1)
+}
+
+fn ask_place(
+    long: &[&ModelOptionChoice],
+    compact: &ModelOption,
+    picks: &Map<String, Value>,
+) -> Option<usize> {
+    let at = place(long, picks.get(ASK_AT)?.as_str()?);
+    (at > 0 && at < place(long, selected_choice(compact, picks))).then_some(at)
 }
 
 fn context_options(options: &[ModelOption]) -> Option<(&ModelOption, &ModelOption)> {
@@ -38,32 +53,40 @@ pub fn context_card(
             .map_or_else(|| id.to_uppercase(), |c| c.label.clone())
     };
     let long = model_options::context_long_stops(&compact.choices, |c| &c.id);
+    let stop_label = |c: &ModelOptionChoice| {
+        if c.id == "auto" {
+            label("1m")
+        } else {
+            c.label.clone()
+        }
+    };
+    let ask = ask_place(&long, compact, picks).filter(|_| long_context);
     let position = if long_context {
-        long.iter()
-            .position(|c| c.id == compact_choice)
-            .map_or(0, |ix| ix + 1)
+        ask.unwrap_or_else(|| place(&long, compact_choice))
     } else {
         0
     };
     let threshold = model_options::compact_threshold(window_choice, compact_choice)
         .map(model_options::compact_tokens)
         .unwrap_or_default();
+    let asks = ask
+        .and_then(|at| model_options::compact_threshold(window_choice, &long[at - 1].id))
+        .map(|at| format!("asks at ~{}, ", model_options::compact_tokens(at)))
+        .unwrap_or_default();
     Some(ContextCard {
         long_context,
         short_label: label("200k"),
         window_label: format!("{} window", label(if long_context { "1m" } else { "200k" })),
-        threshold_label: format!("compacts at ~{threshold}"),
-        stops: long
-            .iter()
-            .map(|c| {
-                if c.id == "auto" {
-                    label("1m")
-                } else {
-                    c.label.clone()
-                }
-            })
-            .collect(),
+        threshold_label: format!("{asks}compacts at ~{threshold}"),
+        stops: long.iter().map(|c| stop_label(c)).collect(),
         position,
+        limits: long
+            .iter()
+            .skip(position)
+            .filter(|_| long_context)
+            .map(|c| stop_label(c))
+            .collect(),
+        limit: ask.map_or(0, |at| place(&long, compact_choice) - at),
         warning: window.choices.iter().find_map(|c| {
             model_options::context_window_warning(&c.id, c.id == window_choice, tokens)
         }),
@@ -86,9 +109,35 @@ pub fn pick_context(options: &[ModelOption], picks: &mut Map<String, Value>, pos
             if offers("1m") {
                 apply_pick(picks, window, "1m");
             }
-            apply_pick(picks, compact, &long[stop].id);
+            if ask_place(&long, compact, picks).is_some()
+                && stop + 1 < place(&long, selected_choice(compact, picks))
+            {
+                picks.insert(ASK_AT.into(), Value::String(long[stop].id.clone()));
+            } else {
+                picks.remove(ASK_AT);
+                apply_pick(picks, compact, &long[stop].id);
+            }
         }
     }
+}
+
+pub fn pick_context_limit(options: &[ModelOption], picks: &mut Map<String, Value>, limit: usize) {
+    let Some((_, compact)) = context_options(options) else {
+        return;
+    };
+    let long = model_options::context_long_stops(&compact.choices, |c| &c.id);
+    let track = ask_place(&long, compact, picks)
+        .unwrap_or_else(|| place(&long, selected_choice(compact, picks)));
+    if track == 0 {
+        return;
+    }
+    let to = (track + limit).min(long.len());
+    if to == track {
+        picks.remove(ASK_AT);
+    } else {
+        picks.insert(ASK_AT.into(), Value::String(long[track - 1].id.clone()));
+    }
+    apply_pick(picks, compact, &long[to - 1].id);
 }
 
 pub fn toggle_long_context(options: &[ModelOption], picks: &mut Map<String, Value>) {
@@ -195,6 +244,31 @@ mod tests {
         toggle_long_context(&options, &mut picks);
         assert!(!picks.contains_key(CONTEXT_WINDOW));
         assert!(!picks.contains_key(AUTO_COMPACT), "auto is the default");
+
+        pick_context(&options, &mut picks, 2);
+        let card = context_card(&options, &picks, None).unwrap();
+        assert_eq!(
+            (card.limits.as_slice(), card.limit),
+            (&["600K".to_owned(), "800K".into(), "1M".into()][..], 0)
+        );
+        pick_context_limit(&options, &mut picks, 2);
+        assert_eq!(picks.get(ASK_AT).and_then(Value::as_str), Some("400k"));
+        assert_eq!(
+            picks.get(AUTO_COMPACT).and_then(Value::as_str),
+            Some("800k")
+        );
+        let card = context_card(&options, &picks, None).unwrap();
+        assert_eq!((card.position, card.limit), (2, 2));
+        assert_eq!(card.threshold_label, "asks at ~367K, compacts at ~767K");
+        pick_context(&options, &mut picks, 1);
+        assert_eq!(picks.get(ASK_AT).and_then(Value::as_str), Some("300k"));
+        assert_eq!(context_card(&options, &picks, None).unwrap().limit, 3);
+        pick_context_limit(&options, &mut picks, 0);
+        assert!(!picks.contains_key(ASK_AT));
+        assert_eq!(
+            picks.get(AUTO_COMPACT).and_then(Value::as_str),
+            Some("300k")
+        );
     }
 
     #[test]
