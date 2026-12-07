@@ -562,7 +562,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         modelButton.configuration = model
         modelButton.accessibilityIdentifier = "composer-model"
         modelButton.accessibilityHint = "Model, effort and access"
-        modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        modelButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         modelButton.addAction(UIAction { [weak self] _ in self?.onModelTap?() }, for: .touchUpInside)
 
         contextGauge.accessibilityIdentifier = "composer-context"
@@ -580,7 +580,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         accessTag.configuration = access
         accessTag.accessibilityIdentifier = "composer-access"
-        accessTag.setContentCompressionResistancePriority(.required, for: .horizontal)
+        accessTag.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         for v in [modelButton, contextGauge, accessTag] as [UIView] {
             v.setContentHuggingPriority(.required, for: .horizontal)
@@ -616,7 +616,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         accessTag.isHidden = c.access == nil
         if let access = c.access {
             let ink = access.warning ? Palette.warning : Palette.accent
-            accessTag.configuration?.title = access.title
+            accessTag.configuration?.title = access.warning ? (access.title.hasSuffix("Plan") ? "Full · Plan" : "Full") : access.title
             accessTag.configuration?.image = access.warning ? UIImage(systemName: "exclamationmark.triangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) : nil
             accessTag.configuration?.baseForegroundColor = ink
             accessTag.configuration?.baseBackgroundColor = access.warning ? Palette.warning.withAlphaComponent(0.13) : Palette.accentSoft
