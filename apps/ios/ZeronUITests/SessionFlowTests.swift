@@ -135,9 +135,8 @@ final class SessionFlowTests: XCTestCase {
     func testDrawerSearchRoundTrip() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 10))
-        let accessory = app.buttons["new-session"]
-        XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        for (tab, row) in [("Home", "drawer-nav-sessions"), ("Settings", "drawer-nav-more")] {
+        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        for (tab, row, capsule) in [("Home", "drawer-nav-sessions", "new-session"), ("More", "drawer-nav-more", "accessory-search")] {
             app.tabBars.buttons[tab].tap()
             sleep(1)
             app.buttons["drawer-button"].firstMatch.tap()
@@ -150,6 +149,7 @@ final class SessionFlowTests: XCTestCase {
             XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 5), "cancel restores the list")
             app.buttons[row].tap()
             sleep(2)
+            let accessory = app.buttons[capsule]
             XCTAssertTrue(accessory.waitForExistence(timeout: 5), "accessory back after the drawer")
             XCTAssertTrue(accessory.isHittable, "accessory usable after the drawer")
         }
@@ -170,9 +170,7 @@ final class SessionFlowTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: "/tmp/zeron-push-host"), "no host push sender")
         let ready = "/tmp/zeron-push-ready"
         try? FileManager.default.removeItem(atPath: ready)
-        let app = launch()
-        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Settings"].tap()
+        let app = launch(["-route", "more"])
         let toggle = app.switches["toggle-notify:enabled"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         if (toggle.value as? String) != "1" {
@@ -222,18 +220,22 @@ final class SessionFlowTests: XCTestCase {
         let hero = app.staticTexts["What are we building?"]
         XCTAssertTrue(hero.waitForExistence(timeout: 10))
         XCTAssertFalse(app.tabBars.buttons["Search"].exists, "search lives in the drawer")
-        app.tabBars.buttons["Settings"].tap()
+        app.tabBars.buttons["More"].tap()
+        XCTAssertTrue(app.buttons["more-tile-tasks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["accessory-search"].exists, "the capsule searches on More")
+        snapshot(app, "more")
+        app.buttons["more-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         snapshot(app, "settings")
+        app.buttons["settings-close"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
         app.tabBars.buttons["Home"].tap()
         XCTAssertTrue(hero.waitForExistence(timeout: 5))
     }
 
     func testMathSettings() {
-        let app = launch()
-        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let app = launch(["-route", "more"])
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let toggle = app.switches["toggle-math:render"]
         for _ in 0..<6 where !toggle.exists || !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
@@ -752,6 +754,8 @@ final class SessionFlowTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: path), "needs a host image at \(path)")
         let app = launch(["-wallpaper", path, "-wallpaper-effect", "halftone", "-wallpaperSync", "NO", "-route", "more"])
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        app.cells["settings-appearance"].tap()
+        XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
         let effect = app.staticTexts["Effect"]
         for _ in 0..<4 where !effect.isHittable { app.swipeUp() }
         XCTAssertTrue(effect.waitForExistence(timeout: 5))
@@ -766,10 +770,8 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.sliders["slider-wallpaper:opacity"].exists)
         XCTAssertTrue(app.staticTexts["Darkens the artwork toward the bottom so text stays readable."].exists)
         snapshot(app, "chat-background-settings")
-        // Scroll the row clear of the bottom accessory / tab bar before tapping.
         let remove = app.staticTexts["Remove Wallpaper"]
-        let limit = app.windows.firstMatch.frame.height * 0.7
-        for _ in 0..<4 where remove.frame.maxY > limit { app.swipeUp() }
+        for _ in 0..<4 where !remove.isHittable { app.swipeDown() }
         remove.tap()
         let choose = app.staticTexts["Choose Wallpaper…"]
         for _ in 0..<3 where !choose.waitForExistence(timeout: 2) { app.swipeDown() }

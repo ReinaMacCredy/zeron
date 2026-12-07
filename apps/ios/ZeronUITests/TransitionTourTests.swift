@@ -19,10 +19,10 @@ final class TransitionTourTests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         sleep(2)
         // Tabs.
-        app.tabBars.buttons["Settings"].tap()
+        app.tabBars.buttons["More"].tap()
         sleep(1)
         // Scroll to minimize the tab bar, then back.
-        let list = app.collectionViews.firstMatch
+        let list = app.scrollViews["more-grid"]
         list.swipeUp(velocity: .slow)
         sleep(1)
         list.swipeDown(velocity: .slow)

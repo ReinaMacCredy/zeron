@@ -336,7 +336,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             split.openSession(id)
             return
         }
-        if navigationController?.viewControllers.first is DrawerViewController {
+        let host = navigationController?.viewControllers.first
+        if host is DrawerViewController || (host is MoreViewController && (router as? SplitRootController)?.isCollapsed == true) {
             router?.openSession(id)
             return
         }
@@ -846,9 +847,8 @@ class SessionsViewController: SessionListController {
 
     func openActivitySettings() {
         let settings = ActivitySettingsViewController(app: app)
-        if let nav = navigationController, splitViewController == nil || splitViewController?.isCollapsed == true {
-            settings.hidesBottomBarWhenPushed = true
-            nav.pushViewController(settings, animated: true)
+        if let shell = (parent as? DrawerViewController)?.shell {
+            shell.dismiss(animated: true) { shell.presentSettings().pushViewController(settings, animated: false) }
         } else {
             let sheet = UINavigationController(rootViewController: settings)
             settings.navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak sheet] _ in sheet?.dismiss(animated: true) })

@@ -26,16 +26,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
                 self?.openSession(chatId, handoff: handoff)
             })
         }
-        let tasks = UITab(title: "Tasks", image: UIImage(named: "tab-tasks"), identifier: "tasks") { [unowned self] _ in
-            self.root(TasksViewController(app: self.app))
-        }
         let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in
             self.root(BotsViewController(app: self.app))
         }
-        let more = UITab(title: "Settings", image: UIImage(named: "tab-settings"), identifier: "more") { [unowned self] _ in
-            self.root(MoreViewController(app: self.app))
+        let more = UITab(title: "More", image: UIImage(systemName: "square.grid.2x2"), identifier: "more") { [unowned self] _ in
+            self.root(MoreGridViewController(app: self.app))
         }
-        tabs = [home, bots, tasks, more]
+        tabs = Self.tasksPinned ? [home, bots, tasksTab, more] : [home, bots, more]
         updateTasksBadge()
         selectedTab = home
         let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeOpensDrawer(_:)))
@@ -75,6 +72,10 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             guard let self else { return }
             self.accessoryContent.updateVoice(self.app.voice)
         }
+    }
+
+    override var selectedTab: UITab? {
+        didSet { accessoryContent.setSearching(selectedTab?.identifier == "more") }
     }
 
     func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
@@ -180,12 +181,37 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         syncAccessory(animated: animated)
     }
 
-    private func updateTasksBadge() {
-        let count = app.tasks.needsYouCount
-        tabs.first { $0.identifier == "tasks" }?.badgeValue = count > 0 ? "\(count)" : nil
+    private static let tasksPinnedKey = "tasksPinned"
+    static var tasksPinned: Bool { UserDefaults.standard.bool(forKey: tasksPinnedKey) }
+
+    private lazy var tasksTab = UITab(title: "Tasks", image: UIImage(named: "tab-tasks"), identifier: "tasks") { [unowned self] _ in
+        self.root(TasksViewController(app: self.app))
     }
 
-    private lazy var accessoryContent = AskAnythingAccessory { [weak self] in self?.presentNewSession() }
+    func setTasksPinned(_ pinned: Bool) {
+        UserDefaults.standard.set(pinned, forKey: Self.tasksPinnedKey)
+        var next = tabs.filter { $0 !== tasksTab }
+        if pinned { next.insert(tasksTab, at: max(next.count - 1, 0)) }
+        if UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: tabBar, duration: 0.12, options: .transitionCrossDissolve) { self.setTabs(next, animated: false) }
+        } else {
+            setTabs(next, animated: true)
+        }
+        updateTasksBadge()
+    }
+
+    private func updateTasksBadge() {
+        let count = app.tasks.needsYouCount
+        let value = count > 0 ? "\(count)" : nil
+        let pinned = tabs.contains { $0 === tasksTab }
+        tasksTab.badgeValue = pinned ? value : nil
+        tabs.first { $0.identifier == "more" }?.badgeValue = pinned ? nil : value
+    }
+
+    private lazy var accessoryContent: AskAnythingAccessory = AskAnythingAccessory { [weak self] in
+        guard let self else { return }
+        if self.accessoryContent.searching { self.showSearch() } else { self.presentNewSession() }
+    }
     private lazy var accessory = UITabAccessory(contentView: accessoryContent)
     private var liveToken: AnyObject?
     private var voiceToken: AnyObject?
@@ -193,6 +219,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     /// Accessory state from what's on screen: hidden over a session or a PR
     /// page (each has its own composer).
     func syncAccessory(animated: Bool = false) {
+        accessoryContent.setSearching(selectedTab?.identifier == "more")
         setAccessoryVisible(accessoryWanted, animated: animated)
     }
 
@@ -275,8 +302,32 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     func showSettings() {
+        presentSettings()
+    }
+
+    @discardableResult
+    func presentSettings(animated: Bool = true, completion: ((UINavigationController) -> Void)? = nil) -> UINavigationController {
+        if let nav = presentedViewController as? UINavigationController, nav.viewControllers.first is MoreViewController {
+            nav.popToRootViewController(animated: false)
+            completion?(nav)
+            return nav
+        }
+        view.endEditing(true)
         restHome()
-        selectedTab = tabs.first { $0.identifier == "more" }
+        let settings = MoreViewController(app: app)
+        let nav = Self.nav(settings)
+        settings.loadViewIfNeeded()
+        settings.navigationItem.largeTitleDisplayMode = .never
+        settings.navigationItem.title = settings.title
+        let close = UIBarButtonItem(image: UIImage(systemName: "xmark"), primaryAction: UIAction { [weak nav] _ in
+            nav?.dismiss(animated: true)
+        })
+        close.accessibilityLabel = "Close"
+        close.accessibilityIdentifier = "settings-close"
+        settings.navigationItem.leftBarButtonItem = close
+        nav.sheetPresentationController?.detents = [.large()]
+        present(nav, animated: animated) { completion?(nav) }
+        return nav
     }
 
     func showSearch() {
@@ -324,10 +375,19 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     func showTasks(_ path: String) {
         if presentedViewController != nil { dismiss(animated: true) }
         restHome()
-        selectedTab = tabs.first { $0.identifier == "tasks" }
-        guard let nav = selectedTab?.viewController as? UINavigationController,
-              let list = nav.viewControllers.first as? TasksViewController else { return }
+        let pinned = tabs.contains { $0 === tasksTab }
+        selectedTab = pinned ? tasksTab : tabs.first { $0.identifier == "more" }
+        guard let nav = selectedTab?.viewController as? UINavigationController else { return }
         nav.popToRootViewController(animated: false)
+        let list: TasksViewController
+        if let root = nav.viewControllers.first as? TasksViewController {
+            list = root
+        } else {
+            guard let grid = nav.viewControllers.first as? MoreGridViewController else { return }
+            list = grid.pushTasks(animated: false)
+            nav.view.layoutIfNeeded()
+        }
+        syncAccessory()
         if path.hasPrefix("task:") {
             list.presentTask(String(path.dropFirst("task:".count)))
         }
@@ -428,6 +488,7 @@ final class AskAnythingAccessory: UIView {
     private var voiceShown = false
     private var voiceLive = false
     private var live = AppModel.LiveCounts()
+    private(set) var searching = false
     private var restConstraints: [NSLayoutConstraint] = []
     private var idleVoiceConstraints: [NSLayoutConstraint] = []
     private var liveVoiceConstraints: [NSLayoutConstraint] = []
@@ -522,10 +583,19 @@ final class AskAnythingAccessory: UIView {
 
     func update(_ live: AppModel.LiveCounts) {
         self.live = live
-        let parts = summaryParts(live)
+        let parts = searching ? [] : summaryParts(live)
         summary.isHidden = voiceLive
-        newSession.accessibilityLabel = parts.isEmpty ? "New session" : "New session, " + parts.joined(separator: ", ")
+        newSession.accessibilityLabel = searching ? "Search" : parts.isEmpty ? "New session" : "New session, " + parts.joined(separator: ", ")
         setNeedsLayout()
+    }
+
+    func setSearching(_ on: Bool) {
+        guard on != searching else { return }
+        searching = on
+        mark.image = UIImage(systemName: on ? "magnifyingglass" : "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        label.text = on ? "Search" : "New session"
+        newSession.accessibilityIdentifier = on ? "accessory-search" : "new-session"
+        update(live)
     }
 
     private func summaryParts(_ live: AppModel.LiveCounts) -> [String] {
@@ -544,8 +614,8 @@ final class AskAnythingAccessory: UIView {
     /// "New session" title, then the working count; "N needs you" is a
     /// chip of its own that opens the Needs you sheet.
     private func fit() {
-        let working = live.working > 0 ? "\(live.working) working" : ""
-        let needs = live.awaiting > 0 && !voiceLive
+        let working = live.working > 0 && !searching ? "\(live.working) working" : ""
+        let needs = live.awaiting > 0 && !voiceLive && !searching
         if needs { needsChip.count = live.awaiting }
         needsChip.isHidden = !needs
         func width(_ s: String, _ f: UIFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
