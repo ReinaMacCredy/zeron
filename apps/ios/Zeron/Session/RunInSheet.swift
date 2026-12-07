@@ -96,6 +96,7 @@ final class RunInSheet: UITableViewController {
         cell.selectionStyle = row.enabled ? .default : .none
         cell.accessoryView = row.checked ? accessory(note: row.note) : nil
         cell.accessibilityIdentifier = row.id
+        cell.accessibilityLabel = [row.title, row.subtitle].compactMap { $0 }.joined(separator: ", ")
         cell.accessibilityTraits = row.checked ? [.button, .selected] : .button
         cell.accessibilityValue = row.note
         return cell

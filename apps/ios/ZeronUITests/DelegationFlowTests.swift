@@ -12,7 +12,7 @@ final class DelegationFlowTests: XCTestCase {
         let list = app.collectionViews["companions"]
         XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(list.cells["companion-delegated-chat-release-audit"].waitForExistence(timeout: 10))
-        for chat in ["chat-release-notes", "chat-release-bench", "chat-release-branch"] {
+        for chat in ["chat-release-branch", "chat-release-notes", "chat-release-bench"] {
             XCTAssertTrue(delegatedRow(list, chat).exists, chat)
         }
         XCTAssertEqual(list.cells.matching(identifier: "companion-side-chat").count, 0)

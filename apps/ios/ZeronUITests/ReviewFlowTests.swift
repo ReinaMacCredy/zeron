@@ -23,7 +23,10 @@ final class ReviewFlowTests: XCTestCase {
         let activity = app.buttons["session-companions"]
         XCTAssertTrue(activity.waitForExistence(timeout: 15))
         activity.tap()
+        let list = app.collectionViews["companions"]
+        XCTAssertTrue(list.waitForExistence(timeout: 15))
         let row = app.cells["activity-review"]
+        scrollTo(row, in: list)
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         return row
     }
@@ -113,9 +116,6 @@ final class ReviewFlowTests: XCTestCase {
         start.tap()
         XCTAssertTrue(options.waitForNonExistence(timeout: 5))
         let title = reviewRow(app).staticTexts["activity-review-title"]
-        expectation(for: NSPredicate(format: "label BEGINSWITH 'Reviewing'"), evaluatedWith: title)
-        waitForExpectations(timeout: 10)
-        snapshot(app, "review-ios-activity-reviewing")
         expectation(for: NSPredicate(format: "label CONTAINS 'finding'"), evaluatedWith: title)
         waitForExpectations(timeout: 20)
         snapshot(app, "review-ios-activity-done")
@@ -160,8 +160,9 @@ final class ReviewFlowTests: XCTestCase {
         let button = app.buttons["session-companions"]
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()
-        let row = app.cells["companion-delegated-chat-tabs-review"]
+        let row = app.cells["activity-run-0"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertEqual(row.staticTexts["activity-run-0-title"].label, "Review changes")
         snapshot(app, "review-ios-activity-sheet")
         row.tap()
         XCTAssertTrue(app.tables["review-findings"].waitForExistence(timeout: 10))

@@ -121,7 +121,7 @@ final class SlashCommandFlowTests: XCTestCase {
         let model = row(app, "/model")
         XCTAssertTrue(model.waitForExistence(timeout: 5))
         model.tap()
-        XCTAssertTrue(app.collectionViews.firstMatch.waitForExistence(timeout: 5), "the model chip's menu opens")
+        XCTAssertTrue(app.buttons["model-current"].waitForExistence(timeout: 5), "the model card opens")
         snapshot(app, "slash-model-menu")
         XCTAssertEqual(input.value as? String ?? "", "", "the trigger is consumed")
     }
@@ -148,7 +148,7 @@ final class SlashCommandFlowTests: XCTestCase {
         let edge = app.tables["run-in-sheet"].cells.matching(NSPredicate(format: "label == 'edge' OR label BEGINSWITH 'edge,'")).firstMatch
         XCTAssertTrue(edge.waitForExistence(timeout: 5))
         edge.tap()
-        app.navigationBars.buttons["Close"].tap()
+        app.navigationBars.buttons.matching(NSPredicate(format: "label ==[c] 'close'")).firstMatch.tap()
         XCTAssertTrue(app.tables["run-in-sheet"].waitForNonExistence(timeout: 5))
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.buttons["card-compact"].waitForExistence(timeout: 20), "a Claude command creates the chat and answers with its card")

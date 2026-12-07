@@ -258,7 +258,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     private func readRoster() -> [Item] {
         let roster = handle?.backgroundRoster(nowMs: nowMs())
         let chip = handle?.composer().review
-        let own = roster?.agents.filter { !$0.delegated } ?? []
+        let own = roster?.agents.filter { !$0.delegated || delegated[$0.taskId] == nil } ?? []
         reviewers = Set((roster?.agents ?? []).filter { $0.delegated && $0.review != nil }.map(\.taskId))
         let oldRuns = runs
         let oldShells = shells
@@ -286,9 +286,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         transcripts = Dictionary(subagents.filter { $0.chatId == nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let sideRows = app.sideChats(of: chatId)
         let tabs = app.terminals.tabs(for: chatId)
-        var changed = readRoster()
         let oldDelegated = delegated
         delegated = Dictionary(kids.compactMap { r in r.chatId.map { ($0, r) } }, uniquingKeysWith: { a, _ in a })
+        var changed = readRoster()
         changed += syncAskers().map { .delegated($0) }
         changed += delegated.filter { oldDelegated[$0.key] != $0.value }.map { .delegated($0.key) }
         let oldSides = sides
@@ -312,8 +312,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             s.appendItems([.header(section)] + items, toSection: section)
         }
         add(.needsYou, asking.map(Item.delegated))
-        add(.agents, runOrder.map(Item.run) + shellOrder.map(Item.shell))
-        add(.chats, others.map(Item.delegated))
+        let started = runOrder.filter { runs[$0]?.delegated == true }
+        add(.agents, runOrder.filter { !started.contains($0) }.map(Item.run) + shellOrder.map(Item.shell))
+        add(.chats, others.map(Item.delegated) + started.map(Item.run))
         add(.terminals, tabs.isEmpty ? [.empty(.terminals), .action(.newTerminal)] : tabs.map { .terminal(ObjectIdentifier($0)) })
         add(.sideChats, sideRows.isEmpty ? [.empty(.sideChats), .action(.newSideChat), .action(.fork)] : sideRows.map { .sideChat($0.id) })
         add(.review, review == nil ? [] : [.review])
@@ -332,7 +333,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     private func opens(_ run: AgentRunRow) -> Bool {
-        run.review != nil || transcripts[run.taskId]?.docId != nil
+        run.review != nil || run.delegated || transcripts[run.taskId]?.docId != nil
     }
 
     private func push(_ vc: UIViewController) {
@@ -349,7 +350,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     private func stopRun(_ taskId: String) {
         guard let handle else { return }
-        BackgroundRuns.stop(handle, taskId: taskId, delegated: false, present: { [weak self] in self?.present($0, animated: true) }) { [weak self] in
+        BackgroundRuns.stop(handle, taskId: taskId, delegated: runs[taskId]?.delegated ?? false, present: { [weak self] in self?.present($0, animated: true) }) { [weak self] in
             self?.reload()
         }
     }
@@ -460,6 +461,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             guard let row = runs[id] else { return }
             if row.review != nil, let handle, handle.reviewFindings(taskId: id) != nil {
                 push(ReviewFindingsViewController(handle: handle, taskId: id))
+            } else if row.delegated {
+                openSideChat?(id)
             } else {
                 openTranscript(id)
             }

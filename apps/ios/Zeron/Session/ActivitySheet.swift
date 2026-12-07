@@ -82,6 +82,7 @@ final class RunCell: UICollectionViewListCell {
             stack.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
             glyph.widthAnchor.constraint(equalToConstant: 15),
             icon.widthAnchor.constraint(equalToConstant: 15),
+            line.widthAnchor.constraint(lessThanOrEqualTo: contentView.widthAnchor, multiplier: 0.5),
             chevron.widthAnchor.constraint(equalToConstant: 12),
         ])
         var bg = UIBackgroundConfiguration.listCell()

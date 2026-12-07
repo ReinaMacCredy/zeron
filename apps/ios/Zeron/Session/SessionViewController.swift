@@ -1296,17 +1296,18 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         queuePill.configure(count: c.queue.count)
         queuePill.setOpen(queueWanted, animated: animated)
         let changes = {
-            self.questions.isHidden = !asking
-            self.composer.isHidden = asking
+            let hide = { (v: UIView, hidden: Bool) in if v.isHidden != hidden { v.isHidden = hidden } }
+            hide(self.questions, !asking)
+            hide(self.composer, asking)
             if let q = c.questions { self.questions.configure(q.items) }
-            self.queue.isHidden = !queueWanted
+            hide(self.queue, !queueWanted)
             self.queue.configure(c.queue)
-            self.notice.isHidden = !noticeWanted
-            self.activity.isHidden = summary.isEmpty
-            self.queuePill.isHidden = !queuePillWanted
-            self.pillRow.isHidden = !rowWanted
+            hide(self.notice, !noticeWanted)
+            hide(self.activity, summary.isEmpty)
+            hide(self.queuePill, !queuePillWanted)
+            hide(self.pillRow, !rowWanted)
             self.moveNotice.configure(c.move, canOpen: c.moveChatId != nil)
-            self.moveNotice.isHidden = c.move == nil
+            hide(self.moveNotice, c.move == nil)
             self.bottom.layoutIfNeeded()
             self.view.layoutIfNeeded()
         }
