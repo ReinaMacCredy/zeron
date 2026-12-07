@@ -626,7 +626,12 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     resolved,
                     privacy_suppressed,
                     ..
-                } if pid == id && (!*resolved || id == zeron_proto::LIVE_PLAN_TOOL_ID) => {
+                } if pid == id
+                    && (!*resolved
+                        || id == zeron_proto::LIVE_PLAN_TOOL_ID
+                        // The Claude driver sends a loaded skill's call again with its file, after the call's result.
+                        || (call.skill_path().is_some() && call.skill_name() == c.skill_name())) =>
+                {
                     Some((c, privacy_suppressed))
                 }
                 _ => None,
@@ -1788,6 +1793,40 @@ mod tests {
                 execution_key: Some(k),
                 ..
             } if command == "echo second" && out.contains("OUT_TWO") && k == "exec-key-2"
+        ));
+        let skill = |input: serde_json::Value| AgentEvent::ToolCall {
+            id: "s1".into(),
+            call: ToolCall::Unknown {
+                name: "Skill".into(),
+                input: Some(input),
+            },
+        };
+        fold_event_into_parts(&mut parts, &skill(serde_json::json!({ "skill": "coach" })));
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolResult {
+                id: "s1".into(),
+                is_error: false,
+                output: None,
+                diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
+            },
+        );
+        fold_event_into_parts(
+            &mut parts,
+            &skill(serde_json::json!({ "skill": "coach", "path": "/h/skills/coach/SKILL.md" })),
+        );
+        assert_eq!(
+            parts.len(),
+            3,
+            "a loaded skill's file lands on its call, though its result came first"
+        );
+        assert!(matches!(
+            &parts[2],
+            MessagePart::Tool { call, resolved: true, .. }
+                if call.skill_path() == Some("/h/skills/coach/SKILL.md")
         ));
     }
 
