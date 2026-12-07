@@ -24,8 +24,9 @@ final class InboxFlowTests: XCTestCase {
     }
 
     private func scrollTo(_ element: XCUIElement, in list: XCUIElement) {
-        for _ in 0..<20 where !(element.exists && element.isHittable) {
-            list.swipeUp()
+        for _ in 0..<40 where !(element.exists && element.isHittable) {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)), withVelocity: .default, thenHoldForDuration: 0.1)
         }
         XCTAssertTrue(element.isHittable)
     }
@@ -196,7 +197,7 @@ final class InboxFlowTests: XCTestCase {
         let recent = app.cells["section-recent"]
         for _ in 0..<20 { list.swipeDown() }
         scrollTo(recent, in: list)
-        drag(list, from: recent.frame.midY / list.frame.height, to: 0.25)
+        drag(list, from: (recent.frame.midY - list.frame.minY) / list.frame.height, to: 0.25)
         let updated = rows(under: recent, in: app)
         XCTAssertGreaterThan(updated.count, 3)
         snapshot(app, "sort-last-updated")

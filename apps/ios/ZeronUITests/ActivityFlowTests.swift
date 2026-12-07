@@ -40,6 +40,10 @@ final class ActivityFlowTests: XCTestCase {
             if (step < 5) == down { list.swipeUp(velocity: .slow) } else { list.swipeDown(velocity: .slow) }
         }
         XCTAssertTrue(cell.waitForExistence(timeout: 5), id)
+        if cell.frame.maxY > list.frame.maxY - 130 {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: .default, thenHoldForDuration: 0.1)
+        }
         return cell
     }
 
@@ -136,7 +140,7 @@ final class ActivityFlowTests: XCTestCase {
         let shelf = section(app, "activity.asleep")
         expectation(for: NSPredicate(format: "label == 'Asleep, 2'"), evaluatedWith: shelf)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(app.cells["session-chat-deploy"].exists)
+        row(app, "chat-deploy", down: false)
     }
 
     func testStopWaiting() {
@@ -154,7 +158,8 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         snapshot(app, "activity-stop-waiting")
         stop.tap()
-        XCTAssertTrue(section(app, "activity.working").waitForNonExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "label == 'Working, 1'"), evaluatedWith: section(app, "activity.working"))
+        waitForExpectations(timeout: 10)
         let back = row(app, "chat-ios-keyboard", down: false)
         XCTAssertFalse(back.label.contains("Working"), back.label)
     }
