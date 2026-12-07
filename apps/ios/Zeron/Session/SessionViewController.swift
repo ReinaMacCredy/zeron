@@ -211,9 +211,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         composer.onHeightChange = { [weak self] in self?.view.setNeedsLayout() }
         composer.onActionChange = { [weak self] in self?.render(animated: true) }
+        composer.onModelTap = { [weak self] in
+            guard let self, let card = self.source.modelCardController() else { return }
+            self.composer.showCard(card, from: .model)
+        }
         composer.onContextTap = { [weak self] in
-            guard let self, let sheet = self.source.contextSheet() else { return }
-            self.present(sheet, animated: true)
+            guard let self, let card = self.source.contextCardController() else { return }
+            self.composer.showCard(card, from: .context)
         }
         questions.onSubmit = { [weak self] answers in
             guard let self, let id = self.shown.questions?.requestId else { return }
@@ -322,7 +326,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottomRest = pinAboveKeyboard(bottom)
 
         source.onChange = { [weak self] in self?.render(animated: true) }
-        source.onPresent = { [weak self] vc in self?.present(vc, animated: true) }
+        source.onPresent = { [weak self] vc in
+            guard var top: UIViewController = self else { return }
+            while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+            top.present(vc, animated: true)
+        }
         source.attach(engine)
         render(animated: false)
         pendingToken = app.observeNeedsYou { [weak self] in self?.syncNeedsYou(animated: true) }
@@ -937,7 +945,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func run(_ command: WorkspaceCommand) {
         switch command {
-        case .model: composer.openModelMenu()
+        case .model: composer.openModelCard()
         case .new: router?.presentNewSession(prompt: nil)
         case .resume: router?.showSearch()
         case .settings: router?.showSettings()
@@ -1246,7 +1254,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.prediction = editingQueueId == nil ? c.prediction : nil
         composer.controls = c.controls
         composer.comments = c.comments
-        composer.modelMenu = { [weak self] in self?.source.modelMenu() }
         composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }
         let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : cloudBanner(c.banner)

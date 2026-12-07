@@ -47,6 +47,10 @@ extension ComposerControls.Context {
         self.init(fraction: nil, label: labels.indices.contains(Int(card.position)) ? labels[Int(card.position)] : card.shortLabel)
     }
 
+    static func tone(_ fraction: Double, base: UIColor) -> UIColor {
+        fraction >= 0.9 ? Palette.danger : fraction >= 0.75 ? Palette.warning : base
+    }
+
     static func size(_ tokens: UInt64) -> String {
         guard tokens >= 1_000_000 else { return "\(Int((Double(tokens) / 1000).rounded()))K" }
         return (Double(tokens) / 1_000_000).formatted(.number.precision(.fractionLength(0...1))) + "M"
@@ -69,6 +73,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     var onSend: ((String, [StagedImage], DeliveryMode) -> SendResult)?
     var onStop: (() -> Void)?
+    var onModelTap: (() -> Void)?
     var onContextTap: (() -> Void)?
     var onCommentRemove: ((String) -> Void)?
     var onCommentsClear: (() -> Void)?
@@ -100,8 +105,12 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
     var prediction: String? { didSet { if prediction != oldValue { refreshPlaceholder() } } }
     var controls = ComposerControls() { didSet { if controls != oldValue { syncControls() } } }
-    var modelMenu: (() -> UIMenu?)? { didSet { applyMenus() } }
-    var accessMenu: (() -> UIMenu?)? { didSet { applyMenus() } }
+    var accessMenu: (() -> UIMenu?)? {
+        didSet {
+            accessTag.menu = accessMenu?()
+            accessTag.showsMenuAsPrimaryAction = accessTag.menu != nil
+        }
+    }
     var controlsAlwaysVisible = false { didSet { updateMode(animated: false) } }
     var images: [StagedImage] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var quotes: [String] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
@@ -148,6 +157,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var mentionQuery: (range: NSRange, query: String)?
     private var mentionTask: Task<Void, Never>?
     private var attachCard: AttachCard?
+    private weak var shownCard: ComposerCard?
     private var keyboardFrame: CGRect?
 
     private let font = Fonts.ui(.sans, UIFontMetrics(forTextStyle: .body).scaledValue(for: 16.5))
@@ -362,7 +372,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// The card is for composing: focused, holding photos, or pinned open
     /// (new-session canvas). An unfocused draft rests as the capsule.
     private var wantsCard: Bool {
-        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !quotes.isEmpty || hasComments
+        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !quotes.isEmpty || hasComments || shownCard != nil
     }
 
     private func updateMode(animated: Bool) {
@@ -553,6 +563,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         modelButton.accessibilityIdentifier = "composer-model"
         modelButton.accessibilityHint = "Model, effort and access"
         modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        modelButton.addAction(UIAction { [weak self] _ in self?.onModelTap?() }, for: .touchUpInside)
 
         contextGauge.accessibilityIdentifier = "composer-context"
         contextGauge.addAction(UIAction { [weak self] _ in self?.onContextTap?() }, for: .touchUpInside)
@@ -613,16 +624,33 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
     }
 
-    private func applyMenus() {
-        for (button, provider) in [(modelButton, modelMenu), (accessTag, accessMenu)] {
-            button.menu = provider?()
-            button.showsMenuAsPrimaryAction = button.menu != nil
-        }
+    func openModelCard() {
+        guard isCard, !modelButton.isHidden else { return }
+        onModelTap?()
     }
 
-    func openModelMenu() {
-        guard modelButton.showsMenuAsPrimaryAction else { return }
-        modelButton.performPrimaryAction()
+    enum CardAnchor {
+        case model
+        case context
+    }
+
+    func showCard(_ card: ComposerCard, from anchor: CardAnchor) {
+        guard shownCard == nil else { return }
+        let refocus = textView.isFirstResponder
+        shownCard = card
+        if refocus { card.returnFocus = { [weak self] in self?.textView.becomeFirstResponder() } }
+        card.onClose = { [weak self] in
+            guard let self else { return }
+            self.shownCard = nil
+            self.updateMode(animated: true)
+            guard refocus else { return }
+            DispatchQueue.main.async {
+                guard !self.closed, self.window != nil, !self.textView.isFirstResponder,
+                      self.findViewController()?.presentedViewController == nil else { return }
+                self.textView.becomeFirstResponder()
+            }
+        }
+        card.present(from: anchor == .model ? modelButton : contextGauge, width: min(bounds.width + 8, 440))
     }
 
     func beginFileMention() {
@@ -1159,7 +1187,7 @@ final class ContextGauge: UIControl {
 
     func show(_ context: ComposerControls.Context) {
         let f = context.fraction ?? 0
-        let ink = f >= 0.9 ? Palette.danger : f >= 0.75 ? Palette.warning : Palette.secondary
+        let ink = ComposerControls.Context.tone(f, base: Palette.secondary)
         label.text = context.label
         label.textColor = ink
         ring.fraction = min(1, max(0, f))

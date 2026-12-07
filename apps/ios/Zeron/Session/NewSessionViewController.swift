@@ -58,7 +58,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private let heroStack = UIStackView()
     private let runInPill = RunInPill()
     private weak var runIn: RunInSheet?
-    private weak var contextSheet: ContextSheetViewController?
+    private weak var shownContextCard: ContextCardViewController?
+    private weak var shownModel: ModelCardViewController?
     private var refs: (key: String, names: [String])?
     private var refsLoading: String?
     private var draft: NewSessionDraft
@@ -169,6 +170,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
         composer.translatesAutoresizingMaskIntoConstraints = false
         composer.controlsAlwaysVisible = true
+        composer.onModelTap = { [weak self] in self?.openModel() }
         composer.onContextTap = { [weak self] in self?.openContext() }
         composer.mentionSearch = { [weak self] q in
             guard let self, let p = self.project else { return [] }
@@ -188,7 +190,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         composer.onWorkspaceCommand = { [weak self] command in
             guard let self else { return }
             switch command {
-            case .model: self.composer.openModelMenu()
+            case .model: self.composer.openModelCard()
             case .resume: self.router?.showSearch()
             case .settings: self.router?.showSettings()
             case .new, .diff, .files, .terminal, .rename, .stop: break
@@ -408,22 +410,21 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     private func refreshControls() {
-        let model = draftModel
         var controls = ComposerControls(harness: draft.harness)
-        controls.model = model?.label ?? draft.model.map { modelLabel(harness: draft.harness, model: $0) } ?? fallbackModels(harness: draft.harness).first?.label ?? HarnessNames.label(draft.harness)
-        if let efforts = model?.efforts, !efforts.isEmpty {
-            controls.effort = reasoningLabel(level: draft.effort ?? efforts[efforts.count / 2])
+        controls.model = draftModelLabel
+        if let effort = draftEffort {
+            controls.effort = draftFast == true ? "\(reasoningLabel(level: effort)) · Fast" : reasoningLabel(level: effort)
         }
         controls.context = draftContextCard.map(ComposerControls.Context.init(card:))
         controls.access = CoreSessionSource.accessTag(draftAccess.current, plan: draftAccess.plan)
         composer.placeholder = "Describe the task"
         composer.controls = controls
-        composer.modelMenu = { [weak self] in self?.modelMenu() }
         composer.accessMenu = { [weak self] in self?.accessMenu() }
         mark.image = BrandMarks.image(for: draft.harness, side: 34)
         loadRefs()
         syncPlace()
-        contextSheet?.reload()
+        shownContextCard?.reload()
+        shownModel?.reload()
         loadProfiles()
     }
 
@@ -443,8 +444,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func openContext() {
         guard draftContextCard != nil else { return }
-        let sheet = ContextSheetViewController(
-            content: { [weak self] in .init(card: self?.draftContextCard) },
+        let card = ContextCardViewController(
+            state: { [weak self] in .init(usage: "New session", card: self?.draftContextCard) },
             toggleLong: { [weak self] in
                 guard let self, let info = self.draftModel?.info else { return }
                 self.draft.adopt(toggleLongContext(model: info, config: self.draft.config))
@@ -456,8 +457,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self.refreshControls()
             }
         )
-        contextSheet = sheet
-        present(sheet.wrapped, animated: true)
+        shownContextCard = card
+        composer.showCard(card, from: .context)
     }
 
     private var runInPlace: (icon: UIImage?, text: String) {
@@ -524,31 +525,6 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             self.profiles = rows
             self.refreshControls()
         }
-    }
-
-    private func profileSection() -> UIMenu? {
-        guard !profiles.isEmpty else { return nil }
-        let labels = profileMenuLabels()
-        var items: [UIMenuElement] = profiles.map { p in
-            let image = UIImage(systemName: "person.crop.circle")
-            guard p.active, let drift = p.drift else {
-                return UIAction(title: p.name, subtitle: p.line, image: image, state: p.active ? .on : .off) { [weak self] _ in
-                    self?.applyProfile(p.id)
-                }
-            }
-            var actions = [UIAction(title: labels.revert, image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.applyProfile(p.id) }]
-            if p.savable {
-                actions.append(UIAction(title: labels.save, image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in self?.saveProfile(p.id) })
-            }
-            return UIMenu(title: "\(p.name) · \(labels.edited)", subtitle: drift, image: image, children: actions)
-        }
-        let none = !profiles.contains(where: \.active)
-        items.append(UIAction(title: labels.none, subtitle: labels.noneNote, image: UIImage(systemName: "person.crop.circle.badge.xmark"), state: none ? .on : .off) { [weak self] _ in
-            guard let self, !none, let config = try? detachDraftProfile(config: self.draft.config) else { return }
-            self.draft.adopt(config)
-            self.refreshControls()
-        })
-        return UIMenu(title: labels.title, options: .displayInline, children: items)
     }
 
     private func applyProfile(_ id: String) {
@@ -743,29 +719,66 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             : models.first { $0.harness == draft.harness && $0.id == draft.model }
     }
 
-    private func modelMenu() -> UIMenu {
+    private var draftModelLabel: String {
+        draftModel?.label ?? draft.model.map { modelLabel(harness: draft.harness, model: $0) } ?? fallbackModels(harness: draft.harness).first?.label ?? HarnessNames.label(draft.harness)
+    }
+
+    private var draftEffort: String? {
+        guard let efforts = draftModel?.efforts, !efforts.isEmpty else { return nil }
+        return draft.effort ?? efforts[efforts.count / 2]
+    }
+
+    private var draftFast: Bool? {
+        draftModel.flatMap { speedToggle(model: $0.info, config: draft.config) }
+    }
+
+    private func openModel() {
+        let card = ModelCardViewController(
+            state: { [weak self] in self?.modelCardState ?? .init() },
+            setEffort: { [weak self] level in
+                self?.draft.effort = level
+                self?.refreshControls()
+            },
+            toggleFast: { [weak self] in
+                guard let self, let info = self.draftModel?.info else { return }
+                self.draft.adopt(toggleSpeed(model: info, config: self.draft.config))
+                self.refreshControls()
+            },
+            accessMenu: { [weak self] in self?.accessMenu() },
+            groups: { [weak self] in self?.modelGroups() ?? [] }
+        )
+        shownModel = card
+        composer.showCard(card, from: .model)
+    }
+
+    private var modelCardState: ModelCardViewController.State {
+        let access = draftAccess
+        return .init(harness: draft.harness, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan))
+    }
+
+    private func modelGroups() -> [ModelCardViewController.Group] {
+        var groups: [ModelCardViewController.Group] = []
+        if !profiles.isEmpty {
+            groups.append(ModelCardViewController.profiles(profiles, apply: { [weak self] id in self?.applyProfile(id) }, save: { [weak self] id in self?.saveProfile(id) }, detach: { [weak self] in
+                guard let self, let config = try? detachDraftProfile(config: self.draft.config) else { return }
+                self.draft.adopt(config)
+                self.refreshControls()
+            }))
+        }
+        let current = draftModel
         let byHarness = Dictionary(grouping: models, by: \.harness)
-        let settings = UIMenu(options: .displayInline, children: [effortMenu(), accessMenu()].compactMap { $0 })
-        return UIMenu(children: [profileSection()].compactMap { $0 } + byHarness.keys.sorted().map { h in
-            UIMenu(title: byHarness[h]!.first!.harnessLabel, options: .displayInline, children: byHarness[h]!.map { m in
-                UIAction(title: m.label, image: BrandMarks.image(for: h, side: 16), state: m.harness == draft.harness && m.id == draft.model ? .on : .off) { [weak self] _ in
+        for h in byHarness.keys.sorted() {
+            guard let list = byHarness[h], let first = list.first else { continue }
+            groups.append(.init(title: first.harnessLabel, rows: list.map { m in
+                .init(id: m.id, agent: h, title: m.label, detail: m.detail, current: m == current, action: .pick { [weak self] in
                     self?.draft.harness = m.harness
                     self?.draft.model = m.id
                     self?.draft.effort = nil
                     self?.refreshControls()
-                }
-            })
-        } + [settings])
-    }
-
-    private func effortMenu() -> UIMenu? {
-        guard let efforts = draftModel?.efforts, !efforts.isEmpty else { return nil }
-        return UIMenu(title: "Reasoning effort", subtitle: reasoningLabel(level: draft.effort ?? efforts[efforts.count / 2]), image: UIImage(systemName: "gauge.with.dots.needle.67percent"), children: efforts.map { e in
-            UIAction(title: reasoningLabel(level: e), state: e == draft.effort ? .on : .off) { [weak self] _ in
-                self?.draft.effort = e
-                self?.refreshControls()
-            }
-        })
+                })
+            }))
+        }
+        return groups
     }
 
     private func showCreateFailed() {

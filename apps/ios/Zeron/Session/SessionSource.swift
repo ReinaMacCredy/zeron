@@ -140,11 +140,11 @@ protocol SessionSource: AnyObject {
     func retryDelivery()
     func beginEdit(_ id: String) async -> String?
     func finishEdit(text: String?) async
-    func modelMenu() -> UIMenu?
+    func modelCardController() -> ComposerCard?
     func accessMenu() -> UIMenu?
     /// Where this chat's provider signs in (an error card's "Log in").
     func signInTarget() -> AgentAccountsViewController.Target?
-    func contextSheet() -> UIViewController?
+    func contextCardController() -> ComposerCard?
     func pullRequestMenu() -> UIMenuElement?
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
@@ -195,7 +195,7 @@ extension SessionSource {
     func exportMarkdown() -> ChatExport? { nil }
     func clearQueueError() {}
     func accessMenu() -> UIMenu? { nil }
-    func contextSheet() -> UIViewController? { nil }
+    func contextCardController() -> ComposerCard? { nil }
     func pullRequestMenu() -> UIMenuElement? { nil }
     @MainActor
     func invocationCatalog(skill: Bool) async -> InvocationCatalog? { nil }
@@ -226,6 +226,7 @@ final class FixtureSessionSource: SessionSource {
     private var entries: [DebugEntry] = []
     private var timer: Timer?
     private let fixture = layoutFixtureMarkdown()
+    private weak var shownModel: ModelCardViewController?
 
     init(title: String, subtitle: String) {
         chrome.title = title
@@ -253,6 +254,7 @@ final class FixtureSessionSource: SessionSource {
         let old = chrome
         change(&chrome)
         if chrome != old { onChange?() }
+        shownModel?.reload()
     }
 
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
@@ -337,19 +339,24 @@ final class FixtureSessionSource: SessionSource {
     func retryDelivery() {}
     func beginEdit(_ id: String) async -> String? { chrome.queue.first { $0.id == id }?.text }
     func finishEdit(text: String?) async {}
-    func modelMenu() -> UIMenu? {
-        UIMenu(children: [
-            UIMenu(title: "Model", options: .displayInline, children: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
-                UIAction(title: m, state: chrome.controls.model == m ? .on : .off) { [weak self] _ in
-                    self?.update { $0.controls.model = m }
-                }
-            }),
-            UIMenu(title: "Reasoning effort", children: ["Low", "Medium", "High", "Max"].map { e in
-                UIAction(title: e, state: chrome.controls.effort == e ? .on : .off) { [weak self] _ in
-                    self?.update { $0.controls.effort = e }
-                }
-            }),
-        ])
+    func modelCardController() -> ComposerCard? {
+        let efforts = ["low", "medium", "high", "max"]
+        let card = ModelCardViewController(
+            state: { [weak self] in
+                let c = self?.chrome.controls ?? ComposerControls()
+                return .init(harness: c.harness, model: c.model, efforts: efforts, effort: efforts.first { reasoningLabel(level: $0) == c.effort })
+            },
+            setEffort: { [weak self] e in self?.update { $0.controls.effort = reasoningLabel(level: e) } },
+            toggleFast: {},
+            accessMenu: { nil },
+            groups: { [weak self] in
+                [.init(title: "Model", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
+                    .init(id: m, agent: "claude-code", title: m, current: self?.chrome.controls.model == m, action: .pick { [weak self] in self?.update { $0.controls.model = m } })
+                })]
+            }
+        )
+        shownModel = card
+        return card
     }
     func loadImage(_ reference: String, into view: UIImageView) {}
     func image(_ reference: String) async -> UIImage? { nil }

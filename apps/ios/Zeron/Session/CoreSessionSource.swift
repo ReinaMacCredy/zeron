@@ -16,13 +16,15 @@ final class CoreSessionSource: SessionSource {
     /// What a chat with no model of its own runs: its host's default (the
     /// catalog's first model), by "device|harness". Seeded from the built-in
     /// list so the chip never shows a bare provider name, then the host's.
-    private var defaultModels: [String: ModelPickerRow] = [:]
+    private var defaultModels: [String: ModelInfo] = [:]
     private var defaultModelsLoading: Set<String> = []
     private weak var engine: TranscriptView?
     private var models: [ModelInfo] = []
     private var modelsKey = ""
     private let invocationCatalogs = InvocationCatalogs()
     private weak var shownContext: ContextSheetViewController?
+    private weak var shownContextCard: ContextCardViewController?
+    private weak var shownModel: ModelCardViewController?
     private let reviewSheets = NSHashTable<AnyObject>.weakObjects()
 
     init(app: AppModel, client: CoreClient, handle: SessionHandle, chatId: String) {
@@ -163,6 +165,8 @@ final class CoreSessionSource: SessionSource {
             onChange?()
         }
         shownContext?.reload()
+        shownContextCard?.reload()
+        shownModel?.reload()
         for case let sheet as ReviewReloading in reviewSheets.allObjects { sheet.reload() }
     }
 
@@ -192,7 +196,39 @@ final class CoreSessionSource: SessionSource {
         return .init(card: contextCard(model: model, config: config, tokens: handle.composer().contextUsage?.tokens), stats: stats, compact: compact)
     }
 
-    func contextSheet() -> UIViewController? {
+    func contextCardController() -> ComposerCard? {
+        let card = ContextCardViewController(
+            state: { [weak self] in self?.contextCardState() ?? .init() },
+            toggleLong: { [weak self] in
+                guard let self, let model = self.currentModel else { return }
+                self.setConfig { $0 = toggleLongContext(model: model, config: $0) }
+            },
+            pick: { [weak self] position in
+                guard let self, let model = self.currentModel else { return }
+                self.setConfig { $0 = pickContext(model: model, config: $0, position: position) }
+            },
+            compact: { [weak self] in self?.compact(focus: nil) },
+            stats: { [weak self] in self?.contextSheet() }
+        )
+        shownContextCard = card
+        return card
+    }
+
+    private func contextCardState() -> ContextCardViewController.State {
+        let c = handle.composer()
+        var state = ContextCardViewController.State(compact: .init(blocked: c.compactBlocked, running: c.compacting))
+        if let usage = c.contextUsage, let window = usage.window, window > 0, let tokens = usage.tokens {
+            let fraction = Double(tokens) / Double(window)
+            state.fraction = fraction
+            state.usage = "\(ComposerControls.Context.size(tokens)) / \(ComposerControls.Context.size(window)) · \(Int((fraction * 100).rounded()))%"
+        }
+        if let model = currentModel, let config = client.sessionConfig(chatId: chatId) {
+            state.card = contextCard(model: model, config: config, tokens: c.contextUsage?.tokens)
+        }
+        return state
+    }
+
+    private func contextSheet() -> UIViewController? {
         let sheet = ContextSheetViewController(
             content: { [weak self] in self?.contextContent() ?? .init() },
             toggleLong: { [weak self] in
@@ -327,40 +363,34 @@ final class CoreSessionSource: SessionSource {
         try? handle.retryDelivery()
     }
 
-    func modelMenu() -> UIMenu? {
-        guard let row = app?.row(chatId) else { return nil }
-        let harness = row.harness ?? "claude-code"
-        var settings: [UIMenuElement] = []
-        if let r = row.reasoning, !r.isEmpty {
-            settings.append(UIMenu(title: "Effort", subtitle: reasoningLabel(level: r), image: UIImage(systemName: "gauge.with.dots.needle.67percent"), children: [UIDeferredMenuElement { [weak self] done in
-                guard let self else { return done([]) }
-                Task { @MainActor in
-                    let models = (try? await self.client.listModels(deviceId: self.hostDevice, harness: harness)) ?? fallbackModels(harness: harness)
-                    let model = models.first { $0.id == row.model } ?? models.first
-                    var items: [UIMenuElement] = (model?.reasoningLevels ?? []).map { l in
-                        UIAction(title: reasoningLabel(level: l), state: l == row.reasoning ? .on : .off) { [weak self] _ in
-                            self?.setConfig { $0.reasoning = l }
-                        }
-                    }
-                    if let model, let config = self.client.sessionConfig(chatId: self.chatId), let fast = speedToggle(model: model, config: config) {
-                        items.append(UIMenu(options: .displayInline, children: [
-                            UIAction(title: "Fast", image: UIImage(systemName: fast ? "bolt.fill" : "bolt"), state: fast ? .on : .off) { [weak self] _ in
-                                self?.setConfig { $0 = toggleSpeed(model: model, config: $0) }
-                            },
-                        ]))
-                    }
-                    done(items)
-                }
-            }]))
-        }
-        if let access = accessMenu() { settings.append(access) }
-        return UIMenu(children: [
-            UIDeferredMenuElement.uncached { [weak self] done in
-                guard let self else { return done([]) }
-                Task { @MainActor in done(await self.modelSections(row: row, harness: harness)) }
+    func modelCardController() -> ComposerCard? {
+        guard app?.row(chatId) != nil else { return nil }
+        let card = ModelCardViewController(
+            state: { [weak self] in self?.modelCardState() ?? .init() },
+            setEffort: { [weak self] level in self?.setConfig { $0.reasoning = level } },
+            toggleFast: { [weak self] in
+                guard let self, let model = self.currentModel else { return }
+                self.setConfig { $0 = toggleSpeed(model: model, config: $0) }
             },
-            UIMenu(options: .displayInline, children: settings),
-        ])
+            accessMenu: { [weak self] in self?.accessMenu() },
+            groups: { [weak self] in await self?.modelGroups() ?? [] }
+        )
+        shownModel = card
+        return card
+    }
+
+    private func modelCardState() -> ModelCardViewController.State {
+        let row = app?.row(chatId)
+        let config = client.sessionConfig(chatId: chatId)
+        let capabilities = handle.composer().host.capabilities
+        let model = currentModel
+        var state = ModelCardViewController.State(harness: row?.harness ?? "claude-code", model: chrome.controls.model)
+        state.efforts = model?.reasoningLevels ?? []
+        if !state.efforts.isEmpty { state.effort = config?.reasoning ?? row?.reasoning ?? model?.defaultReasoning }
+        state.fast = model.flatMap { m in config.flatMap { speedToggle(model: m, config: $0) } }
+        let plan = capabilities.supportsPlan == true ? config?.plan ?? false : nil
+        state.access = Self.accessRow(resolveAccess(wanted: config?.access ?? .fullAccess, offered: capabilities.accessModes), plan: plan)
+        return state
     }
 
     func accessMenu() -> UIMenu? {
@@ -402,19 +432,18 @@ final class CoreSessionSource: SessionSource {
         return .device(id: hostDevice, name: app.deviceName(hostDevice), harness: harness, label: row.harnessLabel ?? HarnessNames.label(harness))
     }
 
-    private func defaultModel(for row: SessionRow) -> ModelPickerRow? {
+    private func defaultModel(for row: SessionRow) -> ModelInfo? {
         let harness = row.harness ?? "claude-code"
         let key = "\(hostDevice)|\(harness)"
         if defaultModels[key] == nil, let first = fallbackModels(harness: harness).first {
-            defaultModels[key] = ModelPickerRow(id: first.id, label: first.label, detail: first.description)
+            defaultModels[key] = first
         }
         if !hostDevice.isEmpty, defaultModelsLoading.insert(key).inserted {
             let device = hostDevice
             Task { @MainActor [weak self] in
                 guard let self, let first = await self.client.listModels(deviceId: device, harness: harness).first else { return }
-                let row = ModelPickerRow(id: first.id, label: first.label, detail: first.description)
-                guard self.defaultModels[key] != row else { return }
-                self.defaultModels[key] = row
+                guard self.defaultModels[key] != first else { return }
+                self.defaultModels[key] = first
                 self.refresh()
             }
         }
@@ -426,6 +455,11 @@ final class CoreSessionSource: SessionSource {
         guard full || plan == true else { return nil }
         let label = accessModes(offered: nil).first(where: { $0.mode == mode })?.label ?? "Full access"
         return ComposerControls.Access(title: full ? (plan == true ? "\(label) · Plan" : label) : "Plan", warning: full)
+    }
+
+    static func accessRow(_ mode: AccessMode, plan: Bool?) -> ModelCardViewController.Access {
+        let label = accessModes(offered: nil).first { $0.mode == mode }?.label ?? "Access"
+        return .init(title: plan == true ? "\(label) · Plan" : label, symbol: accessSymbol(mode), warning: mode == .fullAccess)
     }
 
     static func accessMenu(current: AccessMode, offered: [AccessMode]?, plan: Bool?, onPlan: @escaping (Bool) -> Void, onPick: @escaping (AccessMode) -> Void) -> UIMenu {
@@ -468,7 +502,9 @@ final class CoreSessionSource: SessionSource {
     }
 
     @MainActor
-    private func modelSections(row: SessionRow, harness: String) async -> [UIMenuElement] {
+    private func modelGroups() async -> [ModelCardViewController.Group] {
+        guard let row = app?.row(chatId) else { return [] }
+        let harness = row.harness ?? "claude-code"
         let device = hostDevice
         async let profileRows = client.profileRows(chatId: chatId)
         async let instances = client.listProviderInstances(deviceId: device)
@@ -496,56 +532,40 @@ final class CoreSessionSource: SessionSource {
             return out
         }
         let profiles = await profileRows
-        var sections: [UIMenuElement] = []
-        if !profiles.isEmpty { sections.append(profileSection(profiles)) }
+        var groups: [ModelCardViewController.Group] = []
+        if !profiles.isEmpty {
+            groups.append(ModelCardViewController.profiles(profiles, apply: { [weak self] id in self?.applyProfile(id) }, save: { [weak self] id in self?.saveProfile(id) }, detach: { [weak self] in
+                guard let self else { return }
+                self.reportFailure { try self.client.detachAgentProfile(chatId: self.chatId) }
+            }))
+        }
         let labels = profileMenuLabels()
         for (i, provider) in providers.enumerated() {
             guard let catalog = catalogs[i] else { continue }
-            let children: [UIMenuElement]
+            let rows: [ModelCardViewController.Row]
             if let error = catalog.error, let id = provider.instanceId {
-                children = [
-                    UIAction(title: provider.label, subtitle: error, image: UIImage(systemName: "exclamationmark.triangle"), attributes: .disabled) { _ in },
-                    UIAction(title: labels.retry, image: UIImage(systemName: "arrow.clockwise")) { [weak self] _ in self?.retryInstance(provider.label, harness: provider.harness, id: id) },
+                rows = [
+                    .init(id: "instance-\(id)", title: provider.label, detail: error, image: UIImage(systemName: "exclamationmark.triangle"), action: .none),
+                    .init(id: "retry-\(id)", title: labels.retry, image: UIImage(systemName: "arrow.clockwise"), action: .retry { [weak self] in
+                        await self?.retryInstance(provider.label, harness: provider.harness, id: id)
+                    }),
                 ]
             } else if i == 0 {
-                children = catalog.models.map { m in
-                    UIAction(title: m.label, subtitle: m.description, state: m.id == row.model ? .on : .off) { [weak self] _ in
+                rows = catalog.models.map { m in
+                    .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, current: m.id == row.model, action: .pick { [weak self] in
                         self?.pickModel(m, among: catalog.models)
-                    }
+                    })
                 }
             } else {
-                children = catalog.models.map { m in
-                    UIAction(title: m.label, subtitle: m.description) { [weak self] _ in
+                rows = catalog.models.map { m in
+                    .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, action: .pick { [weak self] in
                         self?.pickProvider(provider, model: m, from: current, row: row)
-                    }
+                    })
                 }
             }
-            sections.append(UIMenu(title: provider.label, options: .displayInline, children: children))
+            groups.append(.init(title: provider.label, rows: rows))
         }
-        return sections
-    }
-
-    private func profileSection(_ rows: [ProfileRow]) -> UIMenu {
-        let labels = profileMenuLabels()
-        var items: [UIMenuElement] = rows.map { p in
-            let image = UIImage(systemName: "person.crop.circle")
-            guard p.active, let drift = p.drift else {
-                return UIAction(title: p.name, subtitle: p.line, image: image, state: p.active ? .on : .off) { [weak self] _ in
-                    self?.applyProfile(p.id)
-                }
-            }
-            var actions = [UIAction(title: labels.revert, image: UIImage(systemName: "arrow.uturn.backward")) { [weak self] _ in self?.applyProfile(p.id) }]
-            if p.savable {
-                actions.append(UIAction(title: labels.save, image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in self?.saveProfile(p.id) })
-            }
-            return UIMenu(title: "\(p.name) · \(labels.edited)", subtitle: drift, image: image, children: actions)
-        }
-        let none = !rows.contains(where: \.active)
-        items.append(UIAction(title: labels.none, subtitle: labels.noneNote, image: UIImage(systemName: "person.crop.circle.badge.xmark"), state: none ? .on : .off) { [weak self] _ in
-            guard let self, !none else { return }
-            self.reportFailure { try self.client.detachAgentProfile(chatId: self.chatId) }
-        })
-        return UIMenu(title: labels.title, options: .displayInline, children: items)
+        return groups
     }
 
     private func applyProfile(_ id: String) {
@@ -576,13 +596,10 @@ final class CoreSessionSource: SessionSource {
         }
     }
 
-    private func retryInstance(_ label: String, harness: String, id: String) {
-        let device = hostDevice
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let catalog = await self.client.listInstanceModels(deviceId: device, harness: harness, instanceId: id, force: true)
-            if let error = catalog.error { self.alert("\(label): \(error)") }
-        }
+    @MainActor
+    private func retryInstance(_ label: String, harness: String, id: String) async {
+        let catalog = await client.listInstanceModels(deviceId: hostDevice, harness: harness, instanceId: id, force: true)
+        if let error = catalog.error { alert("\(label): \(error)") }
     }
 
     private func pickProvider(_ provider: Provider, model: ModelInfo, from current: Provider, row: SessionRow) {

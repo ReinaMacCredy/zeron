@@ -432,22 +432,18 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         let control = app.buttons["composer-model"]
         XCTAssertTrue(control.waitForExistence(timeout: 5))
-        let levels = NSPredicate(format: "label IN %@", ["Low", "Medium", "High", "Max"])
-        func openEffort() {
-            control.tap()
-            let effort = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Effort'")).firstMatch
-            XCTAssertTrue(effort.waitForExistence(timeout: 5))
-            effort.tap()
-        }
-        openEffort()
-        let item = app.collectionViews.buttons.matching(levels).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "effort levels load")
-        snapshot(app, "effort-menu")
-        item.tap()
+        let effort = app.descendants(matching: .any)["model-effort"]
+        control.tap()
+        XCTAssertTrue(effort.waitForExistence(timeout: 5), "the model card shows the effort slider")
+        snapshot(app, "model-card")
+        effort.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        XCTAssertTrue(["Low", "Medium", "High", "Max"].contains(effort.value as? String ?? ""), "a stop sets an effort, got \(String(describing: effort.value))")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5), "a tap outside closes the card")
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
-        openEffort()
-        XCTAssertTrue(app.collectionViews.buttons.matching(levels).firstMatch.waitForExistence(timeout: 5))
+        control.tap()
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -469,8 +465,11 @@ final class SessionFlowTests: XCTestCase {
         let control = app.buttons["composer-model"]
         XCTAssertTrue(control.waitForExistence(timeout: 5))
         control.tap()
-        app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reasoning effort'")).firstMatch.tap()
-        app.buttons["Low"].firstMatch.tap()
+        let effort = app.descendants(matching: .any)["model-effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
         XCTAssertTrue(control.label.contains("Low"))
         app.buttons["drawer-button"].firstMatch.tap()
         app.buttons["drawer-nav-bots"].tap()
@@ -497,13 +496,13 @@ final class SessionFlowTests: XCTestCase {
         let control = app.buttons["composer-model"]
         XCTAssertTrue(control.waitForExistence(timeout: 10))
         control.tap()
-        let effort = app.collectionViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Reasoning effort'")).firstMatch
+        let effort = app.descendants(matching: .any)["model-effort"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
-        effort.tap()
-        let item = app.collectionViews.buttons.matching(NSPredicate(format: "label IN %@", ["Low", "Medium", "High", "Max"])).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout: 5))
-        item.tap()
-        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        effort.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        let picked = effort.value as? String ?? "-"
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(control.label.contains(picked), "the control shows the picked effort, got \(control.label)")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -638,7 +637,6 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "photos-denied-picker")
     }
 
-    /// Regression: the model chip's menu completed off the main thread.
     func testModelPickerInSession() {
         let app = launch(["-route", "chat:chat-deploy"])
         let input = app.textViews["composer-input"]
@@ -647,9 +645,15 @@ final class SessionFlowTests: XCTestCase {
         let control = app.buttons["composer-model"]
         XCTAssertTrue(control.waitForExistence(timeout: 5))
         control.tap()
-        let item = app.collectionViews.buttons.matching(NSPredicate(format: "NOT (label BEGINSWITH 'Effort' OR label BEGINSWITH 'Access')")).firstMatch
+        let current = app.buttons["model-current"]
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        current.tap()
+        XCTAssertTrue(app.searchFields["models-search"].waitForExistence(timeout: 5), "the card turns to its Models page")
+        let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'model-row-' AND NOT identifier BEGINSWITH 'model-row-profile-'")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "models load")
+        snapshot(app, "model-card-models")
         item.tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5), "a pick returns to the first page")
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }
