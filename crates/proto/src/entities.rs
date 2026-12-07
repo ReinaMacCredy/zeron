@@ -1967,6 +1967,8 @@ pub struct ClaudeMemoryRequest {
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1994,6 +1996,8 @@ pub struct ClaudeMemoryListing {
     pub count: usize,
     #[serde(default)]
     pub notes: Vec<ClaudeMemoryNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

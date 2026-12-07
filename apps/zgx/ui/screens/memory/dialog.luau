@@ -3,7 +3,7 @@ local Dialog = require("@ds/dialog")
 local Button = require("@ds/button")
 local IconButton = require("@ds/icon_button").IconButton
 local TextArea = require("@ds/text_area")
-local Tooltip = require("@ds/tooltip")
+local SearchField = require("@ds/search_field")
 local banner = require("@ds/banner")
 local control = require("@ds/control")
 local motion = require("@ds/motion")
@@ -18,6 +18,7 @@ local ROW_H = 28
 local SWAP_MS = 140
 local COLLAPSE_MS = 160
 local FADE_MS = 140
+local SEARCH_MS = 150
 local WIDTH = ui.raw(664, "the mockup's Memory dialog width")
 local INSET = ui.raw(18, "the mockup's dialog inset")
 local RADIUS = ui.raw(10, "the mockup's note box corner")
@@ -36,7 +37,7 @@ local function list_row(id: () -> string, n: store.Note): Node
 	local room = ui.use_state(1)
 	local fade = ui.use_state(1)
 	local key = `{id()}|{n.name}`
-	collapsers[key] = function(done: () -> ())
+	local function collapse(done: () -> ())
 		local a: any = anime
 		if not motion.reduced_now() then
 			a.animate(room, { value = 0, duration = COLLAPSE_MS, ease = "out(3)" })
@@ -49,6 +50,12 @@ local function list_row(id: () -> string, n: store.Note): Node
 			done()
 		end)
 	end
+	collapsers[key] = collapse
+	ui.on_cleanup(function()
+		if collapsers[key] == collapse then
+			collapsers[key] = nil
+		end
+	end)
 	local function on(): boolean
 		local c = store.of(id())
 		return c ~= nil and c.sel == n.name
@@ -60,7 +67,6 @@ local function list_row(id: () -> string, n: store.Note): Node
 		selected = on,
 		focusable = true,
 		cursor = "pointer",
-		tooltip = Tooltip { n.title },
 		w_full = true,
 		shrink = 0,
 		h = function(): number
@@ -419,35 +425,81 @@ local function empty(): Node
 	}
 end
 
-local function columns(id_now: () -> string): Node
+local function columns(id_now: () -> string, query: State<string>): Node
 	local notes = ui.computed(function(): { store.Note }
-		local c = store.of(id_now())
-		return if c then c.notes else {}
+		return store.matches(id_now(), query:get())
+	end)
+	ui.effect(function()
+		local shown = notes:get()
+		local id = id_now()
+		local c = store.of(id)
+		if query:get() == "" or #shown == 0 or not c or c.edit or c.confirm then
+			return
+		end
+		for _, n in shown do
+			if n.name == c.sel then
+				return
+			end
+		end
+		store.select(id, shown[1].name)
 	end)
 	return ui.row {
 		id = "memory-columns",
 		w_full = true,
 		h = BODY_H,
 		gap = ui.raw(14, "the mockup's column gap"),
-		ui.scroll {
-			id = "memory-list",
+		ui.column {
+			id = "memory-side",
 			w = LIST_W,
 			shrink = 0,
 			h_full = true,
 			pr = BOX_PAD,
+			gap = "$space.2",
 			border_sides = { 0, 1, 0, 0 },
 			border_color = "$border.subtle",
-			ui.column {
+			SearchField {
+				value = query,
+				placeholder = locale.t("memory.search"),
+				name = locale.t("memory.search"),
+				size = "sm",
 				w_full = true,
-				ui.text { locale.t("memory.caption"), px = "$space.2", pb = ui.raw(6, "the mockup's caption gap"), text_size = "$font.size.sm", color = "$text.secondary" },
-				ui.each(notes, function(n: store.Note): Node
-					return list_row(id_now, n)
-				end, {
-					key = function(n: store.Note): string
-						return `{n.name}|{n.hash or ""}|{n.title}`
-					end,
+				results = function(): number
+					return #notes:get()
+				end,
+			},
+			ui.scroll {
+				id = "memory-list",
+				w_full = true,
+				grow = 1,
+				min_h = 0,
+				ui.column {
 					w_full = true,
-				}),
+					ui.text { locale.t("memory.caption"), px = "$space.2", pb = ui.raw(6, "the mockup's caption gap"), text_size = "$font.size.sm", color = "$text.secondary" },
+					ui.each(notes, function(n: store.Note): Node
+						return list_row(id_now, n)
+					end, {
+						key = function(n: store.Note): string
+							return `{n.name}|{n.hash or ""}|{n.title}`
+						end,
+						w_full = true,
+					}),
+					ui.show(function(): boolean
+						return #notes:get() == 0
+					end, function(): Node
+						return ui.text {
+							function(): string
+								return locale.s("memory.no_match", { query = query:get() })
+							end,
+							id = "memory-no-match",
+							literal = true,
+							wrap = true,
+							px = "$space.2",
+							pt = "$space.2",
+							text_size = "$font.size.sm",
+							color = "$text.secondary",
+						}
+					end),
+				},
 			},
 		},
 		ui.column {
@@ -489,6 +541,7 @@ end
 M.Dialog = ui.component(function(): Node
 	local open = ui.use_state(false)
 	local shown = ui.use_state(store.open:peek() or "")
+	local query = ui.use_state("")
 	ui.effect(function()
 		local id = store.open:get()
 		if id and shown:peek() ~= id then
@@ -503,6 +556,9 @@ M.Dialog = ui.component(function(): Node
 			return
 		end
 		local id = shown:peek()
+		if query:peek() ~= "" then
+			query:set("")
+		end
 		if store.open:peek() ~= nil then
 			store.open:set(nil)
 		end
@@ -513,6 +569,17 @@ M.Dialog = ui.component(function(): Node
 	local function id_now(): string
 		return shown:get()
 	end
+	local settled = ui.debounced(query, SEARCH_MS)
+	local searched = ""
+	ui.effect(function()
+		local id = id_now()
+		local q = settled:get()
+		local key = `{id}\n{q}\n{store.signature(id)}`
+		if key ~= searched then
+			searched = key
+			store.search(id, q)
+		end
+	end)
 	return Dialog.stage {
 		open = open,
 		label = function(): string
@@ -590,7 +657,7 @@ M.Dialog = ui.component(function(): Node
 					local c = store.of(id_now())
 					return c ~= nil and #c.notes > 0
 				end, function(): Node
-					return columns(id_now)
+					return columns(id_now, query)
 				end),
 				ui.presence(function(): string?
 					local id = id_now()

@@ -65,19 +65,27 @@ api.count = function(_target: any): any
 	note("count")
 	return settle(if reported then where() else { count = 0, notes = {} })
 end
-api.list = function(_target: any): any
-	note("list")
+api.list = function(_target: any, query: string?): any
+	note(if query then `search:{query}` else "list")
 	if not reported then
-		return settle({ count = 0, notes = {} })
+		return settle({ count = 0, notes = {}, query = query })
 	end
 	local notes = {}
 	for _, n in disk do
-		local w = wire(n)
-		w.body = nil
-		table.insert(notes, w)
+		local hay = string.lower(`{n.title}\n{n.name}\n{n.body}`)
+		local hit = true
+		for word in string.gmatch(string.lower(query or ""), "%S+") do
+			hit = hit and string.find(hay, word, 1, true) ~= nil
+		end
+		if hit then
+			local w = wire(n)
+			w.body = nil
+			table.insert(notes, w)
+		end
 	end
 	local out = where()
 	out.notes = notes
+	out.query = query
 	return settle(out)
 end
 local fail_reads = false

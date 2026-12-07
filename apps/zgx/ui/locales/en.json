@@ -7163,6 +7163,8 @@
     "title": "Memory",
     "sub": "What Claude has saved about this project. It reads these at the start of every session here.",
     "caption": "Saved by Claude",
+    "search": "Search notes",
+    "no_match": "No notes match “{query}”",
     "saved": "Saved {when} · also used by other Claude sessions in this folder or repository, including the terminal",
     "note": "Note",
     "unreadable": "This note can't be shown here.",

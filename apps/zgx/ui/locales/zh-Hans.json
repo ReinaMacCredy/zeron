@@ -7163,6 +7163,8 @@
     "title": "记忆",
     "sub": "Claude 为这个项目保存的内容。它在这里每次开始会话时都会读取这些内容。",
     "caption": "由 Claude 保存",
+    "search": "搜索笔记",
+    "no_match": "没有笔记匹配“{query}”",
     "saved": "保存于{when} · 此文件夹或仓库中的其他 Claude 会话（包括终端）也会使用",
     "note": "笔记",
     "unreadable": "无法在此显示这条笔记。",

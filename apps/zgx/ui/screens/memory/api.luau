@@ -5,8 +5,8 @@ function M.count(target: any): any
 	return ui.call("memory.count", { target = target })
 end
 
-function M.list(target: any): any
-	return ui.call("memory.list", { target = target })
+function M.list(target: any, query: string?): any
+	return ui.call("memory.list", { target = target, query = query })
 end
 
 function M.read(target: any, name: string): any

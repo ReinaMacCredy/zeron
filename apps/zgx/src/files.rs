@@ -1048,6 +1048,9 @@ impl Files {
         if let Some(hash) = opt_text(arg.field("hash")) {
             params.insert("expectedHash".into(), Json::String(hash));
         }
+        if let Some(query) = opt_text(arg.field("query")) {
+            params.insert("query".into(), Json::String(query));
+        }
         if action == "write" {
             params.insert("body".into(), Json::String(text(arg.field("body"))));
         }
