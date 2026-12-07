@@ -22,11 +22,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let titleView = SessionTitleView()
     private var companionsItem: UIBarButtonItem!
     private var drawerItem: UIBarButtonItem?
+    private var leadItem: UIBarButtonItem?
     private var companionTokens: [AnyObject] = []
     private var subagents: [SubagentRow] = []
     private var terminalCount = 0
     private var sideChatCount = 0
     var isCompanion = false
+    let embedded: Bool
+    var placeholder: String? { didSet { if isViewLoaded, placeholder != oldValue { render(animated: false) } } }
+    var onBarItemsChange: (([UIBarButtonItem]) -> Void)?
+    private var barItems: [UIBarButtonItem] = []
     private let moveNotice = MoveNotice()
     private let bottom = UIStackView()
     private var bottomRest: NSLayoutConstraint?
@@ -36,13 +41,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var reportedOpen = false
     private var routedPanel = false
 
-    init?(app: AppModel, chatId: String) {
+    init?(app: AppModel, chatId: String, embedded: Bool = false) {
         guard let source = app.sessionSource(chatId) else { return nil }
         self.app = app
         self.chatId = chatId
         self.source = source
+        self.embedded = embedded
         super.init(nibName: nil, bundle: nil)
-        hidesBottomBarWhenPushed = true
+        hidesBottomBarWhenPushed = !embedded
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -103,7 +109,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         list.onOpenChat = { [weak self] id in
             guard let self, id != self.chatId else { return }
-            if self.mainShell != nil, let nav = self.navigationController {
+            if !self.embedded, self.mainShell != nil, let nav = self.navigationController {
                 guard let session = SessionViewController(app: self.app, chatId: id) else { return }
                 nav.pushViewController(session, animated: true)
             } else {
@@ -360,6 +366,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         liveSessions[chatId]?.session
     }
 
+    var menuElements: [UIMenuElement] { sessionMenuItems(header: nil) }
+
+    var transcript: UIScrollView { list }
+
+    var isTyping: Bool { composer.textView.isFirstResponder }
+
     func appendToComposer(_ text: String) {
         let current = composer.text
         composer.text = current.isEmpty ? text : current + (current.hasSuffix("\n") ? "" : "\n") + text
@@ -385,7 +397,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         terminalCount = app.terminals.tabs(for: chatId).count
         sideChatCount = parentId == nil ? app.sideChats(of: chatId).count : 0
         syncLeftItems()
-        if view.window != nil, navigationController?.topViewController === self { setPopGestures(enabled: drawerItem == nil) }
+        if view.window != nil, navigationController?.topViewController === self { setPopGestures(enabled: drawerItem == nil && leadItem == nil) }
         syncTitle()
         let summary = activitySummary
         if summary.isEmpty != activity.isHidden { render(animated: animated) } else { syncActivity(summary) }
@@ -454,6 +466,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     func openSideChat(_ id: String) {
+        if embedded { return router?.openSession(id) ?? () }
         guard let vc = SessionViewController(app: app, chatId: id) else {
             return Toast.show("Couldn't open the side chat", in: view.window)
         }
@@ -529,7 +542,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func setAccessory(visible: Bool) {
-        guard let tabs = tabBarController as? MainTabController else { return }
+        guard !embedded, let tabs = tabBarController as? MainTabController else { return }
         // Our bottom glass (composer stack) and the tab bar's glass never
         // overlap: the stack fades opposite to the tab bar, tracking an
         // interactive swipe-back too.
@@ -655,10 +668,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         hasAppeared = true
         landed = true
         app.openChatIds.insert(chatId)
-        if !isCompanion { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
+        if embedded { app.markSeen(chatId) }
+        if !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidAppear(chatId) }
         list.settleEdgeEffect()
-        setPopGestures(enabled: drawerItem == nil)
-        placeLeadBelow()
+        setPopGestures(enabled: drawerItem == nil && leadItem == nil)
         #if DEBUG
         // Screenshots: open a companion once.
         let args = ProcessInfo.processInfo.arguments
@@ -694,6 +707,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         app.openChatIds.remove(chatId)
+        if embedded { app.markSeen(chatId) }
         if relocating || navigationController?.viewControllers.contains(self) == true { return }
         if isMovingFromParent || navigationController == nil { teardown() }
     }
@@ -707,36 +721,46 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     var opensDrawer: Bool { drawerItem != nil }
 
     private func syncLeftItems() {
-        if parentId == nil, let shell = mainShell {
-            let item = drawerItem ?? shell.drawerButton()
-            drawerItem = item
+        guard !embedded else { return }
+        let own = [drawerItem, leadItem].compactMap { $0 }
+        var next: UIBarButtonItem?
+        if let shell = mainShell {
+            if let parentId {
+                if !leadBeneath(parentId) { next = leadItem ?? backToLead() }
+            } else {
+                next = drawerItem ?? shell.drawerButton(excluding: chatId)
+            }
+        }
+        drawerItem = parentId == nil ? next : nil
+        leadItem = parentId == nil ? nil : next
+        if let next {
             navigationItem.hidesBackButton = true
-            if navigationItem.leftBarButtonItems?.first !== item { navigationItem.leftBarButtonItems = [item] }
-        } else if let item = drawerItem {
-            drawerItem = nil
+            if navigationItem.leftBarButtonItems?.first !== next { navigationItem.leftBarButtonItems = [next] }
+        } else if !own.isEmpty {
             navigationItem.hidesBackButton = false
-            if navigationItem.leftBarButtonItems?.contains(where: { $0 === item }) == true { navigationItem.leftBarButtonItems = nil }
+            if navigationItem.leftBarButtonItems?.contains(where: { item in own.contains { $0 === item } }) == true { navigationItem.leftBarButtonItems = nil }
         }
     }
 
-    private func setPopGestures(enabled: Bool) {
-        guard let nav = navigationController else { return }
-        nav.interactivePopGestureRecognizer?.isEnabled = enabled
-        nav.interactiveContentPopGestureRecognizer?.isEnabled = enabled
+    private func leadBeneath(_ id: String) -> Bool {
+        guard let stack = navigationController?.viewControllers, let i = stack.firstIndex(of: self), i > 0 else { return false }
+        return (stack[i - 1] as? SessionViewController)?.chatId == id
     }
 
-    private var leadChecked = false
+    private func backToLead() -> UIBarButtonItem {
+        let item = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), primaryAction: UIAction { [weak self] _ in
+            guard let self, let id = self.parentId else { return }
+            self.router?.openSession(id)
+        })
+        item.accessibilityLabel = "Back"
+        item.accessibilityIdentifier = "session-back"
+        return item
+    }
 
-    private func placeLeadBelow() {
-        guard !leadChecked else { return }
-        leadChecked = true
-        guard mainShell != nil, let parentId, let nav = navigationController,
-              let i = nav.viewControllers.firstIndex(of: self), i > 0,
-              (nav.viewControllers[i - 1] as? SessionViewController)?.chatId != parentId,
-              let lead = SessionViewController(app: app, chatId: parentId) else { return }
-        var stack = nav.viewControllers
-        stack.insert(lead, at: i)
-        nav.setViewControllers(stack, animated: false)
+    private func setPopGestures(enabled: Bool) {
+        guard !embedded, let nav = navigationController else { return }
+        nav.interactivePopGestureRecognizer?.isEnabled = enabled
+        nav.interactiveContentPopGestureRecognizer?.isEnabled = enabled
     }
 
     private var tornDown = false
@@ -749,7 +773,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             app.forgetFreshSideChat(chatId)
             app.delete(chatId)
         }
-        if mainShell != nil, !isCompanion { (splitViewController as? SplitRootController)?.sessionDidClose(chatId) }
+        if mainShell != nil, !isCompanion, !embedded { (splitViewController as? SplitRootController)?.sessionDidClose(chatId) }
         source.detach()
         engine.close()
         app.markSeen(chatId)
@@ -1229,6 +1253,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func render(animated: Bool) {
         var c = source.chrome
+        if let placeholder, !c.closed { c.placeholder = placeholder }
         if c.banner == .none, let notice = followUpNotice(queueing: composer.isQueueing, steer: composer.preferredDelivery == .steer, canSteer: c.canSteer) {
             c.banner = .notice(notice)
         }
@@ -1305,7 +1330,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func syncNeedsYou(animated: Bool) {
-        let waiting = mainShell == nil ? NeedsYou.waiting(app, excluding: chatId) : []
+        let waiting = mainShell == nil && !embedded ? NeedsYou.waiting(app, excluding: chatId) : []
         let show = !waiting.isEmpty
         if show { needsYou.configure(waiting, app: app) }
         guard needsYouRow.isHidden == show else { return }
@@ -1375,9 +1400,14 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func syncBarItems() {
         guard let voiceBar else { return }
-        let vertical = onVerticalBar
         var items: [UIBarButtonItem] = [companionsItem]
         if app.voice.live { items.append(voiceBar.item) }
+        if embedded {
+            guard items.count != barItems.count || !zip(items, barItems).allSatisfy({ $0 === $1 }) else { return }
+            barItems = items
+            return onBarItemsChange?(items) ?? ()
+        }
+        let vertical = onVerticalBar
         if vertical != (navigationItem.additionalOverflowItems != nil) {
             navigationItem.additionalOverflowItems = vertical ? UIDeferredMenuElement.uncached { [weak self] done in
                 guard let self else { return done([]) }
@@ -1466,6 +1496,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func leave() {
+        if embedded { return }
         if isCompanion {
             if let nav = navigationController, nav.viewControllers.count > 1 {
                 nav.popViewController(animated: true)

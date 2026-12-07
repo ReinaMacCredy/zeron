@@ -472,8 +472,10 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
         XCTAssertTrue(control.label.contains("Low"))
         app.buttons["drawer-button"].firstMatch.tap()
-        app.buttons["drawer-nav-bots"].tap()
+        app.buttons["drawer-nav-more"].tap()
         XCTAssertTrue(input.waitForNonExistence(timeout: 5), "Home left compose")
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
 
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         accessory.tap()

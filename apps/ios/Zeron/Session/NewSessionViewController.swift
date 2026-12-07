@@ -55,6 +55,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private let hero = UILabel()
     private let wallpaper = WallpaperView()
     private let mark = UIImageView()
+    private let heroLine = UILabel()
     private let heroStack = UIStackView()
     private let runInPill = RunInPill()
     private weak var runIn: RunInSheet?
@@ -71,6 +72,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private let embedded: Bool
     private let inTab: Bool
+    private let bot: BotRow?
     private(set) var composing = false
     private var composerRest: NSLayoutConstraint?
     private var backgroundObserver: NSObjectProtocol?
@@ -80,10 +82,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
     var focusOnAppear: Bool
 
-    init(app: AppModel, prompt: String?, embedded: Bool = false, inTab: Bool = false, seed: NewSessionDraft? = nil, onCreated: @escaping (String, DraftHandoff?) -> Void) {
+    init(app: AppModel, prompt: String?, embedded: Bool = false, inTab: Bool = false, seed: NewSessionDraft? = nil, bot: BotRow? = nil, onCreated: @escaping (String, DraftHandoff?) -> Void) {
         self.app = app
         self.embedded = embedded
         self.inTab = inTab
+        self.bot = bot
         self.focusOnAppear = !embedded && !inTab
         self.onCreated = onCreated
         self.seeded = seed != nil
@@ -121,6 +124,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         if inTab { created = false }
     }
 
+    var isTyping: Bool { composer.textView.isFirstResponder || !composer.text.isEmpty || !composer.images.isEmpty }
+
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         rememberDraft()
@@ -148,20 +153,29 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             })
         }
 
-        mark.image = BrandMarks.image(for: draft.harness, side: 34)
+        mark.image = bot.map { BotBlob.image($0, side: 56) } ?? BrandMarks.image(for: draft.harness, side: 34)
         mark.tintColor = Palette.text
         mark.contentMode = .center
-        hero.text = "What are we building?"
+        hero.text = bot?.name ?? "What are we building?"
         hero.numberOfLines = 2
         hero.font = Fonts.ui(.sansSemibold, 22)
         hero.textColor = Palette.text
         hero.textAlignment = .center
         heroStack.addArrangedSubview(mark)
         heroStack.addArrangedSubview(hero)
+        if let line = bot?.instructions.split(separator: "\n").first {
+            heroLine.text = String(line)
+            heroLine.numberOfLines = 2
+            heroLine.font = Fonts.ui(.sans, 15)
+            heroLine.textColor = Palette.secondary
+            heroLine.textAlignment = .center
+            heroStack.addArrangedSubview(heroLine)
+        }
         heroStack.addArrangedSubview(runInPill)
         heroStack.axis = .vertical
         heroStack.spacing = 14
-        heroStack.setCustomSpacing(12, after: hero)
+        heroStack.setCustomSpacing(12, after: heroLine.superview == nil ? hero : heroLine)
+        if heroLine.superview != nil { heroStack.setCustomSpacing(6, after: hero) }
         runInPill.addAction(UIAction { [weak self] _ in self?.openRunIn() }, for: .touchUpInside)
         heroStack.alignment = .center
         heroStack.translatesAutoresizingMaskIntoConstraints = false
@@ -376,12 +390,14 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private func fitHero() {
         let room = composer.frame.minY - 20 - view.safeAreaInsets.top
         let width = max(0, view.safeAreaLayoutGuide.layoutFrame.width - 48)
-        let line = hero.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let pill: CGFloat = 32 + heroStack.customSpacing(after: hero)
+        let lines = [hero, heroLine].filter { $0.superview != nil }
+        let line = lines.reduce(0) { $0 + $1.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height }
+            + (lines.count > 1 ? heroStack.customSpacing(after: hero) : 0)
+        let pill: CGFloat = 32 + heroStack.customSpacing(after: lines.last ?? hero)
         let showMark = room >= line + pill + heroStack.spacing + mark.intrinsicContentSize.height
         if mark.isHidden == showMark { mark.isHidden = !showMark }
         let showLine = room >= line + pill
-        if hero.isHidden == showLine { hero.isHidden = !showLine }
+        if hero.isHidden == showLine { lines.forEach { $0.isHidden = !showLine } }
         let alpha: CGFloat = room >= 32 ? 1 : 0
         if heroStack.alpha != alpha { heroStack.alpha = alpha }
     }
@@ -417,10 +433,10 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         }
         controls.context = draftContextCard.map(ComposerControls.Context.init(card:))
         controls.access = CoreSessionSource.accessTag(draftAccess.current, plan: draftAccess.plan)
-        composer.placeholder = "Describe the task"
+        composer.placeholder = bot.map { "Message \($0.name)" } ?? "Describe the task"
         composer.controls = controls
         composer.accessMenu = { [weak self] in self?.accessMenu() }
-        mark.image = BrandMarks.image(for: draft.harness, side: 34)
+        if bot == nil { mark.image = BrandMarks.image(for: draft.harness, side: 34) }
         loadRefs()
         syncPlace()
         shownContextCard?.reload()

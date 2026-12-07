@@ -27,13 +27,15 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             })
         }
         let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in
-            self.root(BotsViewController(app: self.app))
+            self.root(BotConversationViewController(app: self.app))
         }
         let more = UITab(title: "More", image: UIImage(systemName: "square.grid.2x2"), identifier: "more") { [unowned self] _ in
             self.root(MoreGridViewController(app: self.app))
         }
         tabs = Self.tasksPinned ? [home, bots, tasksTab, more] : [home, bots, more]
         updateTasksBadge()
+        syncBotTab()
+        workspaceToken = app.observeWorkspace { [weak self] in self?.syncBotTab() }
         selectedTab = home
         let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeOpensDrawer(_:)))
         edge.edges = .left
@@ -55,6 +57,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             self.updateTasksBadge()
             self.updateDrawerBadges()
         }
+        needsYouToken = app.observeNeedsYou { [weak self] in self?.updateDrawerBadges() }
         let voice = accessoryContent.voice
         voice.onStart = { [weak self] source in
             guard let self else { return }
@@ -136,7 +139,12 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         syncAccessory()
     }
 
-    private let drawerItems = NSHashTable<UIBarButtonItem>.weakObjects()
+    private struct DrawerItem {
+        weak var item: UIBarButtonItem?
+        let excluding: String?
+    }
+
+    private var drawerItems: [DrawerItem] = []
 
     private func root(_ page: UIViewController) -> UINavigationController {
         let nav = Self.nav(page)
@@ -145,20 +153,22 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         return nav
     }
 
-    func drawerButton() -> UIBarButtonItem {
+    func drawerButton(excluding chatId: String? = nil) -> UIBarButtonItem {
         let item = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal"), primaryAction: UIAction { [weak self] _ in
             self?.showDrawer()
         })
         item.accessibilityLabel = "Sessions"
         item.accessibilityIdentifier = "drawer-button"
-        drawerItems.add(item)
+        drawerItems.append(DrawerItem(item: item, excluding: chatId))
         updateDrawerBadges()
         return item
     }
 
     private func updateDrawerBadges() {
-        let count = app.live.awaiting
-        for item in drawerItems.allObjects {
+        drawerItems.removeAll { $0.item == nil }
+        for entry in drawerItems {
+            guard let item = entry.item else { continue }
+            let count = entry.excluding.map { NeedsYou.waiting(app, excluding: $0).count } ?? app.live.awaiting
             item.accessibilityValue = count > 0 ? "\(count) need\(count == 1 ? "s" : "") you" : nil
             guard count > 0 else {
                 item.badge = nil
@@ -219,6 +229,19 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     private lazy var accessory = UITabAccessory(contentView: accessoryContent)
     private var liveToken: AnyObject?
     private var voiceToken: AnyObject?
+    private var needsYouToken: AnyObject?
+    private var workspaceToken: AnyObject?
+    private var botTabKey = ""
+
+    func syncBotTab() {
+        guard let tab = tabs.first(where: { $0.identifier == "bots" }) else { return }
+        let bot = BotConversationViewController.chosen(in: BotConversationViewController.bots(app))
+        let key = bot.map { [$0.id, $0.name, $0.shape, $0.color, $0.image ?? ""].joined(separator: "\n") } ?? "-"
+        guard key != botTabKey else { return }
+        botTabKey = key
+        tab.title = bot?.name ?? "Bots"
+        tab.image = bot.map { BotBlob.image($0, side: 26) } ?? UIImage(systemName: "person.2")
+    }
 
     /// Accessory state from what's on screen: hidden over a session or a PR
     /// page (each has its own composer).
@@ -228,6 +251,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     private var accessoryWanted: Bool {
+        guard selectedTab?.identifier != "bots" else { return false }
         let top = (selectedTab?.viewController as? UINavigationController)?.topViewController
         return !(top is SessionViewController || top is PullRequestViewController || (top as? NewSessionViewController)?.composing == true)
     }
@@ -368,12 +392,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
 
     func showBots(_ id: String) {
         restHome()
+        if !id.isEmpty { BotConversationViewController.remember(id) }
         selectedTab = tabs.first { $0.identifier == "bots" }
+        syncAccessory()
         guard let nav = selectedTab?.viewController as? UINavigationController else { return }
         nav.popToRootViewController(animated: false)
-        if !id.isEmpty {
-            nav.pushViewController(BotViewController(app: app, botId: id), animated: false)
-        }
+        if !id.isEmpty { (nav.viewControllers.first as? BotConversationViewController)?.select(id) }
+        syncBotTab()
     }
 
     func showTasks(_ path: String) {
