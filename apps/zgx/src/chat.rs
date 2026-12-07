@@ -5894,6 +5894,8 @@ pub(crate) fn built_entry(
     device: Option<&str>,
     model: Option<&str>,
 ) -> Option<Value> {
+    let once = tools_once(entry);
+    let entry = once.as_ref().unwrap_or(entry);
     let settled = entry["status"].as_str() != Some("streaming");
     // (What its parts read from the chat's host, for the patched row as for the whole.)
     let hosted = with_host(entry, doc, device);
@@ -5919,6 +5921,28 @@ pub(crate) fn built_entry(
         share_parts(row, &mut build.seen);
     }
     row
+}
+
+// A group's tools are a list keyed by id, and zgx panics on a key twice: a tool an earlier part of its entry has shows once, the first kept.
+fn tools_once(entry: &Json) -> Option<Json> {
+    let parts = entry["parts"].as_array()?;
+    let mut seen = rustc_hash::FxHashSet::default();
+    let repeats: Vec<usize> = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p["kind"].as_str() == Some("tool") && p["id"].as_str().is_some_and(|id| !seen.insert(id)))
+        .map(|(at, _)| at)
+        .collect();
+    if repeats.is_empty() {
+        return None;
+    }
+    let mut once = entry.clone();
+    let mut at = 0;
+    once["parts"].as_array_mut()?.retain(|_| {
+        at += 1;
+        !repeats.contains(&(at - 1))
+    });
+    Some(once)
 }
 
 struct LiveRow {
@@ -13354,6 +13378,18 @@ mod tests {
         super::one_row_per_id(&mut list);
         let texts: Vec<String> = list.iter().filter_map(|r| r.field("text")).map(super::text).collect();
         assert_eq!(texts, ["engine", "reply", "no id"]);
+        let skill = |resolved: bool| serde_json::json!({ "id": "t1", "kind": "tool", "resolved": resolved, "call": { "kind": "unknown", "name": "Skill", "input": { "skill": "coach" } } });
+        let run = serde_json::json!({ "id": "t2", "kind": "tool", "resolved": true, "call": { "kind": "exec", "command": "ls" } });
+        for status in ["complete", "streaming"] {
+            let reply = serde_json::json!({ "id": "a1", "role": "assistant", "status": status, "createdAt": 1000., "parts": [skill(true), run, skill(false)] });
+            let row = super::built_entry(&reply, "doc", None, None).expect("a row");
+            let shown = |tools: &Value| -> Vec<String> { tools.list().iter().filter_map(|t| t.field("id")).map(super::text).collect() };
+            assert_eq!(shown(row.field("tools").unwrap()), ["t1", "t2"], "{status}: a tool an earlier part of its entry has shows once");
+            for block in row.field("blocks").unwrap().list() {
+                let Some(tools) = block.field("tools") else { continue };
+                assert_eq!(shown(tools), ["t1", "t2"], "{status}: in its group too");
+            }
+        }
     }
 
     #[test]

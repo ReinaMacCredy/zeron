@@ -9920,10 +9920,15 @@ impl ExecCliCorrelator {
             inner = child;
         }
         match inner {
-            AgentEvent::ToolCall { id, .. } if id != zeron_proto::LIVE_PLAN_TOOL_ID => {
+            AgentEvent::ToolCall { id, call } if id != zeron_proto::LIVE_PLAN_TOOL_ID => {
                 let pair = (scope_doc, id.clone());
                 if let Some(existing) = self.active_keys.get(&pair) {
                     return Some(existing.clone());
+                }
+                if call.skill_path().is_some()
+                    && let Some(last) = self.last_keys.get(&pair)
+                {
+                    return Some(last.clone());
                 }
                 let key = new_id();
                 self.active_keys.insert(pair.clone(), key.clone());
