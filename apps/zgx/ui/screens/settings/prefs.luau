@@ -22,6 +22,11 @@ local compact_shown = ui.shared("chat.compact", false)
 ui.effect(function()
 	compact_shown:set(M.compact_transcript:get())
 end)
+M.copy_on_select = ui.persist("settings_copy_on_select", false)
+local copy_on_select_shown = ui.shared("selection.copy_on_select", false)
+ui.effect(function()
+	copy_on_select_shown:set(M.copy_on_select:get())
+end)
 M.open_links = ui.persist("settings_open_links", "zeron")
 M.hide_emails = PrivateText.hidden
 

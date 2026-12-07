@@ -850,6 +850,15 @@ fn selection_platform(cx: &mut WindowContext, host: &ScriptHost) -> Rc<RefCell<O
             ui.look_up_selection(service);
         }
     });
+    let (copy_on_select, service) = (host.shared("selection.copy_on_select", false).signal(), platform.clone());
+    cx.ui.on_text_selected(move |ui| {
+        if copy_on_select.with_untracked(Value::truthy)
+            && let Some(service) = &*service.borrow()
+            && !ui.selected_text().trim().is_empty()
+        {
+            ui.copy_selection(service);
+        }
+    });
     let ui = cx.ui.downgrade();
     host.action("select_all", move |_| {
         if let Some(ui) = ui.upgrade()

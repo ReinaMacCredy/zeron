@@ -1930,6 +1930,11 @@
         "description": "Collapse thinking and tools.",
         "terms": "collapse thinking tools transcript dense density"
       },
+      "copy_on_select": {
+        "label": "Copy on select",
+        "description": "Text you select with the pointer goes to the clipboard as you let go.",
+        "terms": "clipboard copy selection highlight automatically mouse drag"
+      },
       "escape_stops": {
         "label": "Stop agent with Escape",
         "description": "When no dialog or menu is open.",

@@ -1930,6 +1930,11 @@
         "description": "折叠思考过程和工具。",
         "terms": "折叠 思考 工具 对话记录 紧凑 密度 collapse thinking tools transcript dense density"
       },
+      "copy_on_select": {
+        "label": "选中即复制",
+        "description": "用指针选中的文字在松开时复制到剪贴板。",
+        "terms": "复制 剪贴板 选中 选择 自动 鼠标 clipboard copy selection highlight automatically mouse drag"
+      },
       "escape_stops": {
         "label": "按 Escape 停止智能体",
         "description": "没有打开对话框或菜单时生效。",
