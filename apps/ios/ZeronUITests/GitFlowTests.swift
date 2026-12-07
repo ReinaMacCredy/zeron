@@ -29,7 +29,7 @@ final class GitFlowTests: XCTestCase {
     }
 
     func testNeedsYouListsPullRequestsNeedingAttention() {
-        let app = launch()
+        let app = launch("drawer")
         let row = app.cells["needs-you-prs"]
         XCTAssertTrue(row.waitForExistence(timeout: 30))
         XCTAssertTrue(app.staticTexts["3 pull requests need you"].exists)

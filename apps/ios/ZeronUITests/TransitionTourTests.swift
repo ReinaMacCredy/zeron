@@ -1,14 +1,17 @@
 import XCTest
 
 /// Drives every glass transition slowly (for screen recordings / visual
-/// review): push + pop, tab switches, the new-session sheet, and
+/// review): the drawer, push + pop, tab switches, Home's compose mode, and
 /// scroll-driven tab bar minimize.
 final class TransitionTourTests: XCTestCase {
     func testTour() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let hero = app.staticTexts["What are we building?"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 10))
+        sleep(1)
+        app.buttons["drawer-button"].firstMatch.tap()
         sleep(1)
         app.cells.matching(identifier: "session-chat-cjk").firstMatch.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 5))
@@ -16,19 +19,19 @@ final class TransitionTourTests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         sleep(2)
         // Tabs.
-        for tab in ["Settings", "Sessions"] {
-            app.tabBars.buttons[tab].tap()
-            sleep(1)
-        }
+        app.tabBars.buttons["Settings"].tap()
+        sleep(1)
         // Scroll to minimize the tab bar, then back.
         let list = app.collectionViews.firstMatch
         list.swipeUp(velocity: .slow)
         sleep(1)
         list.swipeDown(velocity: .slow)
         sleep(1)
+        app.tabBars.buttons["Home"].tap()
+        sleep(1)
         app.buttons["new-session"].tap()
         sleep(2)
-        app.navigationBars["New Session"].buttons.firstMatch.tap()
+        hero.tap()
         sleep(2)
     }
 }
@@ -39,7 +42,9 @@ extension TransitionTourTests {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 10))
+        sleep(1)
+        app.buttons["drawer-button"].firstMatch.tap()
         sleep(1)
         app.cells.matching(identifier: "session-chat-cjk").firstMatch.tap()
         sleep(2)

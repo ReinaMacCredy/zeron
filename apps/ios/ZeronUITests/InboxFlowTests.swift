@@ -7,7 +7,7 @@ final class InboxFlowTests: XCTestCase {
 
     private func launch(pinnedView: Bool = true) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "-fast"]
+        app.launchArguments = ["-demo", "-fast", "-route", "drawer"]
         // The argument domain pins the persisted list menu so one test's choice can't leak into the next.
         if pinnedView { app.launchArguments += ["-sidebarOrganization", "inbox", "-sidebarSort", "lastUpdated", "-activeFirst", "NO"] }
         app.launch()

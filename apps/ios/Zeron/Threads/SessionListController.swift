@@ -336,6 +336,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             split.openSession(id)
             return
         }
+        if navigationController?.viewControllers.first is DrawerViewController {
+            router?.openSession(id)
+            return
+        }
         guard let session = SessionViewController(app: app, chatId: id) else {
             mainShell?.showSessionOpenError()
             return
@@ -647,6 +651,7 @@ extension SessionListController: UICollectionViewDragDelegate, UICollectionViewD
 
 class SessionsViewController: SessionListController {
     var query = "" { didSet { if query != oldValue { reload(animated: true) } } }
+    var device: String? { didSet { if device != oldValue { reload(animated: true) } } }
 
     private let wallpaper = WallpaperView()
     private var pendingToken: AnyObject?
@@ -662,14 +667,6 @@ class SessionsViewController: SessionListController {
         collectionView.topEdgeEffect.style = .soft
         title = "Sessions"
         navigationItem.largeTitleDisplayMode = .always
-        let pulls = UIBarButtonItem(image: UIImage(systemName: "arrow.triangle.pull"), primaryAction: UIAction { [weak self] _ in
-            (self?.view.window?.rootViewController as? AppRouter)?.showPullRequests(git: false, history: false)
-        })
-        pulls.accessibilityIdentifier = "sessions-pull-requests"
-        pulls.accessibilityLabel = "Pull requests"
-        let options = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: optionsMenu())
-        options.accessibilityIdentifier = "sessions-options"
-        navigationItem.rightBarButtonItems = [options, pulls]
         WhatsNewCardView.install(on: self)
     }
 
@@ -697,6 +694,16 @@ class SessionsViewController: SessionListController {
     }
 
     override func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
+        guard let device else { return allSections() }
+        let nested = app.frontPage.nested
+        return allSections().map { section in
+            (section.id, section.header, section.folders, section.sessions.filter { row in
+                row.deviceId == device || (row.depth == 0 && nested[row.id]?.contains { $0.deviceId == device } == true)
+            })
+        }
+    }
+
+    private func allSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
         if !query.trimmingCharacters(in: .whitespaces).isEmpty {
             return [("results", nil, [], app.search(query))]
         }
@@ -990,32 +997,6 @@ final class FolderViewController: SessionListController {
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItem
         present(alert, animated: true)
-    }
-}
-
-/// Search tab: live results as you type (matching runs in the core).
-final class SearchViewController: SessionListController, UISearchResultsUpdating {
-    private var query = ""
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        title = "Search"
-        navigationItem.largeTitleDisplayMode = .always
-        let search = UISearchController(searchResultsController: nil)
-        search.searchResultsUpdater = self
-        search.obscuresBackgroundDuringPresentation = false
-        search.searchBar.placeholder = "Sessions, projects, branches"
-        navigationItem.searchController = search
-        navigationItem.hidesSearchBarWhenScrolling = false
-    }
-
-    func updateSearchResults(for searchController: UISearchController) {
-        query = searchController.searchBar.text ?? ""
-        reload(animated: true)
-    }
-
-    override func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
-        [("results", nil, [], app.search(query))]
     }
 }
 

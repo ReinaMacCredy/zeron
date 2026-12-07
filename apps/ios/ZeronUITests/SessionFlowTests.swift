@@ -20,10 +20,9 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testFrontPageShowsFoldersAndRecents() {
-        let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let app = launch(["-route", "drawer"])
         let pinned = app.cells["section-pinned"]
-        XCTAssertTrue(pinned.exists)
+        XCTAssertTrue(pinned.waitForExistence(timeout: 10))
         snapshot(app, "front-page")
         let wasCollapsed = pinned.value as? String == "Collapsed"
         pinned.tap()
@@ -133,23 +132,26 @@ final class SessionFlowTests: XCTestCase {
         jump.tap()
     }
 
-    /// Search → back to Sessions / Settings (recorded for the accessory
-    /// transition).
-    func testSearchTabRoundTrip() {
+    func testDrawerSearchRoundTrip() {
         let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 10))
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        for back in ["Sessions", "Settings"] {
-            app.tabBars.buttons[back].tap()
+        for (tab, row) in [("Home", "drawer-nav-sessions"), ("Settings", "drawer-nav-more")] {
+            app.tabBars.buttons[tab].tap()
             sleep(1)
-            app.tabBars.buttons["Search"].tap()
+            app.buttons["drawer-button"].firstMatch.tap()
+            app.buttons["drawer-search"].tap()
+            let field = app.searchFields["drawer-search-field"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.typeText("wrangler")
+            XCTAssertTrue(app.cells["session-chat-deploy"].waitForExistence(timeout: 5))
+            app.buttons["Cancel"].firstMatch.tap()
+            XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 5), "cancel restores the list")
+            app.buttons[row].tap()
             sleep(2)
-            // Close beside the field leaves search for the tab you came from.
-            app.buttons["Close"].firstMatch.tap()
-            sleep(2)
-            XCTAssertTrue(accessory.waitForExistence(timeout: 5), "accessory back after search")
-            XCTAssertTrue(accessory.isHittable, "accessory usable after search")
+            XCTAssertTrue(accessory.waitForExistence(timeout: 5), "accessory back after the drawer")
+            XCTAssertTrue(accessory.isHittable, "accessory usable after the drawer")
         }
     }
 
@@ -197,7 +199,7 @@ final class SessionFlowTests: XCTestCase {
         let chatId = "missing-notification-chat-\(UUID().uuidString)"
         let app = launch(["-route", "chat:\(chatId)"])
         XCTAssertTrue(app.staticTexts["Couldn't open session. Try again."].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.scrollViews["transcript"].exists, "failed open must not present a conversation")
         XCTAssertFalse(app.staticTexts["Unavailable"].exists)
@@ -215,19 +217,21 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "unknown-chat-returned-to-sessions")
     }
 
-    func testTabsAndSearch() {
+    func testTabs() {
         let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let hero = app.staticTexts["What are we building?"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.tabBars.buttons["Search"].exists, "search lives in the drawer")
         app.tabBars.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         snapshot(app, "settings")
-        app.tabBars.buttons["Sessions"].tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
+        app.tabBars.buttons["Home"].tap()
+        XCTAssertTrue(hero.waitForExistence(timeout: 5))
     }
 
     func testMathSettings() {
         let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
         app.tabBars.buttons["Settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         let toggle = app.switches["toggle-math:render"]
@@ -300,7 +304,7 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testArchiveWithUndo() {
-        let app = launch()
+        let app = launch(["-route", "drawer"])
         let cell = app.cells["session-chat-deploy"]
         XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 10))
         // Recent sits below the inline sections; bring the row clear of the accessory.
@@ -315,7 +319,7 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testSessionMenuHeaderAndDelete() {
-        let app = launch()
+        let app = launch(["-route", "drawer"])
         let cell = app.cells["session-chat-cjk"]
         XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 10))
         scrollTo(cell, in: app.collectionViews.firstMatch)
@@ -341,7 +345,9 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["Delete"].tap()
         XCTAssertTrue(app.alerts["Delete session?"].waitForExistence(timeout: 5))
         app.alerts.buttons["Delete"].tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5), "back on the list")
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 5), "back on Home")
+        app.buttons["drawer-button"].firstMatch.tap()
+        XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.cells["session-chat-cjk"].waitForExistence(timeout: 2), "deleted")
     }
 
@@ -454,11 +460,11 @@ final class SessionFlowTests: XCTestCase {
         effort.tap()
         app.buttons["Low"].firstMatch.tap()
         XCTAssertTrue(effort.label.contains("Low"))
-        let bar = app.navigationBars["New Session"]
-        let top = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-        top.press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
-        XCTAssertTrue(input.waitForNonExistence(timeout: 5), "sheet dismissed")
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-bots"].tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 5), "Home left compose")
 
+        XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         accessory.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "Half-written idea", "typed text comes back")
@@ -731,6 +737,7 @@ final class SessionFlowTests: XCTestCase {
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(accessory.frame.minY, app.windows.firstMatch.frame.height * 0.6, "accessory sits above the tab bar")
+        app.buttons["drawer-button"].firstMatch.tap()
         let home = app.cells["session-chat-home"].firstMatch
         scrollTo(home, in: app.collectionViews.firstMatch)
         home.tap()
@@ -824,7 +831,7 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testPullToRefreshEnds() {
-        let app = launch()
+        let app = launch(["-route", "drawer"])
         let list = app.collectionViews.firstMatch
         let first = app.cells["section-pinned"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
@@ -837,8 +844,8 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testRowsStackHarnessMarksAndShowTheInstanceIcon() {
-        let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let app = launch(["-route", "drawer"])
+        XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 10))
         let list = app.collectionViews.firstMatch
         let veil = app.cells["session-chat-veil"].firstMatch
         scrollTo(veil, in: list)

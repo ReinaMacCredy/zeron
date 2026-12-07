@@ -63,6 +63,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private var profilesFor: (device: String, config: ChatConfig)?
 
     private let embedded: Bool
+    private let inTab: Bool
+    private(set) var composing = false
     private var composerRest: NSLayoutConstraint?
     private var backgroundObserver: NSObjectProtocol?
 
@@ -71,10 +73,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
     var focusOnAppear: Bool
 
-    init(app: AppModel, prompt: String?, embedded: Bool = false, seed: NewSessionDraft? = nil, onCreated: @escaping (String, DraftHandoff?) -> Void) {
+    init(app: AppModel, prompt: String?, embedded: Bool = false, inTab: Bool = false, seed: NewSessionDraft? = nil, onCreated: @escaping (String, DraftHandoff?) -> Void) {
         self.app = app
         self.embedded = embedded
-        self.focusOnAppear = !embedded
+        self.inTab = inTab
+        self.focusOnAppear = !embedded && !inTab
         self.onCreated = onCreated
         self.seeded = seed != nil
         self.draft = seed ?? app.lastDraft
@@ -100,10 +103,15 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     fileprivate var onCreatedHandler: (String, DraftHandoff?) -> Void { onCreated }
 
     private func rememberDraft() {
-        guard !created, !seeded else { return }
+        guard !created, !seeded, !inTab || viewIfLoaded?.window != nil else { return }
         app.lastDraft = draft
         app.newSessionText = composer.text
         app.newSessionImages = composer.images
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if inTab { created = false }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -123,8 +131,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         dismissTap.delegate = self
         view.addGestureRecognizer(dismissTap)
         view.backgroundColor = Palette.background
-        title = "New Session"
-        if !embedded {
+        title = inTab ? nil : "New Session"
+        if inTab {
+            navigationItem.largeTitleDisplayMode = .never
+            navigationItem.backButtonDisplayMode = .minimal
+        } else if !embedded {
             navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
                 self?.dismiss(animated: true)
             })
@@ -194,6 +205,15 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             return self.create(text: text, images: images) ? .sent : .kept
         }
         view.addSubview(composer)
+        if inTab {
+            composer.alpha = 0
+            composer.accessibilityElementsHidden = true
+            composer.onFocusChange = { [weak self] focused in
+                guard let self, !focused, self.composing, self.presentedViewController == nil,
+                      self.composer.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, self.composer.images.isEmpty else { return }
+                self.setComposing(false, animated: true)
+            }
+        }
         heroStack.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24).isActive = true
         let free = UILayoutGuide()
         view.addLayoutGuide(free)
@@ -291,6 +311,40 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if focusOnAppear { composer.becomeFirstResponder() }
+        if inTab { focusOnAppear = false }
+    }
+
+    func compose(prompt: String?) {
+        loadViewIfNeeded()
+        if let prompt { composer.text = prompt }
+        setComposing(true, animated: view.window != nil)
+    }
+
+    func setComposing(_ on: Bool, animated: Bool) {
+        guard inTab else { return }
+        guard on != composing else {
+            if on { focusComposer() }
+            return
+        }
+        composing = on
+        composer.accessibilityElementsHidden = !on
+        (tabBarController as? MainTabController)?.syncHome(animated: animated)
+        let fade = { self.composer.alpha = on ? 1 : 0 }
+        if animated {
+            UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.3, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1), animations: fade).startAnimation()
+        } else {
+            fade()
+        }
+        view.setNeedsLayout()
+        if on { focusComposer() } else { view.endEditing(true) }
+    }
+
+    private func focusComposer() {
+        if view.window != nil {
+            composer.becomeFirstResponder()
+        } else {
+            focusOnAppear = true
+        }
     }
 
     override func viewWillLayoutSubviews() {
@@ -301,7 +355,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         wallpaper.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: min(view.bounds.height * 0.72, 760))
-        wallpaper.cutout = composer.convert(composer.bounds, to: wallpaper)
+        wallpaper.cutout = inTab && !composing ? nil : composer.convert(composer.bounds, to: wallpaper)
         fitHero()
     }
 
@@ -657,7 +711,9 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         forgetText()
         // Lift the draft out (page + composer + typed text) so the chat can
         // take over in one motion.
-        onCreated(chatId, DraftHandoff.capture(from: self, composer: composer, text: text))
+        let handoff = DraftHandoff.capture(from: self, composer: composer, text: text)
+        setComposing(false, animated: false)
+        onCreated(chatId, handoff)
         return true
     }
 }
@@ -684,6 +740,7 @@ extension NewSessionViewController {
                 NSLog("Claude Code card failed: \(error)")
             }
         }
+        setComposing(false, animated: false)
         onCreated(chatId, nil)
         return true
     }
@@ -713,6 +770,7 @@ extension NewSessionViewController {
                 let handoff = DraftHandoff.capture(from: self, composer: self.composer, text: text)
                 self.composer.text = ""
                 self.composer.images = []
+                self.setComposing(false, animated: false)
                 self.onCreatedHandler(chatId, handoff)
             } catch where CloudRoutes.isOutOfCredits(error) {
                 CloudRoutes.showOutOfCredits(app: self.app, from: self, above: self.composer)
