@@ -728,10 +728,11 @@ impl SessionCore {
                         indicator,
                         ChatIndicator::Working | ChatIndicator::AwaitingInput
                     )
-                    && snapshot
-                        .transcript()
-                        .last()
-                        .is_some_and(|entry| zeron_doc::schema::turn_stopped(&entry.message)),
+                    && !st.pending.iter().any(|p| p.kind == PendingKind::Run)
+                    && snapshot.transcript().last().is_some_and(|entry| {
+                        zeron_doc::schema::turn_stopped(&entry.message)
+                            && !just_sent(&entry.message, crate::now_ms())
+                    }),
             },
             queue,
             pending_sends: st.pending.clone(),
@@ -1006,6 +1007,13 @@ fn empty_composer(chat_id: &str) -> ComposerState {
         background_shells: 0,
         transcript_load: TranscriptLoad::Ready,
     }
+}
+
+// A user message this young has not been stopped: its turn has not started yet.
+const START_GRACE_MS: i64 = 5_000;
+
+fn just_sent(last: &SessionMessageEntry, now: i64) -> bool {
+    last.role == MessageRole::User && (0..START_GRACE_MS).contains(&(now - last.created_at))
 }
 
 fn oldest_state(pending: &[PendingSend]) -> Option<SendState> {
