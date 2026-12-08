@@ -646,6 +646,9 @@ pub fn prepare_live() -> PathBuf {
     if ZERON_TEMPLATE.swap(false, std::sync::atomic::Ordering::Relaxed) {
         preview::enter_safe();
     }
+    if preview::safe() {
+        interface::put_away_at_launch();
+    }
     if let Some(data) = crate::engine::data_dir() {
         retired_themes::retire(&root, &data);
     }
@@ -1438,6 +1441,9 @@ impl Bridge {
         let last = self.laid.borrow().ui_stamp.clone();
         let custom = interface::running();
         interface::tell(custom.clone());
+        if let Some(dir) = interface::take_replaced() {
+            host_bar::notice(host_bar::Notice::interface_replaced(&dir));
+        }
         self.tasks.spawn(async move {
             let bundled = crate::ui_dir();
             let ui = custom.unwrap_or_else(|| bundled.clone());
