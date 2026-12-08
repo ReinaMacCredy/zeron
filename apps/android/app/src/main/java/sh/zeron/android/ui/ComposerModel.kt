@@ -36,6 +36,10 @@ class StagedImage(val id: String, val name: String, val bytes: ByteArray, val th
     val outgoing get() = OutgoingAttachment(name, mime, bytes)
 }
 
+class StagingMedia(val video: Boolean) {
+    var poster by mutableStateOf<ImageBitmap?>(null)
+}
+
 class PastedText(val id: String, val name: String, val text: String) {
     val outgoing get() = OutgoingAttachment(name, "text/plain", text.toByteArray())
 }
@@ -47,12 +51,13 @@ class ComposerModel(initial: String = "") {
     var value by mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
     val images = mutableStateListOf<StagedImage>()
     val pasted = mutableStateListOf<PastedText>()
+    val staging = mutableStateListOf<StagingMedia>()
     val quotes = mutableStateListOf<String>()
     private val tokens = LinkedHashMap<String, String>()
 
     val text: String get() = value.text
     val mentionTokens: Set<String> get() = tokens.keys
-    val staged: Int get() = images.size + pasted.size
+    val staged: Int get() = images.size + pasted.size + staging.size
     val hasContent: Boolean get() = value.text.isNotBlank() || images.isNotEmpty() || pasted.isNotEmpty() || quotes.isNotEmpty()
     val attachments: List<OutgoingAttachment> get() = images.map { it.outgoing } + pasted.map { it.outgoing }
 
@@ -63,6 +68,7 @@ class ComposerModel(initial: String = "") {
     fun clear() {
         setText("")
         images.clear()
+        staging.clear()
         pasted.clear()
         quotes.clear()
         tokens.clear()
@@ -160,12 +166,27 @@ object Staging {
     private const val MAX_BYTES = 24 * 1024 * 1024
     const val VIDEO_TOO_BIG = "That video is over 24 MB, the most a message can carry."
 
-    suspend fun stageMedia(context: Context, uri: Uri, tooBig: () -> Unit): StagedImage? {
-        val mime = context.contentResolver.getType(uri)
-        return if (mime?.startsWith("video/") == true) stageVideo(context, uri, mime, tooBig) else stage(context, uri)
+    fun isVideo(context: Context, uri: Uri): Boolean = context.contentResolver.getType(uri)?.startsWith("video/") == true
+
+    suspend fun poster(context: Context, uri: Uri, video: Boolean): ImageBitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            if (video) {
+                MediaMetadataRetriever().use {
+                    it.setDataSource(context, uri)
+                    it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 360)
+                }
+            } else {
+                context.contentResolver.loadThumbnail(uri, android.util.Size(360, 360), null)
+            }
+        }.getOrNull()?.asImageBitmap()
     }
 
-    private suspend fun stageVideo(context: Context, uri: Uri, mime: String, tooBig: () -> Unit): StagedImage? = withContext(Dispatchers.IO) {
+    suspend fun stageMedia(context: Context, uri: Uri, poster: ImageBitmap?, tooBig: () -> Unit): StagedImage? {
+        val mime = context.contentResolver.getType(uri)
+        return if (mime?.startsWith("video/") == true) stageVideo(context, uri, mime, poster, tooBig) else stage(context, uri)
+    }
+
+    private suspend fun stageVideo(context: Context, uri: Uri, mime: String, poster: ImageBitmap?, tooBig: () -> Unit): StagedImage? = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
             var name: String? = null
@@ -191,14 +212,8 @@ object Staging {
                 return@runCatching null
             }
             if (bytes == null) return@runCatching null
-            val poster = runCatching {
-                MediaMetadataRetriever().use {
-                    it.setDataSource(context, uri)
-                    it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 360)
-                }
-            }.getOrNull()
             val id = UUID.randomUUID().toString()
-            StagedImage(id, name ?: "video-${id.take(8)}.mp4", bytes, poster?.asImageBitmap() ?: ImageBitmap(180, 180), mime)
+            StagedImage(id, name ?: "video-${id.take(8)}.mp4", bytes, poster ?: ImageBitmap(180, 180), mime)
         }.getOrNull()
     }
 

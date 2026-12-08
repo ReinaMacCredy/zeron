@@ -105,6 +105,7 @@ import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
 import sh.zeron.android.ui.ComposerModel
 import sh.zeron.android.ui.Staging
+import sh.zeron.android.ui.StagingMedia
 import sh.zeron.android.ui.chipContainer
 import sh.zeron.android.ui.composerContainer
 import sh.zeron.android.ui.rememberReduceMotion
@@ -138,10 +139,14 @@ fun rememberAttachments(model: ComposerModel): Attachments {
     val scope = LocalLifecycleOwner.current.lifecycleScope
     val stage: (List<Uri>, Boolean) -> Unit = remember(model, context, scope) {
         { uris, fromGrid ->
+            val tiles = uris.take(Staging.MAX_IMAGES - model.images.size - model.staging.size).map { it to StagingMedia(Staging.isVideo(context, it)) }
+            model.staging.addAll(tiles.map { it.second })
             scope.launch {
-                for (uri in uris) {
-                    if (model.images.size >= Staging.MAX_IMAGES) break
-                    val item = Staging.stageMedia(context, uri) { toast(context, Staging.VIDEO_TOO_BIG) } ?: continue
+                for ((uri, tile) in tiles) {
+                    if (tile !in model.staging) continue
+                    tile.poster = Staging.poster(context, uri, tile.video)
+                    val item = Staging.stageMedia(context, uri, tile.poster) { toast(context, Staging.VIDEO_TOO_BIG) }
+                    if (!model.staging.remove(tile) || item == null) continue
                     model.images.add(item)
                     if (fromGrid) GridPicks.ids[uri] = item.id
                 }
@@ -237,7 +242,7 @@ fun AttachCard(model: ComposerModel, attachments: Attachments, anchor: Rect, com
 
     val attached = remember { GridPicks.attached(model) }
     var selected by remember { mutableStateOf(attached) }
-    val limit = Staging.MAX_IMAGES - model.images.size + attached.size
+    val limit = Staging.MAX_IMAGES - model.images.size - model.staging.size + attached.size
     val changed = selected != attached
     val adding = selected.count { it !in attached }
 
