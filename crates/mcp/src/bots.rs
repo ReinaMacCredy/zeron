@@ -78,9 +78,12 @@ impl ThreadTools {
             .bot_switches
             .get_or_init(|| async {
                 let list = json!({ "action": "list" });
+                let on = |asked: Result<Value, String>| {
+                    asked.map_or_else(|err| err.contains(methods::BOT_AWAY), |_| true)
+                };
                 (
-                    self.bot_call(methods::BOT_MEMORY, &list).await.is_ok(),
-                    self.bot_call(methods::BOT_SCHEDULE, &list).await.is_ok(),
+                    on(self.bot_call(methods::BOT_MEMORY, &list).await),
+                    on(self.bot_call(methods::BOT_SCHEDULE, &list).await),
                 )
             })
             .await
@@ -90,7 +93,13 @@ impl ThreadTools {
     /// MEMORY.md. None for a chat of no Bot, or of a Bot with no memory.
     pub(crate) async fn bot_instructions(&self) -> Option<String> {
         let read = json!({ "action": "read" });
-        let memory = self.bot_call(methods::BOT_MEMORY, &read).await.ok()?;
+        let memory = match self.bot_call(methods::BOT_MEMORY, &read).await {
+            Ok(memory) => memory,
+            Err(err) if err.contains(methods::BOT_AWAY) => {
+                return Some(format!("Your memory could not be read: {err}"));
+            }
+            Err(_) => return None,
+        };
         let memory = memory["content"].as_str().unwrap_or("").trim();
         if memory.is_empty() {
             return None;

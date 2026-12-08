@@ -4177,6 +4177,8 @@ fn forward_deadline(method: &str) -> std::time::Duration {
             Duration::from_secs(20 * 60)
         }
         methods::READ_MOVE_BUNDLE => Duration::from_secs(100),
+        methods::MOVE_BOT => Duration::from_secs(5 * 60),
+        methods::ADOPT_BOT_FILES => Duration::from_secs(100),
         methods::INSTALL_HARNESS | methods::PREPARE_ACP_AGENT | methods::ADD_ACP_AGENT => {
             Duration::from_secs(15 * 60)
         }
@@ -5781,6 +5783,16 @@ impl EngineRpc {
             methods::RELEASE_WORK => {
                 let rpc = self.clone();
                 work::fresh(async move { rpc.release_work(params).await }).await
+            }
+            methods::BOT_FILES_AT => Box::pin(self.bot_files_at(params)).await,
+            methods::MOVE_BOT => {
+                let rpc = self.clone();
+                let peer = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
+                work::fresh(async move { rpc.move_bot(params, peer).await }).await
+            }
+            methods::ADOPT_BOT_FILES => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.adopt_bot_files(params).await }).await
             }
             methods::SEND_WORK => {
                 let rpc = self.clone();

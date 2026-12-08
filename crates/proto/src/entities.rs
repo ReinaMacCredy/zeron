@@ -3115,11 +3115,19 @@ pub struct Bot {
     pub schedules: bool,
     #[serde(default)]
     pub memory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_device_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 impl Bot {
+    pub fn lives_on(&self, device_id: &str) -> bool {
+        self.home_device_id
+            .as_deref()
+            .is_none_or(|home| home == device_id)
+    }
+
     pub fn files_key(&self) -> &str {
         if self.chat_id.is_empty() {
             &self.profile.id
@@ -3161,6 +3169,8 @@ pub struct BotPatch {
     pub schedules: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_device_id: Option<String>,
 }
 
 /// "Claude Code · Opus 5.5 · Auto-accept edits · High · 2 tools off" under a profile's name.

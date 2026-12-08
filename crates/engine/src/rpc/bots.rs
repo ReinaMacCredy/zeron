@@ -21,6 +21,18 @@ fn draft_of(name: String, config: &ChatConfig) -> AgentProfileDraft {
     }
 }
 
+fn away(device: &str, err: RpcError) -> RpcError {
+    match err {
+        RpcError::Failed(said) if !said.starts_with("cannot reach device") => {
+            RpcError::Failed(said)
+        }
+        other => RpcError::Failed(format!(
+            "{} {device}, which can't be reached right now ({other}).",
+            methods::BOT_AWAY
+        )),
+    }
+}
+
 impl EngineRpc {
     fn bot_asked(&self, params: &Value) -> Result<Bot, RpcError> {
         let named = |key: &str| {
@@ -84,12 +96,195 @@ impl EngineRpc {
         };
         sent.remove("chat");
         sent.insert("botId".into(), json!(bot.files_key()));
-        let (data_dir, asked) = (self.repos.data_dir().to_path_buf(), method.to_owned());
-        let reply = tokio::task::spawn_blocking(move || bots::answer(&data_dir, &asked, &params))
+        if let Some(home) = self.bot_home(&bot) {
+            // Presence beats every 15 s; a device silent this long would cost a 10 s probe a call.
+            if home
+                .last_seen_at
+                .is_some_and(|at| chrono::Utc::now() - at > chrono::Duration::minutes(3))
+            {
+                return Err(RpcError::Failed(format!(
+                    "{} {}, which is offline.",
+                    methods::BOT_AWAY,
+                    home.name
+                )));
+            }
+            let (rpc, to) = (self.clone(), home.id);
+            let asked = json!({ "method": method, "params": params });
+            return super::work::fresh(async move {
+                rpc.forward(&to, methods::BOT_FILES_AT, asked).await
+            })
+            .await
+            .map_err(|err| away(&home.name, err));
+        }
+        self.answer_bot_files(method.to_owned(), params).await
+    }
+
+    async fn answer_bot_files(&self, method: String, params: Value) -> Result<RpcReply, RpcError> {
+        let data_dir = self.repos.data_dir().to_path_buf();
+        let reply = tokio::task::spawn_blocking(move || bots::answer(&data_dir, &method, &params))
             .await
             .map_err(|_| RpcError::Failed("Couldn't reach the Bot's files".into()))?
             .map_err(RpcError::Failed)?;
         RpcReply::value(&reply)
+    }
+
+    fn bot_home(&self, bot: &Bot) -> Option<zeron_proto::Device> {
+        let home = bot
+            .home_device_id
+            .as_deref()
+            .filter(|home| *home != self.doc_host.device_id())?;
+        self.workspace
+            .read_devices()
+            .ok()?
+            .into_iter()
+            .find(|device| device.id == home)
+    }
+
+    fn set_bot_home(&self, bot: &Bot, device_id: &str) -> Result<(), RpcError> {
+        let patch = BotPatch {
+            home_device_id: Some(device_id.to_owned()),
+            ..Default::default()
+        };
+        self.workspace
+            .update_bot(&bot.profile.id, &patch)
+            .map_err(failed)
+            .map(drop)
+    }
+
+    pub(super) async fn bot_files_at(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let method = params["method"]
+            .as_str()
+            .filter(|method| bots::handles(method))
+            .ok_or_else(|| RpcError::BadParams("`method`: BotMemory or BotSchedule".into()))?
+            .to_owned();
+        let asked = params["params"].clone();
+        let own = self.doc_host.device_id();
+        let key = asked["botId"].as_str().unwrap_or_default();
+        let kept = self
+            .workspace
+            .read_bots()
+            .map_err(failed)?
+            .iter()
+            .any(|bot| bot.files_key() == key && bot.lives_on(own));
+        if !kept {
+            return Err(RpcError::Failed(format!(
+                "{} doesn't keep that Bot's memory and schedules.",
+                self.device_named(own)
+            )));
+        }
+        self.answer_bot_files(method, asked).await
+    }
+
+    pub(super) async fn move_bot(&self, params: Value, peer: bool) -> Result<RpcReply, RpcError> {
+        let (Some(bot_id), Some(to)) = (params["botId"].as_str(), params["toDeviceId"].as_str())
+        else {
+            return Err(RpcError::BadParams("expected botId and toDeviceId".into()));
+        };
+        let bot = self
+            .workspace
+            .bot(bot_id)
+            .ok_or_else(|| RpcError::Failed("Bot no longer exists".into()))?;
+        self.carry_bot(&bot, to, peer).await?;
+        RpcReply::value(&json!({ "homeDeviceId": to }))
+    }
+
+    pub(super) async fn carry_bot(&self, bot: &Bot, to: &str, peer: bool) -> Result<(), RpcError> {
+        let own = self.doc_host.device_id();
+        if let Some(home) = self.bot_home(bot) {
+            if home.id == to {
+                return Ok(());
+            }
+            if peer {
+                return Err(RpcError::Failed(
+                    "This Bot's home just changed. Try again in a moment.".into(),
+                ));
+            }
+            return self
+                .forward(
+                    &home.id,
+                    methods::MOVE_BOT,
+                    json!({ "botId": bot.profile.id, "toDeviceId": to }),
+                )
+                .await
+                .map(drop)
+                .map_err(|err| away(&home.name, err));
+        }
+        if to == own {
+            if bot.home_device_id.as_deref() != Some(own) {
+                self.set_bot_home(bot, own)?;
+            }
+            return Ok(());
+        }
+        let device = self.work_device(to)?;
+        let key = bot.files_key().to_owned();
+        let _moving = bots::Moving::claim(&key)
+            .ok_or_else(|| RpcError::Failed("This Bot is already moving.".into()))?;
+        let data_dir = self.repos.data_dir().to_path_buf();
+        let files = tokio::task::spawn_blocking({
+            let (data_dir, key) = (data_dir.clone(), key.clone());
+            move || bots::export(&data_dir, &key)
+        })
+        .await
+        .map_err(|err| RpcError::Failed(err.to_string()))?
+        .map_err(RpcError::Failed)?;
+        let batches = bots::batches(files.notes);
+        let last = batches.len() - 1;
+        for (at, notes) in batches.into_iter().enumerate() {
+            let mut sent =
+                json!({ "botId": bot.profile.id, "key": key, "first": at == 0, "notes": notes });
+            if at == last {
+                sent["schedules"] = json!(files.schedules);
+            }
+            self.forward(&device.id, methods::ADOPT_BOT_FILES, sent)
+                .await?;
+        }
+        let aside = tokio::task::spawn_blocking({
+            let key = key.clone();
+            move || bots::set_aside(&data_dir, &key, "moved")
+        })
+        .await;
+        if !matches!(aside, Ok(Ok(()))) {
+            tracing::warn!(bot = %bot.profile.id, "a moved Bot's files stay in place on this device");
+        }
+        self.set_bot_home(bot, to)
+    }
+
+    pub(super) async fn adopt_bot_files(&self, params: Value) -> Result<RpcReply, RpcError> {
+        if let Some(why) = self.work_refused() {
+            return Err(RpcError::Failed(why));
+        }
+        let (Some(bot_id), Some(key)) = (params["botId"].as_str(), params["key"].as_str()) else {
+            return Err(RpcError::BadParams("expected botId and key".into()));
+        };
+        let bot = self
+            .workspace
+            .bot(bot_id)
+            .filter(|bot| bot.files_key() == key)
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "{} doesn't know that Bot yet. Try again once it has synced.",
+                    self.device_named(self.doc_host.device_id())
+                ))
+            })?;
+        let (data_dir, key) = (self.repos.data_dir().to_path_buf(), key.to_owned());
+        let first = params["first"] == true;
+        let notes = params["notes"].as_array().cloned().unwrap_or_default();
+        let schedules = params["schedules"].as_array().cloned();
+        let adopted = schedules.is_some();
+        tokio::task::spawn_blocking(move || {
+            bots::stage(&data_dir, &key, first, &notes)?;
+            match schedules {
+                Some(schedules) => bots::adopt(&data_dir, &key, &schedules),
+                None => Ok(()),
+            }
+        })
+        .await
+        .map_err(|err| RpcError::Failed(err.to_string()))?
+        .map_err(RpcError::Failed)?;
+        if adopted {
+            self.set_bot_home(&bot, self.doc_host.device_id())?;
+        }
+        RpcReply::value(&json!({ "adopted": adopted }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -139,6 +334,7 @@ impl EngineRpc {
             space_id: space_id.filter(|space| !space.is_empty()),
             schedules,
             memory,
+            home_device_id: Some(self.doc_host.device_id().to_owned()),
             created_at: now,
             updated_at: now,
         };
@@ -476,6 +672,16 @@ mod tests {
         ] {
             let refused = with_caller(agent(), rpc.handle(methods::MUTATE, op.clone())).await;
             assert!(refused.is_err(), "{op}");
+        }
+        for method in [
+            methods::BOT_FILES_AT,
+            methods::MOVE_BOT,
+            methods::ADOPT_BOT_FILES,
+        ] {
+            assert!(
+                !zeron_rpc::agent_allowed(method) && !zeron_rpc::fork_agent_allowed(method),
+                "{method}"
+            );
         }
         let bots = core.workspace.read_bots().unwrap();
         assert_eq!(ids(&bots), ["b1"]);

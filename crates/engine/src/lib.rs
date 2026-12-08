@@ -607,7 +607,7 @@ impl EngineCore {
         plugins.start();
         // A Bot's schedules and promises (plugins/bots.rs): each opens a new chat of its Bot when due.
         {
-            let (host, dir, bots, device) = (
+            let (host, dir, workspace, device) = (
                 doc_host.clone(),
                 repos.data_dir().to_path_buf(),
                 workspace.clone(),
@@ -617,21 +617,43 @@ impl EngineCore {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
                 loop {
                     tick.tick().await;
-                    let Ok(bots) = bots.read_bots() else {
+                    let Ok(bots) = workspace.read_bots() else {
                         continue;
                     };
+                    let homeless: Vec<(String, String)> = bots
+                        .iter()
+                        .filter(|bot| bot.home_device_id.is_none())
+                        .map(|bot| (bot.profile.id.clone(), bot.files_key().to_owned()))
+                        .collect();
                     let awake: std::collections::HashMap<String, zeron_proto::Bot> = bots
                         .into_iter()
-                        .filter(|bot| bot.schedules && !bot.archived && !bot.draft)
+                        .filter(|bot| {
+                            bot.schedules && !bot.archived && !bot.draft && bot.lives_on(&device)
+                        })
                         .map(|bot| (bot.files_key().to_owned(), bot))
                         .collect();
                     let now = chrono::Utc::now().timestamp_millis();
-                    let due = tokio::task::spawn_blocking({
+                    let (settled, due) = tokio::task::spawn_blocking({
                         let (dir, keys) = (dir.clone(), awake.keys().cloned().collect());
-                        move || crate::plugins::bots::take_due(&dir, now, &keys)
+                        move || {
+                            let settled: Vec<String> = homeless
+                                .into_iter()
+                                .filter(|(_, key)| crate::plugins::bots::has_files(&dir, key))
+                                .map(|(id, _)| id)
+                                .collect();
+                            (settled, crate::plugins::bots::take_due(&dir, now, &keys))
+                        }
                     })
                     .await
                     .unwrap_or_default();
+                    // A Bot made before Bots had a home lives where its files already are.
+                    for id in settled {
+                        let patch = zeron_proto::BotPatch {
+                            home_device_id: Some(device.clone()),
+                            ..Default::default()
+                        };
+                        let _ = workspace.update_bot(&id, &patch);
+                    }
                     for (key, prompt) in due {
                         let Some(bot) = awake.get(&key) else { continue };
                         if let Err(err) = host.start_bot_chat(bot, &device, &prompt).await {

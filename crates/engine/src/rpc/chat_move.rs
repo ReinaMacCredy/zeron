@@ -389,6 +389,31 @@ impl EngineRpc {
         });
     }
 
+    async fn bot_follows(&self, chat_id: &str, to: &str) {
+        let own = self.doc_host.device_id();
+        let Some(bot) = self
+            .workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .and_then(|chat| {
+                self.workspace
+                    .read_bots()
+                    .ok()?
+                    .into_iter()
+                    .find(|bot| bot.owns(&chat) && bot.lives_on(own))
+            })
+        else {
+            return;
+        };
+        let (rpc, to, id) = (self.clone(), to.to_owned(), bot.profile.id.clone());
+        if let Err(err) =
+            super::work::fresh(async move { rpc.carry_bot(&bot, &to, false).await }).await
+        {
+            tracing::warn!(bot = %id, error = %err, "a Bot's memory and schedules didn't follow its moved chat");
+        }
+    }
+
     async fn try_finish_move(
         &self,
         chat_id: &str,
@@ -416,6 +441,7 @@ impl EngineRpc {
                         chat.title.as_deref().unwrap_or("chat")
                     ),
                 );
+                self.bot_follows(chat_id, &moved.device_id).await;
             }
             Err(RpcError::Transport(_) | RpcError::Closed) => {}
             Err(err) if certain => {

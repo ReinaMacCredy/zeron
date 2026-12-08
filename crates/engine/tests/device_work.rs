@@ -879,3 +879,161 @@ async fn two_children_sent_at_once_land_in_two_folders() {
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
+
+fn bot_folders(core: &EngineCore) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(core.repos.data_dir().join("bots"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bot_moves_to_another_device_with_its_memory_and_schedules() {
+    let Devices {
+        a,
+        b,
+        _registry,
+        _tmp,
+        ..
+    } = a_project_only_one_device_has().await;
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createBot", "botId": "keeper", "name": "Keeper", "memory": true, "schedules": true,
+                "config": { "harness": "mock", "sandbox": "workspace-write", "access": "supervised" } }),
+        )
+        .await
+        .expect("the Bot");
+    let home = |core: &EngineCore| {
+        core.workspace
+            .bot("keeper")
+            .and_then(|bot| bot.home_device_id)
+    };
+    assert_eq!(home(&a.core).as_deref(), Some("dev-a"));
+    let note = |content: &str| json!({ "botId": "keeper", "action": "write", "path": "MEMORY.md", "content": content });
+    let read = json!({ "botId": "keeper", "action": "read" });
+    a.client
+        .call(methods::BOT_MEMORY, note("- ship on Fridays"))
+        .await
+        .expect("a note");
+    a.client
+        .call(
+            methods::BOT_SCHEDULE,
+            json!({ "botId": "keeper", "action": "create", "prompt": "Sweep", "at": 1_000 }),
+        )
+        .await
+        .expect("a schedule");
+    wait_for(|| home(&b.core).is_some(), "b to know the Bot").await;
+    let far = b
+        .client
+        .call(methods::BOT_MEMORY, read.clone())
+        .await
+        .expect("b reads the note where it is kept");
+    assert_eq!(far["content"], "- ship on Fridays");
+    assert!(
+        bot_folders(&b.core).is_empty(),
+        "{:?}",
+        bot_folders(&b.core)
+    );
+
+    let moved = b
+        .client
+        .call(
+            methods::MOVE_BOT,
+            json!({ "botId": "keeper", "toDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("the move, asked of the device that is not its home");
+    assert_eq!(moved["homeDeviceId"], "dev-b");
+    assert_eq!(home(&b.core).as_deref(), Some("dev-b"));
+    wait_for(
+        || home(&a.core).as_deref() == Some("dev-b"),
+        "a to see the new home",
+    )
+    .await;
+    let bot = a.core.workspace.bot("keeper").unwrap();
+    assert!(bot.lives_on("dev-b") && !bot.lives_on("dev-a"));
+    assert_eq!(bot_folders(&b.core), ["keeper"]);
+    let left = bot_folders(&a.core);
+    assert!(
+        left.len() == 1 && left[0].starts_with("keeper.moved-"),
+        "{left:?}"
+    );
+
+    let near = a
+        .client
+        .call(methods::BOT_MEMORY, read.clone())
+        .await
+        .expect("a reads the note at its new home");
+    assert_eq!(near["content"], "- ship on Fridays");
+    a.client
+        .call(methods::BOT_MEMORY, note("- ship on Mondays"))
+        .await
+        .expect("a writes the note at its new home");
+    assert_eq!(
+        std::fs::read_to_string(b.core.repos.data_dir().join("bots/keeper/memory/MEMORY.md"))
+            .unwrap(),
+        "- ship on Mondays"
+    );
+    assert_eq!(bot_folders(&a.core), left, "nothing was written on a");
+
+    let awake = std::collections::HashSet::from(["keeper".to_string()]);
+    let due = |core: &EngineCore| {
+        zeron_engine::plugins::bots::take_due(core.repos.data_dir(), 2_000, &awake)
+    };
+    assert!(due(&a.core).is_empty(), "the old home fires nothing");
+    assert_eq!(due(&b.core), [("keeper".to_string(), "Sweep".to_string())]);
+    assert!(due(&b.core).is_empty(), "once");
+
+    b.client
+        .call(methods::SET_ACCEPT_WORK, json!({ "accept": false }))
+        .await
+        .expect("switch off on its own device");
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createBot", "botId": "stayer", "name": "Stayer", "memory": true,
+                "config": { "harness": "mock", "sandbox": "workspace-write", "access": "supervised" } }),
+        )
+        .await
+        .expect("a second Bot");
+    a.client
+        .call(
+            methods::BOT_MEMORY,
+            json!({ "botId": "stayer", "action": "write", "path": "MEMORY.md", "content": "- stay" }),
+        )
+        .await
+        .expect("its note");
+    let refused = a
+        .client
+        .call(
+            methods::MOVE_BOT,
+            json!({ "botId": "stayer", "toDeviceId": "dev-b" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("isn't accepting work from other devices"),
+        "{refused}"
+    );
+    assert_eq!(
+        a.core
+            .workspace
+            .bot("stayer")
+            .and_then(|bot| bot.home_device_id)
+            .as_deref(),
+        Some("dev-a")
+    );
+    assert!(bot_folders(&a.core).contains(&"stayer".to_string()));
+    assert_eq!(bot_folders(&b.core), ["keeper"]);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

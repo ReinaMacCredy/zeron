@@ -147,7 +147,7 @@ impl EngineRpc {
         self.repos.data_dir()
     }
 
-    fn device_named(&self, device_id: &str) -> String {
+    pub(super) fn device_named(&self, device_id: &str) -> String {
         self.workspace
             .read_devices()
             .ok()
@@ -583,7 +583,7 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "released": released }))
     }
 
-    fn work_device(&self, device_id: &str) -> Result<zeron_proto::Device, RpcError> {
+    pub(super) fn work_device(&self, device_id: &str) -> Result<zeron_proto::Device, RpcError> {
         let device = self
             .workspace
             .read_devices()

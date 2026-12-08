@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, TimeZone};
@@ -12,6 +13,8 @@ use serde_json::{Value as Json, json};
 use zeron_rpc::methods;
 
 const MEMORY_MAX_BYTES: usize = 64 * 1024;
+const MOVE_MAX_BYTES: usize = 32 * 1024 * 1024;
+const BATCH_BYTES: usize = 1024 * 1024;
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 pub fn handles(method: &str) -> bool {
@@ -34,14 +37,155 @@ fn now_ms() -> i64 {
 }
 
 fn bot_dir(data_dir: &Path, params: &Json) -> Result<PathBuf, String> {
-    let bot = text(params, "botId").ok_or("Say which Bot: `botId`.")?;
-    if !bot
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    key_dir(
+        data_dir,
+        text(params, "botId").ok_or("Say which Bot: `botId`.")?,
+    )
+}
+
+fn key_dir(data_dir: &Path, key: &str) -> Result<PathBuf, String> {
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err("`botId`: letters, digits, - and _".into());
     }
-    Ok(data_dir.join("bots").join(bot))
+    Ok(data_dir.join("bots").join(key))
+}
+
+static MOVING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+// Held while a Bot's files travel to another device: a write or a firing here meanwhile would be left behind.
+pub struct Moving(String);
+
+impl Moving {
+    pub fn claim(key: &str) -> Option<Self> {
+        let mut moving = MOVING.lock().unwrap_or_else(|e| e.into_inner());
+        if moving.iter().any(|k| k == key) {
+            return None;
+        }
+        moving.push(key.to_owned());
+        Some(Self(key.to_owned()))
+    }
+}
+
+impl Drop for Moving {
+    fn drop(&mut self) {
+        MOVING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k| *k != self.0);
+    }
+}
+
+fn moving(key: &str) -> bool {
+    MOVING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|k| k == key)
+}
+
+pub struct Files {
+    pub notes: Vec<Json>,
+    pub schedules: Vec<Json>,
+}
+
+pub fn export(data_dir: &Path, key: &str) -> Result<Files, String> {
+    let dir = key_dir(data_dir, key)?;
+    let root = dir.join("memory");
+    let mut paths = Vec::new();
+    list_notes(&root, &root, &mut paths);
+    paths.sort();
+    let mut total = 0;
+    let mut notes = Vec::new();
+    for rel in paths {
+        let content =
+            std::fs::read_to_string(root.join(&rel)).map_err(|e| format!("{rel}: {e}"))?;
+        total += content.len();
+        if total > MOVE_MAX_BYTES {
+            return Err("This Bot's memory is larger than a move carries.".into());
+        }
+        notes.push(json!({ "path": rel, "content": content }));
+    }
+    Ok(Files {
+        notes,
+        schedules: read_list(&dir.join("schedules.json")),
+    })
+}
+
+pub fn batches(notes: Vec<Json>) -> Vec<Vec<Json>> {
+    let mut out = vec![Vec::new()];
+    let mut held = 0;
+    for note in notes {
+        let size = note["content"].as_str().map_or(0, str::len);
+        if held + size > BATCH_BYTES && held > 0 {
+            out.push(Vec::new());
+            held = 0;
+        }
+        held += size;
+        out.last_mut().expect("starts with one").push(note);
+    }
+    out
+}
+
+fn incoming(data_dir: &Path, key: &str) -> Result<PathBuf, String> {
+    Ok(key_dir(data_dir, key)?.with_extension("incoming"))
+}
+
+pub fn stage(data_dir: &Path, key: &str, first: bool, notes: &[Json]) -> Result<(), String> {
+    let staging = incoming(data_dir, key)?;
+    if first {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    for note in notes {
+        let (Some(rel), Some(content)) = (note["path"].as_str(), note["content"].as_str()) else {
+            return Err("`notes`: each a {path, content}".into());
+        };
+        let path = staging.join("memory").join(note_path(rel)?);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, content).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn adopt(data_dir: &Path, key: &str, schedules: &[Json]) -> Result<(), String> {
+    let (dir, staging) = (key_dir(data_dir, key)?, incoming(data_dir, key)?);
+    std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    if !schedules.is_empty() {
+        write_list(&staging.join("schedules.json"), schedules)?;
+    }
+    if std::fs::remove_dir(&dir).is_err() && dir.exists() {
+        if !holds_files(&staging) {
+            return std::fs::remove_dir_all(&staging).map_err(|e| e.to_string());
+        }
+        set_aside(data_dir, key, "replaced")?;
+    }
+    std::fs::rename(&staging, &dir).map_err(|e| e.to_string())
+}
+
+pub fn set_aside(data_dir: &Path, key: &str, why: &str) -> Result<(), String> {
+    let dir = key_dir(data_dir, key)?;
+    if !dir.exists() {
+        return Ok(());
+    }
+    std::fs::rename(&dir, dir.with_extension(format!("{why}-{}", now_ms())))
+        .map_err(|e| e.to_string())
+}
+
+pub fn has_files(data_dir: &Path, key: &str) -> bool {
+    key_dir(data_dir, key).is_ok_and(|dir| holds_files(&dir))
+}
+
+fn holds_files(dir: &Path) -> bool {
+    let root = dir.join("memory");
+    let mut notes = Vec::new();
+    list_notes(&root, &root, &mut notes);
+    !notes.is_empty() || !read_list(&dir.join("schedules.json")).is_empty()
 }
 
 /// A note's path inside the memory folder: relative, no `..`, markdown.
@@ -332,6 +476,9 @@ fn take_due_in<Tz: TimeZone>(
     };
     for bot in bots.flatten() {
         let id = bot.file_name().to_string_lossy().into_owned();
+        if id.contains('.') || moving(&id) {
+            continue;
+        }
         let up = awake.contains(&id);
         let path = bot.path().join("schedules.json");
         let mut items = read_list(&path);
@@ -363,6 +510,9 @@ fn take_due_in<Tz: TimeZone>(
 
 /// `method` with `params`, over the files in `data_dir`.
 pub fn answer(data_dir: &Path, method: &str, params: &Json) -> Result<Json, String> {
+    if text(params, "botId").is_some_and(moving) {
+        return Err("This Bot is moving to another device. Try again in a moment.".into());
+    }
     match method {
         methods::BOT_MEMORY => memory(data_dir, params),
         methods::BOT_SCHEDULE => schedule(data_dir, params),

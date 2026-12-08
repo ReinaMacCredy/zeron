@@ -490,6 +490,35 @@ async fn a_chat_moves_to_a_device_that_never_had_the_project() {
     let tip = git(&here, &["rev-parse", "HEAD"]);
     std::fs::write(here.join("notes.md"), "half done\n").unwrap();
     let before = git(&here, &["status", "--porcelain", "--branch"]);
+    let config = json!({ "harness": "mock", "sandbox": "workspace-write", "access": "supervised" });
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createBot", "botId": "keeper", "name": "Keeper", "memory": true, "config": config }),
+        )
+        .await
+        .expect("a Bot");
+    let mut owned = config.clone();
+    owned["profileId"] = json!("keeper");
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "setChatConfig", "chatId": "chat-src", "config": owned }),
+        )
+        .await
+        .expect("the chat is the Bot's");
+    a.client
+        .call(
+            methods::BOT_MEMORY,
+            json!({ "botId": "keeper", "action": "write", "path": "MEMORY.md", "content": "- rule" }),
+        )
+        .await
+        .expect("a note");
+    wait_for(
+        || b.core.workspace.bot("keeper").is_some(),
+        "b to know the Bot",
+    )
+    .await;
 
     let moved = a
         .client
@@ -501,6 +530,20 @@ async fn a_chat_moves_to_a_device_that_never_had_the_project() {
         .expect("move");
     let chat: Chat = serde_json::from_value(moved).unwrap();
     assert_eq!(chat.device_id, "dev-b");
+    assert_eq!(
+        a.core
+            .workspace
+            .bot("keeper")
+            .and_then(|bot| bot.home_device_id)
+            .as_deref(),
+        Some("dev-b"),
+        "the Bot's home follows its moved chat"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.core.repos.data_dir().join("bots/keeper/memory/MEMORY.md"))
+            .unwrap(),
+        "- rule"
+    );
     let space = b
         .core
         .workspace

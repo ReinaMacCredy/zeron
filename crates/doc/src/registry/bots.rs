@@ -39,6 +39,8 @@ struct RawBot {
     #[serde(default)]
     memory: Option<bool>,
     #[serde(default)]
+    home_device_id: Option<String>,
+    #[serde(default)]
     created_at: i64,
     #[serde(default)]
     updated_at: i64,
@@ -73,6 +75,7 @@ impl From<RawBot> for Kept {
                 space_id: raw.space_id.filter(|space| !space.is_empty()),
                 schedules: raw.schedules.unwrap_or(led),
                 memory: raw.memory.unwrap_or(led),
+                home_device_id: raw.home_device_id.filter(|home| !home.is_empty()),
                 created_at: tasks::at(raw.created_at),
                 updated_at: tasks::at(raw.updated_at),
             },
@@ -166,6 +169,7 @@ pub fn check_bot_syncs(bot: &Bot) -> Result<(), DocError> {
         ("spaceId", opt_str(bot.space_id.as_deref())),
         ("schedules", json!(true)),
         ("memory", json!(true)),
+        ("homeDeviceId", json!("0".repeat(64))),
         ("createdAt", json!(9_999_999_999_999i64)),
         ("deleted", json!(false)),
     ]));
@@ -331,6 +335,7 @@ impl RegistryDoc {
             ("spaceId", opt_str(bot.space_id.as_deref())),
             ("schedules", json!(bot.schedules)),
             ("memory", json!(bot.memory)),
+            ("homeDeviceId", opt_str(bot.home_device_id.as_deref())),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", json!(bot.updated_at.timestamp_millis())),
             ("deleted", json!(false)),
@@ -405,6 +410,12 @@ impl RegistryDoc {
         }
         if let Some(memory) = patch.memory.filter(|m| *m != bot.memory) {
             set.insert("memory".into(), json!(memory));
+        }
+        if let Some(home) = &patch.home_device_id {
+            let home = Some(home.as_str()).filter(|home| !home.is_empty());
+            if home != bot.home_device_id.as_deref() {
+                set.insert("homeDeviceId".into(), opt_str(home));
+            }
         }
         if let Some(space) = &patch.space_id {
             let space = Some(space.as_str()).filter(|space| !space.is_empty());

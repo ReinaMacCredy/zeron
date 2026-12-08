@@ -176,6 +176,16 @@ pub mod methods {
     /// when due: `at`, `everyMinutes`, or `time` ("HH:MM", local) on `days`
     /// (mon..sun).
     pub const BOT_SCHEDULE: &str = "BotSchedule";
+    /// `{method, params}` → that method's reply: BotMemory or BotSchedule
+    /// asked of the device that keeps the Bot's files, by another device.
+    pub const BOT_FILES_AT: &str = "BotFilesAt";
+    pub const BOT_AWAY: &str = "This Bot's memory and schedules are kept on";
+    /// `{botId, toDeviceId}` → `{homeDeviceId}`: the Bot's memory and
+    /// schedules move to that device, which then fires its schedules.
+    pub const MOVE_BOT: &str = "MoveBot";
+    /// `{botId, key, first, notes, schedules?}` → `{adopted}`: a batch of a
+    /// moving Bot's notes; the one carrying `schedules` is the last.
+    pub const ADOPT_BOT_FILES: &str = "AdoptBotFiles";
     /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
     /// back to the wake.
     pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
