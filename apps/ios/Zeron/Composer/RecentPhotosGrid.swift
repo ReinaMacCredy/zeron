@@ -18,15 +18,19 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
     private let backButton = UIButton(type: .system)
     private let mainButton = UIButton(type: .system)
 
-    init(limit: Int, attached: [String]) {
-        self.limit = limit
-        self.attached = attached
-        selected = attached
+    static func recent() -> PHFetchResult<PHAsset> {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = 240
         options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
-        assets = PHAsset.fetchAssets(with: options)
+        return PHAsset.fetchAssets(with: options)
+    }
+
+    init(limit: Int, attached: [String], assets: PHFetchResult<PHAsset>) {
+        self.limit = limit
+        self.assets = assets
+        self.attached = attached
+        selected = attached
 
         let layout = UICollectionViewCompositionalLayout { _, environment in
             let side = (environment.container.effectiveContentSize.width - 2 * Self.gap) / 3

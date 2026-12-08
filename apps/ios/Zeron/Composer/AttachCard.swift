@@ -38,6 +38,7 @@ final class AttachCard: UIView {
     private let menu = UIStackView()
     private let veil = UIVisualEffectView(effect: nil)
     private var panel: UIView?
+    private var grid: RecentPhotosGrid?
     private var overlay: KeysOverlay?
     private var observers: [NSObjectProtocol] = []
     private var closing = false
@@ -231,6 +232,24 @@ final class AttachCard: UIView {
             Self.fade(0.1, delay: 0.02) { self.menu.alpha = 1 }
         }
         UIAccessibility.post(notification: .screenChanged, argument: menu.arrangedSubviews.first)
+        warmGrid()
+    }
+
+    private func warmGrid() {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let assets = RecentPhotosGrid.recent()
+            DispatchQueue.main.async {
+                guard let self, !self.closing, self.grid == nil else { return }
+                let grid = self.makeGrid(assets)
+                Self.pin(grid, size: self.panelRect.size)
+                grid.alpha = 0
+                grid.isUserInteractionEnabled = false
+                self.card.contentView.insertSubview(grid, belowSubview: self.menu)
+                grid.layoutIfNeeded()
+            }
+        }
     }
 
     private func show(_ next: UIView?) {
@@ -248,7 +267,7 @@ final class AttachCard: UIView {
         to.isUserInteractionEnabled = true
         let radius = next == nil ? Self.menuRadius : Self.panelRadius
         let drop = { [weak self] in
-            guard let self, from !== self.menu, from !== self.panel else { return }
+            guard let self, from !== self.menu, from !== self.panel, from !== self.grid else { return }
             from.removeFromSuperview()
         }
         if reduceMotion {
@@ -267,7 +286,7 @@ final class AttachCard: UIView {
                 to.transform = .identity
             }
             Self.fade(0.1, { from.alpha = 0 }, completion: drop)
-            Self.fade(0.14, delay: 0.04) { to.alpha = 1 }
+            Self.fade(0.12) { to.alpha = 1 }
             blurThrough()
         }
         UIAccessibility.post(notification: .screenChanged, argument: to)
@@ -276,11 +295,11 @@ final class AttachCard: UIView {
     private func blurThrough() {
         blur?.stopAnimation(true)
         veil.effect = nil
-        let animator = UIViewPropertyAnimator(duration: 0.3, curve: .linear) { self.veil.effect = UIBlurEffect(style: .systemUltraThinMaterial) }
+        let animator = UIViewPropertyAnimator(duration: 0.2, curve: .linear) { self.veil.effect = UIBlurEffect(style: .systemUltraThinMaterial) }
         animator.addCompletion { [weak self] _ in self?.veil.effect = nil }
         animator.startAnimation()
         blur = animator
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak animator] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak animator] in
             guard let animator, animator.state == .active else { return }
             animator.pauseAnimation()
             animator.isReversed = true
@@ -309,7 +328,11 @@ final class AttachCard: UIView {
     }
 
     private func showGrid() {
-        let grid = RecentPhotosGrid(limit: picker.gridLimit, attached: picker.attached)
+        show(grid ?? makeGrid(RecentPhotosGrid.recent()))
+    }
+
+    private func makeGrid(_ assets: PHFetchResult<PHAsset>) -> RecentPhotosGrid {
+        let grid = RecentPhotosGrid(limit: picker.gridLimit, attached: picker.attached, assets: assets)
         grid.onBack = { [weak self] in self?.show(nil) }
         grid.onAllPhotos = { [weak self] in self?.close { $0.presentPhotos() } }
         grid.onAdd = { [weak self] ids in
@@ -318,7 +341,8 @@ final class AttachCard: UIView {
             self.close()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { picker.attach(ids) }
         }
-        show(grid)
+        self.grid = grid
+        return grid
     }
 
     private func showCamera() {
