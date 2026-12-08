@@ -43,6 +43,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -82,6 +83,8 @@ fun NewSessionScreen(
     onComposing: (Boolean) -> Unit = {},
     needsYou: Int = 0,
     onNeedsYou: () -> Unit = {},
+    working: Int = 0,
+    onWorking: () -> Unit = {},
     bot: uniffi.zeron_core.BotRow? = null,
     seed: sh.zeron.android.core.NewSessionDraft? = null,
     title: (@Composable () -> Unit)? = null,
@@ -390,7 +393,12 @@ fun NewSessionScreen(
                     alwaysCard = !inTab,
                     focusRequester = focus,
                     onFocusChange = { focused = it },
-                    restTrailing = if (needsYou > 0) ({ NeedsYouChip(needsYou, onNeedsYou) }) else null,
+                    restTrailing = if (needsYou > 0 || working > 0) ({
+                        androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                            if (working > 0) WorkingChip(working, onWorking)
+                            if (needsYou > 0) NeedsYouChip(needsYou, onNeedsYou)
+                        }
+                    }) else null,
                 ) {
                     ModelControl(draft.harness, modelTitle, effort?.let { reasoningLabel(it) + if (fast) " \u00B7 Fast" else "" }, onClick = { modelCard = true })
                     contextCard?.let { c ->
@@ -482,6 +490,23 @@ fun NewSessionScreen(
         }
     }
 }
+}
+
+@Composable
+private fun WorkingChip(count: Int, onClick: () -> Unit) {
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.height(32.dp).semantics { contentDescription = "$count working" }.testTag("home-working"),
+    ) {
+        androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.6.dp)
+            androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+            Text("$count", style = MaterialTheme.typography.labelLarge)
+        }
+    }
 }
 
 @Composable
