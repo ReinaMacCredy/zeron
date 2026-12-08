@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -120,18 +121,32 @@ fun FloatingNavBar(items: List<NavItem>, modifier: Modifier = Modifier, trailing
             shadowElevation = 0.dp,
             modifier = Modifier.weight(1f),
         ) {
-            Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (item in items) {
-                    val tone = MaterialTheme.colorScheme.secondaryContainer
-                    val bg by animateColorAsState(
-                        if (item.selected) tone else tone.copy(alpha = 0f),
-                        MaterialTheme.motionScheme.defaultEffectsSpec(),
-                        label = "nav",
+            val tone = MaterialTheme.colorScheme.secondaryContainer
+            val selected = items.indexOfFirst { it.selected }
+            val slot by androidx.compose.animation.core.animateFloatAsState(
+                selected.coerceAtLeast(0).toFloat(),
+                androidx.compose.animation.core.spring(dampingRatio = 0.82f, stiffness = 420f),
+                label = "nav",
+            )
+            Row(
+                Modifier.padding(6.dp).drawBehind {
+                    if (selected < 0) return@drawBehind
+                    val gap = 4.dp.toPx()
+                    val width = (size.width - gap * (items.size - 1)) / items.size
+                    drawRoundRect(
+                        tone,
+                        topLeft = androidx.compose.ui.geometry.Offset(slot * (width + gap), 0f),
+                        size = androidx.compose.ui.geometry.Size(width, size.height),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(30.dp.toPx()),
                     )
+                },
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                for (item in items) {
                     Surface(
                         onClick = item.onClick,
                         shape = RoundedCornerShape(30.dp),
-                        color = bg,
+                        color = Color.Transparent,
                         contentColor = if (item.selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
                     ) {
