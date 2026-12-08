@@ -94,7 +94,7 @@ const MODEL_LIST_WAIT: Duration = Duration::from_secs(20);
 const LISTED_MODELS: usize = 8;
 const UNAVAILABLE_HARNESS: &str = "Harness is not installed or is switched off.";
 
-const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child chats. Start a standalone chat (`create_thread`), or act on a chat that isn't your child (`peer: true`), only when the person asks or there is no other way.";
+const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child chats. Start a standalone chat (`create_thread`), or act on a chat that isn't your child (`peer: true`), only when the person asks or there is no other way. Another of the person's devices can do the work: `list_devices` says what each has, `create_chat` with `device` runs a child there on this chat's code, and `run_on_device` runs one command there.";
 const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, and don't message the other chat to report. If you have `report_progress`, it leaves that chat a short note while you work: at a milestone, not at every step, and with `wake: true` only when it must know before you finish. Ask a question only if you can't go on.";
 
 impl Delegation {
@@ -381,7 +381,8 @@ fn thread_tool_list() -> Value {
             "harness": { "type": "string", "description": "Such as claude-code or codex; default this chat's." },
             "model": { "type": "string", "description": "As that harness names it; default this chat's model on the same harness, else the harness default." },
             "reasoning": { "type": "string", "enum": REASONING_LEVELS },
-            "device": { "type": "string", "description": "Another of the person's devices (id or name) to run it on; default this one." },
+            "device": { "type": "string", "description": "Another of the person's devices (id or name, from list_devices) to run it on; default this one. Its agent must be installed and signed in there. This chat's folder goes with it as it is now, uncommitted changes included (that device clones the project first if it never had it), and the child's work comes back as a branch `zeron/<device>/<branch>` of this chat's repository when it settles, never merged." },
+            "code": { "type": "boolean", "description": "With device: false runs the child on that device's own copy instead of sending this chat's folder. Default true unless project or cwd names a place there." },
             "project": { "type": "string", "description": "Project id, path or name (on that device)." },
             "cwd": { "type": "string", "description": "An existing directory." },
             "worktree": { "type": "boolean", "description": "Run the child in a new git worktree of its folder's repository, on its own zeron/<name> branch off the folder's last commit: uncommitted changes and untracked files (installed dependencies, .env) are not in it. For children that do the same job side by side; the result names its cwd and branch. For a child on this device." },
@@ -464,7 +465,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "create_thread",
-            "description": "Open a new top-level peer thread with `prompt` as its first message, in this chat's project and folder unless `project` or `cwd` says otherwise. It takes this chat's harness, model, reasoning, access mode, model options and tool set, never its profile or instructions. `profile` starts it on an agent profile instead (access mode capped at this chat's); `harness`, `model` and `reasoning` override either, a new `harness` without `model` takes its default model, and anything unknown is an error. Returns its list_threads row; `wait` adds `turn` once its first turn ends.",
+            "description": "Open a new top-level peer thread with `prompt` as its first message, in this chat's project and folder unless `project` or `cwd` says otherwise. It takes this chat's harness, model, reasoning, access mode, model options and tool set, never its profile or instructions. `profile` starts it on an agent profile instead (access mode capped at this chat's); `harness`, `model` and `reasoning` override either, a new `harness` without `model` takes its default model, and anything unknown is an error. `device` opens it on another of the person's devices with this chat's folder as it is now (see create_chat's `device`); its work comes back when you call fetch_work. Returns its list_threads row; `wait` adds `turn` once its first turn ends.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -472,6 +473,8 @@ fn thread_tool_list() -> Value {
                     "title": { "type": "string" },
                     "project": { "type": "string", "description": "Project id, path or name from list_projects." },
                     "cwd": { "type": "string", "description": "An existing directory." },
+                    "device": { "type": "string", "description": "Another of the person's devices (id or name, from list_devices); default this one." },
+                    "code": { "type": "boolean", "description": "With device: false starts it on that device's own copy instead of sending this chat's folder. Default true unless project or cwd names a place there." },
                     "profile": { "type": "string", "description": "Agent profile id." },
                     "harness": { "type": "string", "description": "Such as claude-code or codex." },
                     "model": { "type": "string", "description": "As the harness names it." },
@@ -687,6 +690,47 @@ fn thread_tool_list() -> Value {
                     "waitMs": { "type": "integer", "minimum": 0, "maximum": MAX_TERMINAL_WAIT_MS }
                 },
                 "required": ["action"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "list_devices",
+            "description": "The person's devices running Zeron: `id`, `name`, `platform`, `local` (this chat's own), `online` and `takesWork` (false with `why` when Zeron there is too old or the person turned accepting work off). `device` (an id or name) answers with what that one device has instead: its OS, the toolchains on its PATH with versions, each agent as installed and signed in, and the projects it keeps. Read it before sending work there with create_chat or create_thread `device`, or run_on_device.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "A device id or name: answer with that device's profile." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "run_on_device",
+            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once; pass `commandId` alone later to read its output. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "A device id or name, from list_devices." },
+                    "command": { "type": "string", "maxLength": 16384 },
+                    "sync": { "type": "boolean", "default": true },
+                    "bringBack": { "type": "boolean" },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Default 120." },
+                    "background": { "type": "boolean" },
+                    "commandId": { "type": "string", "description": "A background command's id: read its output instead of running one." }
+                },
+                "required": ["device"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "fetch_work",
+            "description": "Bring back the work of a chat this chat opened on another device with its code (create_chat or create_thread with `device`): its folder there as it is now, commits and uncommitted changes, written as branch `zeron/<device>/<branch>` of this chat's repository. Nothing is merged and this chat's checkout is not touched: read it with git diff or git log, then merge or cherry-pick what you want. `unchanged: true` when that chat changed nothing. A delegated child's work comes back by itself when it settles; call this for a thread, or for a child's work before it finishes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "threadId": thread_id
+                },
+                "required": ["threadId"],
                 "additionalProperties": false
             }
         },
@@ -1346,6 +1390,9 @@ impl ThreadTools {
             "move_thread" => self.move_thread(args).await,
             "request_secret" => self.request_secret(args).await,
             "terminal" => self.terminal(args).await,
+            "list_devices" => self.list_devices(args).await,
+            "run_on_device" => self.run_on_device(args).await,
+            "fetch_work" => self.fetch_work(args).await,
             "project_actions" => self.project_actions(args).await,
             "tasks" => self.tasks(args).await,
             "plan" => self.plan(args).await,
@@ -1887,6 +1934,11 @@ impl ThreadTools {
             .filter(|p| !p.trim().is_empty())
             .ok_or("prompt is required")?;
         let (caller, _) = self.peers().await?;
+        if let Some(device) = self.other_device(&caller, args["device"].as_str()).await? {
+            return self
+                .create_remote_thread(&caller, &device, args, prompt)
+                .await;
+        }
         let space_id = match args["project"].as_str() {
             Some(key) => Some(project_of(&self.projects(&caller).await?, key)?.id.clone()),
             None => None,
@@ -2337,7 +2389,6 @@ impl ThreadTools {
 
     async fn create_standalone(&self, args: &Value) -> Result<Value, String> {
         if let Some(key) = [
-            "device",
             "forward",
             "target",
             "role",
@@ -2353,7 +2404,7 @@ impl ThreadTools {
         .find(|key| !args[*key].is_null())
         {
             return Err(format!(
-                "kind chat opens a chat on this device as create_thread does and takes no {key}: drop it, or use kind subagent"
+                "kind chat opens a chat as create_thread does and takes no {key}: drop it, or use kind subagent"
             ));
         }
         let mut thread = json!({});
@@ -2362,6 +2413,8 @@ impl ThreadTools {
             "title",
             "project",
             "cwd",
+            "device",
+            "code",
             "profile",
             "harness",
             "model",
@@ -2378,6 +2431,172 @@ impl ThreadTools {
             thread["timeoutSeconds"] = json!(ms.div_ceil(1000));
         }
         self.create_thread(&thread).await
+    }
+
+    async fn work_call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.client
+            .call(method, params)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn list_devices(&self, args: &Value) -> Result<Value, String> {
+        let (caller, _) = self.peers().await?;
+        let devices: Vec<zeron_proto::Device> =
+            self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+        if let Some(key) = args["device"]
+            .as_str()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        {
+            let device = devices
+                .iter()
+                .find(|d| d.id == key || d.name.eq_ignore_ascii_case(key))
+                .ok_or_else(|| format!("no device {key:?} on this account"))?;
+            let mut params = json!({});
+            if device.id != caller.device_id {
+                params["targetDeviceId"] = json!(device.id);
+            }
+            let mut profile = self.work_call(methods::DEVICE_PROFILE, params).await?;
+            profile["name"] = json!(device.name);
+            return Ok(profile);
+        }
+        let now = Utc::now();
+        let rows: Vec<Value> = devices
+            .iter()
+            .map(|d| {
+                let local = d.id == caller.device_id;
+                let why = if local {
+                    None
+                } else if !d.supports(zeron_proto::capabilities::DEVICE_WORK_V1) {
+                    Some("Zeron there doesn't take work from another device: a phone, or a version before device work.")
+                } else if d.supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1) {
+                    Some("The person turned accepting work off there (Settings > Devices on that device).")
+                } else {
+                    None
+                };
+                json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "platform": d.platform,
+                    "local": local,
+                    "online": local
+                        || d.last_seen_at.is_some_and(|at| now - at <= chrono::Duration::seconds(DEVICE_ONLINE_SECS)),
+                    "takesWork": why.is_none(),
+                    "why": why,
+                    "version": d.version,
+                })
+            })
+            .collect();
+        Ok(json!({ "devices": rows }))
+    }
+
+    pub async fn run_on_device(&self, args: &Value) -> Result<Value, String> {
+        let (caller, _) = self.peers().await?;
+        let device = self
+            .other_device(&caller, args["device"].as_str())
+            .await?
+            .ok_or("device names another of the person's devices (list_devices): a command on this one runs in this chat's own shell")?;
+        if let Some(id) = args["commandId"].as_str().filter(|id| !id.is_empty()) {
+            let mut read = self
+                .work_call(
+                    methods::READ_COMMAND_OUTPUT,
+                    json!({ "id": id, "targetDeviceId": device.id }),
+                )
+                .await?;
+            read["device"] = json!(device.name);
+            return Ok(read);
+        }
+        let command = args["command"]
+            .as_str()
+            .filter(|c| !c.trim().is_empty())
+            .ok_or("command is required")?;
+        let kept = self
+            .work_call(
+                methods::SEND_WORK,
+                json!({
+                    "toDeviceId": device.id,
+                    "land": "keep",
+                    "chatId": self.chat_id,
+                    "reuse": args["sync"] == false,
+                }),
+            )
+            .await?;
+        let folder = kept["path"]
+            .as_str()
+            .ok_or("that device named no folder")?
+            .to_string();
+        let mut run = json!({
+            "command": command,
+            "cwd": folder,
+            "targetDeviceId": device.id,
+            "chatId": self.chat_id,
+        });
+        if args["background"] == true {
+            run["background"] = json!(true);
+            let started = self.work_call(methods::RUN_COMMAND, run).await?;
+            return Ok(json!({
+                "device": device.name,
+                "folder": folder,
+                "commandId": started["id"],
+                "note": "Started. Pass commandId with device to run_on_device to read its output.",
+            }));
+        }
+        run["timeoutMs"] =
+            json!(args["timeoutSeconds"].as_u64().unwrap_or(120).clamp(1, 600) * 1000);
+        let ran = self.work_call(methods::RUN_COMMAND, run).await?;
+        let mut result = json!({
+            "device": device.name,
+            "folder": folder,
+            "output": ran["output"],
+            "exitCode": ran["exitCode"],
+            "timedOut": ran["timedOut"],
+        });
+        if args["bringBack"] == true {
+            let back = self
+                .work_call(methods::FETCH_WORK, json!({ "key": kept["key"] }))
+                .await?;
+            result["changed"] = json!(back["unchanged"] != true);
+            if let Some(branch) = back["branch"].as_str() {
+                result["branch"] = json!(branch);
+                result["commit"] = back["commit"].clone();
+                result["note"] = json!(WORK_BACK_NOTE);
+            }
+        } else if let Ok(status) = self
+            .work_call(
+                methods::RUN_COMMAND,
+                json!({
+                    "command": "git status --porcelain",
+                    "cwd": folder,
+                    "targetDeviceId": device.id,
+                    "chatId": self.chat_id,
+                    "timeoutMs": 30_000,
+                }),
+            )
+            .await
+            && status["exitCode"] == 0
+        {
+            result["changed"] = json!(
+                !status["output"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+            );
+        }
+        Ok(result)
+    }
+
+    pub async fn fetch_work(&self, args: &Value) -> Result<Value, String> {
+        let thread_id = Self::thread_id(args)?;
+        let mut back = self
+            .work_call(methods::FETCH_WORK, json!({ "key": thread_id }))
+            .await?;
+        back["threadId"] = json!(thread_id);
+        if back["branch"].is_string() {
+            back["note"] = json!(WORK_BACK_NOTE);
+        }
+        Ok(back)
     }
 
     async fn note_handed(&self, index: usize, chat: &str, title: Option<&str>) {
@@ -2410,20 +2629,12 @@ impl ThreadTools {
         Ok((device.id != caller.device_id).then_some(device))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn create_remote_chat(
+    async fn remote_config(
         &self,
         caller: &Chat,
-        device: &zeron_proto::Device,
         args: &Value,
-        prompt: &str,
         target: &Value,
-        wait: bool,
-        completion_wake: &str,
-    ) -> Result<RemoteStart, String> {
-        if args["stepId"].as_str().is_some_and(|id| !id.is_empty()) {
-            return Err("a plan step runs on this device: drop device, or stepId".into());
-        }
+    ) -> Result<zeron_proto::ChatConfig, String> {
         let profile = match args["profile"].as_str().filter(|id| !id.trim().is_empty()) {
             Some(id) => Some(self.agent_profile(id).await?),
             None => None,
@@ -2474,6 +2685,23 @@ impl ThreadTools {
             }
             config.access = mode;
         }
+        Ok(config)
+    }
+
+    async fn remote_row(
+        &self,
+        caller: &Chat,
+        device: &zeron_proto::Device,
+        args: &Value,
+        config: &zeron_proto::ChatConfig,
+        child_kind: Option<&str>,
+    ) -> Result<RemoteRow, String> {
+        let named = ["project", "cwd"]
+            .into_iter()
+            .any(|key| args[key].as_str().is_some_and(|v| !v.trim().is_empty()));
+        if named && args["code"] == true {
+            return Err("code sends this chat's folder: drop project and cwd, or code".into());
+        }
         let spaces: Vec<Space> = self.snapshot(methods::WATCH_SPACES, json!({})).await?;
         let there: Vec<Space> = spaces
             .into_iter()
@@ -2489,21 +2717,100 @@ impl ThreadTools {
             .filter(|cwd| !cwd.is_empty())
             .map(str::to_string);
         let chat_id = uuid::Uuid::new_v4().to_string();
+        let able = device.supports(zeron_proto::capabilities::DEVICE_WORK_V1);
+        if args["code"] == true && !able {
+            return Err(format!(
+                "Zeron on {} doesn't take this chat's code (an older version, or a Cloud device): update it there, or drop code to run on that device's own copy.",
+                device.name
+            ));
+        }
+        let wanted = !named && args["code"] != false && caller.work_path().is_some();
+        let travels = wanted && able;
+        let mut send = json!({
+            "toDeviceId": device.id,
+            "land": if travels { "job" } else { "check" },
+            "harness": config.harness,
+        });
+        if travels {
+            send["chatId"] = json!(self.chat_id);
+            send["forChatId"] = json!(chat_id);
+        }
+        let landed = self.work_call(methods::SEND_WORK, send).await?;
+        let sent = landed["path"].as_str().is_some();
+        let space_id = landed["spaceId"]
+            .as_str()
+            .map(str::to_string)
+            .or(space.as_ref().map(|space| space.id.clone()));
+        let cwd = landed["path"].as_str().map(str::to_string).or(cwd);
         let mut create = json!({
             "op": "createChat",
             "chatId": chat_id,
             "deviceId": device.id,
             "config": config,
             "createdByChatId": self.chat_id,
-            "childKind": "subagent",
         });
-        if let Some(space) = &space {
-            create["spaceId"] = json!(space.id);
+        if let Some(kind) = child_kind {
+            create["childKind"] = json!(kind);
+        }
+        if let Some(space_id) = &space_id {
+            create["spaceId"] = json!(space_id);
         }
         if let Some(cwd) = &cwd {
             create["cwd"] = json!(cwd);
         }
-        self.call_engine(methods::MUTATE, create).await?;
+        let row = RemoteRow {
+            chat_id,
+            sent,
+            stale: wanted && !able,
+            run_cwd: cwd.or(space.map(|space| space.path)),
+            branch: landed["branch"].as_str().map(str::to_string),
+            device: device.name.clone(),
+        };
+        if let Err(error) = self.call_engine(methods::MUTATE, create).await {
+            self.drop_remote(&row, false).await;
+            return Err(error);
+        }
+        Ok(row)
+    }
+
+    async fn drop_remote(&self, row: &RemoteRow, written: bool) {
+        if written {
+            let _ = self
+                .call_engine(
+                    methods::MUTATE,
+                    json!({ "op": "setChatArchived", "chatId": row.chat_id, "archived": true }),
+                )
+                .await;
+        }
+        if row.sent {
+            let _ = self
+                .work_call(
+                    methods::FETCH_WORK,
+                    json!({ "key": row.chat_id, "release": true }),
+                )
+                .await;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_remote_chat(
+        &self,
+        caller: &Chat,
+        device: &zeron_proto::Device,
+        args: &Value,
+        prompt: &str,
+        target: &Value,
+        wait: bool,
+        completion_wake: &str,
+    ) -> Result<RemoteStart, String> {
+        if args["stepId"].as_str().is_some_and(|id| !id.is_empty()) {
+            return Err("a plan step runs on this device: drop device, or stepId".into());
+        }
+        let config = self.remote_config(caller, args, target).await?;
+        let row = self
+            .remote_row(caller, device, args, &config, Some("subagent"))
+            .await?;
+        let chat_id = row.chat_id.clone();
         let started: Result<RemoteStart, String> = async {
             let title = args["title"]
                 .as_str()
@@ -2542,11 +2849,7 @@ impl ThreadTools {
                 .as_str()
                 .ok_or("engine returned no taskId")?
                 .to_string();
-            let request = run_request(
-                &config,
-                &prompt,
-                cwd.or(space.as_ref().map(|s| s.path.clone())),
-            );
+            let request = run_request(&config, &prompt, row.run_cwd.clone());
             let sent = self
                 .call_engine(
                     methods::QUEUE_COMMAND,
@@ -2560,30 +2863,85 @@ impl ThreadTools {
                 let _ = self.update_task(&task_id, "discard", None).await;
                 return Err(error);
             }
+            let mut result = json!({
+                "taskId": task_id,
+                "chatId": chat_id,
+                "deviceId": device.id,
+                "device": row.device,
+                "title": title,
+                "harness": config.harness,
+                "model": config.model,
+                "status": "queued",
+            });
+            row.describe(&mut result, "Its work comes back as a branch of this chat's repository when it settles, named in the wake.");
             Ok(RemoteStart {
-                result: json!({
-                    "taskId": task_id,
-                    "chatId": chat_id,
-                    "deviceId": device.id,
-                    "title": title,
-                    "harness": config.harness,
-                    "model": config.model,
-                    "status": "queued",
-                }),
+                result,
                 task_id,
                 chat_id: chat_id.clone(),
             })
         }
         .await;
         if started.is_err() {
-            let _ = self
-                .call_engine(
-                    methods::MUTATE,
-                    json!({ "op": "setChatArchived", "chatId": chat_id, "archived": true }),
-                )
-                .await;
+            self.drop_remote(&row, true).await;
         }
         started
+    }
+
+    async fn create_remote_thread(
+        &self,
+        caller: &Chat,
+        device: &zeron_proto::Device,
+        args: &Value,
+        prompt: &str,
+    ) -> Result<Value, String> {
+        let config = self.remote_config(caller, args, args).await?;
+        let row = self.remote_row(caller, device, args, &config, None).await?;
+        let started: Result<(), String> = async {
+            if let Some(title) = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                self.call_engine(
+                    methods::MUTATE,
+                    json!({ "op": "renameChat", "chatId": row.chat_id, "title": title }),
+                )
+                .await?;
+            }
+            let request = run_request(&config, prompt, row.run_cwd.clone());
+            self.call_engine(
+                methods::QUEUE_COMMAND,
+                json!({
+                    "chatId": row.chat_id,
+                    "command": { "kind": "run", "request": request, "messageId": uuid::Uuid::new_v4().to_string() },
+                }),
+            )
+            .await?;
+            Ok(())
+        }
+        .await;
+        if let Err(error) = started {
+            self.drop_remote(&row, true).await;
+            return Err(error);
+        }
+        let chat = self.peer(&row.chat_id).await?;
+        let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
+        let mut thread = self
+            .row_of(
+                &chat,
+                &sessions,
+                Utc::now(),
+                zeron_proto::SETTLE_AFTER_DAYS_DEFAULT,
+                &Value::Null,
+            )
+            .await?;
+        thread["threadId"] = json!(row.chat_id);
+        thread["device"] = json!(row.device);
+        let title = thread["title"].as_str().unwrap_or_default().to_owned();
+        thread["link"] = json!(chat_mention_link(&row.chat_id, &title));
+        row.describe(&mut thread, "Call fetch_work with its threadId to bring its work back as a branch of this chat's repository.");
+        if args["wait"].as_bool() == Some(true) {
+            thread["turn"] = self
+                .await_turn(&row.chat_id, None, wait_timeout(args))
+                .await?;
+        }
+        Ok(thread)
     }
 
     async fn send_to_remote_child(&self, chat: &Chat, text: &str) -> Result<String, String> {
@@ -2664,6 +3022,9 @@ impl ThreadTools {
             if task.task.status.is_settled() {
                 result["status"] = json!(task.task.status);
                 result["summary"] = json!(task.task.result);
+                if let Some(work) = &task.task.work {
+                    result["work"] = json!(work);
+                }
                 let _ = self
                     .update_task(&started.task_id, "acknowledge", Some(task.task.status))
                     .await;
@@ -2864,6 +3225,9 @@ impl ThreadTools {
             "startedAt": task.created_at,
             "settledAt": task.settled_at,
         });
+        if let Some(work) = &task.work {
+            row["work"] = json!(work);
+        }
         if let Ok(fork) = self
             .call_engine(
                 methods::TASK_STATUS,
@@ -4684,10 +5048,42 @@ const BACKGROUND_NOTE: &str = "Running in the background. Carry on, or end your 
 const WAIT_HANDED_ON: &str =
     "Not finished: it goes on in the background, and you're woken with the result once it is.";
 
+const WORK_BACK_NOTE: &str = "That branch is in this chat's repository, not merged and not checked out: read it with git diff or git log, then merge or cherry-pick what you want.";
+const DEVICE_ONLINE_SECS: i64 = 70;
+
 struct RemoteStart {
     result: Value,
     task_id: String,
     chat_id: String,
+}
+
+struct RemoteRow {
+    chat_id: String,
+    sent: bool,
+    stale: bool,
+    run_cwd: Option<String>,
+    branch: Option<String>,
+    device: String,
+}
+
+impl RemoteRow {
+    fn describe(&self, result: &mut Value, back: &str) {
+        if self.stale {
+            result["code"] = json!(format!(
+                "Zeron on {} doesn't take this chat's code (an older version, or a Cloud device), so it runs on that device's own copy of the project, which may be behind this chat's.",
+                self.device
+            ));
+        }
+        if !self.sent {
+            return;
+        }
+        result["cwd"] = json!(self.run_cwd);
+        result["branch"] = json!(self.branch);
+        result["code"] = json!(format!(
+            "It works on this chat's folder as it is now, uncommitted changes included, landed on {}. {back}",
+            self.device
+        ));
+    }
 }
 
 fn run_request(config: &zeron_proto::ChatConfig, prompt: &str, cwd: Option<String>) -> Value {
@@ -5369,8 +5765,12 @@ async fn respond(request: &Value, tools: &ThreadTools) -> Option<Value> {
 }
 
 fn turned_off(name: &str) -> Value {
-    let text = if name == "terminal" || ZERON_COMPUTER_TOOL_NAMES.contains(&name) {
-        format!("{name} is off for this chat: it needs full access, and its switch on in Zeron's Settings > Tools.")
+    let text = if matches!(name, "terminal" | "run_on_device")
+        || ZERON_COMPUTER_TOOL_NAMES.contains(&name)
+    {
+        format!(
+            "{name} is off for this chat: it needs full access, and its switch on in Zeron's Settings > Tools."
+        )
     } else {
         format!("{name} is turned off in Zeron's Settings > Tools.")
     };
@@ -5536,7 +5936,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 60] = [
+    const THREAD_TOOLS: [&str; 63] = [
         "list_threads",
         "read_thread",
         "search_threads",
@@ -5552,6 +5952,9 @@ mod tests {
         "move_thread",
         "request_secret",
         "terminal",
+        "list_devices",
+        "run_on_device",
+        "fetch_work",
         "project_actions",
         "app_inspect",
         "app_drive",
@@ -5798,21 +6201,30 @@ mod tests {
                 methods::WATCH_DEVICES => Ok(RpcReply::Stream(
                     futures::stream::iter(vec![json!([
                         { "id": "dev-a", "name": "Laptop", "platform": "macos", "lastSeenAt": null },
-                        { "id": "dev-b", "name": "Studio", "platform": "macos", "lastSeenAt": null }
+                        { "id": "dev-b", "name": "Studio", "platform": "macos", "lastSeenAt": null, "capabilities": ["device-work-v1"] }
                     ])])
                     .boxed(),
                 )),
                 methods::LIST_DELEGATED_TASKS
                 | methods::UPDATE_DELEGATED_TASK
                 | methods::REGISTER_DELEGATED_TASK
+                | methods::SEND_WORK
+                | methods::FETCH_WORK
                 | methods::NOTE_HANDED => {
                     self.calls
                         .lock()
                         .unwrap()
                         .push((method.to_string(), params.clone()));
+                    if method == methods::SEND_WORK && params["harness"] == "opencode" {
+                        return Err(RpcError::Failed("OpenCode isn't installed on Studio.".into()));
+                    }
                     Ok(RpcReply::Value(match method {
                         methods::LIST_DELEGATED_TASKS => json!([]),
                         methods::REGISTER_DELEGATED_TASK => json!({ "taskId": "rt-1" }),
+                        methods::SEND_WORK if params["land"] == "job" => json!({
+                            "path": "/Users/r/landed", "spaceId": "s9", "branch": "feature", "device": "Studio",
+                        }),
+                        methods::SEND_WORK => json!({ "device": "Studio" }),
                         _ => json!({ "ok": true }),
                     }))
                 }
@@ -8124,6 +8536,7 @@ mod tests {
         fake.chats[0]["config"] = json!({
             "harness": "codex", "model": "gpt-5", "sandbox": "workspace-write", "access": "auto-accept-edits"
         });
+        fake.chats[0]["cwd"] = json!("/Users/r/app");
         let rig = rig(fake);
         let out = rig
             .tools
@@ -8164,6 +8577,65 @@ mod tests {
         assert_eq!(run["command"]["request"]["cwd"], "/Users/r/far");
         assert_eq!(logged(&rig.calls, methods::NOTE_HANDED)[0]["index"], 2);
         assert!(logged(&rig.calls, methods::DELEGATE_TASK).is_empty());
+        let asked = &logged(&rig.calls, methods::SEND_WORK)[0];
+        assert_eq!(
+            (&asked["land"], &asked["harness"], &asked["chatId"]),
+            (&json!("check"), &json!("codex"), &Value::Null),
+            "a named project there: the device is asked, no code goes"
+        );
+        assert!(at(methods::SEND_WORK) < at(methods::MUTATE));
+
+        let with_code = rig
+            .tools
+            .create_chat(&json!({ "prompt": "test it", "device": "Studio" }), 0)
+            .await
+            .unwrap();
+        let sent = &logged(&rig.calls, methods::SEND_WORK)[1];
+        assert_eq!(
+            (&sent["land"], &sent["chatId"], &sent["forChatId"]),
+            (&json!("job"), &json!("a"), &with_code["chatId"])
+        );
+        let created = &logged(&rig.calls, methods::MUTATE)
+            .into_iter()
+            .filter(|call| call["op"] == "createChat")
+            .nth(1)
+            .unwrap();
+        assert_eq!(
+            (&created["cwd"], &created["spaceId"]),
+            (&json!("/Users/r/landed"), &json!("s9"))
+        );
+        assert_eq!(
+            queued_commands(&rig.calls)[1]["command"]["request"]["cwd"],
+            "/Users/r/landed"
+        );
+        assert_eq!(
+            (
+                &with_code["cwd"],
+                &with_code["branch"],
+                &with_code["device"]
+            ),
+            (
+                &json!("/Users/r/landed"),
+                &json!("feature"),
+                &json!("Studio")
+            )
+        );
+
+        let rows = logged(&rig.calls, methods::MUTATE).len();
+        let refused = rig
+            .tools
+            .create_chat(
+                &json!({ "prompt": "x", "device": "Studio", "harness": "opencode" }),
+                0,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused, "OpenCode isn't installed on Studio.");
+        assert_eq!(
+            logged(&rig.calls, methods::MUTATE).len(),
+            rows,
+            "refused before any row is written"
+        );
         assert!(
             rig.tools
                 .create_chat(

@@ -793,10 +793,12 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::DELEGATE_TASK
             | methods::DELETE_AGENT_PROFILE
             | methods::DELETE_PROJECT_ACTION
+            | methods::DEVICE_PROFILE
             | methods::DEVICE_TOOL_CLOSE
             | methods::DEVICE_TOOL_LIST
             | methods::DEVICE_TOOL_OPEN
             | methods::DEVICE_TOOL_SCREENSHOT
+            | methods::FETCH_WORK
             | methods::GET_COMPUTER_CATALOG
             | methods::GET_DELEGATION_SETTINGS
             | methods::GET_SIDEBAR_SETTINGS
@@ -824,6 +826,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::SEARCH_THREADS
             | methods::SEND_TERMINAL_INPUT
             | methods::SEND_THREAD_MESSAGE
+            | methods::SEND_WORK
             | methods::SET_TAKEOVER
             | methods::SET_THREAD_WATCHES
             | methods::START_REVIEW

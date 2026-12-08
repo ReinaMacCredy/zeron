@@ -5473,7 +5473,8 @@ impl EngineRpc {
                     && !self.chat_in_full_access(chat.as_deref())
                 {
                     state.disabled.extend(
-                        std::iter::once("terminal")
+                        ["terminal", "run_on_device"]
+                            .into_iter()
                             .chain(zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES.iter().copied())
                             .map(str::to_owned),
                     );

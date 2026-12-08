@@ -521,6 +521,7 @@ pub async fn fetch_branch(
     bundle: &Path,
     package: &WorkPackage,
     wanted: &str,
+    replaces: Option<&str>,
 ) -> Result<Back, EngineError> {
     chat_move::validate(repo, package).await?;
     if wanted.starts_with('-')
@@ -563,7 +564,7 @@ pub async fn fetch_branch(
                     let forward = git(repo, &["merge-base", "--is-ancestor", &old, &commit], &[])
                         .await
                         .is_ok();
-                    if in_use || !forward {
+                    if in_use || !(forward || replaces == Some(old.as_str())) {
                         continue;
                     }
                     git(repo, &["update-ref", &head, &commit, &old], &[]).await?;
@@ -662,6 +663,8 @@ pub struct Sent {
     pub place: Place,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back: Option<Back>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_tree: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1176,7 +1179,7 @@ mod tests {
             .unwrap();
         let name = back_branch("Reina's PC", landed.branch.as_deref());
         assert_eq!(name, "zeron/reina-s-pc/feature");
-        let fetched = fetch_branch(&rig.repos, &rig.here, &back, &returned, &name)
+        let fetched = fetch_branch(&rig.repos, &rig.here, &back, &returned, &name, None)
             .await
             .unwrap();
         assert_eq!(fetched.branch, name);
@@ -1200,12 +1203,38 @@ mod tests {
         let again = pack(&job, &back, "work-3", Some(&haves), MAX_WORK_BYTES)
             .await
             .unwrap();
-        let second = fetch_branch(&rig.repos, &rig.here, &back, &again, &name)
+        let second = fetch_branch(&rig.repos, &rig.here, &back, &again, &name, None)
             .await
             .unwrap();
         assert_eq!(
             second.branch, "zeron/reina-s-pc/feature-2",
             "a diverged result gets its own name"
+        );
+        std::fs::write(job.join("edited.txt"), "edited a third time\n").unwrap();
+        let third = pack(&job, &back, "work-4", Some(&haves), MAX_WORK_BYTES)
+            .await
+            .unwrap();
+        let replaced = fetch_branch(
+            &rig.repos,
+            &rig.here,
+            &back,
+            &third,
+            &second.branch,
+            Some(&second.commit),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            replaced.branch, second.branch,
+            "the branch Zeron wrote last time moves to the newer result"
+        );
+        assert_eq!(
+            run(
+                &rig.here,
+                &["show", &format!("{}:edited.txt", second.branch)]
+            )
+            .await,
+            "edited a third time"
         );
         assert_eq!(snapshot(&rig.here).await, before);
     }

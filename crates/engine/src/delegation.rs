@@ -80,7 +80,11 @@ struct Store {
     waking: Mutex<HashSet<String>>,
     backoff: Mutex<HashMap<String, (u32, tokio::time::Instant)>>,
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
+    work_back: std::sync::OnceLock<WorkBack>,
 }
+
+pub(crate) type WorkBack =
+    Arc<dyn Fn(String) -> futures::future::BoxFuture<'static, Option<zeron_proto::TaskWork>> + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -114,6 +118,7 @@ impl Delegations {
                 waking: Mutex::default(),
                 backoff: Mutex::default(),
                 asked: Mutex::default(),
+                work_back: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -122,6 +127,10 @@ impl Delegations {
     pub fn set_timing(&self, timing: Timing) {
         *lock(&self.inner.timing) = timing;
         self.inner.changed.send_modify(|n| *n += 1);
+    }
+
+    pub(crate) fn set_work_back(&self, fetch: WorkBack) {
+        let _ = self.inner.work_back.set(fetch);
     }
 
     fn timing(&self) -> Timing {
@@ -196,6 +205,7 @@ impl Delegations {
                 settled_at: None,
                 result: None,
                 input: None,
+                work: None,
             };
             state.tasks.push(task.clone());
             Ok(task)
@@ -647,6 +657,13 @@ impl Supervisor {
                 tokio::time::sleep(pause).await;
                 pause = (pause * 2).min(Duration::from_secs(15));
             };
+            let work = match this.tasks.inner.work_back.get() {
+                Some(fetch) if !local => fetch(task.child_chat_id.clone()).await,
+                _ => None,
+            };
+            if work.is_some() {
+                this.tasks.update_task(&task.task_id, |task| task.work = work);
+            }
             this.settle(&task.task_id, status, reply);
             lock(&this.tasks.inner.finalizing).remove(&task.task_id);
         });
@@ -905,6 +922,15 @@ fn results_body(tasks: &[DelegatedTask], open: &[&DelegatedTask]) -> String {
             None => body.push_str("(No reply could be read. Use read_thread on that chat.)"),
         }
         body.push_str("\n</result>\n");
+        match task.work.as_ref().map(|work| (work.branch.as_deref(), work.error.as_deref())) {
+            Some((Some(branch), _)) => body.push_str(&format!(
+                "Zeron brought that chat's work back as branch `{branch}` in this chat's repository: not merged, not checked out.\n"
+            )),
+            Some((None, Some(error))) => body.push_str(&format!(
+                "Zeron could not bring that chat's work back: {error} Call fetch_work with that chat to try again.\n"
+            )),
+            _ => {}
+        }
     }
     if open.is_empty() {
         body.push_str("\nNothing you delegated is still running. Carry on, and finish with your reply to the person.");

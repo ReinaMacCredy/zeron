@@ -76,6 +76,8 @@ struct SendWorkParams {
     harness: Option<HarnessId>,
     #[serde(default)]
     for_chat_id: Option<String>,
+    #[serde(default)]
+    reuse: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -129,6 +131,12 @@ pub(super) async fn fresh<T: Send + 'static>(
         .await
         .map_err(|err| RpcError::Failed(err.to_string()))?
 }
+
+static LANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const SETTLE_FETCH: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+const SWEEP_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const SWEEP_RETRY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub(super) fn keep_key(device_id: &str, checkout: &str) -> String {
     format!("keep:{device_id}:{checkout}")
@@ -327,7 +335,12 @@ impl EngineRpc {
 
     fn folder_busy(&self, repo: &Path) -> bool {
         let own = self.doc_host.device_id();
-        self.workspace
+        let lent = work::ledger(self.data_dir())
+            .jobs
+            .values()
+            .any(|job| Path::new(&job.path) == repo);
+        lent || self
+            .workspace
             .read_chats()
             .unwrap_or_default()
             .iter()
@@ -379,6 +392,7 @@ impl EngineRpc {
         ))
         .await?;
         let data_dir = self.data_dir().to_path_buf();
+        let _landing = LANDING.lock().await;
         let landed = match p.land {
             Land::Check => return Err(RpcError::BadParams("land".into())),
             Land::None => {
@@ -696,12 +710,28 @@ impl EngineRpc {
         Ok((space_id, (!haves.is_empty()).then_some(haves)))
     }
 
+    async fn check_device(
+        &self,
+        device_id: &str,
+        harness: Option<HarnessId>,
+    ) -> Result<RpcReply, RpcError> {
+        let device = self
+            .workspace
+            .read_devices()
+            .map_err(failed)?
+            .into_iter()
+            .find(|device| device.id == device_id)
+            .ok_or_else(|| failed("That device isn't one of yours."))?;
+        if device.supports(DEVICE_WORK_V1) {
+            Box::pin(self.offer_work(device_id, None, false, harness)).await?;
+        }
+        RpcReply::value(&serde_json::json!({ "device": device.name }))
+    }
+
     pub(super) async fn send_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let p: SendWorkParams = parse_params(params)?;
-        let device = self.work_device(&p.to_device_id)?;
         if p.land == Land::Check {
-            Box::pin(self.offer_work(&p.to_device_id, None, false, p.harness)).await?;
-            return RpcReply::value(&serde_json::json!({ "device": device.name }));
+            return Box::pin(self.check_device(&p.to_device_id, p.harness)).await;
         }
         let chat = match &p.chat_id {
             Some(id) => self.workspace.chat(id).map_err(failed)?,
@@ -715,8 +745,32 @@ impl EngineRpc {
                     .and_then(|chat| chat.work_path().map(str::to_string))
             })
             .filter(|cwd| Path::new(cwd).is_dir())
-            .ok_or_else(|| failed("There is no folder on this device to send."))?;
-        let cwd = PathBuf::from(cwd);
+            .map(PathBuf::from);
+        let repository = match &cwd {
+            Some(cwd) => chat_move::git(
+                cwd,
+                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                &[],
+            )
+            .await
+            .is_ok(),
+            None => false,
+        };
+        if p.land == Land::Job && !repository {
+            return Box::pin(self.check_device(&p.to_device_id, p.harness)).await;
+        }
+        let cwd = cwd.ok_or_else(|| failed("There is no folder on this device to send."))?;
+        let device = self.work_device(&p.to_device_id)?;
+        if p.land == Land::Keep && p.reuse {
+            let checkout = self.repos.checkout_identity(&cwd).await.ok().map(|c| c.id);
+            let key = keep_key(&p.to_device_id, checkout.as_deref().unwrap_or(""));
+            let sent = work::ledger(self.data_dir()).sent.get(&key).cloned().ok_or_else(|| {
+                failed("This chat's folder has not been synced to that device yet: drop sync: false.")
+            })?;
+            return RpcReply::value(&serde_json::json!({
+                "path": sent.remote_cwd, "key": key, "device": device.name,
+            }));
+        }
         let (space_id, path, haves) =
             Box::pin(self.place_on(&p.to_device_id, &cwd, p.harness)).await?;
         if p.land == Land::None {
@@ -755,6 +809,7 @@ impl EngineRpc {
                         tree,
                         place: landed.place.clone(),
                         back: None,
+                        back_tree: None,
                     },
                 );
             })
@@ -763,6 +818,18 @@ impl EngineRpc {
         }
         value["device"] = serde_json::json!(device.name);
         RpcReply::value(&value)
+    }
+
+    async fn release_sent(&self, key: &str, sent: &Sent, pack_id: &str, release: bool) {
+        let reply = Box::pin(self.forward(
+            &sent.device_id,
+            methods::RELEASE_WORK,
+            serde_json::json!({ "workId": pack_id, "jobId": sent.work_id, "release": release }),
+        ))
+        .await;
+        if matches!(&reply, Ok(RpcReply::Value(value)) if value["released"] == true) {
+            let _ = work::ledger_update(self.data_dir(), |ledger| ledger.sent.remove(key));
+        }
     }
 
     pub(crate) async fn fetch_work_back(
@@ -797,18 +864,19 @@ impl EngineRpc {
             return Err(failed("That device answered with a stream."));
         };
         let packed: Packed = serde_json::from_value(value).map_err(failed)?;
-        let done = |release: bool| {
-            Box::pin(self.forward(
-                &sent.device_id,
-                methods::RELEASE_WORK,
-                serde_json::json!({ "workId": id, "jobId": sent.work_id, "release": release }),
-            ))
-        };
+        let done = |release: bool| self.release_sent(key, &sent, &id, release);
         if packed.tree == sent.tree
             && (packed.package.tip == sent.tip || packed.package.tip == sent.snapshot)
         {
-            let _ = done(release).await;
+            done(release).await;
             return Ok(None);
+        }
+        if let Some(back) = &sent.back
+            && sent.back_tree.as_deref() == Some(packed.tree.as_str())
+            && back.base == packed.package.tip
+        {
+            done(release).await;
+            return Ok(Some(back.clone()));
         }
         let fetched = Box::pin(async {
             let staging = tempfile::Builder::new()
@@ -819,24 +887,103 @@ impl EngineRpc {
             self.pull_bundle(&sent.device_id, &id, packed.package.bundle_bytes, &bundle)
                 .await?;
             let main = work::main_checkout(&repo).await.map_err(failed)?;
-            let wanted = work::back_branch(
-                &sent.device,
-                packed.package.branch.as_deref().or(sent.branch.as_deref()),
-            );
-            work::fetch_branch(&self.repos, &main, &bundle, &packed.package, &wanted)
-                .await
-                .map_err(failed)
+            let wanted = match &sent.back {
+                Some(back) => back.branch.clone(),
+                None => work::back_branch(
+                    &sent.device,
+                    packed.package.branch.as_deref().or(sent.branch.as_deref()),
+                ),
+            };
+            work::fetch_branch(
+                &self.repos,
+                &main,
+                &bundle,
+                &packed.package,
+                &wanted,
+                sent.back.as_ref().map(|back| back.commit.as_str()),
+            )
+            .await
+            .map_err(failed)
         })
         .await;
-        let _ = done(release && fetched.is_ok()).await;
-        let back = fetched?;
+        let back = match fetched {
+            Ok(back) => back,
+            Err(err) => {
+                done(false).await;
+                return Err(err);
+            }
+        };
         work::ledger_update(self.data_dir(), |ledger| {
             if let Some(sent) = ledger.sent.get_mut(key) {
                 sent.back = Some(back.clone());
+                sent.back_tree = Some(packed.tree.clone());
             }
         })
         .map_err(failed)?;
+        done(release).await;
         Ok(Some(back))
+    }
+
+    pub(crate) fn follow_sent_work(&self) {
+        let rpc = self.clone();
+        self.sessions
+            .delegations()
+            .set_work_back(std::sync::Arc::new(move |child: String| {
+                let rpc = rpc.clone();
+                Box::pin(async move {
+                    if !work::ledger(rpc.data_dir()).sent.contains_key(&child) {
+                        return None;
+                    }
+                    let fetch = fresh(async move { rpc.fetch_work_back(&child, false).await });
+                    let error = match tokio::time::timeout(SETTLE_FETCH, fetch).await {
+                        Ok(Ok(Some(back))) => {
+                            return Some(zeron_proto::TaskWork {
+                                branch: Some(back.branch),
+                                commit: Some(back.commit),
+                                base: Some(back.base),
+                                error: None,
+                            });
+                        }
+                        Ok(Ok(None)) => return None,
+                        Ok(Err(err)) => err.to_string(),
+                        Err(_) => "That device did not answer in time.".to_string(),
+                    };
+                    Some(zeron_proto::TaskWork {
+                        error: Some(error),
+                        ..Default::default()
+                    })
+                })
+            }));
+        let rpc = self.clone();
+        let mut chats = self.workspace.watch_chats();
+        self.doc_host.spawn_worker(async move {
+            let mut tried: std::collections::HashMap<String, tokio::time::Instant> =
+                std::collections::HashMap::new();
+            while chats.changed().await.is_ok() {
+                tokio::time::sleep(SWEEP_PAUSE).await;
+                let archived: std::collections::HashSet<String> = chats
+                    .borrow_and_update()
+                    .iter()
+                    .filter(|chat| chat.archived)
+                    .map(|chat| chat.id.clone())
+                    .collect();
+                if archived.is_empty() {
+                    continue;
+                }
+                let now = tokio::time::Instant::now();
+                tried.retain(|_, at| now.duration_since(*at) < SWEEP_RETRY);
+                let over: Vec<String> = work::ledger(rpc.data_dir())
+                    .sent
+                    .into_keys()
+                    .filter(|key| archived.contains(key) && !tried.contains_key(key))
+                    .collect();
+                for key in over {
+                    tried.insert(key.clone(), now);
+                    let rpc = rpc.clone();
+                    let _ = fresh(async move { rpc.fetch_work_back(&key, true).await }).await;
+                }
+            }
+        });
     }
 
     pub(super) async fn fetch_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {

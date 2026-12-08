@@ -241,6 +241,62 @@ fn dirty_feature(here: &Path) -> String {
     git(here, &["rev-parse", "HEAD"])
 }
 
+fn run_command(chat: &str, prompt: &str, cwd: &str) -> serde_json::Value {
+    json!({
+        "chatId": chat,
+        "command": {
+            "kind": "run",
+            "messageId": format!("m-{chat}"),
+            "request": {
+                "prompt": prompt, "harness": "mock", "cwd": cwd,
+                "sandbox": "workspace-write", "access": "full-access",
+            },
+        },
+    })
+}
+
+async fn a_parent_in_a_turn(
+    a: &Engine,
+    here: &Path,
+) -> (zeron_mcp::ThreadTools, tokio::sync::oneshot::Sender<()>) {
+    let (release, held) = tokio::sync::oneshot::channel();
+    *a.gate.lock().unwrap() = Some(held);
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createChat", "chatId": "parent", "deviceId": "dev-a", "spaceId": "space-a", "cwd": here,
+                "config": { "harness": "mock", "sandbox": "workspace-write", "access": "full-access" } }),
+        )
+        .await
+        .expect("the parent chat");
+    a.client
+        .call(
+            methods::QUEUE_COMMAND,
+            run_command("parent", "hold", here.to_str().unwrap()),
+        )
+        .await
+        .expect("the parent's turn");
+    wait_for(|| a.runs.lock().unwrap().len() == 1, "the parent to work").await;
+    let tools =
+        zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(a.core.rpc_service()), "parent")
+            .with_delegation(zeron_mcp::Delegation::Parent);
+    (tools, release)
+}
+
+fn back_branches(here: &Path) -> Vec<String> {
+    git(
+        here,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/zeron",
+        ],
+    )
+    .lines()
+    .map(str::to_string)
+    .collect()
+}
+
 fn state(cwd: &Path) -> (String, String) {
     (
         git(cwd, &["rev-parse", "HEAD"]),
@@ -581,6 +637,38 @@ async fn a_device_that_stopped_accepting_work_refuses_every_door() {
         "{targets}"
     );
 
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createChat", "chatId": "far", "deviceId": "dev-b", "createdByChatId": "chat-src",
+                "config": { "harness": "mock", "sandbox": "workspace-write", "access": "supervised" } }),
+        )
+        .await
+        .expect("a row for a chat on b");
+    a.client
+        .call(methods::QUEUE_COMMAND, run_command("far", "run there", "~"))
+        .await
+        .expect("the run is written");
+    let relayed = |nth: usize| {
+        let entry = a
+            .core
+            .doc_host
+            .open("far")
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap()[nth]
+            .clone();
+        b.client.call(
+            methods::RELAY_COMMAND,
+            json!({ "chatId": "far", "entry": entry }),
+        )
+    };
+    relayed(0)
+        .await
+        .expect("b takes the command and refuses to run it");
+    assert!(b.runs.lock().unwrap().is_empty(), "nothing ran on b");
+
     assert!(
         zeron_rpc::peer_refused(methods::SET_ACCEPT_WORK, &json!({ "accept": true })),
         "only the device's own window turns it back on"
@@ -590,6 +678,20 @@ async fn a_device_that_stopped_accepting_work_refuses_every_door() {
         .await
         .expect("switch on");
     wait_for(|| !off(&a.core), "a to see it back on").await;
+    a.client
+        .call(
+            methods::QUEUE_COMMAND,
+            run_command("far", "run there now", "~"),
+        )
+        .await
+        .expect("a second run");
+    relayed(1).await.expect("b takes it");
+    wait_for(
+        || b.runs.lock().unwrap().len() == 1,
+        "the run once b accepts work",
+    )
+    .await;
+    assert_eq!(b.runs.lock().unwrap()[0].1, "run there now");
     let sent = a
         .client
         .call(
@@ -603,6 +705,176 @@ async fn a_device_that_stopped_accepting_work_refuses_every_door() {
         git(&cloned, &["rev-parse", "HEAD"]),
         git(&here, &["rev-parse", "HEAD"])
     );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agents_child_on_another_device_works_on_its_code_and_the_wake_names_the_branch() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    dirty_feature(&here);
+    let before = state(&here);
+    let (tools, parent_ends) = a_parent_in_a_turn(&a, &here).await;
+    // No chat room in this rig: the child's reply never reaches a, so its wait for one is cut short.
+    a.core
+        .sessions
+        .delegations()
+        .set_timing(zeron_engine::delegation::Timing {
+            reply_remote: Duration::from_millis(300),
+            ..Default::default()
+        });
+    let (child_ends, held) = tokio::sync::oneshot::channel();
+    *b.gate.lock().unwrap() = Some(held);
+
+    let started = tools
+        .call(
+            "create_chat",
+            &json!({ "prompt": "build it there", "device": "dev-b", "harness": "mock" }),
+        )
+        .await
+        .expect("a child on b");
+    assert_eq!(state(&here), before, "sending changes nothing here");
+    let child = started["chatId"].as_str().unwrap().to_string();
+    let landed = PathBuf::from(started["cwd"].as_str().expect("the folder it landed in"));
+    assert!(
+        landed.starts_with(b.core.repos.data_dir().join("projects")),
+        "{landed:?}"
+    );
+    let row = a.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!(
+        (row.device_id.as_str(), row.cwd.as_deref()),
+        ("dev-b", landed.to_str())
+    );
+    wait_for(
+        || b.runs.lock().unwrap().len() == 1,
+        "the child to run on b",
+    )
+    .await;
+    assert_eq!(b.runs.lock().unwrap()[0].0, landed.to_string_lossy());
+    assert_eq!(
+        std::fs::read_to_string(landed.join("notes.md")).unwrap(),
+        "half done\n",
+        "uncommitted work travelled"
+    );
+
+    std::fs::write(landed.join("made.rs"), "fn made() {}\n").unwrap();
+    child_ends.send(()).unwrap();
+    parent_ends.send(()).unwrap();
+    wait_for(
+        || a.runs.lock().unwrap().len() == 2,
+        "the wake to start the parent",
+    )
+    .await;
+    let wake = a.runs.lock().unwrap()[1].1.clone();
+    let branches = back_branches(&here);
+    assert_eq!(branches.len(), 1, "{branches:?}");
+    let branch = branches[0].clone();
+    assert!(branch.ends_with("/feature"), "{branch}");
+    assert!(
+        wake.contains(&format!("work back as branch `{branch}`")),
+        "{wake}"
+    );
+    assert_eq!(
+        git(&here, &["show", &format!("{branch}:made.rs")]),
+        "fn made() {}"
+    );
+    assert_eq!(
+        state(&here),
+        before,
+        "work coming back changes nothing here"
+    );
+    let status = tools.call("task_status", &json!({})).await.unwrap();
+    assert_eq!(status["tasks"][0]["work"]["branch"], branch, "{status}");
+
+    let again = tools
+        .call("fetch_work", &json!({ "threadId": child }))
+        .await
+        .expect("a second fetch");
+    assert_eq!(again["branch"], branch);
+    std::fs::write(landed.join("made.rs"), "fn made() { more() }\n").unwrap();
+    let later = tools
+        .call("fetch_work", &json!({ "threadId": child }))
+        .await
+        .expect("a later fetch");
+    assert_eq!(later["branch"], branch);
+    assert_eq!(
+        back_branches(&here),
+        [branch.clone()],
+        "one branch for one chat"
+    );
+    assert_eq!(
+        git(&here, &["show", &format!("{branch}:made.rs")]),
+        "fn made() { more() }"
+    );
+    assert_eq!(state(&here), before);
+
+    a.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "setChatArchived", "chatId": child, "archived": true }),
+        )
+        .await
+        .expect("archive the child");
+    let ledger = a.core.repos.data_dir().join("work.json");
+    wait_for(
+        || std::fs::read_to_string(&ledger).is_ok_and(|text| !text.contains(&child)),
+        "the job to be given back once its chat is archived",
+    )
+    .await;
+    assert_eq!(git(&landed, &["status", "--porcelain"]), "");
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_children_sent_at_once_land_in_two_folders() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    dirty_feature(&here);
+    let before = state(&here);
+    let (tools, _parent_ends) = a_parent_in_a_turn(&a, &here).await;
+    let request = |prompt: &str| json!({ "prompt": prompt, "device": "dev-b", "harness": "mock" });
+    let started = tools
+        .call(
+            "create_chats",
+            &json!({ "requests": [request("one"), request("two")] }),
+        )
+        .await
+        .expect("two children");
+    let folders: Vec<PathBuf> = started["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| {
+            PathBuf::from(
+                result["result"]["cwd"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{result}")),
+            )
+        })
+        .collect();
+    assert_ne!(folders[0], folders[1]);
+    for folder in &folders {
+        assert_eq!(
+            std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+            "half done\n"
+        );
+    }
+    assert_eq!(state(&here), before);
+    wait_for(|| b.runs.lock().unwrap().len() == 2, "both children to run").await;
 
     a.core.shutdown().await;
     b.core.shutdown().await;
