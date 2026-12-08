@@ -122,7 +122,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     private func refuseVideo() {
-        Toast.show("That video is over 24 MB, the most a message can carry.", in: host?.view.window)
+        Toast.show("That video stays over 24 MB even compressed, the most a message can carry.", in: host?.view.window)
     }
 
     func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
@@ -137,32 +137,63 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        var oversize = false
-        let staged = urls.compactMap { url -> StagedImage? in
-            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
-                let s = AttachmentPicker.stage(video: url)
-                if s == nil { oversize = true }
-                return s
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            var oversize = false
+            let staged = urls.compactMap { url -> StagedImage? in
+                if UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+                    let s = AttachmentPicker.stage(video: url)
+                    if s == nil { oversize = true }
+                    return s
+                }
+                guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
+                return AttachmentPicker.stage(image: image, name: url.deletingPathExtension().lastPathComponent)
             }
-            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
-            return AttachmentPicker.stage(image: image, name: url.deletingPathExtension().lastPathComponent)
+            DispatchQueue.main.async { [self] in
+                completion(staged)
+                if oversize { refuseVideo() }
+                retainSelf = nil
+            }
         }
-        completion(staged)
-        if oversize { refuseVideo() }
-        retainSelf = nil
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { retainSelf = nil }
 
     static func stage(video url: URL) -> StagedImage? {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        guard size > 0, size <= 24 * 1024 * 1024, let data = try? Data(contentsOf: url) else { return nil }
-        let frames = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        let cap = 24 * 1024 * 1024
+        let size = { (file: URL) in (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 }
+        var file = url
+        var shrunk: URL?
+        defer { if let shrunk { try? FileManager.default.removeItem(at: shrunk) } }
+        if size(url) > cap {
+            for preset in [AVAssetExportPreset1280x720, AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality] {
+                guard let out = export(url, preset: preset) else { continue }
+                if let old = shrunk { try? FileManager.default.removeItem(at: old) }
+                shrunk = out
+                if size(out) <= cap { break }
+            }
+            guard let shrunk, size(shrunk) <= cap else { return nil }
+            file = shrunk
+        }
+        guard size(file) > 0, let data = try? Data(contentsOf: file) else { return nil }
+        let frames = AVAssetImageGenerator(asset: AVURLAsset(url: file))
         frames.appliesPreferredTrackTransform = true
         frames.maximumSize = CGSize(width: 312, height: 312)
         let poster = (try? frames.copyCGImage(at: .zero, actualTime: nil)).map(UIImage.init(cgImage:)) ?? UIImage(systemName: "film") ?? UIImage()
-        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "video/mp4"
-        return StagedImage(id: UUID().uuidString.lowercased(), name: url.lastPathComponent, data: data, thumbnail: poster, mimeType: mime)
+        let name = shrunk == nil ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent + ".mp4"
+        let mime = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "video/mp4"
+        return StagedImage(id: UUID().uuidString.lowercased(), name: name, data: data, thumbnail: poster, mimeType: mime)
+    }
+
+    private static func export(_ url: URL, preset: String) -> URL? {
+        guard let session = AVAssetExportSession(asset: AVURLAsset(url: url), presetName: preset) else { return nil }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        session.outputURL = out
+        session.outputFileType = .mp4
+        session.shouldOptimizeForNetworkUse = true
+        let done = DispatchSemaphore(value: 0)
+        session.exportAsynchronously { done.signal() }
+        done.wait()
+        return session.status == .completed ? out : nil
     }
 
     static func stage(image: UIImage, name: String? = nil, assetId: String? = nil) -> StagedImage? {

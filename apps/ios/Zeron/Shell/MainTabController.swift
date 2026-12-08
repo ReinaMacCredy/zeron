@@ -26,7 +26,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         }
         tabBar.standardAppearance = look
         tabBar.scrollEdgeAppearance = look
-        tabBarMinimizeBehavior = .onScrollDown
+        tabBarMinimizeBehavior = .never
 
         let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in
             self.root(NewSessionViewController(app: self.app, prompt: nil, inTab: true) { [weak self] chatId, handoff in
@@ -108,7 +108,10 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         guard v.x > 0, abs(v.x) > abs(v.y) * 1.5 else { return false }
         var hit = view.hitTest(drawerPan.location(in: view), with: nil)
         while let current = hit, current !== view {
-            if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell { return false }
+            if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell
+                || current is UITabBar || current is VisualView || current is HtmlPageView {
+                return false
+            }
             if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1,
                scroll.contentOffset.x > -scroll.adjustedContentInset.left + 0.5 {
                 return false
