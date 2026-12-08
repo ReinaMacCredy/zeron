@@ -2165,7 +2165,7 @@ fn fail(error: &str) -> Outcome {
     }
 }
 
-fn work_words(error: &str) -> String {
+pub(crate) fn work_words(error: &str) -> String {
     let mut words = error.trim();
     for prefix in ["forwarded:", "failed:"] {
         while let Some(rest) = words.strip_prefix(prefix) {

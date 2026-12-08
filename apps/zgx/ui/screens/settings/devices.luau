@@ -229,16 +229,6 @@ local function running_on(id: string): number
 	return n
 end
 
-local function words_of(err: any): string
-	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
-	if word == "offline" then
-		return ui.t("settings.engine.offline"):get()
-	elseif type(word) ~= "string" or word == "" then
-		return ui.t("settings.devices.try_later"):get()
-	end
-	return word
-end
-
 local function load_profile(d: sessions.Device)
 	if not d.here and not d.online then
 		profiles:set_key(d.id, { state = "unread" })
@@ -551,7 +541,7 @@ local function accept_row(d: () -> sessions.Device, read: () -> boolean): Node
 					end
 				end, function(err: any)
 					on:set(read())
-					toast.show { title = ui.t("settings.devices.couldnt_switch"):get(), body = words_of(err), tone = "danger" }
+					toast.show { title = ui.t("settings.devices.couldnt_switch"):get(), body = sessions.work_words(err), tone = "danger" }
 				end)
 			end,
 		}
@@ -598,7 +588,7 @@ local function forget(device_id: string, p: any)
 			forgetting:set(false)
 			asking:set("")
 		end)
-		toast.show { title = ui.t("settings.devices.couldnt_forget", { project = p.name }):get(), body = words_of(err), tone = "danger" }
+		toast.show { title = ui.t("settings.devices.couldnt_forget", { project = p.name }):get(), body = sessions.work_words(err), tone = "danger" }
 	end)
 end
 

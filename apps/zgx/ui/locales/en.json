@@ -6980,7 +6980,14 @@
       "archive": "Archive",
       "unarchive": "Unarchive",
       "delete": "Delete",
-      "delete_confirm": "Delete this Bot? Its chats stay."
+      "delete_confirm": "Delete this Bot? Its chats stay.",
+      "move": "Move to device"
+    },
+    "move": {
+      "moving": "Moving to {device}…",
+      "moved": "{name} now lives on {device}. Its memory and schedules moved there.",
+      "failed": "Couldn't move {name}",
+      "kept_on": "Memory and schedules are kept on {device}"
     },
     "panel": {
       "empty": "No Bots yet. Create one to get started."
@@ -7126,7 +7133,8 @@
       "days": "Days",
       "days_hint": "With none picked it runs every day.",
       "need_prompt": "Write what the bot should do.",
-      "need_time": "Write the time as HH:MM."
+      "need_time": "Write the time as HH:MM.",
+      "runs_on": "These run on {device}, not on this computer."
     },
     "days": {
       "mon": "Mon",

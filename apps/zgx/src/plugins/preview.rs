@@ -50,6 +50,7 @@ pub const BLOCKED: &[&str] = &[
     "tasks.delete",
     "bots.create",
     "bots.update",
+    "bots.move",
     "bots.delete",
     "tasks.assign",
     "tasks.start",

@@ -246,6 +246,7 @@ local Home = ui.component(function(props: { bot: () -> store.Bot }): Node
 					ui.column {
 						w_full = true,
 						pb = "$space.6",
+						extras.Where { bot = bot },
 						extras.Cards { bot = bot },
 						ui.row {
 							id = "bot-home-chats-head",

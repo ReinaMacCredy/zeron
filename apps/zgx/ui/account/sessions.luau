@@ -214,6 +214,16 @@ function M.forget_project(project: string): any
 	return ui.call("sessions.forget_project", { project = project })
 end
 
+function M.work_words(err: any): string
+	local word = if type(err) == "string" then err elseif type(err) == "table" or type(err) == "userdata" then err.message else nil
+	if word == "offline" then
+		return ui.t("settings.engine.offline"):get()
+	elseif type(word) ~= "string" or word == "" then
+		return ui.t("settings.devices.try_later"):get()
+	end
+	return word
+end
+
 export type Sent = { key: string, device: string?, back: string? }
 M.sent = ui.state("sessions_sent_work", {} :: { [string]: Sent })
 

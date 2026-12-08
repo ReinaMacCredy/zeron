@@ -15,8 +15,48 @@ local HOVER_MS = 130
 local MOVE = { duration = 460, ease = "cubicBezier(.45, 0, .1, 1)" }
 local RING = "$border.subtle"
 
+local function why_not(d: sessions.Device): string?
+	if not (d.here or d.online == true) then
+		return "offline"
+	elseif d.work ~= true then
+		return "old"
+	elseif d.work_off == true then
+		return "off"
+	end
+	return nil
+end
+
+local function homes(bot: store.Bot): { Menu.Entry }
+	local home = store.home_of(bot)
+	local out: { Menu.Entry } = {}
+	for _, d in sessions.computers(sessions.devices:peek(), true) do
+		local here = d.id == home
+		local why = if here then nil else why_not(d)
+		table.insert(out, {
+			id = `bot-move-to-{d.id}`,
+			label = d.name,
+			icon = sessions.device_icon(d.platform),
+			disabled = why ~= nil,
+			value = if why
+				then function(): string
+					return locale.s(`chat.where.device.{why}`)
+				end
+				else nil,
+			checked = function(): boolean
+				return here
+			end,
+			on_select = if here or why
+				then nil
+				else function()
+					store.move(bot, d)
+				end,
+		})
+	end
+	return out
+end
+
 function M.menu(bot: store.Bot): { Menu.Entry }
-	return {
+	local entries: { Menu.Entry } = {
 		{
 			label = ui.t(if bot.pinned then "bots.menu.unpin" else "bots.menu.pin"),
 			icon = "pin",
@@ -49,6 +89,24 @@ function M.menu(bot: store.Bot): { Menu.Entry }
 			end,
 		},
 	}
+	if #sessions.computers(sessions.devices:peek(), true) > 1 then
+		local moving = store.moving:peek()[bot.id] ~= nil
+		table.insert(entries, 3, {
+			id = "bot-move",
+			label = ui.t("bots.menu.move"),
+			icon = "monitor",
+			disabled = moving or nil,
+			submenu = if moving
+				then nil
+				else {
+					width = 290,
+					entries = function(): { Menu.Entry }
+						return homes(bot)
+					end,
+				},
+		})
+	end
+	return entries
 end
 
 local function fill(bg: string, shown: any, radius: number, ring: boolean?): Node
@@ -305,6 +363,10 @@ local Row = ui.component(function(props: { bot: store.Bot }): Node
 					},
 					ui.text {
 						function(): string
+							local to = store.moving_to(bot())
+							if to then
+								return locale.s("bots.move.moving", { device = to.name })
+							end
 							local l = latest:get()
 							return if l.working then locale.s("bots.working") else l.text or ""
 						end,
@@ -313,7 +375,7 @@ local Row = ui.component(function(props: { bot: store.Bot }): Node
 						truncate = true,
 						text_size = ui.raw(11.5, "the mockup's row"),
 						color = function(): string
-							return if latest:get().working then "$info" else "$text.tertiary"
+							return if latest:get().working or store.moving_to(bot()) then "$info" else "$text.tertiary"
 						end,
 					},
 				},

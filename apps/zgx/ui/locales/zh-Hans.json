@@ -6980,7 +6980,14 @@
       "archive": "归档",
       "unarchive": "取消归档",
       "delete": "删除",
-      "delete_confirm": "删除此 Bot？它的对话会保留。"
+      "delete_confirm": "删除此 Bot？它的对话会保留。",
+      "move": "移到设备"
+    },
+    "move": {
+      "moving": "正在移到 {device}…",
+      "moved": "{name} 现在在 {device} 上。它的记忆和计划任务已移过去。",
+      "failed": "无法移动 {name}",
+      "kept_on": "记忆和计划任务保存在 {device} 上"
     },
     "panel": {
       "empty": "还没有 Bot。创建一个开始吧。"
@@ -7052,7 +7059,8 @@
       "days": "日期",
       "days_hint": "不选择则每天运行。",
       "need_prompt": "请写下 Bot 要做什么。",
-      "need_time": "请按 HH:MM 填写时间。"
+      "need_time": "请按 HH:MM 填写时间。",
+      "runs_on": "这些计划任务在 {device} 上运行，而不是在这台电脑上。"
     },
     "days": {
       "mon": "周一",

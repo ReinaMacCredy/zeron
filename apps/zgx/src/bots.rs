@@ -54,6 +54,7 @@ fn shaped(bot: &Json) -> Json {
         "schedules": bot["schedules"].as_bool().unwrap_or(false),
         "memory": bot["memory"].as_bool().unwrap_or(false),
         "created": bot["createdAt"],
+        "home": bot["homeDeviceId"],
     })
 }
 
@@ -309,6 +310,15 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             mutate(json!({ "op": "updateBot", "botId": id, "patch": patch })).await
         } }
     });
+    host.async_action("bots.move", |args| { let allowed = crate::plugins::preview::refuse("bots.move"); async move {
+        allowed?;
+        let field = |key: &str| args.field(key).map(text).unwrap_or_default();
+        let moved = engine::get()
+            .call("MoveBot", json!({ "botId": field("id"), "toDeviceId": field("device") }))
+            .await
+            .map_err(|error| crate::sessions::work_words(&error))?;
+        Ok(moved["homeDeviceId"].as_str().map_or(Value::Nil, Value::from))
+    } });
     host.async_action("bots.delete", |args| { let allowed = crate::plugins::preview::refuse("bots.delete"); async move {
         allowed?;
         let id = args.field("id").map(text).unwrap_or_default();
