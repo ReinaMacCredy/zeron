@@ -90,6 +90,10 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "Settle or unsettle threads in the sidebar's Inbox.",
             ),
             tool(
+                "set_thread_group",
+                "Put threads in a sidebar group, or take them out.",
+            ),
+            tool(
                 "interrupt_thread",
                 "Stop another thread's running turn, as its stop button does.",
             ),
@@ -529,6 +533,7 @@ pub const ACTION_TOOLS: [(&str, &[&str]); 2] = [
             "set_thread_title",
             "set_thread_archived",
             "set_thread_settled",
+            "set_thread_group",
         ],
     ),
 ];
@@ -599,7 +604,7 @@ pub fn action_label(tool: &str, args: &serde_json::Value) -> Option<&'static str
         "device" => format!("device_{}", args["action"].as_str()?),
         "set_thread" => format!(
             "set_thread_{}",
-            ["title", "archived", "settled"]
+            ["title", "archived", "settled", "group"]
                 .into_iter()
                 .find(|field| !args[*field].is_null())?
         ),
@@ -803,7 +808,7 @@ mod tests {
         let mut settings = ToolSettings::default();
         settings.set_tool("interrupt_thread", false);
         settings.set_group(ToolGroup::Threads, false);
-        assert_eq!(settings.disabled(&[]).len(), 13);
+        assert_eq!(settings.disabled(&[]).len(), 14);
         settings.set_group(ToolGroup::Threads, true);
         assert_eq!(settings.disabled(&[]), BTreeSet::from(["interrupt_thread"]));
     }
@@ -886,7 +891,7 @@ mod tests {
         let count = |group, disabled: &BTreeSet<&str>| tool_group(group).received(disabled);
         let none = BTreeSet::new();
         let threads = count(ToolGroup::Threads, &none);
-        assert_eq!((threads.tools, threads.actions), (11, 3));
+        assert_eq!((threads.tools, threads.actions), (11, 4));
         let devices = count(ToolGroup::Devices, &none);
         assert_eq!((devices.tools, devices.actions), (1, 4));
         let computer = count(ToolGroup::Computer, &none).tools;

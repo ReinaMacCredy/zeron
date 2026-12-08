@@ -411,7 +411,7 @@ fn thread_tool_list() -> Value {
     json!([
         {
             "name": "list_threads",
-            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`. To find a thread by what was said in it, use search_threads.",
+            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, `group` (the sidebar group it sits in, null for none; set_thread's `group` changes it), and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`. To find a thread by what was said in it, use search_threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -529,7 +529,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "set_thread",
-            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
+            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`), `group` (puts `threadId` or `threadIds` in the sidebar group of that name, made if there is none (one that is not your child needs `peer: true`), so related chats from any project sit together; `\"\"` takes them out; a thread is in one group at most, and joining one unpins it; list_threads gives each thread's `group`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -538,6 +538,7 @@ fn thread_tool_list() -> Value {
                     "title": { "type": "string" },
                     "archived": { "type": "boolean" },
                     "settled": { "type": "boolean" },
+                    "group": { "type": "string" },
                     "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto-review", "full-access"] },
                     "peer": peer
                 },
@@ -1607,12 +1608,20 @@ impl ThreadTools {
             .await
             .map_err(|e| format!("GetSidebarSettings: {e}"))?;
         let takeover = self.call_engine(methods::GET_TAKEOVER, json!({})).await?;
+        let prefs: zeron_proto::SidebarPreferencesState = self
+            .snapshot(methods::WATCH_SIDEBAR_PREFERENCES, json!({}))
+            .await?;
         let mut threads = Vec::new();
         for chat in page.into_iter().take(limit) {
-            threads.push(
-                self.row_of(chat, &sessions, now, settings.settle_after_days, &takeover)
-                    .await?,
-            );
+            let mut row = self
+                .row_of(chat, &sessions, now, settings.settle_after_days, &takeover)
+                .await?;
+            row["group"] = json!(prefs
+                .sections
+                .iter()
+                .find(|s| s.session_ids.contains(&chat.id))
+                .map(|s| &s.name));
+            threads.push(row);
         }
         Ok(json!({ "threads": threads, "nextCursor": next_cursor }))
     }
@@ -4683,12 +4692,12 @@ impl ThreadTools {
     }
 
     pub async fn set_thread(&self, args: &Value) -> Result<Value, String> {
-        let fields = ["title", "archived", "settled", "access"]
+        let fields = ["title", "archived", "settled", "group", "access"]
             .into_iter()
             .filter(|field| !args[*field].is_null())
             .count();
         if fields != 1 {
-            return Err("set exactly one of title, archived, settled or access".into());
+            return Err("set exactly one of title, archived, settled, group or access".into());
         }
         if !args["title"].is_null() {
             self.set_thread_title(args).await
@@ -4696,6 +4705,8 @@ impl ThreadTools {
             self.set_thread_archived(args).await
         } else if !args["settled"].is_null() {
             self.set_thread_settled(args).await
+        } else if !args["group"].is_null() {
+            self.set_thread_group(args).await
         } else {
             self.set_thread_access(args).await
         }
@@ -4841,6 +4852,47 @@ impl ThreadTools {
             out["keptTabs"] = tabs["kept"].clone();
         }
         Ok(out)
+    }
+
+    async fn set_thread_group(&self, args: &Value) -> Result<Value, String> {
+        let name = args["group"]
+            .as_str()
+            .ok_or("group is a group's name, or \"\" to take threads out of theirs")?
+            .trim();
+        let ids = self.peer_ids(args).await?;
+        for id in &ids {
+            let chat = self.peer(id).await?;
+            self.ensure_own(&chat, args).await?;
+        }
+        let section = if name.is_empty() {
+            None
+        } else {
+            let prefs: zeron_proto::SidebarPreferencesState = self
+                .snapshot(methods::WATCH_SIDEBAR_PREFERENCES, json!({}))
+                .await?;
+            match prefs.sections.iter().find(|s| s.name == name) {
+                Some(section) => Some(section.id.clone()),
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    self.change_sidebar(json!({ "action": "create", "id": id, "name": name }))
+                        .await?;
+                    Some(id)
+                }
+            }
+        };
+        for id in &ids {
+            self.change_sidebar(json!({ "action": "assign", "sessionId": id, "sectionId": section }))
+                .await?;
+        }
+        Ok(json!({ "threadIds": ids, "group": section.map(|_| name) }))
+    }
+
+    async fn change_sidebar(&self, change: Value) -> Result<Value, String> {
+        self.call_engine(
+            methods::MUTATE,
+            json!({ "op": "changeSidebarPin", "change": { "action": "section", "change": change } }),
+        )
+        .await
     }
 
     /// The inter-thread rows waiting on this chat, moved into its transcript.
@@ -6279,6 +6331,14 @@ mod tests {
                 methods::GET_SIDEBAR_SETTINGS => {
                     Ok(RpcReply::Value(json!({ "settleAfterDays": 3 })))
                 }
+                methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(
+                    futures::stream::iter(vec![json!({
+                        "synced": true,
+                        "initialized": true,
+                        "sections": [{ "id": "s-mobile", "name": "Mobile", "session_ids": ["a"] }],
+                    })])
+                    .boxed(),
+                )),
                 methods::PREVIEW_ROUTES => Ok(RpcReply::Value(json!({
                     "rows": [{ "role": "worker", "source": "off", "quota": { "known": true, "usedFraction": 0.9 } }],
                     "quotas": { "claude-code": { "known": true, "usedFraction": 0.9, "exhausted": false } },
@@ -7317,6 +7377,56 @@ mod tests {
                 .unwrap_err(),
             "no thread far on this device"
         );
+    }
+
+    #[tokio::test]
+    async fn group_joins_a_named_group_made_once_and_empty_leaves_it() {
+        let rig = rig(fixture());
+        let change = |call: &(String, Value)| call.1["change"]["change"].clone();
+        let out = rig
+            .tools
+            .set_thread(&json!({ "threadIds": ["a", "e"], "group": "Mobile" }))
+            .await
+            .unwrap();
+        assert_eq!(out, json!({ "threadIds": ["a", "e"], "group": "Mobile" }));
+        let calls = rig.calls.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1["op"], "changeSidebarPin");
+        assert_eq!(
+            change(&calls[0]),
+            json!({ "action": "assign", "sessionId": "a", "sectionId": "s-mobile" })
+        );
+        rig.tools
+            .set_thread(&json!({ "threadId": "a", "group": " Server " }))
+            .await
+            .unwrap();
+        let calls = rig.calls.calls.lock().unwrap().clone();
+        let made = change(&calls[2]);
+        assert_eq!(made["action"], "create");
+        assert_eq!(made["name"], "Server");
+        assert_eq!(change(&calls[3])["sectionId"], made["id"]);
+        let out = rig
+            .tools
+            .set_thread(&json!({ "threadId": "a", "group": "" }))
+            .await
+            .unwrap();
+        assert_eq!(out["group"], Value::Null);
+        let calls = rig.calls.calls.lock().unwrap().clone();
+        assert_eq!(
+            change(&calls[4]),
+            json!({ "action": "assign", "sessionId": "a", "sectionId": null })
+        );
+        let listed = rig.tools.list_threads(&json!({})).await.unwrap();
+        let group_of = |id: &str| {
+            listed["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == id)
+                .map(|t| t["group"].clone())
+        };
+        assert_eq!(group_of("a"), Some(json!("Mobile")));
+        assert_eq!(group_of("e"), Some(Value::Null));
     }
 
     #[tokio::test]
@@ -9128,6 +9238,7 @@ mod tests {
             "set_thread_title",
             "set_thread_archived",
             "set_thread_settled",
+            "set_thread_group",
         ];
         let fake = Arc::new(fake);
         let tools =

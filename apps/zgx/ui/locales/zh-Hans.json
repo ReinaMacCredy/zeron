@@ -485,14 +485,14 @@
       "drop_to_pin": "拖到此处以置顶",
       "drop_sessions": "将会话拖到此处",
       "archived": "已归档",
-      "section_options": "分区选项",
+      "section_options": "分组选项",
       "rename": "重命名",
       "archive_all": "全部归档",
       "delete": "删除",
-      "section_name": "分区名称",
+      "section_name": "分组名称",
       "project_actions": "项目操作",
       "show_more": "再显示 {n} 项",
-      "new_section": "新建分区",
+      "new_section": "新建分组",
       "settings": "设置",
       "view": {
         "by_project": "按项目",
@@ -512,7 +512,7 @@
         "sort": "排序",
         "show": "显示",
         "compact": "紧凑",
-        "create_section": "创建分区",
+        "create_section": "创建分组",
         "keep_active": "折叠时显示活跃会话",
         "devices_first": "设备优先",
         "projects_first": "项目优先",
@@ -564,7 +564,7 @@
       },
       "new_chat_on": "在 {device} 上新建会话",
       "edit_section": "编辑分组",
-      "section_hint": "按你的方式整理会话",
+      "section_hint": "把相关会话放在一起，不论属于哪个项目",
       "create_section": "创建分组"
     },
     "git": {
@@ -4343,8 +4343,8 @@
         "couldnt_ask": "无法查找其他设备"
       },
       "menu": {
-        "sections": "分区",
-        "new_section": "新建分区",
+        "sections": "分组",
+        "new_section": "新建分组",
         "path": "路径",
         "no_folder": "尚无文件夹",
         "zeron_link": "Zeron 对话链接",

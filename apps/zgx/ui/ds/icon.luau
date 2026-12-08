@@ -149,6 +149,7 @@ export type Name =
 	| "scissors"
 	| "lucide-circle-help"
 	| "lucide-list-filter"
+	| "lucide-list-tree"
 	| "lucide-folder-plus"
 	| "lucide-corner-down-right"
 	| "lucide-square-pen"
