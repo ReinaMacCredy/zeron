@@ -123,7 +123,6 @@ pub struct SectionView {
     pub id: String,
     pub name: String,
     pub collapsed: bool,
-    pub pinned: bool,
     pub sessions: Vec<Arc<SessionRow>>,
 }
 
@@ -547,7 +546,6 @@ struct RowContext<'a> {
     host_sessions: HashMap<&'a str, &'a Session>,
     pinned: HashSet<&'a str>,
     section_of: HashMap<&'a str, &'a str>,
-    pinned_sections: HashSet<&'a str>,
     sidechats: HashMap<&'a str, Vec<&'a Chat>>,
     /// Chats a delegated child of which asks the person something.
     asking_under: HashSet<&'a str>,
@@ -694,11 +692,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         created_at_ms: chat.created_at.timestamp_millis(),
         unseen: zeron_proto::view::has_unseen_activity(chat, session),
         archived: chat.archived,
-        pinned: rc.pinned.contains(chat.id.as_str())
-            || rc
-                .section_of
-                .get(chat.id.as_str())
-                .is_some_and(|s| rc.pinned_sections.contains(s)),
+        pinned: rc.pinned.contains(chat.id.as_str()),
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
         pull_request: change_request_for_chat(chat, cx.change_requests).cloned(),
         send_state,
@@ -776,11 +770,6 @@ pub(crate) fn derive(
             .collect(),
         pinned: pinned_order.iter().map(String::as_str).collect(),
         section_of,
-        pinned_sections: sections
-            .iter()
-            .filter(|s| s.pinned)
-            .map(|s| s.id.as_str())
-            .collect(),
         sidechats: {
             let mut by_source: HashMap<&str, Vec<&Chat>> = HashMap::new();
             for chat in &state.chats {
@@ -852,8 +841,7 @@ pub(crate) fn derive(
     let row = |chat: &Chat| rows[&chat.id].clone();
 
     let active_ids: HashSet<&str> = active.iter().map(|c| c.id.as_str()).collect();
-    let mut parent_of = nest_parents(&active_ids, state);
-    parent_of.retain(|id, _| !rc.section_of.contains_key(id));
+    let parent_of = nest_parents(&active_ids, state);
     let listed: HashSet<&str> = active_ids
         .iter()
         .copied()
@@ -891,13 +879,12 @@ pub(crate) fn derive(
         .filter(|id| listed.contains(id.as_str()) && seen.insert(id.as_str()))
         .map(|id| rows[id].clone())
         .collect();
-    let mut section_views: Vec<SectionView> = sections
+    let section_views: Vec<SectionView> = sections
         .iter()
         .map(|section| SectionView {
             id: section.id.clone(),
             name: section.name.clone(),
             collapsed: section.collapsed,
-            pinned: section.pinned,
             sessions: section
                 .session_ids
                 .iter()
@@ -908,19 +895,6 @@ pub(crate) fn derive(
                 .collect(),
         })
         .collect();
-    let rank: HashMap<&str, usize> = front_order
-        .iter()
-        .enumerate()
-        .map(|(i, c)| (c.id.as_str(), i))
-        .collect();
-    let newest = |s: &SectionView| {
-        s.sessions
-            .iter()
-            .filter_map(|r| rank.get(r.id.as_str()).copied())
-            .min()
-            .unwrap_or(usize::MAX)
-    };
-    section_views.sort_by_key(|s| (!s.pinned, if s.pinned { 0 } else { newest(s) }));
     let (mut settled_chats, unsettled): (Vec<&Chat>, Vec<&Chat>) = front_order
         .iter()
         .copied()

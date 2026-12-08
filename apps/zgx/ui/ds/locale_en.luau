@@ -416,8 +416,6 @@ return {
 	["ds.sidebar.new_project"] = "New project",
 	["ds.sidebar.pin_chat"] = "Pin chat",
 	["ds.sidebar.unpin_chat"] = "Unpin chat",
-	["ds.sidebar.pin_group"] = "Pin group",
-	["ds.sidebar.unpin_group"] = "Unpin group",
 	["ds.sidebar.settle_thread"] = "Settle thread",
 	["ds.sidebar.unsettle_thread"] = "Un-settle thread",
 	["ds.sidebar.settle_word"] = "Settle",

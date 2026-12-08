@@ -155,7 +155,6 @@ test("Create Group asks for a name in a dialog; a group's menu edits it the same
 	app:frames(20)
 	app:key("ArrowDown")
 	app:key("ArrowDown")
-	app:key("ArrowDown")
 	app:frames(5)
 	app:key("Enter")
 	app:frames(30)

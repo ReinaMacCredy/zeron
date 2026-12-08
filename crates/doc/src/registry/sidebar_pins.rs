@@ -58,19 +58,6 @@ impl RegistryDoc {
             return Err(DocError::Schema("Session no longer exists".into()));
         }
         self.initialize_sidebar_pins();
-        if let Some(section) = self.sidebar_section_of(id) {
-            match change {
-                SidebarPinChange::Pin { .. } => {
-                    self.pin_sidebar_section(&section, true);
-                    return Ok(());
-                }
-                SidebarPinChange::Unpin { .. } => {
-                    self.pin_sidebar_section(&section, false);
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
         self.observe_sidebar_row("sidebarLocations", id);
         if let Some(row) = self.overlay_row(KIND_SIDEBAR_PINS, id) {
             if let Some(clock) = row.max_clock() {

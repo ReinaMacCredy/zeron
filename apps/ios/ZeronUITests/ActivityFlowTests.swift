@@ -85,7 +85,7 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(woke.label.contains("Woke"), woke.label)
         menu(app)
         XCTAssertFalse(app.buttons["Group by Project"].isEnabled)
-        XCTAssertFalse(app.buttons["New Group…"].isEnabled)
+        XCTAssertFalse(app.buttons["New Section…"].isEnabled)
         snapshot(app, "activity-menu")
         app.buttons["Activity"].tap()
         XCTAssertTrue(section(app, "activity").waitForNonExistence(timeout: 5), "off again")

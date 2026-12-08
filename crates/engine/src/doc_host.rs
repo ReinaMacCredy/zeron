@@ -4621,9 +4621,6 @@ impl DocHost {
         if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
             workspace.rename_chat(&chat_id, title)?;
         }
-        if let Err(err) = workspace.group_opened(&from, &chat_id) {
-            tracing::warn!("create_thread: grouping {chat_id} with {from_chat_id}: {err}");
-        }
         if let Some(sessions) = self.sessions() {
             sessions.bind_delegate(from_chat_id, prompt, &chat_id);
         }

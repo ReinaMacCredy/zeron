@@ -452,7 +452,7 @@ M.BEND, M.REACH, M.BREAK = 6, 0, 4
 function M.gutter(t: Tree): number
 	return t.trunk() + M.BEND + M.REACH
 end
-function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: (number | () -> number)?): Node
+function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap: number?): Node
 	local none: Tree = { trunk = function(): number
 		return 0
 	end, last = function(): boolean
@@ -485,9 +485,7 @@ function M.on_tree(body: Node, now_tree: () -> Tree?, lead_at: () -> number, gap
 				return now_tree() == nil
 			end,
 			top = 0,
-			bottom = function(): number
-				return -(if type(gap) == "function" then gap() else gap or 0)
-			end,
+			bottom = -(gap or 0),
 			w = function(): number
 				return M.gutter(t) + lead_at()
 			end,

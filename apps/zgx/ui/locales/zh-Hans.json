@@ -535,8 +535,6 @@
       "new_project": "新建项目",
       "pin_chat": "置顶会话",
       "unpin_chat": "取消置顶",
-      "pin_group": "置顶分组",
-      "unpin_group": "取消置顶分组",
       "settle_thread": "归入已定",
       "unsettle_thread": "移出已定",
       "settle_word": "归入",

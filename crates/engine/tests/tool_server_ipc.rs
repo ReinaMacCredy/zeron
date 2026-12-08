@@ -199,9 +199,6 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .unwrap()
         .expect("the peer's row");
     assert_eq!(peer.created_by_chat_id.as_deref(), Some(LEAD));
-    let groups = core.workspace.sidebar_preferences_snapshot().sections;
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].session_ids, [LEAD, peer.id.as_str()]);
 
     let opened = tools
         .call("terminal", &json!({ "action": "open", "waitMs": 0 }))
@@ -219,8 +216,6 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .unwrap()
         .expect("the delegate's row");
     assert!(child.is_child_of(LEAD));
-    let groups = core.workspace.sidebar_preferences_snapshot().sections;
-    assert!(!groups[0].session_ids.contains(&child.id));
 
     let output = tools
         .call(

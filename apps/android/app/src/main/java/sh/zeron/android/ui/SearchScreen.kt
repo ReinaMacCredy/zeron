@@ -100,7 +100,7 @@ fun SearchScreen(model: AppModel, onBack: () -> Unit, onOpen: (String) -> Unit) 
         }
     }
     newSection?.let { chatId ->
-        TextPromptDialog("New group", "", "Create", ZIcons.Folder, onDismiss = { newSection = null }) { name ->
+        TextPromptDialog("New section", "", "Create", ZIcons.Folder, onDismiss = { newSection = null }) { name ->
             model.createSection(name)?.let { id -> model.move(chatId, id) }
         }
     }

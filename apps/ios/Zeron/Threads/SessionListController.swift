@@ -511,26 +511,26 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         var items: [UIMenuElement] = app.frontPage.folders.filter { $0.id != "pinned" }.map { f in
             UIAction(title: f.name, image: UIImage(systemName: "folder")) { [weak self] _ in self?.app.move(id, toSection: f.id) }
         }
-        items.append(UIAction(title: "No Group", image: UIImage(systemName: "tray")) { [weak self] _ in self?.app.move(id, toSection: nil) })
-        items.append(UIAction(title: "New Group…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+        items.append(UIAction(title: "No Section", image: UIImage(systemName: "tray")) { [weak self] _ in self?.app.move(id, toSection: nil) })
+        items.append(UIAction(title: "New Section…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
             self?.promptForSection { name in self?.app.createSection(name) }
         })
-        return UIMenu(title: "Move to Group", image: UIImage(systemName: "folder"), children: items)
+        return UIMenu(title: "Move to Section", image: UIImage(systemName: "folder"), children: items)
     }
 
     private func presentMoveMenu(_ id: String, from view: UIView) {
-        let sheet = UIAlertController(title: "Move to Group", message: nil, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "Move to Section", message: nil, preferredStyle: .actionSheet)
         for f in app.frontPage.folders where f.id != "pinned" {
             sheet.addAction(UIAlertAction(title: f.name, style: .default) { [weak self] _ in self?.app.move(id, toSection: f.id) })
         }
-        sheet.addAction(UIAlertAction(title: "No Group", style: .default) { [weak self] _ in self?.app.move(id, toSection: nil) })
+        sheet.addAction(UIAlertAction(title: "No Section", style: .default) { [weak self] _ in self?.app.move(id, toSection: nil) })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         sheet.popoverPresentationController?.sourceView = view
         present(sheet, animated: true)
     }
 
     func promptForSection(_ done: @escaping (String) -> Void) {
-        let alert = UIAlertController(title: "New Group", message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(title: "New Section", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "Name"; $0.autocapitalizationType = .words }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Create", style: .default) { _ in
@@ -840,19 +840,9 @@ class SessionsViewController: SessionListController {
             open,
             UIAction(title: "Move Up", image: UIImage(systemName: "arrow.up"), attributes: at == 0 ? .disabled : []) { [weak self] _ in self?.app.moveSection(id, by: -1) },
             UIAction(title: "Move Down", image: UIImage(systemName: "arrow.down"), attributes: at == sections.count - 1 ? .disabled : []) { [weak self] _ in self?.app.moveSection(id, by: 1) },
-            groupPinAction(id),
-            UIAction(title: "Rename Group…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameSection(folder) },
-            UIAction(title: "Delete Group", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.app.deleteSection(id) },
+            UIAction(title: "Rename Section…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameSection(folder) },
+            UIAction(title: "Delete Section", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.app.deleteSection(id) },
         ])
-    }
-
-    private func groupPinAction(_ id: String) -> UIAction {
-        let members = app.frontPage.sectionSessions[id] ?? []
-        let pinned = members.first?.pinned == true
-        return UIAction(title: pinned ? "Unpin Group" : "Pin Group", image: UIImage(systemName: pinned ? "pin.slash" : "pin"), attributes: members.isEmpty ? .disabled : []) { [weak self] _ in
-            guard let first = members.first else { return }
-            self?.app.setPinned(first.id, !pinned)
-        }
     }
 
     func openActivitySettings() {
@@ -867,7 +857,7 @@ class SessionsViewController: SessionListController {
     }
 
     private func renameSection(_ folder: FolderRowVM) {
-        let alert = UIAlertController(title: "Rename Group", message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Rename Section", message: nil, preferredStyle: .alert)
         alert.addTextField { $0.text = folder.name }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self] _ in
@@ -917,7 +907,7 @@ class SessionsViewController: SessionListController {
                 ])
             },
             UIMenu(options: .displayInline, children: [
-                UIAction(title: "New Group…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
+                UIAction(title: "New Section…", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
                     self?.promptForSection { name in self?.app.createSection(name) }
                 },
                 UIAction(title: "Collapse All", image: UIImage(systemName: "rectangle.compress.vertical")) { [weak self] _ in
@@ -957,8 +947,8 @@ final class FolderViewController: SessionListController {
             dataSource.reorderingHandlers.didReorder = { [weak self] tx in self?.pinsReordered(tx) }
         } else if folder.id != "archived" {
             navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: UIMenu(children: [
-                UIAction(title: "Rename Group…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameSection() },
-                UIAction(title: "Delete Group", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteSection() },
+                UIAction(title: "Rename Section…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.renameSection() },
+                UIAction(title: "Delete Section", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.deleteSection() },
             ]))
         }
     }
@@ -986,7 +976,7 @@ final class FolderViewController: SessionListController {
     }
 
     private func renameSection() {
-        let alert = UIAlertController(title: "Rename Group", message: nil, preferredStyle: .alert)
+        let alert = UIAlertController(title: "Rename Section", message: nil, preferredStyle: .alert)
         alert.addTextField { [folder] in $0.text = folder.name }
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self] _ in
@@ -999,7 +989,7 @@ final class FolderViewController: SessionListController {
 
     private func deleteSection() {
         let alert = UIAlertController(title: "Delete “\(folder.name)”?", message: "Its sessions move back to the main list.", preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: "Delete Group", style: .destructive) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "Delete Section", style: .destructive) { [weak self] _ in
             guard let self else { return }
             self.app.deleteSection(self.folder.id)
             self.navigationController?.popViewController(animated: true)
