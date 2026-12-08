@@ -17,7 +17,8 @@ use crate::{lock, now_ms};
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
 const UPLOAD_SLICE_BYTES: usize = 120_000;
-const UPLOAD_PARALLEL: usize = 3;
+const UPLOAD_PARALLEL: usize = 4;
+const UPLOAD_WIDEN_AFTER: usize = 8;
 const UPLOAD_SLICE_TRIES: u32 = 3;
 /// A device with presence older than this reads Dark (no dial) once the
 /// registry has been live long enough to have heard its beats.
@@ -39,44 +40,74 @@ pub(crate) fn deadline(method: &str) -> Duration {
     }
 }
 
-/// After a failure one slice at a time: one missed deadline drops the link under every slice in flight.
+/// After a failure one slice at a time, widening again over clean slices: one missed deadline drops the link under every slice in flight.
 async fn send_slices<F, Fut>(total: usize, send: F, landed: impl Fn(usize)) -> Result<()>
 where
     F: Fn(usize) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
 {
-    let mut left: Vec<usize> = (0..total).collect();
-    let mut parallel = UPLOAD_PARALLEL;
-    let mut failures = 0;
-    while !left.is_empty() {
-        let batch: Vec<usize> = left.iter().take(parallel).copied().collect();
-        let results = futures::future::join_all(batch.iter().map(|seq| send(*seq))).await;
-        let mut failed = None;
-        for (seq, result) in batch.iter().zip(results) {
-            match result {
-                Ok(_) => {
-                    left.retain(|s| s != seq);
-                    landed(total - left.len());
-                }
-                Err(err @ (ClientError::Unsupported(_) | ClientError::HostError(_))) => {
-                    return Err(err);
-                }
-                Err(err) => failed = Some(err),
-            }
+    use futures::stream::{FuturesUnordered, StreamExt};
+
+    let mut waiting: std::collections::VecDeque<usize> = (0..total).collect();
+    let mut flying = FuturesUnordered::new();
+    let mut window = UPLOAD_PARALLEL;
+    let (mut failures, mut clean, mut done) = (0, 0, 0);
+    loop {
+        while flying.len() < window {
+            let Some(seq) = waiting.pop_front() else {
+                break;
+            };
+            let call = send(seq);
+            flying.push(async move { (seq, call.await) });
         }
-        match failed {
-            Some(err) if parallel == 1 => {
-                failures += 1;
-                if failures == UPLOAD_SLICE_TRIES {
-                    return Err(err);
+        let Some((seq, result)) = flying.next().await else {
+            return Ok(());
+        };
+        match result {
+            Ok(_) => {
+                done += 1;
+                landed(done);
+                failures = 0;
+                clean += 1;
+                if window < UPLOAD_PARALLEL && clean >= UPLOAD_WIDEN_AFTER {
+                    window += 1;
+                    clean = 0;
                 }
-                tokio::time::sleep(Duration::from_millis(50 * u64::from(failures))).await;
             }
-            Some(_) => parallel = 1,
-            None => failures = 0,
+            Err(err @ (ClientError::Unsupported(_) | ClientError::HostError(_))) => {
+                return Err(err);
+            }
+            Err(err) => {
+                let mut again = vec![seq];
+                if window > 1 {
+                    while let Some((seq, result)) = flying.next().await {
+                        match result {
+                            Ok(_) => {
+                                done += 1;
+                                landed(done);
+                            }
+                            Err(
+                                err @ (ClientError::Unsupported(_) | ClientError::HostError(_)),
+                            ) => return Err(err),
+                            Err(_) => again.push(seq),
+                        }
+                    }
+                } else {
+                    failures += 1;
+                    if failures == UPLOAD_SLICE_TRIES {
+                        return Err(err);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50 * u64::from(failures))).await;
+                }
+                again.sort_unstable();
+                for seq in again.into_iter().rev() {
+                    waiting.push_front(seq);
+                }
+                window = 1;
+                clean = 0;
+            }
         }
     }
-    Ok(())
 }
 
 /// Waits before asking a failed chunk again. A host whose relay socket stalls
@@ -775,7 +806,10 @@ mod tests {
         send_slices(7, send, |done| landed.borrow_mut().push(done))
             .await
             .unwrap();
-        assert_eq!(*sent.borrow(), [0, 1, 2, 1, 2, 3, 4, 5, 6]);
+        let (mut together, alone) = (sent.borrow()[..4].to_vec(), sent.borrow()[4..].to_vec());
+        together.sort_unstable();
+        assert_eq!(together, [0, 1, 2, 3]);
+        assert_eq!(alone, [1, 2, 3, 4, 5, 6]);
         assert_eq!(*landed.borrow(), [1, 2, 3, 4, 5, 6, 7]);
     }
 

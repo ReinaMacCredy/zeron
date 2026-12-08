@@ -167,6 +167,7 @@ struct CoreState {
     setup_placeholder: Option<Arc<Entry>>,
     pending: Vec<PendingSend>,
     grace_started: HashMap<String, i64>,
+    upload_beat: i64,
     queue_actions_pending: HashSet<String>,
     queue_error: Option<String>,
     last_submitted: Option<String>,
@@ -268,6 +269,7 @@ impl SessionCore {
                 setup_placeholder: None,
                 pending: Vec::new(),
                 grace_started: HashMap::new(),
+                upload_beat: 0,
                 queue_actions_pending: HashSet::new(),
                 queue_error: None,
                 last_submitted: None,
@@ -803,7 +805,12 @@ impl SessionCore {
 
     #[allow(dead_code)]
     pub(crate) fn set_transfer_progress(&self, progress: Option<f64>) {
-        self.update_state(|st| st.transfer_progress = progress);
+        self.update_state(|st| {
+            if progress.is_some() {
+                st.upload_beat = now_ms();
+            }
+            st.transfer_progress = progress;
+        });
     }
 
     fn last_entry_id(&self) -> Option<String> {
@@ -1188,7 +1195,8 @@ fn derive_pending(
             .grace_started
             .get(&message_id)
             .copied()
-            .unwrap_or(attempt.first_issued);
+            .unwrap_or(attempt.first_issued)
+            .max(st.upload_beat);
         let parsed = attachments::parse_user_message(&attempt.text);
         let dead = attempt.dead && !attempt.live;
         let mut state = send_state(started, degraded, dead, now);
@@ -1203,7 +1211,7 @@ fn derive_pending(
             images: parsed.images.into_iter().map(|i| i.path).collect(),
             kind: attempt.kind,
             sent_at_ms: attempt.first_issued,
-            removable: false,
+            removable: true,
         });
     }
     for send in &st.held {
@@ -1842,16 +1850,49 @@ impl SessionHandle {
             .store
             .held_sends_for(&self.core.chat_id)
             .map_err(|err| ClientError::Storage(err.to_string()))?;
-        let Some(send) = held
+        if let Some(send) = held
             .iter()
             .find(|send| send.payload.message_id() == Some(message_id) || send.id == message_id)
-        else {
-            return Ok(false);
-        };
-        let removed = live.held.remove(&client, &send.id)?;
-        self.core.reload_held();
+        {
+            let removed = live.held.remove(&client, &send.id)?;
+            self.core.reload_held();
+            return Ok(removed);
+        }
+        let mut removed = false;
+        for command in self.core.doc.read_commands().unwrap_or_default() {
+            if command.issued_by != client.config.device_id
+                || matches!(
+                    command.status,
+                    SessionCommandStatus::Applied | SessionCommandStatus::Cancelled
+                )
+            {
+                continue;
+            }
+            let prompt = match &command.payload {
+                SessionCommandPayload::Run {
+                    request,
+                    message_id: id,
+                } if id == message_id => &request.prompt,
+                SessionCommandPayload::Steer {
+                    prompt,
+                    message_id: Some(id),
+                } if id == message_id => prompt,
+                _ => continue,
+            };
+            self.core.write(|doc| {
+                doc.set_command_status(&command.id, SessionCommandStatus::Cancelled, None)
+            })?;
+            for file in attachments::parse_user_message(prompt).images {
+                if let Some((upload_id, _)) = attachments::parse_pending_ref(&file.path) {
+                    let left = live.escorts.discard(&self.core.chat_id, upload_id);
+                    self.core.set_transfer_progress(left);
+                }
+            }
+            removed = true;
+        }
         Ok(removed)
     }
+
 
     pub fn interrupt(&self) -> Result<()> {
         let client = self.core.client()?;
@@ -2530,6 +2571,7 @@ mod setup_placeholder_tests {
             setup_placeholder: None,
             pending: Vec::new(),
             grace_started: HashMap::new(),
+            upload_beat: 0,
             queue_actions_pending: HashSet::new(),
             queue_error: None,
             last_submitted: None,
@@ -2664,6 +2706,10 @@ mod setup_placeholder_tests {
         let late = 1_000 + crate::connectivity::UNDELIVERED_GRACE_MS + 1;
         derive_pending(&mut st, "phone", false, false, late);
         assert_eq!(st.pending[0].state, SendState::Failed, "late, nothing holds it");
+        st.upload_beat = late - 1;
+        derive_pending(&mut st, "phone", false, false, late);
+        assert_eq!(st.pending[0].state, SendState::Sending, "its upload still moves");
+        st.upload_beat = 0;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Sending, "its machine updates first");
         st.commands[0].status = SessionCommandStatus::Rejected;

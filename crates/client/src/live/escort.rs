@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -28,14 +28,16 @@ pub(crate) struct StashMeta {
 
 pub(crate) struct Escorts {
     dir: PathBuf,
-    active: Mutex<HashSet<String>>,
+    active: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
+    progress: Mutex<HashMap<String, HashMap<String, (usize, f64)>>>,
 }
 
 impl Escorts {
     pub(crate) fn new(data_dir: &Path) -> Self {
         Self {
             dir: data_dir.join("uploads"),
-            active: Mutex::new(HashSet::new()),
+            active: Mutex::new(HashMap::new()),
+            progress: Mutex::new(HashMap::new()),
         }
     }
 
@@ -165,13 +167,55 @@ impl Escorts {
         }
     }
 
+    fn report(&self, chat_id: &str, upload_id: &str, bytes: usize, fraction: f64) -> Option<f64> {
+        let stopped = lock(&self.active)
+            .get(upload_id)
+            .is_none_or(|stop| stop.is_cancelled());
+        let mut progress = lock(&self.progress);
+        if stopped {
+            return progress.get(chat_id).map(overall);
+        }
+        let chat = progress.entry(chat_id.to_owned()).or_default();
+        chat.insert(upload_id.to_owned(), (bytes, fraction));
+        Some(overall(chat))
+    }
+
+    pub(crate) fn discard(&self, chat_id: &str, upload_id: &str) -> Option<f64> {
+        self.remove(upload_id);
+        if let Some(stop) = lock(&self.active).get(upload_id) {
+            stop.cancel();
+        }
+        self.settle(chat_id, upload_id, false)
+    }
+
+    fn settle(&self, chat_id: &str, upload_id: &str, landed: bool) -> Option<f64> {
+        let mut progress = lock(&self.progress);
+        let chat = progress.get_mut(chat_id)?;
+        if landed {
+            if let Some(entry) = chat.get_mut(upload_id) {
+                entry.1 = 1.0;
+            }
+        } else {
+            chat.remove(upload_id);
+        }
+        if chat.values().all(|(_, fraction)| *fraction >= 1.0) {
+            progress.remove(chat_id);
+            return None;
+        }
+        Some(overall(chat))
+    }
+
     pub(crate) fn spawn(&self, inner: &Arc<ClientInner>, upload_id: &str) {
-        if !lock(&self.active).insert(upload_id.to_owned()) {
-            return;
+        let cancel = inner.cancel.child_token();
+        {
+            let mut active = lock(&self.active);
+            if active.contains_key(upload_id) {
+                return;
+            }
+            active.insert(upload_id.to_owned(), cancel.clone());
         }
         let weak: Weak<ClientInner> = Arc::downgrade(inner);
         let upload_id = upload_id.to_owned();
-        let cancel = inner.cancel.clone();
         crate::runtime::shared().spawn(async move {
             run(weak.clone(), &upload_id, cancel).await;
             if let Some(inner) = weak.upgrade()
@@ -181,6 +225,17 @@ impl Escorts {
             }
         });
     }
+}
+
+fn overall(chat: &HashMap<String, (usize, f64)>) -> f64 {
+    let total: usize = chat.values().map(|(bytes, _)| *bytes).sum();
+    if total == 0 {
+        return 0.0;
+    }
+    chat.values()
+        .map(|(bytes, fraction)| *bytes as f64 * fraction)
+        .sum::<f64>()
+        / total as f64
 }
 
 async fn run(
@@ -195,35 +250,49 @@ async fn run(
         let Some((meta, bytes)) = live.escorts.load(upload_id) else {
             return;
         };
+        let core = inner.session_core(&meta.chat_id);
         if now_ms() - meta.created_at_ms > ESCORT_MAX_MS {
             tracing::warn!(upload = %upload_id, chat = %meta.chat_id, "attachment escort expired");
             live.escorts.remove(upload_id);
+            let left = live.escorts.settle(&meta.chat_id, upload_id, false);
+            if let Some(core) = &core {
+                core.set_transfer_progress(left);
+            }
             return;
         }
-        let core = inner.session_core(&meta.chat_id);
         let progress: Option<crate::rpc::ProgressFn> = core.as_ref().map(|core| {
             let core = Arc::downgrade(core);
+            let (weak, chat, upload, bytes) = (
+                weak.clone(),
+                meta.chat_id.clone(),
+                upload_id.to_owned(),
+                bytes.len(),
+            );
             Arc::new(move |fraction: f64| {
-                if let Some(core) = core.upgrade() {
-                    core.set_transfer_progress(Some(fraction));
-                }
+                let (Some(core), Some(inner)) = (core.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                let Some(live) = inner.live() else { return };
+                core.set_transfer_progress(live.escorts.report(&chat, &upload, bytes, fraction));
             }) as crate::rpc::ProgressFn
         });
-        let relay_result = live
-            .relay
-            .upload(
-                &meta.host_device_id,
-                upload_id,
-                &meta.name,
-                &bytes,
-                progress,
-            )
-            .await;
-        if let Some(core) = &core {
-            core.set_transfer_progress(None);
-        }
+        let upload = live.relay.upload(
+            &meta.host_device_id,
+            upload_id,
+            &meta.name,
+            &bytes,
+            progress,
+        );
+        let relay_result = tokio::select! {
+            result = upload => result,
+            () = cancel.cancelled() => return,
+        };
         match relay_result {
             Ok(path) => {
+                let left = live.escorts.settle(&meta.chat_id, upload_id, true);
+                if let Some(core) = &core {
+                    core.set_transfer_progress(left);
+                }
                 tracing::info!(upload = %upload_id, %path, "attachment escorted");
                 live.escorts.remove(upload_id);
                 inner.nudge_host(&meta.chat_id);
