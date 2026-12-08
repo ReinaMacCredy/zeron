@@ -11,6 +11,7 @@ struct StagedImage: Identifiable, Equatable {
     var assetId: String? = nil
 
     var isImage: Bool { mimeType.hasPrefix("image/") }
+    var isVideo: Bool { mimeType.hasPrefix("video/") }
 
     static func pastedText(_ text: String, name: String) -> StagedImage {
         StagedImage(id: UUID().uuidString, name: name, data: Data(text.utf8), thumbnail: UIImage(systemName: "doc.text") ?? UIImage(), mimeType: "text/plain")
@@ -778,11 +779,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         let wasEmpty = thumbCells.isEmpty
         var added: [ThumbCell] = []
         for img in images where thumbCells[img.id] == nil {
-            let cell = ThumbCell(item: img, tile: img.isImage ? nil : pastedTextTile(img))
+            let cell = ThumbCell(item: img, tile: img.isImage || img.isVideo ? nil : pastedTextTile(img))
             cell.onRemove = { [weak self] in self?.removeImage(id: img.id) }
             cell.onOpen = { [weak self, weak cell] in
                 guard let self, let cell else { return }
-                if img.isImage { self.preview(img, from: cell) } else { self.previewPastedText(img) }
+                if img.isImage { self.preview(img, from: cell) } else if !img.isVideo { self.previewPastedText(img) }
             }
             thumbCells[img.id] = cell
             thumbs.addArrangedSubview(cell)
@@ -1122,7 +1123,7 @@ private final class ThumbCell: UIView {
         x.cornerStyle = .capsule
         x.contentInsets = .zero
         let remove = UIButton(configuration: x)
-        remove.accessibilityLabel = item.isImage ? "Remove image" : "Remove pasted text"
+        remove.accessibilityLabel = item.isImage ? "Remove image" : item.isVideo ? "Remove video" : "Remove pasted text"
         remove.translatesAutoresizingMaskIntoConstraints = false
         remove.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
         addSubview(remove)
@@ -1132,7 +1133,7 @@ private final class ThumbCell: UIView {
             imageArea.bottomAnchor.constraint(equalTo: bottomAnchor),
             imageArea.leadingAnchor.constraint(equalTo: leadingAnchor),
             imageArea.trailingAnchor.constraint(equalTo: trailingAnchor),
-            widthAnchor.constraint(equalToConstant: item.isImage ? 104 : 168),
+            widthAnchor.constraint(equalToConstant: item.isImage || item.isVideo ? 104 : 168),
             heightAnchor.constraint(equalToConstant: 104),
             remove.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             remove.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
@@ -1141,8 +1142,23 @@ private final class ThumbCell: UIView {
         ])
         imageArea.isAccessibilityElement = true
         imageArea.accessibilityTraits = .button
-        imageArea.accessibilityIdentifier = item.isImage ? "composer-image" : "composer-pasted-text"
-        if !item.isImage { imageArea.accessibilityLabel = pastedTextPreview(reference: item.name, text: String(decoding: item.data, as: UTF8.self)).title }
+        imageArea.accessibilityIdentifier = item.isImage ? "composer-image" : item.isVideo ? "composer-video" : "composer-pasted-text"
+        if item.isVideo {
+            imageArea.accessibilityLabel = item.name
+            let play = UIImageView(image: UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
+            play.tintColor = .white
+            play.contentMode = .center
+            play.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            play.layer.cornerRadius = 13
+            play.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(play)
+            NSLayoutConstraint.activate([
+                play.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                play.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+                play.widthAnchor.constraint(equalToConstant: 26),
+                play.heightAnchor.constraint(equalToConstant: 26),
+            ])
+        } else if !item.isImage { imageArea.accessibilityLabel = pastedTextPreview(reference: item.name, text: String(decoding: item.data, as: UTF8.self)).title }
     }
 
     required init?(coder: NSCoder) { fatalError() }

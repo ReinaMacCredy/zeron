@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
@@ -31,7 +32,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     func presentPhotos() {
         var config = PHPickerConfiguration(photoLibrary: .shared())
-        config.filter = .images
+        config.filter = .any(of: [.images, .videos])
         config.selectionLimit = limit
         config.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: config)
@@ -79,7 +80,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     func presentFiles() {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image, .movie], asCopy: true)
         picker.allowsMultipleSelection = true
         picker.delegate = self
         retainSelf = self
@@ -91,8 +92,20 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
         let group = DispatchGroup()
         var staged: [(Int, StagedImage)] = []
         let lock = NSLock()
+        var oversize = false
         for (i, result) in results.enumerated() {
             group.enter()
+            if result.itemProvider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                result.itemProvider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                    defer { group.leave() }
+                    guard let url else { return }
+                    let s = AttachmentPicker.stage(video: url)
+                    lock.lock()
+                    if let s { staged.append((i, s)) } else { oversize = true }
+                    lock.unlock()
+                }
+                continue
+            }
             result.itemProvider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
                 defer { group.leave() }
                 guard let data, let image = UIImage(data: data), let s = AttachmentPicker.stage(image: image, assetId: result.assetIdentifier) else { return }
@@ -103,8 +116,13 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
         }
         group.notify(queue: .main) { [self] in
             completion(staged.sorted { $0.0 < $1.0 }.map(\.1))
+            if oversize { refuseVideo() }
             retainSelf = nil
         }
+    }
+
+    private func refuseVideo() {
+        Toast.show("That video is over 24 MB, the most a message can carry.", in: host?.view.window)
     }
 
     func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
@@ -119,15 +137,33 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        var oversize = false
         let staged = urls.compactMap { url -> StagedImage? in
+            if UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true {
+                let s = AttachmentPicker.stage(video: url)
+                if s == nil { oversize = true }
+                return s
+            }
             guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
             return AttachmentPicker.stage(image: image, name: url.deletingPathExtension().lastPathComponent)
         }
         completion(staged)
+        if oversize { refuseVideo() }
         retainSelf = nil
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { retainSelf = nil }
+
+    static func stage(video url: URL) -> StagedImage? {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard size > 0, size <= 24 * 1024 * 1024, let data = try? Data(contentsOf: url) else { return nil }
+        let frames = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        frames.appliesPreferredTrackTransform = true
+        frames.maximumSize = CGSize(width: 312, height: 312)
+        let poster = (try? frames.copyCGImage(at: .zero, actualTime: nil)).map(UIImage.init(cgImage:)) ?? UIImage(systemName: "film") ?? UIImage()
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "video/mp4"
+        return StagedImage(id: UUID().uuidString.lowercased(), name: url.lastPathComponent, data: data, thumbnail: poster, mimeType: mime)
+    }
 
     static func stage(image: UIImage, name: String? = nil, assetId: String? = nil) -> StagedImage? {
         let maxSide: CGFloat = 2560
