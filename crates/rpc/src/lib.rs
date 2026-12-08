@@ -852,6 +852,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::UPSERT_AGENT_PROFILE
             | methods::UPSERT_PROJECT_ACTION
             | methods::WATCH_QUEUE
+            | methods::WATCH_SIDEBAR_PREFERENCES
             | methods::WATCH_TASKS
             | methods::WATCH_TASK_STEPS
     )
