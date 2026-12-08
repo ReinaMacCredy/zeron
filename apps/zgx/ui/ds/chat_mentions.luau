@@ -294,6 +294,7 @@ local KIND_WORDS: { [Kind]: string } = {
 	child = "ds.mention.child",
 	subagent = "ds.mention.subagent",
 }
+local MARK_OF: { [string]: status.Mark } = { done = "tick", waiting = "ask", failed = "cross" }
 local DOT = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3.5" fill="currentColor"/></svg>'
 local RING = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M4 0.9A3.1 3.1 0 1 0 7.1 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>'
 
@@ -510,6 +511,10 @@ function M.end_icon(m: Mention): { [string]: any }?
 	if not tint then
 		return nil
 	end
+	local mark = MARK_OF[m.state or ""]
+	if mark then
+		return { code = status.MARKS[mark], size = 10, gap = 4, tint = tint }
+	end
 	return { code = if m.state == "working" then RING else DOT, size = 7, gap = 5, tint = tint, spin = if m.state == "working" then 900 else nil }
 end
 
@@ -520,6 +525,10 @@ local function dot(state: string?): Node?
 	end
 	if state == "working" then
 		return ui.div { class = "mention-dot", shrink = 0, aria_hidden = true, status.Spinner { size = 8, ink = tint } }
+	end
+	local mark = MARK_OF[state or ""]
+	if mark then
+		return ui.div { class = "mention-dot", shrink = 0, aria_hidden = true, status.Mark { mark = mark, ink = tint, size = 10 } }
 	end
 	return ui.div { class = "mention-dot", w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = tint, aria_hidden = true }
 end
