@@ -975,6 +975,29 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.work_devices",
+	title = "Fixture: devices that take work, with projects Zeron cloned",
+	run = function()
+		for _, d in model.devices do
+			d.version = "0.3.25"
+			d.work = true
+			if d.id == "box" then
+				d.online = true
+			end
+		end
+		table.insert(model.devices, { id = "mini", name = "Mac mini", platform = "macos", here = false, seen = NOW - 2 * HOUR, version = "0.3.24", work = true, work_off = true })
+		table.insert(model.devices, { id = "studio", name = "Mac Studio", platform = "macos", here = false, online = true, version = "0.3.10" })
+		table.insert(model.projects, { id = "shop", name = "shop", device = "mac", path = "/Users/ada/.zeron/projects/shop", git = true })
+		table.insert(model.projects, { id = "shop-box", name = "shop", device = "box", path = "/home/ada/.zeron/projects/shop", git = true })
+		table.insert(model.projects, { id = "landing", name = "landing", device = "mini", path = "/Users/ada/.zeron/projects/landing", git = true })
+		table.insert(model.chats, { id = "b3", title = "Run the shop tests", project = "shop-box", device = "box", status = "working", updated = NOW - 30, created = NOW - HOUR, agent = "claude" })
+		local m = model :: any
+		m.children = m.children or {}
+		m.children.a1 = { { id = "k9", parent = "a1", title = "Build on devbox", device = "box", status = "working", updated = NOW - 20, created = NOW - 60, child_kind = "subagent" } }
+		publish()
+	end,
+}
+ui.command {
 	id = "fixture.more_devices",
 	title = "Fixture: an old laptop and a desktop too",
 	run = function()

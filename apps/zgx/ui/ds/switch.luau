@@ -2,6 +2,7 @@ export type Props = {
 	value: State<boolean>,
 	label: Label?,
 	on_change: ((on: boolean) -> ())?,
+	disabled: boolean?,
 }
 
 local motion = require("@self/motion")
@@ -20,7 +21,8 @@ return function(props: Props): Node
 		role = "switch",
 		checked = value,
 		label = props.label,
-		focusable = true,
+		disabled = props.disabled,
+		focusable = not props.disabled,
 		cursor = "pointer",
 		focus = { outline = 1, outline_offset = 1, outline_color = "$focus.ring" },
 		on_click = flip,

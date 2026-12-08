@@ -206,6 +206,14 @@ function M.device_profile(device: string): any
 	return ui.call("sessions.device_profile", { device = device })
 end
 
+function M.set_accept_work(accept: boolean): any
+	return ui.call("sessions.set_accept_work", { accept = accept })
+end
+
+function M.forget_project(project: string): any
+	return ui.call("sessions.forget_project", { project = project })
+end
+
 export type Sent = { key: string, device: string?, back: string? }
 M.sent = ui.state("sessions_sent_work", {} :: { [string]: Sent })
 

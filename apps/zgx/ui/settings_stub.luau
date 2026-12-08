@@ -760,6 +760,82 @@ sessions_stub.rename_device = function(id: string, name: string): any
 	log(`sessions.rename_device:{id}:{name}`)
 	return change(nil)
 end
+local PROFILES: { [string]: any } = {
+	mac = { os = "macos", toolchains = { "rustc 1.92.0", "node 24.1.0", "xcode 27.0" }, agents = { "Claude Code", "Codex" }, signed_out = { "Gemini CLI" } },
+	box = { os = "linux", toolchains = { "rustc 1.92.0", "docker 28.1" }, agents = { "Claude Code" }, signed_out = {} },
+}
+local forgotten: { [string]: boolean } = {}
+local accepts: { [string]: boolean } = {}
+local forget_word = ui.state("settings_stub_forget_word", "")
+sessions_stub.device_profile = function(id: string): any
+	log(`sessions.device_profile:{id}`)
+	local base = PROFILES[id]
+	if not base then
+		return settled(nil, "outdated")
+	end
+	local now = sessions_stub.now:peek()
+	local d: any = nil
+	for _, one in now.devices do
+		if one.id == id then
+			d = one
+		end
+	end
+	local projects = {}
+	for _, p in now.projects do
+		if p.device == id and not forgotten[p.id] then
+			local kept = string.find(p.path, "/.zeron/projects/", 1, true) ~= nil
+			local running = 0
+			for _, c in now.chats do
+				if c.project == p.id and c.status == "working" then
+					running += 1
+				end
+			end
+			table.insert(projects, { id = p.id, name = p.name, path = p.path, kept = kept, bytes = if kept then 2254857830 else nil, running = running })
+		end
+	end
+	local p = table.clone(base)
+	p.accepts = if accepts[id] ~= nil then accepts[id] else (d ~= nil and d.work == true and d.work_off ~= true)
+	p.projects = projects
+	return settled(p)
+end
+sessions_stub.set_accept_work = function(accept: boolean): any
+	log(`sessions.set_accept_work:{accept}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	local now = sessions_stub.now:peek()
+	accepts[now.here] = accept
+	local devices = {}
+	for _, d in now.devices do
+		local one = table.clone(d)
+		if one.id == now.here then
+			one.work_off = if accept then nil else true
+		end
+		table.insert(devices, one)
+	end
+	local next = table.clone(now)
+	next.devices = devices
+	sessions_stub.now:set(next)
+	return r
+end
+sessions_stub.forget_project = function(id: string): any
+	log(`sessions.forget_project:{id}`)
+	local word = forget_word:peek()
+	if word ~= "" then
+		forget_word:set("")
+		return settled(nil, word)
+	end
+	forgotten[id] = true
+	return settled(true)
+end
+ui.command {
+	id = "settings_stub.forget_busy",
+	title = "The next Forget is refused: a chat works there",
+	run = function()
+		forget_word:set("A chat is working in that project. Stop it or wait, then forget the project.")
+	end,
+}
 
 local auths = auth :: any
 auths.sign_out = function(done: (() -> ())?)

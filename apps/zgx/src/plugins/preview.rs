@@ -101,6 +101,8 @@ pub const BLOCKED: &[&str] = &[
     "home.save_action",
     "sessions.delete",
     "sessions.remove_device",
+    "sessions.set_accept_work",
+    "sessions.forget_project",
     "projects.clone",
     "projects.create_folder",
     "projects.delete",

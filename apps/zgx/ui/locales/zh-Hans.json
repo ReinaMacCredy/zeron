@@ -2807,7 +2807,38 @@
       "remove_confirm": "移除设备",
       "couldnt_remove": "无法移除",
       "online_now": "它当前在线。请在该设备上退出 Zeron 后重试。",
-      "offline_title": "无法显示你的设备"
+      "offline_title": "无法显示你的设备",
+      "others": "其他设备",
+      "accepts": "接受任务",
+      "refuses": "不接受任务",
+      "projects_n": "{n, plural, other {# 个项目}}",
+      "running": "{n, plural, other {# 个对话运行中}}",
+      "open": "打开 {name}",
+      "toolchains": "工具链",
+      "agents": "智能体",
+      "none_found": "未找到",
+      "agent_signed_out": "{name}（未登录）",
+      "accept": "接受来自你其他设备的任务",
+      "accept_body": "你其他设备上的对话和 Bot 可以在这里运行。",
+      "accept_elsewhere": "你其他设备上的对话和 Bot 可以在这里运行。请在 {device} 上更改。",
+      "couldnt_switch": "无法更改",
+      "projects_here": "此设备上的项目",
+      "lives_here": "原本就在这里",
+      "forget": "忘记",
+      "forget_one": "忘记 {project}",
+      "forget_ask": "从 {device} 删除 {project}？它的克隆和构建缓存会被删除；项目仍保留在你的其他设备上。",
+      "couldnt_forget": "无法忘记 {project}",
+      "no_projects": "还没有项目。对话第一次在这里运行某个项目时，会把它克隆到这里。",
+      "unread_offline": "{device} 已离线。它重新上线后会显示其余信息。",
+      "unread": "现在无法从 {device} 读取其余信息。",
+      "accept_one": {
+        "label": "接受来自你其他设备的任务",
+        "terms": "任务 委派 在此运行 接收 work delegate run here receive jobs bots chats"
+      },
+      "projects_one": {
+        "label": "此设备上的项目",
+        "terms": "项目 克隆 忘记 磁盘空间 构建缓存 工具链 智能体 projects clones forget disk build cache"
+      }
     },
     "projects": {
       "title": "项目",

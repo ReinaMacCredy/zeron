@@ -2807,7 +2807,38 @@
       "remove_confirm": "Remove device",
       "couldnt_remove": "Couldn't remove it",
       "online_now": "It's online now. Quit Zeron on it, then try again.",
-      "offline_title": "Can't show your devices"
+      "offline_title": "Can't show your devices",
+      "others": "Other devices",
+      "accepts": "accepts work",
+      "refuses": "does not accept work",
+      "projects_n": "{n, plural, one {# project} other {# projects}}",
+      "running": "{n, plural, one {# chat running} other {# chats running}}",
+      "open": "Open {name}",
+      "toolchains": "Toolchains",
+      "agents": "Agents",
+      "none_found": "None found",
+      "agent_signed_out": "{name} (signed out)",
+      "accept": "Accept work from your other devices",
+      "accept_body": "Chats and Bots on your other devices can run here.",
+      "accept_elsewhere": "Chats and Bots on your other devices can run here. Change it on {device}.",
+      "couldnt_switch": "Couldn't change it",
+      "projects_here": "Projects on this device",
+      "lives_here": "lives here",
+      "forget": "Forget",
+      "forget_one": "Forget {project}",
+      "forget_ask": "Delete {project} from {device}? Its clone and build cache go; the project stays on your other devices.",
+      "couldnt_forget": "Couldn't forget {project}",
+      "no_projects": "No projects yet. One is cloned here the first time a chat runs it.",
+      "unread_offline": "{device} is offline. The rest shows once it's back.",
+      "unread": "The rest can't be read from {device} now.",
+      "accept_one": {
+        "label": "Accept work from your other devices",
+        "terms": "work delegate run here receive jobs bots chats switch off"
+      },
+      "projects_one": {
+        "label": "Projects on this device",
+        "terms": "projects clones cloned forget disk space build cache toolchains agents"
+      }
     },
     "projects": {
       "title": "Projects",

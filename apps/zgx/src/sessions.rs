@@ -1159,13 +1159,43 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 let version = t["version"].as_str().filter(|v| !v.is_empty());
                 Some(Value::from(version.map_or_else(|| name.to_owned(), |v| format!("{name} {v}")).as_str()))
             });
+            let projects = p["projects"].as_array().into_iter().flatten().filter_map(|s| {
+                let word = |key: &str| s[key].as_str().map_or(Value::Nil, Value::from);
+                s["spaceId"].as_str()?;
+                Some(Value::record([
+                    ("id", word("spaceId")),
+                    ("name", word("name")),
+                    ("path", word("path")),
+                    ("kept", Value::Bool(s["kept"] == true)),
+                    ("bytes", s["bytes"].as_f64().map_or(Value::Nil, Value::Num)),
+                    ("running", Value::Num(s["running"].as_f64().unwrap_or(0.0))),
+                ]))
+            });
             Ok(Value::record([
                 ("os", p["os"].as_str().map_or(Value::Nil, Value::from)),
                 ("toolchains", Value::List(tools.collect::<Vec<_>>().into())),
                 ("agents", agents(true)),
                 ("signed_out", agents(false)),
+                ("accepts", p["acceptsWork"].as_bool().map_or(Value::Nil, Value::Bool)),
+                ("projects", Value::List(projects.collect::<Vec<_>>().into())),
             ]))
         }
+    });
+    host.async_action("sessions.set_accept_work", move |args| {
+        let params = json!({ "accept": args.field("accept").is_some_and(Value::truthy) });
+        { let allowed = crate::plugins::preview::refuse("sessions.set_accept_work"); async move {
+            allowed?;
+            engine::get().call("SetAcceptWork", params).await.map_err(|error| work_words(&error))?;
+            Ok(Value::Nil)
+        } }
+    });
+    host.async_action("sessions.forget_project", move |args| {
+        let params = json!({ "spaceId": args.field("project").map(text).unwrap_or_default() });
+        { let allowed = crate::plugins::preview::refuse("sessions.forget_project"); async move {
+            allowed?;
+            let gone = engine::get().call("ForgetProject", params).await.map_err(|error| work_words(&error))?;
+            Ok(Value::Bool(gone["removedFolder"] == true))
+        } }
     });
     let a = s.clone();
     host.async_action("sessions.fork_from", move |args| {
