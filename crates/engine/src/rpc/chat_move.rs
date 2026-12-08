@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use zeron_proto::{Chat, ChatConfig, ChatMove, ChatMoveState, HarnessId, SessionStatus};
 
@@ -149,11 +149,14 @@ impl EngineRpc {
             ));
         }
         if self.sessions.holds_background_work(&chat.id)
-            || self.sessions.session_status(&chat.id).is_some_and(|session| {
-                session.waiting.is_some()
-                    || session.running_subagents > 0
-                    || !session.background_tasks.is_empty()
-            })
+            || self
+                .sessions
+                .session_status(&chat.id)
+                .is_some_and(|session| {
+                    session.waiting.is_some()
+                        || session.running_subagents > 0
+                        || !session.background_tasks.is_empty()
+                })
         {
             return Err(failed(
                 "Sub-agents or background tasks of this chat are still running, and they change the files a move would pack. Wait for them or stop them, then ask again.",
@@ -176,7 +179,12 @@ impl EngineRpc {
             }));
         }
         let label = |target: &zeron_proto::handoff::MoveTarget| {
-            if ready.iter().filter(|other| other.name == target.name).count() > 1 {
+            if ready
+                .iter()
+                .filter(|other| other.name == target.name)
+                .count()
+                > 1
+            {
                 let short: String = target.device_id.chars().take(6).collect();
                 format!("{} ({short})", target.name)
             } else {
@@ -301,9 +309,7 @@ impl EngineRpc {
             .since_user(&chat_id, note.after_user.as_deref())
             .await
         {
-            Ok(crate::doc_host::Since::Quiet)
-                if self.sessions.agent_compact_waiting(&chat_id) =>
-            {
+            Ok(crate::doc_host::Since::Quiet) if self.sessions.agent_compact_waiting(&chat_id) => {
                 Some("this turn also queued a compaction".to_string())
             }
             Ok(crate::doc_host::Since::Quiet) => self
@@ -574,9 +580,15 @@ impl EngineRpc {
             .map_err(failed)?;
         let bundle = staging.path().join("work.bundle");
         let move_id = crate::new_id();
-        let package = chat_move::pack(Path::new(&folder), &bundle, &move_id)
-            .await
-            .map_err(failed)?;
+        let package = chat_move::pack(
+            Path::new(&folder),
+            &bundle,
+            &move_id,
+            None,
+            chat_move::MAX_BUNDLE_BYTES,
+        )
+        .await
+        .map_err(failed)?;
         let note = self.sessions.chat_move_note(chat_id);
         let adopt = AdoptMovedChatParams {
             move_id: move_id.clone(),
