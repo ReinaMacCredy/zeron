@@ -63,6 +63,7 @@
 mod agent_gate;
 mod caller;
 mod chat_move;
+mod work;
 mod plan;
 mod bots;
 mod tasks;
@@ -4172,7 +4173,12 @@ fn forward_deadline(method: &str) -> std::time::Duration {
             Duration::from_secs(15 * 60)
         }
         methods::MOVE_CHAT | methods::ADOPT_MOVED_CHAT => Duration::from_secs(15 * 60),
+        methods::WORK_OFFER | methods::RECEIVE_WORK | methods::PACK_WORK => {
+            Duration::from_secs(20 * 60)
+        }
         methods::READ_MOVE_BUNDLE => Duration::from_secs(100),
+        methods::MOVE_BOT => Duration::from_secs(5 * 60),
+        methods::ADOPT_BOT_FILES => Duration::from_secs(100),
         methods::INSTALL_HARNESS | methods::PREPARE_ACP_AGENT | methods::ADD_ACP_AGENT => {
             Duration::from_secs(15 * 60)
         }
@@ -4246,6 +4252,7 @@ fn forwardable(method: &str) -> bool {
             | methods::CONTINUE_IN_NEW_THREAD
             | methods::MOVE_CHAT
             | methods::CANCEL_MOVE_CHAT
+            | methods::DEVICE_PROFILE
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -5468,7 +5475,8 @@ impl EngineRpc {
                     && !self.chat_in_full_access(chat.as_deref())
                 {
                     state.disabled.extend(
-                        std::iter::once("terminal")
+                        ["terminal", "run_on_device"]
+                            .into_iter()
                             .chain(zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES.iter().copied())
                             .map(str::to_owned),
                     );
@@ -5755,8 +5763,55 @@ impl EngineRpc {
             methods::MOVE_CHAT => self.move_chat(params).await,
             methods::CANCEL_MOVE_CHAT => self.cancel_move_chat(params),
             methods::REQUEST_MOVE_CHAT => self.request_move_chat(params).await,
-            methods::ADOPT_MOVED_CHAT => self.adopt_moved_chat(params).await,
+            methods::ADOPT_MOVED_CHAT => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.adopt_moved_chat(params).await }).await
+            }
             methods::READ_MOVE_BUNDLE => self.read_move_bundle(params).await,
+            methods::WORK_OFFER => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.work_offer(params).await }).await
+            }
+            methods::RECEIVE_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.receive_work(params).await }).await
+            }
+            methods::PACK_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.pack_work(params).await }).await
+            }
+            methods::RELEASE_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.release_work(params).await }).await
+            }
+            methods::BOT_FILES_AT => Box::pin(self.bot_files_at(params)).await,
+            methods::MOVE_BOT => {
+                let rpc = self.clone();
+                let peer = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
+                work::fresh(async move { rpc.move_bot(params, peer).await }).await
+            }
+            methods::ADOPT_BOT_FILES => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.adopt_bot_files(params).await }).await
+            }
+            methods::SEND_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.send_work(params).await }).await
+            }
+            methods::FETCH_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.fetch_work(params).await }).await
+            }
+            methods::SENT_WORK => self.sent_work(),
+            methods::SET_ACCEPT_WORK => self.set_accept_work(params),
+            methods::DEVICE_PROFILE => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.device_profile().await }).await
+            }
+            methods::FORGET_PROJECT => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.forget_project(params).await }).await
+            }
             methods::CREATE_THREAD => {
                 let p: CreateThreadParams = parse_params(params)?;
                 let chat_id = self
@@ -8891,6 +8946,7 @@ impl EngineRpc {
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::RUN_COMMAND => {
+                self.refuse_peer_work()?;
                 let p: RunCommandParams = parse_params(params)?;
                 let chat_cwd = p
                     .chat_id

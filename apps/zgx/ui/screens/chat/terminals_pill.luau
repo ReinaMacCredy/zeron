@@ -1,5 +1,6 @@
 local Icon = require("@ds/icon")
 local P = require("@ds/pills")
+local status = require("@ds/status")
 local FadeText = require("@ds/fade_text")
 local Menu = require("@ds/menu")
 local locale = require("@ds/locale")
@@ -420,7 +421,7 @@ function M.Pill(props: { open: any, width: () -> number, here: () -> string? }):
 		ui.text { words, id = "pills-terminals-words", wrap = false },
 		ui.show(function(): boolean
 			return failed:get() > 0
-		end, ui.div { id = "pills-terminals-failed", w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = "$danger" }),
+		end, ui.div { id = "pills-terminals-failed", shrink = 0, status.Mark { mark = "cross", ink = "$danger", size = 10 } }),
 	}
 	local function open(e: Entry)
 		props.open:set(false)

@@ -7,6 +7,7 @@ local route = require("@app/screens/shell/route")
 local store = require("@app/screens/bots/store")
 local avatar = require("@app/screens/bots/avatar")
 local SessionRow = require("@ds/session_row")
+local status = require("@ds/status")
 
 local M = {}
 
@@ -398,14 +399,16 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			ui.div {
-				w = if need then 7 else DOT,
-				h = if need then 7 else DOT,
-				rounded = "$radius.full",
-				bg = function(): string
-					return MARK[now().status or ""] or "$text.tertiary"
-				end,
-			},
+			ui.switch(function(): string
+				local s = now().status or ""
+				return if MARK[s] then s else "quiet"
+			end, {
+				working = status.Loading { ink = MARK.working, size = 10 },
+				input = status.Mark { mark = "ask", ink = MARK.input, size = 10 },
+				approval = status.Mark { mark = "ask", ink = MARK.approval, size = 10 },
+				failed = status.Mark { mark = "cross", ink = MARK.failed, size = 10 },
+				quiet = ui.div { w = if need then 7 else DOT, h = if need then 7 else DOT, rounded = "$radius.full", bg = "$text.tertiary" },
+			}),
 		},
 		ui.text {
 			function(): string

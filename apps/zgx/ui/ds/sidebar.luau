@@ -1670,7 +1670,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 						if kind == "working" then
 							return ui.div { label = word, status.StatusIcon { kind = "working", size = 12 } }
 						elseif kind == "done" then
-							return ui.div { label = word, color = "$zeron.status.done", Icon { name = "check", size = 11 } }
+							return ui.div { label = word, status.Mark { mark = "tick", ink = "$zeron.status.done", size = 11 } }
+						end
+						local mark = status.KIND_MARK[kind :: any]
+						if mark then
+							return ui.div { label = word, status.Mark { mark = mark, ink = `$zeron.status.{kind}`, size = 11 } }
 						end
 						local dot = if kind == "idle" or kind == "waiting" then "$text.disabled" else `$zeron.status.{kind}`
 						return ui.div { label = word, w = 6, h = 6, rounded = "$radius.full", bg = dot }
@@ -2196,9 +2200,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local function badge(kind: status.Kind): Node
 			return ui.div {
 				absolute = true,
-				right = -3,
-				top = -3,
-				status.StatusDot { kind = kind, size = 8 },
+				right = -5,
+				top = -5,
+				status.StatusDot { kind = kind, size = 8, badge = true },
 			}
 		end
 		if type(sessions) == "table" then

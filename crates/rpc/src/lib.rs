@@ -125,6 +125,19 @@ pub mod methods {
     pub const CANCEL_MOVE_CHAT: &str = "CancelMoveChat";
     pub const ADOPT_MOVED_CHAT: &str = "AdoptMovedChat";
     pub const READ_MOVE_BUNDLE: &str = "ReadMoveBundle";
+    pub const WORK_OFFER: &str = "WorkOffer";
+    pub const RECEIVE_WORK: &str = "ReceiveWork";
+    pub const PACK_WORK: &str = "PackWork";
+    pub const RELEASE_WORK: &str = "ReleaseWork";
+    pub const SEND_WORK: &str = "SendWork";
+    pub const FETCH_WORK: &str = "FetchWork";
+    /// `{}` → `{sent: [{key, deviceId, device, branch?, back?}]}`: the work
+    /// this device sent and has not been given back; `key` is the chat it
+    /// was sent for, `back` the branch the last FetchWork wrote.
+    pub const SENT_WORK: &str = "SentWork";
+    pub const SET_ACCEPT_WORK: &str = "SetAcceptWork";
+    pub const DEVICE_PROFILE: &str = "DeviceProfile";
+    pub const FORGET_PROJECT: &str = "ForgetProject";
     // Thread tools (peer chats, d25). IPC-only; the caller identity comes from
     // the engine-spawned `zeron mcp --chat` process, never from the agent.
     /// Bind this connection to a chat's live run: `{chatId, runSecret}` → `{}`.
@@ -167,6 +180,16 @@ pub mod methods {
     /// when due: `at`, `everyMinutes`, or `time` ("HH:MM", local) on `days`
     /// (mon..sun).
     pub const BOT_SCHEDULE: &str = "BotSchedule";
+    /// `{method, params}` → that method's reply: BotMemory or BotSchedule
+    /// asked of the device that keeps the Bot's files, by another device.
+    pub const BOT_FILES_AT: &str = "BotFilesAt";
+    pub const BOT_AWAY: &str = "This Bot's memory and schedules are kept on";
+    /// `{botId, toDeviceId}` → `{homeDeviceId}`: the Bot's memory and
+    /// schedules move to that device, which then fires its schedules.
+    pub const MOVE_BOT: &str = "MoveBot";
+    /// `{botId, key, first, notes, schedules?}` → `{adopted}`: a batch of a
+    /// moving Bot's notes; the one carrying `schedules` is the last.
+    pub const ADOPT_BOT_FILES: &str = "AdoptBotFiles";
     /// `{chatId, taskId}` → `{}`: a timed-out `mode: wait` hands the result
     /// back to the wake.
     pub const TASK_WAKE_ALWAYS: &str = "TaskWakeAlways";
@@ -629,6 +652,9 @@ pub fn local_only(method: &str) -> bool {
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             | methods::SET_PRIVACY_SETTINGS
+            | methods::SET_ACCEPT_WORK
+            | methods::SENT_WORK
+            | methods::FORGET_PROJECT
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::ADD_AGENT_API_KEY
@@ -782,10 +808,12 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::DELEGATE_TASK
             | methods::DELETE_AGENT_PROFILE
             | methods::DELETE_PROJECT_ACTION
+            | methods::DEVICE_PROFILE
             | methods::DEVICE_TOOL_CLOSE
             | methods::DEVICE_TOOL_LIST
             | methods::DEVICE_TOOL_OPEN
             | methods::DEVICE_TOOL_SCREENSHOT
+            | methods::FETCH_WORK
             | methods::GET_COMPUTER_CATALOG
             | methods::GET_DELEGATION_SETTINGS
             | methods::GET_SIDEBAR_SETTINGS
@@ -813,6 +841,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::SEARCH_THREADS
             | methods::SEND_TERMINAL_INPUT
             | methods::SEND_THREAD_MESSAGE
+            | methods::SEND_WORK
             | methods::SET_TAKEOVER
             | methods::SET_THREAD_WATCHES
             | methods::START_REVIEW

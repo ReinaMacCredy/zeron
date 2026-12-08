@@ -1308,6 +1308,7 @@ pub(crate) fn seed(
             space_id: None,
             schedules: false,
             memory: false,
+            home_device_id: None,
             created_at: ms(now - DAY),
             updated_at: ms(now - DAY),
         })?;

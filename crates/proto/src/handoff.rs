@@ -126,6 +126,14 @@ pub struct MoveTarget {
     pub space_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clones: bool,
+}
+
+impl MoveTarget {
+    pub fn ready(&self) -> bool {
+        self.space_id.is_some() || self.clones
+    }
 }
 
 pub fn move_targets(chat: &Chat, spaces: &[Space], devices: &[Device]) -> Vec<MoveTarget> {
@@ -151,10 +159,21 @@ pub fn move_targets(chat: &Chat, spaces: &[Space], devices: &[Device]) -> Vec<Mo
                         && space.repository_id.as_deref() == Some(repository)
                 })
             });
-            let space = space.filter(|_| !child);
+            let off = device.supports(crate::capabilities::DEVICE_WORK_OFF_V1);
+            let space = space.filter(|_| !child && !off);
+            let clones = !child
+                && !off
+                && space.is_none()
+                && repository.is_some()
+                && device.supports(crate::capabilities::DEVICE_WORK_V1);
             let reason = match (repository, space) {
                 _ if child => Some(MOVE_CHILD.to_string()),
+                _ if off => Some(format!(
+                    "{} isn't accepting work from other devices.",
+                    device.name
+                )),
                 (_, Some(_)) => None,
+                (Some(_), None) if clones => None,
                 (None, _) => Some(
                     "Only a chat in a git project that other devices also have can move with its code."
                         .to_string(),
@@ -169,6 +188,7 @@ pub fn move_targets(chat: &Chat, spaces: &[Space], devices: &[Device]) -> Vec<Mo
                 name: device.name.clone(),
                 space_id: space.map(|space| space.id.clone()),
                 reason,
+                clones,
             }
         })
         .collect()

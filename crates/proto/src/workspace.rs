@@ -28,6 +28,8 @@ pub mod capabilities {
     pub const UPDATE_ABILITY_V1: &str = "update-ability-v1";
     pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
     pub const CHAT_MOVE_V1: &str = "chat-move-v1";
+    pub const DEVICE_WORK_V1: &str = "device-work-v1";
+    pub const DEVICE_WORK_OFF_V1: &str = "device-work-off-v1";
 
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
 

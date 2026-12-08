@@ -1892,7 +1892,7 @@ impl Sessions {
         let reply = engine::get().call("MoveChatTargets", json!({ "chatId": chat })).await?;
         let targets = reply["targets"].as_array().into_iter().flatten().map(|target| {
             let word = |key: &str| target[key].as_str().map_or(Value::Nil, Value::from);
-            Value::record([("device", word("deviceId")), ("name", word("name")), ("ready", Value::Bool(target["spaceId"].is_string())), ("reason", word("reason"))])
+            Value::record([("device", word("deviceId")), ("name", word("name")), ("ready", Value::Bool(target["spaceId"].is_string() || target["clones"] == true)), ("clones", Value::Bool(target["clones"] == true)), ("reason", word("reason"))])
         });
         Ok(Value::List(targets.collect::<Vec<_>>().into()))
     }

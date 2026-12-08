@@ -6,6 +6,7 @@ local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
 local keys = require("@app/screens/shell/keys")
 local live = require("@app/screens/shell/live_pill")
+local status = require("@ds/status")
 local waiting = require("@app/screens/chat/waiting")
 local tasks_store = require("@app/screens/tasks/store")
 local tasks_page = require("@app/screens/tasks")
@@ -158,7 +159,7 @@ local function button(id: string, label: string, accent: boolean, run: () -> ())
 	}
 end
 
-local function row(id: string, r: any, dot: string, meta_ink: string, on_open: () -> (), action: Node?): Node
+local function row(id: string, r: any, lead: Node, meta_ink: string, on_open: () -> (), action: Node?): Node
 	return ui.row {
 		id = id,
 		class = "home-card-row",
@@ -172,7 +173,7 @@ local function row(id: string, r: any, dot: string, meta_ink: string, on_open: (
 		cursor = "pointer",
 		hover = { bg = "$hover" },
 		on_click = on_open,
-		ui.div { w = 7, h = 7, shrink = 0, rounded = "$radius.full", bg = dot },
+		ui.div { w = 11, h = 11, shrink = 0, items = "center", justify = "center", lead },
 		ui.column {
 			grow = 1,
 			min_w = 0,
@@ -192,7 +193,8 @@ local function need_row(r: any): Node
 		else button(`card-open-{r.key}`, locale.s("chat.home.cards.open"), false, function()
 			open_need(r)
 		end)
-	return row(`card-need-{r.key}`, r, tint, tint, function()
+	local lead = if r.plan and not r.danger then ui.div { w = 7, h = 7, rounded = "$radius.full", bg = tint } else status.Mark { mark = if r.danger then "cross" else "ask", ink = tint, size = 11 }
+	return row(`card-need-{r.key}`, r, lead, tint, function()
 		open_need(r)
 	end, action)
 end
@@ -398,7 +400,7 @@ function M.Cards(): Node
 			title = locale.s("chat.home.cards.running"),
 			list = M.running,
 			build = function(r: any): Node
-				return row(`card-run-{r.key}`, r, WORKING, "$text.secondary", function()
+				return row(`card-run-{r.key}`, r, status.Loading { ink = WORKING, size = 11 }, "$text.secondary", function()
 					route.open_session(r.chat)
 				end)
 			end,
@@ -419,7 +421,7 @@ function M.Cards(): Node
 			title = locale.s("chat.home.cards.recent"),
 			list = M.recent,
 			build = function(r: any): Node
-				return row(`card-recent-{r.key}`, r, if r.completed then DONE else "$text.tertiary", "$text.secondary", function()
+				return row(`card-recent-{r.key}`, r, if r.completed then status.Mark { mark = "tick", ink = DONE, size = 11 } else ui.div { w = 7, h = 7, rounded = "$radius.full", bg = "$text.tertiary" }, "$text.secondary", function()
 					route.open_session(r.chat)
 				end)
 			end,

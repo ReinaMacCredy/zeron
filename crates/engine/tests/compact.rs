@@ -1102,7 +1102,7 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
         requests.lock().unwrap().last().unwrap().prompt.clone()
     };
     let send = async |id: &str| send_text(id, "hello").await;
-    let nudged = "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. Continuing, including any follow-up question: do not compact. New task or topic, and the current work is finished: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call create_chat and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went.\n</system-reminder>";
+    let nudged = "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide what this message's work needs from the chat so far: the conversation itself, or only what it concluded. The conversation, as with any follow-up question or change to what was just done: do not compact. Only the conclusions, as with a new task or topic or the next stage after a finished one, and the current work is finished: call compact first, with the message as continueWith and those conclusions in focus, and do nothing else this turn; it runs after the turn ends. Unsure: do not compact. New task or topic that does not need this chat, and the current work is unfinished: do not do it here and do not compact. If it can be briefed in full and only its result matters, call create_chat and report the result here. If the person will have to steer it, call create_thread with what it needs to know and say here where it went.\n</system-reminder>";
     assert_eq!(
         send("msg-2").await,
         nudged,
@@ -1136,7 +1136,7 @@ async fn a_filling_context_nudges_the_agent_on_every_message() {
     });
     assert_eq!(
         send("msg-4b").await,
-        "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide whether this message starts a new task or topic or continues the current one. New task or topic: call compact first, with the message as continueWith, and do nothing else this turn; it runs after the turn ends, so name what to keep. Continuing, including any follow-up question: do not compact.\n</system-reminder>",
+        "hello\n\n<system-reminder>\nThis chat is long. Before answering, decide what this message's work needs from the chat so far: the conversation itself, or only what it concluded. The conversation, as with any follow-up question or change to what was just done: do not compact. Only the conclusions, as with a new task or topic or the next stage after a finished one: call compact first, with the message as continueWith and those conclusions in focus, and do nothing else this turn; it runs after the turn ends. Unsure: do not compact.\n</system-reminder>",
         "without create_thread the reminder offers only compact"
     );
     core.registry.set_tool_settings(ToolSettings::default());

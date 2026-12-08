@@ -121,6 +121,18 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "Use this chat's terminals in the terminal panel, live.",
             ),
             tool(
+                "list_devices",
+                "See the person's devices and what each has: toolchains, agents, projects.",
+            ),
+            tool(
+                "run_on_device",
+                "Run a command on another of the person's devices, in a kept copy of this chat's folder.",
+            ),
+            tool(
+                "fetch_work",
+                "Bring back, as a branch, the work of a chat this chat opened on another device.",
+            ),
+            tool(
                 "project_actions",
                 "Manage the saved commands in the project's Actions menu.",
             ),

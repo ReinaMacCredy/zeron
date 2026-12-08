@@ -125,13 +125,14 @@ local function dot(r: Result): Node
 		elseif r.state == "done" and r.exit == 0 then "$success"
 		elseif r.state == "done" or r.state == "timed_out" or r.state == "failed" then "$danger"
 		else "$text.tertiary"
-	local props = { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = ink }
-	if r.state ~= "running" then
-		return ui.div(props)
+	if r.state == "running" then
+		return status.Loading { ink = ink, size = 10 }
+	elseif ink == "$success" then
+		return status.Mark { mark = "tick", ink = ink, size = 10 }
+	elseif ink == "$danger" then
+		return status.Mark { mark = "cross", ink = ink, size = 10 }
 	end
-	return status.looping(props :: any, function(el)
-		return anime.animate(el, { opacity = { 1, 0.45 }, duration = 500, ease = "inOutSine", loop = true, alternate = true })
-	end, 1000)
+	return ui.div { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = ink }
 end
 
 local function figure(src: string, name: string): Node

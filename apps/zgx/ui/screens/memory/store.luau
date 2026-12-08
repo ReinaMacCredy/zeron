@@ -27,8 +27,10 @@ export type Chat = {
 
 M.chats = ui.state("memory_chats", {} :: { [string]: Chat })
 M.open = ui.state("memory_open", nil :: string?)
+M.found = ui.state("memory_found", {} :: { [string]: { query: string, names: { [string]: boolean } } })
 
 M.open:set(nil)
+M.found:set({})
 do
 	local now: { [string]: Chat } = {}
 	for id, c in M.chats:peek() do
@@ -292,6 +294,92 @@ function M.open_for(id: string)
 	end)
 	M.load(id)
 	M.open:set(id)
+end
+
+local function terms(query: string): { string }
+	local out = {}
+	for word in string.gmatch(string.lower(query), "%S+") do
+		table.insert(out, word)
+	end
+	return out
+end
+
+local function normal(query: string): string
+	return table.concat(terms(query), " ")
+end
+
+function M.signature(id: string): string
+	local c = M.of(id)
+	local parts = {}
+	for _, n in (if c then c.notes else {}) do
+		table.insert(parts, `{n.name}|{n.hash or ""}`)
+	end
+	return table.concat(parts, "\n")
+end
+
+local searches: { [string]: number } = {}
+local search_seq = 0
+function M.search(id: string, typed: string)
+	local query = normal(typed)
+	search_seq += 1
+	local mine = search_seq
+	searches[id] = mine
+	if query == "" or not M.claude(M.chat(id)) then
+		searches[id] = nil
+		if M.found:peek()[id] then
+			M.found:set_key(id, nil)
+		end
+		return
+	end
+	local asked, listing = pcall(api.list, target(id), query)
+	if not asked then
+		searches[id] = nil
+		return
+	end
+	listing:after(function(reply: any)
+		if searches[id] ~= mine then
+			return
+		end
+		searches[id] = nil
+		if reply.query ~= query then
+			return
+		end
+		local names: { [string]: boolean } = {}
+		for _, n in reply.notes or {} do
+			names[tostring(n.name)] = true
+		end
+		M.found:set_key(id, { query = query, names = names })
+	end, function()
+		if searches[id] == mine then
+			searches[id] = nil
+		end
+	end)
+end
+
+function M.matches(id: string, query: string): { Note }
+	local c = M.of(id)
+	local notes = if c then c.notes else {}
+	local want = terms(query)
+	if #want == 0 then
+		return notes
+	end
+	local found = M.found:get()[id]
+	local names = if found and found.query == normal(query) then found.names else nil
+	local out = {}
+	for _, n in notes do
+		local hay = string.lower(`{n.title}\n{n.name}`)
+		local hit = true
+		for _, word in want do
+			if not string.find(hay, word, 1, true) then
+				hit = false
+				break
+			end
+		end
+		if hit or (names and names[n.name]) then
+			table.insert(out, n)
+		end
+	end
+	return out
 end
 
 function M.close(id: string)

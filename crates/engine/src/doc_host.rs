@@ -6823,6 +6823,19 @@ impl DocHost {
     /// ours; a chat with no row is claimable (claim-on-first-command). Without a
     /// wired workspace host (bare-DocHost tests) every open chat is ours — M2's
     /// behavior, now the degenerate case.
+    fn work_is_off_for(&self, chat_id: &str) -> bool {
+        let opened_by_a_chat = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| chat.created_by_chat_id.is_some());
+        opened_by_a_chat
+            && self
+                .inner
+                .repos
+                .get()
+                .is_some_and(|repos| !crate::work::accepts(repos.data_dir()))
+    }
+
     pub(crate) fn moved_away(&self, chat_id: &str) -> Option<String> {
         let chat = self.workspace()?.chat(chat_id).ok()??;
         zeron_proto::handoff::move_closes(&chat).map(zeron_proto::handoff::move_refusal)
@@ -7275,6 +7288,15 @@ impl DocHost {
         ) && let Some(why) = self.moved_away(chat_id)
         {
             return Ok((SessionCommandStatus::Rejected, Some(why)));
+        }
+        if matches!(entry.payload, SessionCommandPayload::Run { .. })
+            && entry.issued_by != self.device_id()
+            && self.work_is_off_for(chat_id)
+        {
+            return Ok((
+                SessionCommandStatus::Rejected,
+                Some("This device isn't accepting work from other devices.".into()),
+            ));
         }
         match &entry.payload {
             SessionCommandPayload::Run {

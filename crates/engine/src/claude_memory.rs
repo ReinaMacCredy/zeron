@@ -33,7 +33,9 @@ pub(crate) fn answer(
             serde_json::to_value(ClaudeMemoryListing::default())
         }
         (ClaudeMemoryAction::Count, Some(place)) => serde_json::to_value(count(&place)?),
-        (ClaudeMemoryAction::List, Some(place)) => serde_json::to_value(list(&place)?),
+        (ClaudeMemoryAction::List, Some(place)) => {
+            serde_json::to_value(list(&place, request.query.as_deref())?)
+        }
         (_, None) => {
             return Err(
                 "This chat's Claude Code hasn't said where it keeps its memory yet.".into(),
@@ -123,6 +125,7 @@ fn listing(place: &Place<'_>) -> ClaudeMemoryListing {
         own: own(place),
         count: 0,
         notes: Vec::new(),
+        query: None,
     }
 }
 
@@ -151,8 +154,14 @@ pub(crate) fn count(place: &Place<'_>) -> Result<ClaudeMemoryListing, String> {
     Ok(out)
 }
 
-pub(crate) fn list(place: &Place<'_>) -> Result<ClaudeMemoryListing, String> {
+pub(crate) fn list(place: &Place<'_>, query: Option<&str>) -> Result<ClaudeMemoryListing, String> {
     let mut out = listing(place);
+    out.query = query.map(str::to_owned);
+    let terms: Vec<String> = query
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
     let Some(dir) = dir_of(place.folder)? else {
         return Ok(out);
     };
@@ -165,13 +174,25 @@ pub(crate) fn list(place: &Place<'_>) -> Result<ClaudeMemoryListing, String> {
             .unwrap_or(usize::MAX)
     };
     names.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+    out.count = names.len();
     for name in names {
         let found = current(&dir.join(&name)).ok();
         let mut listed = note(place, &name, &titles, found.as_ref());
+        if !terms.is_empty() {
+            let text = format!(
+                "{}\n{}\n{}",
+                listed.title,
+                listed.name,
+                listed.body.as_deref().unwrap_or_default()
+            )
+            .to_lowercase();
+            if !terms.iter().all(|term| text.contains(term.as_str())) {
+                continue;
+            }
+        }
         listed.body = None;
         out.notes.push(listed);
     }
-    out.count = out.notes.len();
     Ok(out)
 }
 
@@ -670,7 +691,7 @@ mod tests {
             std::fs::read_to_string(dir.join("outside.md")).unwrap(),
             "secret"
         );
-        let listed = list(&folder).unwrap();
+        let listed = list(&folder, None).unwrap();
         let names: Vec<&str> = listed.notes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["kept.md"]);
         assert!(listed.own);
@@ -691,6 +712,7 @@ mod tests {
                     name: Some("kept.md".into()),
                     body: None,
                     expected_hash: None,
+                    query: None,
                 }
             )
             .is_err()
@@ -725,7 +747,7 @@ mod tests {
             },
         ];
         for place in &elsewhere {
-            let listed = list(place).unwrap();
+            let listed = list(place, None).unwrap();
             assert!(!listed.own, "{}", place.folder);
             assert!(!count(place).unwrap().own, "{}", place.folder);
             let name = if place.folder == docs_folder {
@@ -764,7 +786,7 @@ mod tests {
                 config: Some(&linked_config),
                 home: None,
             };
-            assert!(list(&through_link).unwrap().own);
+            assert!(list(&through_link, None).unwrap().own);
             let moved = dir.join("big-disk").join("projects");
             std::fs::create_dir_all(moved.join("-w").join("memory")).unwrap();
             let real = dir.join("real-config");
@@ -777,7 +799,7 @@ mod tests {
                 config: Some(&real_config),
                 home: None,
             };
-            assert!(list(&projects_link).unwrap().own);
+            assert!(list(&projects_link, None).unwrap().own);
         }
     }
 
@@ -901,7 +923,7 @@ mod tests {
         )
         .unwrap();
 
-        let listed = list(&folder).unwrap();
+        let listed = list(&folder, None).unwrap();
         let titles: Vec<(&str, &str)> = listed
             .notes
             .iter()
@@ -915,6 +937,23 @@ mod tests {
                 ("product-images.md", "Images"),
                 ("loose.md", "Not in the index"),
             ]
+        );
+        let searched = |query: &str| -> Vec<String> {
+            let found = list(&folder, Some(query)).unwrap();
+            assert_eq!((found.count, found.query.as_deref()), (4, Some(query)));
+            found.notes.into_iter().map(|n| n.name).collect()
+        };
+        assert_eq!(searched("MAKE dev"), ["fake-payments.md"]);
+        assert_eq!(searched("bucket images"), ["product-images.md"]);
+        assert_eq!(searched("loose"), ["loose.md"]);
+        assert_eq!(
+            searched("  "),
+            list(&folder, None)
+                .unwrap()
+                .notes
+                .into_iter()
+                .map(|n| n.name)
+                .collect::<Vec<_>>()
         );
 
         let hash = hash_of(&memory.join("fake-payments.md"));
@@ -1026,31 +1065,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = format!("{}/memory/", dir.path().display());
         let home = dir.path().display().to_string();
-        let listed = list(&Place {
-            folder: &folder,
-            config: None,
-            home: Some(&home),
-        })
+        let listed = list(
+            &Place {
+                folder: &folder,
+                config: None,
+                home: Some(&home),
+            },
+            None,
+        )
         .unwrap();
         assert_eq!(listed.folder.as_deref(), Some("~/memory"));
         assert!(listed.notes.is_empty());
         assert!(
-            list(&Place {
-                folder: "relative/memory/",
-                config: None,
-                home: None
-            })
+            list(
+                &Place {
+                    folder: "relative/memory/",
+                    config: None,
+                    home: None
+                },
+                None
+            )
             .is_err()
         );
         let config = dir.path().join("cfg").display().to_string();
         std::fs::create_dir(&config).unwrap();
         let unmade = format!("{config}/projects/-w/memory/");
         assert!(
-            list(&Place {
-                folder: &unmade,
-                config: Some(&config),
-                home: None
-            })
+            list(
+                &Place {
+                    folder: &unmade,
+                    config: Some(&config),
+                    home: None
+                },
+                None
+            )
             .unwrap()
             .own
         );

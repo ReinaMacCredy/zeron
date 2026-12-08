@@ -17,6 +17,7 @@ local route = require("@app/screens/shell/route")
 local BotMenu = require("@app/screens/bots/menu")
 local AgentMark = require("@ds/agent_mark")
 local P = require("@ds/pills")
+local status = require("@ds/status")
 local Pills = require("@app/screens/chat/pills")
 local Roster = require("@app/screens/chat/roster")
 local Shared = require("@app/screens/chat/shared")
@@ -192,14 +193,19 @@ local ThreadRow = ui.component(function(props: { run: any, clock: any }): Node
 			AgentMark { label = r.mark or "agent", mark = r.mark, icon = r.icon, size = 15, bare = true },
 			ui.div {
 				absolute = true,
-				right = -3,
-				bottom = -3,
-				w = 8,
-				h = 8,
-				rounded = 4,
-				border = 2,
-				border_color = "$surface.overlay",
-				bg = if r.asking then "$warning" else DOT[r.state] or "$text.tertiary",
+				right = -5,
+				bottom = -5,
+				w = 12,
+				h = 12,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.full",
+				bg = "$surface.overlay",
+				if r.asking then status.Mark { mark = "ask", ink = "$warning", size = 9 }
+					elseif r.state == "working" then status.Loading { ink = DOT.working, size = 9 }
+					elseif r.state == "completed" then status.Mark { mark = "tick", ink = DOT.completed, size = 9 }
+					elseif r.state == "failed" then status.Mark { mark = "cross", ink = DOT.failed, size = 9 }
+					else ui.div { w = 6, h = 6, rounded = "$radius.full", bg = "$text.tertiary" },
 			},
 		},
 		ui.text { r.title, literal = true, truncate = true, grow = 1, min_w = 0, text_size = ui.raw(13.5, WHY), color = "$text.primary" },

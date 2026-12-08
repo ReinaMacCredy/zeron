@@ -87,6 +87,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::LIST_PROJECT_ACTIONS | methods::UPSERT_PROJECT_ACTION | methods::DELETE_PROJECT_ACTION => "project_actions",
         methods::REQUEST_COMPACT => "compact",
         methods::REQUEST_MOVE_CHAT => "move_thread",
+        methods::SEND_WORK if params["land"] == "keep" => "run_on_device",
         methods::HTML_PREVIEW => "html_preview",
         methods::PUBLISH_HTML_RENDER | methods::READ_WORKSPACE_PAGE => "html_render",
         methods::PUBLISH_VISUAL => "show_visual",
@@ -200,7 +201,61 @@ impl EngineRpc {
         if let Some(tool) = off {
             return Err(refused(format!("The {tool} tool is switched off for this chat: the person turns it on in Zeron")));
         }
-        if matches!(method, methods::UPSERT_PROJECT_ACTION | methods::DELETE_PROJECT_ACTION) {
+        if method == methods::SEND_WORK {
+            let Some(chat) = chat else {
+                return Err(refused(
+                    "Only an agent running in a Zeron chat sends its work to another device",
+                ));
+            };
+            if params["land"] == "keep" && !self.chat_in_full_access(Some(&chat)) {
+                return Err(refused(
+                    "A command on another device runs as the person, unconfined: only a chat with full access runs one. Ask the person to give this chat full access, or to run it themselves",
+                ));
+            }
+            if let Some(child) = params["forChatId"].as_str()
+                && self.workspace.chat(child).ok().flatten().is_some()
+            {
+                return Err(refused("forChatId names a chat that already exists"));
+            }
+            params["chatId"] = json!(chat);
+            if let Some(fields) = params.as_object_mut() {
+                fields.remove("cwd");
+            }
+            return Ok(params);
+        }
+        if method == methods::FETCH_WORK {
+            let key = params["key"].as_str().unwrap_or_default();
+            let own = chat.as_deref().is_some_and(|chat| {
+                if key.starts_with("keep:") {
+                    let folder = self
+                        .workspace
+                        .chat(chat)
+                        .ok()
+                        .flatten()
+                        .and_then(|c| c.work_path().map(str::to_owned));
+                    crate::work::ledger(self.repos.data_dir())
+                        .sent
+                        .get(key)
+                        .is_some_and(|sent| Some(&sent.repo) == folder.as_ref())
+                } else {
+                    self.workspace
+                        .chat(key)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|c| c.created_by_chat_id.as_deref() == Some(chat))
+                }
+            });
+            if !own {
+                return Err(refused(
+                    "An agent fetches only the work of a chat it opened on another device, or of its own folder there",
+                ));
+            }
+            return Ok(params);
+        }
+        if matches!(
+            method,
+            methods::UPSERT_PROJECT_ACTION | methods::DELETE_PROJECT_ACTION
+        ) {
             if !self.chat_in_full_access(chat.as_deref()) {
                 return Err(refused(
                     "This chat isn't in full access, so it can't change the project's Actions: a saved Action runs outside this chat's sandbox. Tell the person, who can change the chat's access in Zeron",
@@ -635,6 +690,65 @@ mod tests {
         )
         .await;
         assert!(refused.is_err());
+
+        let keep = json!({"toDeviceId":"laptop", "land":"keep", "chatId":"free", "cwd":"/etc"});
+        let refused = with_caller(agent("edits"), async {
+            rpc.agent_gate(methods::SEND_WORK, keep.clone())
+        })
+        .await;
+        assert!(
+            matches!(&refused, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("only a chat with full access")),
+            "{refused:?}"
+        );
+        let sent = with_caller(agent("app"), async {
+            rpc.agent_gate(methods::SEND_WORK, keep.clone())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            sent,
+            json!({"toDeviceId":"laptop", "land":"keep", "chatId":"app"}),
+            "its own chat's folder, nothing else"
+        );
+        let job = json!({"toDeviceId":"laptop", "land":"job", "cwd":"/etc", "forChatId":"free"});
+        let taken = with_caller(agent("edits"), async {
+            rpc.agent_gate(methods::SEND_WORK, job.clone())
+        })
+        .await;
+        assert!(
+            matches!(&taken, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("already exists")),
+            "{taken:?}"
+        );
+        let mut job = job;
+        job["forChatId"] = json!("new-child");
+        let sent = with_caller(agent("edits"), async {
+            rpc.agent_gate(methods::SEND_WORK, job.clone())
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            sent,
+            json!({"toDeviceId":"laptop", "land":"job", "chatId":"edits", "forChatId":"new-child"})
+        );
+        rpc.handle(
+            methods::MUTATE,
+            json!({"op":"createChat", "chatId":"far", "deviceId":"laptop", "createdByChatId":"app",
+                "config":{"harness":"codex","sandbox":"workspace-write","access":"full-access"}}),
+        )
+        .await
+        .unwrap();
+        for (who, allowed) in [("app", true), ("free", false), ("nowhere", false)] {
+            let fetched = with_caller(agent(who), async {
+                rpc.agent_gate(methods::FETCH_WORK, json!({"key":"far"}))
+            })
+            .await;
+            assert_eq!(fetched.is_ok(), allowed, "{who}: {fetched:?}");
+        }
+        let kept = with_caller(agent("app"), async {
+            rpc.agent_gate(methods::FETCH_WORK, json!({"key":"keep:laptop:abc"}))
+        })
+        .await;
+        assert!(kept.is_err(), "a kept folder this chat never sent");
         core.sessions.shutdown().await;
     }
 

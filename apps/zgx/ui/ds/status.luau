@@ -103,7 +103,7 @@ fn fill(input:FillInput)->vec4<f32> {
  let ink=input.params[0];
  let u=min(input.size.x,input.size.y)/24.;
  let d=input.p-input.size*.5;
- let R=10.*u; let hw=u;
+ let R=10.*u; let hw=u*(1.+input.params[1].x);
  // One run: the lead sets off, runs two laps, comes home (its rest is the
  // animation's pause between runs, at the run's end: even dashes).
  let RUN=3.9;
@@ -176,13 +176,13 @@ local function looping(props: ContainerProps, start: (el: Element) -> Animation,
 end
 M.looping = looping
 
-local function ring(ink: string, size: number): Node
+local function ring(ink: string, size: number, heavy: number?): Node
 	return looping({
 		w = size,
 		h = size,
 		shrink = 0,
 		bg_shader = RING,
-		shader_params = { ink, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
+		shader_params = { ink, { heavy or 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } },
 	}, function(el)
 		return anime.animate(el, {
 			shaderTime = { 0, RUN },
@@ -265,32 +265,61 @@ M.Status = ui.component(function(props: { kind: Kind, label: string?, since: num
 	}
 end)
 
-function M.StatusDot(props: { kind: Kind, size: number? }): Node
+export type Mark = "tick" | "ask" | "cross"
+local function stroked(body: string): string
+	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">{body}</svg>`
+end
+local MARKS: { [Mark]: string } = {
+	tick = stroked('<path d="M3.5 8.5l3 3 6-7"/>'),
+	ask = stroked('<path d="M5.7 6.1a2.3 2.3 0 0 1 4.5.7c0 1.5-2.2 1.9-2.2 3.2"/><path d="M8 12.7h.01"/>'),
+	cross = stroked('<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>'),
+}
+M.MARKS = MARKS
+local KIND_MARK: { [Kind]: Mark } = { done = "tick", input = "ask", approval = "ask", failed = "cross", limited = "cross" }
+M.KIND_MARK = KIND_MARK
+
+function M.Mark(props: { mark: Mark, ink: string, size: number }): Node
+	return ui.div {
+		shrink = 0,
+		color = props.ink,
+		ui.svg { src = `code:{MARKS[props.mark]}`, w = props.size, h = props.size, shrink = 0, aria_hidden = true, tint = "currentColor" },
+	}
+end
+
+function M.Loading(props: { ink: string, size: number }): Node
+	return ring(props.ink, props.size, 0.5)
+end
+
+function M.StatusDot(props: { kind: Kind, size: number?, badge: boolean? }): Node
 	local k = KINDS[props.kind]
 	local size = props.size or 9
-	local dot: ContainerProps = {
-		w = size,
-		h = size,
+	local ink = `$zeron.status.dot.{hue(props.kind)}`
+	local mark = KIND_MARK[props.kind]
+	local badge = props.badge == true
+	local plain = not mark and not k.pulse
+	if plain or badge then
+		local disc = if plain then size else size + 4
+		local on = "$zeron.window"
+		return ui.div {
+			w = disc,
+			h = disc,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.full",
+			bg = ink,
+			tooltip = k.long,
+			label = k.long,
+			if plain then nil elseif mark then M.Mark { mark = mark, ink = on, size = size + 1 } else ring(on, size, 0.5),
+		}
+	end
+	local side = size + 4
+	return ui.div {
 		shrink = 0,
-		rounded = "$radius.full",
-		bg = `$zeron.status.dot.{hue(props.kind)}`,
 		tooltip = k.long,
 		label = k.long,
+		if mark then M.Mark { mark = mark, ink = ink, size = side } else ring(ink, side, 0.5),
 	}
-	if not k.pulse then
-		return ui.div(dot)
-	end
-	return looping(dot, function(el)
-		return anime.animate(el, {
-			opacity = { 1, 0.5 },
-			duration = 200,
-			ease = "steps(6)",
-			loop = true,
-			alternate = true,
-			loopDelay = 800,
-			frameRate = FPS,
-		})
-	end, 2 * (200 + 800))
 end
 
 function M.StatusTag(props: { kind: Kind }): Node

@@ -14,7 +14,7 @@ The ring at the right of the session footer shows how much of the context window
 
 The bar in that card carries up to three marks. Hover one to read it:
 
-- where the agent starts being reminded that a new task should compact first
+- where the agent starts being reminded to compact before work that needs only what the chat concluded
 - where the agent is warned that the window is nearly full, at 85% of the next mark, or, when the chat has an ask point in the model picker's **Context** card, the next ask stop above the chat's tokens (**Asks the agent at** …)
 - where Claude Code compacts on its own
 
@@ -75,7 +75,7 @@ The compaction never runs inside the turn that asks for it. It runs as soon as t
 
 Two reminders help the agent decide. Both state the context in tokens and as a share of the window:
 
-- **On your message.** Past **Remind it from**, each message you send tells the agent: if this starts a new task or topic, call compact first with the message as the note, and do nothing else this turn. A follow-up is never a reason to compact.
+- **On your message.** Past **Remind it from**, each message you send asks the agent what the message's work needs from the chat so far. When it needs only what the chat concluded, as a new task, a new topic or the next stage after a finished one does, the agent calls compact first with the message as the note and does nothing else this turn. A follow-up, a change to what was just done, or any doubt is never a reason to compact.
 - **During a long turn.** At 85% of the point where Claude Code compacts by itself, the agent is told once, and again for every 50K tokens the context grows. It may compact at a clean break, or keep going.
 
 **Remind it from** counts only the context a compaction could free: what the chat holds above what was left after its last compaction. If 70% of what the chat's window leaves is lower than the setting, the reminder starts at that 70% instead. **Off** turns the reminder on your message off.
