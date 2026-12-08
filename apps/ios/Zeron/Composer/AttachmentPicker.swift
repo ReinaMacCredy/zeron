@@ -2,11 +2,12 @@ import AVFoundation
 import PhotosUI
 import UIKit
 import UniformTypeIdentifiers
+import VisionKit
 
 /// The attach card's actions (Camera / Photos / Files / Paste, plus the
 /// inline grid's picks) turning into `StagedImage`s: HEIC→JPEG, long side
 /// ≤ 2560px, ≤ 24 MB.
-final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
+final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate, VNDocumentCameraViewControllerDelegate {
     private weak var host: UIViewController?
     let limit: Int
     let attached: [String]
@@ -25,6 +26,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     var canTakePhoto: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
     var canPaste: Bool { UIPasteboard.general.hasImages }
+    var canScan: Bool { VNDocumentCameraViewController.isSupported }
 
     func pasteImages() {
         completion(UIPasteboard.general.images?.compactMap { AttachmentPicker.stage(image: $0) } ?? [])
@@ -55,9 +57,27 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
         options.deliveryMode = .highQualityFormat
         options.version = .current
         var staged = [StagedImage?](repeating: nil, count: assets.count)
+        var oversize = false
         let group = DispatchGroup()
         for (i, asset) in assets.enumerated() {
             group.enter()
+            if asset.mediaType == .video {
+                let video = PHVideoRequestOptions()
+                video.isNetworkAccessAllowed = true
+                video.version = .current
+                PHImageManager.default().requestAVAsset(forVideo: asset, options: video) { av, _, _ in
+                    let url = (av as? AVURLAsset)?.url
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let s = url.flatMap { AttachmentPicker.stage(video: $0, assetId: asset.localIdentifier) }
+                        DispatchQueue.main.async {
+                            staged[i] = s
+                            if url != nil, s == nil { oversize = true }
+                            group.leave()
+                        }
+                    }
+                }
+                continue
+            }
             PHImageManager.default().requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
                 DispatchQueue.global(qos: .userInitiated).async {
                     let s = data.flatMap(UIImage.init(data:)).flatMap { AttachmentPicker.stage(image: $0, assetId: asset.localIdentifier) }
@@ -68,7 +88,41 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
                 }
             }
         }
-        group.notify(queue: .main) { [completion] in completion(staged.compactMap { $0 }) }
+        group.notify(queue: .main) { [self] in
+            completion(staged.compactMap { $0 })
+            if oversize { refuseVideo() }
+        }
+    }
+
+    func take(_ image: UIImage) {
+        DispatchQueue.global(qos: .userInitiated).async { [completion] in
+            let staged = AttachmentPicker.stage(image: image)
+            DispatchQueue.main.async { completion(staged.map { [$0] } ?? []) }
+        }
+    }
+
+    func presentScanner() {
+        let scanner = VNDocumentCameraViewController()
+        scanner.delegate = self
+        retainSelf = self
+        host?.present(scanner, animated: true)
+    }
+
+    func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+        controller.dismiss(animated: true)
+        let pages = (0..<min(scan.pageCount, limit)).map(scan.imageOfPage(at:))
+        completion(pages.compactMap { AttachmentPicker.stage(image: $0) })
+        retainSelf = nil
+    }
+
+    func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+        controller.dismiss(animated: true)
+        retainSelf = nil
+    }
+
+    func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+        controller.dismiss(animated: true)
+        retainSelf = nil
     }
 
     func presentCamera() {
@@ -158,7 +212,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { retainSelf = nil }
 
-    static func stage(video url: URL) -> StagedImage? {
+    static func stage(video url: URL, assetId: String? = nil) -> StagedImage? {
         let cap = 24 * 1024 * 1024
         let size = { (file: URL) in (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0 }
         var file = url
@@ -181,7 +235,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
         let poster = (try? frames.copyCGImage(at: .zero, actualTime: nil)).map(UIImage.init(cgImage:)) ?? UIImage(systemName: "film") ?? UIImage()
         let name = shrunk == nil ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent + ".mp4"
         let mime = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "video/mp4"
-        return StagedImage(id: UUID().uuidString.lowercased(), name: name, data: data, thumbnail: poster, mimeType: mime)
+        return StagedImage(id: UUID().uuidString.lowercased(), name: name, data: data, thumbnail: poster, mimeType: mime, assetId: assetId)
     }
 
     private static func export(_ url: URL, preset: String) -> URL? {

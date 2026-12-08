@@ -683,16 +683,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         let present = { [weak self] in
             guard let self, let window = self.window, self.attachCard == nil else { return }
-            let fallback = CGRect(x: 0, y: window.bounds.height - 336, width: window.bounds.width, height: 336)
-            let keys = self.keyboardFrame.flatMap { $0.height >= 200 ? $0 : nil }
-            var keyboard = keys ?? fallback
-            if let frame = self.keyboardFrame, frame.height < 200 { keyboard.origin.y = frame.minY - keyboard.height }
             let commands: (() -> Void)? = self.invocationCatalog == nil ? nil : { [weak self] in self?.beginCommands() }
-            self.attachCard = AttachCard.present(in: window, input: self.textView, anchor: self.attachButton, composer: self, keyboard: keyboard, keysUp: keys != nil, picker: picker, commands: commands) { [weak self] in
+            self.attachCard = AttachCard.present(in: window, anchor: self.attachButton, composer: self, keyboard: self.keyboardFrame, picker: picker, commands: commands) { [weak self] in
                 self?.attachCard = nil
-                self?.rotateAttach(open: false)
             }
-            self.rotateAttach(open: true)
         }
         if textView.isFirstResponder { return present() }
         textView.becomeFirstResponder()
@@ -703,12 +697,6 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         guard attachCard == nil, let window, let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let local = window.convert(frame, from: window.screen.coordinateSpace)
         keyboardFrame = local.minY < window.bounds.height ? local : nil
-    }
-
-    private func rotateAttach(open: Bool) {
-        let apply = { self.attachButton.transform = open ? CGAffineTransform(rotationAngle: .pi / 4) : .identity }
-        guard !UIAccessibility.isReduceMotionEnabled else { return apply() }
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: apply)
     }
 
     func addImages(_ new: [StagedImage]) {

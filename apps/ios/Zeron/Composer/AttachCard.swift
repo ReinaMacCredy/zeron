@@ -1,3 +1,4 @@
+import AVFoundation
 import Photos
 import UIKit
 
@@ -22,44 +23,40 @@ enum KeyboardWindow {
     }
 }
 
-/// The composer's attach card. With the software keyboard up it is drawn in
-/// the keyboard's window, over the live keys. Otherwise the menu sits above
-/// the keyboard and Photos swaps the grid in as the text view's input view.
 final class AttachCard: UIView {
-    private static let menuRadius: CGFloat = 32
-    private static let gridRadius: CGFloat = 34
+    private static let menuRadius: CGFloat = 37
+    private static let panelRadius: CGFloat = 40
 
     private weak var anchor: UIView?
     private weak var composer: UIView?
-    private weak var input: UITextView?
     private let picker: AttachmentPicker
-    private let keyboard: CGRect
+    private let keyboard: CGRect?
     private let onClose: () -> Void
     private let commands: (() -> Void)?
     private let scrim = UIControl()
     private let card = Glass.surface(radius: AttachCard.menuRadius)
     private let menu = UIStackView()
+    private let veil = UIVisualEffectView(effect: nil)
+    private var panel: UIView?
     private var overlay: KeysOverlay?
     private var observers: [NSObjectProtocol] = []
-    private var grid: RecentPhotosGrid?
-    private var gridHost: GridHost?
-    private var inGrid = false
     private var closing = false
+    private var blur: UIViewPropertyAnimator?
 
     private var reduceMotion: Bool { UIAccessibility.isReduceMotionEnabled }
+    private var shown: UIView { panel ?? menu }
 
-    static func present(in window: UIWindow, input: UITextView, anchor: UIView, composer: UIView, keyboard: CGRect, keysUp: Bool, picker: AttachmentPicker, commands: (() -> Void)?, onClose: @escaping () -> Void) -> AttachCard {
-        let card = AttachCard(window: window, input: input, anchor: anchor, composer: composer, keyboard: keyboard, picker: picker, commands: commands, onClose: onClose)
+    static func present(in window: UIWindow, anchor: UIView, composer: UIView, keyboard: CGRect?, picker: AttachmentPicker, commands: (() -> Void)?, onClose: @escaping () -> Void) -> AttachCard {
+        let card = AttachCard(window: window, anchor: anchor, composer: composer, keyboard: keyboard, picker: picker, commands: commands, onClose: onClose)
         window.addSubview(card)
-        if keysUp, let keys = KeyboardWindow.over(window) { card.host(in: keys, appWindow: window) }
+        if let keyboard, keyboard.height >= 200, let keys = KeyboardWindow.over(window) { card.host(in: keys, appWindow: window) }
         card.open()
         return card
     }
 
-    private init(window: UIWindow, input: UITextView, anchor: UIView, composer: UIView, keyboard: CGRect, picker: AttachmentPicker, commands: (() -> Void)?, onClose: @escaping () -> Void) {
+    private init(window: UIWindow, anchor: UIView, composer: UIView, keyboard: CGRect?, picker: AttachmentPicker, commands: (() -> Void)?, onClose: @escaping () -> Void) {
         self.anchor = anchor
         self.composer = composer
-        self.input = input
         self.picker = picker
         self.keyboard = keyboard
         self.onClose = onClose
@@ -88,12 +85,10 @@ final class AttachCard: UIView {
 
         menu.axis = .vertical
         menu.isLayoutMarginsRelativeArrangement = true
-        menu.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 14, leading: 12, bottom: 14, trailing: 12)
+        menu.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)
         menu.alpha = 0
         if picker.canTakePhoto {
-            menu.addArrangedSubview(row("camera", "Camera", symbol: "camera") { [weak self] in
-                self?.close { $0.presentCamera() }
-            })
+            menu.addArrangedSubview(row("camera", "Camera", symbol: "camera") { [weak self] in self?.showCamera() })
         }
         menu.addArrangedSubview(row("photos", "Photos", symbol: "photo.on.rectangle") { [weak self] in self?.showPhotos() })
         menu.addArrangedSubview(row("files", "Files", symbol: "paperclip") { [weak self] in
@@ -110,6 +105,10 @@ final class AttachCard: UIView {
             })
         }
         card.contentView.addSubview(menu)
+
+        veil.isUserInteractionEnabled = false
+        veil.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        card.contentView.addSubview(veil)
     }
 
     /// Both windows are full-screen at the origin, so the card keeps app-window
@@ -147,7 +146,7 @@ final class AttachCard: UIView {
     }
 
     override func accessibilityPerformEscape() -> Bool {
-        if inGrid { morph(toGrid: false) } else { close() }
+        if panel != nil { show(nil) } else { close() }
         return true
     }
 
@@ -156,73 +155,149 @@ final class AttachCard: UIView {
     private var anchorRect: CGRect {
         let size = CGSize(width: 34, height: 34)
         guard let anchor, anchor.window != nil else {
-            return CGRect(origin: CGPoint(x: 13, y: keyboard.minY - 50), size: size)
+            return CGRect(origin: CGPoint(x: 13, y: (keyboard?.minY ?? bounds.height - 60) - 50), size: size)
         }
         let c = anchor.convert(CGPoint(x: anchor.bounds.midX, y: anchor.bounds.midY), to: nil)
         return CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height)
     }
 
+    private var left: CGFloat { (composer.map { $0.convert($0.bounds, to: nil).minX } ?? 10) + 2 }
+    private var ceiling: CGFloat { safeAreaInsets.top + 8 }
+
+    private var floorY: CGFloat {
+        if overlay != nil { return bounds.height - 12 }
+        if let keyboard { return keyboard.minY - 6 }
+        return bounds.height - max(12, safeAreaInsets.bottom)
+    }
+
     private var menuRect: CGRect {
-        let left = (composer.map { $0.convert($0.bounds, to: nil).minX } ?? 10) + 3
         let w = min(280, bounds.width - left - 8)
-        let h = CGFloat(menu.arrangedSubviews.count) * MenuRow.height + 28
-        let bottom = overlay == nil ? keyboard.minY : keyboard.minY + 132
-        return CGRect(x: left, y: bottom - h, width: w, height: h)
+        let h = CGFloat(menu.arrangedSubviews.count) * MenuRow.height + 24
+        let top = overlay != nil ? (keyboard?.minY ?? floorY) - 178 : floorY - h
+        return CGRect(x: left, y: max(ceiling, top), width: w, height: h)
     }
 
-    private var gridRect: CGRect {
-        CGRect(x: 2, y: keyboard.minY + 6, width: bounds.width - 4, height: keyboard.height - 46)
+    private var panelRect: CGRect {
+        let w = min(bounds.width - 2 * left, 420)
+        let h = (w * 4 / 3).rounded(.down)
+        let top = max(ceiling, overlay != nil ? menuRect.minY : floorY - h)
+        return CGRect(x: left, y: top, width: w, height: min(h, floorY - top))
     }
 
-    /// Without the keyboard's window, the grid's card is drawn twice with the
-    /// same frame: this view shows the part above the keyboard top, the grid
-    /// host's twin the part below.
-    private func place(_ rect: CGRect, radius: CGFloat?) {
-        let corners: UICornerConfiguration = radius.map { .uniformCorners(radius: .fixed($0)) } ?? .capsule()
-        card.frame = rect
-        card.cornerConfiguration = corners
-        gridHost?.card.frame = rect.offsetBy(dx: 0, dy: -keyboard.minY)
-        gridHost?.card.cornerConfiguration = corners
+    private func place(_ rect: CGRect, radius: CGFloat) {
+        card.bounds.size = rect.size
+        card.center = CGPoint(x: rect.midX, y: rect.midY)
+        card.cornerConfiguration = .uniformCorners(radius: .fixed(radius))
+    }
+
+    private var tucked: CGAffineTransform {
+        let a = anchorRect
+        return CGAffineTransform(translationX: a.midX - card.center.x, y: a.midY - card.center.y)
+            .scaledBy(x: a.width / max(1, card.bounds.width), y: a.height / max(1, card.bounds.height))
+    }
+
+    private static func pin(_ view: UIView, size: CGSize) {
+        view.transform = .identity
+        view.layer.anchorPoint = .zero
+        view.bounds = CGRect(origin: .zero, size: size)
+        view.center = .zero
     }
 
     // MARK: Transitions
 
+    private static func spring(_ duration: TimeInterval, _ change: @escaping () -> Void, completion: (() -> Void)? = nil) {
+        UIView.animate(springDuration: duration, bounce: 0, initialSpringVelocity: 0, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: change) { _ in completion?() }
+    }
+
+    private static func fade(_ duration: TimeInterval, delay: TimeInterval = 0, _ change: @escaping () -> Void, completion: (() -> Void)? = nil) {
+        UIView.animate(withDuration: duration, delay: delay, options: [.allowUserInteraction, .beginFromCurrentState], animations: change) { _ in completion?() }
+    }
+
     private func open() {
         let target = menuRect
-        menu.frame = CGRect(origin: .zero, size: target.size)
+        Self.pin(menu, size: target.size)
+        place(target, radius: Self.menuRadius)
         if reduceMotion {
-            place(target, radius: Self.menuRadius)
-            UIView.animate(withDuration: 0.12) {
+            Self.fade(0.12) {
                 self.card.effect = Glass.effect()
                 self.menu.alpha = 1
             }
         } else {
-            place(anchorRect, radius: nil)
-            Self.grow(0.34) {
-                self.place(target, radius: Self.menuRadius)
+            card.transform = tucked
+            Self.spring(0.21) {
+                self.card.transform = .identity
                 self.card.effect = Glass.effect()
             }
-            UIView.animate(withDuration: 0.2, delay: 0.08, options: [.allowUserInteraction, .beginFromCurrentState]) { self.menu.alpha = 1 }
+            Self.fade(0.1, delay: 0.02) { self.menu.alpha = 1 }
         }
         UIAccessibility.post(notification: .screenChanged, argument: menu.arrangedSubviews.first)
     }
 
-    private static func grow(_ duration: TimeInterval, _ change: @escaping () -> Void) {
-        let animator = UIViewPropertyAnimator(duration: duration, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1), animations: change)
-        animator.isUserInteractionEnabled = true
+    private func show(_ next: UIView?) {
+        guard !closing else { return }
+        let from = shown
+        let to = next ?? menu
+        guard from !== to else { return }
+        let target = next == nil ? menuRect : panelRect
+        panel = next
+        if let next {
+            Self.pin(next, size: target.size)
+            card.contentView.insertSubview(next, belowSubview: veil)
+        }
+        from.isUserInteractionEnabled = false
+        to.isUserInteractionEnabled = true
+        let radius = next == nil ? Self.menuRadius : Self.panelRadius
+        let drop = { [weak self] in
+            guard let self, from !== self.menu, from !== self.panel else { return }
+            from.removeFromSuperview()
+        }
+        if reduceMotion {
+            place(target, radius: radius)
+            Self.fade(0.15, {
+                from.alpha = 0
+                to.alpha = 1
+            }, completion: drop)
+        } else {
+            let grow = target.width / max(1, card.bounds.width)
+            to.alpha = 0
+            to.transform = CGAffineTransform(scaleX: 1 / grow, y: 1 / grow)
+            Self.spring(0.22) {
+                self.place(target, radius: radius)
+                from.transform = CGAffineTransform(scaleX: grow, y: grow)
+                to.transform = .identity
+            }
+            Self.fade(0.1, { from.alpha = 0 }, completion: drop)
+            Self.fade(0.14, delay: 0.04) { to.alpha = 1 }
+            blurThrough()
+        }
+        UIAccessibility.post(notification: .screenChanged, argument: to)
+    }
+
+    private func blurThrough() {
+        blur?.stopAnimation(true)
+        veil.effect = nil
+        let animator = UIViewPropertyAnimator(duration: 0.3, curve: .linear) { self.veil.effect = UIBlurEffect(style: .systemUltraThinMaterial) }
+        animator.addCompletion { [weak self] _ in self?.veil.effect = nil }
         animator.startAnimation()
+        blur = animator
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak animator] in
+            guard let animator, animator.state == .active else { return }
+            animator.pauseAnimation()
+            animator.isReversed = true
+            animator.startAnimation()
+        }
     }
 
     private func showPhotos() {
         switch PHPhotoLibrary.authorizationStatus(for: .readWrite) {
         case .authorized, .limited:
-            morph(toGrid: true)
+            showGrid()
         case .notDetermined:
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] status in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, !self.closing else { return }
                     if status == .authorized || status == .limited {
-                        self.morph(toGrid: true)
+                        self.showGrid()
                     } else {
                         self.close { $0.presentPhotos() }
                     }
@@ -233,12 +308,9 @@ final class AttachCard: UIView {
         }
     }
 
-    private func makeGrid() -> RecentPhotosGrid {
-        let grid = RecentPhotosGrid(limit: picker.gridLimit, showsCamera: picker.canTakePhoto, attached: picker.attached)
-        grid.alpha = 0
-        grid.frame = CGRect(origin: .zero, size: gridRect.size)
-        grid.onBack = { [weak self] in self?.morph(toGrid: false) }
-        grid.onCamera = { [weak self] in self?.close { $0.presentCamera() } }
+    private func showGrid() {
+        let grid = RecentPhotosGrid(limit: picker.gridLimit, attached: picker.attached)
+        grid.onBack = { [weak self] in self?.show(nil) }
         grid.onAllPhotos = { [weak self] in self?.close { $0.presentPhotos() } }
         grid.onAdd = { [weak self] ids in
             guard let self else { return }
@@ -246,62 +318,37 @@ final class AttachCard: UIView {
             self.close()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { picker.attach(ids) }
         }
-        self.grid = grid
-        return grid
+        show(grid)
     }
 
-    private func morph(toGrid: Bool) {
-        guard !closing, toGrid != inGrid else { return }
-        inGrid = toGrid
-        guard toGrid else { return runMorph(toGrid: false) }
-        let grid = makeGrid()
-        if overlay != nil {
-            card.contentView.addSubview(grid)
-            return runMorph(toGrid: true)
+    private func showCamera() {
+        guard traitCollection.userInterfaceIdiom == .phone else { return close { $0.presentCamera() } }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            showFinder()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.closing else { return }
+                    if granted { self.showFinder() } else { self.close { $0.presentCamera() } }
+                }
+            }
+        default:
+            close { $0.presentCamera() }
         }
-        let host = GridHost(grid: grid, keyboard: keyboard)
-        host.card.frame = card.frame.offsetBy(dx: 0, dy: -keyboard.minY)
-        host.onBackground = { [weak self] in self?.close() }
-        host.onEscape = { [weak self] in self?.morph(toGrid: false) }
-        host.onMounted = { [weak self] in self?.runMorph(toGrid: true) }
-        gridHost = host
-        input?.inputView = host
-        input?.reloadInputViews()
     }
 
-    private func runMorph(toGrid: Bool) {
-        guard let grid, !closing else { return }
-        let target = toGrid ? gridRect : menuRect
-        let radius = toGrid ? Self.gridRadius : Self.menuRadius
-        let shown: UIView = toGrid ? grid : menu
-        let hidden: UIView = toGrid ? menu : grid
-        let done = { [weak self] in
-            guard let self, !toGrid, !self.inGrid, !self.closing else { return }
-            self.dropGrid()
+    private func showFinder() {
+        let camera = CameraPanel(canScan: picker.canScan)
+        camera.onBack = { [weak self] in self?.show(nil) }
+        camera.onScan = { [weak self] in self?.close { $0.presentScanner() } }
+        camera.onPhoto = { [weak self] image in
+            guard let self else { return }
+            let picker = self.picker
+            self.close()
+            picker.take(image)
         }
-        if reduceMotion {
-            place(target, radius: radius)
-            UIView.animate(withDuration: 0.12) {
-                hidden.alpha = 0
-                shown.alpha = 1
-            } completion: { _ in done() }
-        } else {
-            Self.grow(0.36) { self.place(target, radius: radius) }
-            UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState]) { hidden.alpha = 0 } completion: { _ in done() }
-            UIView.animate(withDuration: 0.26, delay: 0.12, options: [.beginFromCurrentState, .allowUserInteraction]) { shown.alpha = 1 }
-        }
-        UIAccessibility.post(notification: .screenChanged, argument: shown)
-    }
-
-    private func dropGrid() {
-        grid?.removeFromSuperview()
-        grid = nil
-        guard let host = gridHost else { return }
-        gridHost = nil
-        if input?.inputView === host {
-            input?.inputView = nil
-            input?.reloadInputViews()
-        }
+        show(camera)
     }
 
     func close(then: ((AttachmentPicker) -> Void)? = nil) {
@@ -309,31 +356,28 @@ final class AttachCard: UIView {
         closing = true
         isUserInteractionEnabled = false
         card.isUserInteractionEnabled = false
-        gridHost?.isUserInteractionEnabled = false
+        (panel as? CameraPanel)?.stop()
         onClose()
         let finish = { [self] in
-            dropGrid()
             overlay?.ending = true
             overlay?.removeFromSuperview()
             observers.forEach(NotificationCenter.default.removeObserver)
             removeFromSuperview()
             then?(picker)
         }
-        let contents = [menu, grid].compactMap { $0 }
+        let content = shown
         if reduceMotion {
-            UIView.animate(withDuration: 0.12) {
-                self.alpha = 0
-                self.card.alpha = 0
-                self.gridHost?.card.alpha = 0
-            } completion: { _ in finish() }
+            Self.fade(0.12, {
+                self.card.effect = nil
+                content.alpha = 0
+            }, completion: finish)
             return
         }
-        UIView.animate(withDuration: 0.14, delay: 0, options: [.beginFromCurrentState]) { contents.forEach { $0.alpha = 0 } } completion: { _ in self.dropGrid() }
-        UIView.animate(withDuration: 0.4, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState]) {
-            self.place(self.anchorRect, radius: nil)
+        Self.spring(0.24, {
+            self.card.transform = self.tucked
             self.card.effect = nil
-            self.gridHost?.card.effect = nil
-        } completion: { _ in finish() }
+        }, completion: finish)
+        Self.fade(0.1, delay: 0.1) { content.alpha = 0 }
     }
 }
 
@@ -358,43 +402,6 @@ private final class KeysOverlay: UIView {
     override func accessibilityPerformEscape() -> Bool {
         onEscape()
         return true
-    }
-}
-
-/// The grid's half of the card, mounted as the text view's input view when
-/// the keyboard's window can't be reached.
-private final class GridHost: UIInputView {
-    let card = Glass.surface(radius: 34)
-    var onMounted: (() -> Void)?
-    var onBackground: (() -> Void)?
-    var onEscape: (() -> Void)?
-
-    init(grid: RecentPhotosGrid, keyboard: CGRect) {
-        super.init(frame: CGRect(origin: .zero, size: keyboard.size), inputViewStyle: .keyboard)
-        allowsSelfSizing = false
-        let background = UIControl(frame: bounds)
-        background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        background.addAction(UIAction { [weak self] _ in self?.onBackground?() }, for: .touchUpInside)
-        addSubview(background)
-        card.clipsToBounds = true
-        card.effect = Glass.effect()
-        addSubview(card)
-        card.contentView.addSubview(grid)
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func accessibilityPerformEscape() -> Bool {
-        onEscape?()
-        return true
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        guard window != nil, bounds.width > 0, let mounted = onMounted else { return }
-        onMounted = nil
-        // Mounting lays out without animation; start the spring a turn later.
-        DispatchQueue.main.async(execute: mounted)
     }
 }
 
