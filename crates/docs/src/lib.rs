@@ -41,6 +41,10 @@ pub const BODIES: &[(&str, &str)] = &[
     ),
     ("appearance", include_str!("../articles/appearance.md")),
     (
+        "custom-interface",
+        include_str!("../articles/custom-interface.md"),
+    ),
+    (
         "home-widgets",
         include_str!("../articles/home-widgets.md"),
     ),

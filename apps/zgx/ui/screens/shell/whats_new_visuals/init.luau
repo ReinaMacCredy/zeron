@@ -49,6 +49,7 @@ local VISUALS: { [string]: Visual } = {
 	["device-child"] = require("@app/screens/shell/whats_new_visuals/device_child"),
 	["device-page"] = require("@app/screens/shell/whats_new_visuals/device_page"),
 	["bot-move"] = require("@app/screens/shell/whats_new_visuals/bot_move"),
+	["custom-interface"] = require("@app/screens/shell/whats_new_visuals/custom_interface"),
 }
 
 function M.has(id: string?): boolean
