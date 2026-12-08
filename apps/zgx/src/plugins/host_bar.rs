@@ -34,6 +34,7 @@ pub struct Notice {
 }
 
 const USE_DEFAULT: Action = Action { label: "Use default interface", command: super::USE_ZERON_TEMPLATE };
+const USE_BUILT_IN: Action = Action { label: "Use built-in interface", command: super::USE_BUILT_IN_INTERFACE };
 
 impl Notice {
     pub fn switched(name: &str, to_default: bool, by_chat: bool, in_preview: bool) -> Self {
@@ -68,6 +69,16 @@ impl Notice {
             _ => ("Signing keys".to_owned(), words.to_owned()),
         };
         Notice { title, body, tone: Tone::Warning, action: None, stays: true }
+    }
+
+    pub fn custom_failed(error: &str) -> Self {
+        Notice {
+            title: "Your interface hit an error".into(),
+            body: format!("{error}. Fix it and save, or go back to Zeron's own."),
+            tone: Tone::Warning,
+            action: Some(USE_BUILT_IN),
+            stays: true,
+        }
     }
 
     pub fn safe_at_launch(reason: preview::SafeReason) -> Self {

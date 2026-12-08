@@ -28,6 +28,7 @@ pub mod host_bar;
 pub mod locales;
 pub mod network;
 pub mod plugin_menus;
+pub mod interface;
 
 use std::{
     cell::{Cell, RefCell},
@@ -519,7 +520,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             loop {
                 {
                     let Some(b) = weak.upgrade() else { return };
-                    let (files, dirs) = b.templates_dir().map(|d| live::watched(&d, &crate::ui_dir())).unwrap_or_default();
+                    let (files, dirs) = b.templates_dir().map(|d| live::watched(&d, &interface::ui())).unwrap_or_default();
                     events.watch(files, dirs);
                     b.look();
                 }
@@ -650,9 +651,12 @@ pub fn prepare_live() -> PathBuf {
     }
     // Before the active id is read: one in use that went mid-launch would run as a preview.
     official::retire(&root);
-    let ui = crate::ui_dir();
+    let bundled = crate::ui_dir();
+    let custom = interface::running();
+    interface::tell(custom.clone());
+    let ui = custom.clone().unwrap_or_else(|| bundled.clone());
     let id = live::active(&root);
-    preview::launch_started(id != live::BUILTIN);
+    preview::launch_started(id != live::BUILTIN || custom.is_some());
     preview::set_template_running(id != live::BUILTIN);
     let gate = |judged: Option<&live::Judged>| {
         let trusted = id == live::BUILTIN || judged.is_some_and(|j| j.id == id && (j.official || preview::kept(&j.id, &j.digest)));
@@ -661,7 +665,7 @@ pub fn prepare_live() -> PathBuf {
     let stamp = live::LaunchStamp::now(&ui, &root, &id);
     let record = preview::judged_record();
     let recorded = record.as_ref().and_then(|at| live::Judged::read(at, &root)).filter(|j| j.id == id);
-    if stamp.still_laid(&ui, &root) && (id == live::BUILTIN || recorded.is_some()) {
+    if stamp.still_laid(&bundled, &root) && (id == live::BUILTIN || recorded.is_some()) {
         gate(recorded.as_ref());
         LIVE_JUDGED.with(|j| *j.borrow_mut() = recorded);
         let (_, overlay) = live::plan(&root, &id, &Default::default(), false);
@@ -670,7 +674,7 @@ pub fn prepare_live() -> PathBuf {
         LIVE_LAID.with(|l| *l.borrow_mut() = laid);
         return root.join(live::LIVE).join("app.luau");
     }
-    if let Err(error) = live::sync_zeron(&ui, &root) {
+    if let Err(error) = live::sync_zeron(&ui, &bundled, &root) {
         eprintln!("zeron-zgx: Zeron's own interface wasn't copied ({error}); running it from ui/");
         return fallback;
     }
@@ -727,6 +731,9 @@ pub fn prepare_live() -> PathBuf {
 
 pub const USE_ZERON_TEMPLATE: &str = "zeron.use-zeron-template";
 pub const KEEP_TEMPLATE: &str = "zeron.keep-template";
+pub const USE_CUSTOM_INTERFACE: &str = "zeron.use-custom-interface";
+pub const USE_BUILT_IN_INTERFACE: &str = "zeron.use-built-in-interface";
+pub const CUSTOM_INTERFACE_AT: &str = "zeron.custom-interface-at";
 
 pub fn host_command(id: &str) {
     #[cfg(test)]
@@ -737,6 +744,8 @@ pub fn host_command(id: &str) {
     #[allow(unreachable_code)]
     match id {
         USE_ZERON_TEMPLATE => use_zeron_template(),
+        USE_CUSTOM_INTERFACE => choose_interface(),
+        USE_BUILT_IN_INTERFACE => use_built_in_interface(),
         KEEP_TEMPLATE => {
             if let (Some(p), Some(b)) = (preview::current(), BRIDGE.with(|b| b.borrow().upgrade())) {
                 template_consent::keep(&b, &p.id);
@@ -977,11 +986,61 @@ pub fn use_zeron_template() {
     {
         eprintln!("zeron-zgx: Zeron's template wasn't chosen: {error}");
     }
+    if let Err(error) = interface::choose(None) {
+        eprintln!("zeron-zgx: the custom interface wasn't put away: {error}");
+    }
     if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
         b.chose.set(true);
         b.look();
         b.rewatch();
     }
+}
+
+fn use_built_in_interface() {
+    if let Err(error) = interface::choose(None) {
+        eprintln!("zeron-zgx: the custom interface wasn't put away: {error}");
+        return;
+    }
+    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
+        b.look();
+        b.rewatch();
+    }
+}
+
+fn choose_interface() {
+    use zgx_desktop::{FileDialogOptions, PromptButtons, PromptLevel, PromptOptions, PromptResponse};
+    let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) else { return };
+    let (dialogs, me) = (b.dialogs.clone(), Rc::downgrade(&b));
+    b.tasks.spawn(async move {
+        let Ok(Some(folder)) = dialogs.open_folder(FileDialogOptions::new("Choose an Interface Folder")).await else { return };
+        let Some(ui) = interface::find(&folder) else {
+            let why = format!("Zeron runs a folder with app.luau in it, such as a checkout of Zeron or its apps/zgx/ui folder. {} has none.", folder.display());
+            let _ = dialogs.prompt(PromptOptions::new("That folder has no interface", why).level(PromptLevel::Warning)).await;
+            return;
+        };
+        let back = if cfg!(target_os = "macos") {
+            "choose View > Use Built-in Interface, press ⌘⌥⇧Home, or hold ⌥ as Zeron opens"
+        } else {
+            "press Ctrl+Alt+Shift+Home, or hold Alt as Zeron opens"
+        };
+        let warning = format!(
+            "Zeron will run the interface in {} in place of its own, and every change saved to it from now on.\n\nIt can do anything Zeron's own interface can: read your chats and files, and run agents and commands with your permissions. Only use code you trust.\n\nTo switch back, {back}.",
+            ui.display()
+        );
+        let asked = PromptOptions::new("Run this interface?", warning).level(PromptLevel::Warning).buttons(PromptButtons::OkCancel);
+        if !matches!(dialogs.prompt(asked).await, Ok(PromptResponse::Ok)) {
+            return;
+        }
+        if let Err(error) = interface::choose(Some(&ui)) {
+            eprintln!("zeron-zgx: the custom interface wasn't kept: {error}");
+            return;
+        }
+        preview::leave_safe();
+        if let Some(b) = me.upgrade() {
+            b.look();
+            b.rewatch();
+        }
+    });
 }
 
 fn filter_by(want: &[Plugin], items: &[Item]) -> Value {
@@ -1300,6 +1359,9 @@ impl Bridge {
         let Some(root) = self.templates_dir() else { return };
         let overlay = self.overlay.borrow().clone();
         if overlay.template == live::BUILTIN {
+            if interface::running().is_some() {
+                host_bar::notice(host_bar::Notice::custom_failed(&recovery::first_line(error)));
+            }
             return;
         }
         match live::blame(error, &root, &overlay) {
@@ -1374,11 +1436,14 @@ impl Bridge {
         };
         let me = Rc::downgrade(&self.me());
         let last = self.laid.borrow().ui_stamp.clone();
+        let custom = interface::running();
+        interface::tell(custom.clone());
         self.tasks.spawn(async move {
-            let ui = crate::ui_dir();
+            let bundled = crate::ui_dir();
+            let ui = custom.unwrap_or_else(|| bundled.clone());
             let survey = {
                 let root = root.clone();
-                off_thread(move || live::survey(&ui, &root, (!last.is_empty()).then_some(last.as_str()))).await
+                off_thread(move || live::survey(&ui, &bundled, &root, (!last.is_empty()).then_some(last.as_str()))).await
             };
             let Some(b) = me.upgrade() else { return };
             if let Some(survey) = survey {
@@ -3384,7 +3449,7 @@ mod network_tests;
 mod menu_tests {
     #[test]
     fn the_host_s_menu_always_has_a_way_back_to_zeron_s_template() {
-        let menus = format!("{:?}", crate::menu_bar::Bar::of(&[], &[], &[], None).menus);
+        let menus = format!("{:?}", crate::menu_bar::Bar::of(&[], &[], &[], None, None).menus);
         assert!(menus.contains("View"), "{menus}");
         assert!(menus.contains("Use Zeron v3"), "{menus}");
         assert!(menus.contains(super::USE_ZERON_TEMPLATE), "{menus}");
@@ -3402,7 +3467,7 @@ mod menu_tests {
             command("zeron.anything", "Mine", "File"),
             command("new-chat", "New Chat", "File"),
         ];
-        let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None).menus;
+        let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None, None).menus;
         let shown = format!("{bar:?}");
         assert!(zgx_desktop::app_menu_bar(bar, |_| {}).is_ok(), "the platform takes the bar: {shown}");
         assert_eq!(shown.matches(super::USE_ZERON_TEMPLATE).count(), 1, "{shown}");

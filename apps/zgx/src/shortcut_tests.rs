@@ -623,7 +623,7 @@ fn a_rebound_shortcut_takes_effect_at_once() {
 fn about_check_for_updates_and_settings_lead_the_application_menu() {
     let w = mount();
     let commands = w.app.host.commands().get();
-    let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None);
+    let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None, None);
     assert_eq!(super::menu_bar_tests::refusal(&bar.menus), None);
     let menu = |label: &str| bar.menus.iter().find(|m| m.label == label).cloned();
     let application = menu(zgx_desktop::APPLICATION_MENU).expect("no application menu");
