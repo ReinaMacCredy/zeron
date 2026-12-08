@@ -9,7 +9,7 @@ final class LiveStackTests: XCTestCase {
 
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 15))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("hello from the phone")
@@ -43,13 +43,17 @@ final class LiveStackTests: XCTestCase {
         try macSettings(artA, ["enabled": true, "placement": "full", "opacity": 0.7, "blur": 0, "scrim": true])
 
         let app = XCUIApplication()
-        app.launchArguments = ["-signedout", "-dev", "alice", "org1", "-edge", edge, "-harness", "mock", "-wallpaper", phoneArt, "-route", "more"]
+        app.launchArguments = ["-signedout", "-dev", "alice", "org1", "-edge", edge, "-harness", "mock", "-wallpaper", phoneArt]
         app.launch()
         for _ in 0..<6 {
             guard let step = ["Skip for now", "Continue", "Not now", "I'll do this later"].map({ app.buttons[$0] }).first(where: { $0.waitForExistence(timeout: 2) }) else { break }
             step.tap()
         }
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.otherElements["shell-bar"].buttons["More"].waitForExistence(timeout: 15))
+        app.otherElements["shell-bar"].buttons["More"].tap()
+        app.buttons["more-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        app.cells["settings-appearance"].tap()
         let sync = app.switches["toggle-wallpaper:sync"]
         for _ in 0..<6 where !sync.isHittable { app.swipeUp() }
         if sync.value as? String == "1" { sync.tap() }
@@ -68,7 +72,9 @@ final class LiveStackTests: XCTestCase {
         XCTAssertFalse(app.sliders["slider-wallpaper:opacity"].isEnabled, "the Mac's settings are read-only here")
         shot(app, "sync-on")
 
-        app.buttons["new-session"].tap()
+        app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
+        app.buttons["settings-close"].tap()
+        app.buttons["new-session"].coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("wallpaper check")

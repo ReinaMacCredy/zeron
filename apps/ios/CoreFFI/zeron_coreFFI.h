@@ -2677,6 +2677,11 @@ int8_t uniffi_zeron_mobile_fn_func_pastes_as_file(RustBuffer pasted, RustBuffer 
 RustBuffer uniffi_zeron_mobile_fn_func_pick_context(RustBuffer model, RustBuffer config, uint32_t position, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PICK_CONTEXT_LIMIT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PICK_CONTEXT_LIMIT
+RustBuffer uniffi_zeron_mobile_fn_func_pick_context_limit(RustBuffer model, RustBuffer config, uint32_t limit, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PREDICTION_PLACEHOLDER
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PREDICTION_PLACEHOLDER
 RustBuffer uniffi_zeron_mobile_fn_func_prediction_placeholder(RustBuffer prediction, RustBuffer text, RustCallStatus *_Nonnull out_status
@@ -3363,6 +3368,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_pastes_as_file(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PICK_CONTEXT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PICK_CONTEXT
 uint16_t uniffi_zeron_mobile_checksum_func_pick_context(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PICK_CONTEXT_LIMIT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PICK_CONTEXT_LIMIT
+uint16_t uniffi_zeron_mobile_checksum_func_pick_context_limit(void
     
 );
 #endif

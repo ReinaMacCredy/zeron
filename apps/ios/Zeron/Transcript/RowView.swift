@@ -209,6 +209,7 @@ final class RowView: UIView {
             v.removeFromSuperview()
         }
         widgetViews.removeAll(keepingCapacity: true)
+        var reveal: (mask: CALayer, ends: CFTimeInterval)?
         for w in d.widgets {
             let rect = CGRect(x: CGFloat(w.x), y: CGFloat(w.y), width: CGFloat(w.w), height: CGFloat(w.h))
             let host: UIView = w.scroller.flatMap { Int($0) < scrollers.count ? scrollers[Int($0)] : nil } ?? self
@@ -279,7 +280,9 @@ final class RowView: UIView {
                 view = ToolChevronView(key: d.key, expanded: expanded)
             case let .toolRail(trunkX, bend, branchEnd, rowMid, tops, heights):
                 let live = d.widgets.contains { if case .shimmer = $0.kind { return true } else { return false } }
-                view = ToolRailView(key: d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: CGFloat(d.width) - rect.minX, live: live)
+                let rail = ToolRailView(key: d.key, trunkX: trunkX, bend: bend, branchEnd: branchEnd, rowMid: rowMid, tops: tops, heights: heights, rowWidth: CGFloat(d.width) - rect.minX, live: live)
+                reveal = rail.revealMask(origin: rect.origin, bounds: CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height)))
+                view = rail
             case let .toolToggle(detail, open):
                 let b = ToolToggleControl()
                 b.accessibilityTraits = .button
@@ -356,6 +359,12 @@ final class RowView: UIView {
             view.frame = rect
             host.addSubview(view)
             widgetViews.append(view)
+        }
+        layer.mask = reveal?.mask
+        if let reveal {
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, reveal.ends - CACurrentMediaTime()) + 0.05) { [weak self] in
+                if self?.layer.mask === reveal.mask { self?.layer.mask = nil }
+            }
         }
     }
 
@@ -591,9 +600,9 @@ final class WorkingIndicatorView: UIView {
         let secs = since.map { max(0, Int(Date().timeIntervalSince($0))) } ?? 0
         let text = NSMutableAttributedString(string: divider ? word : "\(word)…", attributes: [.font: label.font as Any, .foregroundColor: Palette.secondary])
         if divider, since != nil {
-            text.append(NSAttributedString(string: " · \(StatusPill.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
+            text.append(NSAttributedString(string: " · \(NoticeLine.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
         } else if secs > 0 {
-            text.append(NSAttributedString(string: "  \(StatusPill.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
+            text.append(NSAttributedString(string: "  \(NoticeLine.elapsed(secs))", attributes: [.font: label.font as Any, .foregroundColor: Palette.tertiary]))
         }
         if let rate {
             let small = Fonts.ui(.sans, UIFontMetrics(forTextStyle: .body).scaledValue(for: 11))

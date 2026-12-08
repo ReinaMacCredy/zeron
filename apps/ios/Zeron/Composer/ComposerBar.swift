@@ -11,6 +11,7 @@ struct StagedImage: Identifiable, Equatable {
     var assetId: String? = nil
 
     var isImage: Bool { mimeType.hasPrefix("image/") }
+    var isVideo: Bool { mimeType.hasPrefix("video/") }
 
     static func pastedText(_ text: String, name: String) -> StagedImage {
         StagedImage(id: UUID().uuidString, name: name, data: Data(text.utf8), thumbnail: UIImage(systemName: "doc.text") ?? UIImage(), mimeType: "text/plain")
@@ -23,12 +24,38 @@ enum DeliveryMode: String {
     case interrupt
 }
 
-struct ComposerChip: Equatable {
-    let id: String
-    let title: String
-    let symbol: String?
-    var tint: UIColor? = nil
-    var icon: UIImage? = nil
+struct ComposerControls: Equatable {
+    struct Context: Equatable {
+        var fraction: Double?
+        var label: String
+    }
+
+    struct Access: Equatable {
+        var title: String
+        var warning: Bool
+    }
+
+    var harness = "claude-code"
+    var model = ""
+    var effort: String?
+    var context: Context?
+    var access: Access?
+}
+
+extension ComposerControls.Context {
+    init(card: ContextCard) {
+        let labels = [card.shortLabel] + card.stops
+        self.init(fraction: nil, label: labels.indices.contains(Int(card.position)) ? labels[Int(card.position)] : card.shortLabel)
+    }
+
+    static func tone(_ fraction: Double, base: UIColor) -> UIColor {
+        fraction >= 0.9 ? Palette.danger : fraction >= 0.75 ? Palette.warning : base
+    }
+
+    static func size(_ tokens: UInt64) -> String {
+        guard tokens >= 1_000_000 else { return "\(Int((Double(tokens) / 1000).rounded()))K" }
+        return (Double(tokens) / 1_000_000).formatted(.number.precision(.fractionLength(0...1))) + "M"
+    }
 }
 
 final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -47,7 +74,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     var onSend: ((String, [StagedImage], DeliveryMode) -> SendResult)?
     var onStop: (() -> Void)?
-    var onChipTap: ((String, UIView) -> Void)?
+    var onModelTap: (() -> Void)?
+    var onContextTap: (() -> Void)?
     var onCommentRemove: ((String) -> Void)?
     var onCommentsClear: (() -> Void)?
     var onHeightChange: (() -> Void)?
@@ -77,9 +105,14 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
     }
     var prediction: String? { didSet { if prediction != oldValue { refreshPlaceholder() } } }
-    var chips: [ComposerChip] = [] { didSet { if chips != oldValue { rebuildChips() } } }
-    var chipMenus: [String: () -> UIMenu?] = [:] { didSet { applyChipMenus() } }
-    var chipsAlwaysVisible = false { didSet { updateMode(animated: false) } }
+    var controls = ComposerControls() { didSet { if controls != oldValue { syncControls() } } }
+    var accessMenu: (() -> UIMenu?)? {
+        didSet {
+            accessTag.menu = accessMenu?()
+            accessTag.showsMenuAsPrimaryAction = accessTag.menu != nil
+        }
+    }
+    var controlsAlwaysVisible = false { didSet { updateMode(animated: false) } }
     var images: [StagedImage] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var quotes: [String] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var comments: SessionChrome.Comments? { didSet { if comments != oldValue { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } } }
@@ -103,12 +136,16 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private let thumbs = UIStackView()
     private let thumbsScroll = UIScrollView()
     private var thumbCells: [String: ThumbCell] = [:]
+    private var stagingCells: [String: [StagingCell]] = [:]
+    private var swappingTiles = false
     private var quoteChip: UIButton?
     private var commentsChipView: UIButton?
     private var collapseDelay: TimeInterval = 0
     private let toolbar = UIView()
-    private let chipStrip = UIStackView()
-    private let chipScroll = FadingScrollView()
+    private let controlRow = UIStackView()
+    private let modelButton = UIButton(type: .system)
+    private let contextGauge = ContextGauge()
+    private let accessTag = UIButton(type: .system)
     private var textHeight: NSLayoutConstraint!
     private var thumbsHeight: NSLayoutConstraint!
     private var toolbarHeight: NSLayoutConstraint!
@@ -123,6 +160,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var mentionQuery: (range: NSRange, query: String)?
     private var mentionTask: Task<Void, Never>?
     private var attachCard: AttachCard?
+    private weak var shownCard: ComposerCard?
     private var keyboardFrame: CGRect?
 
     private let font = Fonts.ui(.sans, UIFontMetrics(forTextStyle: .body).scaledValue(for: 16.5))
@@ -219,14 +257,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         toolbar.clipsToBounds = true
         content.insertSubview(toolbar, at: 0)
-        chipScroll.showsHorizontalScrollIndicator = false
-        chipScroll.translatesAutoresizingMaskIntoConstraints = false
-        chipStrip.axis = .horizontal
-        chipStrip.spacing = 6
-        chipStrip.alignment = .center
-        chipStrip.translatesAutoresizingMaskIntoConstraints = false
-        chipScroll.addSubview(chipStrip)
-        toolbar.addSubview(chipScroll)
+        buildControls()
+        toolbar.addSubview(controlRow)
 
         actionButton.translatesAutoresizingMaskIntoConstraints = false
         actionButton.accessibilityIdentifier = "composer-send"
@@ -274,15 +306,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             actionButton.heightAnchor.constraint(equalToConstant: c),
             actionButton.widthAnchor.constraint(greaterThanOrEqualToConstant: c),
 
-            chipScroll.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 8),
-            chipScroll.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -8),
-            chipScroll.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
-            chipScroll.heightAnchor.constraint(equalToConstant: c),
-            chipStrip.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
-            chipStrip.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor),
-            chipStrip.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor),
-            chipStrip.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor),
-            chipStrip.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
+            controlRow.leadingAnchor.constraint(equalTo: attachButton.trailingAnchor, constant: 4),
+            controlRow.trailingAnchor.constraint(lessThanOrEqualTo: actionButton.leadingAnchor, constant: -6),
+            controlRow.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
+            controlRow.heightAnchor.constraint(equalToConstant: c),
         ])
         compactConstraints = [
             attachButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
@@ -301,7 +328,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             textView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
         ]
         NSLayoutConstraint.activate(compactConstraints)
-        chipScroll.alpha = 0
+        controlRow.alpha = 0
         suggestions.isHidden = true
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         suggestions.onPick = { [weak self] pick in self?.insertMention(pick) }
@@ -348,7 +375,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// The card is for composing: focused, holding photos, or pinned open
     /// (new-session canvas). An unfocused draft rests as the capsule.
     private var wantsCard: Bool {
-        chipsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !quotes.isEmpty || hasComments
+        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !stagingCells.isEmpty || !quotes.isEmpty || hasComments || shownCard != nil
     }
 
     private func updateMode(animated: Bool) {
@@ -364,7 +391,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
                 NSLayoutConstraint.activate(self.compactConstraints)
             }
             self.toolbarHeight.constant = card ? 50 : 0
-            self.chipScroll.alpha = card ? 1 : 0
+            self.controlRow.alpha = card ? 1 : 0
             self.textView.textContainerInset = card ? UIEdgeInsets(top: 14, left: 0, bottom: 6, right: 0) : UIEdgeInsets(top: 14, left: 0, bottom: 14, right: 0)
             self.glass.cornerConfiguration = .uniformCorners(radius: .fixed(card ? 26 : 25))
             self.recomputeTextHeight()
@@ -423,6 +450,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private func setSuggestionsVisible(_ visible: Bool) {
         guard suggestionsShown != visible else { return }
         suggestionsShown = visible
+        if !visible { suggestions.caption = nil }
         if visible && suggestions.isHidden {
             suggestions.alpha = 0
             suggestions.transform = CGAffineTransform(translationX: 0, y: 8)
@@ -523,62 +551,127 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         onFocusChange?(false)
     }
 
-    private func rebuildChips() {
-        chipStrip.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for chip in chips {
-            var config = UIButton.Configuration.filled()
-            config.title = chip.title
-            if let icon = chip.icon {
-                config.image = icon
-            } else if let symbol = chip.symbol {
-                config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold))
-            }
-            config.imagePadding = chip.id == "pr" ? 5 : 6
-            config.baseForegroundColor = chip.tint.map { $0.withAlphaComponent(0.85) } ?? Palette.text
-            config.baseBackgroundColor = chip.tint.map { $0.withAlphaComponent(0.1) } ?? Palette.controlFill
-            config.cornerStyle = .capsule
-            config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
-                var a = attrs
-                let mono = chip.id == "pr"
-                a.font = Fonts.ui(mono ? .monoMedium : .sansMedium, mono ? 12.5 : 13.5)
-                return a
-            }
-            let b = UIButton(configuration: config)
-            b.accessibilityIdentifier = "composer-chip-\(chip.id)"
-            b.setContentHuggingPriority(.required, for: .horizontal)
-            b.setContentCompressionResistancePriority(.required, for: .horizontal)
-            b.addAction(UIAction { [weak self, weak b] _ in
-                guard let self, let b else { return }
-                self.onChipTap?(chip.id, b)
-            }, for: .touchUpInside)
-            chipStrip.addArrangedSubview(b)
+    private func buildControls() {
+        controlRow.axis = .horizontal
+        controlRow.spacing = 4
+        controlRow.alignment = .center
+        controlRow.translatesAutoresizingMaskIntoConstraints = false
+
+        var model = UIButton.Configuration.plain()
+        model.imagePadding = 6
+        model.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 8)
+        model.titleLineBreakMode = .byTruncatingTail
+        model.baseForegroundColor = Palette.text
+        modelButton.configuration = model
+        modelButton.accessibilityIdentifier = "composer-model"
+        modelButton.accessibilityHint = "Model, effort and access"
+        modelButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        modelButton.addAction(UIAction { [weak self] _ in self?.onModelTap?() }, for: .touchUpInside)
+
+        contextGauge.accessibilityIdentifier = "composer-context"
+        contextGauge.addAction(UIAction { [weak self] _ in self?.onContextTap?() }, for: .touchUpInside)
+        contextGauge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        var access = UIButton.Configuration.filled()
+        access.cornerStyle = .capsule
+        access.imagePadding = 5
+        access.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
+        access.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var a = attrs
+            a.font = Fonts.ui(.sansSemibold, 12.5)
+            return a
         }
-        applyChipMenus()
+        accessTag.configuration = access
+        accessTag.accessibilityIdentifier = "composer-access"
+        accessTag.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        for v in [modelButton, contextGauge, accessTag] as [UIView] {
+            v.setContentHuggingPriority(.required, for: .horizontal)
+            controlRow.addArrangedSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            modelButton.heightAnchor.constraint(equalToConstant: Self.control),
+            contextGauge.heightAnchor.constraint(equalToConstant: 30),
+            accessTag.heightAnchor.constraint(equalToConstant: 28),
+        ])
+        syncControls()
+    }
+
+    private func syncControls() {
+        let c = controls
+        var title = AttributedString(c.model)
+        title.font = Fonts.ui(.sansSemibold, 13.5)
+        title.foregroundColor = Palette.text
+        if let effort = c.effort {
+            var tail = AttributedString(" " + effort)
+            tail.font = Fonts.ui(.sans, 13.5)
+            tail.foregroundColor = Palette.tertiary
+            title += tail
+        }
+        modelButton.configuration?.attributedTitle = title
+        modelButton.configuration?.image = BrandMarks.image(for: c.harness, side: 14)
+        modelButton.isHidden = c.model.isEmpty
+        modelButton.accessibilityLabel = [c.model, c.effort].compactMap { $0 }.joined(separator: ", ")
+
+        contextGauge.isHidden = c.context == nil
+        if let context = c.context { contextGauge.show(context) }
+
+        accessTag.isHidden = c.access == nil
+        if let access = c.access {
+            let ink = access.warning ? Palette.warning : Palette.accent
+            accessTag.configuration?.title = access.warning ? (access.title.hasSuffix("Plan") ? "Full · Plan" : "Full") : access.title
+            accessTag.configuration?.image = access.warning ? UIImage(systemName: "exclamationmark.triangle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)) : nil
+            accessTag.configuration?.baseForegroundColor = ink
+            accessTag.configuration?.baseBackgroundColor = access.warning ? Palette.warning.withAlphaComponent(0.13) : Palette.accentSoft
+            accessTag.accessibilityLabel = "Access: \(access.title)"
+        }
+    }
+
+    func openModelCard() {
+        guard isCard, !modelButton.isHidden else { return }
+        onModelTap?()
+    }
+
+    enum CardAnchor {
+        case model
+        case context
+    }
+
+    func showCard(_ card: ComposerCard, from anchor: CardAnchor) {
+        guard shownCard == nil else { return }
+        let refocus = textView.isFirstResponder
+        shownCard = card
+        if refocus { card.returnFocus = { [weak self] in self?.textView.becomeFirstResponder() } }
+        card.onClose = { [weak self] in
+            guard let self else { return }
+            self.shownCard = nil
+            self.updateMode(animated: true)
+            guard refocus else { return }
+            DispatchQueue.main.async {
+                guard !self.closed, self.window != nil, !self.textView.isFirstResponder,
+                      self.findViewController()?.presentedViewController == nil else { return }
+                self.textView.becomeFirstResponder()
+            }
+        }
+        card.present(from: anchor == .model ? modelButton : contextGauge, width: min(bounds.width + 8, 440))
     }
 
     func beginFileMention() {
+        beginQuery("@")
+    }
+
+    func beginCommands() {
+        suggestions.caption = "Type to search commands, skills and files"
+        beginQuery("/")
+    }
+
+    private func beginQuery(_ prefix: String) {
         let text = textView.text ?? ""
         let gap = text.isEmpty || text.hasSuffix(" ") || text.hasSuffix("\n") ? "" : " "
-        self.text = text + gap + "@"
+        self.text = text + gap + prefix
         textView.selectedRange = NSRange(location: (textView.text as NSString).length, length: 0)
         _ = textView.becomeFirstResponder()
         updateMentionQuery()
-    }
-
-    func openChip(_ id: String) {
-        guard let b = chipStrip.arrangedSubviews.first(where: { $0.accessibilityIdentifier == "composer-chip-\(id)" }) as? UIButton else { return }
-        if b.showsMenuAsPrimaryAction { b.performPrimaryAction() } else { onChipTap?(id, b) }
-    }
-
-    private func applyChipMenus() {
-        for case let b as UIButton in chipStrip.arrangedSubviews {
-            guard let id = b.accessibilityIdentifier?.replacingOccurrences(of: "composer-chip-", with: ""),
-                  let provider = chipMenus[id]
-            else { continue }
-            b.menu = provider()
-            b.showsMenuAsPrimaryAction = b.menu != nil
-        }
     }
 
     // MARK: Attachments
@@ -586,37 +679,73 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private func toggleAttachCard() {
         if let attachCard { return attachCard.close() }
         guard let host = findViewController() else { return }
-        let picker = AttachmentPicker(host: host, limit: 8 - images.count, attached: images.compactMap(\.assetId)) { [weak self] in self?.addImages($0) }
+        let batch = UUID().uuidString
+        let picker = AttachmentPicker(host: host, limit: 8 - images.count, attached: images.compactMap(\.assetId)) { [weak self] in
+            guard let self else { return }
+            self.swappingTiles = self.endStaging(batch)
+            self.addImages($0)
+            self.swappingTiles = false
+        }
+        picker.onStaging = { [weak self] in self?.beginStaging(batch, $0) }
         picker.onDrop = { [weak self] ids in
             for img in self?.images ?? [] where img.assetId.map(ids.contains) == true { self?.removeImage(id: img.id) }
         }
         let present = { [weak self] in
             guard let self, let window = self.window, self.attachCard == nil else { return }
-            let fallback = CGRect(x: 0, y: window.bounds.height - 336, width: window.bounds.width, height: 336)
-            let keys = self.keyboardFrame.flatMap { $0.height >= 200 ? $0 : nil }
-            var keyboard = keys ?? fallback
-            if let frame = self.keyboardFrame, frame.height < 200 { keyboard.origin.y = frame.minY - keyboard.height }
-            self.attachCard = AttachCard.present(in: window, input: self.textView, anchor: self.attachButton, composer: self, keyboard: keyboard, keysUp: keys != nil, picker: picker) { [weak self] in
+            let commands: (() -> Void)? = self.invocationCatalog == nil ? nil : { [weak self] in self?.beginCommands() }
+            self.attachCard = AttachCard.present(in: window, anchor: self.attachButton, composer: self, keyboard: self.keyboardFrame, picker: picker, commands: commands) { [weak self] in
                 self?.attachCard = nil
-                self?.rotateAttach(open: false)
             }
-            self.rotateAttach(open: true)
         }
         if textView.isFirstResponder { return present() }
+        let center = NotificationCenter.default
+        var waits: [NSObjectProtocol] = []
+        var rising = false
+        let go = {
+            guard !waits.isEmpty else { return }
+            waits.forEach(center.removeObserver)
+            waits = []
+            present()
+        }
+        waits = [
+            center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
+                rising = true
+                DispatchQueue.main.async {
+                    guard let window = self?.window, KeyboardWindow.over(window) != nil else { return }
+                    go()
+                }
+            },
+            center.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { _ in go() },
+        ]
         textView.becomeFirstResponder()
-        DispatchQueue.main.async(execute: present)
+        DispatchQueue.main.async { if !rising { go() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: go)
+    }
+
+    private func beginStaging(_ batch: String, _ previews: [UIImage?]) {
+        let room = max(0, 8 - images.count - stagingCells.values.reduce(0) { $0 + $1.count })
+        let cells = previews.prefix(room).map(StagingCell.init)
+        guard !cells.isEmpty else { return }
+        stagingCells[batch, default: []] += cells
+        cells.forEach(thumbs.addArrangedSubview)
+        syncThumbs()
+        refreshAction(animated: true)
+        updateMode(animated: true)
+    }
+
+    private func endStaging(_ batch: String) -> Bool {
+        guard let cells = stagingCells.removeValue(forKey: batch) else { return false }
+        cells.forEach { $0.removeFromSuperview() }
+        syncThumbs()
+        refreshAction(animated: true)
+        updateMode(animated: true)
+        return true
     }
 
     @objc private func keyboardWillChangeFrame(_ note: Notification) {
         guard attachCard == nil, let window, let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
         let local = window.convert(frame, from: window.screen.coordinateSpace)
         keyboardFrame = local.minY < window.bounds.height ? local : nil
-    }
-
-    private func rotateAttach(open: Bool) {
-        let apply = { self.attachButton.transform = open ? CGAffineTransform(rotationAngle: .pi / 4) : .identity }
-        guard !UIAccessibility.isReduceMotionEnabled else { return apply() }
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: apply)
     }
 
     func addImages(_ new: [StagedImage]) {
@@ -687,11 +816,11 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         let wasEmpty = thumbCells.isEmpty
         var added: [ThumbCell] = []
         for img in images where thumbCells[img.id] == nil {
-            let cell = ThumbCell(item: img, tile: img.isImage ? nil : pastedTextTile(img))
+            let cell = ThumbCell(item: img, tile: img.isImage || img.isVideo ? nil : pastedTextTile(img))
             cell.onRemove = { [weak self] in self?.removeImage(id: img.id) }
             cell.onOpen = { [weak self, weak cell] in
                 guard let self, let cell else { return }
-                if img.isImage { self.preview(img, from: cell) } else { self.previewPastedText(img) }
+                if img.isImage { self.preview(img, from: cell) } else if !img.isVideo { self.previewPastedText(img) }
             }
             thumbCells[img.id] = cell
             thumbs.addArrangedSubview(cell)
@@ -702,12 +831,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             thumbCells[img.id]?.accessibilityLabel = "Image \(i + 1) of \(pictures.count)"
         }
 
-        let height: CGFloat = !images.isEmpty ? 118 : quotes.isEmpty && !hasComments ? 0 : 46
-        thumbs.layoutMargins = images.isEmpty
+        let tiles = !images.isEmpty || !stagingCells.isEmpty
+        let height: CGFloat = tiles ? 118 : quotes.isEmpty && !hasComments ? 0 : 46
+        thumbs.layoutMargins = !tiles
             ? UIEdgeInsets(top: 12, left: 8, bottom: 0, right: 8)
             : UIEdgeInsets(top: 8, left: 8, bottom: 6, right: 8)
         let animated = window != nil && !UIAccessibility.isReduceMotionEnabled
-        if animated, !added.isEmpty {
+        if animated, !swappingTiles, !added.isEmpty {
             UIView.performWithoutAnimation {
                 for cell in added {
                     cell.alpha = 0
@@ -720,7 +850,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
                 UIView.animate(withDuration: 0.42, delay: delay, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) { cell.transform = .identity }
                 UIView.animate(withDuration: 0.16, delay: delay, options: [.allowUserInteraction, .beginFromCurrentState]) { cell.alpha = 1 }
             }
-        } else if !added.isEmpty, window != nil {
+        } else if !added.isEmpty, !swappingTiles, window != nil {
             added.forEach { $0.alpha = 0 }
             UIView.animate(withDuration: 0.12) { added.forEach { $0.alpha = 1 } }
         }
@@ -889,7 +1019,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     private func refreshAction(animated: Bool) {
         let action: Action = running ? (hasContent ? .queue : .stop) : (resumable && !hasContent ? .resume : .send)
-        let enabled = !closed && (action == .stop || action == .resume || hasContent)
+        let enabled = !closed && stagingCells.isEmpty && (action == .stop || action == .resume || hasContent)
         let steering = action == .queue && preferredDelivery == .steer && canSteer
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
@@ -1031,7 +1161,7 @@ private final class ThumbCell: UIView {
         x.cornerStyle = .capsule
         x.contentInsets = .zero
         let remove = UIButton(configuration: x)
-        remove.accessibilityLabel = item.isImage ? "Remove image" : "Remove pasted text"
+        remove.accessibilityLabel = item.isImage ? "Remove image" : item.isVideo ? "Remove video" : "Remove pasted text"
         remove.translatesAutoresizingMaskIntoConstraints = false
         remove.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
         addSubview(remove)
@@ -1041,7 +1171,7 @@ private final class ThumbCell: UIView {
             imageArea.bottomAnchor.constraint(equalTo: bottomAnchor),
             imageArea.leadingAnchor.constraint(equalTo: leadingAnchor),
             imageArea.trailingAnchor.constraint(equalTo: trailingAnchor),
-            widthAnchor.constraint(equalToConstant: item.isImage ? 104 : 168),
+            widthAnchor.constraint(equalToConstant: item.isImage || item.isVideo ? 104 : 168),
             heightAnchor.constraint(equalToConstant: 104),
             remove.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             remove.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
@@ -1050,8 +1180,23 @@ private final class ThumbCell: UIView {
         ])
         imageArea.isAccessibilityElement = true
         imageArea.accessibilityTraits = .button
-        imageArea.accessibilityIdentifier = item.isImage ? "composer-image" : "composer-pasted-text"
-        if !item.isImage { imageArea.accessibilityLabel = pastedTextPreview(reference: item.name, text: String(decoding: item.data, as: UTF8.self)).title }
+        imageArea.accessibilityIdentifier = item.isImage ? "composer-image" : item.isVideo ? "composer-video" : "composer-pasted-text"
+        if item.isVideo {
+            imageArea.accessibilityLabel = item.name
+            let play = UIImageView(image: UIImage(systemName: "play.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)))
+            play.tintColor = .white
+            play.contentMode = .center
+            play.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+            play.layer.cornerRadius = 13
+            play.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(play)
+            NSLayoutConstraint.activate([
+                play.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                play.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+                play.widthAnchor.constraint(equalToConstant: 26),
+                play.heightAnchor.constraint(equalToConstant: 26),
+            ])
+        } else if !item.isImage { imageArea.accessibilityLabel = pastedTextPreview(reference: item.name, text: String(decoding: item.data, as: UTF8.self)).title }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1062,4 +1207,120 @@ private final class ThumbCell: UIView {
     }
 
     @objc private func open() { onOpen?() }
+}
+
+private final class StagingCell: UIView {
+    init(preview: UIImage?) {
+        super.init(frame: .zero)
+        let picture = UIImageView(image: preview)
+        picture.contentMode = .scaleAspectFill
+        picture.backgroundColor = Palette.controlFill
+        let shade = UIView()
+        shade.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = .white
+        spinner.startAnimating()
+        for v in [picture, shade, spinner] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        clipsToBounds = true
+        layer.cornerRadius = 22
+        layer.cornerCurve = .continuous
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 104),
+            heightAnchor.constraint(equalToConstant: 104),
+            picture.topAnchor.constraint(equalTo: topAnchor),
+            picture.bottomAnchor.constraint(equalTo: bottomAnchor),
+            picture.leadingAnchor.constraint(equalTo: leadingAnchor),
+            picture.trailingAnchor.constraint(equalTo: trailingAnchor),
+            shade.topAnchor.constraint(equalTo: topAnchor),
+            shade.bottomAnchor.constraint(equalTo: bottomAnchor),
+            shade.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shade.trailingAnchor.constraint(equalTo: trailingAnchor),
+            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = "Preparing attachment"
+        accessibilityIdentifier = "composer-staging"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+final class ContextGauge: UIControl {
+    private let ring = Ring()
+    private let label = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 15
+        layer.cornerCurve = .continuous
+        ring.isUserInteractionEnabled = false
+        label.font = Fonts.ui(.sansMedium, 12.5)
+        let row = UIStackView(arrangedSubviews: [ring, label])
+        row.spacing = 5
+        row.alignment = .center
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            ring.widthAnchor.constraint(equalToConstant: 15),
+            ring.heightAnchor.constraint(equalToConstant: 15),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityLabel = "Context"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ context: ComposerControls.Context) {
+        let f = context.fraction ?? 0
+        let ink = ComposerControls.Context.tone(f, base: Palette.secondary)
+        label.text = context.label
+        label.textColor = ink
+        ring.fraction = min(1, max(0, f))
+        ring.ink = ink
+        accessibilityValue = context.fraction == nil ? "\(context.label) window" : "\(context.label) used"
+    }
+
+    override var isHighlighted: Bool {
+        didSet { backgroundColor = isHighlighted ? Palette.controlFill : .clear }
+    }
+
+    private final class Ring: UIView {
+        var fraction: Double = 0 { didSet { if fraction != oldValue { setNeedsDisplay() } } }
+        var ink: UIColor = Palette.secondary { didSet { setNeedsDisplay() } }
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isOpaque = false
+            backgroundColor = .clear
+            contentMode = .redraw
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func draw(_ rect: CGRect) {
+            let width: CGFloat = 2.6 * bounds.width / 20
+            let radius = 7.5 * bounds.width / 20
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let track = UIBezierPath(arcCenter: center, radius: radius, startAngle: 0, endAngle: .pi * 2, clockwise: true)
+            track.lineWidth = width
+            Palette.chip.setStroke()
+            track.stroke()
+            guard fraction > 0 else { return }
+            let start = -CGFloat.pi / 2
+            let arc = UIBezierPath(arcCenter: center, radius: radius, startAngle: start, endAngle: start + .pi * 2 * CGFloat(fraction), clockwise: true)
+            arc.lineWidth = width
+            arc.lineCapStyle = .round
+            ink.setStroke()
+            arc.stroke()
+        }
+    }
 }

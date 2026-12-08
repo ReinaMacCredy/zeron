@@ -29,9 +29,10 @@ final class GitFlowTests: XCTestCase {
     }
 
     func testNeedsYouListsPullRequestsNeedingAttention() {
-        let app = launch()
+        let app = launch("drawer")
         let row = app.cells["needs-you-prs"]
-        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 30))
+        scrollTo(row, in: app.collectionViews.firstMatch)
         XCTAssertTrue(app.staticTexts["3 pull requests need you"].exists)
         XCTAssertTrue(app.staticTexts["GitHub, 2 to review · 1 need changes · 1 failing CI"].exists)
         snapshot(app, "git-ios-needs-you-prs")

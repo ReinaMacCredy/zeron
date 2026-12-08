@@ -1,41 +1,48 @@
 import Photos
 import UIKit
 
-/// The attach card's inline library: recent photos in three columns (camera
-/// first when there is one), numbered multi-select, and a bottom bar with
-/// back and All Photos / Add N.
 final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
     var onBack: (() -> Void)?
-    var onCamera: (() -> Void)?
     var onAllPhotos: (() -> Void)?
-    var onAdd: (([String]) -> Void)?
+    var onAdd: (([String], [String: UIImage]) -> Void)?
+
+    private static let gap: CGFloat = 2
 
     private let limit: Int
-    private let showsCamera: Bool
     private let assets: PHFetchResult<PHAsset>
     private let imageManager = PHCachingImageManager()
     private let attached: [String]
     private var selected: [String]
+    private var previews: [String: UIImage] = [:]
     private var thumbSize = CGSize(width: 200, height: 200)
     private let collection: UICollectionView
     private let backButton = UIButton(type: .system)
     private let mainButton = UIButton(type: .system)
 
-    init(limit: Int, showsCamera: Bool, attached: [String]) {
-        self.limit = limit
-        self.showsCamera = showsCamera
-        self.attached = attached
-        selected = attached
+    static func recent() -> PHFetchResult<PHAsset> {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.fetchLimit = 240
-        assets = PHAsset.fetchAssets(with: .image, options: options)
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d", PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        return PHAsset.fetchAssets(with: options)
+    }
 
-        let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .fractionalWidth(1 / 3), heightDimension: .fractionalHeight(1)))
-        item.contentInsets = NSDirectionalEdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
-        let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .fractionalWidth(1 / 3)), subitems: [item])
-        let section = NSCollectionLayoutSection(group: group)
-        collection = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
+    init(limit: Int, attached: [String], assets: PHFetchResult<PHAsset>) {
+        self.limit = limit
+        self.assets = assets
+        self.attached = attached
+        selected = attached
+
+        let layout = UICollectionViewCompositionalLayout { _, environment in
+            let side = (environment.container.effectiveContentSize.width - 2 * Self.gap) / 3
+            let item = NSCollectionLayoutItem(layoutSize: .init(widthDimension: .absolute(max(1, side)), heightDimension: .fractionalHeight(1)))
+            let group = NSCollectionLayoutGroup.horizontal(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(max(1, side))), subitems: [item])
+            group.interItemSpacing = .flexible(Self.gap)
+            let section = NSCollectionLayoutSection(group: group)
+            section.interGroupSpacing = Self.gap
+            return section
+        }
+        collection = UICollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(frame: .zero)
         build()
     }
@@ -48,19 +55,21 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
         collection.delegate = self
         collection.prefetchDataSource = self
         collection.allowsMultipleSelection = true
-        collection.contentInset.bottom = 72
-        collection.verticalScrollIndicatorInsets.bottom = 72
+        collection.contentInset.bottom = 80
+        collection.verticalScrollIndicatorInsets.bottom = 80
+        collection.contentInsetAdjustmentBehavior = .never
         collection.register(PhotoCell.self, forCellWithReuseIdentifier: "photo")
-        collection.register(CameraCell.self, forCellWithReuseIdentifier: "camera")
         collection.accessibilityIdentifier = "attach-grid"
         collection.translatesAutoresizingMaskIntoConstraints = false
         addSubview(collection)
 
         var back = UIButton.Configuration.glass()
         back.image = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-        back.baseForegroundColor = Palette.text
+        back.baseForegroundColor = .white
         back.cornerStyle = .capsule
         backButton.configuration = back
+        backButton.overrideUserInterfaceStyle = .dark
+        mainButton.overrideUserInterfaceStyle = .dark
         backButton.accessibilityLabel = "Back"
         backButton.accessibilityIdentifier = "attach-grid-back"
         backButton.addAction(UIAction { [weak self] _ in self?.onBack?() }, for: .touchUpInside)
@@ -70,7 +79,7 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
         mainButton.accessibilityIdentifier = "attach-grid-main"
         mainButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.selected == self.attached { self.onAllPhotos?() } else { self.onAdd?(self.selected) }
+            if self.selected == self.attached { self.onAllPhotos?() } else { self.onAdd?(self.selected, self.previews) }
         }, for: .touchUpInside)
         mainButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(mainButton)
@@ -81,19 +90,19 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
             collection.leadingAnchor.constraint(equalTo: leadingAnchor),
             collection.trailingAnchor.constraint(equalTo: trailingAnchor),
             collection.bottomAnchor.constraint(equalTo: bottomAnchor),
-            backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            backButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            backButton.widthAnchor.constraint(equalToConstant: 48),
-            backButton.heightAnchor.constraint(equalToConstant: 48),
-            mainButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            mainButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            mainButton.heightAnchor.constraint(equalToConstant: 48),
+            backButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 24),
+            backButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            backButton.widthAnchor.constraint(equalToConstant: 44),
+            backButton.heightAnchor.constraint(equalToConstant: 44),
+            mainButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -24),
+            mainButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            mainButton.heightAnchor.constraint(equalToConstant: 44),
         ])
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let side = (bounds.width - 4) / 3 * (window?.screen.scale ?? 3)
+        let side = (bounds.width - 2 * Self.gap) / 3 * (window?.screen.scale ?? 3)
         if side > 0 { thumbSize = CGSize(width: side, height: side) }
     }
 
@@ -102,7 +111,7 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
         let added = selected.filter { !attached.contains($0) }.count
         var config: UIButton.Configuration = changed ? .prominentGlass() : .glass()
         config.title = !changed ? "All Photos" : added == 0 ? "Done" : "Add \(added)"
-        config.baseForegroundColor = changed ? .white : Palette.text
+        config.baseForegroundColor = .white
         if changed { config.baseBackgroundColor = Palette.accent }
         config.cornerStyle = .capsule
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
@@ -119,23 +128,19 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
 
     // MARK: Data
 
-    private var offset: Int { showsCamera ? 1 : 0 }
-
     private func asset(at indexPath: IndexPath) -> PHAsset? {
-        let i = indexPath.item - offset
-        return i >= 0 && i < assets.count ? assets[i] : nil
+        indexPath.item < assets.count ? assets[indexPath.item] : nil
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        assets.count + offset
+        assets.count
     }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        guard let asset = asset(at: indexPath) else {
-            return collectionView.dequeueReusableCell(withReuseIdentifier: "camera", for: indexPath)
-        }
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "photo", for: indexPath) as! PhotoCell
+        guard let asset = asset(at: indexPath) else { return cell }
         cell.assetId = asset.localIdentifier
+        cell.show(duration: asset.mediaType == .video ? asset.duration : nil)
         cell.badge(selected.firstIndex(of: asset.localIdentifier).map { $0 + 1 }, animated: false)
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -157,14 +162,12 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
 
     // Selection lives in `selected` (ordered), not the collection view's.
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
-        guard let asset = asset(at: indexPath) else {
-            onCamera?()
-            return false
-        }
+        guard let asset = asset(at: indexPath) else { return false }
         if let i = selected.firstIndex(of: asset.localIdentifier) {
             selected.remove(at: i)
         } else if selected.count < limit {
             selected.append(asset.localIdentifier)
+            previews[asset.localIdentifier] = (collectionView.cellForItem(at: indexPath) as? PhotoCell)?.imageView.image
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return false
@@ -182,6 +185,7 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
 private final class PhotoCell: UICollectionViewCell {
     let imageView = UIImageView()
     private let badgeLabel = UILabel()
+    private let durationLabel = UILabel()
     var assetId: String?
 
     override init(frame: CGRect) {
@@ -201,7 +205,17 @@ private final class PhotoCell: UICollectionViewCell {
         badgeLabel.clipsToBounds = true
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(badgeLabel)
+        durationLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        durationLabel.textColor = .white
+        durationLabel.layer.shadowColor = UIColor.black.cgColor
+        durationLabel.layer.shadowOpacity = 0.6
+        durationLabel.layer.shadowRadius = 2
+        durationLabel.layer.shadowOffset = .zero
+        durationLabel.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(durationLabel)
         NSLayoutConstraint.activate([
+            durationLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
+            durationLabel.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
             badgeLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
             badgeLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -6),
             badgeLabel.widthAnchor.constraint(equalToConstant: 24),
@@ -213,6 +227,12 @@ private final class PhotoCell: UICollectionViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func show(duration: TimeInterval?) {
+        let seconds = duration.map { Int($0.rounded()) }
+        durationLabel.text = seconds.map { String(format: "%d:%02d", $0 / 60, $0 % 60) }
+        accessibilityLabel = duration == nil ? "Photo" : "Video"
+    }
+
     override func prepareForReuse() {
         super.prepareForReuse()
         imageView.image = nil
@@ -222,7 +242,8 @@ private final class PhotoCell: UICollectionViewCell {
     func badge(_ number: Int?, animated: Bool) {
         let apply = {
             self.badgeLabel.text = number.map(String.init)
-            self.badgeLabel.backgroundColor = number == nil ? UIColor.black.withAlphaComponent(0.15) : Palette.accent
+            self.badgeLabel.backgroundColor = Palette.accent
+            self.badgeLabel.alpha = number == nil ? 0 : 1
             self.contentView.transform = number == nil ? .identity : CGAffineTransform(scaleX: 0.92, y: 0.92)
         }
         accessibilityTraits = number == nil ? .button : [.button, .selected]
@@ -230,24 +251,4 @@ private final class PhotoCell: UICollectionViewCell {
         guard animated, !UIAccessibility.isReduceMotionEnabled else { return apply() }
         UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
     }
-}
-
-private final class CameraCell: UICollectionViewCell {
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        contentView.backgroundColor = UIColor(white: 0.16, alpha: 1)
-        let icon = UIImageView(image: UIImage(systemName: "camera.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)))
-        icon.tintColor = .white
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(icon)
-        NSLayoutConstraint.activate([
-            icon.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            icon.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-        ])
-        isAccessibilityElement = true
-        accessibilityLabel = "Take Photo"
-        accessibilityTraits = .button
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
 }

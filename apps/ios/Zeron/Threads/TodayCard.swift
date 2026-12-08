@@ -225,7 +225,7 @@ final class TodaySheetController: UITableViewController, UITextFieldDelegate {
     }
 
     private func openAllTasks() {
-        let tabs = host?.tabBarController as? MainTabController
+        let tabs = host?.tabBarController as? MainTabController ?? (host?.parent as? DrawerViewController)?.shell
         dismiss(animated: true) { tabs?.showTasks("") }
     }
 

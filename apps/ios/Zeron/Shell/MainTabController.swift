@@ -1,9 +1,9 @@
 import UIKit
 
-/// Root: native tab bar (Liquid Glass comes from the system, so tab switches,
-/// minimize-on-scroll and the search morph are render-server animations), with
+/// Root: native tab bar (Liquid Glass comes from the system, so tab switches
+/// and minimize-on-scroll are render-server animations), with
 /// the "Ask anything" composer as the tab bar's bottom accessory.
-final class MainTabController: UITabBarController, UITabBarControllerDelegate, UIGestureRecognizerDelegate, AppRouter {
+final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, AppRouter {
     private let app: AppModel
 
     init(app: AppModel) {
@@ -16,43 +16,56 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
-        // The selected tab reads through the glass pill + label weight; the
-        // violet accent made it shout.
-        tabBar.tintColor = Palette.text
-        tabBarMinimizeBehavior = .onScrollDown
+        setTabBarHidden(true, animated: false)
 
-        let sessions = UITab(title: "Sessions", image: UIImage(named: "tab-chat"), identifier: "sessions") { [app] _ in
-            Self.nav(SessionsViewController(app: app))
-        }
-        let tasks = UITab(title: "Tasks", image: UIImage(named: "tab-tasks"), identifier: "tasks") { [app] _ in
-            Self.nav(TasksViewController(app: app))
-        }
-        let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [app] _ in
-            Self.nav(BotsViewController(app: app))
-        }
-        let more = UITab(title: "Settings", image: UIImage(named: "tab-settings"), identifier: "more") { [app] _ in
-            Self.nav(MoreViewController(app: app))
-        }
-        let search = UISearchTab { [app] _ in
-            Self.nav(SearchViewController(app: app))
-        }
-        search.automaticallyActivatesSearch = true
-        tabs = [sessions, bots, tasks, more, search]
+        let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in self.page("sessions") }
+        let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in self.page("bots") }
+        let more = UITab(title: "More", image: UIImage(systemName: "square.grid.2x2"), identifier: "more") { [unowned self] _ in self.page("more") }
+        tabs = Self.tasksPinned ? [home, bots, tasksTab, more] : [home, bots, more]
         updateTasksBadge()
-        selectedTab = sessions
-        if let settings = more.viewController {
-            let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(swipeBackFromSettings(_:)))
-            edge.edges = .left
-            edge.delegate = self
-            settings.view.addGestureRecognizer(edge)
-        }
+        syncBotTab()
+        workspaceToken = app.observeWorkspace { [weak self] in self?.syncBotTab() }
+        selectedTab = home
+        let edge = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeOpensDrawer(_:)))
+        edge.edges = .left
+        edge.delegate = self
+        view.addGestureRecognizer(edge)
+        drawerPan.addTarget(self, action: #selector(edgeOpensDrawer(_:)))
+        drawerPan.delegate = self
+        drawerPan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(drawerPan)
 
-        bottomAccessory = accessory
-        delegate = self
+        accessoryContent.translatesAutoresizingMaskIntoConstraints = false
+        capsule.contentView.addSubview(accessoryContent)
+        bar.onSelect = { [weak self] tab in self?.pick(tab) }
+        for v in [barFade, capsule, bar] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            bar.heightAnchor.constraint(equalToConstant: Self.barHeight),
+            capsule.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            capsule.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            capsule.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -Self.capsuleGap),
+            capsule.heightAnchor.constraint(equalToConstant: Self.capsuleHeight),
+            accessoryContent.topAnchor.constraint(equalTo: capsule.contentView.topAnchor),
+            accessoryContent.bottomAnchor.constraint(equalTo: capsule.contentView.bottomAnchor),
+            accessoryContent.leadingAnchor.constraint(equalTo: capsule.contentView.leadingAnchor),
+            accessoryContent.trailingAnchor.constraint(equalTo: capsule.contentView.trailingAnchor),
+            barFade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            barFade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            barFade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            barFade.topAnchor.constraint(equalTo: bar.topAnchor, constant: -28),
+        ])
+        syncBar()
+        applyInsets()
         accessoryContent.onNeedsYou = { [weak self] in
             guard let self else { return }
             NeedsYou.present(app: self.app, from: self, excluding: nil)
         }
+        accessoryContent.onWorking = { [weak self] in self?.showWorking() }
         accessoryContent.update(app.live)
         liveToken = app.observe { [weak self] in
             guard let self else { return }
@@ -60,7 +73,9 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             // Hosts come and go with the workspace (online, capabilities).
             self.accessoryContent.updateVoice(self.app.voice)
             self.updateTasksBadge()
+            self.updateDrawerBadges()
         }
+        needsYouToken = app.observeNeedsYou { [weak self] in self?.updateDrawerBadges() }
         let voice = accessoryContent.voice
         voice.onStart = { [weak self] source in
             guard let self else { return }
@@ -80,83 +95,276 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         }
     }
 
-    /// The accessory stays attached across tab switches, search included —
-    /// the system carries it through the search morph (above the field, then
-    /// under the keyboard). Taking it off for search and adding it back on
-    /// the way out made the tab bar reflow mid-morph (pill and icons out of
-    /// step for several frames). Leaving search, the shrinking field crosses
-    /// the accessory for a couple of frames, so its content fades back in
-    /// just after.
-    func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
-        syncAccessory()
-        guard previousTab is UISearchTab, !(selectedTab is UISearchTab), bottomAccessory != nil,
-              !UIAccessibility.isReduceMotionEnabled else { return }
-        accessoryContent.alpha = 0
-        UIView.animate(withDuration: 0.25, delay: 0.12, options: [.curveEaseOut, .allowUserInteraction]) {
-            self.accessoryContent.alpha = 1
+    override var selectedTab: UITab? {
+        didSet {
+            accessoryContent.setSearching(selectedTab?.identifier == "more")
+            syncBar()
         }
     }
 
-    private var settingsBack: UIPercentDrivenInteractiveTransition?
-
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer else { return true }
-        let nav = selectedTab?.viewController as? UINavigationController
-        return selectedTab?.identifier == "more" && nav?.viewControllers.count == 1 && presentedViewController == nil
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        for v in [barFade, capsule, bar] as [UIView] { view.bringSubviewToFront(v) }
+        applyInsets()
     }
 
-    @objc private func swipeBackFromSettings(_ pan: UIScreenEdgePanGestureRecognizer) {
-        let progress = min(max(pan.translation(in: view).x / max(view.bounds.width, 1), 0), 1)
+    private static let barHeight: CGFloat = 48
+    private static let capsuleHeight: CGFloat = 48
+    private static let capsuleGap: CGFloat = 6
+    let bar = ShellBar()
+    private let barFade = EdgeFadeOverlay()
+    private let capsule = Glass.surface()
+    private var accessoryShown = true
+
+    private func syncBar() {
+        bar.set(tabs, selected: selectedTab)
+    }
+
+    private func pick(_ tab: UITab) {
+        if selectedTab === tab {
+            (tab.viewController as? UINavigationController)?.popToRootViewController(animated: true)
+        } else {
+            selectedTab = tab
+        }
+        syncAccessory(animated: true)
+    }
+
+    private func applyInsets() {
+        guard isViewLoaded, view.window != nil else { return }
+        let chrome = view.bounds.height - (accessoryShown ? capsule.frame.minY : bar.frame.minY)
+        for tab in tabs {
+            guard let page = tab.viewController, page.viewIfLoaded?.window != nil else { continue }
+            let own = page.additionalSafeAreaInsets.bottom
+            let need = max(0, chrome - (page.view.safeAreaInsets.bottom - own))
+            if abs(own - need) > 0.5 { page.additionalSafeAreaInsets.bottom = need }
+        }
+    }
+
+    private let drawerPan = UIPanGestureRecognizer()
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan else { return true }
+        guard presentedViewController == nil, let nav = selectedTab?.viewController as? UINavigationController else { return false }
+        guard nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true else { return false }
+        guard gestureRecognizer === drawerPan else { return true }
+        let v = drawerPan.velocity(in: view)
+        guard v.x > 0, abs(v.x) > abs(v.y) * 1.5 else { return false }
+        var hit = view.hitTest(drawerPan.location(in: view), with: nil)
+        while let current = hit, current !== view {
+            if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell
+                || current is ShellBar || current is VisualView || current is HtmlPageView {
+                return false
+            }
+            if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1,
+               scroll.contentOffset.x > -scroll.adjustedContentInset.left + 0.5 {
+                return false
+            }
+            hit = current.superview
+        }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === drawerPan && other is UIPanGestureRecognizer && other.view is UIScrollView
+    }
+
+    @objc private func edgeOpensDrawer(_ pan: UIPanGestureRecognizer) {
+        let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
         switch pan.state {
         case .began:
-            let back = UIPercentDrivenInteractiveTransition()
-            back.timingCurve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1))
-            settingsBack = back
-            selectedTab = tabs.first { $0.identifier == "sessions" }
+            drawerTransition.interaction = UIPercentDrivenInteractiveTransition()
+            showDrawer()
         case .changed:
-            settingsBack?.update(progress)
+            drawerTransition.interaction?.update(progress)
         case .ended, .cancelled, .failed:
-            guard let back = settingsBack else { return }
-            settingsBack = nil
-            if pan.state == .ended, progress > 0.5 || pan.velocity(in: view).x > 600 {
-                back.completionSpeed = 1
-                back.finish()
-            } else {
-                back.completionSpeed = max(progress * 0.3 / 0.22, 0.3)
-                back.cancel()
-            }
+            drawerTransition.settle(finish: pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x > 500))
         default:
             break
         }
     }
 
-    func tabBarController(_ tabBarController: UITabBarController, animationControllerForTransitionFrom fromVC: UIViewController, to toVC: UIViewController) -> UIViewControllerAnimatedTransitioning? {
-        settingsBack == nil ? nil : TabSwipeBack()
+    private let drawerTransition = DrawerTransition()
+    private lazy var drawer = DrawerViewController(app: app, shell: self, transition: drawerTransition)
+    private lazy var drawerNav: UINavigationController = {
+        let nav = Self.nav(drawer)
+        nav.modalPresentationStyle = .custom
+        nav.transitioningDelegate = drawerTransition
+        return nav
+    }()
+
+    func showDrawer(searching: Bool = false) {
+        if let presented = presentedViewController {
+            guard presented === drawerNav else {
+                return dismiss(animated: true) { [weak self] in self?.showDrawer(searching: searching) }
+            }
+            if searching { drawer.setSearching(true, focus: true) }
+            return
+        }
+        view.endEditing(true)
+        drawerNav.popToRootViewController(animated: false)
+        drawer.setSearching(searching, focus: false)
+        present(drawerNav, animated: true) { [weak self] in
+            if searching { self?.drawer.setSearching(true, focus: true) }
+        }
     }
 
-    func tabBarController(_ tabBarController: UITabBarController, interactionControllerFor animationController: UIViewControllerAnimatedTransitioning) -> UIViewControllerInteractiveTransitioning? {
-        settingsBack
+    private func showWorking() {
+        let list = WorkingListController(app: app) { [weak self] id in self?.openSession(id) }
+        let nav = UINavigationController(rootViewController: list)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 16), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
+    }
+
+    func showTab(_ identifier: String) {
+        guard let tab = tabs.first(where: { $0.identifier == identifier }) else { return }
+        restHome()
+        selectedTab = tab
+        (tab.viewController as? UINavigationController)?.popToRootViewController(animated: false)
+        syncAccessory()
+    }
+
+    private struct DrawerItem {
+        weak var item: UIBarButtonItem?
+        let excluding: String?
+    }
+
+    private var drawerItems: [DrawerItem] = []
+
+    private var pages: [String: UINavigationController] = [:]
+    private var warmed = false
+
+    private func page(_ id: String) -> UINavigationController {
+        if let nav = pages[id] { return nav }
+        let content: UIViewController = switch id {
+        case "bots": BotConversationViewController(app: app)
+        case "more": MoreGridViewController(app: app)
+        case "tasks": TasksViewController(app: app)
+        default:
+            NewSessionViewController(app: app, prompt: nil, inTab: true) { [weak self] chatId, handoff in
+                self?.openSession(chatId, handoff: handoff)
+            }
+        }
+        let nav = root(content)
+        pages[id] = nav
+        return nav
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !warmed else { return }
+        warmed = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            for tab in self.tabs { _ = self.page(tab.identifier) }
+        }
+    }
+
+    private func root(_ page: UIViewController) -> UINavigationController {
+        let nav = Self.nav(page)
+        page.loadViewIfNeeded()
+        page.navigationItem.leftBarButtonItems = [drawerButton()] + (page.navigationItem.leftBarButtonItems ?? [])
+        return nav
+    }
+
+    func drawerButton(excluding chatId: String? = nil) -> UIBarButtonItem {
+        let item = UIBarButtonItem(image: UIImage(systemName: "line.3.horizontal"), primaryAction: UIAction { [weak self] _ in
+            self?.showDrawer()
+        })
+        item.accessibilityLabel = "Sessions"
+        item.accessibilityIdentifier = "drawer-button"
+        drawerItems.append(DrawerItem(item: item, excluding: chatId))
+        updateDrawerBadges()
+        return item
+    }
+
+    private func updateDrawerBadges() {
+        drawerItems.removeAll { $0.item == nil }
+        for entry in drawerItems {
+            guard let item = entry.item else { continue }
+            let count = entry.excluding.map { NeedsYou.waiting(app, excluding: $0).count } ?? app.live.awaiting
+            item.accessibilityValue = count > 0 ? "\(count) need\(count == 1 ? "s" : "") you" : nil
+            guard count > 0 else {
+                item.badge = nil
+                continue
+            }
+            var badge = UIBarButtonItem.Badge.count(count)
+            badge.backgroundColor = Palette.ask
+            badge.foregroundColor = Palette.background
+            item.badge = badge
+        }
+    }
+
+    private var home: NewSessionViewController? {
+        sessionsStack?.viewControllers.first as? NewSessionViewController
+    }
+
+    private func restHome() {
+        home?.setComposing(false, animated: false)
+    }
+
+    func syncHome(animated: Bool) {
+        syncAccessory(animated: animated)
+    }
+
+    private static let tasksPinnedKey = "tasksPinned"
+    static var tasksPinned: Bool { UserDefaults.standard.bool(forKey: tasksPinnedKey) }
+
+    private lazy var tasksTab = UITab(title: "Tasks", image: UIImage(named: "tab-tasks"), identifier: "tasks") { [unowned self] _ in self.page("tasks") }
+
+    func setTasksPinned(_ pinned: Bool) {
+        UserDefaults.standard.set(pinned, forKey: Self.tasksPinnedKey)
+        var next = tabs.filter { $0 !== tasksTab }
+        if pinned { next.insert(tasksTab, at: max(next.count - 1, 0)) }
+        setTabs(next, animated: false)
+        updateTasksBadge()
     }
 
     private func updateTasksBadge() {
         let count = app.tasks.needsYouCount
-        tabs.first { $0.identifier == "tasks" }?.badgeValue = count > 0 ? "\(count)" : nil
+        let value = count > 0 ? "\(count)" : nil
+        let pinned = tabs.contains { $0 === tasksTab }
+        tasksTab.badgeValue = pinned ? value : nil
+        tabs.first { $0.identifier == "more" }?.badgeValue = pinned ? nil : value
+        syncBar()
     }
 
-    private lazy var accessoryContent = AskAnythingAccessory { [weak self] in self?.presentNewSession() }
-    private lazy var accessory = UITabAccessory(contentView: accessoryContent)
+    private lazy var accessoryContent: AskAnythingAccessory = AskAnythingAccessory { [weak self] in
+        guard let self else { return }
+        if self.accessoryContent.searching { self.showSearch() } else { self.presentNewSession() }
+    }
     private var liveToken: AnyObject?
     private var voiceToken: AnyObject?
+    private var needsYouToken: AnyObject?
+    private var workspaceToken: AnyObject?
+    private var botTabKey = ""
+
+    func syncBotTab() {
+        guard let tab = tabs.first(where: { $0.identifier == "bots" }) else { return }
+        let bot = BotConversationViewController.chosen(in: BotConversationViewController.bots(app))
+        let key = bot.map { [$0.id, $0.name, $0.shape, $0.color, $0.image ?? ""].joined(separator: "\n") } ?? "-"
+        guard key != botTabKey else { return }
+        botTabKey = key
+        tab.title = bot?.name ?? "Bots"
+        tab.image = bot.map { BotBlob.image($0, side: 26) } ?? UIImage(systemName: "person.2")
+        syncBar()
+    }
 
     /// Accessory state from what's on screen: hidden over a session or a PR
     /// page (each has its own composer).
     func syncAccessory(animated: Bool = false) {
+        accessoryContent.setSearching(selectedTab?.identifier == "more")
         setAccessoryVisible(accessoryWanted, animated: animated)
     }
 
     private var accessoryWanted: Bool {
+        guard selectedTab?.identifier != "bots" else { return false }
         let top = (selectedTab?.viewController as? UINavigationController)?.topViewController
-        return !(top is SessionViewController || top is PullRequestViewController)
+        return !(top is SessionViewController || top is PullRequestViewController || (top as? NewSessionViewController)?.composing == true)
     }
 
     /// Pushed sessions carry their own composer; the accessory steps aside.
@@ -165,9 +373,9 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     /// flew in from the top of the screen), content transparent so it can
     /// fade in with the gesture.
     func prepareAccessoryForReveal() {
-        guard bottomAccessory == nil else { return }
+        guard !accessoryShown else { return }
         UIView.performWithoutAnimation {
-            setBottomAccessory(accessory, animated: false)
+            setAccessoryVisible(true, animated: false)
             view.layoutIfNeeded()
             accessoryContent.alpha = 0
         }
@@ -175,9 +383,12 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
 
     /// The accessory's frame when it's on screen (toast placement).
     func accessoryFrame(in window: UIWindow) -> CGRect? {
-        guard bottomAccessory != nil, accessoryContent.window != nil, !accessoryContent.isHidden else { return nil }
-        // The content view sits inside the glass capsule; its bounds are the capsule's.
-        return accessoryContent.convert(accessoryContent.bounds, to: window)
+        guard accessoryShown, capsule.window != nil else { return nil }
+        return capsule.convert(capsule.bounds, to: window)
+    }
+
+    func barTop(in target: UIView) -> CGFloat {
+        bar.convert(bar.bounds, to: target).minY
     }
 
     func setAccessoryContentAlpha(_ alpha: CGFloat) {
@@ -210,9 +421,21 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     func setAccessoryVisible(_ visible: Bool, animated: Bool) {
-        let target = visible ? accessory : nil
-        guard bottomAccessory !== target else { return }
-        setBottomAccessory(target, animated: animated)
+        guard visible != accessoryShown else { return }
+        accessoryShown = visible
+        if visible { capsule.isHidden = false }
+        applyInsets()
+        let fade = { self.capsule.alpha = visible ? 1 : 0 }
+        let settle = { if !self.accessoryShown { self.capsule.isHidden = true } }
+        guard animated, view.window != nil else {
+            fade()
+            view.layoutIfNeeded()
+            let riding = UIView.inheritedAnimationDuration
+            if riding > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + riding, execute: settle) } else { settle() }
+            return
+        }
+        UIView.performWithoutAnimation { view.layoutIfNeeded() }
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: fade) { _ in settle() }
     }
 
     static func nav(_ root: UIViewController) -> UINavigationController {
@@ -225,25 +448,44 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     func presentNewSession(prompt: String? = nil) {
-        let vc = NewSessionViewController(app: app, prompt: prompt) { [weak self] chatId, handoff in
-            guard let self else { return }
-            self.openSession(chatId, handoff: handoff)
-        }
-        let nav = UINavigationController(rootViewController: vc)
-        nav.modalPresentationStyle = .pageSheet
-        if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.large()]
-            sheet.prefersGrabberVisible = true
-        }
-        present(nav, animated: true)
+        if presentedViewController != nil { dismiss(animated: true) }
+        guard let nav = sessionsStack, let home else { return }
+        selectedTab = tabs.first { $0.identifier == "sessions" }
+        home.compose(prompt: prompt)
+        nav.popToRootViewController(animated: false)
     }
 
     func showSettings() {
-        selectedTab = tabs.first { $0.identifier == "more" }
+        presentSettings()
+    }
+
+    @discardableResult
+    func presentSettings(animated: Bool = true, completion: ((UINavigationController) -> Void)? = nil) -> UINavigationController {
+        if let nav = presentedViewController as? UINavigationController, nav.viewControllers.first is MoreViewController {
+            nav.popToRootViewController(animated: false)
+            completion?(nav)
+            return nav
+        }
+        view.endEditing(true)
+        restHome()
+        let settings = MoreViewController(app: app)
+        let nav = Self.nav(settings)
+        settings.loadViewIfNeeded()
+        settings.navigationItem.largeTitleDisplayMode = .never
+        settings.navigationItem.title = settings.title
+        let close = UIBarButtonItem(image: UIImage(systemName: "xmark"), primaryAction: UIAction { [weak nav] _ in
+            nav?.dismiss(animated: true)
+        })
+        close.accessibilityLabel = "Close"
+        close.accessibilityIdentifier = "settings-close"
+        settings.navigationItem.leftBarButtonItem = close
+        nav.sheetPresentationController?.detents = [.large()]
+        present(nav, animated: animated) { completion?(nav) }
+        return nav
     }
 
     func showSearch() {
-        selectedTab = tabs.first { $0 is UISearchTab }
+        showDrawer(searching: true)
     }
 
     func showPullRequests(git: Bool, history: Bool) {
@@ -268,25 +510,39 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     private func sessionsNav() -> UINavigationController? {
         if presentedViewController != nil { dismiss(animated: true) }
         guard let tab = tabs.first(where: { $0.identifier == "sessions" }) else { return nil }
+        restHome()
         selectedTab = tab
         syncAccessory()
         return tab.viewController as? UINavigationController
     }
 
     func showBots(_ id: String) {
+        restHome()
+        if !id.isEmpty { BotConversationViewController.remember(id) }
         selectedTab = tabs.first { $0.identifier == "bots" }
+        syncAccessory()
         guard let nav = selectedTab?.viewController as? UINavigationController else { return }
         nav.popToRootViewController(animated: false)
-        if !id.isEmpty {
-            nav.pushViewController(BotViewController(app: app, botId: id), animated: false)
-        }
+        if !id.isEmpty { (nav.viewControllers.first as? BotConversationViewController)?.select(id) }
+        syncBotTab()
     }
 
     func showTasks(_ path: String) {
-        selectedTab = tabs.first { $0.identifier == "tasks" }
-        guard let nav = selectedTab?.viewController as? UINavigationController,
-              let list = nav.viewControllers.first as? TasksViewController else { return }
+        if presentedViewController != nil { dismiss(animated: true) }
+        restHome()
+        let pinned = tabs.contains { $0 === tasksTab }
+        selectedTab = pinned ? tasksTab : tabs.first { $0.identifier == "more" }
+        guard let nav = selectedTab?.viewController as? UINavigationController else { return }
         nav.popToRootViewController(animated: false)
+        let list: TasksViewController
+        if let root = nav.viewControllers.first as? TasksViewController {
+            list = root
+        } else {
+            guard let grid = nav.viewControllers.first as? MoreGridViewController else { return }
+            list = grid.pushTasks(animated: false)
+            nav.view.layoutIfNeeded()
+        }
+        syncAccessory()
         if path.hasPrefix("task:") {
             list.presentTask(String(path.dropFirst("task:".count)))
         }
@@ -302,20 +558,14 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             return showSessionOpenError()
         }
         UIView.performWithoutAnimation {
+            restHome()
             nav.popToRootViewController(animated: false)
             nav.pushViewController(session, animated: false)
             setAccessoryVisible(false, animated: false)
             view.layoutIfNeeded()
             session.prepareArrival()
-            presentedViewController?.view.endEditing(true)
-            if let sheet = presentedViewController?.presentationController as? UISheetPresentationController {
-                sheet.largestUndimmedDetentIdentifier = .large
-            }
-            presentedViewController?.presentationController?.containerView?.alpha = 0
         }
-        DraftHandoffAnimator.run(handoff, into: session, window: window) { [weak self] in
-            if self?.presentedViewController != nil { self?.dismiss(animated: false) }
-        }
+        DraftHandoffAnimator.run(handoff, into: session, window: window)
     }
 
     func popToFrontPage() {
@@ -328,6 +578,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
 
     func adoptSession(_ session: SessionViewController) {
         guard let nav = sessionsStack else { return }
+        restHome()
         selectedTab = tabs.first { $0.identifier == "sessions" }
         nav.popToRootViewController(animated: false)
         nav.pushViewController(session, animated: false)
@@ -349,6 +600,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     func showSessionOpenError() {
         if presentedViewController != nil { dismiss(animated: false) }
         view.endEditing(true)
+        restHome()
         selectedTab = tabs.first { $0.identifier == "sessions" }
         popToFrontPage()
         syncAccessory()
@@ -364,9 +616,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         guard let session = SessionViewController(app: app, chatId: chatId) else {
             return showSessionOpenError()
         }
-        if presentedViewController != nil { dismiss(animated: true) }
+        let covered = presentedViewController != nil
+        restHome()
         nav.popToRootViewController(animated: false)
-        nav.pushViewController(session, animated: true)
+        nav.pushViewController(session, animated: !covered)
+        guard covered else { return }
+        syncAccessory()
+        dismiss(animated: true)
     }
 }
 
@@ -383,13 +639,16 @@ final class AskAnythingAccessory: UIView {
     private let mark = UIImageView(image: UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
     private let plate = UIView()
     private let needsChip = NeedsYouChip()
+    private let workingButton = UIControl()
     private var summaryEnd: NSLayoutConstraint!
     private var chipEnd: NSLayoutConstraint!
     var onNeedsYou: (() -> Void)?
+    var onWorking: (() -> Void)?
     let voice = VoiceAccessoryView()
     private var voiceShown = false
     private var voiceLive = false
     private var live = AppModel.LiveCounts()
+    private(set) var searching = false
     private var restConstraints: [NSLayoutConstraint] = []
     private var idleVoiceConstraints: [NSLayoutConstraint] = []
     private var liveVoiceConstraints: [NSLayoutConstraint] = []
@@ -423,6 +682,13 @@ final class AskAnythingAccessory: UIView {
         needsChip.isHidden = true
         needsChip.addAction(UIAction { [weak self] _ in self?.onNeedsYou?() }, for: .touchUpInside)
         addSubview(needsChip)
+        workingButton.translatesAutoresizingMaskIntoConstraints = false
+        workingButton.isHidden = true
+        workingButton.isAccessibilityElement = true
+        workingButton.accessibilityTraits = .button
+        workingButton.accessibilityIdentifier = "accessory-working"
+        workingButton.addAction(UIAction { [weak self] _ in self?.onWorking?() }, for: .touchUpInside)
+        addSubview(workingButton)
         addSubview(voice)
         summaryEnd = summary.trailingAnchor.constraint(equalTo: newSession.trailingAnchor, constant: -16)
         chipEnd = needsChip.trailingAnchor.constraint(equalTo: newSession.trailingAnchor, constant: -8)
@@ -448,6 +714,10 @@ final class AskAnythingAccessory: UIView {
             cells.centerYAnchor.constraint(equalTo: newSession.centerYAnchor),
             cells.widthAnchor.constraint(equalToConstant: 12),
             cells.heightAnchor.constraint(equalToConstant: 12),
+            workingButton.leadingAnchor.constraint(equalTo: cells.leadingAnchor, constant: -8),
+            workingButton.trailingAnchor.constraint(equalTo: summary.trailingAnchor, constant: 6),
+            workingButton.topAnchor.constraint(equalTo: topAnchor),
+            workingButton.bottomAnchor.constraint(equalTo: bottomAnchor),
             voice.topAnchor.constraint(equalTo: topAnchor),
             voice.bottomAnchor.constraint(equalTo: bottomAnchor),
             voice.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
@@ -484,10 +754,19 @@ final class AskAnythingAccessory: UIView {
 
     func update(_ live: AppModel.LiveCounts) {
         self.live = live
-        let parts = summaryParts(live)
+        let parts = searching ? [] : summaryParts(live)
         summary.isHidden = voiceLive
-        newSession.accessibilityLabel = parts.isEmpty ? "New session" : "New session, " + parts.joined(separator: ", ")
+        newSession.accessibilityLabel = searching ? "Search" : parts.isEmpty ? "New session" : "New session, " + parts.joined(separator: ", ")
         setNeedsLayout()
+    }
+
+    func setSearching(_ on: Bool) {
+        guard on != searching else { return }
+        searching = on
+        mark.image = UIImage(systemName: on ? "magnifyingglass" : "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        label.text = on ? "Search" : "New session"
+        newSession.accessibilityIdentifier = on ? "accessory-search" : "new-session"
+        update(live)
     }
 
     private func summaryParts(_ live: AppModel.LiveCounts) -> [String] {
@@ -506,8 +785,8 @@ final class AskAnythingAccessory: UIView {
     /// "New session" title, then the working count; "N needs you" is a
     /// chip of its own that opens the Needs you sheet.
     private func fit() {
-        let working = live.working > 0 ? "\(live.working) working" : ""
-        let needs = live.awaiting > 0 && !voiceLive
+        let working = live.working > 0 && !searching ? "\(live.working) working" : ""
+        let needs = live.awaiting > 0 && !voiceLive && !searching
         if needs { needsChip.count = live.awaiting }
         needsChip.isHidden = !needs
         func width(_ s: String, _ f: UIFont) -> CGFloat { ceil((s as NSString).size(withAttributes: [.font: f]).width) }
@@ -528,6 +807,8 @@ final class AskAnythingAccessory: UIView {
         summaryEnd.constant = (needs ? -(8 + chip) : -16) - shift
         cells.isHidden = !showWorking || voiceLive
         cells.kind = .spinner
+        workingButton.isHidden = cells.isHidden
+        workingButton.accessibilityLabel = working
     }
 
     /// Show voice when a host can run it, and the call strip while one runs.
@@ -551,56 +832,6 @@ final class AskAnythingAccessory: UIView {
         } else {
             UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: apply)
         }
-    }
-}
-
-private final class TabSwipeBack: NSObject, UIViewControllerAnimatedTransitioning {
-    private var animator: UIViewPropertyAnimator?
-
-    func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval { 0.3 }
-
-    func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-        interruptibleAnimator(using: transitionContext).startAnimation()
-    }
-
-    func interruptibleAnimator(using ctx: UIViewControllerContextTransitioning) -> UIViewImplicitlyAnimating {
-        if let animator { return animator }
-        let container = ctx.containerView
-        let width = container.bounds.width
-        let from = ctx.view(forKey: .from)
-        let to = ctx.view(forKey: .to)
-        if let to, let vc = ctx.viewController(forKey: .to) {
-            to.frame = ctx.finalFrame(for: vc)
-            if let from { container.insertSubview(to, belowSubview: from) } else { container.addSubview(to) }
-        }
-        let dim = UIView(frame: container.bounds)
-        dim.backgroundColor = .black
-        dim.alpha = 0.25
-        dim.isUserInteractionEnabled = false
-        if let from { container.insertSubview(dim, belowSubview: from) } else { container.addSubview(dim) }
-        to?.transform = CGAffineTransform(translationX: -0.3 * width, y: 0)
-        from?.layer.shadowColor = UIColor.black.cgColor
-        from?.layer.shadowOpacity = 0.18
-        from?.layer.shadowRadius = 12
-        from?.layer.shadowOffset = .zero
-        let animator = UIViewPropertyAnimator(duration: transitionDuration(using: ctx), controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
-            from?.transform = CGAffineTransform(translationX: width, y: 0)
-            to?.transform = .identity
-            dim.alpha = 0
-        }
-        animator.addCompletion { _ in
-            from?.transform = .identity
-            from?.layer.shadowOpacity = 0
-            to?.transform = .identity
-            dim.removeFromSuperview()
-            ctx.completeTransition(!ctx.transitionWasCancelled)
-        }
-        self.animator = animator
-        return animator
-    }
-
-    func animationEnded(_ transitionCompleted: Bool) {
-        animator = nil
     }
 }
 

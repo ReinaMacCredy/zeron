@@ -21,7 +21,8 @@ final class VoiceFlowTests: XCTestCase {
         app.buttons["voice-transcript"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
         XCTAssertFalse(stage.exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
         let strip = app.descendants(matching: .any)["voice-live"].firstMatch
         XCTAssertTrue(strip.waitForExistence(timeout: 5))
         strip.tap()

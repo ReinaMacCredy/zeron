@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +55,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -60,6 +63,8 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -79,9 +84,9 @@ import kotlinx.coroutines.launch
 import sh.zeron.android.design.GeistMono
 import sh.zeron.android.design.ZIcon
 import sh.zeron.android.design.ZIcons
+import sh.zeron.android.ui.composer.AttachCard
+import sh.zeron.android.ui.composer.rememberAttachments
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.zIndex
 import sh.zeron.android.R
@@ -95,7 +100,6 @@ import uniffi.zeron_core.quoteChipLabel
  * and, while focused or holding a draft, a card with staged photos and the
  * full-width prompt above a toolbar of context chips.
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun ComposerSurface(
     model: ComposerModel,
@@ -109,43 +113,31 @@ fun ComposerSurface(
     prediction: String? = null,
     onFocusChange: (Boolean) -> Unit = {},
     enabled: Boolean = true,
+    restTrailing: (@Composable () -> Unit)? = null,
+    onActionLongClick: (() -> Unit)? = null,
+    actionMenu: @Composable () -> Unit = {},
     chips: @Composable RowScope.() -> Unit = {},
 ) {
     var focused by remember { mutableStateOf(false) }
     var attachOpen by remember { mutableStateOf(false) }
-    var reopenKeyboard by remember { mutableStateOf(false) }
-    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-    val imeUp = WindowInsets.isImeVisible
-    sh.zeron.android.ui.composer.TrackKeyboardHeight()
-    fun closeAttach() {
-        attachOpen = false
-        if (reopenKeyboard) {
-            focusRequester.requestFocus()
-            keyboard?.show()
-        }
-    }
-    fun toggleAttach() {
-        if (attachOpen) return closeAttach()
-        reopenKeyboard = imeUp
-        focusManager.clearFocus()
-        attachOpen = true
-    }
-    val card = alwaysCard || focused || attachOpen || model.images.isNotEmpty() || model.pasted.isNotEmpty() || model.quotes.isNotEmpty()
+    var attachAnchor by remember { mutableStateOf(Rect.Zero) }
+    var composerLeft by remember { mutableFloatStateOf(0f) }
+    val attachments = rememberAttachments(model)
+    val card = alwaysCard || focused || model.images.isNotEmpty() || model.pasted.isNotEmpty() || model.quotes.isNotEmpty()
     val ghost = if (enabled) predictionPlaceholder(prediction, model.text) else null
     Column(modifier.fillMaxWidth()) {
     Surface(
         shape = RoundedCornerShape(28.dp),
         color = composerContainer(),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().onGloballyPositioned { composerLeft = it.boundsInWindow().left },
     ) {
         Column(Modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec())) {
             AnimatedVisibility(model.staged > 0 || model.quotes.isNotEmpty()) { StagedThumbnails(model) }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 56.dp)) {
                 if (!card) {
                     Spacer(Modifier.width(4.dp))
-                    AttachToggle(attachOpen, attach && enabled) { toggleAttach() }
+                    AttachToggle(attach && enabled, { attachAnchor = it }) { attachOpen = true }
                 } else {
                     Spacer(Modifier.width(20.dp))
                 }
@@ -189,7 +181,6 @@ fun ComposerSurface(
                             .focusRequester(focusRequester)
                             .onFocusChanged {
                                 focused = it.isFocused
-                                if (it.isFocused && attachOpen) attachOpen = false
                                 onFocusChange(it.isFocused)
                             }
                             // Hardware keyboards: Ctrl/⌘+Enter sends (plain Enter is a newline).
@@ -202,8 +193,15 @@ fun ComposerSurface(
                     )
                 }
                 if (!card) {
+                    if (model.text.isEmpty()) restTrailing?.let {
+                        Spacer(Modifier.width(8.dp))
+                        it()
+                    }
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction, enabled)
+                    Box {
+                        ActionButton(action, model.hasContent, onAction, enabled, onActionLongClick)
+                        actionMenu()
+                    }
                     Spacer(Modifier.width(8.dp))
                 } else {
                     Spacer(Modifier.width(16.dp))
@@ -214,7 +212,7 @@ fun ComposerSurface(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 4.dp, end = 8.dp, bottom = 8.dp),
                 ) {
-                    AttachToggle(attachOpen, attach && enabled) { toggleAttach() }
+                    AttachToggle(attach && enabled, { attachAnchor = it }) { attachOpen = true }
                     Row(
                         Modifier
                             .weight(1f)
@@ -236,12 +234,15 @@ fun ComposerSurface(
                         content = chips,
                     )
                     Spacer(Modifier.width(8.dp))
-                    ActionButton(action, model.hasContent, onAction, enabled)
+                    Box {
+                        ActionButton(action, model.hasContent, onAction, enabled, onActionLongClick)
+                        actionMenu()
+                    }
                 }
             }
         }
     }
-    if (attachOpen) sh.zeron.android.ui.composer.AttachPanel(model, onClose = ::closeAttach)
+    if (attachOpen) AttachCard(model, attachments, attachAnchor, composerLeft, onClosed = { attachOpen = false })
     }
 }
 
@@ -298,8 +299,18 @@ private fun StagedThumbnails(model: ComposerModel) {
         }
         for (image in model.images) {
             Box(Modifier.size(72.dp)) {
-                Image(image.thumb, "Attached image", Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).clickable { previewing = image }.testTag("composer-image"), contentScale = ContentScale.Crop)
-                RemoveBadge("Remove image", Modifier.align(Alignment.TopEnd)) { model.images.remove(image) }
+                Image(
+                    image.thumb,
+                    if (image.video) "Attached video" else "Attached image",
+                    Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)).clickable(enabled = !image.video) { previewing = image }.testTag("composer-image"),
+                    contentScale = ContentScale.Crop,
+                )
+                if (image.video) {
+                    Box(Modifier.align(Alignment.Center).size(26.dp).background(Color.Black.copy(alpha = 0.45f), CircleShape), contentAlignment = Alignment.Center) {
+                        ZIcon(ZIcons.Play, null, Modifier.size(14.dp), tint = Color.White)
+                    }
+                }
+                RemoveBadge(if (image.video) "Remove video" else "Remove image", Modifier.align(Alignment.TopEnd)) { model.images.remove(image) }
             }
         }
     }
@@ -363,14 +374,13 @@ private fun PastedTextSheet(title: String, text: String, onDismiss: () -> Unit) 
 }
 
 @Composable
-private fun AttachToggle(open: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    val turn by androidx.compose.animation.core.animateFloatAsState(
-        if (open) 45f else 0f,
-        androidx.compose.animation.core.spring(dampingRatio = 0.72f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
-        label = "attach",
-    )
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.testTag("composer-attach")) {
-        ZIcon(ZIcons.Plus, if (open) "Close attachments" else "Attach", Modifier.size(22.dp).graphicsLayer { rotationZ = turn }, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun AttachToggle(enabled: Boolean, onPlaced: (Rect) -> Unit, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.onGloballyPositioned { onPlaced(it.boundsInWindow()) }.testTag("composer-attach"),
+    ) {
+        ZIcon(ZIcons.Plus, "Attach", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

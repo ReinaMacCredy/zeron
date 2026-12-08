@@ -37,9 +37,9 @@ final class Toast: UIView {
         if tabs == nil, let split = window.rootViewController as? UISplitViewController, split.isCollapsed {
             tabs = split.viewController(for: .compact) as? UITabBarController
         }
-        if let tabs, !tabs.tabBar.isHidden, tabs.tabBar.window != nil {
-            top = min(top, tabs.tabBar.convert(tabs.tabBar.bounds, to: window).minY)
-            if let accessory = (tabs as? MainTabController)?.accessoryFrame(in: window) {
+        if let shell = tabs as? MainTabController, shell.bar.window != nil {
+            top = min(top, shell.bar.convert(shell.bar.bounds, to: window).minY)
+            if let accessory = shell.accessoryFrame(in: window) {
                 top = min(top, accessory.minY)
             }
         }

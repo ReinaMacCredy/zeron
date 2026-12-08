@@ -1,7 +1,5 @@
 package sh.zeron.android.ui
 
-import android.net.Uri
-import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -28,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import sh.zeron.android.design.HarnessMark
 import sh.zeron.android.transcript.TranscriptState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.focus.FocusRequester
@@ -66,13 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import sh.zeron.android.core.AppModel
@@ -121,7 +117,7 @@ import uniffi.zeron_core.toggleLongContext
 import uniffi.zeron_core.toggleSpeed
 import uniffi.zeron_core.typedWorkspaceCommand
 
-private enum class Delivery(val label: String) { Queue("Queue"), Steer("Steer"), Interrupt("Stop & send") }
+private enum class Delivery { Queue, Steer, Interrupt }
 
 @Composable
 fun Composer(
@@ -142,9 +138,14 @@ fun Composer(
     onOpenFindings: () -> Unit = {},
     onOpenChanges: (String) -> Unit = {},
     quotes: kotlinx.coroutines.flow.Flow<String> = kotlinx.coroutines.flow.emptyFlow(),
+    queueOpen: Boolean = true,
+    reviewChip: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf(false) }
+    var contextCardOpen by remember { mutableStateOf(false) }
+    var statsSheet by remember { mutableStateOf(false) }
+    var deliveryMenu by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         if (openModelPicker) {
             kotlinx.coroutines.delay(600)
@@ -153,16 +154,32 @@ fun Composer(
     }
     val switches = remember(c.chatId) { ConfigSwitches(client, c.chatId) }
     switches.Prompt()
-    SessionModelPicker(client, c, row, picker, switches, onDismiss = { picker = false })
+    val harness = row?.harness ?: "claude-code"
+    var models by remember(c.host.deviceId, harness) { mutableStateOf<List<ModelInfo>?>(null) }
+    LaunchedEffect(c.host.deviceId, harness) {
+        models = runCatching { client.listModels(c.host.deviceId, harness) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: fallbackModels(harness)
+    }
+    val config = remember(c.revision, row?.revision, switches.version) { client.sessionConfig(c.chatId) }
+    LaunchedEffect(config?.profileId, row?.revision) {
+        if (config?.profileId != null || switches.profiles.isNotEmpty()) switches.loadProfiles()
+    }
+    val currentModel = models?.let { list -> list.firstOrNull { it.id == row?.model } ?: list.firstOrNull() }
+    var hostHarnesses by remember(c.host.deviceId) { mutableStateOf<List<uniffi.zeron_core.HarnessInfo>>(emptyList()) }
+    var instances by remember(c.host.deviceId) { mutableStateOf<List<ProviderInstanceRow>>(emptyList()) }
+    val cloudChat = row?.isCloud == true
+    LaunchedEffect(c.host.deviceId, cloudChat) {
+        if (cloudChat) return@LaunchedEffect
+        hostHarnesses = runCatching { client.listHarnesses(c.host.deviceId) }.getOrNull().orEmpty()
+        instances = runCatching { client.listProviderInstances(c.host.deviceId) }.getOrNull().orEmpty()
+    }
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     val steerDefault by model.steerByDefault.collectAsState()
     val canSteer = c.host.capabilities.midTurnSteering == true
-    var delivery by remember(steerDefault) { mutableStateOf(if (steerDefault) Delivery.Steer else Delivery.Queue) }
+    val delivery = if (steerDefault) Delivery.Steer else Delivery.Queue
     // A turn saved mid-stream with no path or no host reads as running, but a stop would
     // only wait in the doc and could land on a later turn.
     val running = c.live.turnRunning && c.live.canInterrupt
-    val harness = row?.harness ?: "claude-code"
     val deviceId = c.host.deviceId
     var slashCatalog by remember(c.chatId) { mutableStateOf<uniffi.zeron_core.InvocationCatalog?>(null) }
     var renaming by remember { mutableStateOf(false) }
@@ -264,7 +281,6 @@ fun Composer(
         draft.clear()
         model.drafts.save(c.chatId, "")
         error = null
-        delivery = if (steerDefault) Delivery.Steer else Delivery.Queue
     }
 
     fun send(mode: Delivery = delivery) {
@@ -346,7 +362,7 @@ fun Composer(
 
     val queueing = running && draft.hasContent && editingId == null
     Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-        if (c.queue.isNotEmpty()) QueuePanel(c.queue, handle, editingId, onEdit = ::beginEdit, image = { path -> runCatching { client.readAttachment(deviceId, path) }.getOrNull() })
+        if (c.queue.isNotEmpty() && (queueOpen || editingId != null)) QueuePanel(c.queue, handle, editingId, onEdit = ::beginEdit, image = { path -> runCatching { client.readAttachment(deviceId, path) }.getOrNull() })
         sh.zeron.android.ui.composer.ComposerSuggestions(
             draft,
             files = { q -> client.searchFiles(deviceId, c.chatId, null, q) },
@@ -403,9 +419,45 @@ fun Composer(
             focusRequester = focus,
             prediction = if (editingId == null) c.prediction else null,
             enabled = row?.moveComposerNote == null,
+            onActionLongClick = if (running && draft.hasContent && editingId == null) ({ deliveryMenu = true }) else null,
+            actionMenu = { DeliveryMenu(deliveryMenu, canSteer, onDismiss = { deliveryMenu = false }) { send(it) } },
         ) {
-            if (running && editingId == null) DeliveryChip(delivery, canSteer) { delivery = it }
-            SessionChips(client, handle, c, row, switches, onOpenPicker = { picker = true }, onOpenFindings = onOpenFindings)
+            SessionControls(
+                c, row, switches, currentModel, config,
+                hasStats = handle.statsView(System.currentTimeMillis()) != null || handle.compactSection(System.currentTimeMillis()) != null,
+                onOpenPicker = { picker = true },
+                onOpenContext = { contextCardOpen = true },
+                review = if (reviewChip) ({ c.review?.let { review -> ReviewChip(review, handle, onOpenFindings) } }) else null,
+            )
+        }
+        if (picker) SessionModelCard(client, c, row, switches, currentModel, config, hostHarnesses, instances, onDismiss = { picker = false })
+        if (contextCardOpen) {
+            val tokens = c.contextUsage?.tokens
+            val window = c.contextUsage?.window
+            val fraction = if (tokens != null && window != null && window > 0u) (tokens.toDouble() / window.toDouble()).toFloat() else null
+            ContextCardPopup(
+                usage = if (tokens != null && window != null && fraction != null) "${tokenSize(tokens)} / ${tokenSize(window)} \u00B7 ${Math.round(fraction * 100)}%" else null,
+                fraction = fraction,
+                card = if (currentModel != null && config != null) contextCard(currentModel, config, tokens) else null,
+                compact = CompactAction(c.compactBlocked, c.compacting) { onCompact(null) },
+                onToggleLong = { currentModel?.let { m -> switches.set(harness) { toggleLongContext(m, it) } } },
+                onPick = { position -> currentModel?.let { m -> switches.set(harness) { pickContext(m, it, position) } } },
+                onLimit = { limit -> currentModel?.let { m -> switches.set(harness) { uniffi.zeron_core.pickContextLimit(m, it, limit) } } },
+                onStats = {
+                    contextCardOpen = false
+                    statsSheet = true
+                },
+                onDismiss = { contextCardOpen = false },
+            )
+        }
+        if (statsSheet) {
+            sh.zeron.android.ui.composer.ContextSheet(
+                handle,
+                card = { tokensNow -> if (currentModel != null) client.sessionConfig(c.chatId)?.let { contextCard(currentModel, it, tokensNow) } else null },
+                onToggleLong = { currentModel?.let { m -> switches.set(harness) { toggleLongContext(m, it) } } },
+                onPick = { position -> currentModel?.let { m -> switches.set(harness) { pickContext(m, it, position) } } },
+                onDismiss = { statsSheet = false },
+            )
         }
     }
 }
@@ -418,29 +470,21 @@ private fun replacingVisible(raw: String, visible: String, edited: String): Stri
 }
 
 @Composable
-private fun DeliveryChip(current: Delivery, canSteer: Boolean, onChange: (Delivery) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    ContextChip(
-        current.label,
-        leading = { ZIcon(ZIcons.Queue, null, Modifier.size(16.dp)) },
-        onClick = { open = true },
-        tint = MaterialTheme.colorScheme.primary,
-    ) {
-        ChoiceMenu(
-            open,
-            { open = false },
-            listOf(
-                MenuSection(
-                    "While the agent works",
-                    listOfNotNull(
-                        MenuChoice("Queue", current == Delivery.Queue, "Send when this turn ends") { onChange(Delivery.Queue) },
-                        if (canSteer) MenuChoice("Steer", current == Delivery.Steer, "Add to the running turn") { onChange(Delivery.Steer) } else null,
-                        MenuChoice("Stop & send", current == Delivery.Interrupt, "Stop the turn, then send") { onChange(Delivery.Interrupt) },
-                    ),
+private fun DeliveryMenu(open: Boolean, canSteer: Boolean, onDismiss: () -> Unit, onPick: (Delivery) -> Unit) {
+    ChoiceMenu(
+        open,
+        onDismiss,
+        listOf(
+            MenuSection(
+                "While the agent works",
+                listOfNotNull(
+                    MenuChoice("Queue for next turn", supporting = "Send when this turn ends") { onPick(Delivery.Queue) },
+                    if (canSteer) MenuChoice("Steer now", supporting = "Deliver into the running turn") { onPick(Delivery.Steer) } else null,
+                    MenuChoice("Stop & send", supporting = "Stop the turn, then send") { onPick(Delivery.Interrupt) },
                 ),
             ),
-        )
-    }
+        ),
+    )
 }
 
 @Stable
@@ -546,123 +590,73 @@ fun accessIcon(mode: AccessMode): Int = when (mode) {
 }
 
 @Composable
-fun AccessChip(current: AccessMode, offered: List<AccessMode>?, plan: Boolean?, onPlan: (Boolean) -> Unit, onPick: (AccessMode) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val info = accessModes(null).firstOrNull { it.mode == current } ?: return
-    val label = if (plan == true) "${info.label} · Plan" else info.label
-    val reveal = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
-    var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    val fade = with(androidx.compose.ui.platform.LocalDensity.current) { ChipFade.toPx() }
-    LaunchedEffect(label, size) {
-        if (plan == true && size.width > 0) reveal.bringIntoView(androidx.compose.ui.geometry.Rect(0f, 0f, size.width + fade, size.height.toFloat()))
-    }
-    ContextChip(
-        label,
-        leading = { ZIcon(accessIcon(current), null, Modifier.size(16.dp)) },
-        onClick = { open = true },
-        tint = if (current == AccessMode.FULL_ACCESS) warningTint() else MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.bringIntoViewRequester(reveal).onSizeChanged { size = it },
-    ) {
-        ChoiceMenu(open, { open = false }, listOfNotNull(
-            MenuSection("Access", accessModes(offered).map { m ->
-                MenuChoice(m.label, m.mode == current, m.description, leading = { ZIcon(accessIcon(m.mode), null, Modifier.size(20.dp)) }) { onPick(m.mode) }
-            }),
-            plan?.let { on ->
-                MenuSection(null, listOf(MenuChoice("Plan mode", on, "Explore and propose a plan before changing anything.") { onPlan(!on) }))
-            },
-        ))
-    }
+fun AccessMenu(expanded: Boolean, onDismiss: () -> Unit, current: AccessMode, offered: List<AccessMode>?, plan: Boolean?, onPlan: (Boolean) -> Unit, onPick: (AccessMode) -> Unit) {
+    ChoiceMenu(expanded, onDismiss, listOfNotNull(
+        MenuSection("Access", accessModes(offered).map { m ->
+            MenuChoice(m.label, m.mode == current, m.description, leading = { ZIcon(accessIcon(m.mode), null, Modifier.size(20.dp)) }) { onPick(m.mode) }
+        }),
+        plan?.let { on ->
+            MenuSection(null, listOf(MenuChoice("Plan mode", on, "Explore and propose a plan before changing anything.") { onPlan(!on) }))
+        },
+    ))
 }
 
 @Composable
-private fun SessionChips(client: CoreClient, handle: SessionHandle, c: ComposerState, row: SessionRow?, switches: ConfigSwitches, onOpenPicker: () -> Unit, onOpenFindings: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val harness = row?.harness ?: "claude-code"
-    var models by remember(c.host.deviceId, harness) { mutableStateOf<List<ModelInfo>?>(null) }
-    var menu by remember { mutableStateOf<String?>(null) }
-    var contextSheet by remember { mutableStateOf(false) }
-    LaunchedEffect(c.host.deviceId, harness) {
-        models = runCatching { client.listModels(c.host.deviceId, harness) }.getOrNull()?.takeIf { it.isNotEmpty() } ?: fallbackModels(harness)
-    }
-    val config = remember(c.revision, row?.revision, switches.version) { client.sessionConfig(c.chatId) }
-    LaunchedEffect(config?.profileId, row?.revision) {
-        if (config?.profileId != null || switches.profiles.isNotEmpty()) switches.loadProfiles()
-    }
-    val current = models?.let { list -> list.firstOrNull { it.id == row?.model } ?: list.firstOrNull() }
+fun AccessTag(current: AccessMode, offered: List<AccessMode>?, plan: Boolean?, onPlan: (Boolean) -> Unit, onPick: (AccessMode) -> Unit) {
+    val full = current == AccessMode.FULL_ACCESS
+    if (!full && plan != true) return
+    var open by remember { mutableStateOf(false) }
+    ContextChip(
+        when {
+            full && plan == true -> "Full \u00B7 Plan"
+            full -> "Full"
+            else -> "Plan"
+        },
+        leading = { ZIcon(if (full) accessIcon(current) else ZIcons.Text, null, Modifier.size(16.dp)) },
+        onClick = { open = true },
+        tint = if (full) warningTint() else MaterialTheme.colorScheme.primary,
+        modifier = Modifier.semantics { contentDescription = if (full) "Access, Full access" + if (plan == true) ", Plan mode" else "" else "Plan mode" },
+    ) { AccessMenu(open, { open = false }, current, offered, plan, onPlan, onPick) }
+}
 
+@Composable
+private fun SessionControls(
+    c: ComposerState,
+    row: SessionRow?,
+    switches: ConfigSwitches,
+    current: ModelInfo?,
+    config: ChatConfig?,
+    hasStats: Boolean,
+    onOpenPicker: () -> Unit,
+    onOpenContext: () -> Unit,
+    review: (@Composable () -> Unit)?,
+) {
+    val harness = row?.harness ?: "claude-code"
     val fallback = remember(harness) { fallbackModels(harness).firstOrNull() }
-    val modelLabel = row?.modelLabel ?: models?.firstOrNull()?.label ?: fallback?.label ?: row?.harnessLabel
-    if (modelLabel != null) {
-        val title = switches.profiles.firstOrNull { it.active }?.let { "${it.name}${if (it.drift == null) "" else " •"} · $modelLabel" } ?: modelLabel
-        ContextChip(title, leading = { HarnessMark(harness, 14.dp) }, onClick = onOpenPicker)
-    }
-    row?.reasoning?.takeIf { it.isNotEmpty() }?.let { level ->
-        val fast = current != null && config != null && fastModeOn(current, config)
-        ContextChip(reasoningLabel(level), leading = { ZIcon(if (fast) R.drawable.zi_bolt else ZIcons.Effort, null, Modifier.size(16.dp)) }, onClick = { menu = "effort" }) {
-            val speed = if (current != null && config != null) speedToggle(current, config) else null
-            ChoiceMenu(menu == "effort", { menu = null }, listOfNotNull(
-                MenuSection("Effort", current?.reasoningLevels.orEmpty().map { l ->
-                    MenuChoice(reasoningLabel(l), l == level) { switches.set(harness) { it.copy(reasoning = l) } }
-                }),
-                speed?.let { on ->
-                    MenuSection(null, listOf(MenuChoice("Fast", on, leading = { ZIcon(R.drawable.zi_bolt, null, Modifier.size(20.dp)) }) {
-                        switches.set(harness) { toggleSpeed(current!!, it) }
-                    }))
-                },
-            ))
-        }
+    val modelLabel = row?.modelLabel ?: current?.label ?: fallback?.label ?: row?.harnessLabel ?: harness
+    val fast = current != null && config != null && fastModeOn(current, config)
+    val effort = row?.reasoning?.takeIf { it.isNotEmpty() }?.let { reasoningLabel(it) + if (fast) " \u00B7 Fast" else "" }
+    ModelControl(harness, modelLabel, effort, onClick = onOpenPicker)
+    val tokens = c.contextUsage?.tokens
+    val window = c.contextUsage?.window
+    val card = if (current != null && config != null) contextCard(current, config, tokens) else null
+    if (tokens != null && window != null && window > 0u) {
+        val fraction = (tokens.toDouble() / window.toDouble()).toFloat()
+        ContextRing(fraction, "${Math.round(fraction * 100)}%", onClick = onOpenContext)
+    } else if (card != null) {
+        ContextRing(null, (listOf(card.shortLabel) + card.stops).getOrNull(card.position.toInt()) ?: card.shortLabel, onClick = onOpenContext)
+    } else if (hasStats) {
+        ContextRing(null, "Context", onClick = onOpenContext)
     }
     val offered = c.host.capabilities.accessModes
     val plan = if (c.host.capabilities.supportsPlan == true) config?.plan ?: false else null
-    AccessChip(
+    AccessTag(
         resolveAccess(config?.access ?: AccessMode.FULL_ACCESS, offered),
         offered,
         plan,
         onPlan = { on -> switches.set(harness) { it.copy(plan = on) } },
     ) { mode -> switches.set(harness) { it.copy(access = mode) } }
-    val pr = row?.pullRequest
-    if (pr != null) {
-        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-        ContextChip("#${pr.number}", leading = { ZIcon(ZIcons.PullRequest, null, Modifier.size(16.dp)) }, onClick = { menu = "pr" }) {
-            ActionMenu(
-                menu == "pr",
-                { menu = null },
-                listOf(
-                    MenuAction("Open pull request", ZIcons.Link) { CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(pr.url)) },
-                    MenuAction("Copy link", ZIcons.Copy) { clipboard.setText(androidx.compose.ui.text.AnnotatedString(pr.url)) },
-                ),
-            )
-        }
-    } else {
-        row?.branch?.takeIf { it.isNotEmpty() }?.let {
-            ContextChip(it, leading = { ZIcon(ZIcons.Branch, null, Modifier.size(16.dp)) }, onClick = {})
-        }
-    }
-    val tokens = c.contextUsage?.tokens
-    val window = c.contextUsage?.window
-    if (tokens != null && window != null && window > 0u) {
-        val fraction = tokens.toDouble() / window.toDouble()
-        val warn = fraction >= 0.85
-        ContextChip(
-            "${Math.round(fraction * 100)}% context",
-            leading = { ZIcon(if (warn) ZIcons.Warning else ZIcons.Context, null, Modifier.size(16.dp)) },
-            onClick = { contextSheet = true },
-            tint = if (warn) warningTint() else MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    } else if (handle.statsView(System.currentTimeMillis()) != null || handle.compactSection(System.currentTimeMillis()) != null) {
-        ContextChip("Context", leading = { ZIcon(ZIcons.Context, null, Modifier.size(16.dp)) }, onClick = { contextSheet = true })
-    }
-    c.review?.let { review -> ReviewChip(review, handle, onOpenFindings) }
-    if (contextSheet) {
-        sh.zeron.android.ui.composer.ContextSheet(
-            handle,
-            card = { tokensNow -> if (current != null) client.sessionConfig(c.chatId)?.let { contextCard(current, it, tokensNow) } else null },
-            onToggleLong = { if (current != null) switches.set(harness) { toggleLongContext(current, it) } },
-            onPick = { position -> if (current != null) switches.set(harness) { pickContext(current, it, position) } },
-            onDismiss = { contextSheet = false },
-        )
-    }
+    review?.invoke()
 }
 
 @Composable
@@ -806,7 +800,17 @@ private fun gate(item: QueueItem): String? = when (val g = item.gate) {
 }
 
 @Composable
-private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: SessionRow?, open: Boolean, switches: ConfigSwitches, onDismiss: () -> Unit) {
+private fun SessionModelCard(
+    client: CoreClient,
+    c: ComposerState,
+    row: SessionRow?,
+    switches: ConfigSwitches,
+    model: ModelInfo?,
+    config: ChatConfig?,
+    hostHarnesses: List<uniffi.zeron_core.HarnessInfo>,
+    instances: List<ProviderInstanceRow>,
+    onDismiss: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val harness = row?.harness ?: "claude-code"
     // Another provider only between turns, on a host that can switch (and not while a send is on its way).
@@ -814,18 +818,10 @@ private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: Sessio
     val hostSwitches = c.host.capabilities.providerSwitch
     val canSwitch = hostSwitches && !c.live.turnRunning && !sendPending
     val cloud = row?.isCloud == true
-    var hostHarnesses by remember { mutableStateOf<List<uniffi.zeron_core.HarnessInfo>>(emptyList()) }
-    var instances by remember { mutableStateOf<List<ProviderInstanceRow>>(emptyList()) }
-    LaunchedEffect(c.host.deviceId, canSwitch, cloud) {
-        if (canSwitch && !cloud && hostHarnesses.isEmpty()) hostHarnesses = runCatching { client.listHarnesses(c.host.deviceId) }.getOrNull().orEmpty()
-        if (!cloud && instances.isEmpty()) instances = runCatching { client.listProviderInstances(c.host.deviceId) }.getOrNull().orEmpty()
-    }
-    LaunchedEffect(open) { if (open) switches.loadProfiles() }
+    LaunchedEffect(Unit) { switches.loadProfiles() }
     // No model of its own: it runs the provider's default, so that's the one named and ticked.
     val fallback = remember(harness) { fallbackModels(harness).firstOrNull() }
     val currentModel = row?.model ?: fallback?.id
-    if (!open) return
-    val config = client.sessionConfig(c.chatId)
     val currentInstance = config?.instanceId
     suspend fun rowsFor(h: String): List<ModelPickerRow> {
         // A host that doesn't answer gets the built-in catalog, as one that errors does.
@@ -860,14 +856,27 @@ private fun SessionModelPicker(client: CoreClient, c: ComposerState, row: Sessio
         else -> "This computer needs a newer Zeron to switch provider."
     }
     val fromModel = row?.modelLabel ?: row?.model ?: ""
-    ModelPickerSheet(
+    val offered = c.host.capabilities.accessModes
+    val plan = if (c.host.capabilities.supportsPlan == true) config?.plan ?: false else null
+    ModelCard(
+        ModelCardState(
+            harness = harness,
+            model = row?.modelLabel ?: model?.label ?: fallback?.label ?: label,
+            efforts = model?.reasoningLevels.orEmpty(),
+            effort = config?.reasoning ?: row?.reasoning ?: model?.defaultReasoning,
+            fast = if (model != null && config != null) speedToggle(model, config) else null,
+            access = resolveAccess(config?.access ?: AccessMode.FULL_ACCESS, offered),
+            offered = offered,
+            plan = plan,
+        ),
         tabs,
-        currentKey,
-        currentModel,
-        host = if (cloud) "Cloud" else c.host.name ?: "This computer",
-        hostIcon = if (cloud) ZIcons.Cloud else ZIcons.Laptop,
+        currentKey to currentModel,
         note = note,
-        header = if (switches.profiles.isEmpty()) null else ({ ProfilesRow(switches.profiles, switches::applyProfile, switches::saveProfile, switches::detachProfile) }),
+        profiles = if (switches.profiles.isEmpty()) null else ({ ProfilesRow(switches.profiles, switches::applyProfile, switches::saveProfile, switches::detachProfile) }),
+        onEffort = { level -> switches.set(harness) { it.copy(reasoning = level) } },
+        onFast = { if (model != null) switches.set(harness) { toggleSpeed(model, it) } },
+        onAccess = { mode -> switches.set(harness) { it.copy(access = mode) } },
+        onPlan = { on -> switches.set(harness) { it.copy(plan = on) } },
         onPick = pick@{ key, picked ->
             if (picked.id.startsWith(RETRY)) {
                 val inst = instances.firstOrNull { it.id == picked.id.removePrefix(RETRY) } ?: return@pick

@@ -85,6 +85,7 @@ final class MentionSuggestions: UIView {
     private(set) var invocations: [InvocationEntry] = []
     private var note: String?
     private(set) var loading = false
+    var caption: String?
 
     var isEmpty: Bool { threads.isEmpty && files.isEmpty && invocations.isEmpty && note == nil && !loading }
 
@@ -130,6 +131,7 @@ final class MentionSuggestions: UIView {
         note = error ?? empty
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         scroll.contentOffset = .zero
+        if let caption { stack.addArrangedSubview(header(caption)) }
         if let error { stack.addArrangedSubview(message(error, color: Palette.danger, identifier: "invocation-error")) }
         if let empty { stack.addArrangedSubview(message(empty, color: Palette.secondary, identifier: "invocation-empty")) }
         for (i, entry) in invocations.enumerated() {
@@ -146,6 +148,7 @@ final class MentionSuggestions: UIView {
         note = nil
         loading = true
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if let caption { stack.addArrangedSubview(header(caption)) }
         for width in [0.42, 0.6, 0.5] {
             stack.addArrangedSubview(SkeletonRow(fraction: width))
         }

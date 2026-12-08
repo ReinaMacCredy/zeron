@@ -2,12 +2,6 @@ package sh.zeron.android.ui
 
 import android.view.HapticFeedbackConstants
 import androidx.annotation.DrawableRes
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -140,65 +133,6 @@ fun rememberCompanions(model: AppModel, chatId: String, includeSideChats: Boolea
     return value
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-fun CompanionStrip(c: Companions, onTap: (CompanionSection) -> Unit, modifier: Modifier = Modifier) {
-    val view = LocalView.current
-    fun tap(s: CompanionSection) {
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        onTap(s)
-    }
-    Row(modifier.animateContentSize(MaterialTheme.motionScheme.defaultSpatialSpec()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        AnimatedVisibility(c.askingAgents > 0, enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-            val asking = c.askingAgents
-            CompanionChip(
-                icon = ZIcons.StatusInput,
-                text = "$asking needs you",
-                label = if (asking == 1) "A subagent needs you" else "$asking subagents need you",
-                attention = true,
-            ) { tap(CompanionSection.Agents) }
-        }
-        AnimatedVisibility(c.sideChats.isNotEmpty(), enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-            CompanionChip(ZIcons.SideChats, "${c.sideChats.size}", "${c.sideChats.size} side chats") { tap(CompanionSection.SideChats) }
-        }
-        AnimatedVisibility(c.terminals.isNotEmpty(), enter = fadeIn() + expandHorizontally(), exit = fadeOut() + shrinkHorizontally()) {
-            CompanionChip(ZIcons.Terminal, "${c.terminals.size}", "${c.terminals.size} terminals", dot = if (c.liveTerminals > 0) successColor() else null) { tap(CompanionSection.Terminals) }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun CompanionChip(@DrawableRes icon: Int?, text: String, label: String, spinning: Boolean = false, attention: Boolean = false, dot: Color? = null, onClick: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(50),
-        color = when {
-            attention -> attentionContainer()
-            spinning -> scheme.primaryContainer
-            else -> scheme.surfaceContainerHigh
-        },
-        contentColor = when {
-            attention -> warningColor()
-            spinning -> scheme.onPrimaryContainer
-            else -> scheme.onSurfaceVariant
-        },
-        modifier = Modifier.height(32.dp).semantics { contentDescription = label },
-    ) {
-        Row(Modifier.padding(start = if (spinning) 6.dp else 11.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (spinning) LoadingIndicator(Modifier.size(22.dp), color = MaterialTheme.colorScheme.primary)
-            icon?.let { ZIcon(it, null, Modifier.size(16.dp)) }
-            Spacer(Modifier.width(if (spinning) 3.dp else 6.dp))
-            Text(text, style = MaterialTheme.typography.labelLargeEmphasized)
-            dot?.let {
-                Spacer(Modifier.width(6.dp))
-                Box(Modifier.size(7.dp).clip(CircleShape).background(it))
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CompanionsSheet(
@@ -210,6 +144,9 @@ fun CompanionsSheet(
     onOpenSubagent: (SubagentRow) -> Unit,
     onOpenSideChat: (String) -> Unit,
     onOpenTerminal: (TerminalTab?) -> Unit,
+    review: uniffi.zeron_core.ReviewChipView? = null,
+    onReview: () -> Unit = {},
+    onStopReview: () -> Unit = {},
 ) {
     val sheet = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
@@ -225,6 +162,9 @@ fun CompanionsSheet(
             onOpenSubagent = onOpenSubagent,
             onOpenSideChat = onOpenSideChat,
             onOpenTerminal = onOpenTerminal,
+            review = review,
+            onReview = { scope.launch { sheet.hide() }.invokeOnCompletion { onReview() } },
+            onStopReview = onStopReview,
         )
     }
 }
@@ -242,6 +182,9 @@ fun CompanionsContent(
     onOpenTerminal: (TerminalTab?) -> Unit,
     modifier: Modifier = Modifier,
     showTitle: Boolean = true,
+    review: uniffi.zeron_core.ReviewChipView? = null,
+    onReview: () -> Unit = {},
+    onStopReview: () -> Unit = {},
 ) {
     val c = rememberCompanions(model, chatId)
     val scope = rememberCoroutineScope()
@@ -286,9 +229,10 @@ fun CompanionsContent(
 
     val agents = remember(c.agents) { orderedAgents(c.agents) }
     val asks = rememberChildAsks(model, remember(c.agents) { c.agents.filter { it.asks }.mapNotNull { it.chatId } })
-    val listed = runs.map { it.taskId }.toSet()
-    val segments: List<Any> = runs.flatMap { r -> listOfNotNull(r, asks[r.taskId]) } +
-        agents.filter { it.isDelegated && it.chatId !in listed }.flatMap { a -> listOfNotNull(a, a.chatId?.let { asks[it] }) }
+    val turn = runs.filter { !it.delegated || it.review != null }
+    val listed = turn.map { it.taskId }.toSet()
+    val asking = agents.filter { it.isDelegated && it.asks }
+    val started = agents.filter { it.isDelegated && !it.asks && it.chatId !in listed }
     fun openAgent(a: SubagentRow) {
         val chat = a.chatId
         if (chat != null) dismissThen { onOpenSideChat(chat) } else if (a.docId != null) dismissThen { onOpenSubagent(a) }
@@ -297,11 +241,14 @@ fun CompanionsContent(
     LaunchedEffect(initialSection) {
         val section = initialSection ?: return@LaunchedEffect
         val first = if (showTitle) 1 else 0
-        val sides = first + (if (segments.isNotEmpty()) segments.size + 1 else 0) + if (shells.isNotEmpty()) shells.size + 1 else 0
+        val needs = if (asking.isEmpty()) 0 else 1 + asking.sumOf { a -> 1 + if (a.chatId?.let { asks[it] } != null) 1 else 0 }
+        val running = if (turn.isEmpty() && shells.isEmpty()) 0 else 1 + turn.size + shells.size
+        val chats = if (started.isEmpty()) 0 else 1 + started.size
+        val terminals = first + needs + running + chats
         val index = when (section) {
             CompanionSection.Agents -> first
-            CompanionSection.SideChats -> sides
-            CompanionSection.Terminals -> sides + 1 + if (c.sideChats.isEmpty()) 3 else c.sideChats.size
+            CompanionSection.Terminals -> terminals
+            CompanionSection.SideChats -> terminals + 1 + if (c.terminals.isEmpty()) 2 else c.terminals.size
         }
         delay(150)
         list.animateScrollToItem(index.coerceAtLeast(0))
@@ -315,47 +262,65 @@ fun CompanionsContent(
                     CompanionsSubtitle(c)
                 }
             }
-            if (segments.isNotEmpty()) {
-                header(CompanionSection.Agents)
-                itemsIndexed(segments, key = { _, s ->
+            if (asking.isNotEmpty()) {
+                header("h-needs", "Needs you")
+                val rows: List<Any> = asking.flatMap { a -> listOfNotNull(a, a.chatId?.let { asks[it] }) }
+                itemsIndexed(rows, key = { _, s -> if (s is SubagentRow) "needs/${s.id}" else "ask/${(s as ChildAsk).chatId}" }) { i, s ->
                     when (s) {
-                        is AgentRunRow -> "agent/${s.taskId}"
-                        is SubagentRow -> "agent/${s.id}"
-                        else -> "ask/${(s as ChildAsk).chatId}"
-                    }
-                }) { i, s ->
-                    when (s) {
-                        is AgentRunRow -> RunRow(
-                            s.state,
-                            s.title,
-                            listOfNotNull(s.line, s.review).joinToString(" · "),
-                            i,
-                            segments.size,
-                            Modifier.animateItem(),
-                            depth = s.depth.toInt(),
-                            stop = if (s.canStop) ({ handle?.let { stopRun(model, it, scope, s.taskId, s.delegated, roster::reload) } }) else null,
-                        ) { openRun(s) }
-                        is ChildAsk -> AskCard(s, i, segments.size, Modifier.animateItem()) { dismissThen { onOpenSideChat(s.chatId) } }
+                        is ChildAsk -> AskCard(s, i, rows.size, Modifier.animateItem()) { dismissThen { onOpenSideChat(s.chatId) } }
                         is SubagentRow -> {
                             val chat = s.chatId ?: return@itemsIndexed
-                            DelegatedRow(s, asks[chat]?.input, i, segments.size, now, Modifier.animateItem(), onStop = { model.interruptChat(chat) }) { openAgent(s) }
+                            DelegatedRow(s, asks[chat]?.input, i, rows.size, now, Modifier.animateItem(), onStop = { model.interruptChat(chat) }) { openAgent(s) }
                         }
                     }
                 }
             }
-            if (shells.isNotEmpty()) {
-                header("shells", roster.value?.shellsSection ?: "")
+            if (turn.isNotEmpty() || shells.isNotEmpty()) {
+                header("h-turn", "Agents in this turn")
+                val count = turn.size + shells.size
+                itemsIndexed(turn, key = { _, r -> "agent/${r.taskId}" }) { i, r ->
+                    RunRow(
+                        r.state,
+                        r.title,
+                        listOfNotNull(r.line, r.review).joinToString(" · "),
+                        i,
+                        count,
+                        Modifier.animateItem(),
+                        depth = r.depth.toInt(),
+                        stop = if (r.canStop) ({ handle?.let { stopRun(model, it, scope, r.taskId, r.delegated, roster::reload) } }) else null,
+                    ) { openRun(r) }
+                }
                 itemsIndexed(shells, key = { _, s -> "shell/${s.taskId}" }) { i, s ->
                     RunRow(
                         AgentRunState.WORKING,
                         s.label,
                         s.line,
-                        i,
-                        shells.size,
+                        turn.size + i,
+                        count,
                         Modifier.animateItem(),
                         mono = true,
                         stop = if (s.canStop) ({ handle?.let { stopRun(model, it, scope, s.taskId, false, roster::reload) } }) else null,
                     ) { shell = s }
+                }
+            }
+            if (started.isNotEmpty()) {
+                header("h-started", "Chats it started")
+                itemsIndexed(started, key = { _, a -> "started/${a.id}" }) { i, a ->
+                    val chat = a.chatId ?: return@itemsIndexed
+                    DelegatedRow(a, null, i, started.size, now, Modifier.animateItem(), onStop = { model.interruptChat(chat) }) { openAgent(a) }
+                }
+            }
+            header(CompanionSection.Terminals) {
+                TonalCircleButton(ZIcons.Plus, "New terminal", onClick = { dismissThen { onOpenTerminal(null) } }, size = 36.dp)
+            }
+            if (c.terminals.isEmpty()) {
+                empty("term-empty", "A shell on this session's computer, in its folder.")
+                item("term-new") { ActionRow(ZIcons.Terminal, "New terminal", 0, 1, Modifier.animateItem()) { dismissThen { onOpenTerminal(null) } } }
+            } else {
+                itemsIndexed(c.terminals, key = { _, t -> "term/${t.ref.id}" }) { i, tab ->
+                    Swipeable(ZIcons.Close, "Close", Modifier.animateItem(), onSwipe = { model.terminals.close(tab) }, index = i, count = c.terminals.size, destructive = true) {
+                        TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size) { dismissThen { onOpenTerminal(tab) } }
+                    }
                 }
             }
             header(CompanionSection.SideChats) {
@@ -383,18 +348,9 @@ fun CompanionsContent(
                     }
                 }
             }
-            header(CompanionSection.Terminals) {
-                TonalCircleButton(ZIcons.Plus, "New terminal", onClick = { dismissThen { onOpenTerminal(null) } }, size = 36.dp)
-            }
-            if (c.terminals.isEmpty()) {
-                empty("term-empty", "A shell on this session's computer, in its folder.")
-                item("term-new") { ActionRow(ZIcons.Terminal, "New terminal", 0, 1, Modifier.animateItem()) { dismissThen { onOpenTerminal(null) } } }
-            } else {
-                itemsIndexed(c.terminals, key = { _, t -> "term/${t.ref.id}" }) { i, tab ->
-                    Swipeable(ZIcons.Close, "Close", Modifier.animateItem(), onSwipe = { model.terminals.close(tab) }, index = i, count = c.terminals.size, destructive = true) {
-                        TerminalRow(tab, model.deviceName(tab.ref.deviceId), i, c.terminals.size) { dismissThen { onOpenTerminal(tab) } }
-                    }
-                }
+            if (review != null) {
+                header("h-review", "Review")
+                item("review") { ReviewRow(review, Modifier.animateItem(), onStop = onStopReview, onClick = onReview) }
             }
         }
     }
@@ -480,6 +436,31 @@ private fun RunRow(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ReviewRow(review: uniffi.zeron_core.ReviewChipView, modifier: Modifier, onStop: () -> Unit, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val line = listOfNotNull(
+        review.nextReviewer,
+        if (review.additions != null && review.deletions != null) "+${review.additions} \u2212${review.deletions}" else null,
+        review.note,
+    ).joinToString(" · ")
+    SegmentedListItem(
+        onClick = onClick,
+        shapes = segmentedShapes(0, 1),
+        colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+        modifier = modifier.padding(bottom = ListItemDefaults.SegmentedGap),
+        leadingContent = {
+            Tile(chipContainer()) {
+                if (review.busy) LoadingIndicator(Modifier.size(28.dp))
+                else ZIcon(if (review.clean) ZIcons.Check else ZIcons.TabTasks, null, Modifier.size(20.dp), tint = scheme.onSurfaceVariant)
+            }
+        },
+        supportingContent = if (line.isEmpty()) null else ({ Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis) }),
+        trailingContent = if (review.busy && review.stoppable) ({ StopButton(review.stopLabel, onStop) }) else ({ ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = scheme.outline) }),
+    ) { Text(review.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 @Composable

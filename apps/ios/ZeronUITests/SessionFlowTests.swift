@@ -20,10 +20,10 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testFrontPageShowsFoldersAndRecents() {
-        let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let app = launch(["-route", "drawer"])
         let pinned = app.cells["section-pinned"]
-        XCTAssertTrue(pinned.exists)
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 10))
+        scrollTo(pinned, in: app.collectionViews.firstMatch)
         snapshot(app, "front-page")
         let wasCollapsed = pinned.value as? String == "Collapsed"
         pinned.tap()
@@ -60,9 +60,9 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         input.typeText("let's fix the new worktree icon it makes no sense, also let's make it so that there's no descriptions the line is too long and wraps onto a fourth line")
         snapshot(app, "draft-focused")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
         let row = app.cells["session-chat-deploy"]
-        XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 5))
         scrollTo(row, in: app.collectionViews.firstMatch)
         row.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 10))
@@ -100,6 +100,9 @@ final class SessionFlowTests: XCTestCase {
         input.typeText("Then add a TL;DR.")
         XCTAssertTrue(app.buttons["Queue message"].waitForExistence(timeout: 2))
         app.buttons["Queue message"].tap()
+        let pill = app.buttons["queue-pill"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        pill.tap()
         XCTAssertTrue(app.buttons["More queue actions"].waitForExistence(timeout: 5))
         snapshot(app, "queued")
         input.tap()
@@ -133,23 +136,26 @@ final class SessionFlowTests: XCTestCase {
         jump.tap()
     }
 
-    /// Search → back to Sessions / Settings (recorded for the accessory
-    /// transition).
-    func testSearchTabRoundTrip() {
+    func testDrawerSearchRoundTrip() {
         let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
-        let accessory = app.buttons["new-session"]
-        XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        for back in ["Sessions", "Settings"] {
-            app.tabBars.buttons[back].tap()
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        for (tab, row, capsule) in [("Home", "drawer-nav-sessions", "new-session"), ("More", "drawer-nav-more", "accessory-search")] {
+            app.otherElements["shell-bar"].buttons[tab].tap()
             sleep(1)
-            app.tabBars.buttons["Search"].tap()
-            sleep(2)
-            // Close beside the field leaves search for the tab you came from.
+            app.buttons["drawer-button"].firstMatch.tap()
+            app.buttons["drawer-search"].tap()
+            let field = app.searchFields["drawer-search-field"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.typeText("wrangler")
+            XCTAssertTrue(app.cells["session-chat-deploy"].waitForExistence(timeout: 5))
             app.buttons["Close"].firstMatch.tap()
+            XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 5), "cancel restores the list")
+            app.buttons[row].tap()
             sleep(2)
-            XCTAssertTrue(accessory.waitForExistence(timeout: 5), "accessory back after search")
-            XCTAssertTrue(accessory.isHittable, "accessory usable after search")
+            let accessory = app.buttons[capsule]
+            XCTAssertTrue(accessory.waitForExistence(timeout: 5), "accessory back after the drawer")
+            XCTAssertTrue(accessory.isHittable, "accessory usable after the drawer")
         }
     }
 
@@ -168,9 +174,7 @@ final class SessionFlowTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: "/tmp/zeron-push-host"), "no host push sender")
         let ready = "/tmp/zeron-push-ready"
         try? FileManager.default.removeItem(atPath: ready)
-        let app = launch()
-        XCTAssertTrue(app.tabBars.buttons["Settings"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Settings"].tap()
+        let app = launch(["-route", "more"])
         let toggle = app.switches["toggle-notify:enabled"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         if (toggle.value as? String) != "1" {
@@ -197,7 +201,7 @@ final class SessionFlowTests: XCTestCase {
         let chatId = "missing-notification-chat-\(UUID().uuidString)"
         let app = launch(["-route", "chat:\(chatId)"])
         XCTAssertTrue(app.staticTexts["Couldn't open session. Try again."].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.scrollViews["transcript"].exists, "failed open must not present a conversation")
         XCTAssertFalse(app.staticTexts["Unavailable"].exists)
@@ -215,21 +219,48 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "unknown-chat-returned-to-sessions")
     }
 
-    func testTabsAndSearch() {
+    func testTabs() {
         let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Settings"].tap()
+        let hero = app.staticTexts["What are we building?"]
+        XCTAssertTrue(hero.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.otherElements["shell-bar"].buttons["Search"].exists, "search lives in the drawer")
+        app.otherElements["shell-bar"].buttons["More"].tap()
+        XCTAssertTrue(app.buttons["more-tile-tasks"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["accessory-search"].exists, "the capsule searches on More")
+        snapshot(app, "more")
+        let tasksTab = app.otherElements["shell-bar"].buttons["Tasks"]
+        let wasPinned = tasksTab.exists
+        app.buttons["more-tile-tasks"].press(forDuration: 0.8)
+        XCTAssertTrue(wasPinned ? tasksTab.waitForNonExistence(timeout: 5) : tasksTab.waitForExistence(timeout: 5), "holding the tile toggles the Tasks tab")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-'")).count, wasPinned ? 3 : 4)
+        snapshot(app, "tasks-pin-toggled")
+        app.buttons["more-tile-tasks"].press(forDuration: 0.8)
+        XCTAssertTrue(wasPinned ? tasksTab.waitForExistence(timeout: 5) : tasksTab.waitForNonExistence(timeout: 5))
+        app.buttons["tab-bots"].tap()
+        let pill = app.buttons["bot-name-pill"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 5), "the Bot tab shows its name pill")
+        pill.tap()
+        XCTAssertTrue(app.buttons["New conversation"].waitForExistence(timeout: 5), "the name pill opens the Bot menu")
+        XCTAssertTrue(app.buttons["Bot details"].exists)
+        snapshot(app, "bot-menu")
+        app.buttons["Bot details"].tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5), "Bot details opens on top of the chat")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        app.otherElements["shell-bar"].buttons["More"].tap()
+        XCTAssertTrue(app.buttons["more-settings"].waitForExistence(timeout: 5))
+        app.buttons["more-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         snapshot(app, "settings")
-        app.tabBars.buttons["Sessions"].tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
+        app.buttons["settings-close"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
+        app.otherElements["shell-bar"].buttons["Home"].tap()
+        XCTAssertTrue(hero.waitForExistence(timeout: 5))
     }
 
     func testMathSettings() {
-        let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
-        app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let app = launch(["-route", "more"])
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         let toggle = app.switches["toggle-math:render"]
         for _ in 0..<6 where !toggle.exists || !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
@@ -269,7 +300,11 @@ final class SessionFlowTests: XCTestCase {
         let app = launch()
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 10))
-        accessory.tap()
+        app.buttons["accessory-working"].tap()
+        XCTAssertTrue(app.collectionViews["working-list"].cells.firstMatch.waitForExistence(timeout: 5), "the working count opens the working chats")
+        app.buttons["working-close"].tap()
+        XCTAssertTrue(app.collectionViews["working-list"].waitForNonExistence(timeout: 5))
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         snapshot(app, "new-session")
@@ -300,11 +335,16 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testArchiveWithUndo() {
-        let app = launch()
+        let app = launch(["-route", "drawer"])
         let cell = app.cells["session-chat-deploy"]
-        XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 10))
         // Recent sits below the inline sections; bring the row clear of the accessory.
-        scrollTo(cell, in: app.collectionViews.firstMatch)
+        let list = app.collectionViews.firstMatch
+        scrollTo(cell, in: list)
+        if cell.frame.maxY > list.frame.maxY - 130 {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: .default, thenHoldForDuration: 0.1)
+        }
         cell.swipeLeft()
         app.buttons["Archive"].tap()
         let undo = app.buttons["toast-action"]
@@ -315,9 +355,9 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testSessionMenuHeaderAndDelete() {
-        let app = launch()
+        let app = launch(["-route", "drawer"])
         let cell = app.cells["session-chat-cjk"]
-        XCTAssertTrue(app.cells["section-pinned"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 10))
         scrollTo(cell, in: app.collectionViews.firstMatch)
         XCTAssertTrue(cell.waitForExistence(timeout: 5))
         cell.press(forDuration: 1.0)
@@ -331,7 +371,7 @@ final class SessionFlowTests: XCTestCase {
 
         cell.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-menu', 'BottomOverflowBarButtonItem'}")).firstMatch
+        let menu = app.buttons.matching(NSPredicate(format: "identifier IN {'session-title', 'BottomOverflowBarButtonItem'}")).firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 5))
         snapshot(app, "session-bar")
         menu.tap()
@@ -341,16 +381,21 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["Delete"].tap()
         XCTAssertTrue(app.alerts["Delete session?"].waitForExistence(timeout: 5))
         app.alerts.buttons["Delete"].tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5), "back on the list")
+        XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 5), "back on Home")
+        app.buttons["drawer-button"].firstMatch.tap()
+        XCTAssertTrue(app.otherElements["drawer"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.cells["session-chat-cjk"].waitForExistence(timeout: 2), "deleted")
     }
 
     func testNewProjectFolderBrowser() {
         let app = launch(["-route", "new"])
-        let chip = app.buttons["composer-chip-project"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 10))
-        chip.tap()
-        let add = app.buttons["New Project…"]
+        let pill = app.buttons["home-run-in"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        let sheet = app.tables["run-in-sheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        sheet.swipeUp()
+        let add = sheet.cells["run-in-new-project"]
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         let use = app.buttons["use-folder"]
@@ -361,35 +406,34 @@ final class SessionFlowTests: XCTestCase {
         firstFolder.tap()
         XCTAssertTrue(use.waitForExistence(timeout: 5))
         use.tap()
-        XCTAssertTrue(chip.waitForExistence(timeout: 10), "sheet dismissed after creating")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "back on Run in after creating")
         XCTAssertFalse(use.exists)
     }
 
     func testProjectPickerGroupsClonesAndHostPicksCheckout() {
         let app = launch(["-route", "new"])
-        let project = app.buttons["composer-chip-project"]
-        XCTAssertTrue(project.waitForExistence(timeout: 10))
-        project.tap()
-        let zeron = app.buttons.matching(NSPredicate(format: "label == 'zeron' OR label BEGINSWITH 'zeron,'"))
+        let pill = app.buttons["home-run-in"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        pill.tap()
+        let sheet = app.tables["run-in-sheet"]
+        let projects = sheet.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-project-'"))
+        let zeron = projects.matching(NSPredicate(format: "label == 'zeron' OR label BEGINSWITH 'zeron,'"))
         XCTAssertTrue(zeron.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(zeron.count, 1, "one entry for both clones")
-        snapshot(app, "project-menu")
+        snapshot(app, "run-in-projects")
         zeron.firstMatch.tap()
-        let host = app.buttons["composer-chip-host"]
-        XCTAssertTrue(host.waitForExistence(timeout: 5))
-        host.tap()
+        sheet.swipeUp()
         func item(_ name: String) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            sheet.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-device-' AND label BEGINSWITH %@", name)).firstMatch
         }
         XCTAssertTrue(item("hetzner-01").waitForExistence(timeout: 5))
         XCTAssertTrue(item("MacBook Pro").exists)
         XCTAssertFalse(item("Mac Studio").exists, "only hosts with a checkout")
-        snapshot(app, "host-menu")
+        snapshot(app, "run-in-devices")
         item("hetzner-01").tap()
-        let moved = NSPredicate(format: "label CONTAINS 'hetzner-01'")
-        expectation(for: moved, evaluatedWith: host)
+        expectation(for: NSPredicate(format: "value == 'Current device'"), evaluatedWith: item("hetzner-01"))
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(project.label.contains("zeron"), "the project stays picked")
+        XCTAssertTrue((pill.value as? String ?? "").hasPrefix("zeron"), "the project stays picked")
         snapshot(app, "picked-clone")
     }
 
@@ -420,68 +464,93 @@ final class SessionFlowTests: XCTestCase {
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
-        let chip = app.buttons["composer-chip-effort"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        chip.tap()
-        let item = app.collectionViews.buttons.element(boundBy: 0)
-        XCTAssertTrue(item.waitForExistence(timeout: 5), "effort levels load")
-        snapshot(app, "effort-menu")
-        item.tap()
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        let effort = app.descendants(matching: .any)["model-effort"]
+        control.tap()
+        XCTAssertTrue(effort.waitForExistence(timeout: 5), "the model card shows the effort slider")
+        snapshot(app, "model-card")
+        effort.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        XCTAssertTrue(["Low", "Medium", "High", "Max"].contains(effort.value as? String ?? ""), "a stop sets an effort, got \(String(describing: effort.value))")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5), "a tap outside closes the card")
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
-        chip.tap()
-        XCTAssertTrue(app.collectionViews.buttons.element(boundBy: 0).waitForExistence(timeout: 5))
+        control.tap()
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
+        app.buttons["composer-context"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["context-readout"].waitForExistence(timeout: 5), "the ring opens the Context card")
+        let size = app.descendants(matching: .any)["context-size"]
+        XCTAssertTrue(size.exists)
+        size.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+        let extend = app.buttons["context-extend-1"]
+        XCTAssertTrue(extend.waitForExistence(timeout: 5), "below the last stop the card offers how far the agent may extend")
+        extend.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'asks at'")).firstMatch.waitForExistence(timeout: 5))
+        snapshot(app, "context-card")
     }
 
-    func testModelChipNamesAModelAtOnce() {
+    func testModelControlNamesAModelAtOnce() {
         let app = launch(["-route", "new"])
-        let chip = app.buttons["composer-chip-model"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 10))
-        XCTAssertFalse(chip.label.contains("Claude Code"), "chip shows a model, got \(chip.label)")
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        XCTAssertFalse(control.label.contains("Claude Code"), "the control shows a model, got \(control.label)")
     }
 
     func testNewSessionRemembersDraftWhenClosed() {
         let app = launch()
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 10))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("Half-written idea")
-        let effort = app.buttons["composer-chip-effort"]
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.tap()
+        let effort = app.descendants(matching: .any)["model-effort"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
-        effort.tap()
-        app.buttons["Low"].firstMatch.tap()
-        XCTAssertTrue(effort.label.contains("Low"))
-        let bar = app.navigationBars["New Session"]
-        let top = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
-        top.press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
-        XCTAssertTrue(input.waitForNonExistence(timeout: 5), "sheet dismissed")
+        effort.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(control.label.contains("Low"))
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-more"].tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 5), "Home left compose")
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
 
-        accessory.tap()
+        XCTAssertTrue(accessory.waitForExistence(timeout: 5))
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "Half-written idea", "typed text comes back")
-        XCTAssertTrue(app.buttons["composer-chip-effort"].label.contains("Low"), "picked effort comes back")
+        XCTAssertTrue(app.buttons["composer-model"].label.contains("Low"), "picked effort comes back")
 
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertNotEqual(input.value as? String, "Half-written idea")
     }
 
     func testEffortPickerInNewSession() {
         let app = launch(["-route", "new"])
-        let chip = app.buttons["composer-chip-effort"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 10))
-        chip.tap()
-        let item = app.collectionViews.buttons.element(boundBy: 0)
-        XCTAssertTrue(item.waitForExistence(timeout: 5))
-        item.tap()
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 10))
+        control.tap()
+        let effort = app.descendants(matching: .any)["model-effort"]
+        XCTAssertTrue(effort.waitForExistence(timeout: 5))
+        effort.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        let picked = effort.value as? String ?? "-"
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(effort.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(control.label.contains(picked), "the control shows the picked effort, got \(control.label)")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
@@ -616,18 +685,23 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "photos-denied-picker")
     }
 
-    /// Regression: the model chip's menu completed off the main thread.
     func testModelPickerInSession() {
         let app = launch(["-route", "chat:chat-deploy"])
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
-        let chip = app.buttons["composer-chip-model"]
-        XCTAssertTrue(chip.waitForExistence(timeout: 5))
-        chip.tap()
-        let item = app.collectionViews.buttons.element(boundBy: 0)
+        let control = app.buttons["composer-model"]
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        control.tap()
+        let current = app.buttons["model-current"]
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        current.tap()
+        XCTAssertTrue(app.textFields["models-search"].waitForExistence(timeout: 5), "the card turns to its Models page")
+        let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'model-row-' AND NOT identifier BEGINSWITH 'model-row-profile-'")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "models load")
+        snapshot(app, "model-card-models")
         item.tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 5), "a pick returns to the first page")
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -690,7 +764,7 @@ final class SessionFlowTests: XCTestCase {
         sleep(1)
         let window = app.windows.firstMatch
         let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-        start.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        start.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
         sleep(1)
         XCTAssertTrue(input.exists, "still on the session")
         XCTAssertFalse(app.buttons["new-session"].isHittable, "no New session accessory over the session")
@@ -706,11 +780,11 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         input.typeText("Half-written thought")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 3))
-        XCTAssertTrue(app.buttons["composer-chip-model"].isHittable, "card toolbar while composing")
+        XCTAssertTrue(app.buttons["composer-model"].isHittable, "card toolbar while composing")
         app.scrollViews["transcript"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 3), "keyboard dismissed")
         sleep(1)
-        XCTAssertFalse(app.buttons["composer-chip-model"].isHittable, "composer rests as the capsule")
+        XCTAssertFalse(app.buttons["composer-model"].isHittable, "composer rests as the capsule")
         XCTAssertTrue((input.value as? String ?? "").hasPrefix("Half-written"), "draft kept")
         snapshot(app, "composer-minimized")
     }
@@ -726,14 +800,26 @@ final class SessionFlowTests: XCTestCase {
         input.tap()
         input.typeText("Then add a TL;DR.")
         app.buttons["Queue message"].tap()
+        let queued = app.buttons["queue-pill"]
+        XCTAssertTrue(queued.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["More queue actions"].exists, "the queue rows stay closed behind the pill")
+        queued.tap()
         XCTAssertTrue(app.buttons["More queue actions"].waitForExistence(timeout: 5))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-nav-sessions"].tap()
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(accessory.frame.minY, app.windows.firstMatch.frame.height * 0.6, "accessory sits above the tab bar")
+        app.buttons["drawer-button"].firstMatch.tap()
+        app.buttons["drawer-search"].tap()
+        let field = app.searchFields["drawer-search-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("Downloads")
         let home = app.cells["session-chat-home"].firstMatch
-        scrollTo(home, in: app.collectionViews.firstMatch)
+        XCTAssertTrue(home.waitForExistence(timeout: 5))
         home.tap()
+        XCTAssertTrue(queued.waitForExistence(timeout: 5), "queue shows again after coming back")
+        queued.tap()
         let more = app.buttons["More queue actions"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         XCTAssertTrue(more.isHittable, "queue shows again after coming back")
@@ -745,6 +831,8 @@ final class SessionFlowTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: path), "needs a host image at \(path)")
         let app = launch(["-wallpaper", path, "-wallpaper-effect", "halftone", "-wallpaperSync", "NO", "-route", "more"])
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+        app.cells["settings-appearance"].tap()
+        XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
         let effect = app.staticTexts["Effect"]
         for _ in 0..<4 where !effect.isHittable { app.swipeUp() }
         XCTAssertTrue(effect.waitForExistence(timeout: 5))
@@ -759,10 +847,8 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.sliders["slider-wallpaper:opacity"].exists)
         XCTAssertTrue(app.staticTexts["Darkens the artwork toward the bottom so text stays readable."].exists)
         snapshot(app, "chat-background-settings")
-        // Scroll the row clear of the bottom accessory / tab bar before tapping.
         let remove = app.staticTexts["Remove Wallpaper"]
-        let limit = app.windows.firstMatch.frame.height * 0.7
-        for _ in 0..<4 where remove.frame.maxY > limit { app.swipeUp() }
+        for _ in 0..<4 where !remove.isHittable { app.swipeDown() }
         remove.tap()
         let choose = app.staticTexts["Choose Wallpaper…"]
         for _ in 0..<3 where !choose.waitForExistence(timeout: 2) { app.swipeDown() }
@@ -824,9 +910,9 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testPullToRefreshEnds() {
-        let app = launch()
+        let app = launch(["-route", "drawer"])
         let list = app.collectionViews.firstMatch
-        let first = app.cells["section-pinned"]
+        let first = app.cells["section-needs-you"]
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         sleep(1)
         let restingY = first.frame.minY
@@ -837,8 +923,8 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testRowsStackHarnessMarksAndShowTheInstanceIcon() {
-        let app = launch()
-        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let app = launch(["-route", "drawer"])
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 10))
         let list = app.collectionViews.firstMatch
         let veil = app.cells["session-chat-veil"].firstMatch
         scrollTo(veil, in: list)

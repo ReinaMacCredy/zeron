@@ -12,7 +12,7 @@ final class DelegationFlowTests: XCTestCase {
         let list = app.collectionViews["companions"]
         XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(list.cells["companion-delegated-chat-release-audit"].waitForExistence(timeout: 10))
-        for chat in ["chat-release-notes", "chat-release-bench", "chat-release-branch"] {
+        for chat in ["chat-release-branch", "chat-release-notes", "chat-release-bench"] {
             XCTAssertTrue(delegatedRow(list, chat).exists, chat)
         }
         XCTAssertEqual(list.cells.matching(identifier: "companion-side-chat").count, 0)
@@ -57,7 +57,10 @@ final class DelegationFlowTests: XCTestCase {
         let branch = delegatedRow(list, "chat-release-branch")
         XCTAssertTrue(branch.exists)
         branch.buttons["delegated-open"].tap()
-        XCTAssertTrue(app.navigationBars.staticTexts["Subagent"].waitForExistence(timeout: 10))
+        let title = app.buttons["session-title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue((title.value as? String ?? "").hasPrefix("\u{21B3}"), "a child's title line names its lead")
+        XCTAssertFalse(app.navigationBars.buttons["drawer-button"].exists, "a child keeps its back button")
         XCTAssertFalse(list.exists)
     }
 

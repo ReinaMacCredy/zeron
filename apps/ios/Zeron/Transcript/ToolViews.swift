@@ -103,15 +103,39 @@ final class ToolRailView: UIView {
     }
 
     private var strokes: [CAShapeLayer] = []
-    private var covers: [CALayer] = []
+    private var reveals: [(rect: CGRect, fade: CAKeyframeAnimation)] = []
+    private var revealEnd: CFTimeInterval = 0
+
+    func revealMask(origin: CGPoint, bounds: CGRect) -> (mask: CALayer, ends: CFTimeInterval)? {
+        guard !reveals.isEmpty else { return nil }
+        let outer = bounds.insetBy(dx: -400, dy: -400)
+        let mask = CALayer()
+        mask.anchorPoint = .zero
+        mask.bounds = outer
+        mask.position = outer.origin
+        let path = UIBezierPath(rect: outer)
+        let solid = CAShapeLayer()
+        solid.fillRule = .evenOdd
+        solid.fillColor = UIColor.black.cgColor
+        mask.addSublayer(solid)
+        for reveal in reveals {
+            let rect = reveal.rect.offsetBy(dx: origin.x, dy: origin.y)
+            path.append(UIBezierPath(rect: rect))
+            let window = CALayer()
+            window.backgroundColor = UIColor.black.cgColor
+            window.frame = rect
+            window.add(reveal.fade, forKey: "reveal")
+            mask.addSublayer(window)
+        }
+        solid.path = path.cgPath
+        return (mask, revealEnd)
+    }
 
     private func restyle() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let stroke = color.resolvedColor(with: traitCollection).cgColor
-        let bg = Palette.background.resolvedColor(with: traitCollection).cgColor
         for l in strokes { l.strokeColor = stroke }
-        for c in covers { c.backgroundColor = bg }
         CATransaction.commit()
     }
 
@@ -160,14 +184,9 @@ final class ToolRailView: UIView {
             draw(shape(s.incoming), from: isFirst ? 0 : 0.45, to: isFirst ? 0.62 : 0.72, start: start)
             let branchFrom = isFirst ? 0.58 : 0.68
             draw(shape(s.branch), from: branchFrom, to: 1, start: start)
-            let cover = CALayer()
-            covers.append(cover)
-            cover.backgroundColor = Palette.background.resolvedColor(with: traitCollection).cgColor
-            cover.frame = CGRect(x: branchEnd + 2, y: tops[i], width: max(0, rowWidth - branchEnd - 2), height: rowMid * 2)
-            layer.addSublayer(cover)
-            cover.opacity = 0
-            let fade = keyframes(keyPath: "opacity", from: branchFrom, to: 1, start: start) { 1 - $0 }
-            cover.add(fade, forKey: "reveal")
+            let rect = CGRect(x: branchEnd + 2, y: tops[i], width: max(0, rowWidth - branchEnd - 2), height: rowMid * 2)
+            reveals.append((rect, keyframes(keyPath: "opacity", from: branchFrom, to: 1, start: start) { $0 }))
+            revealEnd = max(revealEnd, start + Motion.connector)
         }
     }
 

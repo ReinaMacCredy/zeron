@@ -7,7 +7,7 @@ final class ActivityFlowTests: XCTestCase {
 
     private func launch(activity: Bool) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "-fast", "-fresh-demo", "-activity", activity ? "on" : "off"]
+        app.launchArguments = ["-demo", "-fast", "-fresh-demo", "-activity", activity ? "on" : "off", "-route", "drawer"]
         app.launch()
         return app
     }
@@ -25,8 +25,9 @@ final class ActivityFlowTests: XCTestCase {
 
     private func open(_ app: XCUIApplication, shelf id: String) {
         let header = section(app, id)
+        XCTAssertTrue(app.collectionViews.firstMatch.waitForExistence(timeout: 10))
+        scrollTo(header, in: app.collectionViews.firstMatch)
         XCTAssertTrue(header.waitForExistence(timeout: 10), "\(id) shelf")
-        if !header.isHittable { app.collectionViews.firstMatch.swipeUp() }
         if header.value as? String == "Collapsed" { header.tap() }
         XCTAssertEqual(header.value as? String, "Expanded")
     }
@@ -39,6 +40,10 @@ final class ActivityFlowTests: XCTestCase {
             if (step < 5) == down { list.swipeUp(velocity: .slow) } else { list.swipeDown(velocity: .slow) }
         }
         XCTAssertTrue(cell.waitForExistence(timeout: 5), id)
+        if cell.frame.maxY > list.frame.maxY - 130 {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: .default, thenHoldForDuration: 0.1)
+        }
         return cell
     }
 
@@ -54,7 +59,7 @@ final class ActivityFlowTests: XCTestCase {
 
     func testOffIsTheSessionsPageAsBefore() {
         let app = launch(activity: false)
-        XCTAssertTrue(section(app, "pinned").waitForExistence(timeout: 10))
+        XCTAssertTrue(section(app, "needs-you").waitForExistence(timeout: 10))
         XCTAssertFalse(section(app, "activity").exists)
         snapshot(app, "activity-off")
         let woken = row(app, "chat-ios-scroll")
@@ -72,7 +77,7 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(section(app, "activity").waitForExistence(timeout: 5))
         for shelf in ["activity.working", "activity.asleep", "activity.archived"] {
             let header = section(app, shelf)
-            if !header.exists { app.collectionViews.firstMatch.swipeUp() }
+            scrollTo(header, in: app.collectionViews.firstMatch)
             XCTAssertTrue(header.waitForExistence(timeout: 5), shelf)
             XCTAssertEqual(header.value as? String, "Collapsed", "\(shelf) starts folded")
         }
@@ -135,7 +140,7 @@ final class ActivityFlowTests: XCTestCase {
         let shelf = section(app, "activity.asleep")
         expectation(for: NSPredicate(format: "label == 'Asleep, 2'"), evaluatedWith: shelf)
         waitForExpectations(timeout: 5)
-        XCTAssertTrue(app.cells["session-chat-deploy"].exists)
+        row(app, "chat-deploy", down: false)
     }
 
     func testStopWaiting() {
@@ -153,7 +158,8 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         snapshot(app, "activity-stop-waiting")
         stop.tap()
-        XCTAssertTrue(section(app, "activity.working").waitForNonExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "label == 'Working, 1'"), evaluatedWith: section(app, "activity.working"))
+        waitForExpectations(timeout: 10)
         let back = row(app, "chat-ios-keyboard", down: false)
         XCTAssertFalse(back.label.contains("Working"), back.label)
     }

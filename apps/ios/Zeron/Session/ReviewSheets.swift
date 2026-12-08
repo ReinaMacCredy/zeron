@@ -4,17 +4,6 @@ protocol ReviewReloading: AnyObject {
     func reload()
 }
 
-extension ReviewTone {
-    var color: UIColor? {
-        switch self {
-        case .plain: nil
-        case .muted: Palette.secondary
-        case .danger: Palette.danger
-        case .success: Palette.success
-        }
-    }
-}
-
 extension ReviewFindingState {
     var ink: UIColor {
         switch self {
@@ -44,15 +33,6 @@ extension ReviewFindingState {
 }
 
 enum ReviewUI {
-    static func chip(_ review: ReviewChipView) -> ComposerChip {
-        var title = review.label
-        if let next = review.nextReviewer { title += " · \(next)" }
-        if let add = review.additions, let del = review.deletions { title += "  +\(add) \u{2212}\(del)" }
-        if let note = review.note { title += " · \(note)" }
-        let symbol = review.refresh ? "arrow.clockwise" : review.clean ? "checkmark.circle" : "checklist"
-        return ComposerChip(id: "review", title: title, symbol: symbol, tint: review.tone.color)
-    }
-
     static func tag(_ text: String, ink: UIColor, fill: UIColor?, border: UIColor? = nil, font: UIFont = Fonts.ui(.sansSemibold, 11)) -> UIView {
         var config = UIButton.Configuration.plain()
         config.attributedTitle = AttributedString(text, attributes: AttributeContainer([.font: font, .foregroundColor: ink]))

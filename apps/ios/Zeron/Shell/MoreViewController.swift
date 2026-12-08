@@ -23,9 +23,12 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         navigationItem.largeTitle = title
         navigationItem.title = nil
         navigationItem.backButtonTitle = title
+        let about = UIBarButtonItem(image: UIImage(systemName: "info.circle"), menu: aboutMenu())
+        about.accessibilityLabel = "About Zeron"
+        about.accessibilityIdentifier = "settings-info"
+        navigationItem.rightBarButtonItems = (navigationItem.rightBarButtonItems ?? []) + [about]
         var config = UICollectionLayoutListConfiguration(appearance: .insetGrouped)
         config.backgroundColor = .clear
-        config.headerMode = .supplementary
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
@@ -35,23 +38,12 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
 
         let cell = SettingsRow.registration { [weak self] in
             guard let self else { return nil }
-            return SettingsRow.Handlers(toggled: self.toggled, picked: self.picked, slid: self.slid)
-        }
-        let header = UICollectionView.SupplementaryRegistration<UICollectionViewListCell>(elementKind: UICollectionView.elementKindSectionHeader) { [weak self] view, _, path in
-            var c = UIListContentConfiguration.groupedHeader()
-            c.text = self?.dataSource.snapshot().sectionIdentifiers[path.section]
-            view.contentConfiguration = c
+            return SettingsRow.Handlers(toggled: self.toggled)
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, row in
             cv.dequeueConfiguredReusableCell(using: cell, for: path, item: row)
         }
-        dataSource.supplementaryViewProvider = { cv, _, path in
-            cv.dequeueConfiguredReusableSupplementary(using: header, for: path)
-        }
         reload()
-        wallpaperObserver = NotificationCenter.default.addObserver(forName: WallpaperStore.didChange, object: nil, queue: .main) { [weak self] _ in
-            if self?.sliding == false { self?.reload() }
-        }
         // Devices go on/offline and the org name backfills after opening.
         appToken = app.observe { [weak self] in self?.reload() }
         cloudToken = app.cloud.observe { [weak self] in self?.reload() }
@@ -67,7 +59,20 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         super.viewWillAppear(animated)
         if dataSource != nil { reload() }
         refreshNotificationStatus()
-        WallpaperSync.refresh(app)
+    }
+
+    private func aboutMenu() -> UIMenu {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        return UIMenu(children: [
+            UIAction(title: "What's New", subtitle: whatsNew().map { "v\($0.version) · \($0.date)" }, image: UIImage(systemName: "sparkles")) { [weak self] _ in
+                guard let self else { return }
+                WhatsNewViewController.present(from: self)
+            },
+            UIAction(title: "Docs", subtitle: "How Zeron works, by topic", image: UIImage(systemName: "book")) { [weak self] _ in
+                self?.navigationController?.pushViewController(DocsViewController(), animated: true)
+            },
+            UIMenu(options: .displayInline, children: [UIAction(title: "Zeron \(version)", attributes: .disabled) { _ in }]),
+        ])
     }
 
     private var notificationStatus: UNAuthorizationStatus = .notDetermined
@@ -105,17 +110,6 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             app.groupByProject = on
             return
         }
-        if id == "wallpaper:sync" {
-            WallpaperStore.syncWithMac = on
-            WallpaperSync.refresh(app)
-            return
-        }
-        if id == "wallpaper:chats" || id == "wallpaper:scrim" {
-            var chat = WallpaperStore.chatBackground
-            if id == "wallpaper:chats" { chat.enabled = on } else { chat.scrim = on }
-            WallpaperStore.chatBackground = chat
-            return
-        }
         if id == "math:render" {
             MathSettings.render = on
             return reload()
@@ -148,120 +142,61 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         }
     }
 
-    private func picked(_ id: String, _ index: Int) {
-        guard id == "wallpaper:placement" else { return }
-        var chat = WallpaperStore.chatBackground
-        chat.placement = WallpaperStore.ChatBackground.Placement.allCases[index]
-        WallpaperStore.chatBackground = chat
-    }
-
-    // Rebuilding the rows mid-drag would replace the slider under the finger.
-    private var sliding = false
-
-    private func slid(_ id: String, _ value: Double) {
-        var chat = WallpaperStore.chatBackground
-        if id == "wallpaper:opacity" { chat.opacity = CGFloat(value) } else { chat.blur = CGFloat(value) }
-        sliding = true
-        WallpaperStore.chatBackground = chat
-        sliding = false
-    }
-
-    private func wallpaperRows() -> [Row] {
-        let syncing = WallpaperStore.syncWithMac
-        let host = WallpaperSync.host(app)
-        let follows = host.map { syncing ? "Follows \($0.name)\($0.online ? "" : " (offline)")" : "Use \($0.name)'s background and chat settings" }
-        var rows = [Row(id: "wallpaper:sync", title: "Sync with Mac", subtitle: follows ?? "No Mac in this workspace", symbol: "laptopcomputer.and.iphone", accessory: .toggle(syncing), disabled: host == nil && !syncing)]
-        if syncing, (app.client?.wallpaperHosts().count ?? 0) > 1 {
-            rows.append(Row(id: "wallpaper:host", title: "Mac", subtitle: host?.name, symbol: "desktopcomputer"))
-        }
-        let set = WallpaperStore.isSet
-        let choose = syncing ? "Wallpaper" : set ? "Change Wallpaper…" : "Choose Wallpaper…"
-        rows.append(Row(id: "wallpaper:choose", title: choose, subtitle: set ? WallpaperStore.name : syncing ? "None on the Mac" : "Shown behind new chats and the sessions list", symbol: "photo", accessory: syncing ? .none : .disclosure, disabled: syncing))
-        guard set else { return rows }
-        let effect = WallpaperStore.effect
-        rows.append(Row(id: "wallpaper:effect", title: "Effect", subtitle: "\(WallpaperStore.label(effect)) — \(WallpaperStore.detail(effect))", symbol: "wand.and.stars", accessory: syncing ? .none : .disclosure, disabled: syncing))
-        let chat = WallpaperStore.chatBackground
-        rows.append(Row(id: "wallpaper:chats", title: "Chat background", subtitle: "Show the artwork behind open conversations.", symbol: "bubble.left.and.text.bubble.right", accessory: .toggle(chat.enabled), disabled: syncing))
-        if chat.enabled {
-            let placements = WallpaperStore.ChatBackground.Placement.allCases
-            rows.append(Row(id: "wallpaper:placement", title: "Placement", subtitle: chat.placement.detail, symbol: "rectangle.portrait.topthird.inset.filled", accessory: .segmented(placements.map(\.label), placements.firstIndex(of: chat.placement) ?? 0), disabled: syncing))
-            rows.append(Row(id: "wallpaper:opacity", title: "Opacity", symbol: "circle.lefthalf.filled", accessory: .slider(.init(value: Double(chat.opacity), max: 1, step: 0.01, scale: 100, unit: "%")), disabled: syncing))
-            rows.append(Row(id: "wallpaper:blur", title: "Blur", symbol: "drop", accessory: .slider(.init(value: Double(chat.blur), max: Double(WallpaperStore.ChatBackground.blurMax), step: Double(WallpaperStore.ChatBackground.blurStep), scale: 1, unit: "px")), disabled: syncing))
-            rows.append(Row(id: "wallpaper:scrim", title: "Scrim", subtitle: "Darkens the artwork toward the bottom so text stays readable.", symbol: "square.bottomhalf.filled", accessory: .toggle(chat.scrim), disabled: syncing))
-        }
-        if !syncing {
-            rows.append(Row(id: "wallpaper:remove", title: "Remove Wallpaper", symbol: "trash", accessory: .none, destructive: true))
-        }
-        return rows
-    }
-
-    private var wallpaperObserver: NSObjectProtocol?
     private var appToken: AnyObject?
     private var cloudToken: AnyObject?
 
     private func reload() {
         var s = NSDiffableDataSourceSnapshot<String, Row>()
-        s.appendSections(["Account"])
-        s.appendItems([
-            Row(id: "account", title: app.accountName, subtitle: app.accountDetail, symbol: "person.crop.circle", accessory: .none),
-        ])
-        s.appendSections(["Agents"])
-        var agents = [Row(id: "providers", title: "Providers", subtitle: "Agents and their accounts on each device", symbol: "cpu")]
+        var account = [Row(id: "account", title: app.accountName, subtitle: app.accountDetail, symbol: "person.crop.circle", accessory: .none)]
         let demoCloud = app.isDemo && ProcessInfo.processInfo.arguments.contains("-cloud")
-        if (!app.isDemo && app.cloud.available) || demoCloud {
-            let cloud = app.cloud
-            let github = cloud.githubAccount.map { "GitHub @\($0)" } ?? "Connect GitHub"
-            agents.append(Row(id: "cloud", title: "Cloud", subtitle: cloud.problem?.title ?? github, symbol: "cloud"))
+        let cloudShown = (!app.isDemo && app.cloud.available) || demoCloud
+        let cloud = app.cloud
+        if cloudShown {
             let credits = cloud.credits.map { "\(CloudUI.credits($0)) credits" }
             let plan = cloud.billing?.plan.map { "\($0.name) plan" }
-            agents.append(Row(id: "billing", title: "Billing", subtitle: [plan, credits].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Plans and credits", symbol: "creditcard"))
+            account.append(Row(id: "billing", title: "Billing", subtitle: [plan, credits].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Plans and credits", symbol: "creditcard"))
         }
-        s.appendItems(agents)
-        s.appendSections(["Devices"])
-        s.appendItems(app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) })
-        if app.voice.available {
-            s.appendSections(["Voice"])
-            s.appendItems([Row(id: "voice", title: "Voice", subtitle: app.voice.selectedStyle.map { "Codex voice · \($0.capitalized)" } ?? "Codex voice device and style", symbol: "waveform")])
+        s.appendSections(["account"])
+        s.appendItems(account)
+        let devices = app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) }
+        if !devices.isEmpty {
+            s.appendSections(["devices"])
+            s.appendItems(devices)
         }
-        s.appendSections(["Notifications"])
-        s.appendItems(notificationRows())
-        let live = LiveActivityPrefs.current
-        s.appendItems([Row(id: "liveActivity", title: "Live Activity", subtitle: live.enabled ? "Running sessions on the Dynamic Island and Lock Screen" : "Off", symbol: "platter.filled.top.iphone")])
-        s.appendSections(["Appearance"])
         let style = UserDefaults.standard.integer(forKey: "appearance")
-        s.appendItems([
-            Row(id: "appearance:0", title: "System", symbol: "circle.lefthalf.filled", accessory: .check(style == 0)),
-            Row(id: "appearance:1", title: "Light", symbol: "sun.max", accessory: .check(style == 1)),
-            Row(id: "appearance:2", title: "Dark", symbol: "moon", accessory: .check(style == 2)),
-        ])
-        s.appendSections(["Wallpaper"])
-        s.appendItems(wallpaperRows())
-        s.appendSections(["Math"])
-        var math = [Row(id: "math:render", title: "Render Math", subtitle: "Off shows LaTeX as its source", symbol: "function", accessory: .toggle(MathSettings.render))]
+        var rows = [
+            Row(id: "appearance", title: "Appearance", subtitle: style == 1 ? "Light" : style == 2 ? "Dark" : "System", symbol: "paintpalette"),
+            Row(id: "providers", title: "Providers", subtitle: "Agents and their accounts on each device", symbol: "cpu"),
+        ]
+        if cloudShown {
+            let github = cloud.githubAccount.map { "GitHub @\($0)" } ?? "Connect GitHub"
+            rows.append(Row(id: "cloud", title: "Cloud", subtitle: cloud.problem?.title ?? github, symbol: "cloud"))
+        }
+        if app.voice.available {
+            rows.append(Row(id: "voice", title: "Voice", subtitle: app.voice.selectedStyle.map { "Codex voice · \($0.capitalized)" } ?? "Codex voice device and style", symbol: "waveform"))
+        }
+        rows += notificationRows()
+        let live = LiveActivityPrefs.current
+        rows.append(Row(id: "liveActivity", title: "Live Activity", subtitle: live.enabled ? "Running sessions on the Dynamic Island and Lock Screen" : "Off", symbol: "platter.filled.top.iphone"))
+        rows.append(Row(id: "math:render", title: "Render Math", subtitle: "Off shows LaTeX as its source", symbol: "function", accessory: .toggle(MathSettings.render)))
         if MathSettings.render {
             let face = MathSettings.face
-            math.append(Row(id: "math:font", title: "Math Font", subtitle: "\(MathSettings.label(face)) — \(MathSettings.detail(face))", symbol: "textformat"))
-            math.append(Row(id: "math:size", title: "Math Size", subtitle: "\(MathSettings.size)% of the text around it", symbol: "textformat.size"))
+            rows.append(Row(id: "math:font", title: "Math Font", subtitle: "\(MathSettings.label(face)) — \(MathSettings.detail(face))", symbol: "textformat"))
+            rows.append(Row(id: "math:size", title: "Math Size", subtitle: "\(MathSettings.size)% of the text around it", symbol: "textformat.size"))
         }
-        s.appendItems(math)
-        s.appendSections(["Sessions"])
-        s.appendItems([
+        rows += [
             Row(id: "activity", title: "Activity", subtitle: app.activityOn ? "On — the chats that need you, in one list" : "Off", symbol: "tray.full"),
             Row(id: "groupByProject", title: "Group by Project", subtitle: app.activityOn ? "Not while Activity is on" : "Sessions outside your sections, under their project", symbol: "square.stack.3d.up", accessory: .toggle(app.groupByProject), disabled: app.activityOn),
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
-        ])
-        s.appendSections(["Composer"])
+        ]
         let steer = UserDefaults.standard.string(forKey: "followUpBehavior") == "steer"
-        s.appendItems([
+        rows += [
             Row(id: "followUp:queue", title: "Queue", subtitle: "Queue follow-ups while the agent runs", symbol: "text.line.last.and.arrowtriangle.forward", accessory: .check(!steer)),
             Row(id: "followUp:steer", title: "Steer", subtitle: "Steer the current run", symbol: "arrow.triangle.turn.up.right.diamond", accessory: .check(steer)),
-        ])
-        s.appendSections(["Help"])
-        s.appendItems([
-            Row(id: "whatsnew", title: "What's New", subtitle: whatsNew().map { "v\($0.version) · \($0.date)" }, symbol: "sparkles"),
-            Row(id: "docs", title: "Docs", subtitle: "How Zeron works, by topic", symbol: "book"),
-        ])
-        s.appendSections([" "])
+        ]
+        s.appendSections(["general"])
+        s.appendItems(rows)
+        s.appendSections(["signout"])
         s.appendItems([Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
         dataSource.apply(s, animatingDifferences: false)
     }
@@ -270,6 +205,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         collectionView.deselectItem(at: path, animated: true)
         guard let row = dataSource.itemIdentifier(for: path), !row.disabled else { return }
         switch row.id {
+        case "appearance": navigationController?.pushViewController(AppearanceViewController(app: app), animated: true)
         case "voice": navigationController?.pushViewController(VoiceViewController(app: app), animated: true)
         case "liveActivity": navigationController?.pushViewController(LiveActivitySettingsViewController(), animated: true)
         case "activity": navigationController?.pushViewController(ActivitySettingsViewController(app: app), animated: true)
@@ -284,39 +220,6 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         case let id where id.hasPrefix("followUp:"):
             UserDefaults.standard.set(String(id.dropFirst(9)), forKey: "followUpBehavior")
             reload()
-        case let id where id.hasPrefix("appearance:"):
-            let style = Int(id.dropFirst(11)) ?? 0
-            UserDefaults.standard.set(style, forKey: "appearance")
-            view.window?.overrideUserInterfaceStyle = UIUserInterfaceStyle(rawValue: style) ?? .unspecified
-            reload()
-        case "wallpaper:choose":
-            WallpaperPicker.present(from: self)
-        case "wallpaper:host":
-            let sheet = UIAlertController(title: "Sync with Mac", message: nil, preferredStyle: .actionSheet)
-            let current = WallpaperSync.host(app)?.id
-            for host in app.client?.wallpaperHosts() ?? [] {
-                let action = UIAlertAction(title: host.name, style: .default) { [weak self] _ in
-                    guard let self else { return }
-                    WallpaperStore.syncDeviceId = host.id
-                    WallpaperSync.refresh(self.app)
-                    self.reload()
-                }
-                action.setValue(host.id == current, forKey: "checked")
-                sheet.addAction(action)
-            }
-            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            sheet.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
-            present(sheet, animated: true)
-        case "wallpaper:effect":
-            let sheet = UIAlertController(title: "Wallpaper Effect", message: nil, preferredStyle: .actionSheet)
-            for e in WallpaperStore.allEffects {
-                let action = UIAlertAction(title: WallpaperStore.label(e), style: .default) { _ in WallpaperStore.effect = e }
-                action.setValue(e == WallpaperStore.effect, forKey: "checked")
-                sheet.addAction(action)
-            }
-            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            sheet.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
-            present(sheet, animated: true)
         case "math:font":
             let sheet = UIAlertController(title: "Math Font", message: nil, preferredStyle: .actionSheet)
             for f in MathSettings.allFaces {
@@ -343,12 +246,6 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             sheet.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
             present(sheet, animated: true)
-        case "wallpaper:remove":
-            WallpaperStore.remove()
-        case "whatsnew":
-            WhatsNewViewController.present(from: self)
-        case "docs":
-            navigationController?.pushViewController(DocsViewController(), animated: true)
         case "archived":
             navigationController?.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
         case "signout":

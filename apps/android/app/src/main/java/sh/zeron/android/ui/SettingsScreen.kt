@@ -87,10 +87,8 @@ fun SettingsScreen(
     var confirmSignOut by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val workspace by model.workspace.collectAsState()
     val devices = workspace?.devices.orEmpty()
-    val client by model.client.collectAsState()
-    LaunchedEffect(client) { client?.let { model.wallpaper.refresh(it) } }
     val latest = remember { whatsNew() }
-    SettingsPage("Settings", onBack) {
+    SettingsPage("Settings", onBack, actions = { AboutMenu(latest?.let { "v${it.version} · ${it.date}" }, onOpenRoute) }) {
         item {
             Surface(
                 shape = RoundedCornerShape(32.dp),
@@ -128,56 +126,20 @@ fun SettingsScreen(
                 }
             }
         }
-        section("Appearance")
+        section("General")
         item {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                Surface(shape = segmentedShapes(0, 2).shape, color = cardColor()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Text("Theme", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-                            val modes = listOf(
-                                Triple(ThemeMode.System, "System", ZIcons.Monitor),
-                                Triple(ThemeMode.Light, "Light", ZIcons.Sun),
-                                Triple(ThemeMode.Dark, "Dark", ZIcons.Moon),
-                            )
-                            modes.forEachIndexed { index, (mode, label, icon) ->
-                                ToggleButton(
-                                    checked = appearance.mode == mode,
-                                    onCheckedChange = { model.setAppearance(appearance.copy(mode = mode)) },
-                                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
-                                    shapes = when (index) {
-                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                    },
-                                ) {
-                                    ZIcon(icon, null, Modifier.size(ToggleButtonDefaults.IconSize))
-                                    Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                                    Text(label)
-                                }
-                            }
-                        }
-                    }
-                }
                 SegmentedListItem(
-                    onClick = { model.setAppearance(appearance.copy(dynamicColor = !appearance.dynamicColor)) },
-                    shapes = segmentedShapes(1, 2),
+                    onClick = { onOpenRoute("appearance") },
+                    shapes = segmentedShapes(0, 3),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Magic) },
-                    supportingContent = { Text("Tint Zeron with your wallpaper's palette") },
-                    trailingContent = { Switch(appearance.dynamicColor, { model.setAppearance(appearance.copy(dynamicColor = it)) }) },
-                ) { Text("Wallpaper colors") }
-            }
-        }
-        section("Wallpaper")
-        item { WallpaperSettings(model) }
-        section("Sessions")
-        item {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    leadingContent = { IconTile(ZIcons.Sun) },
+                    supportingContent = { Text(appearance.mode.name) },
+                    trailingContent = { Chevron() },
+                ) { Text("Appearance") }
                 SegmentedListItem(
                     onClick = { model.setGroupByProject(!groupByProject) },
-                    shapes = segmentedShapes(0, 2),
+                    shapes = segmentedShapes(1, 3),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Project) },
                     supportingContent = { Text("Recent sessions grouped by repository") },
@@ -185,7 +147,7 @@ fun SettingsScreen(
                 ) { Text("Group by project") }
                 SegmentedListItem(
                     onClick = onArchived,
-                    shapes = segmentedShapes(1, 2),
+                    shapes = segmentedShapes(2, 3),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Archive) },
                     supportingContent = { (workspace?.archived?.size ?: 0).takeIf { it > 0 }?.let { Text("$it sessions") } },
@@ -261,44 +223,14 @@ fun SettingsScreen(
         }
         section("Composer")
         item { ComposerSettings(model) }
-        section("Help")
         item {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                SegmentedListItem(
-                    onClick = { onOpenRoute("whatsnew") },
-                    shapes = segmentedShapes(0, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Magic) },
-                    supportingContent = latest?.let { { Text("v${it.version} · ${it.date}") } },
-                    trailingContent = { Chevron() },
-                ) { Text("What's New") }
-                SegmentedListItem(
-                    onClick = { onOpenRoute("docs") },
-                    shapes = segmentedShapes(1, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.File) },
-                    supportingContent = { Text("How Zeron works, by topic") },
-                    trailingContent = { Chevron() },
-                ) { Text("Docs") }
-            }
-        }
-        section("About")
-        item {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                SegmentedListItem(
-                    onClick = {},
-                    shapes = segmentedShapes(0, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Info) },
-                    supportingContent = { Text("Zeron for Android · core ${coreVersion()}") },
-                ) { Text("Version") }
-                SegmentedListItem(
-                    onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
-                    shapes = segmentedShapes(1, 2),
-                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
-                    leadingContent = { IconTile(ZIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
-                ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
-            }
+            SegmentedListItem(
+                onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
+                shapes = segmentedShapes(0, 1),
+                colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                leadingContent = { IconTile(ZIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp),
+            ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
         }
     }
     if (confirmSignOut) {
@@ -315,6 +247,97 @@ fun SettingsScreen(
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun AppearanceScreen(model: AppModel, onBack: () -> Unit) {
+    val appearance by model.appearance.collectAsState()
+    val client by model.client.collectAsState()
+    LaunchedEffect(client) { client?.let { model.wallpaper.refresh(it) } }
+    SettingsPage("Appearance", onBack) {
+        section("Theme")
+        item {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                Surface(shape = segmentedShapes(0, 2).shape, color = cardColor()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("Theme", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+                            val modes = listOf(
+                                Triple(ThemeMode.System, "System", ZIcons.Monitor),
+                                Triple(ThemeMode.Light, "Light", ZIcons.Sun),
+                                Triple(ThemeMode.Dark, "Dark", ZIcons.Moon),
+                            )
+                            modes.forEachIndexed { index, (mode, label, icon) ->
+                                ToggleButton(
+                                    checked = appearance.mode == mode,
+                                    onCheckedChange = { model.setAppearance(appearance.copy(mode = mode)) },
+                                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                                    shapes = when (index) {
+                                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                        modes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                    },
+                                ) {
+                                    ZIcon(icon, null, Modifier.size(ToggleButtonDefaults.IconSize))
+                                    Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
+                                    Text(label)
+                                }
+                            }
+                        }
+                    }
+                }
+                SegmentedListItem(
+                    onClick = { model.setAppearance(appearance.copy(dynamicColor = !appearance.dynamicColor)) },
+                    shapes = segmentedShapes(1, 2),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    leadingContent = { IconTile(ZIcons.Magic) },
+                    supportingContent = { Text("Tint Zeron with your wallpaper's palette") },
+                    trailingContent = { Switch(appearance.dynamicColor, { model.setAppearance(appearance.copy(dynamicColor = it)) }) },
+                ) { Text("Wallpaper colors") }
+            }
+        }
+        section("Wallpaper")
+        item { WallpaperSettings(model) }
+    }
+}
+
+@Composable
+private fun AboutMenu(whatsNew: String?, onOpenRoute: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TonalCircleButton(ZIcons.Info, "About Zeron", onClick = { open = true }, size = 44.dp, container = MaterialTheme.colorScheme.surfaceContainerHighest)
+        androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false }) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = {
+                    Column {
+                        Text("What's New")
+                        whatsNew?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    }
+                },
+                leadingIcon = { ZIcon(ZIcons.Magic, null, Modifier.size(20.dp)) },
+                onClick = {
+                    open = false
+                    onOpenRoute("whatsnew")
+                },
+            )
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Docs") },
+                leadingIcon = { ZIcon(ZIcons.Docs, null, Modifier.size(20.dp)) },
+                onClick = {
+                    open = false
+                    onOpenRoute("docs")
+                },
+            )
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Zeron for Android · core ${coreVersion()}") },
+                leadingIcon = { ZIcon(ZIcons.Info, null, Modifier.size(20.dp)) },
+                enabled = false,
+                onClick = {},
+            )
+        }
     }
 }
 
@@ -353,6 +376,7 @@ fun SettingsPage(
     onBack: (() -> Unit)?,
     busy: Boolean = false,
     state: LazyListState = rememberLazyListState(),
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -367,6 +391,7 @@ fun SettingsPage(
                         TonalCircleButton(ZIcons.Back, "Back", onClick = onBack, modifier = Modifier.padding(start = 8.dp), size = 44.dp, container = MaterialTheme.colorScheme.surfaceContainerHighest)
                     }
                 },
+                actions = actions,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     scrolledContainerColor = MaterialTheme.colorScheme.background,

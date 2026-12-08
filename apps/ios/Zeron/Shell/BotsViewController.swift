@@ -1,61 +1,5 @@
 import UIKit
 
-final class BotsViewController: UITableViewController {
-    private let app: AppModel
-    private var bots: [BotRow] = []
-    private var token: AnyObject?
-
-    init(app: AppModel) {
-        self.app = app
-        super.init(style: .insetGrouped)
-        title = "Bots"
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
-        token = app.observeWorkspace { [weak self] in self?.reload() }
-        reload()
-    }
-
-    private func reload() {
-        bots = (app.client?.bots() ?? []).filter { !$0.archived && !$0.draft }
-        tableView.reloadData()
-    }
-
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        max(1, bots.count)
-    }
-
-    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
-        var c = cell.defaultContentConfiguration()
-        if bots.isEmpty {
-            c.text = "No Bots yet. Make one in Zeron on your Mac."
-            c.textProperties.color = .secondaryLabel
-            cell.accessoryType = .none
-        } else {
-            let bot = bots[indexPath.row]
-            c.text = bot.name
-            c.secondaryText = bot.instructions.split(separator: "\n").first.map(String.init)
-            c.secondaryTextProperties.color = .secondaryLabel
-            c.secondaryTextProperties.numberOfLines = 1
-            c.image = BotBlob.image(bot, side: 32)
-            cell.accessoryType = .disclosureIndicator
-        }
-        cell.contentConfiguration = c
-        return cell
-    }
-
-    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        tableView.deselectRow(at: indexPath, animated: true)
-        guard bots.indices.contains(indexPath.row) else { return }
-        navigationController?.pushViewController(BotViewController(app: app, botId: bots[indexPath.row].id), animated: true)
-    }
-}
-
 final class BotViewController: UITableViewController {
     private let app: AppModel
     private let botId: String
@@ -88,14 +32,7 @@ final class BotViewController: UITableViewController {
 
     private func startChat() {
         guard let bot else { return }
-        var draft = app.lastDraft
-        draft.adopt(bot.config)
-        if let project = bot.projectId {
-            draft.projectId = project
-            draft.branch = nil
-            draft.worktree = false
-        }
-        let page = NewSessionViewController(app: app, prompt: nil, seed: draft) { [weak self] chatId, _ in
+        let page = NewSessionViewController(app: app, prompt: nil, seed: app.botDraft(bot)) { [weak self] chatId, _ in
             self?.router?.openSession(chatId)
         }
         let nav = UINavigationController(rootViewController: page)
@@ -155,5 +92,18 @@ final class BotViewController: UITableViewController {
         } else if chats.indices.contains(indexPath.row) {
             router?.openSession(chats[indexPath.row].id)
         }
+    }
+}
+
+extension AppModel {
+    func botDraft(_ bot: BotRow) -> NewSessionDraft {
+        var draft = lastDraft
+        draft.adopt(bot.config)
+        if let project = bot.projectId {
+            draft.projectId = project
+            draft.branch = nil
+            draft.worktree = false
+        }
+        return draft
     }
 }

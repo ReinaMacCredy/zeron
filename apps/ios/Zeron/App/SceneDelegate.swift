@@ -86,6 +86,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 if route == "new" { router.presentNewSession(prompt: nil) }
                 if route == "more" { router.showSettings() }
                 if route == "search" { router.showSearch() }
+                if route == "drawer", let tabs, tabs.view.window != nil { tabs.showDrawer() }
+                if route == "grid", let tabs, tabs.view.window != nil { tabs.showTab("more") }
                 #if DEBUG
                 if route.hasPrefix("cloud") || route.hasPrefix("providers") || route.hasPrefix("accounts") || route == "billing" || route == "welcome" { self.openCloudRoute(route) }
                 #endif
@@ -100,20 +102,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                     tabs.showTasks(String(route.dropFirst(6)))
                 }
                 if route.hasPrefix("page:") || route.hasPrefix("doc:") || route == "whatsnew" || route == "live-activity" {
-                    router.showSettings()
-                    DispatchQueue.main.async { [app = self.app] in
-                        guard let nav = tabs?.selectedViewController as? UINavigationController else { return }
-                        if route == "whatsnew" { return WhatsNewViewController.present(from: nav) }
-                        if route == "live-activity" { return nav.pushViewController(LiveActivitySettingsViewController(), animated: false) }
-                        if route.hasPrefix("doc:") {
-                            return nav.pushViewController(DocArticleViewController(id: String(route.dropFirst(4)), title: "Docs"), animated: false)
-                        }
-                        let spec = route.dropFirst(5).split(separator: "@", maxSplits: 1).map(String.init)
-                        let page = spec.first ?? "mac"
-                        guard let host = spec.count > 1 ? app.hostOptions.first(where: { $0.name == spec[1] }) : app.hostOptions.first else { return }
-                        nav.pushViewController(HostPageViewController(app: app, deviceId: host.id, page: "mac", title: host.name), animated: false)
-                        if page != "mac" { nav.pushViewController(HostPageViewController(app: app, deviceId: host.id, page: page, title: ""), animated: false) }
+                    guard let tabs, tabs.view.window != nil else { return router.showSettings() }
+                    if route == "whatsnew" {
+                        tabs.presentSettings(animated: false) { WhatsNewViewController.present(from: $0) }
+                        return
                     }
+                    let nav = tabs.presentSettings(animated: false)
+                    if route == "live-activity" { return nav.pushViewController(LiveActivitySettingsViewController(), animated: false) }
+                    if route.hasPrefix("doc:") {
+                        return nav.pushViewController(DocArticleViewController(id: String(route.dropFirst(4)), title: "Docs"), animated: false)
+                    }
+                    let spec = route.dropFirst(5).split(separator: "@", maxSplits: 1).map(String.init)
+                    let page = spec.first ?? "mac"
+                    guard let host = spec.count > 1 ? app.hostOptions.first(where: { $0.name == spec[1] }) : app.hostOptions.first else { return }
+                    nav.pushViewController(HostPageViewController(app: app, deviceId: host.id, page: "mac", title: host.name), animated: false)
+                    if page != "mac" { nav.pushViewController(HostPageViewController(app: app, deviceId: host.id, page: page, title: ""), animated: false) }
                 }
             }
         }

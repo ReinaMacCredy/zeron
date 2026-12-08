@@ -4,7 +4,7 @@ struct SessionChrome: Equatable {
     enum Banner: Equatable {
         case none
         case working(since: Date?, word: String)
-        case sending
+        case sending(progress: Double?)
         case offline
         case reconnecting(in: Int)
         case notDelivered
@@ -47,7 +47,7 @@ struct SessionChrome: Equatable {
     var resumable = false
     var canSteer = false
     var placeholder = "Message"
-    var chips: [ComposerChip] = []
+    var controls = ComposerControls()
     var banner: Banner = .none
     var questions: (requestId: String, items: [Question])?
     var queue: [QueuedItem] = []
@@ -66,12 +66,24 @@ struct SessionChrome: Equatable {
 
     var comments: Comments?
 
-    struct Agents: Equatable {
-        let summary: String
-        let state: AgentRunState
+    struct Background: Equatable {
+        var agents = 0
+        var working = 0
+        var shells = 0
+        var review = false
+
+        init() {}
+
+        init(roster: BackgroundRosterView, review chip: ReviewChipView?) {
+            let own = roster.agents.filter { !$0.delegated }
+            agents = own.count
+            working = own.filter { $0.state == .working }.count
+            shells = roster.shells.count
+            review = chip.map { $0.busy || $0.action == .openFindings } ?? false
+        }
     }
 
-    var agents: Agents?
+    var background = Background()
     /// What to say in place of an empty transcript, if anything.
     var emptyNotice: EmptyNotice?
 
@@ -95,10 +107,10 @@ struct SessionChrome: Equatable {
 
     static func == (a: SessionChrome, b: SessionChrome) -> Bool {
         a.title == b.title && a.subtitle == b.subtitle && a.hostName == b.hostName && a.running == b.running && a.canSteer == b.canSteer
-            && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
+            && a.placeholder == b.placeholder && a.controls == b.controls && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.limitPill == b.limitPill && a.prediction == b.prediction
-            && a.comments == b.comments && a.agents == b.agents && a.emptyNotice == b.emptyNotice
+            && a.comments == b.comments && a.background == b.background && a.emptyNotice == b.emptyNotice
             && a.move == b.move && a.moveChatId == b.moveChatId && a.closed == b.closed
     }
 }
@@ -126,12 +138,15 @@ protocol SessionSource: AnyObject {
     /// The queue error was shown; a repeat of it shows again.
     func clearQueueError()
     func retryDelivery()
+    func discardPending()
     func beginEdit(_ id: String) async -> String?
     func finishEdit(text: String?) async
-    func chipMenu(_ id: String) -> UIMenu?
+    func modelCardController() -> ComposerCard?
+    func accessMenu() -> UIMenu?
     /// Where this chat's provider signs in (an error card's "Log in").
     func signInTarget() -> AgentAccountsViewController.Target?
-    func chipSheet(_ id: String) -> UIViewController?
+    func contextCardController() -> ComposerCard?
+    func pullRequestMenu() -> UIMenuElement?
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
     func attachmentText(_ reference: String) async -> String?
@@ -153,8 +168,6 @@ protocol SessionSource: AnyObject {
     func compact(focus: String?)
     func keepFullHistory()
     func handoffMenu(open: @escaping (String) -> Void) -> UIMenuElement?
-    func agentsAction(open: @escaping (String) -> Void) -> UIAction?
-    func agentsCard(open: @escaping (String) -> Void) -> AgentsCard?
     func reviewAction() -> UIAction?
     func chatChanges() async -> ChatChangesView?
     func openChanges(from host: UIViewController, title: String)
@@ -182,15 +195,15 @@ extension SessionSource {
     func claudeSettingsFile() async throws -> SkillFile { throw CancellationError() }
     func exportMarkdown() -> ChatExport? { nil }
     func clearQueueError() {}
-    func chipSheet(_ id: String) -> UIViewController? { nil }
+    func accessMenu() -> UIMenu? { nil }
+    func contextCardController() -> ComposerCard? { nil }
+    func pullRequestMenu() -> UIMenuElement? { nil }
     @MainActor
     func invocationCatalog(skill: Bool) async -> InvocationCatalog? { nil }
     var compactBlocked: String? { nil }
     func compact(focus: String?) {}
     func keepFullHistory() {}
     func handoffMenu(open: @escaping (String) -> Void) -> UIMenuElement? { nil }
-    func agentsAction(open: @escaping (String) -> Void) -> UIAction? { nil }
-    func agentsCard(open: @escaping (String) -> Void) -> AgentsCard? { nil }
     func reviewAction() -> UIAction? { nil }
     func chatChanges() async -> ChatChangesView? { nil }
     func openChanges(from host: UIViewController, title: String) {}
@@ -214,16 +227,13 @@ final class FixtureSessionSource: SessionSource {
     private var entries: [DebugEntry] = []
     private var timer: Timer?
     private let fixture = layoutFixtureMarkdown()
+    private weak var shownModel: ModelCardViewController?
 
     init(title: String, subtitle: String) {
         chrome.title = title
         chrome.subtitle = subtitle
         chrome.placeholder = "Message Claude"
-        chrome.chips = [
-            ComposerChip(id: "model", title: "Opus 4.5", symbol: nil, icon: BrandMarks.image(for: "claude-code", side: 13)),
-            ComposerChip(id: "effort", title: "High", symbol: "gauge.with.dots.needle.67percent"),
-            ComposerChip(id: "branch", title: "ios-rewrite", symbol: nil, icon: BranchIcon.sized()),
-        ]
+        chrome.controls = ComposerControls(model: "Opus 4.5", effort: "High")
         for i in 0..<3 {
             entries.append(DebugEntry(id: "u\(i)", user: true, text: TranscriptLabViewController.prompts[i], streaming: false))
             entries.append(DebugEntry(id: "a\(i)", user: false, text: fixture, streaming: false))
@@ -245,6 +255,7 @@ final class FixtureSessionSource: SessionSource {
         let old = chrome
         change(&chrome)
         if chrome != old { onChange?() }
+        shownModel?.reload()
     }
 
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
@@ -327,29 +338,27 @@ final class FixtureSessionSource: SessionSource {
     }
 
     func retryDelivery() {}
+    func discardPending() {}
     func beginEdit(_ id: String) async -> String? { chrome.queue.first { $0.id == id }?.text }
     func finishEdit(text: String?) async {}
-    func chipMenu(_ id: String) -> UIMenu? {
-        switch id {
-        case "model":
-            return UIMenu(title: "Model", children: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
-                UIAction(title: m, state: chrome.chips.first { $0.id == "model" }?.title == m ? .on : .off) { [weak self] _ in
-                    self?.update { c in
-                        if let i = c.chips.firstIndex(where: { $0.id == "model" }) { c.chips[i] = ComposerChip(id: "model", title: m, symbol: nil, icon: BrandMarks.image(for: "claude-code", side: 13)) }
-                    }
-                }
-            })
-        case "effort":
-            return UIMenu(title: "Reasoning effort", children: ["Low", "Medium", "High", "Max"].map { e in
-                UIAction(title: e, state: chrome.chips.first { $0.id == "effort" }?.title == e ? .on : .off) { [weak self] _ in
-                    self?.update { c in
-                        if let i = c.chips.firstIndex(where: { $0.id == "effort" }) { c.chips[i] = ComposerChip(id: "effort", title: e, symbol: "gauge.with.dots.needle.67percent") }
-                    }
-                }
-            })
-        default:
-            return nil
-        }
+    func modelCardController() -> ComposerCard? {
+        let efforts = ["low", "medium", "high", "max"]
+        let card = ModelCardViewController(
+            state: { [weak self] in
+                let c = self?.chrome.controls ?? ComposerControls()
+                return .init(harness: c.harness, model: c.model, efforts: efforts, effort: efforts.first { reasoningLabel(level: $0) == c.effort })
+            },
+            setEffort: { [weak self] e in self?.update { $0.controls.effort = reasoningLabel(level: e) } },
+            toggleFast: {},
+            accessMenu: { nil },
+            groups: { [weak self] in
+                [.init(title: "Model", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
+                    .init(id: m, agent: "claude-code", title: m, current: self?.chrome.controls.model == m, action: .pick { [weak self] in self?.update { $0.controls.model = m } })
+                })]
+            }
+        )
+        shownModel = card
+        return card
     }
     func loadImage(_ reference: String, into view: UIImageView) {}
     func image(_ reference: String) async -> UIImage? { nil }
