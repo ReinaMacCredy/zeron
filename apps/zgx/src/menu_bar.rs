@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
 
@@ -65,12 +66,12 @@ pub struct Bar {
 }
 
 impl Bar {
-    pub fn of(commands: &[Command], reserved: &[String], dropped: &[DroppedShortcut], preview: Option<&Preview>) -> Bar {
+    pub fn of(commands: &[Command], reserved: &[String], dropped: &[DroppedShortcut], preview: Option<&Preview>, interface: Option<&Path>) -> Bar {
         let mut menus = Menus::new();
         for (at, command) in commands.iter().enumerate().filter(|(_, c)| !is_plugins(c)) {
             menus.add(at, command);
         }
-        let own = menus.clone().finish(preview);
+        let own = menus.clone().finish(preview, interface);
         for (at, command) in commands.iter().enumerate().filter(|(_, c)| is_plugins(c)) {
             menus.add(at, command);
         }
@@ -98,11 +99,11 @@ impl Bar {
         let mut dropped = std::mem::take(&mut menus.dropped);
         dropped.sort_by_key(|(at, _)| *at);
         let dropped = dropped.into_iter().map(|(_, d)| d).collect();
-        Bar { menus: menus.finish(preview), own, reserved, dropped }
+        Bar { menus: menus.finish(preview, interface), own, reserved, dropped }
     }
 
-    fn host_only(preview: Option<&Preview>) -> Vec<AppMenu> {
-        Menus::new().finish(preview)
+    fn host_only() -> Vec<AppMenu> {
+        Menus::new().finish(None, None)
     }
 }
 
@@ -214,7 +215,7 @@ impl Menus {
         id.to_string()
     }
 
-    fn finish(mut self, preview: Option<&Preview>) -> Vec<AppMenu> {
+    fn finish(mut self, preview: Option<&Preview>, interface: Option<&Path>) -> Vec<AppMenu> {
         // Edit: Undo, Redo, then Cut, Copy, Paste, then Select All, the
         // scripts' own (Find) after them; it follows File, as Zeron's.
         let mut edit: Vec<AppMenuEntry> = Vec::new();
@@ -247,6 +248,11 @@ impl Menus {
         if let Some(preview) = preview {
             entries.push(AppMenuEntry::item(format!("Keep {}…", clean(&preview.name)), plugins::KEEP_TEMPLATE));
         }
+        entries.push(AppMenuEntry::item("Use Custom Interface…", plugins::USE_CUSTOM_INTERFACE));
+        if let Some(dir) = interface {
+            entries.push(AppMenuEntry::item(clean(&dir.display().to_string()), plugins::CUSTOM_INTERFACE_AT).enabled(false));
+            entries.push(AppMenuEntry::item("Use Built-in Interface", plugins::USE_BUILT_IN_INTERFACE));
+        }
         let mut back = AppMenuEntry::item(USE_ZERON_TITLE, plugins::USE_ZERON_TEMPLATE);
         if let Some(key) = accelerator(DEFAULT_INTERFACE_KEY) {
             back = back.accelerator(key);
@@ -255,6 +261,15 @@ impl Menus {
         self.menus.retain(|m| !m.entries.is_empty());
         self.menus
     }
+}
+
+pub fn interface_signal(runtime: &Runtime) -> Signal<Option<PathBuf>> {
+    let interface = runtime.signal(plugins::interface::shown());
+    let heard = interface.clone();
+    plugins::interface::on_change(move || {
+        heard.set(plugins::interface::shown());
+    });
+    interface
 }
 
 fn clean(text: &str) -> String {
@@ -351,10 +366,12 @@ impl MenuBar {
         self.owners.borrow_mut().push((id, None));
         let owner = Owner { bar: Rc::downgrade(self), id };
         let (commands, reserved, me, host) = (host.commands(), host.reserved_keys(), Rc::downgrade(self), host.clone());
+        let interface = interface_signal(runtime);
         let follow = runtime.effect(move || {
             let commands = commands.get();
             let reserved = reserved.get();
-            let bar = preview.with(|preview| Bar::of(&commands, &reserved, &host.dropped_shortcuts(), preview.as_ref()));
+            let interface = interface.get();
+            let bar = preview.with(|preview| Bar::of(&commands, &reserved, &host.dropped_shortcuts(), preview.as_ref(), interface.as_deref()));
             if let Some(me) = me.upgrade() {
                 me.offer(id, bar);
             }
@@ -395,7 +412,7 @@ impl MenuBar {
             eprintln!("zeron-zgx: MENU BAR REFUSED: {error}. Zeron's own commands alone instead; plugins' are out of the menu bar until the next change.");
             if let Err(error) = self.platform.set_menus(bar.own.clone()) {
                 eprintln!("zeron-zgx: MENU BAR REFUSED AGAIN (Zeron's own): {error}. The host's items alone.");
-                if let Err(error) = self.platform.set_menus(Bar::host_only(None)) {
+                if let Err(error) = self.platform.set_menus(Bar::host_only()) {
                     eprintln!("zeron-zgx: menus: {error}");
                 }
             }

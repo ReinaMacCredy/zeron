@@ -150,7 +150,7 @@ fn in_parallel<T: Sync>(jobs: &[T], work: impl Fn(&T) -> std::io::Result<()> + S
     }
 }
 
-pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
+pub fn sync_zeron(ui: &Path, bundled: &Path, templates: &Path) -> std::io::Result<usize> {
     let dir = templates.join(ZERON);
     let want = files(ui, |rel| !not_the_app(rel));
     let hashes = std::sync::Mutex::new(BTreeMap::new());
@@ -172,7 +172,7 @@ pub fn sync_zeron(ui: &Path, templates: &Path) -> std::io::Result<usize> {
             "zeron_version": ZERON_VERSION,
         })),
     )?;
-    super::official::install(ui, templates);
+    super::official::install(bundled, templates);
     Ok(changed)
 }
 
@@ -468,11 +468,11 @@ pub struct Survey {
     pub files: Vec<(String, String)>,
 }
 
-pub fn survey(ui: &Path, templates: &Path, last_ui_stamp: Option<&str>) -> Survey {
+pub fn survey(ui: &Path, bundled: &Path, templates: &Path, last_ui_stamp: Option<&str>) -> Survey {
     let ui_stamp = ui_stamp(ui);
     let current =
-        last_ui_stamp == Some(ui_stamp.as_str()) && templates.join(ZERON).join(".hashes.json").is_file() && !super::official::missing(ui, templates);
-    let synced = if current { Ok(0) } else { sync_zeron(ui, templates).map_err(|e| e.to_string()) };
+        last_ui_stamp == Some(ui_stamp.as_str()) && templates.join(ZERON).join(".hashes.json").is_file() && !super::official::missing(bundled, templates);
+    let synced = if current { Ok(0) } else { sync_zeron(ui, bundled, templates).map_err(|e| e.to_string()) };
     let id = active(templates);
     let (template_stamp, files_) = if id == BUILTIN {
         (String::new(), Vec::new())
@@ -758,7 +758,7 @@ mod tests {
         let (ui, t) = (root.join("ui"), root.join("templates"));
         write(&ui, "app.luau", "-- app");
         write(&ui, "screens/shell/sidebar.luau", "-- sidebar");
-        sync_zeron(&ui, &t).unwrap();
+        sync_zeron(&ui, &ui, &t).unwrap();
         let hashes = read_json(&t.join(ZERON).join(".hashes.json"));
         assert_eq!(hashes["app.luau"], hash(b"-- app"));
         assert_eq!(hashes["screens/shell/sidebar.luau"], hash(b"-- sidebar"));
@@ -912,7 +912,7 @@ mod tests {
         let root = dir("zeron");
         let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
         let t = root.join("templates");
-        let first = sync_zeron(&ui, &t).unwrap();
+        let first = sync_zeron(&ui, &ui, &t).unwrap();
         assert!(first > 10);
         let z = t.join(ZERON);
         assert!(z.join("app.luau").is_file() && z.join("screens/shell/sidebar.luau").is_file() && z.join("ds/init.luau").is_file());
@@ -923,7 +923,7 @@ mod tests {
         let root = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml")).unwrap();
         assert!(!ZERON_VERSION.is_empty() && root.contains(&format!("version = \"{ZERON_VERSION}\"")));
         assert_eq!(manifest["zeron_version"], ZERON_VERSION);
-        assert_eq!(sync_zeron(&ui, &t).unwrap(), 0, "nothing new, nothing written");
+        assert_eq!(sync_zeron(&ui, &ui, &t).unwrap(), 0, "nothing new, nothing written");
     }
 
     #[test]
@@ -934,28 +934,28 @@ mod tests {
         write(&ui, "screens/x.luau", "-- x");
         write(&ui, "demos/d.luau", "-- not the app's");
         let t = root.join("templates");
-        let first = survey(&ui, &t, None);
+        let first = survey(&ui, &ui, &t, None);
         assert!(first.synced.as_ref().is_ok_and(|n| *n > 0));
         assert_eq!(first.id, BUILTIN);
-        let again = survey(&ui, &t, Some(&first.ui_stamp));
+        let again = survey(&ui, &ui, &t, Some(&first.ui_stamp));
         assert_eq!((again.synced.clone().unwrap(), &again.ui_stamp), (0, &first.ui_stamp));
         std::thread::sleep(std::time::Duration::from_millis(5));
         write(&ui, "demos/d.luau", "-- changed");
-        assert_eq!(survey(&ui, &t, Some(&first.ui_stamp)).ui_stamp, first.ui_stamp);
+        assert_eq!(survey(&ui, &ui, &t, Some(&first.ui_stamp)).ui_stamp, first.ui_stamp);
         write(&ui, "screens/x.luau", "-- x, saved");
-        let saved = survey(&ui, &t, Some(&first.ui_stamp));
+        let saved = survey(&ui, &ui, &t, Some(&first.ui_stamp));
         assert_ne!(saved.ui_stamp, first.ui_stamp);
         assert_eq!(saved.synced.unwrap(), 1);
         assert_eq!(read(&t.join(ZERON), "screens/x.luau"), "-- x, saved");
         write(&t, "mine/zeron-template.json", r#"{"name":"Mine"}"#);
         write(&t, "mine/screens/x.luau", "-- mine");
         set_active(&t, "mine").unwrap();
-        let used = survey(&ui, &t, Some(&saved.ui_stamp));
+        let used = survey(&ui, &ui, &t, Some(&saved.ui_stamp));
         assert_eq!(used.id, "mine");
         assert!(used.files.iter().any(|(rel, s)| rel == "screens/x.luau" && !s.is_empty()));
         std::thread::sleep(std::time::Duration::from_millis(5));
         write(&t, "mine/screens/x.luau", "-- mine, edited");
-        assert_ne!(survey(&ui, &t, Some(&saved.ui_stamp)).template_stamp, used.template_stamp);
+        assert_ne!(survey(&ui, &ui, &t, Some(&saved.ui_stamp)).template_stamp, used.template_stamp);
     }
 
     #[test]
@@ -966,7 +966,7 @@ mod tests {
         write(&ui, "screens/x.luau", "-- x");
         let t = root.join("templates");
         let lay = |id: &str| {
-            sync_zeron(&ui, &t).unwrap();
+            sync_zeron(&ui, &ui, &t).unwrap();
             compose(&t, id, &Default::default(), false).unwrap();
             LaunchStamp::now(&ui, &t, id).write(&t).unwrap();
         };

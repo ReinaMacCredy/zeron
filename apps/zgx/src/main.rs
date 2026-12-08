@@ -1052,10 +1052,12 @@ fn serve_commands(cx: &mut WindowContext, host: &ScriptHost, role: menu_bar::Rol
     let listing = (role == menu_bar::Role::Bar).then(|| {
         let listed = host.shared("app.menu_commands", Value::List(Rc::from([])));
         let (commands, reserved, from, preview) = (host.commands(), host.reserved_keys(), host.clone(), preview.clone());
+        let interface = menu_bar::interface_signal(&cx.ui.runtime);
         cx.ui.runtime.effect(move || {
             let commands = commands.get();
             let reserved = reserved.get();
-            let bar = preview.with(|preview| menu_bar::Bar::of(&commands, &reserved, &from.dropped_shortcuts(), preview.as_ref()));
+            let interface = interface.get();
+            let bar = preview.with(|preview| menu_bar::Bar::of(&commands, &reserved, &from.dropped_shortcuts(), preview.as_ref(), interface.as_deref()));
             listed.set(palette_commands(&bar.menus, &commands));
         })
     });
@@ -1080,7 +1082,7 @@ fn palette_commands(bar: &[zgx_desktop::AppMenu], all: &[zgx_script::Command]) -
     fn walk(menu: &str, entries: &[zgx_desktop::AppMenuEntry], all: &[zgx_script::Command], out: &mut Vec<Value>) {
         for entry in entries {
             match entry {
-                zgx_desktop::AppMenuEntry::Item { label, action, accelerator, .. } if action.0 != plugins::KEEP_TEMPLATE => {
+                zgx_desktop::AppMenuEntry::Item { label, action, accelerator, enabled: true, .. } if action.0 != plugins::KEEP_TEMPLATE => {
                     let key = accelerator.as_ref().and_then(|_| match all.iter().find(|c| c.id == action.0) {
                         Some(command) => command.key.clone(),
                         None => (action.0 == plugins::USE_ZERON_TEMPLATE).then(|| menu_bar::DEFAULT_INTERFACE_KEY.to_string()),
@@ -1105,7 +1107,7 @@ fn palette_commands(bar: &[zgx_desktop::AppMenu], all: &[zgx_script::Command]) -
 
 fn run_menu_command(host: &ScriptHost, id: &str) {
     if id.starts_with(menu_bar::HOST_COMMANDS) {
-        if id == plugins::USE_ZERON_TEMPLATE {
+        if [plugins::USE_ZERON_TEMPLATE, plugins::USE_CUSTOM_INTERFACE, plugins::USE_BUILT_IN_INTERFACE].contains(&id) {
             plugins::host_command(id);
         }
         return;
