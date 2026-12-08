@@ -31,7 +31,7 @@ object VideoShrink {
 
     @OptIn(UnstableApi::class)
     suspend fun shrink(context: Context, uri: Uri, budget: Long): File? {
-        val (seconds, height) = withContext(Dispatchers.IO) {
+        val (seconds, side) = withContext(Dispatchers.IO) {
             runCatching {
                 MediaMetadataRetriever().use { m ->
                     m.setDataSource(context, uri)
@@ -39,10 +39,11 @@ object VideoShrink {
                     val w = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val h = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                     val turned = m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.let { it == 90 || it == 270 } == true
-                    ms / 1000.0 to if (turned) w else h
+                    ms / 1000.0 to ((if (turned) w else h) to min(w, h))
                 }
-            }.getOrNull() ?: (0.0 to 0)
+            }.getOrNull() ?: (0.0 to (0 to 0))
         }
+        val (height, short) = side
         if (seconds <= 0.0) return null
         val video = min(MAX_VIDEO_BPS, (budget * 8 * 0.9 / seconds).toLong() - AUDIO_BPS)
         if (video < MIN_VIDEO_BPS) return null
@@ -67,7 +68,7 @@ object VideoShrink {
                         }
                     })
                     .build()
-                val effects = if (height > 720) Effects(emptyList(), listOf(Presentation.createForHeight(720))) else Effects.EMPTY
+                val effects = if (short > 720) Effects(emptyList(), listOf(Presentation.createForHeight(height * 720 / short))) else Effects.EMPTY
                 transformer.start(EditedMediaItem.Builder(MediaItem.fromUri(uri)).setEffects(effects).build(), out.path)
                 cont.invokeOnCancellation {
                     transformer.cancel()

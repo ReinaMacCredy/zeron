@@ -139,7 +139,7 @@ fun rememberAttachments(model: ComposerModel): Attachments {
     val scope = LocalLifecycleOwner.current.lifecycleScope
     val stage: (List<Uri>, Boolean) -> Unit = remember(model, context, scope) {
         { uris, fromGrid ->
-            val tiles = uris.take(Staging.MAX_IMAGES - model.images.size - model.staging.size).map { it to StagingMedia(Staging.isVideo(context, it)) }
+            val tiles = uris.take((Staging.MAX_IMAGES - model.images.size - model.staging.size).coerceAtLeast(0)).map { it to StagingMedia(Staging.isVideo(context, it)) }
             model.staging.addAll(tiles.map { it.second })
             scope.launch {
                 for ((uri, tile) in tiles) {

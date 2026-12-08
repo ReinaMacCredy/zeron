@@ -396,7 +396,7 @@ fun NewSessionScreen(
                     restTrailing = if (needsYou > 0 || working > 0) ({
                         androidx.compose.foundation.layout.Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
                             if (working > 0) WorkingChip(working, onWorking)
-                            if (needsYou > 0) NeedsYouChip(needsYou, onNeedsYou)
+                            if (needsYou > 0) NeedsYouChip(needsYou, working > 0, onNeedsYou)
                         }
                     }) else null,
                 ) {
@@ -510,19 +510,19 @@ private fun WorkingChip(count: Int, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NeedsYouChip(count: Int, onClick: () -> Unit) {
+private fun NeedsYouChip(count: Int, compact: Boolean, onClick: () -> Unit) {
     val ask = sh.zeron.android.ui.composer.askColor()
     androidx.compose.material3.Surface(
         onClick = onClick,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
         color = ask.copy(alpha = 0.14f),
         contentColor = ask,
-        modifier = Modifier.height(32.dp),
+        modifier = Modifier.height(32.dp).semantics { contentDescription = "$count need${if (count == 1) "s" else ""} you" },
     ) {
         androidx.compose.foundation.layout.Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(ask))
             androidx.compose.foundation.layout.Spacer(Modifier.size(7.dp))
-            Text("$count need${if (count == 1) "s" else ""} you", style = MaterialTheme.typography.labelLarge)
+            Text(if (compact) "$count" else "$count need${if (count == 1) "s" else ""} you", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
