@@ -1951,13 +1951,6 @@
         "description": "否则面板会保持打开并显示主页。",
         "terms": "右侧 面板 标签页 关闭 空"
       },
-      "sync_tabs": {
-        "label": "在设备间同步标签页",
-        "description": "这里打开的标签页会在你其他也开启此项的电脑上的 Zeron 中保持一致。",
-        "signed_out": "登录后即可与你的其他电脑同步标签页。",
-        "failed": "无法同步你的标签页",
-        "terms": "标签栏 标签页 同步 mac pc windows linux 电脑 设备 桌面 远程"
-      },
       "privacy": "隐私",
       "hide_emails": {
         "label": "隐藏电子邮件地址",
@@ -4791,11 +4784,6 @@
       "help": "帮助",
       "help_shortcuts": "键盘快捷键",
       "help_star": "在 GitHub 上为 Zeron 加星",
-      "customize": "自定义",
-      "customize_background": "背景",
-      "customize_none": "没有背景图片",
-      "customize_colors": "颜色",
-      "customize_more": "所有外观设置",
       "usage": {
         "loading": "正在加载用量…",
         "none": "没有报告套餐用量",

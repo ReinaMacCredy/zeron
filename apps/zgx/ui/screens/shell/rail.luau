@@ -574,46 +574,6 @@ local function settings_entry(): Node
 	}
 end
 
-local function customize_entry(): Node
-	local open = ui.use_state(false)
-	return ui.popover(Menu.panel {
-		open = open,
-		anchor = RailButton {
-			key = "rail-customize",
-			label = function(): string
-				return locale.s("shell.rail.customize")
-			end,
-			tooltip = function(): string
-				return locale.s("shell.rail.customize")
-			end,
-			quiet = function(): boolean
-				return open:get()
-			end,
-			lit = function(): boolean
-				return open:get()
-			end,
-			expanded = function(): boolean
-				return open:get()
-			end,
-			on_click = ui.toggle(open),
-			icon = "lucide-square-pen",
-		},
-		label = function(): string
-			return locale.s("shell.rail.customize")
-		end,
-		placement = { side = "right", align = "end", offset = 6 },
-		w = 300,
-		build = function(): Node
-			local look: any = boundary.load("@app/screens/shell/quick_look")
-			return if look
-				then look.Panel(function()
-					open:set(false)
-				end)
-				else ui.div {}
-		end,
-	})
-end
-
 local function usage_entry(): Node
 	return ui.presence(function(): string?
 		return if Builtins.on("usage") then "usage" else nil
@@ -640,7 +600,6 @@ M.Rail = ui.component(function(): Node
 		settings_entry(),
 		update_entry(),
 		usage_entry(),
-		customize_entry(),
 		account_entry(),
 	}
 	local rail: { [any]: any } = {

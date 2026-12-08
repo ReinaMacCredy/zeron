@@ -20,7 +20,6 @@ local chat = require("@app/screens/chat/store")
 local language = require("@app/screens/language")
 local predictions = require("@app/screens/settings/predictions")
 local Builtins = require("@app/screens/plugins/builtins")
-local auth = require("@account/auth")
 
 local M = {}
 
@@ -30,7 +29,6 @@ M.TITLE = "General"
 search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"), {
 	{ key = "language", title = ui.t("settings.general.language.label"), terms = ui.t("settings.general.language.terms") },
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
-	{ key = "sync_tabs", title = ui.t("settings.general.sync_tabs.label"), terms = ui.t("settings.general.sync_tabs.terms") },
 	{ key = "keep_awake", title = ui.t("settings.features.keep_awake.label"), terms = ui.t("settings.features.keep_awake.terms") },
 	{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), terms = ui.t("settings.general.keep_running.terms") },
 	{ key = "chat_section", title = ui.t("settings.chat.title"), terms = ui.t("settings.chat.terms") },
@@ -343,13 +341,6 @@ function M.view(): Node
 					label = ui.t("settings.general.close_panel.label"),
 					description = ui.t("settings.general.close_panel.description"),
 					control = ds.Switch { value = prefs.close_panel_with_last_tab, label = ui.t("settings.general.close_panel.label") },
-				}),
-				row("sync_tabs", {
-					label = ui.t("settings.general.sync_tabs.label"),
-					description = function(): string
-						return ui.t(if auth.user:get() then "settings.general.sync_tabs.description" else "settings.general.sync_tabs.signed_out"):get()
-					end,
-					control = ds.Switch { value = prefs.sync_tabs, label = ui.t("settings.general.sync_tabs.label") },
 				}),
 				row("keep_awake", {
 					label = ui.t("settings.features.keep_awake.label"),

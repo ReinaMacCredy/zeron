@@ -44,6 +44,8 @@ The source chat becomes a read-only copy. A line over its composer reads **This 
 
 While the move is under way the line reads **Moving to** and the device, and the chat is already closed. If the move fails, the chat reopens and a red card over the composer reads **Could not move to** the device with the reason; click the card to put it away. If the other device stops answering in the middle of a move, the chat stays closed and Zeron keeps trying until it knows whether the new chat exists.
 
+When the chat belongs to a [Bot](zeron://docs/bots) whose memory and schedules are kept on the device the chat leaves, they move to the new device with it.
+
 The move is refused while the chat's agent, its subagents, or its background tasks are still running, or while a message waits in its queue. A side chat, and a chat another chat delegated work to, stays with the chat that opened it.
 
 You can also tell the agent to move the work. It asks you in a card which device to continue on, with **Stay on this device** as the last choice, and the move runs when its turn ends; what the agent says is left to do becomes the new chat's first message. Until then the line over the composer reads **Moves to** the device **when this turn ends**, with **Keep it here**. **Keep it here**, stopping the turn, or sending a message before it ends cancels the move; after a stop or a new message the chat notes that it was not moved. A move that is waiting for its turn, or under way, carries on after Zeron restarts.

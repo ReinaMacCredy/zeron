@@ -107,6 +107,18 @@ test("only file-shaped paths are links", function()
 	expect(at("docs/.env")).to_be("docs/.env|-|-|in")
 end)
 
+test("in a chat on a Windows device, a drive's path is a file of it, in its folder or out of it", function()
+	local function on_windows(target: string): string?
+		local r = links.resolve(target, "C:\\Users\\reina\\comet")
+		return if r then `{r.path}|{r.line or "-"}|{if r.outside then "outside" else "in"}` else nil
+	end
+	expect(on_windows("C:\\Users\\reina\\comet\\src\\lib.rs:12")).to_be("src/lib.rs|12|in")
+	expect(on_windows("c:/users/reina/comet/README.md")).to_be("README.md|-|in")
+	expect(on_windows("C:\\Users\\reina\\Desktop\\report.md")).to_be("C:/Users/reina/Desktop/report.md|-|outside")
+	expect(on_windows("C:\\Users\\reina\\..\\secret.md")).to_be(nil)
+	expect(on_windows("C:a.md")).to_be(nil)
+end)
+
 test("a reply's file links and a prompt's mention open in the session's panel", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)

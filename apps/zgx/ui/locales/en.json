@@ -1951,13 +1951,6 @@
         "description": "Otherwise it stays open on its home.",
         "terms": "right panel tabs close empty side"
       },
-      "sync_tabs": {
-        "label": "Sync tabs across devices",
-        "description": "The tabs open here stay the same in Zeron on your other computers that have this on.",
-        "signed_out": "Sign in to sync your tabs with your other computers.",
-        "failed": "Couldn't sync your tabs",
-        "terms": "tab bar tabs sync synced same mac pc windows linux computers devices desktop remote"
-      },
       "privacy": "Privacy",
       "hide_emails": {
         "label": "Hide email addresses",
@@ -4791,11 +4784,6 @@
       "help": "Help",
       "help_shortcuts": "Keyboard shortcuts",
       "help_star": "Star Zeron on GitHub",
-      "customize": "Customize",
-      "customize_background": "Background",
-      "customize_none": "No background picture",
-      "customize_colors": "Colors",
-      "customize_more": "All appearance settings",
       "usage": {
         "loading": "Loading usage…",
         "none": "No plan usage reported",
