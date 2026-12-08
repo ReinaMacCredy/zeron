@@ -41,6 +41,10 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         edge.edges = .left
         edge.delegate = self
         view.addGestureRecognizer(edge)
+        drawerPan.addTarget(self, action: #selector(edgeOpensDrawer(_:)))
+        drawerPan.delegate = self
+        drawerPan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(drawerPan)
 
         bottomAccessory = accessory
         delegate = self
@@ -86,13 +90,32 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         syncAccessory()
     }
 
+    private let drawerPan = UIPanGestureRecognizer()
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer else { return true }
+        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan else { return true }
         guard presentedViewController == nil, let nav = selectedTab?.viewController as? UINavigationController else { return false }
-        return nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true
+        guard nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true else { return false }
+        guard gestureRecognizer === drawerPan else { return true }
+        let v = drawerPan.velocity(in: view)
+        guard v.x > 0, abs(v.x) > abs(v.y) * 1.5 else { return false }
+        var hit = view.hitTest(drawerPan.location(in: view), with: nil)
+        while let current = hit, current !== view {
+            if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell { return false }
+            if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1,
+               scroll.contentOffset.x > -scroll.adjustedContentInset.left + 0.5 {
+                return false
+            }
+            hit = current.superview
+        }
+        return true
     }
 
-    @objc private func edgeOpensDrawer(_ pan: UIScreenEdgePanGestureRecognizer) {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === drawerPan && other is UIPanGestureRecognizer && other.view is UIScrollView
+    }
+
+    @objc private func edgeOpensDrawer(_ pan: UIPanGestureRecognizer) {
         let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
         switch pan.state {
         case .began:
