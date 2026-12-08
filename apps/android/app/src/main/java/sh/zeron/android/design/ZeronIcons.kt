@@ -101,6 +101,7 @@ object ZIcons {
     val StarFilled = R.drawable.zi_star_bold
     val Bolt = R.drawable.zi_bolt
     val BoltFilled = R.drawable.zi_bolt_bold
+    val Play = R.drawable.zi_play
 }
 
 @Composable
