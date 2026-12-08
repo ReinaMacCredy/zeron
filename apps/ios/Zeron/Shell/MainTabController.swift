@@ -490,10 +490,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         guard let session = SessionViewController(app: app, chatId: chatId) else {
             return showSessionOpenError()
         }
-        if presentedViewController != nil { dismiss(animated: true) }
+        let covered = presentedViewController != nil
         restHome()
         nav.popToRootViewController(animated: false)
-        nav.pushViewController(session, animated: true)
+        nav.pushViewController(session, animated: !covered)
+        guard covered else { return }
+        syncAccessory()
+        dismiss(animated: true)
     }
 }
 

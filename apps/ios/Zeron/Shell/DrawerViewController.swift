@@ -7,7 +7,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let list: SessionsViewController
     private let wallpaper = WallpaperView()
     private let wash = CAGradientLayer()
-    private let header = UIStackView()
+    private let head = UIStackView()
     private let search = UISearchBar()
     private let navRows = UIStackView()
     private let chipScroll = FadingScrollView()
@@ -67,11 +67,9 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         chipScroll.contentInset = UIEdgeInsets(top: 0, left: 26, bottom: 0, right: 26)
         chipScroll.addSubview(chips)
         chipScroll.isHidden = true
-        header.axis = .vertical
-        header.spacing = 10
-        header.translatesAutoresizingMaskIntoConstraints = false
-        for v in [search, navRows, chipScroll] as [UIView] { header.addArrangedSubview(v) }
-        view.addSubview(header)
+        head.axis = .vertical
+        head.spacing = 10
+        for v in [navRows, chipScroll] as [UIView] { head.addArrangedSubview(v) }
 
         addChild(list)
         list.view.translatesAutoresizingMaskIntoConstraints = false
@@ -81,6 +79,9 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         list.collectionView.backgroundView = nil
         list.additionalSafeAreaInsets.bottom = 65
         setContentScrollView(list.collectionView, for: .top)
+        list.collectionView.addSubview(head)
+        search.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(search)
 
         fade.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(fade)
@@ -88,16 +89,16 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         view.addSubview(foot)
 
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
-            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            search.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+            search.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            search.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             chipScroll.heightAnchor.constraint(equalToConstant: 30),
             chips.topAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.topAnchor),
             chips.bottomAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.bottomAnchor),
             chips.leadingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.leadingAnchor),
             chips.trailingAnchor.constraint(equalTo: chipScroll.contentLayoutGuide.trailingAnchor),
             chips.heightAnchor.constraint(equalTo: chipScroll.frameLayoutGuide.heightAnchor),
-            list.view.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            list.view.topAnchor.constraint(equalTo: view.topAnchor),
             list.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             list.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             list.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -131,6 +132,25 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         super.viewDidLayoutSubviews()
         wash.frame = view.bounds
         wallpaper.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: view.bounds.height * 0.46)
+        layoutHead()
+    }
+
+    private func layoutHead() {
+        guard let cv = list.collectionView else { return }
+        let searching = !search.isHidden
+        let pinned = searching ? search.frame.height + 8 : 0
+        if list.additionalSafeAreaInsets.top != pinned { list.additionalSafeAreaInsets.top = pinned }
+        head.isHidden = searching
+        let fitted = head.systemLayoutSizeFitting(
+            CGSize(width: cv.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+            withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+        ).height
+        let inset = searching ? 0 : ceil(fitted) + 8
+        head.frame = CGRect(x: 0, y: -inset, width: cv.bounds.width, height: max(inset - 8, 0))
+        guard cv.contentInset.top != inset else { return }
+        let atTop = cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
+        cv.contentInset.top = inset
+        if atTop { cv.contentOffset.y = -cv.adjustedContentInset.top }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -265,6 +285,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     private func rebuildChips() {
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
         chipScroll.isHidden = devices.count < 2 || !search.isHidden
+        viewIfLoaded?.setNeedsLayout()
         guard devices.count > 1 else { return }
         chips.addArrangedSubview(chip(title: "All", device: nil))
         for d in devices { chips.addArrangedSubview(chip(title: d.name, device: d.id)) }
@@ -302,6 +323,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         search.isHidden = !on
         navRows.isHidden = on
         chipScroll.isHidden = on || devices.count < 2
+        view.setNeedsLayout()
         if on, focus { search.becomeFirstResponder() }
     }
 
@@ -316,7 +338,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.25) {
             self.setSearching(false, focus: false)
-            self.header.layoutIfNeeded()
+            self.view.layoutIfNeeded()
         }
     }
 

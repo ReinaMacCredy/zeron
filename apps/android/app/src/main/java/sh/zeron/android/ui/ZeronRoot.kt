@@ -2,6 +2,9 @@ package sh.zeron.android.ui
 
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -69,6 +72,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import sh.zeron.android.core.AppModel
 import sh.zeron.android.design.ZIcon
@@ -172,13 +176,22 @@ private fun MainNav(model: AppModel) {
     var composePending by remember { mutableStateOf(false) }
     var homeComposing by remember { mutableStateOf(false) }
     LaunchedEffect(wide) { if (wide) drawerOpen = false }
+    var underDrawer by remember { mutableStateOf(false) }
+    LaunchedEffect(underDrawer) {
+        if (underDrawer) {
+            delay(400)
+            underDrawer = false
+        }
+    }
     fun showTab(t: PhoneTab) {
+        underDrawer = drawerOpen
         drawerOpen = false
         drawerSearching = false
         nav.popBackStack(Routes.HOME, inclusive = false)
         tab = t
     }
     fun openFromDrawer(id: String) {
+        underDrawer = drawerOpen
         drawerOpen = false
         drawerSearching = false
         nav.popBackStack(Routes.HOME, inclusive = false)
@@ -345,7 +358,12 @@ private fun MainNav(model: AppModel) {
             }
             .then(if (drawerOpen && !wide) Modifier.clearAndSetSemantics {} else Modifier),
     ) {
-    NavHost(nav, startDestination = Routes.HOME) {
+    NavHost(
+        nav,
+        startDestination = Routes.HOME,
+        enterTransition = { if (underDrawer) EnterTransition.None else fadeIn(tween(700)) },
+        exitTransition = { if (underDrawer) ExitTransition.None else fadeOut(tween(700)) },
+    ) {
         composable(Routes.HOME) {
             if (!wide) {
                 val drawerCount = rememberDrawerCount(model)
