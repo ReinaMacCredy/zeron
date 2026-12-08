@@ -4791,6 +4791,11 @@
       "help": "Help",
       "help_shortcuts": "Keyboard shortcuts",
       "help_star": "Star Zeron on GitHub",
+      "customize": "Customize",
+      "customize_background": "Background",
+      "customize_none": "No background picture",
+      "customize_colors": "Colors",
+      "customize_more": "All appearance settings",
       "usage": {
         "loading": "Loading usage…",
         "none": "No plan usage reported",

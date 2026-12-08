@@ -4791,6 +4791,11 @@
       "help": "帮助",
       "help_shortcuts": "键盘快捷键",
       "help_star": "在 GitHub 上为 Zeron 加星",
+      "customize": "自定义",
+      "customize_background": "背景",
+      "customize_none": "没有背景图片",
+      "customize_colors": "颜色",
+      "customize_more": "所有外观设置",
       "usage": {
         "loading": "正在加载用量…",
         "none": "没有报告套餐用量",
