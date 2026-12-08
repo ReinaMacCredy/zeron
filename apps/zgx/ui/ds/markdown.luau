@@ -1550,8 +1550,8 @@ local function file_refs(list: { MarkdownRun }, out: { FileCard.Item }, seen: { 
 			end
 		else
 			for line in string.gmatch(r.x, "[^\n]+") do
-				local whole = string.match(line, "^%s*(/.-)%s*$")
-				if whole and string.find(whole, "%s") and not string.find(whole, "%s/") and string.match(whole, "%.%w+$") then
+				local whole = string.match(line, "^%s*(/.-)%s*$") or string.match(line, "^%s*(%a:[\\/].-)%s*$")
+				if whole and string.find(whole, "%s") and not string.find(whole, "%s/") and not string.find(whole, "%s%a:[\\/]") and string.match(whole, "%.%w+$") then
 					if not add(whole, whole) then
 						return false
 					end
