@@ -193,7 +193,8 @@ local function need_row(r: any): Node
 		else button(`card-open-{r.key}`, locale.s("chat.home.cards.open"), false, function()
 			open_need(r)
 		end)
-	return row(`card-need-{r.key}`, r, status.Mark { mark = if r.danger then "cross" else "ask", ink = tint, size = 11 }, tint, function()
+	local lead = if r.plan and not r.danger then ui.div { w = 7, h = 7, rounded = "$radius.full", bg = tint } else status.Mark { mark = if r.danger then "cross" else "ask", ink = tint, size = 11 }
+	return row(`card-need-{r.key}`, r, lead, tint, function()
 		open_need(r)
 	end, action)
 end

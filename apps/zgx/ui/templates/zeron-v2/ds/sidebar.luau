@@ -1375,9 +1375,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local function badge(kind: status.Kind): Node
 			return ui.div {
 				absolute = true,
-				right = -6,
-				top = -6,
-				status.StatusDot { kind = kind, size = 8, on = "$zeron.window" },
+				right = -5,
+				top = -5,
+				status.StatusDot { kind = kind, size = 8, badge = true },
 			}
 		end
 		if type(sessions) == "table" then

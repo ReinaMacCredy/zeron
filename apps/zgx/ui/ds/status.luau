@@ -290,35 +290,35 @@ function M.Loading(props: { ink: string, size: number }): Node
 	return ring(props.ink, props.size, 0.5)
 end
 
-function M.StatusDot(props: { kind: Kind, size: number?, on: string? }): Node
+function M.StatusDot(props: { kind: Kind, size: number?, badge: boolean? }): Node
 	local k = KINDS[props.kind]
 	local size = props.size or 9
 	local ink = `$zeron.status.dot.{hue(props.kind)}`
 	local mark = KIND_MARK[props.kind]
-	if not mark and not k.pulse then
+	local badge = props.badge == true
+	local plain = not mark and not k.pulse
+	if plain or badge then
+		local disc = if plain then size else size + 4
+		local on = "$zeron.window"
 		return ui.div {
-			w = size,
-			h = size,
+			w = disc,
+			h = disc,
 			shrink = 0,
+			items = "center",
+			justify = "center",
 			rounded = "$radius.full",
 			bg = ink,
 			tooltip = k.long,
 			label = k.long,
+			if plain then nil elseif mark then M.Mark { mark = mark, ink = on, size = size + 1 } else ring(on, size, 0.5),
 		}
 	end
-	local side = size + (if props.on then 2 else 4)
-	local drawn = if mark then M.Mark { mark = mark, ink = ink, size = side } else ring(ink, side, 0.5)
+	local side = size + 4
 	return ui.div {
 		shrink = 0,
-		w = if props.on then side + 4 else nil,
-		h = if props.on then side + 4 else nil,
-		items = "center",
-		justify = "center",
-		rounded = "$radius.full",
-		bg = props.on,
 		tooltip = k.long,
 		label = k.long,
-		drawn,
+		if mark then M.Mark { mark = mark, ink = ink, size = side } else ring(ink, side, 0.5),
 	}
 end
 

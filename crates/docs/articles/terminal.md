@@ -25,7 +25,7 @@ Terminal tabs start in the selected chat's folder, or the selected project, or y
 
 ## The Terminals pill
 
-When any chat has a terminal open, a **Terminals** pill sits above the composer with the other pills. It reads **N running** while something runs, otherwise **N terminals**, and shows a red dot when one failed. Click it for a card that lists the terminals of every chat, the chat you are in first and marked **this chat**, each chat headed by its name and its folder or branch. A row shows the terminal's name, how long it has run, **idle**, or **exit N**, and under it the last line of its output. Click a row to open that chat on that terminal's tab. A terminal tab's title ends with the chat's folder or branch.
+When any chat has a terminal open, a **Terminals** pill sits above the composer with the other pills. It reads **N running** while something runs, otherwise **N terminals**, and shows a red × when one failed. Click it for a card that lists the terminals of every chat, the chat you are in first and marked **this chat**, each chat headed by its name and its folder or branch. A row shows the terminal's name, how long it has run, **idle**, or **exit N**, and under it the last line of its output. Click a row to open that chat on that terminal's tab. A terminal tab's title ends with the chat's folder or branch.
 
 ## Copy, paste, and quoting
 

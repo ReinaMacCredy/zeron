@@ -695,7 +695,7 @@ function M.tile(inside: Node, badge: (() -> status.Kind?)?, hue: string?, src: s
 		Tile { hue = hue, inside = inside, size = 18, src = src, emoji = emoji, project = project },
 		if badge
 			then ui.presence(badge, function(kind: status.Kind): Node
-				return ui.div { absolute = true, right = -6, top = -6, status.StatusDot { kind = kind, size = 8, on = "$zeron.window" } }
+				return ui.div { absolute = true, right = -5, top = -5, status.StatusDot { kind = kind, size = 8, badge = true } }
 			end)
 			else nil,
 	}
