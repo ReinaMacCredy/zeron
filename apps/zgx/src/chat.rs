@@ -2285,17 +2285,24 @@ impl Chats {
         self.chats.borrow_mut().entry(id.to_owned()).or_insert(row);
     }
 
-    fn running(&self, id: &str) -> bool {
+    fn session_live(&self, id: &str) -> bool {
         let sessions = self.sessions.borrow();
         let Some(s) = sessions.get(id) else { return false };
         let live = matches!(s["status"].as_str(), Some("working" | "awaitingInput"));
         live && !stale(&s["updatedAt"])
     }
 
+    /// A turn in flight on this chat: a parked turn, held only by its
+    /// background subagents, is not running — sends start a turn instead of
+    /// queueing, and Stop would be a no-op (subagents stop from their pill).
+    fn running(&self, id: &str) -> bool {
+        let held = self.sessions.borrow().get(id).is_some_and(|s| s["heldBySubagents"].as_bool() == Some(true));
+        self.session_live(id) && !held
+    }
+
     /// gpui's `turn_in_flight`: a parked turn, held only by its subagents, is not one.
     fn turn_in_flight(&self, open: &Open, sending: bool) -> bool {
-        let held = self.sessions.borrow().get(&open.id).is_some_and(|s| s["heldBySubagents"].as_bool() == Some(true));
-        sending || (self.running(&open.id) && !held)
+        sending || self.running(&open.id)
     }
 
     fn chat_compacting(&self, id: &str) -> bool {
@@ -3380,8 +3387,8 @@ impl View {
                 // (`from_its_send`), never again from the machine's start.
                 let cloud = chats.chat(&open.id).is_some_and(|c| on_cloud(&c));
                 let relay = last["id"].as_str().and_then(zeron_proto::agent_messages::relay_row).is_some();
-                // A relay entry is her words already with the agent, which runs while its lead's session does.
-                let lead_running = open.id.split_once("--sub--").is_some_and(|(lead, _)| chats.running(lead));
+                // A relay entry is her words already with the agent, which runs while its lead's session does (even parked on subagents).
+                let lead_running = open.id.split_once("--sub--").is_some_and(|(lead, _)| chats.session_live(lead));
                 let waiting = match turn {
                     _ if relay => (!self.snapshot.get() && last["status"].as_str() != Some("aborted") && (running || fresh || lead_running)).then_some(("working", sent)),
                     Some(turn) if running && turn + 1. >= sent => Some(("working", if cloud { sent.min(turn) } else { turn })),
@@ -12662,13 +12669,18 @@ mod tests {
         let open = Open { id: "c".to_owned(), ..Open::default() };
         let in_flight = |chats: &Chats, open: &Open, sending: bool| chats.turn_in_flight(open, sending);
         assert!(!in_flight(&chats, &open, false));
+        assert!(!chats.running("c"));
         chats.sessions.borrow_mut().insert("c".to_owned(), row("working", false));
         assert!(in_flight(&chats, &open, false));
+        assert!(chats.running("c"));
         chats.sessions.borrow_mut().insert("c".to_owned(), row("working", true));
         assert!(!in_flight(&chats, &open, false));
+        assert!(!chats.running("c"), "parked on background subagents alone is not a running turn");
+        assert!(chats.session_live("c"), "its live process still runs subagents");
         assert!(in_flight(&chats, &open, true));
         chats.sessions.borrow_mut().insert("c".to_owned(), row("idle", false));
         assert!(!in_flight(&chats, &open, false));
+        assert!(!chats.running("c"));
     }
 
     #[test]

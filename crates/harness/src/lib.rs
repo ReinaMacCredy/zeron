@@ -110,6 +110,10 @@ pub struct TurnControl {
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     goal: std::sync::Arc<GoalControl>,
     agent_ids: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+    /// Driver-reported foreground tool execution (e.g. Claude Code Mode's
+    /// `REPL`, whose outer `tool_use` block is hidden from `stream-json` so
+    /// `open_tools` drops to 0 between inner `host-row` calls).
+    running_tool: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[derive(Default)]
@@ -214,6 +218,15 @@ impl TurnControl {
     pub fn prompt_suggestions(&self) -> bool {
         self.prompt_suggestions
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_running_tool(&self, active: bool) {
+        self.running_tool
+            .store(active, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn running_tool(&self) -> bool {
+        self.running_tool.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Host: supply the transcript-wrapped prompt a driver should send if

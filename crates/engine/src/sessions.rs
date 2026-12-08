@@ -3788,7 +3788,7 @@ impl SessionsEngine {
                 && h.steerable
                 && h.started.load(Acquire)
                 && !h.retiring.load(Acquire)
-                && h.open_tools.load(Acquire) > 0
+                && (h.open_tools.load(Acquire) > 0 || h.turn.running_tool())
                 && lock(&h.pending_inputs).is_empty()
         })
     }
@@ -13010,6 +13010,7 @@ async fn drive_run(
                     inner.edit_relays(|relays| relays.forget(&chat_id, &relay.row));
                 }
                 closed_tools.clear();
+                turn.set_running_tool(false);
                 if !open_tools.is_empty() {
                     open_tools.clear();
                     publish_open(&open_tools);

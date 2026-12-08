@@ -134,26 +134,32 @@ impl Harness for StepAgent {
                     text: format!("on it: {prompt}"),
                 })
                 .await;
-                if !prompt.contains("tool") {
+                if !prompt.contains("tool") && !prompt.contains("repl") {
                     if !send(done(DoneStatus::Completed)).await {
                         return;
                     }
                     continue;
                 }
+                let hidden_tool = prompt.contains("repl");
                 calls += 1;
                 let id = format!("call-{calls}");
-                let _ = send(AgentEvent::ToolCall {
-                    id: id.clone(),
-                    call: ToolCall::Exec {
-                        command: "sleep 120".into(),
-                    },
-                })
-                .await;
+                if hidden_tool {
+                    turn.set_running_tool(true);
+                } else {
+                    let _ = send(AgentEvent::ToolCall {
+                        id: id.clone(),
+                        call: ToolCall::Exec {
+                            command: "sleep 120".into(),
+                        },
+                    })
+                    .await;
+                }
                 let mut held = Vec::new();
                 let stopped = loop {
                     tokio::select! {
                         biased;
                         _ = controls.interrupt.cancelled() => {
+                            turn.set_running_tool(false);
                             ledger.kills.fetch_add(1, Ordering::SeqCst);
                             let _ = send(done(DoneStatus::Interrupted)).await;
                             return;
@@ -166,16 +172,20 @@ impl Harness for StepAgent {
                         }
                     }
                 };
-                let _ = send(AgentEvent::ToolResult {
-                    id,
-                    is_error: stopped,
-                    output: None,
-                    diff: None,
-                    preview_paths: Vec::new(),
-                    image_payloads: Vec::new(),
-                    exit_code: None,
-                })
-                .await;
+                if hidden_tool {
+                    turn.set_running_tool(false);
+                } else {
+                    let _ = send(AgentEvent::ToolResult {
+                        id,
+                        is_error: stopped,
+                        output: None,
+                        diff: None,
+                        preview_paths: Vec::new(),
+                        image_payloads: Vec::new(),
+                        exit_code: None,
+                    })
+                    .await;
+                }
                 if stopped {
                     ledger.stops.fetch_add(1, Ordering::SeqCst);
                     if !send(done(DoneStatus::Interrupted)).await {
@@ -615,5 +625,40 @@ async fn a_message_from_another_chat_never_stops_the_command() {
             .any(|e| e.status == Some(MessageStatus::Aborted)),
         "the command's turn was not stopped"
     );
+    rig.core.sessions.shutdown().await;
+}
+
+/// Code Mode (`REPL`) executes between inner `host-row` calls with zero open
+/// `ToolCall` parts; the driver marks `TurnControl::running_tool` so a steer
+/// still interrupts it in place instead of queueing behind a multi-minute loop.
+#[tokio::test]
+async fn a_steer_stops_a_driver_reported_tool_with_no_open_tool_call() {
+    let rig = rig(true);
+    rig.core
+        .sessions
+        .dispatch(CHAT, HarnessId::Mock, request("run the repl"), Some("m0".into()))
+        .await
+        .unwrap();
+    wait_for(
+        || rig.core.sessions.steer_stops_tool(CHAT),
+        "running_tool to arm steer_stops_tool",
+    )
+    .await;
+    assert_eq!(rig.core.sessions.open_tools(CHAT), 1);
+
+    steer(&rig, "stop polling", "m1");
+    wait_for(
+        || read(&rig).iter().any(|p| p == "stop polling"),
+        "the steer to interrupt the hidden REPL tool",
+    )
+    .await;
+    wait_for(
+        || status(&rig.core) == Some(SessionStatus::Idle),
+        "the steered turn to finish",
+    )
+    .await;
+    assert_eq!(rig.ledger.stops.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 1);
     rig.core.sessions.shutdown().await;
 }

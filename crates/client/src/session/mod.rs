@@ -685,11 +685,11 @@ impl SessionCore {
         let host_indicator = row
             .as_ref()
             .map_or(ChatIndicator::Idle, |r| r.host_indicator);
+        let parked = row.as_ref().is_some_and(|r| r.held_by_subagents);
         let busy = matches!(
             host_indicator,
             ChatIndicator::Working | ChatIndicator::AwaitingInput
-        );
-        let parked = row.as_ref().is_some_and(|r| r.held_by_subagents);
+        ) && !parked;
         let turn_running =
             (host_indicator == ChatIndicator::Working && !parked) || snapshot.streaming;
         let compacting = st.compacting || row.as_ref().is_some_and(|r| r.compacting);
@@ -724,10 +724,12 @@ impl SessionCore {
                 streaming: snapshot.streaming,
                 can_interrupt: (busy || host_indicator == ChatIndicator::Waiting || snapshot.streaming) && !degraded,
                 resumable: !busy
-                    && !matches!(
-                        indicator,
-                        ChatIndicator::Working | ChatIndicator::AwaitingInput
-                    )
+                    && st.pending.is_empty()
+                    && (parked
+                        || !matches!(
+                            indicator,
+                            ChatIndicator::Working | ChatIndicator::AwaitingInput
+                        ))
                     && snapshot
                         .transcript()
                         .last()
