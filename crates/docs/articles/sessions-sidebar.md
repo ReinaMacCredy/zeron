@@ -78,19 +78,24 @@ The filter button in the sidebar header (tooltip **Filter by project**) opens a 
 
 ## Groups
 
-Groups keep related sessions together, whatever project or device each belongs to: the iOS checks and the server work of one change, say. They sit under Pinned and Drafts, above the rest of your sessions. A group's header has a tree icon, and its sessions hang off a line drawn down from it.
+Groups keep related sessions together, whatever project or device each belongs to: the iOS checks and the server work of one change, say. They sit under Pinned and Drafts, above the rest of your sessions, the group with the most recently active session first: a group follows its newest session. A group's header has a tree icon, a count, and its sessions hang off a line drawn down from it.
 
 1. Open **Sidebar view options** and click **Create Group**.
 2. In the **New group** dialog, type a name (**Group name**, up to 120 characters) and click **Create group**.
 3. Drag sessions onto the group's header or into it. An empty group says "Drop sessions here". Drag a session out to take it out of the group.
 
-A session is in one group at most, and pinning it takes it out of its group. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group. Hover the header and click its **…** (**Group options**) for:
+A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that needs you. Hover the header and click its **…** (**Group options**), or right-click the header, for:
 
+- **Pin group** or **Unpin group**: move the whole group into **Pinned**, or back.
 - **Edit group**: rename it, then **Save**.
 - **Archive all**: archive every session in it.
 - **Delete**: remove the group. Its sessions go back to the regular list.
 
-With two or more groups, drag a group's header to move it above or below the others.
+Pinning a session in a group pins its group: the group moves into **Pinned** with all its sessions, and unpinning any of them takes the group out again. A pinned session you drag into a group pins that group. Pinned groups sit at the top of **Pinned**; drag a pinned group's header to reorder them.
+
+In the **Activity** view, a group sits where its newest session would be. While one of its sessions works, the group waits in **Working** with it, until a session in it needs you. Sleeping sessions stay in **Asleep** on their own.
+
+A chat an agent starts joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group. Take it out and it stays out. Subagents and side chats never join groups.
 
 Agents can organize groups too: an agent's `set_thread` tool puts chats in a group by name, making it if needed, or takes them out (see [Agents and other threads](zeron://docs/threads)).
 

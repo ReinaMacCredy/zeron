@@ -121,7 +121,7 @@ export type Child = {
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon? }
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, work: boolean?, work_off: boolean? }
-export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
+export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean?, pinned: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Now = {
 	state: string,

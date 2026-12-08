@@ -43,6 +43,8 @@ pub struct SidebarSection {
     pub session_ids: Vec<String>,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

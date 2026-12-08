@@ -1709,6 +1709,23 @@ fn sidebar_sections_sync_metadata_membership_and_delete_without_deleting_session
     let prefs = b.sidebar_preferences().unwrap();
     assert!(prefs.pinned_session_ids.is_empty());
     assert_eq!(prefs.sections[0].session_ids, ["session"]);
+    assert!(prefs.sections[0].pinned);
+    b.change_sidebar_pin(&zeron_proto::SidebarPinChange::Unpin {
+        session_id: "session".into(),
+    })
+    .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut b, &mut a]);
+    let prefs = a.sidebar_preferences().unwrap();
+    assert!(!prefs.sections[0].pinned);
+    assert_eq!(prefs.sections[0].session_ids, ["session"]);
+    a.change_sidebar_pin(&zeron_proto::SidebarPinChange::Pin {
+        session_id: "session".into(),
+        after: None,
+        before: None,
+    })
+    .unwrap();
+    assert!(a.sidebar_preferences().unwrap().sections[0].pinned);
+    assert!(a.sidebar_preferences().unwrap().pinned_session_ids.is_empty());
     section_change(
         &mut b,
         Rename {
@@ -1740,6 +1757,22 @@ fn sidebar_sections_sync_metadata_membership_and_delete_without_deleting_session
     server_round(&mut server, &mut seq, &mut [&mut a, &mut b]);
     assert!(a.sidebar_preferences().unwrap().sections.is_empty());
     assert!(a.chat("session").unwrap().is_some());
+}
+
+#[test]
+fn sidebar_groups_take_in_the_chats_a_chat_opens() {
+    let mut doc = RegistryDoc::new("a");
+    pin_sessions(&mut doc, &["lead"]);
+    for id in ["opened", "next"] {
+        doc.upsert_chat(&chat(id, "a")).unwrap();
+    }
+    doc.group_opened("lead", "opened", "Lead", "fresh").unwrap();
+    doc.group_opened("lead", "next", "Lead", "other").unwrap();
+    let prefs = doc.sidebar_preferences().unwrap();
+    assert_eq!(prefs.sections.len(), 1);
+    assert_eq!(prefs.sections[0].name, "Lead");
+    assert_eq!(prefs.sections[0].session_ids, ["lead", "opened", "next"]);
+    assert!(prefs.sections[0].pinned);
 }
 
 #[test]
@@ -1842,6 +1875,7 @@ fn sidebar_sections_migration_is_replay_safe_and_preserves_newer_remote_intent()
             name: "Focus".into(),
             collapsed: true,
             session_ids: vec!["session".into()],
+            pinned: false,
         }],
     };
     section_change(&mut a, import.clone());
