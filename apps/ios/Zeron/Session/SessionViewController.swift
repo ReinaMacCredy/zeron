@@ -782,7 +782,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         guard !tornDown else { return }
         tornDown = true
         if Self.liveSessions[chatId]?.session === self { Self.liveSessions[chatId] = nil }
-        if app.freshSideChats.contains(chatId), source.isUnused, Drafts.load(chatId).isEmpty, app.row(chatId)?.preview == nil {
+        if app.freshSideChats.contains(chatId), source.isUnused, !Drafts.has(chatId), app.row(chatId)?.preview == nil {
             app.forgetFreshSideChat(chatId)
             app.delete(chatId)
         }
