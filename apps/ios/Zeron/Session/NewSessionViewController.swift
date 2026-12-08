@@ -74,6 +74,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     private let inTab: Bool
     private let bot: BotRow?
     private(set) var composing = false
+    private var restInset: CGFloat = 0
+    private var restSize = CGSize.zero
     private var composerRest: NSLayoutConstraint?
     private var backgroundObserver: NSObjectProtocol?
 
@@ -377,7 +379,12 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        composerRest?.constant = -composerRestGap
+        let inset = view.safeAreaInsets.bottom
+        if !inTab || view.bounds.size != restSize || (!composing && inset > restInset) {
+            restSize = view.bounds.size
+            restInset = inset
+        }
+        composerRest?.constant = -composerRestGap - max(0, restInset - inset)
     }
 
     override func viewDidLayoutSubviews() {
