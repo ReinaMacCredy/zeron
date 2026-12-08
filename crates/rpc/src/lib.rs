@@ -259,6 +259,7 @@ pub mod methods {
     pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
+    pub const WATCH_DESKTOP_TABS: &str = "WatchDesktopTabs";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
     pub const WATCH_SPACES: &str = "WatchSpaces";

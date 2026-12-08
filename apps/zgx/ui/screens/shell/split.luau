@@ -1097,6 +1097,165 @@ function M.chat(id: string): any
 	end)
 end
 
+export type Layout = { tabs: { Node }, pinned: { string } }
+
+local function layout_of(list: { Node }, marks: { string }): Layout
+	local tabs: { Node } = {}
+	local keys: { [string]: boolean } = {}
+	for _, t in list do
+		local rest = without(t, M.NEW)
+		if rest then
+			local key = key_of(t)
+			table.insert(tabs, keyed(rest, key))
+			keys[key] = true
+		end
+	end
+	local kept: { string } = {}
+	for _, key in marks do
+		if keys[key] then
+			table.insert(kept, key)
+		end
+	end
+	return { tabs = tabs, pinned = kept }
+end
+
+M.layout = steady(function(): Layout
+	return layout_of(trees:get(), pinned:get())
+end)
+
+function M.layout_now(): Layout
+	return layout_of(trees:peek(), pinned:peek())
+end
+
+local function sane(node: any, depth: number): Node?
+	if type(node) ~= "table" or depth > 8 then
+		return nil
+	end
+	if node.kind == "leaf" then
+		return if type(node.id) == "string" and node.id ~= "" and node.id ~= M.NEW then leaf(node.id) else nil
+	end
+	if (node.kind ~= "row" and node.kind ~= "col") or type(node.children) ~= "table" then
+		return nil
+	end
+	local kids: { Node } = {}
+	for _, c in node.children do
+		local n = sane(c, depth + 1)
+		if n then
+			table.insert(kids, n)
+		end
+	end
+	local shares: { number }? = nil
+	if type(node.shares) == "table" and #node.shares == #kids then
+		local list: { number } = {}
+		for _, s in node.shares do
+			if type(s) == "number" then
+				table.insert(list, s)
+			end
+		end
+		shares = if #list == #kids then list else nil
+	end
+	return normalize({ kind = node.kind, children = kids, shares = shares })
+end
+
+local function same_chats(a: { string }, b: { string }): boolean
+	if #a ~= #b then
+		return false
+	end
+	for _, id in a do
+		if not table.find(b, id) then
+			return false
+		end
+	end
+	return true
+end
+
+function M.adopt(layout: any, known: (id: string) -> boolean, merge: boolean)
+	local theirs: { Node } = {}
+	local keys: { [string]: boolean } = {}
+	local taken: { [string]: boolean } = {}
+	local function free(tree: Node, key: string): boolean
+		if keys[key] then
+			return false
+		end
+		for _, id in leaves(tree) do
+			if taken[id] then
+				return false
+			end
+		end
+		return true
+	end
+	local function take(tree: Node, key: string)
+		keys[key] = true
+		for _, id in leaves(tree) do
+			taken[id] = true
+		end
+	end
+	local given = if type(layout) == "table" and type(layout.tabs) == "table" then layout.tabs else {}
+	for _, t in given do
+		local tree = sane(t, 0)
+		for _, id in leaves(tree) do
+			if not known(id) then
+				tree = without(tree, id)
+			end
+		end
+		if tree then
+			local key = if type(t.key) == "string" and t.key ~= "" then t.key else key_of(tree)
+			if free(tree, key) then
+				take(tree, key)
+				table.insert(theirs, keyed(tree, key))
+			end
+		end
+	end
+	local marks: { string } = {}
+	if type(layout) == "table" and type(layout.pinned) == "table" then
+		for _, key in layout.pinned do
+			if type(key) == "string" and keys[key] and not table.find(marks, key) then
+				table.insert(marks, key)
+			end
+		end
+	end
+	local mine = trees:peek()
+	local list: { Node } = {}
+	for _, t in theirs do
+		local here = tab_with_key(mine, key_of(t))
+		if here and holds(here, M.NEW) and same_chats(leaves(without(here, M.NEW)), leaves(t)) then
+			table.insert(list, here)
+		else
+			table.insert(list, t)
+		end
+	end
+	local was_pinned = pinned:peek()
+	for _, t in mine do
+		local rest = without(t, M.NEW)
+		local key = key_of(t)
+		if not rest then
+			table.insert(list, t)
+		elseif merge and free(rest, key) then
+			take(rest, key)
+			table.insert(list, t)
+			if table.find(was_pinned, key) then
+				table.insert(marks, key)
+			end
+		end
+	end
+	local head: { Node }, tail: { Node } = {}, {}
+	local kept: { string } = {}
+	for _, t in list do
+		local key = key_of(t)
+		if table.find(marks, key) and #leaves(t) == 1 then
+			table.insert(kept, key)
+			table.insert(head, t)
+		else
+			table.insert(tail, t)
+		end
+	end
+	table.move(tail, 1, #tail, #head + 1, head)
+	ui.batch(function()
+		pinned:set(kept)
+		trees:set(head)
+	end)
+end
+
 function M.dragged(payload: any): string?
 	if type(payload) ~= "table" then
 		return nil
