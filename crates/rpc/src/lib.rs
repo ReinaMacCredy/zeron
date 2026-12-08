@@ -132,6 +132,8 @@ pub mod methods {
     pub const SEND_WORK: &str = "SendWork";
     pub const FETCH_WORK: &str = "FetchWork";
     pub const SET_ACCEPT_WORK: &str = "SetAcceptWork";
+    pub const DEVICE_PROFILE: &str = "DeviceProfile";
+    pub const FORGET_PROJECT: &str = "ForgetProject";
     // Thread tools (peer chats, d25). IPC-only; the caller identity comes from
     // the engine-spawned `zeron mcp --chat` process, never from the agent.
     /// Bind this connection to a chat's live run: `{chatId, runSecret}` → `{}`.
@@ -637,6 +639,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::SET_BACKGROUND_SETTINGS
             | methods::SET_PRIVACY_SETTINGS
             | methods::SET_ACCEPT_WORK
+            | methods::FORGET_PROJECT
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::ADD_AGENT_API_KEY

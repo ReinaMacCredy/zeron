@@ -4250,6 +4250,7 @@ fn forwardable(method: &str) -> bool {
             | methods::CONTINUE_IN_NEW_THREAD
             | methods::MOVE_CHAT
             | methods::CANCEL_MOVE_CHAT
+            | methods::DEVICE_PROFILE
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -5789,6 +5790,14 @@ impl EngineRpc {
                 work::fresh(async move { rpc.fetch_work(params).await }).await
             }
             methods::SET_ACCEPT_WORK => self.set_accept_work(params),
+            methods::DEVICE_PROFILE => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.device_profile().await }).await
+            }
+            methods::FORGET_PROJECT => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.forget_project(params).await }).await
+            }
             methods::CREATE_THREAD => {
                 let p: CreateThreadParams = parse_params(params)?;
                 let chat_id = self

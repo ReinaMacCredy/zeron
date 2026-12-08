@@ -434,6 +434,83 @@ async fn a_kept_folder_follows_the_senders_checkout_and_runs_commands_there() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_says_what_it_has_and_forgets_a_project_it_cloned() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    let sent = a
+        .client
+        .call(
+            methods::SEND_WORK,
+            json!({ "toDeviceId": "dev-b", "land": "none", "cwd": here }),
+        )
+        .await
+        .expect("send");
+    let cloned = PathBuf::from(sent["path"].as_str().unwrap());
+    let space = sent["spaceId"].as_str().unwrap().to_string();
+
+    let profile = a
+        .client
+        .call(
+            methods::DEVICE_PROFILE,
+            json!({ "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("profile of b, asked from a");
+    assert_eq!(profile["deviceId"], "dev-b");
+    assert_eq!(profile["os"], std::env::consts::OS);
+    assert_eq!(profile["acceptsWork"], true);
+    let tools = profile["toolchains"].as_array().unwrap();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "git" && tool["version"].is_string()),
+        "{tools:?}"
+    );
+    let projects = profile["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    assert_eq!(projects[0]["spaceId"], space.as_str());
+    assert_eq!(projects[0]["kept"], true);
+    assert!(projects[0]["bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+    let mine = a
+        .client
+        .call(methods::DEVICE_PROFILE, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(
+        mine["projects"][0]["kept"], false,
+        "a folder the person made is not Zeron's"
+    );
+
+    assert!(zeron_rpc::peer_refused(
+        methods::FORGET_PROJECT,
+        &json!({ "spaceId": space })
+    ));
+    let kept_by_person = a
+        .client
+        .call(methods::FORGET_PROJECT, json!({ "spaceId": "space-a" }))
+        .await
+        .expect("forget a project the person made");
+    assert_eq!(kept_by_person["removedFolder"], false);
+    assert!(here.join("parser.rs").exists(), "their folder stays");
+    let forgotten = b
+        .client
+        .call(methods::FORGET_PROJECT, json!({ "spaceId": space }))
+        .await
+        .expect("forget the clone");
+    assert_eq!(forgotten["removedFolder"], true);
+    assert!(!cloned.exists());
+    assert!(b.core.workspace.space(&space).unwrap().is_none());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_device_that_stopped_accepting_work_refuses_every_door() {
     let Devices {
         a,

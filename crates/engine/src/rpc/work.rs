@@ -847,3 +847,133 @@ impl EngineRpc {
         }
     }
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ForgetProjectParams {
+    space_id: String,
+}
+
+impl EngineRpc {
+    pub(super) async fn device_profile(&self) -> Result<RpcReply, RpcError> {
+        let own = self.doc_host.device_id();
+        let home = crate::repos::home_dir().to_string_lossy().to_string();
+        let toolchains = crate::device_profile::toolchains(&self.commands, &home).await;
+        let snapshot = self.agent_accounts.list_quietly().await.ok();
+        let agents: Vec<_> = self
+            .registry
+            .descriptors()
+            .into_iter()
+            .filter(|d| d.id != HarnessId::Mock && (d.installed || d.can_install))
+            .map(|d| {
+                let signed_in = d.installed
+                    && !warm_signed_out(snapshot.as_ref(), d.id, |name| {
+                        std::env::var_os(name).is_some_and(|value| !value.is_empty())
+                    });
+                serde_json::json!({
+                    "id": d.id, "name": d.name, "installed": d.installed, "signedIn": signed_in,
+                })
+            })
+            .collect();
+        let chats = self.workspace.read_chats().unwrap_or_default();
+        let made = work::projects_root(self.data_dir());
+        let mut projects = Vec::new();
+        for space in self.workspace.read_spaces().unwrap_or_default() {
+            if space.device_id != own {
+                continue;
+            }
+            let path = Path::new(&space.path);
+            let kept = path.starts_with(&made);
+            let running = chats
+                .iter()
+                .filter(|chat| {
+                    chat.device_id == own
+                        && chat.space_id.as_deref() == Some(space.id.as_str())
+                        && self.sessions.turn_in_flight(&chat.id)
+                })
+                .count();
+            let name = space.name.clone().unwrap_or_else(|| {
+                path.file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| space.path.clone())
+            });
+            let bytes = match kept {
+                true => crate::device_profile::folder_bytes(path).await,
+                false => None,
+            };
+            projects.push(serde_json::json!({
+                "spaceId": space.id, "name": name, "path": space.path, "git": space.git_detected,
+                "kept": kept, "bytes": bytes, "running": running,
+            }));
+        }
+        RpcReply::value(&serde_json::json!({
+            "deviceId": own,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "toolchains": toolchains,
+            "agents": agents,
+            "acceptsWork": work::accepts(self.data_dir()),
+            "projects": projects,
+        }))
+    }
+
+    pub(super) async fn forget_project(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let p: ForgetProjectParams = parse_params(params)?;
+        let own = self.doc_host.device_id();
+        let space = self
+            .workspace
+            .space(&p.space_id)
+            .map_err(failed)?
+            .filter(|space| space.device_id == own)
+            .ok_or_else(|| failed("That project isn't on this device."))?;
+        let busy = self
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .any(|chat| {
+                chat.device_id == own
+                    && chat.space_id.as_deref() == Some(space.id.as_str())
+                    && self.sessions.turn_in_flight(&chat.id)
+            });
+        if busy {
+            return Err(failed(
+                "A chat is working in that project. Stop it or wait, then forget the project.",
+            ));
+        }
+        let path = PathBuf::from(&space.path);
+        let made = work::projects_root(self.data_dir());
+        let removed = path.starts_with(&made) && path != made && path.is_dir();
+        if removed {
+            let kept_root = work::kept_root(self.data_dir());
+            let listing = chat_move::git(&path, &["worktree", "list", "--porcelain"], &[])
+                .await
+                .unwrap_or_default();
+            let kept: Vec<PathBuf> = listing
+                .lines()
+                .filter_map(|line| line.strip_prefix("worktree "))
+                .map(PathBuf::from)
+                .filter(|dir| dir.starts_with(&kept_root))
+                .collect();
+            for dir in &kept {
+                let _ = tokio::fs::remove_dir_all(dir).await;
+            }
+            work::ledger_update(self.data_dir(), |ledger| {
+                ledger
+                    .kept
+                    .retain(|_, dir| !kept.iter().any(|gone| gone == Path::new(dir)));
+                ledger.jobs.retain(|_, job| Path::new(&job.repo) != path);
+            })
+            .map_err(failed)?;
+            tokio::fs::remove_dir_all(&path).await.map_err(failed)?;
+        }
+        self.mutate(MutateParams::DeleteSpace {
+            space_id: space.id.clone(),
+        })
+        .await?;
+        RpcReply::value(&serde_json::json!({ "removedFolder": removed }))
+    }
+}

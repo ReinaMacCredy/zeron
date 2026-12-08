@@ -53,6 +53,7 @@ pub mod orchestration;
 pub mod credentials;
 pub mod deferred;
 pub mod desktop_notify;
+pub mod device_profile;
 pub mod device_stats;
 pub mod diff_sync;
 pub mod doc_host;
