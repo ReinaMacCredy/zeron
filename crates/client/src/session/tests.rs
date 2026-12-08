@@ -353,6 +353,14 @@ fn a_turn_parked_on_a_background_agent_takes_a_send_not_a_queue_row() {
         "no Working… row for a parked turn"
     );
     assert!(!session.composer().live.turn_running);
+    assert!(
+        !session.composer().live.can_interrupt,
+        "a parked turn has no in-flight turn to stop (subagents stop from their pill)"
+    );
+    assert!(
+        session.composer().compact_blocked.is_none(),
+        "a parked turn does not block compaction"
+    );
     let outcome = session.send(SendRequest::text("next")).unwrap();
     assert!(
         matches!(outcome, crate::SendOutcome::Started { .. }),
@@ -365,6 +373,7 @@ fn a_turn_parked_on_a_background_agent_takes_a_send_not_a_queue_row() {
     wait_for("the host", || session.composer().host.online);
     park_on_background_agent(&session, false);
     wait_for("the running turn", || session.composer().live.turn_running);
+    assert!(session.composer().live.can_interrupt);
     wait_for("the Working… row", || session.snapshot().working);
     let outcome = session.send(SendRequest::text("next")).unwrap();
     assert!(

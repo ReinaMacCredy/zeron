@@ -150,7 +150,9 @@ impl SessionsEngine {
 
     pub fn open_tools(&self, chat_id: &str) -> usize {
         lock(&self.inner.runs).get(chat_id).map_or(0, |run| {
-            run.open_tools.load(std::sync::atomic::Ordering::Acquire)
+            run.open_tools
+                .load(std::sync::atomic::Ordering::Acquire)
+                .max(usize::from(run.turn.running_tool()))
         })
     }
 }

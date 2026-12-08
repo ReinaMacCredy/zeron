@@ -1993,6 +1993,7 @@ async fn run_session(session: Session) {
                             _ => {}
                         }
                     }
+                    observe_tool_execution(&frame, &turn);
                     if let Frame::ControlRequest(req) = frame {
                         handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
                         continue;
@@ -2359,6 +2360,7 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                     turn_open = false;
+                    turn.set_running_tool(false);
                     stop_done_at = Some(tokio::time::Instant::now());
                     active_since_stop = false;
                 }
@@ -3913,5 +3915,66 @@ mod resolution_tests {
             serde_json::from_str(&mcp_servers_config_arg(None, &[extra]).unwrap()).unwrap();
         assert!(only["mcpServers"].get("zeron").is_none());
         assert!(only["mcpServers"].get("plugin-focus").is_some());
+    }
+
+    #[test]
+    fn code_mode_repl_tool_execution_is_tracked_across_inner_sleeps() {
+        let turn = crate::TurnControl::default();
+        let feed = |line: &str| observe_tool_execution(&wire::parse_frame(line).unwrap(), &turn);
+
+        // Parent message ending in tool_use starts the tool-execution phase
+        // even when no `tool_use` block was emitted (Code Mode `REPL`).
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(turn.running_tool());
+
+        // Subagent stream events must not clear the parent's flag.
+        feed(r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"message_start"}}"#);
+        assert!(turn.running_tool());
+
+        // Next parent API request clears it.
+        feed(r#"{"type":"system","subtype":"status","status":"requesting"}"#);
+        assert!(!turn.running_tool());
+
+        // Also clears on parent message_start or result when status is absent.
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(turn.running_tool());
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}"#);
+        assert!(!turn.running_tool());
+
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(turn.running_tool());
+        feed(r#"{"type":"result","subtype":"success"}"#);
+        assert!(!turn.running_tool());
+
+        // Subagent tool_use delta must not mark the parent as running a tool.
+        feed(r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(!turn.running_tool());
+    }
+}
+
+/// Track Claude's parent-feed tool execution phase on [`TurnControl`].
+/// Claude Code Mode suppresses the outer `REPL` `tool_use` frame on
+/// `stream-json` and emits only inner `host-row` calls, so `open_tools`
+/// drops to 0 while the script sleeps between calls.
+fn observe_tool_execution(frame: &Frame, turn: &crate::TurnControl) {
+    match frame {
+        Frame::StreamEvent(ev) if ev.parent_tool_use_id.is_none() => match ev.event.kind.as_str() {
+            "message_delta" if ev.event.delta.stop_reason.as_deref() == Some("tool_use") => {
+                turn.set_running_tool(true);
+            }
+            "message_start" => {
+                turn.set_running_tool(false);
+            }
+            _ => {}
+        },
+        Frame::System(system)
+            if system.subtype == "status" && system.status.as_deref() == Some("requesting") =>
+        {
+            turn.set_running_tool(false);
+        }
+        Frame::Result(_) => {
+            turn.set_running_tool(false);
+        }
+        _ => {}
     }
 }

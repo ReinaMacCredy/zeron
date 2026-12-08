@@ -166,6 +166,8 @@ pub(crate) struct Delta {
     pub text: String,
     #[serde(default)]
     pub thinking: String,
+    #[serde(default)]
+    pub stop_reason: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
