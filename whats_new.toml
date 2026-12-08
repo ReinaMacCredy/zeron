@@ -34,6 +34,13 @@ description = "A Bot now has a home device that keeps its memory and schedules a
 details = "A Bot's page says Memory and schedules are kept on the device when that is not this computer, and the cards say so when that device cannot be reached. Moving one of a Bot's chats with Continue on another device takes the Bot's home along. A Bot made before this version lives on the device that already holds its notes. The device the Bot left keeps a copy of the files, set aside. A device that is offline, not accepting work, or on an older Zeron cannot take a Bot."
 visual = "bot-move"
 
+[[entry.features]]
+id = "custom-interface"
+title = "Run your own copy of Zeron's interface in this window"
+description = "Choose View > Use Custom Interface… (on Windows and Linux, Use Custom Interface… in the command palette) and pick a folder with Zeron's interface in it: a checkout of Zeron, its apps/zgx folder, or apps/zgx/ui. After you confirm, the window runs that folder in place of its own, keeps your chats and agents as they are, and shows every change you save to it at once. View lists the folder, and Use Built-in Interface goes back."
+details = "The folder can do anything Zeron's own interface can, so Zeron asks before it runs one. Permission windows, built-in plugins and Zeron's templates always come from Zeron's own copy. When the folder's interface hits an error, a notice offers Use built-in interface. Holding Option as Zeron opens (Alt on Windows and Linux), pressing Command-Option-Shift-Home (Ctrl+Alt+Shift+Home), Use Zeron v3, and a folder that closes Zeron twice as it opens all put the folder away, so you choose it again to use it. A folder deleted and made again at the same path also has to be chosen again."
+visual = "custom-interface"
+
 [[entry]]
 version = "0.3.25"
 date = "Dec 7"

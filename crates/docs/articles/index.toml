@@ -387,6 +387,14 @@ blurb = "The zeron command, running Zeron on a server, and conversation links."
 actions = ["settings/devices"]
 
 [[article]]
+id = "custom-interface"
+section = "tools"
+title = "Custom interface"
+icon = "folder"
+blurb = "Run your own copy of Zeron's interface, with every save shown live."
+actions = []
+
+[[article]]
 id = "mobile"
 section = "iphone"
 title = "Zeron on iPhone"
