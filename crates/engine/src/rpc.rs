@@ -5802,6 +5802,7 @@ impl EngineRpc {
                 let rpc = self.clone();
                 work::fresh(async move { rpc.fetch_work(params).await }).await
             }
+            methods::SENT_WORK => self.sent_work(),
             methods::SET_ACCEPT_WORK => self.set_accept_work(params),
             methods::DEVICE_PROFILE => {
                 let rpc = self.clone();

@@ -329,6 +329,15 @@ async fn a_job_goes_to_a_device_that_never_had_the_project_and_its_result_comes_
         .expect("send");
     assert_eq!(state(&here), before, "sending changes nothing here");
     assert_eq!(sent["key"], "child-1");
+    let listed = a
+        .client
+        .call(methods::SENT_WORK, json!({}))
+        .await
+        .expect("what a sent");
+    assert_eq!(
+        listed["sent"],
+        json!([{ "key": "child-1", "deviceId": "dev-b", "device": sent["device"], "branch": "feature", "back": null }])
+    );
     let landed = PathBuf::from(sent["path"].as_str().expect("a folder"));
     let projects = b.core.repos.data_dir().join("projects");
     assert!(
@@ -404,6 +413,12 @@ async fn a_job_goes_to_a_device_that_never_had_the_project_and_its_result_comes_
         "the borrowed checkout is given back clean"
     );
     assert_eq!(git(&landed, &["rev-parse", "feature"]), result);
+    let listed = a
+        .client
+        .call(methods::SENT_WORK, json!({}))
+        .await
+        .expect("what a sent");
+    assert_eq!(listed["sent"], json!([]), "given back");
 
     let unchanged = a
         .client

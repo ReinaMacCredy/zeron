@@ -583,6 +583,23 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "released": released }))
     }
 
+    pub(super) fn sent_work(&self) -> Result<RpcReply, RpcError> {
+        let sent: Vec<serde_json::Value> = work::ledger(self.data_dir())
+            .sent
+            .into_iter()
+            .map(|(key, sent)| {
+                serde_json::json!({
+                    "key": key,
+                    "deviceId": sent.device_id,
+                    "device": sent.device,
+                    "branch": sent.branch,
+                    "back": sent.back,
+                })
+            })
+            .collect();
+        RpcReply::value(&serde_json::json!({ "sent": sent }))
+    }
+
     pub(super) fn work_device(&self, device_id: &str) -> Result<zeron_proto::Device, RpcError> {
         let device = self
             .workspace
