@@ -17,6 +17,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let queuePill = QueuePill()
     private var pillRow: UIStackView!
     private var queueOpen = false
+    private var sendingSince: Date?
+    private static let sendingQuiet: TimeInterval = 0.6
     private var pendingToken: AnyObject?
     private let still = ComputerStillPreview()
     private let titleView = SessionTitleView()
@@ -208,6 +210,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.onCommentRemove = { [weak self] id in self?.source.removeStagedComment(id) }
         composer.onCommentsClear = { [weak self] in self?.source.clearStagedComments() }
         composer.text = Drafts.load(chatId)
+        composer.images = Drafts.images(chatId)
+        composer.onDraftChange = { [weak self] in self?.saveDraft() }
         composer.mentionSearch = { [weak self] q in await self?.source.searchFiles(q) ?? [] }
         composer.threadSearch = { [weak self] q in self?.source.threadMentions(q) ?? [] }
         composer.invocationCatalog = { [weak self] skill in await self?.source.invocationCatalog(skill: skill) }
@@ -1118,6 +1122,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if g.view === list, composer.convert(composer.bounds, to: list).insetBy(dx: -16, dy: -12).contains(touch.location(in: list)) { return false }
         var v = touch.view
         while let view = v, view !== list {
             if view is UIControl { return false }
@@ -1158,7 +1163,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var stashed = false
 
     private func saveDraft() {
-        Drafts.save(chatId, stashed ? stashedDraft : composer.text)
+        Drafts.save(chatId, stashed ? stashedDraft : composer.text, images: stashed ? stashedImages : composer.images)
     }
 
     private var editPending = false
@@ -1247,6 +1252,23 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private var cloudOutOfCredits: Bool { isCloud && app.cloud.outOfCredits }
 
+    private func settled(_ banner: SessionChrome.Banner) -> SessionChrome.Banner {
+        guard banner == .sending(progress: nil) else {
+            sendingSince = nil
+            return banner
+        }
+        guard let since = sendingSince else {
+            let since = Date()
+            sendingSince = since
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.sendingQuiet) { [weak self] in
+                guard let self, self.sendingSince == since else { return }
+                self.render(animated: true)
+            }
+            return .none
+        }
+        return Date().timeIntervalSince(since) < Self.sendingQuiet ? .none : banner
+    }
+
     private func cloudBanner(_ banner: SessionChrome.Banner) -> SessionChrome.Banner {
         guard case .notDelivered = banner, isCloud else { return banner }
         let cloud = app.cloud
@@ -1290,7 +1312,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.comments = c.comments
         composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }
-        let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : cloudBanner(c.banner)
+        let banner: SessionChrome.Banner = editingQueueId != nil ? .editing : settled(cloudBanner(c.banner))
         let credits = editingQueueId == nil && cloudOutOfCredits
         notice.show(banner, credits: credits)
         let summary = activitySummary
@@ -1915,6 +1937,8 @@ enum Drafts {
     /// run's leftovers must not seed the next.
     static let persists = !ProcessInfo.processInfo.arguments.contains("-demo")
     private static var volatile: [String: String] = [:]
+    private static var staged: [String: [StagedImage]] = [:]
+    static let didChange = Notification.Name("DraftsDidChange")
 
     private static var all: [String: String] {
         get { persists ? (UserDefaults.standard.dictionary(forKey: key) as? [String: String]) ?? [:] : volatile }
@@ -1925,8 +1949,20 @@ enum Drafts {
         all[chatId] ?? ""
     }
 
-    static func save(_ chatId: String, _ text: String) {
+    static func images(_ chatId: String) -> [StagedImage] {
+        staged[chatId] ?? []
+    }
+
+    static func has(_ chatId: String) -> Bool {
+        all[chatId] != nil || staged[chatId] != nil
+    }
+
+    static func save(_ chatId: String, _ text: String, images: [StagedImage]? = nil) {
+        let had = has(chatId)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        all[chatId] = trimmed.isEmpty ? nil : text
+        let kept = trimmed.isEmpty ? nil : text
+        if all[chatId] != kept { all[chatId] = kept }
+        if let images { staged[chatId] = images.isEmpty ? nil : images }
+        if had != has(chatId) { NotificationCenter.default.post(name: didChange, object: nil) }
     }
 }

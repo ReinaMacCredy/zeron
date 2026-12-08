@@ -79,6 +79,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var onCommentRemove: ((String) -> Void)?
     var onCommentsClear: (() -> Void)?
     var onHeightChange: (() -> Void)?
+    var onDraftChange: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     var onActionChange: (() -> Void)?
     /// `@` file search (nil disables mentions).
@@ -113,7 +114,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
     }
     var controlsAlwaysVisible = false { didSet { updateMode(animated: false) } }
-    var images: [StagedImage] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
+    var images: [StagedImage] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true); onDraftChange?() } }
     var quotes: [String] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var comments: SessionChrome.Comments? { didSet { if comments != oldValue { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } } }
     private var hasComments: Bool { comments?.items.isEmpty == false }
@@ -162,6 +163,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var attachCard: AttachCard?
     private weak var shownCard: ComposerCard?
     private var keyboardFrame: CGRect?
+    private var measuredWidth: CGFloat = 0
 
     private let font = Fonts.ui(.sans, UIFontMetrics(forTextStyle: .body).scaledValue(for: 16.5))
     private var maxLines: Int {
@@ -333,6 +335,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         suggestions.onPick = { [weak self] pick in self?.insertMention(pick) }
         refreshAction(animated: false)
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard hit != nil, !(hit is UIControl), attachButton.isEnabled,
+              attachButton.convert(attachButton.bounds, to: self).insetBy(dx: -10, dy: -8).contains(point) else { return hit }
+        return attachButton
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -821,7 +830,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             cell.onRemove = { [weak self] in self?.removeImage(id: img.id) }
             cell.onOpen = { [weak self, weak cell] in
                 guard let self, let cell else { return }
-                if img.isImage { self.preview(img, from: cell) } else if !img.isVideo { self.previewPastedText(img) }
+                if img.isImage || img.isVideo { self.preview(img, from: cell) } else { self.previewPastedText(img) }
             }
             thumbCells[img.id] = cell
             thumbs.addArrangedSubview(cell)
@@ -935,9 +944,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     private func preview(_ item: StagedImage, from cell: ThumbCell) {
         guard let vc = findViewController() else { return }
-        let pictures = images.filter(\.isImage)
-        let index = pictures.firstIndex { $0.id == item.id } ?? 0
-        let preview = AttachmentPreview(item: item, index: index, count: pictures.count, source: cell.imageArea) { [weak self] in
+        let peers = images.filter { item.isVideo ? $0.isVideo : $0.isImage }
+        let index = peers.firstIndex { $0.id == item.id } ?? 0
+        let start = cell.imageArea.convert(cell.imageArea.bounds, to: nil)
+        let typing = textView.isFirstResponder
+        if typing { textView.resignFirstResponder() }
+        let refocus: (() -> Void)? = typing ? { [weak self] in _ = self?.textView.becomeFirstResponder() } : nil
+        let preview = AttachmentPreview(item: item, index: index, count: peers.count, source: cell.imageArea, start: start, refocus: refocus) { [weak self] in
             self?.removeImage(id: item.id)
         }
         vc.present(preview, animated: false)
@@ -969,6 +982,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             textView.textContainer.maximumNumberOfLines = lines
             textView.textContainer.lineBreakMode = breakMode
         }
+        measuredWidth = textView.bounds.width
         let width = max(40, textView.bounds.width)
         let fitting = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let insets = textView.textContainerInset.top + textView.textContainerInset.bottom
@@ -1005,11 +1019,12 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
         }
         refreshAction(animated: true)
+        onDraftChange?()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if textView.bounds.width > 0, !textView.text.isEmpty, abs(textView.contentSize.height - textHeight.constant) > 1 {
+        if textView.bounds.width > 0, !textView.text.isEmpty, abs(textView.bounds.width - measuredWidth) > 0.5 || abs(textView.contentSize.height - textHeight.constant) > 1 {
             recomputeTextHeight()
         }
     }
