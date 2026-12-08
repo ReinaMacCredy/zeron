@@ -23,7 +23,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `search_threads` | Find chats, old and archived ones included, by words in their title or transcript. It follows `read_thread`: with that off, it is off too. |
 | | `create_thread`, `send_message_to_thread` | Start a new chat with a first message, and message another chat on this device. |
 | | `wait_threads`, `watch_threads` | Wait until chats stop working, or be woken when they ask a question or need an approval. |
-| | `set_thread` (switches `set_thread_title`, `set_thread_archived`, `set_thread_settled`) | Rename, archive, or settle chats. |
+| | `set_thread` (switches `set_thread_title`, `set_thread_archived`, `set_thread_settled`, `set_thread_group`) | Rename, archive, settle or group chats. |
 | | `interrupt_thread`, `respond_to_input` | Stop another chat's turn, and answer the question it is waiting on. |
 | | `takeover` | Look after all your threads from one chat, and hand them back. See [Agents and other threads](zeron://docs/threads). |
 | **Questions, terminal, actions and tasks** | `ask_user` | Ask you one to four questions and wait for the answers. See [When an agent asks](zeron://docs/agent-questions). |

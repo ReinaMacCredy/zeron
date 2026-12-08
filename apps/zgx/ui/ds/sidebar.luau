@@ -98,7 +98,7 @@ export type Details = {
 	working: State<boolean>?,
 }
 export type Sort = "updated" | "created"
-export type Section = { id: string, name: string, sessions: { string } }
+export type Section = { id: string, name: string, sessions: { string }, pinned: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Live<T> = T | State<T> | () -> T
 export type Props = {
@@ -572,6 +572,21 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			table.insert(ids, math.clamp(index or #ids + 1, 1, #ids + 1), id)
 			return ids
 		end
+		local was_pinned = table.find(p.pinned, id) ~= nil
+		local group: string? = nil
+		for _, sec in p.sections do
+			if table.find(sec.sessions, id) then
+				group = sec.id
+			end
+		end
+		if list == "pinned" and group then
+			local sections: { Section } = {}
+			for _, sec in p.sections do
+				table.insert(sections, { id = sec.id, name = sec.name, sessions = sec.sessions, pinned = sec.pinned or sec.id == group })
+			end
+			places:set({ pinned = p.pinned, sections = sections })
+			return
+		end
 		local pinned = without(p.pinned)
 		if list == "pinned" then
 			into(pinned)
@@ -582,7 +597,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			if list == sec.id then
 				into(ids)
 			end
-			table.insert(sections, { id = sec.id, name = sec.name, sessions = ids })
+			table.insert(sections, { id = sec.id, name = sec.name, sessions = ids, pinned = sec.pinned or (list == sec.id and was_pinned) })
 		end
 		places:set({ pinned = pinned, sections = sections })
 	end
@@ -590,7 +605,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		local p = places:peek()
 		local copy: { Section } = {}
 		for _, sec in p.sections do
-			table.insert(copy, { id = sec.id, name = sec.name, sessions = table.clone(sec.sessions) })
+			table.insert(copy, { id = sec.id, name = sec.name, sessions = table.clone(sec.sessions), pinned = sec.pinned })
 		end
 		places:set({ pinned = p.pinned, sections = edit(copy) })
 	end
@@ -986,8 +1001,10 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	type Place = { wide: boolean?, on_pick: (() -> ())?, list: string?, list_now: (() -> string)?, by_now: (() -> Organize)?, slim_now: (() -> boolean)?, at: (() -> number)?, tree: Tree?, tree_of: (() -> Tree?)? }
 	-- A row under its group's header (`tree_of`: its tree as it stands;
 	-- nil, out of any): a branch off the group's trunk (ds/session_row).
-	local function on_tree(body: Node, now_tree: () -> Tree?): Node
-		return SessionRow.on_tree(body, now_tree, lead_at, list_gap())
+	local function on_tree(body: Node, now_tree: () -> Tree?, slim_now: (() -> boolean)?): Node
+		return SessionRow.on_tree(body, now_tree, lead_at, function(): number
+			return session_gap(slim_now ~= nil and slim_now())
+		end)
 	end
 	-- A session's card (Zeron's hover card, shell/session_hover_card.rs):
 	-- the pointer resting on a row 550 ms, the caller shows its card beside
@@ -1269,7 +1286,16 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 			local on_pin = props.on_pin
 			local function pinned(): boolean
-				return table.find(places:get().pinned, s.id) ~= nil
+				local p = places:get()
+				if table.find(p.pinned, s.id) then
+					return true
+				end
+				for _, sec in p.sections do
+					if sec.pinned and table.find(sec.sessions, s.id) then
+						return true
+					end
+				end
+				return false
 			end
 			local key = if pinned() then "ds.sidebar.unpin_chat" else "ds.sidebar.pin_chat"
 			return IconButton {
@@ -1869,7 +1895,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 		end
 		if tree_of then
-			body = on_tree(body, tree_of :: () -> Tree?)
+			body = on_tree(body, tree_of :: () -> Tree?, if place then place.slim_now else nil)
 		end
 		local list = if place then place.list else nil
 		if not list then
@@ -2256,6 +2282,30 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			return if t == "now" then 0 else math.huge
 		end
 		return math.huge
+	end
+	local function by_newest_member(groups: { Section }): { Section }
+		local made = sort:peek() == "created"
+		local newest: { [string]: number } = {}
+		local order: { [string]: number } = {}
+		for i, sec in groups do
+			order[sec.id] = i
+			local best = math.huge
+			for _, id in sec.sessions do
+				local s = index:peek().by_id[id]
+				if s then
+					best = math.min(best, age(s, made))
+				end
+			end
+			newest[sec.id] = best
+		end
+		local out = table.clone(groups)
+		table.sort(out, function(a: Section, b: Section): boolean
+			if newest[a.id] ~= newest[b.id] then
+				return newest[a.id] < newest[b.id]
+			end
+			return order[a.id] < order[b.id]
+		end)
+		return out
 	end
 	local function is_active(s: Session): boolean
 		return s.status ~= nil and s.status ~= "waiting"
@@ -3217,14 +3267,48 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end
 			return chain
 		end
-		if #pins > 0 or d ~= nil then
+		local function section_trunk(): number
+			return 2 + words_inset() + 16 / 2
+		end
+		local function group_block(sec: Section, own: { Session }, outer: { Fold }, for_drag: boolean)
+			local f = section_fold(sec.id)
+			local inner = table.clone(outer)
+			table.insert(inner, f)
+			add({ kind = "own", key = `own:{sec.id}`, place = sec.id, chain = zoned(outer, for_drag), sec = sec, n = #own, base = title_h })
+			inset(zoned(inner, for_drag), sec.id, `own:{sec.id}`)
+			sessions_rows(sec.id, own, "none", inner, sec.id, section_trunk, folding(outer, f))
+			if f.present then
+				if #own == 0 then
+					drop_row(zoned(inner, for_drag), sec.id, "ds.sidebar.drop_sessions")
+				else
+					room(inner, sec.id, sec.id)
+				end
+			end
+		end
+		local pinned_groups: { Section } = {}
+		local loose_groups: { Section } = {}
+		local pinned_members = 0
+		for _, sec in p.sections do
+			if sec.pinned then
+				table.insert(pinned_groups, sec)
+				pinned_members += #sessions_of(sec.sessions)
+			else
+				table.insert(loose_groups, sec)
+			end
+		end
+		if #pins > 0 or #pinned_groups > 0 or d ~= nil then
 			local f = pinned_fold()
-			local for_drag = #pins == 0
-			add({ kind = "title", key = "title:pinned", place = "pinned", chain = zoned({}, for_drag), title = "ds.sidebar.pinned", n = #pins, fold = pinned_fold, open = pins_open, base = title_h })
+			local for_drag = #pins == 0 and #pinned_groups == 0
+			add({ kind = "title", key = "title:pinned", place = "pinned", chain = zoned({}, for_drag), title = "ds.sidebar.pinned", n = #pins + pinned_members, fold = pinned_fold, open = pins_open, base = title_h })
 			inset(zoned({ f }, for_drag), "pinned", "pinned")
+			if f.present then
+				for _, sec in pinned_groups do
+					group_block(sec, sessions_of(sec.sessions), { f }, false)
+				end
+			end
 			sessions_rows("pinned", pins, "none", { f }, "pinned", nil, folding({}, f))
 			if f.present then
-				if #pins == 0 then
+				if for_drag then
 					drop_row(zoned({ f }, for_drag), "pinned", "ds.sidebar.drop_to_pin")
 				end
 				room(zoned({ f }, for_drag), "pinned", "pinned")
@@ -3247,15 +3331,39 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 		end
 		-- The Activity view: one list (every session not pinned, the one back
 		-- last first), then its shelves at the list's foot, each folded until
-		-- opened: Working, Asleep, Archived. No sections, no groups.
+		-- opened: Working, Asleep, Archived. A group sits where its newest chat
+		-- would, and goes to Working with a chat that works there.
 		if act then
 			local list: { Session } = {}
 			local shelved: { [string]: { Session } } = { working = {}, asleep = {} }
+			local group_of: { [string]: Section } = {}
+			for _, sec in loose_groups do
+				for _, id in sec.sessions do
+					group_of[id] = sec
+				end
+			end
+			local working_groups: { [string]: boolean } = {}
+			local needy_groups: { [string]: boolean } = {}
 			for _, s in index:get().everything do
-				if placed[s.id] == "pinned" then
+				local g = group_of[s.id]
+				if g and s.shelf == "working" then
+					working_groups[g.id] = true
+				end
+				if g and (s.status == "input" or s.status == "approval" or s.status == "failed") then
+					needy_groups[g.id] = true
+				end
+			end
+			for _, s in index:get().everything do
+				local at = placed[s.id]
+				if at and not group_of[s.id] then
 					continue
 				end
-				local on = if s.shelf then shelved[s.shelf] else nil
+				local g = group_of[s.id]
+				local shelf = s.shelf
+				if g and shelf ~= "asleep" then
+					shelf = if working_groups[g.id] and not needy_groups[g.id] then "working" else nil
+				end
+				local on = if shelf then shelved[shelf] else nil
 				table.insert(on or list, s)
 			end
 			local function ranked(all: { Session }): { Session }
@@ -3268,10 +3376,39 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				end)
 				return all
 			end
+			local function grouped_rows(key: string, all: { Session }, chain: { Fold })
+				local loose: { Session } = {}
+				local runs = 0
+				local done: { [string]: boolean } = {}
+				local function flush()
+					if #loose > 0 or runs == 0 then
+						runs += 1
+						sessions_rows(if runs == 1 then key else `{key}:{runs}`, loose, "none", chain, "regular")
+						loose = {}
+					end
+				end
+				for _, s in all do
+					local g = group_of[s.id]
+					if not g then
+						table.insert(loose, s)
+					elseif not done[g.id] then
+						done[g.id] = true
+						local members: { Session } = {}
+						for _, m in all do
+							if group_of[m.id] == g then
+								table.insert(members, m)
+							end
+						end
+						flush()
+						group_block(g, members, chain, false)
+					end
+				end
+				flush()
+			end
 			local lf = activity_fold()
 			add({ kind = "title", key = "title:activity", place = "regular", chain = {}, title = "ds.sidebar.activity", n = #list, fold = activity_fold, open = activity_open, base = title_h })
 			if lf.present then
-				sessions_rows("activity", ranked(list), "none", { lf }, "regular")
+				grouped_rows("activity", ranked(list), { lf })
 			end
 			local shelves = {
 				{ key = "working", title = "ds.sidebar.working", sessions = ranked(shelved.working) },
@@ -3291,7 +3428,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 						return shelf_fold(key)
 					end, open = shelf_open(key), base = title_h })
 					if f.present then
-						sessions_rows(key, one.sessions, "none", { f }, "regular")
+						if key == "working" then
+							grouped_rows(key, one.sessions, { f })
+						else
+							sessions_rows(key, one.sessions, "none", { f }, "regular")
+						end
 					end
 				end
 			end
@@ -3313,26 +3454,12 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			return finish()
 		end
 		local narrow = props.narrowed ~= nil and props.narrowed()
-		local function section_trunk(): number
-			return 2 + words_inset() + 16 / 2
-		end
-		for _, sec in p.sections do
+		for _, sec in by_newest_member(loose_groups) do
 			local own = sessions_of(sec.sessions)
 			if narrow and #own == 0 and d == nil then
 				continue
 			end
-			local for_drag = narrow and #own == 0
-			local f = section_fold(sec.id)
-			add({ kind = "own", key = `own:{sec.id}`, place = sec.id, chain = zoned({}, for_drag), sec = sec, n = #own, base = title_h })
-			inset(zoned({ f }, for_drag), sec.id, `own:{sec.id}`)
-			sessions_rows(sec.id, own, "none", { f }, sec.id, section_trunk, folding({}, f))
-			if f.present then
-				if #own == 0 then
-					drop_row(zoned({ f }, for_drag), sec.id, "ds.sidebar.drop_sessions")
-				else
-					room({ f }, sec.id, sec.id)
-				end
-			end
+			group_block(sec, own, {}, narrow and #own == 0)
 		end
 		if by == "inbox" then
 			local shelves: { [string]: { Session } } = { inbox = {}, working = {}, settled = {} }
@@ -3787,6 +3914,47 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			end,
 		}
 		Menu.hold_while(menu_open)
+		local function pin_key(): string
+			return if sec_now().pinned then "ds.sidebar.unpin_group" else "ds.sidebar.pin_group"
+		end
+		local function toggle_pin()
+			local on = not sec_now().pinned
+			if props.can_place and not props.can_place(if on then "pinned" else "section") then
+				return
+			end
+			sections_edit(function(all: { Section }): { Section }
+				for _, other in all do
+					if other.id == id then
+						other.pinned = on
+					end
+				end
+				return all
+			end)
+		end
+		local function edit_group()
+			section_name:set(sec_now().name)
+			section_editing:set(id)
+			section_dialog:set(true)
+		end
+		local function archive_all()
+			if props.on_archive_all then
+				props.on_archive_all(sec_now().sessions)
+			end
+		end
+		local function delete_group()
+			if props.can_place and not props.can_place("section") then
+				return
+			end
+			sections_edit(function(all: { Section }): { Section }
+				local kept: { Section } = {}
+				for _, other in all do
+					if other.id ~= id then
+						table.insert(kept, other)
+					end
+				end
+				return kept
+			end)
+		end
 		local menu = ui.menu(Menu.panel {
 			open = menu_open,
 			anchor = dots,
@@ -3797,36 +3965,33 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				w_full = true,
 				p = "$space.1",
 				gap = "$zeron.list.gap",
+				ui.show(function(): boolean
+					return not sec_now().pinned
+				end, menu_item("pin", locale.s("ds.sidebar.pin_group"), function()
+					menu_open:set(false)
+					toggle_pin()
+				end)),
+				ui.show(function(): boolean
+					return sec_now().pinned == true
+				end, menu_item("pin", locale.s("ds.sidebar.unpin_group"), function()
+					menu_open:set(false)
+					toggle_pin()
+				end)),
 				menu_item("pen", locale.s("ds.sidebar.edit_section"), function()
 					menu_open:set(false)
-					section_name:set(sec_now().name)
-					section_editing:set(id)
-					section_dialog:set(true)
+					edit_group()
 				end),
 				menu_item("archive-minimalistic", locale.s("ds.sidebar.archive_all"), function()
 					menu_open:set(false)
-					if props.on_archive_all then
-						props.on_archive_all(sec_now().sessions)
-					end
+					archive_all()
 				end),
 				menu_item("trash-bin-minimalistic", locale.s("ds.sidebar.delete"), function()
 					menu_open:set(false)
-					if props.can_place and not props.can_place("section") then
-						return
-					end
-					sections_edit(function(all: { Section }): { Section }
-						local kept: { Section } = {}
-						for _, other in all do
-							if other.id ~= id then
-								table.insert(kept, other)
-							end
-						end
-						return kept
-					end)
+					delete_group()
 				end, true),
 			},
 		})
-		return ui.div { w_full = true, shrink = 0, pt = ui.raw(SECTION_GAP, "Zeron's gap over a section"), ui.row {
+		local head = ui.row {
 			class = "section-header",
 			role = "button",
 			label = function(): string
@@ -3889,7 +4054,28 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				return hovered:get() or menu_open:get()
 			end, menu),
 			chevron(open),
-		} }
+		}
+		return ui.div {
+			w_full = true,
+			shrink = 0,
+			pt = ui.raw(SECTION_GAP, "Zeron's gap over a section"),
+			ContextMenu {
+				label = locale.t("ds.sidebar.section_options"),
+				ring = "$radius.md",
+				w_full = true,
+				shrink = 0,
+				items = function(): { ContextMenu.Entry }
+					return {
+						{ label = locale.s(pin_key()), icon = "pin", on_select = toggle_pin },
+						{ label = locale.s("ds.sidebar.edit_section"), icon = "pen", on_select = edit_group },
+						{ label = locale.s("ds.sidebar.archive_all"), icon = "archive-minimalistic", on_select = archive_all },
+						{ separator = true },
+						{ label = locale.s("ds.sidebar.delete"), icon = "trash-bin-minimalistic", danger = true, on_select = delete_group },
+					}
+				end,
+				head,
+			},
+		}
 	end
 
 	-- A group's header in the list: its tile and name; a click folds it
