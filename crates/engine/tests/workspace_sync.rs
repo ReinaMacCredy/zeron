@@ -707,6 +707,30 @@ async fn two_engines_converge_through_a_real_workspace_room() {
 }
 
 #[tokio::test]
+async fn one_devices_tabs_reach_the_other_marked_synced() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = assemble(dir_a.path(), "dev-tabs-a");
+    let b = assemble(dir_b.path(), "dev-tabs-b");
+    let _link = bridge(&a, &b).await;
+    let seen = b.workspace.watch_desktop_tabs();
+    let layout = serde_json::json!({
+        "tabs": [{"kind": "leaf", "id": "chat-1", "key": "chat-1"}],
+        "pinned": ["chat-1"],
+    });
+    a.workspace.set_desktop_tabs(layout.clone()).expect("set tabs");
+    wait_for(
+        || {
+            let now = seen.borrow();
+            now["synced"] == true && now["layout"] == layout
+        },
+        "a's tabs on b, synced",
+    )
+    .await;
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
     use zeron_proto::{Chat, Device, Session, Space};
 

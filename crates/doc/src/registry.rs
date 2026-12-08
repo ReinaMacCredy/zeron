@@ -25,6 +25,7 @@ pub const KIND_BOT_AVATARS: &str = "botAvatars";
 mod bots;
 mod plans;
 mod cloud_agents;
+mod desktop_tabs;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 mod op_budget;
 mod repository_looks;

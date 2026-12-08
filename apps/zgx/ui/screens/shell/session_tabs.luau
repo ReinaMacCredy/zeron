@@ -23,6 +23,7 @@ local takeover = require("@app/screens/shell/takeover")
 local bots = require("@app/screens/bots/store")
 local bot_avatar = require("@app/screens/bots/avatar")
 require("@app/screens/shell/tab_rules")
+require("@app/screens/shell/tab_sync")
 
 local M = {}
 
