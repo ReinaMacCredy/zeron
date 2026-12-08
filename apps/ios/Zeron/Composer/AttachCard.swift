@@ -179,9 +179,9 @@ final class AttachCard: UIView {
     }
 
     private var panelRect: CGRect {
-        let w = min(bounds.width - 2 * left, 420)
+        let w = min((composer?.bounds.width ?? bounds.width - 20) - 4, 420)
         let h = (w * 4 / 3).rounded(.down)
-        let top = max(ceiling, overlay != nil ? menuRect.minY : floorY - h)
+        let top = max(ceiling, overlay != nil ? min(menuRect.minY, floorY - h) : floorY - h)
         return CGRect(x: left, y: top, width: w, height: min(h, floorY - top))
     }
 
@@ -346,7 +346,6 @@ final class AttachCard: UIView {
     }
 
     private func showCamera() {
-        guard traitCollection.userInterfaceIdiom == .phone else { return close { $0.presentCamera() } }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             showFinder()

@@ -27,6 +27,7 @@ private final class CameraFeed: NSObject, AVCapturePhotoCaptureDelegate, @unchec
         session.beginConfiguration()
         defer { session.commitConfiguration() }
         session.sessionPreset = .photo
+        if session.isMultitaskingCameraAccessSupported { session.isMultitaskingCameraAccessEnabled = true }
         if let input { session.removeInput(input) }
         input = nil
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
