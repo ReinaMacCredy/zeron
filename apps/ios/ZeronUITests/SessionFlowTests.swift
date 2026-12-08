@@ -300,7 +300,11 @@ final class SessionFlowTests: XCTestCase {
         let app = launch()
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 10))
-        accessory.tap()
+        app.buttons["accessory-working"].tap()
+        XCTAssertTrue(app.collectionViews["working-list"].cells.firstMatch.waitForExistence(timeout: 5), "the working count opens the working chats")
+        app.buttons["working-close"].tap()
+        XCTAssertTrue(app.collectionViews["working-list"].waitForNonExistence(timeout: 5))
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         snapshot(app, "new-session")
@@ -335,7 +339,12 @@ final class SessionFlowTests: XCTestCase {
         let cell = app.cells["session-chat-deploy"]
         XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 10))
         // Recent sits below the inline sections; bring the row clear of the accessory.
-        scrollTo(cell, in: app.collectionViews.firstMatch)
+        let list = app.collectionViews.firstMatch
+        scrollTo(cell, in: list)
+        if cell.frame.maxY > list.frame.maxY - 130 {
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: .default, thenHoldForDuration: 0.1)
+        }
         cell.swipeLeft()
         app.buttons["Archive"].tap()
         let undo = app.buttons["toast-action"]
@@ -495,7 +504,7 @@ final class SessionFlowTests: XCTestCase {
         let app = launch()
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 10))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("Half-written idea")
@@ -515,7 +524,7 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["drawer-nav-sessions"].tap()
 
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "Half-written idea", "typed text comes back")
         XCTAssertTrue(app.buttons["composer-model"].label.contains("Low"), "picked effort comes back")
@@ -525,7 +534,7 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["drawer-button"].firstMatch.tap()
         app.buttons["drawer-nav-sessions"].tap()
         XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertNotEqual(input.value as? String, "Half-written idea")
     }

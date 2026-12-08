@@ -32,7 +32,7 @@ final class TransitionTourTests: XCTestCase {
         sleep(1)
         app.tabBars.buttons["Home"].tap()
         sleep(1)
-        app.buttons["new-session"].tap()
+        app.buttons["new-session"].coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         sleep(2)
         hero.tap()
         sleep(2)

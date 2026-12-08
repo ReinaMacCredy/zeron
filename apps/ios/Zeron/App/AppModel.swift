@@ -516,10 +516,7 @@ final class AppModel {
         }
         let archivedVMs = ws.archived.map(vm)
         var counts = LiveCounts()
-        var seen = Set<String>()
-        for row in page.sessions + page.sectionSessions.values.flatMap({ $0 }) + page.nested.values.flatMap({ $0 }) where seen.insert(row.id).inserted {
-            if row.status == .working { counts.working += 1 }
-        }
+        counts.working = Self.working(in: page).count
         let rowsChanged = all.count != rows.count || all.contains { rows[$0.key]?.revision != $0.value.revision }
         rows = all
         let nextNeeds = waitingAsks()
@@ -654,6 +651,14 @@ final class AppModel {
 
     func session(_ id: String) -> SessionRowVM? {
         rows[id].map(Self.vm) ?? client?.sessionRow(chatId: id).map(Self.vm)
+    }
+
+    var working: [SessionRowVM] { Self.working(in: frontPage) }
+
+    private static func working(in page: FrontPage) -> [SessionRowVM] {
+        var seen = Set<String>()
+        return (page.sessions + page.sectionSessions.values.flatMap { $0 } + page.nested.values.flatMap { $0 })
+            .filter { $0.status == .working && seen.insert($0.id).inserted }
     }
 
     func row(_ id: String) -> SessionRow? {

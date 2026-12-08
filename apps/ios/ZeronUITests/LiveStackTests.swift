@@ -9,7 +9,7 @@ final class LiveStackTests: XCTestCase {
 
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 15))
-        accessory.tap()
+        accessory.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("hello from the phone")
@@ -74,7 +74,7 @@ final class LiveStackTests: XCTestCase {
 
         app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
         app.buttons["settings-close"].tap()
-        app.buttons["new-session"].tap()
+        app.buttons["new-session"].coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         input.typeText("wallpaper check")

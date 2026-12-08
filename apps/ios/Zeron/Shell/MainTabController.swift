@@ -48,6 +48,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
             guard let self else { return }
             NeedsYou.present(app: self.app, from: self, excluding: nil)
         }
+        accessoryContent.onWorking = { [weak self] in self?.showWorking() }
         accessoryContent.update(app.live)
         liveToken = app.observe { [weak self] in
             guard let self else { return }
@@ -129,6 +130,18 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         present(drawerNav, animated: true) { [weak self] in
             if searching { self?.drawer.setSearching(true, focus: true) }
         }
+    }
+
+    private func showWorking() {
+        let list = WorkingListController(app: app) { [weak self] id in self?.openSession(id) }
+        let nav = UINavigationController(rootViewController: list)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 16), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+        }
+        present(nav, animated: true)
     }
 
     func showTab(_ identifier: String) {
@@ -513,9 +526,11 @@ final class AskAnythingAccessory: UIView {
     private let mark = UIImageView(image: UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
     private let plate = UIView()
     private let needsChip = NeedsYouChip()
+    private let workingButton = UIControl()
     private var summaryEnd: NSLayoutConstraint!
     private var chipEnd: NSLayoutConstraint!
     var onNeedsYou: (() -> Void)?
+    var onWorking: (() -> Void)?
     let voice = VoiceAccessoryView()
     private var voiceShown = false
     private var voiceLive = false
@@ -554,6 +569,13 @@ final class AskAnythingAccessory: UIView {
         needsChip.isHidden = true
         needsChip.addAction(UIAction { [weak self] _ in self?.onNeedsYou?() }, for: .touchUpInside)
         addSubview(needsChip)
+        workingButton.translatesAutoresizingMaskIntoConstraints = false
+        workingButton.isHidden = true
+        workingButton.isAccessibilityElement = true
+        workingButton.accessibilityTraits = .button
+        workingButton.accessibilityIdentifier = "accessory-working"
+        workingButton.addAction(UIAction { [weak self] _ in self?.onWorking?() }, for: .touchUpInside)
+        addSubview(workingButton)
         addSubview(voice)
         summaryEnd = summary.trailingAnchor.constraint(equalTo: newSession.trailingAnchor, constant: -16)
         chipEnd = needsChip.trailingAnchor.constraint(equalTo: newSession.trailingAnchor, constant: -8)
@@ -579,6 +601,10 @@ final class AskAnythingAccessory: UIView {
             cells.centerYAnchor.constraint(equalTo: newSession.centerYAnchor),
             cells.widthAnchor.constraint(equalToConstant: 12),
             cells.heightAnchor.constraint(equalToConstant: 12),
+            workingButton.leadingAnchor.constraint(equalTo: cells.leadingAnchor, constant: -8),
+            workingButton.trailingAnchor.constraint(equalTo: summary.trailingAnchor, constant: 6),
+            workingButton.topAnchor.constraint(equalTo: topAnchor),
+            workingButton.bottomAnchor.constraint(equalTo: bottomAnchor),
             voice.topAnchor.constraint(equalTo: topAnchor),
             voice.bottomAnchor.constraint(equalTo: bottomAnchor),
             voice.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
@@ -668,6 +694,8 @@ final class AskAnythingAccessory: UIView {
         summaryEnd.constant = (needs ? -(8 + chip) : -16) - shift
         cells.isHidden = !showWorking || voiceLive
         cells.kind = .spinner
+        workingButton.isHidden = cells.isHidden
+        workingButton.accessibilityLabel = working
     }
 
     /// Show voice when a host can run it, and the call strip while one runs.
