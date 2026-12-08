@@ -1,0 +1,532 @@
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::json;
+
+use zeron_engine::{EngineCore, HarnessRegistry};
+use zeron_harness::{Harness, HarnessError, RunControls};
+use zeron_proto::{
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
+use zeron_rpc::{LinkCache, LinkCacheConfig, RpcClient, StaticToken, methods};
+
+#[path = "support/device_rooms.rs"]
+mod device_rooms;
+
+type Runs = Arc<Mutex<Vec<(String, String)>>>;
+type Gate = Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>;
+
+struct Recorder {
+    runs: Runs,
+    secrets: Arc<Mutex<Vec<String>>>,
+    gate: Gate,
+}
+
+#[async_trait]
+impl Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Medium]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.runs
+            .lock()
+            .unwrap()
+            .push((request.cwd.clone(), request.prompt.clone()));
+        let secret = request
+            .mcp
+            .as_ref()
+            .and_then(|server| server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned());
+        self.secrets.lock().unwrap().extend(secret);
+        let gate = self.gate.lock().unwrap().take();
+        let events: Vec<Result<AgentEvent, HarnessError>> = vec![
+            Ok(AgentEvent::SessionStarted {
+                harness: HarnessId::Mock,
+                model: "mock-1".into(),
+                tools: vec![],
+                cwd: request.cwd.clone(),
+                session_id: "sess-move".into(),
+                assistant_message_id: "a-1".into(),
+            }),
+            Ok(AgentEvent::TextDelta {
+                text: "the parser is half rewritten".into(),
+            }),
+        ];
+        let end = futures::stream::once(async move {
+            let status = match gate {
+                Some(gate) => tokio::select! {
+                    _ = gate => DoneStatus::Completed,
+                    _ = controls.interrupt.cancelled() => DoneStatus::Interrupted,
+                },
+                None => DoneStatus::Completed,
+            };
+            Ok(AgentEvent::Done {
+                status,
+                result: None,
+                error: None,
+                session_id: Some("sess-move".into()),
+            })
+        });
+        Ok(futures::stream::iter(events).chain(end).boxed())
+    }
+}
+
+struct Engine {
+    core: EngineCore,
+    client: RpcClient,
+    runs: Runs,
+    secrets: Arc<Mutex<Vec<String>>>,
+    gate: Gate,
+    _host: zeron_rpc::HostRelay,
+}
+
+fn engine(dir: &Path, device: &str, rooms: &str, registry_url: &str) -> Engine {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("device-id"), device).unwrap();
+    let runs: Runs = Arc::default();
+    let secrets: Arc<Mutex<Vec<String>>> = Arc::default();
+    let gate: Gate = Arc::default();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(Recorder {
+        runs: runs.clone(),
+        secrets: secrets.clone(),
+        gate: gate.clone(),
+    }));
+    let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine assembles");
+    core.sessions.set_ipc_port(1);
+    core.workspace.connect_registry_url(registry_url);
+    let mut links =
+        LinkCacheConfig::new(rooms.to_string(), Arc::new(StaticToken("test-user".into())));
+    links.probe_timeout = Duration::from_secs(5);
+    let me = device.to_owned();
+    links.caller_proof = Some(Arc::new(move |_: &str, _: &str, _: i64| {
+        Some(zeron_rpc::CallerProof {
+            device: me.clone(),
+            key: "test-key".into(),
+            signature: "test-sig".into(),
+        })
+    }));
+    core.set_links(LinkCache::new(links));
+    let host = core.start_host_relay(rooms);
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    Engine {
+        core,
+        client,
+        runs,
+        secrets,
+        gate,
+        _host: host,
+    }
+}
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@test")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@test")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+async fn wait_for<F>(mut predicate: F, what: &str)
+where
+    F: FnMut() -> bool,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !predicate() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+struct Devices {
+    a: Engine,
+    b: Engine,
+    here: PathBuf,
+    _registry: zeron_sync::registry::mock_server::MockRegistryServer,
+    _tmp: tempfile::TempDir,
+}
+
+async fn a_project_only_one_device_has() -> Devices {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let rooms = device_rooms::device_rooms().await;
+    let registry = zeron_sync::registry::mock_server::MockRegistryServer::start().await;
+    let a = engine(&root.join("data-a"), "dev-a", &rooms, &registry.url());
+    let b = engine(&root.join("data-b"), "dev-b", &rooms, &registry.url());
+    b.client
+        .call(
+            methods::SET_WORKTREE_SETTINGS,
+            json!({ "useCustomDirectory": true, "customDirectory": root.join("worktrees-b") }),
+        )
+        .await
+        .expect("worktree directory on b");
+    let here = root.join("here");
+    std::fs::create_dir_all(&here).unwrap();
+    git(&here, &["init", "-q", "-b", "main"]);
+    std::fs::write(here.join(".gitignore"), "build/\n").unwrap();
+    std::fs::write(here.join("parser.rs"), "fn parse() {}\n").unwrap();
+    git(&here, &["add", "-A"]);
+    git(&here, &["commit", "-q", "-m", "base"]);
+    a.core
+        .workspace
+        .create_space("space-a", "dev-a", here.to_str().unwrap(), None, true)
+        .unwrap();
+    let sees = |core: &EngineCore, device: &str| {
+        core.workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == device && d.supports(zeron_proto::capabilities::DEVICE_WORK_V1))
+    };
+    wait_for(
+        || sees(&a.core, "dev-b") && sees(&b.core, "dev-a"),
+        "both devices to see each other",
+    )
+    .await;
+    Devices {
+        a,
+        b,
+        here,
+        _registry: registry,
+        _tmp: tmp,
+    }
+}
+
+fn dirty_feature(here: &Path) -> String {
+    git(here, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(here.join("lexer.rs"), "fn lex() {}\n").unwrap();
+    git(here, &["add", "lexer.rs"]);
+    git(here, &["commit", "-q", "-m", "unpushed lexer"]);
+    std::fs::write(here.join("parser.rs"), "fn parse() { todo!() }\n").unwrap();
+    std::fs::write(here.join("notes.md"), "half done\n").unwrap();
+    git(here, &["rev-parse", "HEAD"])
+}
+
+fn state(cwd: &Path) -> (String, String) {
+    (
+        git(cwd, &["rev-parse", "HEAD"]),
+        git(
+            cwd,
+            &["status", "--porcelain", "--branch", "--untracked-files=all"],
+        ),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_goes_to_a_device_that_never_had_the_project_and_its_result_comes_back_as_a_branch() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    let tip = dirty_feature(&here);
+    let before = state(&here);
+
+    let sent = a
+        .client
+        .call(
+            methods::SEND_WORK,
+            json!({ "toDeviceId": "dev-b", "land": "job", "cwd": here, "forChatId": "child-1" }),
+        )
+        .await
+        .expect("send");
+    assert_eq!(state(&here), before, "sending changes nothing here");
+    assert_eq!(sent["key"], "child-1");
+    let landed = PathBuf::from(sent["path"].as_str().expect("a folder"));
+    let projects = b.core.repos.data_dir().join("projects");
+    assert!(
+        landed.starts_with(&projects),
+        "{landed:?} under {projects:?}"
+    );
+    let space = sent["spaceId"].as_str().unwrap().to_string();
+    wait_for(
+        || {
+            a.core
+                .workspace
+                .space(&space)
+                .ok()
+                .flatten()
+                .is_some_and(|s| s.device_id == "dev-b")
+        },
+        "the cloned project to show on a",
+    )
+    .await;
+    assert_eq!(git(&landed, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        git(&landed, &["symbolic-ref", "--short", "HEAD"]),
+        "feature"
+    );
+    assert_eq!(
+        std::fs::read_to_string(landed.join("parser.rs")).unwrap(),
+        "fn parse() { todo!() }\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(landed.join("notes.md")).unwrap(),
+        "half done\n"
+    );
+
+    std::fs::write(landed.join("result.rs"), "fn result() {}\n").unwrap();
+    git(&landed, &["add", "result.rs"]);
+    git(&landed, &["commit", "-q", "-m", "result on b"]);
+    let result = git(&landed, &["rev-parse", "HEAD"]);
+    std::fs::write(landed.join("notes.md"), "finished there\n").unwrap();
+
+    let back = a
+        .client
+        .call(
+            methods::FETCH_WORK,
+            json!({ "key": "child-1", "release": true }),
+        )
+        .await
+        .expect("fetch");
+    let branch = back["branch"].as_str().expect("a branch").to_string();
+    assert!(
+        branch.starts_with("zeron/") && branch.ends_with("/feature"),
+        "{branch}"
+    );
+    assert_eq!(back["base"], result);
+    assert_eq!(
+        state(&here),
+        before,
+        "work coming back changes nothing here"
+    );
+    assert_eq!(git(&here, &["for-each-ref", "refs/zeron"]), "");
+    assert_eq!(
+        git(&here, &["show", &format!("{branch}:notes.md")]),
+        "finished there"
+    );
+    assert_eq!(
+        git(&here, &["show", &format!("{branch}:result.rs")]),
+        "fn result() {}"
+    );
+    assert_eq!(git(&here, &["rev-parse", &format!("{branch}~1")]), result);
+
+    assert_eq!(
+        git(&landed, &["status", "--porcelain"]),
+        "",
+        "the borrowed checkout is given back clean"
+    );
+    assert_eq!(git(&landed, &["rev-parse", "feature"]), result);
+
+    let unchanged = a
+        .client
+        .call(
+            methods::SEND_WORK,
+            json!({ "toDeviceId": "dev-b", "land": "check" }),
+        )
+        .await
+        .expect("check");
+    assert!(unchanged["device"].is_string());
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kept_folder_follows_the_senders_checkout_and_runs_commands_there() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    dirty_feature(&here);
+    let send = || {
+        a.client.call(
+            methods::SEND_WORK,
+            json!({ "toDeviceId": "dev-b", "land": "keep", "cwd": here }),
+        )
+    };
+    let first = send().await.expect("first sync");
+    let kept = PathBuf::from(first["path"].as_str().unwrap());
+    assert!(
+        kept.starts_with(b.core.repos.data_dir().join("work")),
+        "{kept:?}"
+    );
+    std::fs::create_dir_all(kept.join("build")).unwrap();
+    std::fs::write(kept.join("build/out.o"), "object\n").unwrap();
+
+    std::fs::write(here.join("notes.md"), "second draft\n").unwrap();
+    let second = send().await.expect("second sync");
+    assert_eq!(second["path"], first["path"], "the same folder every time");
+    assert_eq!(
+        std::fs::read_to_string(kept.join("build/out.o")).unwrap(),
+        "object\n"
+    );
+
+    let ran = a
+        .client
+        .call(
+            methods::RUN_COMMAND,
+            json!({ "command": "cat notes.md", "cwd": kept, "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("command on b");
+    assert_eq!(ran["exitCode"], 0);
+    assert_eq!(ran["output"].as_str().unwrap().trim(), "second draft");
+
+    let key = second["key"].as_str().expect("a key").to_string();
+    let same = a
+        .client
+        .call(methods::FETCH_WORK, json!({ "key": key }))
+        .await
+        .expect("nothing to fetch");
+    assert_eq!(same["unchanged"], true);
+
+    std::fs::write(kept.join("generated.rs"), "// made by the command\n").unwrap();
+    let before = state(&here);
+    let back = a
+        .client
+        .call(methods::FETCH_WORK, json!({ "key": key }))
+        .await
+        .expect("fetch");
+    let branch = back["branch"].as_str().unwrap().to_string();
+    assert_eq!(
+        git(&here, &["show", &format!("{branch}:generated.rs")]),
+        "// made by the command"
+    );
+    assert_eq!(state(&here), before);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_that_stopped_accepting_work_refuses_every_door() {
+    let Devices {
+        a,
+        b,
+        here,
+        _registry,
+        _tmp,
+    } = a_project_only_one_device_has().await;
+    b.client
+        .call(methods::SET_ACCEPT_WORK, json!({ "accept": false }))
+        .await
+        .expect("switch off on its own device");
+    let off = |core: &EngineCore| {
+        core.workspace
+            .read_devices()
+            .unwrap_or_default()
+            .iter()
+            .any(|d| d.id == "dev-b" && d.supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1))
+    };
+    wait_for(|| off(&a.core), "a to see the switch").await;
+
+    let refused = |err: zeron_rpc::RpcError| {
+        let text = err.to_string();
+        assert!(
+            text.contains("isn't accepting work from other devices"),
+            "{text}"
+        );
+    };
+    refused(
+        a.client
+            .call(
+                methods::SEND_WORK,
+                json!({ "toDeviceId": "dev-b", "land": "job", "cwd": here }),
+            )
+            .await
+            .unwrap_err(),
+    );
+    refused(
+        a.client
+            .call(
+                methods::RUN_COMMAND,
+                json!({ "command": "echo hi", "targetDeviceId": "dev-b" }),
+            )
+            .await
+            .unwrap_err(),
+    );
+    assert!(
+        !b.core.repos.data_dir().join("projects").exists(),
+        "nothing was cloned"
+    );
+    let targets = a
+        .client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createChat", "chatId": "chat-src", "deviceId": "dev-a", "spaceId": "space-a" }),
+        )
+        .await
+        .and(a.client.call(methods::MOVE_CHAT_TARGETS, json!({ "chatId": "chat-src" })).await)
+        .expect("targets");
+    assert!(
+        targets["targets"][0]["spaceId"].is_null() && targets["targets"][0]["clones"].is_null()
+    );
+    assert!(
+        targets["targets"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("isn't accepting work"),
+        "{targets}"
+    );
+
+    assert!(
+        zeron_rpc::peer_refused(methods::SET_ACCEPT_WORK, &json!({ "accept": true })),
+        "only the device's own window turns it back on"
+    );
+    b.client
+        .call(methods::SET_ACCEPT_WORK, json!({ "accept": true }))
+        .await
+        .expect("switch on");
+    wait_for(|| !off(&a.core), "a to see it back on").await;
+    let sent = a
+        .client
+        .call(
+            methods::SEND_WORK,
+            json!({ "toDeviceId": "dev-b", "land": "none", "cwd": here }),
+        )
+        .await
+        .expect("send once it accepts again");
+    let cloned = PathBuf::from(sent["path"].as_str().unwrap());
+    assert_eq!(
+        git(&cloned, &["rev-parse", "HEAD"]),
+        git(&here, &["rev-parse", "HEAD"])
+    );
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}

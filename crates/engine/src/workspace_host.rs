@@ -101,6 +101,7 @@ fn device_capabilities() -> Vec<String> {
         capabilities.push(zeron_proto::CLOUD_SESSION_CAPABILITY.to_string());
     } else {
         capabilities.push(zeron_proto::capabilities::CHAT_MOVE_V1.to_string());
+        capabilities.push(zeron_proto::capabilities::DEVICE_WORK_V1.to_string());
     }
     if crate::doc_host::relay_layer_enabled() {
         capabilities.push(zeron_proto::relay_gen::CHAT_RELAY_CAPABILITY.to_string());

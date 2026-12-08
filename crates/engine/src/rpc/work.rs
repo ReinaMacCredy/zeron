@@ -1,0 +1,849 @@
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use tokio::io::AsyncWriteExt;
+
+use zeron_proto::HarnessId;
+use zeron_proto::capabilities::{DEVICE_WORK_OFF_V1, DEVICE_WORK_V1};
+
+use super::chat_move::bundles;
+use super::*;
+use crate::chat_move::{self, WorkPackage};
+use crate::work::{self, Back, Job, Landed, Sent, Source};
+use crate::workspace_host::linked_worktree_root;
+
+pub(super) const WORK_OFF: &str =
+    "isn't accepting work from other devices. Turn it on there in Settings > Devices.";
+const OUT_KEEP: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+fn failed(err: impl std::fmt::Display) -> RpcError {
+    RpcError::Failed(err.to_string())
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct WorkOfferParams {
+    source: Option<Source>,
+    ensure: bool,
+    harness: Option<HarnessId>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct WorkOffer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refusal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    space_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    haves: Vec<String>,
+    cloned: bool,
+    empty: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Land {
+    Check,
+    None,
+    Job,
+    Keep,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiveWorkParams {
+    work_id: String,
+    from_device_id: String,
+    space_id: String,
+    package: WorkPackage,
+    land: Land,
+    #[serde(default)]
+    checkout: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SendWorkParams {
+    to_device_id: String,
+    land: Land,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    harness: Option<HarnessId>,
+    #[serde(default)]
+    for_chat_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PackWorkParams {
+    work_id: String,
+    cwd: String,
+    #[serde(default)]
+    haves: Vec<String>,
+    #[serde(default)]
+    job_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Packed {
+    package: WorkPackage,
+    tree: String,
+    changed: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReleaseWorkParams {
+    work_id: String,
+    #[serde(default)]
+    job_id: Option<String>,
+    #[serde(default)]
+    release: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FetchWorkParams {
+    key: String,
+    #[serde(default)]
+    release: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAcceptWorkParams {
+    accept: bool,
+}
+
+// Its own task: the git and relay futures here are too deep for the dispatcher's stack.
+pub(super) async fn fresh<T: Send + 'static>(
+    work: impl Future<Output = Result<T, RpcError>> + Send + 'static,
+) -> Result<T, RpcError> {
+    tokio::spawn(work)
+        .await
+        .map_err(|err| RpcError::Failed(err.to_string()))?
+}
+
+pub(super) fn keep_key(device_id: &str, checkout: &str) -> String {
+    format!("keep:{device_id}:{checkout}")
+}
+
+impl EngineRpc {
+    fn data_dir(&self) -> &Path {
+        self.repos.data_dir()
+    }
+
+    fn device_named(&self, device_id: &str) -> String {
+        self.workspace
+            .read_devices()
+            .ok()
+            .and_then(|devices| devices.into_iter().find(|d| d.id == device_id))
+            .map(|device| device.name)
+            .unwrap_or_else(|| "That device".to_string())
+    }
+
+    pub(super) fn work_refused(&self) -> Option<String> {
+        (!work::accepts(self.data_dir())).then(|| {
+            format!(
+                "{} {WORK_OFF}",
+                self.device_named(self.doc_host.device_id())
+            )
+        })
+    }
+
+    pub(super) fn refuse_peer_work(&self) -> Result<(), RpcError> {
+        match (zeron_rpc::caller(), self.work_refused()) {
+            (zeron_rpc::Caller::Peer { .. }, Some(why)) => Err(RpcError::Failed(why)),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn publish_work_switch(&self) {
+        let own = self.doc_host.device_id();
+        let Some(mut device) = self
+            .workspace
+            .read_devices()
+            .ok()
+            .and_then(|devices| devices.into_iter().find(|d| d.id == own))
+        else {
+            return;
+        };
+        let off = !work::accepts(self.data_dir());
+        if device.supports(DEVICE_WORK_OFF_V1) == off {
+            return;
+        }
+        device.capabilities.retain(|c| c != DEVICE_WORK_OFF_V1);
+        if off {
+            device.capabilities.push(DEVICE_WORK_OFF_V1.to_string());
+        }
+        self.workspace.upsert_device_row(&device);
+    }
+
+    pub(super) fn set_accept_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: SetAcceptWorkParams = parse_params(params)?;
+        work::set_accepts(self.data_dir(), p.accept).map_err(failed)?;
+        self.publish_work_switch();
+        RpcReply::value(&serde_json::json!({ "accept": p.accept }))
+    }
+
+    async fn agent_refusal(&self, harness: HarnessId) -> Option<String> {
+        let here = self.device_named(self.doc_host.device_id());
+        let descriptor = self
+            .registry
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == harness);
+        let name = descriptor
+            .as_ref()
+            .map(|d| d.name.clone())
+            .unwrap_or_else(|| format!("{harness:?}"));
+        if !descriptor.is_some_and(|d| d.installed) {
+            return Some(format!(
+                "{name} isn't installed on {here}. Install it there first."
+            ));
+        }
+        let snapshot = self.agent_accounts.list_quietly().await.ok();
+        warm_signed_out(snapshot.as_ref(), harness, |name| {
+            std::env::var_os(name).is_some_and(|value| !value.is_empty())
+        })
+        .then(|| format!("{name} isn't signed in on {here}. Sign in there first."))
+    }
+
+    async fn project_for(&self, source: &Source) -> Option<(zeron_proto::Space, PathBuf)> {
+        let own = self.doc_host.device_id();
+        let spaces: Vec<_> = self
+            .workspace
+            .read_spaces()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|space| space.device_id == own && space.git_detected)
+            .collect();
+        let repo_of = |space: &zeron_proto::Space| {
+            PathBuf::from(
+                linked_worktree_root(Path::new(&space.path)).unwrap_or(space.path.clone()),
+            )
+        };
+        let same = spaces.iter().find(|space| {
+            !source.repository_id.starts_with("local:")
+                && space.repository_id.as_deref() == Some(source.repository_id.as_str())
+        });
+        if let Some(space) = same {
+            return Some((space.clone(), repo_of(space)));
+        }
+        for space in spaces.iter().take(64) {
+            let repo = repo_of(space);
+            if repo.is_dir() && !work::known(&repo, &source.ancestry).await.is_empty() {
+                return Some((space.clone(), repo));
+            }
+        }
+        None
+    }
+
+    pub(super) async fn work_offer(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: WorkOfferParams = parse_params(params)?;
+        let refuse = |refusal: String| {
+            RpcReply::value(&WorkOffer {
+                refusal: Some(refusal),
+                ..WorkOffer::default()
+            })
+        };
+        if let Some(why) = self.work_refused() {
+            return refuse(why);
+        }
+        if let Some(harness) = p.harness
+            && let Some(why) = self.agent_refusal(harness).await
+        {
+            return refuse(why);
+        }
+        let Some(source) = p.source else {
+            return RpcReply::value(&WorkOffer::default());
+        };
+        let (space, repo, cloned, empty) = match self.project_for(&source).await {
+            Some((space, repo)) => (space, repo, false, false),
+            None if p.ensure => {
+                let (dir, cloned) = Box::pin(work::clone_project(self.data_dir(), &source))
+                    .await
+                    .map_err(failed)?;
+                let (space, _) = self
+                    .workspace
+                    .create_space_resolved(
+                        &crate::new_id(),
+                        self.doc_host.device_id(),
+                        &dir.to_string_lossy(),
+                        None,
+                        true,
+                    )
+                    .map_err(failed)?;
+                (space, dir, cloned, !cloned)
+            }
+            None => return RpcReply::value(&WorkOffer::default()),
+        };
+        RpcReply::value(&WorkOffer {
+            refusal: None,
+            haves: work::known(&repo, &source.ancestry).await,
+            space_id: Some(space.id),
+            path: Some(space.path),
+            cloned,
+            empty,
+        })
+    }
+
+    pub(super) async fn pull_bundle(
+        &self,
+        from_device_id: &str,
+        id: &str,
+        bytes: u64,
+        into: &Path,
+    ) -> Result<(), RpcError> {
+        let mut file = tokio::fs::File::create(into).await.map_err(failed)?;
+        let mut offset = 0u64;
+        while offset < bytes {
+            let reply = self
+                .forward(
+                    from_device_id,
+                    methods::READ_MOVE_BUNDLE,
+                    serde_json::json!({ "moveId": id, "offset": offset }),
+                )
+                .await?;
+            let data = match &reply {
+                RpcReply::Value(value) => value["data"]
+                    .as_str()
+                    .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()),
+                _ => None,
+            }
+            .filter(|data| !data.is_empty())
+            .ok_or_else(|| failed("The other device stopped sending the work."))?;
+            file.write_all(&data).await.map_err(failed)?;
+            offset += data.len() as u64;
+        }
+        file.flush().await.map_err(failed)
+    }
+
+    fn folder_busy(&self, repo: &Path) -> bool {
+        let own = self.doc_host.device_id();
+        self.workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .filter(|chat| chat.device_id == own && !chat.archived)
+            .filter(|chat| chat.work_path().is_some_and(|path| Path::new(path) == repo))
+            .any(|chat| {
+                self.sessions.turn_in_flight(&chat.id)
+                    || self
+                        .sessions
+                        .session_status(&chat.id)
+                        .is_some_and(|session| {
+                            session.waiting.is_some() || session.running_subagents > 0
+                        })
+            })
+    }
+
+    pub(super) async fn receive_work(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let p: ReceiveWorkParams = parse_params(params)?;
+        if let Some(why) = self.work_refused() {
+            return Err(RpcError::Failed(why));
+        }
+        let space = self
+            .workspace
+            .space(&p.space_id)
+            .map_err(failed)?
+            .filter(|space| space.device_id == self.doc_host.device_id())
+            .ok_or_else(|| failed("That project isn't on this device."))?;
+        let repo = PathBuf::from(
+            linked_worktree_root(Path::new(&space.path)).unwrap_or(space.path.clone()),
+        );
+        if p.package.bundle_bytes > work::MAX_WORK_BYTES {
+            return Err(failed(
+                "That work is larger than Zeron carries between devices.",
+            ));
+        }
+        let staging = tempfile::Builder::new()
+            .prefix("zeron-work-")
+            .tempdir()
+            .map_err(failed)?;
+        let bundle = staging.path().join("work.bundle");
+        Box::pin(self.pull_bundle(
+            &p.from_device_id,
+            &p.work_id,
+            p.package.bundle_bytes,
+            &bundle,
+        ))
+        .await?;
+        let data_dir = self.data_dir().to_path_buf();
+        let landed = match p.land {
+            Land::Check => return Err(RpcError::BadParams("land".into())),
+            Land::None => {
+                Box::pin(work::land_project(&self.repos, &repo, &bundle, &p.package)).await
+            }
+            Land::Job => {
+                let busy = self.folder_busy(&repo);
+                Box::pin(work::land_job(
+                    &self.repos,
+                    &repo,
+                    &bundle,
+                    &p.package,
+                    busy,
+                ))
+                .await
+            }
+            Land::Keep => {
+                let key = work::kept_key(&p.from_device_id, p.checkout.as_deref().unwrap_or(""));
+                let dir = work::ledger(&data_dir)
+                    .kept
+                    .get(&key)
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        let name = repo.file_name().map(|n| n.to_string_lossy().to_string());
+                        work::kept_root(&data_dir).join(format!(
+                            "{}-{key}",
+                            name.unwrap_or_else(|| "project".into())
+                        ))
+                    });
+                let landed = Box::pin(work::land_keep(
+                    &self.repos,
+                    &repo,
+                    &bundle,
+                    &p.package,
+                    &dir,
+                    &key,
+                ))
+                .await;
+                if landed.is_ok() {
+                    work::ledger_update(&data_dir, |ledger| {
+                        ledger.kept.insert(key, dir.to_string_lossy().to_string());
+                    })
+                    .map_err(failed)?;
+                }
+                landed
+            }
+        }
+        .map_err(failed)?;
+        if p.land == Land::Job {
+            work::ledger_update(&data_dir, |ledger| {
+                ledger.jobs.insert(
+                    p.work_id.clone(),
+                    Job {
+                        repo: repo.to_string_lossy().to_string(),
+                        path: landed.path.clone(),
+                        place: landed.place.clone(),
+                        from_device_id: p.from_device_id.clone(),
+                        packed_tree: None,
+                    },
+                );
+            })
+            .map_err(failed)?;
+        }
+        let mut reply = serde_json::to_value(&landed).map_err(failed)?;
+        reply["spaceId"] = serde_json::json!(space.id);
+        RpcReply::value(&reply)
+    }
+
+    fn holds_work(&self, cwd: &Path) -> bool {
+        let own = self.doc_host.device_id();
+        let ledger = work::ledger(self.data_dir());
+        ledger.jobs.values().any(|job| Path::new(&job.path) == cwd)
+            || ledger.kept.values().any(|path| Path::new(path) == cwd)
+            || self
+                .workspace
+                .read_chats()
+                .unwrap_or_default()
+                .iter()
+                .any(|chat| {
+                    chat.device_id == own
+                        && chat.work_path().is_some_and(|path| Path::new(path) == cwd)
+                })
+            || self
+                .workspace
+                .read_spaces()
+                .unwrap_or_default()
+                .iter()
+                .any(|space| space.device_id == own && Path::new(&space.path) == cwd)
+    }
+
+    pub(super) async fn pack_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: PackWorkParams = parse_params(params)?;
+        let cwd = PathBuf::from(&p.cwd);
+        if !cwd.is_dir() || !self.holds_work(&cwd) {
+            return Err(failed("That folder isn't work this device holds."));
+        }
+        if !p
+            .work_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || p.work_id.is_empty()
+        {
+            return Err(RpcError::BadParams("workId".into()));
+        }
+        let out = work::kept_root(self.data_dir()).join("out");
+        tokio::fs::create_dir_all(&out).await.map_err(failed)?;
+        if let Ok(mut entries) = tokio::fs::read_dir(&out).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let stale = entry
+                    .metadata()
+                    .await
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age > OUT_KEEP);
+                if stale {
+                    let _ = tokio::fs::remove_file(entry.path()).await;
+                }
+            }
+        }
+        let bundle = out.join(format!("{}.bundle", p.work_id));
+        let haves = work::known(&cwd, &p.haves).await;
+        let changed = work::changed(&cwd).await.map_err(failed)?;
+        let package = Box::pin(chat_move::pack(
+            &cwd,
+            &bundle,
+            &p.work_id,
+            Some(&haves),
+            work::MAX_WORK_BYTES,
+        ))
+        .await
+        .map_err(failed)?;
+        let tree = chat_move::git(
+            &cwd,
+            &["rev-parse", &format!("{}^{{tree}}", package.snapshot)],
+            &[],
+        )
+        .await
+        .map_err(failed)?;
+        if let Some(job) = &p.job_id {
+            work::ledger_update(self.data_dir(), |ledger| {
+                if let Some(job) = ledger.jobs.get_mut(job) {
+                    job.packed_tree = Some(tree.clone());
+                }
+            })
+            .map_err(failed)?;
+        }
+        bundles().insert(p.work_id.clone(), bundle);
+        RpcReply::value(&Packed {
+            package,
+            tree,
+            changed,
+        })
+    }
+
+    pub(super) async fn release_work(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        let p: ReleaseWorkParams = parse_params(params)?;
+        let bundle = bundles().remove(&p.work_id);
+        if let Some(bundle) = bundle {
+            let _ = tokio::fs::remove_file(bundle).await;
+        }
+        let mut released = false;
+        if p.release
+            && let Some(id) = &p.job_id
+            && let Some(job) = work::ledger(self.data_dir()).jobs.get(id).cloned()
+            && let Some(tree) = &job.packed_tree
+        {
+            let scratch = work::kept_root(self.data_dir()).join(format!("{id}.index"));
+            Box::pin(work::release(
+                &self.repos,
+                Path::new(&job.repo),
+                Path::new(&job.path),
+                &job.place,
+                tree,
+                &scratch,
+            ))
+            .await
+            .map_err(failed)?;
+            work::ledger_update(self.data_dir(), |ledger| {
+                ledger.jobs.remove(id);
+            })
+            .map_err(failed)?;
+            released = true;
+        }
+        RpcReply::value(&serde_json::json!({ "released": released }))
+    }
+
+    fn work_device(&self, device_id: &str) -> Result<zeron_proto::Device, RpcError> {
+        let device = self
+            .workspace
+            .read_devices()
+            .map_err(failed)?
+            .into_iter()
+            .find(|device| device.id == device_id)
+            .ok_or_else(|| failed("That device isn't one of yours."))?;
+        if !device.supports(DEVICE_WORK_V1) {
+            return Err(failed(format!(
+                "{}'s Zeron is too old to take work from another device. Update it there.",
+                device.name
+            )));
+        }
+        if device.supports(DEVICE_WORK_OFF_V1) {
+            return Err(failed(format!("{} {WORK_OFF}", device.name)));
+        }
+        Ok(device)
+    }
+
+    pub(crate) async fn offer_work(
+        &self,
+        device_id: &str,
+        source: Option<&Source>,
+        ensure: bool,
+        harness: Option<HarnessId>,
+    ) -> Result<(Vec<String>, Option<String>, Option<String>, bool), RpcError> {
+        self.work_device(device_id)?;
+        let offer = serde_json::to_value(WorkOfferParams {
+            source: source.cloned(),
+            ensure,
+            harness,
+        })
+        .map_err(failed)?;
+        let reply = Box::pin(self.forward(device_id, methods::WORK_OFFER, offer)).await?;
+        let RpcReply::Value(value) = reply else {
+            return Err(failed("That device answered the offer with a stream."));
+        };
+        let offer: WorkOffer = serde_json::from_value(value).map_err(failed)?;
+        match offer.refusal {
+            Some(why) => Err(RpcError::Failed(why)),
+            None => Ok((offer.haves, offer.space_id, offer.path, offer.empty)),
+        }
+    }
+
+    async fn ship(
+        &self,
+        cwd: &Path,
+        to_device_id: &str,
+        space_id: &str,
+        land: Land,
+        haves: &[String],
+    ) -> Result<(serde_json::Value, WorkPackage, String, Option<String>), RpcError> {
+        let staging = tempfile::Builder::new()
+            .prefix("zeron-work-")
+            .tempdir()
+            .map_err(failed)?;
+        let bundle = staging.path().join("work.bundle");
+        let work_id = crate::new_id();
+        let package = Box::pin(chat_move::pack(
+            cwd,
+            &bundle,
+            &work_id,
+            Some(haves),
+            work::MAX_WORK_BYTES,
+        ))
+        .await
+        .map_err(failed)?;
+        let checkout = self.repos.checkout_identity(cwd).await.ok().map(|c| c.id);
+        bundles().insert(work_id.clone(), bundle);
+        let receive = serde_json::to_value(ReceiveWorkParams {
+            work_id: work_id.clone(),
+            from_device_id: self.doc_host.device_id().to_string(),
+            space_id: space_id.to_string(),
+            package: package.clone(),
+            land,
+            checkout: checkout.clone(),
+        })
+        .map_err(failed)?;
+        let reply = Box::pin(self.forward(to_device_id, methods::RECEIVE_WORK, receive)).await;
+        bundles().remove(&work_id);
+        match reply? {
+            RpcReply::Value(value) => Ok((value, package, work_id, checkout)),
+            _ => Err(failed("That device answered the work with a stream.")),
+        }
+    }
+
+    async fn place_on(
+        &self,
+        to_device_id: &str,
+        cwd: &Path,
+        harness: Option<HarnessId>,
+    ) -> Result<(String, Option<String>, Vec<String>), RpcError> {
+        let source = work::describe(&self.repos, cwd).await.map_err(failed)?;
+        let (haves, space_id, path, empty) =
+            Box::pin(self.offer_work(to_device_id, Some(&source), true, harness)).await?;
+        let space_id =
+            space_id.ok_or_else(|| failed("That device has no place for this project."))?;
+        if !empty {
+            return Ok((space_id, path, haves));
+        }
+        let (_, package, ..) =
+            Box::pin(self.ship(cwd, to_device_id, &space_id, Land::None, &[])).await?;
+        Ok((space_id, path, vec![package.tip]))
+    }
+
+    pub(super) async fn move_place(
+        &self,
+        to_device_id: &str,
+        cwd: &Path,
+        known_space: Option<String>,
+    ) -> Result<(String, Option<Vec<String>>), RpcError> {
+        let works = self
+            .workspace
+            .read_devices()
+            .map_err(failed)?
+            .iter()
+            .any(|device| device.id == to_device_id && device.supports(DEVICE_WORK_V1));
+        if !works {
+            return known_space
+                .map(|space| (space, None))
+                .ok_or_else(|| failed("That device can no longer take this chat."));
+        }
+        let (space_id, _, haves) = Box::pin(self.place_on(to_device_id, cwd, None)).await?;
+        Ok((space_id, (!haves.is_empty()).then_some(haves)))
+    }
+
+    pub(super) async fn send_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: SendWorkParams = parse_params(params)?;
+        let device = self.work_device(&p.to_device_id)?;
+        if p.land == Land::Check {
+            Box::pin(self.offer_work(&p.to_device_id, None, false, p.harness)).await?;
+            return RpcReply::value(&serde_json::json!({ "device": device.name }));
+        }
+        let chat = match &p.chat_id {
+            Some(id) => self.workspace.chat(id).map_err(failed)?,
+            None => None,
+        };
+        let cwd = p
+            .cwd
+            .clone()
+            .or_else(|| {
+                chat.as_ref()
+                    .and_then(|chat| chat.work_path().map(str::to_string))
+            })
+            .filter(|cwd| Path::new(cwd).is_dir())
+            .ok_or_else(|| failed("There is no folder on this device to send."))?;
+        let cwd = PathBuf::from(cwd);
+        let (space_id, path, haves) =
+            Box::pin(self.place_on(&p.to_device_id, &cwd, p.harness)).await?;
+        if p.land == Land::None {
+            return RpcReply::value(&serde_json::json!({
+                "spaceId": space_id, "path": path, "device": device.name,
+            }));
+        }
+        let (mut value, package, work_id, checkout) =
+            Box::pin(self.ship(&cwd, &p.to_device_id, &space_id, p.land, &haves)).await?;
+        let landed: Landed = serde_json::from_value(value.clone()).map_err(failed)?;
+        let key = match (p.land, &p.for_chat_id) {
+            (Land::Keep, _) => Some(keep_key(&p.to_device_id, checkout.as_deref().unwrap_or(""))),
+            (_, Some(chat)) => Some(chat.clone()),
+            _ => None,
+        };
+        if let Some(key) = key {
+            let tree = chat_move::git(
+                &cwd,
+                &["rev-parse", &format!("{}^{{tree}}", package.snapshot)],
+                &[],
+            )
+            .await
+            .map_err(failed)?;
+            work::ledger_update(self.data_dir(), |ledger| {
+                ledger.sent.insert(
+                    key.clone(),
+                    Sent {
+                        work_id: work_id.clone(),
+                        device_id: p.to_device_id.clone(),
+                        device: device.name.clone(),
+                        remote_cwd: landed.path.clone(),
+                        repo: cwd.to_string_lossy().to_string(),
+                        branch: package.branch.clone(),
+                        tip: package.tip.clone(),
+                        snapshot: package.snapshot.clone(),
+                        tree,
+                        place: landed.place.clone(),
+                        back: None,
+                    },
+                );
+            })
+            .map_err(failed)?;
+            value["key"] = serde_json::json!(key);
+        }
+        value["device"] = serde_json::json!(device.name);
+        RpcReply::value(&value)
+    }
+
+    pub(crate) async fn fetch_work_back(
+        &self,
+        key: &str,
+        release: bool,
+    ) -> Result<Option<Back>, RpcError> {
+        let sent = work::ledger(self.data_dir())
+            .sent
+            .get(key)
+            .cloned()
+            .ok_or_else(|| failed("No code went to another device with that chat."))?;
+        let repo = PathBuf::from(&sent.repo);
+        if !repo.is_dir() {
+            return Err(failed(
+                "The folder that work came from is gone on this device.",
+            ));
+        }
+        let source = work::describe(&self.repos, &repo).await.map_err(failed)?;
+        let mut haves = source.ancestry;
+        haves.insert(0, sent.tip.clone());
+        let id = crate::new_id();
+        let pack = serde_json::to_value(PackWorkParams {
+            work_id: id.clone(),
+            cwd: sent.remote_cwd.clone(),
+            haves,
+            job_id: Some(sent.work_id.clone()),
+        })
+        .map_err(failed)?;
+        let reply = Box::pin(self.forward(&sent.device_id, methods::PACK_WORK, pack)).await?;
+        let RpcReply::Value(value) = reply else {
+            return Err(failed("That device answered with a stream."));
+        };
+        let packed: Packed = serde_json::from_value(value).map_err(failed)?;
+        let done = |release: bool| {
+            Box::pin(self.forward(
+                &sent.device_id,
+                methods::RELEASE_WORK,
+                serde_json::json!({ "workId": id, "jobId": sent.work_id, "release": release }),
+            ))
+        };
+        if packed.tree == sent.tree
+            && (packed.package.tip == sent.tip || packed.package.tip == sent.snapshot)
+        {
+            let _ = done(release).await;
+            return Ok(None);
+        }
+        let fetched = Box::pin(async {
+            let staging = tempfile::Builder::new()
+                .prefix("zeron-work-")
+                .tempdir()
+                .map_err(failed)?;
+            let bundle = staging.path().join("back.bundle");
+            self.pull_bundle(&sent.device_id, &id, packed.package.bundle_bytes, &bundle)
+                .await?;
+            let main = work::main_checkout(&repo).await.map_err(failed)?;
+            let wanted = work::back_branch(
+                &sent.device,
+                packed.package.branch.as_deref().or(sent.branch.as_deref()),
+            );
+            work::fetch_branch(&self.repos, &main, &bundle, &packed.package, &wanted)
+                .await
+                .map_err(failed)
+        })
+        .await;
+        let _ = done(release && fetched.is_ok()).await;
+        let back = fetched?;
+        work::ledger_update(self.data_dir(), |ledger| {
+            if let Some(sent) = ledger.sent.get_mut(key) {
+                sent.back = Some(back.clone());
+            }
+        })
+        .map_err(failed)?;
+        Ok(Some(back))
+    }
+
+    pub(super) async fn fetch_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: FetchWorkParams = parse_params(params)?;
+        match Box::pin(self.fetch_work_back(&p.key, p.release)).await? {
+            Some(back) => RpcReply::value(&back),
+            None => RpcReply::value(&serde_json::json!({ "unchanged": true })),
+        }
+    }
+}

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use zeron_proto::{Chat, ChatConfig, ChatMove, ChatMoveState, HarnessId, SessionStatus};
 
@@ -59,8 +59,8 @@ static BUNDLES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
 > = std::sync::LazyLock::new(Default::default);
 
-fn bundles() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::path::PathBuf>>
-{
+pub(super) fn bundles()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::path::PathBuf>> {
     BUNDLES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -163,10 +163,7 @@ impl EngineRpc {
             ));
         }
         let targets = self.move_targets(&chat)?;
-        let ready: Vec<_> = targets
-            .iter()
-            .filter(|target| target.space_id.is_some())
-            .collect();
+        let ready: Vec<_> = targets.iter().filter(|target| target.ready()).collect();
         if ready.is_empty() {
             let reasons: std::collections::BTreeSet<&str> = targets
                 .iter()
@@ -518,7 +515,7 @@ impl EngineRpc {
             .ok_or_else(|| {
                 failed("That device's Zeron can't take a moved chat. Update it first.")
             })?;
-        if target.space_id.is_none() {
+        if !target.ready() {
             return Err(failed(target.reason.unwrap_or_default()));
         }
         let moving = ChatMove {
@@ -556,11 +553,11 @@ impl EngineRpc {
             moved: None,
             ..source.clone()
         };
-        let space_id = self
+        let target = self
             .move_targets(&open)?
             .into_iter()
             .find(|target| target.device_id == moved.device_id)
-            .and_then(|target| target.space_id)
+            .filter(|target| target.ready())
             .ok_or_else(|| failed(format!("{} can no longer take this chat.", moved.device)))?;
         let folder = source
             .work_path()
@@ -580,11 +577,18 @@ impl EngineRpc {
             .map_err(failed)?;
         let bundle = staging.path().join("work.bundle");
         let move_id = crate::new_id();
+        let (space_id, haves) = {
+            let rpc = self.clone();
+            let device = moved.device_id.clone();
+            let cwd = std::path::PathBuf::from(&folder);
+            let known = target.space_id;
+            super::work::fresh(async move { rpc.move_place(&device, &cwd, known).await }).await?
+        };
         let package = chat_move::pack(
             Path::new(&folder),
             &bundle,
             &move_id,
-            None,
+            haves.as_deref(),
             chat_move::MAX_BUNDLE_BYTES,
         )
         .await
@@ -637,6 +641,9 @@ impl EngineRpc {
         if let Some(existing) = self.workspace.chat(&p.chat_id).map_err(failed)? {
             return RpcReply::value(&existing);
         }
+        if let Some(why) = self.work_refused() {
+            return Err(RpcError::Failed(why));
+        }
         let _landing = Landing::claim(&p.chat_id)
             .ok_or_else(|| failed("That move is still landing on this device."))?;
         let space = self
@@ -654,29 +661,13 @@ impl EngineRpc {
             .tempdir()
             .map_err(failed)?;
         let bundle = staging.path().join("work.bundle");
-        let mut file = tokio::fs::File::create(&bundle).await.map_err(failed)?;
-        let mut offset = 0u64;
-        while offset < p.package.bundle_bytes {
-            let reply = self
-                .forward(
-                    &p.from_device_id,
-                    methods::READ_MOVE_BUNDLE,
-                    serde_json::json!({ "moveId": p.move_id, "offset": offset }),
-                )
-                .await?;
-            let data = match &reply {
-                RpcReply::Value(value) => value["data"]
-                    .as_str()
-                    .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok()),
-                _ => None,
-            }
-            .filter(|data| !data.is_empty())
-            .ok_or_else(|| failed("The other device stopped sending the work."))?;
-            file.write_all(&data).await.map_err(failed)?;
-            offset += data.len() as u64;
-        }
-        file.flush().await.map_err(failed)?;
-        drop(file);
+        self.pull_bundle(
+            &p.from_device_id,
+            &p.move_id,
+            p.package.bundle_bytes,
+            &bundle,
+        )
+        .await?;
         let landed = chat_move::apply(&self.repos, Path::new(&repo), &bundle, &p.package)
             .await
             .map_err(failed)?;

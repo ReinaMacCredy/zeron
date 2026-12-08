@@ -60,9 +60,10 @@ impl Harness for Recorder {
             .lock()
             .unwrap()
             .push((request.cwd.clone(), request.prompt.clone()));
-        let secret = request.mcp.as_ref().and_then(|server| {
-            server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned()
-        });
+        let secret = request
+            .mcp
+            .as_ref()
+            .and_then(|server| server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV).cloned());
         self.secrets.lock().unwrap().extend(secret);
         let gate = self.gate.lock().unwrap().take();
         let events: Vec<Result<AgentEvent, HarnessError>> = vec![
@@ -450,6 +451,82 @@ async fn a_chat_continues_on_another_device_with_its_branch_and_uncommitted_chan
     b.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_moves_to_a_device_that_never_had_the_project() {
+    let Devices {
+        a,
+        b,
+        root,
+        here,
+        there,
+        _registry,
+        _tmp,
+        ..
+    } = two_devices_with_one_turn().await;
+    b.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "deleteSpace", "spaceId": "space-b" }),
+        )
+        .await
+        .expect("b forgets the project");
+    wait_for(
+        || a.core.workspace.space("space-b").ok().flatten().is_none(),
+        "a to see b without the project",
+    )
+    .await;
+    let targets = a
+        .client
+        .call(methods::MOVE_CHAT_TARGETS, json!({ "chatId": "chat-src" }))
+        .await
+        .expect("targets");
+    assert_eq!(targets["targets"][0]["clones"], true, "{targets}");
+    assert!(targets["targets"][0]["reason"].is_null(), "{targets}");
+
+    git(&here, &["switch", "-q", "-c", "parser-rewrite"]);
+    std::fs::write(here.join("lexer.rs"), "fn lex() {}\n").unwrap();
+    git(&here, &["add", "lexer.rs"]);
+    git(&here, &["commit", "-q", "-m", "unpushed lexer"]);
+    let tip = git(&here, &["rev-parse", "HEAD"]);
+    std::fs::write(here.join("notes.md"), "half done\n").unwrap();
+    let before = git(&here, &["status", "--porcelain", "--branch"]);
+
+    let moved = a
+        .client
+        .call(
+            methods::MOVE_CHAT,
+            json!({ "sourceChatId": "chat-src", "chatId": "chat-moved", "toDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("move");
+    let chat: Chat = serde_json::from_value(moved).unwrap();
+    assert_eq!(chat.device_id, "dev-b");
+    let space = b
+        .core
+        .workspace
+        .space(chat.space_id.as_deref().expect("a project"))
+        .unwrap()
+        .expect("the project b cloned");
+    assert!(
+        Path::new(&space.path).starts_with(b.core.repos.data_dir().join("projects")),
+        "{}",
+        space.path
+    );
+    assert_eq!(git(Path::new(&space.path), &["rev-parse", "HEAD"]), tip);
+    let landed = PathBuf::from(chat.cwd.clone().expect("a folder"));
+    assert!(landed.starts_with(root.join("worktrees-b")), "{landed:?}");
+    assert_eq!(git(&landed, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        std::fs::read_to_string(landed.join("notes.md")).unwrap(),
+        "half done\n"
+    );
+    assert_eq!(git(&here, &["status", "--porcelain", "--branch"]), before);
+    assert_eq!(git(&there, &["worktree", "list"]).lines().count(), 1);
+
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
 fn open_question(core: &EngineCore, chat: &str) -> Option<(String, Vec<String>)> {
     core.doc_host
         .open(chat)
@@ -675,7 +752,10 @@ async fn an_agent_asks_and_the_move_waits_for_its_turn_and_a_stop_or_a_newer_mes
         "a moved chat takes no compaction"
     );
     let chats = a.core.workspace.read_chats().unwrap();
-    assert!(zeron_proto::handoff::moved_copies(chats.iter().map(zeron_proto::handoff::move_row)).contains("chat-src"));
+    assert!(
+        zeron_proto::handoff::moved_copies(chats.iter().map(zeron_proto::handoff::move_row))
+            .contains("chat-src")
+    );
     let again = a
         .client
         .call(

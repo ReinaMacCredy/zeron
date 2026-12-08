@@ -656,6 +656,9 @@ pub struct Sent {
     pub repo: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    pub tip: String,
+    pub snapshot: String,
+    pub tree: String,
     pub place: Place,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back: Option<Back>,
@@ -717,6 +720,28 @@ pub fn ledger_update<T>(
     )?;
     std::fs::rename(&tmp, &path)?;
     Ok(out)
+}
+
+fn switch_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("device-work.json")
+}
+
+pub fn accepts(data_dir: &Path) -> bool {
+    std::fs::read(switch_path(data_dir))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value["accept"].as_bool())
+        .unwrap_or(true)
+}
+
+pub fn set_accepts(data_dir: &Path, accept: bool) -> Result<(), EngineError> {
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(
+        switch_path(data_dir),
+        serde_json::to_vec(&serde_json::json!({ "accept": accept }))
+            .map_err(|e| failed(e.to_string()))?,
+    )?;
+    Ok(())
 }
 
 pub fn kept_key(from_device_id: &str, checkout: &str) -> String {

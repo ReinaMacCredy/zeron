@@ -125,6 +125,13 @@ pub mod methods {
     pub const CANCEL_MOVE_CHAT: &str = "CancelMoveChat";
     pub const ADOPT_MOVED_CHAT: &str = "AdoptMovedChat";
     pub const READ_MOVE_BUNDLE: &str = "ReadMoveBundle";
+    pub const WORK_OFFER: &str = "WorkOffer";
+    pub const RECEIVE_WORK: &str = "ReceiveWork";
+    pub const PACK_WORK: &str = "PackWork";
+    pub const RELEASE_WORK: &str = "ReleaseWork";
+    pub const SEND_WORK: &str = "SendWork";
+    pub const FETCH_WORK: &str = "FetchWork";
+    pub const SET_ACCEPT_WORK: &str = "SetAcceptWork";
     // Thread tools (peer chats, d25). IPC-only; the caller identity comes from
     // the engine-spawned `zeron mcp --chat` process, never from the agent.
     /// Bind this connection to a chat's live run: `{chatId, runSecret}` → `{}`.
@@ -629,6 +636,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             | methods::SET_PRIVACY_SETTINGS
+            | methods::SET_ACCEPT_WORK
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             | methods::ADD_AGENT_API_KEY

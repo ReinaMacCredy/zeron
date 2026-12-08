@@ -63,6 +63,7 @@
 mod agent_gate;
 mod caller;
 mod chat_move;
+mod work;
 mod plan;
 mod bots;
 mod tasks;
@@ -4172,6 +4173,9 @@ fn forward_deadline(method: &str) -> std::time::Duration {
             Duration::from_secs(15 * 60)
         }
         methods::MOVE_CHAT | methods::ADOPT_MOVED_CHAT => Duration::from_secs(15 * 60),
+        methods::WORK_OFFER | methods::RECEIVE_WORK | methods::PACK_WORK => {
+            Duration::from_secs(20 * 60)
+        }
         methods::READ_MOVE_BUNDLE => Duration::from_secs(100),
         methods::INSTALL_HARNESS | methods::PREPARE_ACP_AGENT | methods::ADD_ACP_AGENT => {
             Duration::from_secs(15 * 60)
@@ -5755,8 +5759,36 @@ impl EngineRpc {
             methods::MOVE_CHAT => self.move_chat(params).await,
             methods::CANCEL_MOVE_CHAT => self.cancel_move_chat(params),
             methods::REQUEST_MOVE_CHAT => self.request_move_chat(params).await,
-            methods::ADOPT_MOVED_CHAT => self.adopt_moved_chat(params).await,
+            methods::ADOPT_MOVED_CHAT => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.adopt_moved_chat(params).await }).await
+            }
             methods::READ_MOVE_BUNDLE => self.read_move_bundle(params).await,
+            methods::WORK_OFFER => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.work_offer(params).await }).await
+            }
+            methods::RECEIVE_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.receive_work(params).await }).await
+            }
+            methods::PACK_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.pack_work(params).await }).await
+            }
+            methods::RELEASE_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.release_work(params).await }).await
+            }
+            methods::SEND_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.send_work(params).await }).await
+            }
+            methods::FETCH_WORK => {
+                let rpc = self.clone();
+                work::fresh(async move { rpc.fetch_work(params).await }).await
+            }
+            methods::SET_ACCEPT_WORK => self.set_accept_work(params),
             methods::CREATE_THREAD => {
                 let p: CreateThreadParams = parse_params(params)?;
                 let chat_id = self
@@ -8891,6 +8923,7 @@ impl EngineRpc {
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::RUN_COMMAND => {
+                self.refuse_peer_work()?;
                 let p: RunCommandParams = parse_params(params)?;
                 let chat_cwd = p
                     .chat_id
