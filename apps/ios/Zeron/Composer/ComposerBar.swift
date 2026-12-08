@@ -565,7 +565,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         modelButton.configuration = model
         modelButton.accessibilityIdentifier = "composer-model"
         modelButton.accessibilityHint = "Model, effort and access"
-        modelButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        modelButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         modelButton.addAction(UIAction { [weak self] _ in self?.onModelTap?() }, for: .touchUpInside)
 
         contextGauge.accessibilityIdentifier = "composer-context"
@@ -575,6 +575,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         var access = UIButton.Configuration.filled()
         access.cornerStyle = .capsule
         access.imagePadding = 5
+        access.titleLineBreakMode = .byClipping
         access.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 9, bottom: 0, trailing: 9)
         access.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
             var a = attrs
@@ -583,7 +584,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         accessTag.configuration = access
         accessTag.accessibilityIdentifier = "composer-access"
-        accessTag.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        accessTag.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
 
         for v in [modelButton, contextGauge, accessTag] as [UIView] {
             v.setContentHuggingPriority(.required, for: .horizontal)
