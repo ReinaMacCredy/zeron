@@ -29,13 +29,14 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | **Questions, terminal, actions and tasks** | `ask_user` | Ask you one to four questions and wait for the answers. See [When an agent asks](zeron://docs/agent-questions). |
 | | `request_secret` | Ask you for a secret in a private card. The agent gets a private file to read in its commands, never the value. See [When an agent asks](zeron://docs/agent-questions). |
 | | `terminal` | Use this chat's terminals. See [Terminal](zeron://docs/terminal). |
+| | `list_devices`, `run_on_device`, `fetch_work` | See what each of your devices has, run a command on another device in a kept copy of this chat's folder, and bring back, as a branch, the work of a chat this chat opened there. See [Delegation and subagents](zeron://docs/delegation). |
 | | `project_actions` | Manage the project's saved Actions. See [Projects and worktrees](zeron://docs/projects). |
 | | `tasks` | Write, update, and assign tasks. See [Tasks](zeron://docs/tasks). |
 | | `context_settings`, `compact` | Read the chat's context settings and set its auto-compact window, and compact its own context. See [Compaction and context](zeron://docs/compaction). |
 | | `move_thread` | Ask you to continue this chat on another of your devices, with its branch and uncommitted changes. You pick the device in a card, and the move runs when the agent's turn ends. See [Hand off a thread](zeron://docs/handoff). |
 | | `docs` | Read these Docs and the release notes to answer how Zeron works and the full reference for `show_visual`. |
 | **Delegation** | `list_projects`, `orchestrator_capabilities` | Look up your projects, the agents installed on this device, and their models: a short list per agent (the models in use plus the first eight), with a count of the rest and a search for any of them. |
-| | `create_chat`, `create_chats`, `task_status`, `cancel_task` | Start child agents in the background, read how they are doing, and stop one. See [Delegation and subagents](zeron://docs/delegation). |
+| | `create_chat`, `create_chats`, `task_status`, `cancel_task` | Start child agents in the background, on this device or another with this chat's code, read how they are doing, and stop one. See [Delegation and subagents](zeron://docs/delegation). |
 | | `plan` | Write this chat's plan of steps, mark each step done or skipped, and read the plan. See [Mission](zeron://docs/mission). |
 | | `review_changes`, `resolve_findings` | Start a code review, and report what it did about each finding. See [Code review](zeron://docs/review). |
 | | `agent_profiles` | Create, change, or remove your agent profiles when you ask. See [Agent profiles](zeron://docs/agent-profiles). |
@@ -50,7 +51,7 @@ The threads tools are described from your side in [Agents and other threads](zer
 ## Built-in limits
 
 - Agents reach Zeron with a limited key, not the app's own. They can use the tools on this page, but cannot allow plugins, sign you in or change what a chat may do.
-- `terminal`, `computer` and saving project Actions work only in a chat at **Full access**. In a chat at **Supervised** or **Auto-accept edits** the call is refused and says so.
+- `terminal`, `run_on_device`, `computer` and saving project Actions work only in a chat at **Full access**. In a chat at **Supervised** or **Auto-accept edits** the call is refused and says so.
 - If a tool you need is refused, **Agents use the full token** in [Settings > Lab](zeron://settings/experimental) gives new runs everything the app can reach, with no question to you. It is off by default. This key limits what the tools do; a determined shell command in a chat without an OS sandbox can still read the app's own key on disk.
 - Project actions only touch the project of the chat that calls them.
 - In a Codex chat, the `device` tool runs without asking for approval.

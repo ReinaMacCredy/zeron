@@ -79,7 +79,7 @@ Your **Instructions** come first. Write that the Bot should hand every job over,
 
 ## Schedules
 
-With **Schedules** on, the Bot's page has a **Schedules** card. Click **+** and fill in the **Prompt**, the **Time (HH:MM)** and the **Days**; with no day picked it runs every day. At that time Zeron opens a new chat under the Bot and sends the prompt. It runs with no window open, as long as Zeron's engine is running on this Mac.
+With **Schedules** on, the Bot's page has a **Schedules** card. Click **+** and fill in the **Prompt**, the **Time (HH:MM)** and the **Days**; with no day picked it runs every day. At that time Zeron opens a new chat under the Bot and sends the prompt. It runs with no window open, as long as Zeron's engine is running on the Bot's [home device](zeron://docs/bots).
 
 The switch on a schedule pauses it and the bin deletes it. In its chats, the Bot can also add and change its own schedules, except in a chat whose access you set below the Bot's, since a schedule runs at the Bot's access. Schedules of a draft or archived Bot do not run.
 
@@ -87,9 +87,19 @@ The switch on a schedule pauses it and the bin deletes it. In its chats, the Bot
 
 With **Memory** on, the Bot keeps notes that all of its chats share. The **Memory** card counts them; click it to read or edit a note and **Save**. The Bot reads `MEMORY.md` at the start of each chat and can write notes itself.
 
+## A Bot's home device
+
+A Bot lives on one of your computers: its home keeps the Bot's memory and schedules, and is the only device that runs the schedules. A new Bot's home is the computer you made it on. The Bot's chats can run on any of your devices; wherever one runs, it reads and writes the same memory, on the home.
+
+When the home is not this computer, the Bot's page reads **Memory and schedules are kept on** and the device's name, and the **Schedules** card says they run there. While that device cannot be reached, the two cards say so, a chat of the Bot is told its memory could not be read, and no schedule is lost: the home runs them when it is on.
+
+To move a Bot, open its **…** menu and choose **Move to device**. The list shows your computers with the Bot's home ticked; one that is **Offline**, **not accepting work**, or needs a newer Zeron (**update Zeron there**) cannot be picked. The Bot reads **Moving to** the device while its notes and schedules are copied, then a notice says where it lives now. The computer it left keeps a copy of the files, set aside in Zeron's data folder; nothing is deleted. Moving one of the Bot's chats with **Continue on another device…** takes the Bot's home along when the home was the device the chat left.
+
+A Bot made before Bots had a home lives on the computer that already holds its notes or schedules.
+
 ## Pin, archive, delete
 
-The **…** menu on a Bot's page or on its row, or a right-click on the Bot, has **Pin to top**, **Edit**, **Archive** and **Delete**. Pinning moves the Bot into the grid of tiles at the top of the panel. An archived Bot leaves the panel; find it under **Archived** in **View all Bots**, where **Unarchive** in its menu brings it back. Deleting a Bot keeps its chats; they go back to the sidebar's list.
+The **…** menu on a Bot's page or on its row, or a right-click on the Bot, has **Pin to top**, **Edit**, **Move to device** (with more than one computer in the workspace), **Archive** and **Delete**. Pinning moves the Bot into the grid of tiles at the top of the panel. An archived Bot leaves the panel; find it under **Archived** in **View all Bots**, where **Unarchive** in its menu brings it back. Deleting a Bot keeps its chats; they go back to the sidebar's list.
 
 ## On iPhone
 
