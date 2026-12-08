@@ -28,11 +28,21 @@ local function shell(joined: boolean): any
 	return app
 end
 
-test("another device's tabs take these' place without one it can't show, and nothing goes back until one changes here", function()
+test("another device's tabs take these' place without one it can't show until its chat comes, and nothing goes back until one changes here", function()
 	local app = shell(true)
 	app:set_state("fixture_tab_sync", { heard = true, synced = true, layout = { tabs = { leaf("a1"), leaf("gone"), leaf("a2") }, pinned = { "a2" } } })
 	app:frames(90)
 	expect(table.concat(keys(app), ",")).to_be("a2,a1")
+	expect(#shares(app)).to_be(0)
+
+	local now = table.clone(app:state("sessions") :: any)
+	local late = table.clone(now.chats[1])
+	late.id = "gone"
+	now.chats = table.clone(now.chats)
+	table.insert(now.chats, late)
+	app:set_state("sessions", now)
+	app:frames(90)
+	expect(table.concat(keys(app), ",")).to_be("a2,a1,gone")
 	expect(#shares(app)).to_be(0)
 
 	app:set_state("inset_split_trees", { leaf("a2") })

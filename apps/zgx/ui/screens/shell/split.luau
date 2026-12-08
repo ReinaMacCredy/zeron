@@ -1169,8 +1169,9 @@ local function same_chats(a: { string }, b: { string }): boolean
 	return true
 end
 
-function M.adopt(layout: any, known: (id: string) -> boolean, merge: boolean)
+function M.adopt(layout: any, known: (id: string) -> boolean, merge: boolean): { string }
 	local theirs: { Node } = {}
+	local missing: { string } = {}
 	local keys: { [string]: boolean } = {}
 	local taken: { [string]: boolean } = {}
 	local function free(tree: Node, key: string): boolean
@@ -1196,6 +1197,7 @@ function M.adopt(layout: any, known: (id: string) -> boolean, merge: boolean)
 		for _, id in leaves(tree) do
 			if not known(id) then
 				tree = without(tree, id)
+				table.insert(missing, id)
 			end
 		end
 		if tree then
@@ -1254,6 +1256,7 @@ function M.adopt(layout: any, known: (id: string) -> boolean, merge: boolean)
 		pinned:set(kept)
 		trees:set(head)
 	end)
+	return missing
 end
 
 function M.dragged(payload: any): string?

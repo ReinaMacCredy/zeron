@@ -41,9 +41,11 @@ local settled = false
 local applying = false
 local pending = false
 local waiting = 0
+local missing: { string } = {}
 
 local function forget()
 	agreed, heard, settled, pending = nil, nil, false, false
+	missing = {}
 	waiting += 1
 end
 
@@ -82,9 +84,27 @@ end
 
 local function adopt(layout: any, merge: boolean)
 	applying = true
-	splits.adopt(layout, known(), merge)
+	missing = splits.adopt(layout, known(), merge)
 	applying = false
 	agreed = canon(splits.layout_now())
+	if #missing > 0 then
+		sessions.now:get()
+	end
+end
+
+-- (Their tabs can come before the chats in them: take theirs again once one of those arrives.)
+local function arrived(): boolean
+	if #missing == 0 then
+		return false
+	end
+	sessions.now:get()
+	local here = known()
+	for _, id in missing do
+		if here(id) then
+			return true
+		end
+	end
+	return false
 end
 
 local ready = ui.computed(function(): boolean
@@ -106,7 +126,7 @@ ui.effect(function()
 	end
 	local theirs = if type(r.layout) == "table" then r.layout else nil
 	local said = if theirs then canon(theirs) else nil
-	if settled and said == heard then
+	if settled and said == heard and not arrived() then
 		return
 	end
 	heard = said
