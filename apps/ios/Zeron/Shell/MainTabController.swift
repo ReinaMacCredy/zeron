@@ -3,7 +3,7 @@ import UIKit
 /// Root: native tab bar (Liquid Glass comes from the system, so tab switches
 /// and minimize-on-scroll are render-server animations), with
 /// the "Ask anything" composer as the tab bar's bottom accessory.
-final class MainTabController: UITabBarController, UITabBarControllerDelegate, UIGestureRecognizerDelegate, AppRouter {
+final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, AppRouter {
     private let app: AppModel
 
     init(app: AppModel) {
@@ -16,29 +16,11 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
-        // The selected tab reads through the glass pill + label weight; the
-        // violet accent made it shout.
-        tabBar.tintColor = Palette.text
-        let hidden: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 0.1), .foregroundColor: UIColor.clear]
-        let look = UITabBarAppearance()
-        for layout in [look.stackedLayoutAppearance, look.inlineLayoutAppearance, look.compactInlineLayoutAppearance] {
-            for state in [layout.normal, layout.selected, layout.focused, layout.disabled] { state.titleTextAttributes = hidden }
-        }
-        tabBar.standardAppearance = look
-        tabBar.scrollEdgeAppearance = look
-        tabBarMinimizeBehavior = .never
+        setTabBarHidden(true, animated: false)
 
-        let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in
-            self.root(NewSessionViewController(app: self.app, prompt: nil, inTab: true) { [weak self] chatId, handoff in
-                self?.openSession(chatId, handoff: handoff)
-            })
-        }
-        let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in
-            self.root(BotConversationViewController(app: self.app))
-        }
-        let more = UITab(title: "More", image: UIImage(systemName: "square.grid.2x2"), identifier: "more") { [unowned self] _ in
-            self.root(MoreGridViewController(app: self.app))
-        }
+        let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in self.page("sessions") }
+        let bots = UITab(title: "Bots", image: UIImage(systemName: "person.2"), identifier: "bots") { [unowned self] _ in self.page("bots") }
+        let more = UITab(title: "More", image: UIImage(systemName: "square.grid.2x2"), identifier: "more") { [unowned self] _ in self.page("more") }
         tabs = Self.tasksPinned ? [home, bots, tasksTab, more] : [home, bots, more]
         updateTasksBadge()
         syncBotTab()
@@ -53,8 +35,32 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         drawerPan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(drawerPan)
 
-        bottomAccessory = accessory
-        delegate = self
+        accessoryContent.translatesAutoresizingMaskIntoConstraints = false
+        capsule.contentView.addSubview(accessoryContent)
+        bar.onSelect = { [weak self] tab in self?.pick(tab) }
+        for v in [barFade, capsule, bar] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+            bar.heightAnchor.constraint(equalToConstant: Self.barHeight),
+            capsule.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            capsule.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            capsule.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -Self.capsuleGap),
+            capsule.heightAnchor.constraint(equalToConstant: Self.capsuleHeight),
+            accessoryContent.topAnchor.constraint(equalTo: capsule.contentView.topAnchor),
+            accessoryContent.bottomAnchor.constraint(equalTo: capsule.contentView.bottomAnchor),
+            accessoryContent.leadingAnchor.constraint(equalTo: capsule.contentView.leadingAnchor),
+            accessoryContent.trailingAnchor.constraint(equalTo: capsule.contentView.trailingAnchor),
+            barFade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            barFade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            barFade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            barFade.topAnchor.constraint(equalTo: bar.topAnchor, constant: -28),
+        ])
+        syncBar()
+        applyInsets()
         accessoryContent.onNeedsYou = { [weak self] in
             guard let self else { return }
             NeedsYou.present(app: self.app, from: self, excluding: nil)
@@ -90,11 +96,48 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     override var selectedTab: UITab? {
-        didSet { accessoryContent.setSearching(selectedTab?.identifier == "more") }
+        didSet {
+            accessoryContent.setSearching(selectedTab?.identifier == "more")
+            syncBar()
+        }
     }
 
-    func tabBarController(_ tabBarController: UITabBarController, didSelectTab selectedTab: UITab, previousTab: UITab?) {
-        syncAccessory()
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        for v in [barFade, capsule, bar] as [UIView] { view.bringSubviewToFront(v) }
+        applyInsets()
+    }
+
+    private static let barHeight: CGFloat = 48
+    private static let capsuleHeight: CGFloat = 48
+    private static let capsuleGap: CGFloat = 6
+    let bar = ShellBar()
+    private let barFade = EdgeFadeOverlay()
+    private let capsule = Glass.surface()
+    private var accessoryShown = true
+
+    private func syncBar() {
+        bar.set(tabs, selected: selectedTab)
+    }
+
+    private func pick(_ tab: UITab) {
+        if selectedTab === tab {
+            (tab.viewController as? UINavigationController)?.popToRootViewController(animated: true)
+        } else {
+            selectedTab = tab
+        }
+        syncAccessory(animated: true)
+    }
+
+    private func applyInsets() {
+        guard isViewLoaded, view.window != nil else { return }
+        let chrome = view.bounds.height - (accessoryShown ? capsule.frame.minY : bar.frame.minY)
+        for tab in tabs {
+            guard let page = tab.viewController, page.viewIfLoaded?.window != nil else { continue }
+            let own = page.additionalSafeAreaInsets.bottom
+            let need = max(0, chrome - (page.view.safeAreaInsets.bottom - own))
+            if abs(own - need) > 0.5 { page.additionalSafeAreaInsets.bottom = need }
+        }
     }
 
     private let drawerPan = UIPanGestureRecognizer()
@@ -109,7 +152,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         var hit = view.hitTest(drawerPan.location(in: view), with: nil)
         while let current = hit, current !== view {
             if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell
-                || current is UITabBar || current is VisualView || current is HtmlPageView {
+                || current is ShellBar || current is VisualView || current is HtmlPageView {
                 return false
             }
             if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1,
@@ -192,6 +235,35 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
 
     private var drawerItems: [DrawerItem] = []
 
+    private var pages: [String: UINavigationController] = [:]
+    private var warmed = false
+
+    private func page(_ id: String) -> UINavigationController {
+        if let nav = pages[id] { return nav }
+        let content: UIViewController = switch id {
+        case "bots": BotConversationViewController(app: app)
+        case "more": MoreGridViewController(app: app)
+        case "tasks": TasksViewController(app: app)
+        default:
+            NewSessionViewController(app: app, prompt: nil, inTab: true) { [weak self] chatId, handoff in
+                self?.openSession(chatId, handoff: handoff)
+            }
+        }
+        let nav = root(content)
+        pages[id] = nav
+        return nav
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !warmed else { return }
+        warmed = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            for tab in self.tabs { _ = self.page(tab.identifier) }
+        }
+    }
+
     private func root(_ page: UIViewController) -> UINavigationController {
         let nav = Self.nav(page)
         page.loadViewIfNeeded()
@@ -242,19 +314,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     private static let tasksPinnedKey = "tasksPinned"
     static var tasksPinned: Bool { UserDefaults.standard.bool(forKey: tasksPinnedKey) }
 
-    private lazy var tasksTab = UITab(title: "Tasks", image: UIImage(named: "tab-tasks"), identifier: "tasks") { [unowned self] _ in
-        self.root(TasksViewController(app: self.app))
-    }
+    private lazy var tasksTab = UITab(title: "Tasks", image: UIImage(named: "tab-tasks"), identifier: "tasks") { [unowned self] _ in self.page("tasks") }
 
     func setTasksPinned(_ pinned: Bool) {
         UserDefaults.standard.set(pinned, forKey: Self.tasksPinnedKey)
         var next = tabs.filter { $0 !== tasksTab }
         if pinned { next.insert(tasksTab, at: max(next.count - 1, 0)) }
-        if UIAccessibility.isReduceMotionEnabled {
-            UIView.transition(with: tabBar, duration: 0.12, options: .transitionCrossDissolve) { self.setTabs(next, animated: false) }
-        } else {
-            setTabs(next, animated: true)
-        }
+        setTabs(next, animated: false)
         updateTasksBadge()
     }
 
@@ -264,13 +330,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         let pinned = tabs.contains { $0 === tasksTab }
         tasksTab.badgeValue = pinned ? value : nil
         tabs.first { $0.identifier == "more" }?.badgeValue = pinned ? nil : value
+        syncBar()
     }
 
     private lazy var accessoryContent: AskAnythingAccessory = AskAnythingAccessory { [weak self] in
         guard let self else { return }
         if self.accessoryContent.searching { self.showSearch() } else { self.presentNewSession() }
     }
-    private lazy var accessory = UITabAccessory(contentView: accessoryContent)
     private var liveToken: AnyObject?
     private var voiceToken: AnyObject?
     private var needsYouToken: AnyObject?
@@ -285,6 +351,7 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         botTabKey = key
         tab.title = bot?.name ?? "Bots"
         tab.image = bot.map { BotBlob.image($0, side: 26) } ?? UIImage(systemName: "person.2")
+        syncBar()
     }
 
     /// Accessory state from what's on screen: hidden over a session or a PR
@@ -306,9 +373,9 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     /// flew in from the top of the screen), content transparent so it can
     /// fade in with the gesture.
     func prepareAccessoryForReveal() {
-        guard bottomAccessory == nil else { return }
+        guard !accessoryShown else { return }
         UIView.performWithoutAnimation {
-            setBottomAccessory(accessory, animated: false)
+            setAccessoryVisible(true, animated: false)
             view.layoutIfNeeded()
             accessoryContent.alpha = 0
         }
@@ -316,9 +383,12 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
 
     /// The accessory's frame when it's on screen (toast placement).
     func accessoryFrame(in window: UIWindow) -> CGRect? {
-        guard bottomAccessory != nil, accessoryContent.window != nil, !accessoryContent.isHidden else { return nil }
-        // The content view sits inside the glass capsule; its bounds are the capsule's.
-        return accessoryContent.convert(accessoryContent.bounds, to: window)
+        guard accessoryShown, capsule.window != nil else { return nil }
+        return capsule.convert(capsule.bounds, to: window)
+    }
+
+    func barTop(in target: UIView) -> CGFloat {
+        bar.convert(bar.bounds, to: target).minY
     }
 
     func setAccessoryContentAlpha(_ alpha: CGFloat) {
@@ -351,9 +421,21 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     func setAccessoryVisible(_ visible: Bool, animated: Bool) {
-        let target = visible ? accessory : nil
-        guard bottomAccessory !== target else { return }
-        setBottomAccessory(target, animated: animated)
+        guard visible != accessoryShown else { return }
+        accessoryShown = visible
+        if visible { capsule.isHidden = false }
+        applyInsets()
+        let fade = { self.capsule.alpha = visible ? 1 : 0 }
+        let settle = { if !self.accessoryShown { self.capsule.isHidden = true } }
+        guard animated, view.window != nil else {
+            fade()
+            view.layoutIfNeeded()
+            let riding = UIView.inheritedAnimationDuration
+            if riding > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + riding, execute: settle) } else { settle() }
+            return
+        }
+        UIView.performWithoutAnimation { view.layoutIfNeeded() }
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: fade) { _ in settle() }
     }
 
     static func nav(_ root: UIViewController) -> UINavigationController {

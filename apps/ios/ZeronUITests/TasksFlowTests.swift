@@ -84,7 +84,7 @@ final class TasksFlowTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["tasks-kanban"].waitForExistence(timeout: 15))
         XCTAssertTrue(app.segmentedControls["tasks-view"].buttons["Kanban"].isSelected)
         app.segmentedControls["tasks-view"].buttons["List"].tap()
-        XCTAssertTrue(app.collectionViews["tasks-list"].isHittable)
+        XCTAssertTrue(app.collectionViews["tasks-list"].cells.firstMatch.isHittable)
     }
 
 }

@@ -141,7 +141,7 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
         for (tab, row, capsule) in [("Home", "drawer-nav-sessions", "new-session"), ("More", "drawer-nav-more", "accessory-search")] {
-            app.tabBars.buttons[tab].tap()
+            app.otherElements["shell-bar"].buttons[tab].tap()
             sleep(1)
             app.buttons["drawer-button"].firstMatch.tap()
             app.buttons["drawer-search"].tap()
@@ -223,20 +223,20 @@ final class SessionFlowTests: XCTestCase {
         let app = launch()
         let hero = app.staticTexts["What are we building?"]
         XCTAssertTrue(hero.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.tabBars.buttons["Search"].exists, "search lives in the drawer")
-        app.tabBars.buttons["More"].tap()
+        XCTAssertFalse(app.otherElements["shell-bar"].buttons["Search"].exists, "search lives in the drawer")
+        app.otherElements["shell-bar"].buttons["More"].tap()
         XCTAssertTrue(app.buttons["more-tile-tasks"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["accessory-search"].exists, "the capsule searches on More")
         snapshot(app, "more")
-        let tasksTab = app.tabBars.buttons["Tasks"]
+        let tasksTab = app.otherElements["shell-bar"].buttons["Tasks"]
         let wasPinned = tasksTab.exists
         app.buttons["more-tile-tasks"].press(forDuration: 0.8)
         XCTAssertTrue(wasPinned ? tasksTab.waitForNonExistence(timeout: 5) : tasksTab.waitForExistence(timeout: 5), "holding the tile toggles the Tasks tab")
-        XCTAssertEqual(app.tabBars.buttons.count, wasPinned ? 3 : 4)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'tab-'")).count, wasPinned ? 3 : 4)
         snapshot(app, "tasks-pin-toggled")
         app.buttons["more-tile-tasks"].press(forDuration: 0.8)
         XCTAssertTrue(wasPinned ? tasksTab.waitForExistence(timeout: 5) : tasksTab.waitForNonExistence(timeout: 5))
-        app.tabBars.buttons.element(boundBy: 1).tap()
+        app.buttons["tab-bots"].tap()
         let pill = app.buttons["bot-name-pill"]
         XCTAssertTrue(pill.waitForExistence(timeout: 5), "the Bot tab shows its name pill")
         pill.tap()
@@ -247,14 +247,14 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5), "Bot details opens on top of the chat")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(pill.waitForExistence(timeout: 5))
-        app.tabBars.buttons["More"].tap()
+        app.otherElements["shell-bar"].buttons["More"].tap()
         XCTAssertTrue(app.buttons["more-settings"].waitForExistence(timeout: 5))
         app.buttons["more-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         snapshot(app, "settings")
         app.buttons["settings-close"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForNonExistence(timeout: 5))
-        app.tabBars.buttons["Home"].tap()
+        app.otherElements["shell-bar"].buttons["Home"].tap()
         XCTAssertTrue(hero.waitForExistence(timeout: 5))
     }
 

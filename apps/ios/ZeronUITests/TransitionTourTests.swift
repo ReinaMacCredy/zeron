@@ -22,7 +22,7 @@ final class TransitionTourTests: XCTestCase {
         app.buttons["drawer-nav-sessions"].tap()
         sleep(2)
         // Tabs.
-        app.tabBars.buttons["More"].tap()
+        app.otherElements["shell-bar"].buttons["More"].tap()
         sleep(1)
         // Scroll to minimize the tab bar, then back.
         let list = app.scrollViews["more-grid"]
@@ -30,7 +30,7 @@ final class TransitionTourTests: XCTestCase {
         sleep(1)
         list.swipeDown(velocity: .slow)
         sleep(1)
-        app.tabBars.buttons["Home"].tap()
+        app.otherElements["shell-bar"].buttons["Home"].tap()
         sleep(1)
         app.buttons["new-session"].coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
         sleep(2)

@@ -49,8 +49,8 @@ final class LiveStackTests: XCTestCase {
             guard let step = ["Skip for now", "Continue", "Not now", "I'll do this later"].map({ app.buttons[$0] }).first(where: { $0.waitForExistence(timeout: 2) }) else { break }
             step.tap()
         }
-        XCTAssertTrue(app.tabBars.buttons["More"].waitForExistence(timeout: 15))
-        app.tabBars.buttons["More"].tap()
+        XCTAssertTrue(app.otherElements["shell-bar"].buttons["More"].waitForExistence(timeout: 15))
+        app.otherElements["shell-bar"].buttons["More"].tap()
         app.buttons["more-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         app.cells["settings-appearance"].tap()

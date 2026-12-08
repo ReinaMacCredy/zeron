@@ -377,12 +377,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        guard inTab, let bar = tabBarController?.tabBar, bar.window != nil, !bar.isHidden else {
+        guard inTab, let shell = tabBarController as? MainTabController, view.window != nil else {
             composerRest?.constant = -composerRestGap
             return
         }
-        let barTop = view.convert(bar.bounds, from: bar).minY
-        composerRest?.constant = barTop - composerRestGap - (view.bounds.height - view.safeAreaInsets.bottom)
+        composerRest?.constant = shell.barTop(in: view) - composerRestGap - (view.bounds.height - view.safeAreaInsets.bottom)
     }
 
     override func viewDidLayoutSubviews() {
