@@ -10,12 +10,8 @@ local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
 end
 
 local function panel_width(app: any): number
-	for line in app:tree("#shell"):gmatch("[^\n]+") do
-		if line:find(" #shell-files", 1, true) then
-			return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+")) or 0
-		end
-	end
-	return 0
+	local line = app:tree("#shell-files"):match("[^\n]+") or ""
+	return tonumber(line:match(" %-?%d+,%-?%d+ (%d+)x%d+")) or 0
 end
 
 local function open(): any
