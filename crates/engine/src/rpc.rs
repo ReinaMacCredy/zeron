@@ -1263,8 +1263,6 @@ enum MutateParams {
     ChangeSidebarPin {
         change: zeron_proto::SidebarPinChange,
     },
-    #[serde(rename_all = "camelCase")]
-    SetDesktopTabs { layout: serde_json::Value },
     /// Full-config replace on the chat row (zeron `SetChatConfig`): the
     /// composer's mid-session model / reasoning / options changes, LWW-synced
     /// so they survive restarts and reach every device. `note` marks the
@@ -3783,9 +3781,6 @@ impl EngineRpc {
                 .map(drop),
             MutateParams::ChangeSidebarPin { change } => {
                 self.workspace.change_sidebar_pin(&change).map_err(failed)
-            }
-            MutateParams::SetDesktopTabs { layout } => {
-                self.workspace.set_desktop_tabs(layout).map_err(failed)
             }
             MutateParams::SetChatConfig {
                 chat_id,
@@ -6989,9 +6984,6 @@ impl EngineRpc {
             }
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
                 self.workspace.watch_sidebar_preferences(),
-            ))),
-            methods::WATCH_DESKTOP_TABS => Ok(RpcReply::Stream(watch_stream(
-                self.workspace.watch_desktop_tabs(),
             ))),
             methods::WATCH_DEVICES if wants_changes(&params) => Ok(RpcReply::Stream(
                 keyed_changes_stream(self.workspace.watch_devices(), "id"),
@@ -10536,44 +10528,6 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: zeron_proto::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
-    }
-
-    #[tokio::test]
-    async fn desktop_tabs_set_by_one_app_are_watched_and_a_bad_layout_is_refused() {
-        let temp = tempfile::tempdir().unwrap();
-        let core = crate::EngineCore::assemble_with_profile(
-            crate::EngineProfile::local(temp.path()).unwrap(),
-            std::sync::Arc::new(HarnessRegistry::new()),
-            HarnessId::Codex,
-            None,
-        )
-        .unwrap();
-        let rpc = core.rpc_service();
-        let RpcReply::Stream(mut watch) = rpc
-            .handle(methods::WATCH_DESKTOP_TABS, serde_json::json!({}))
-            .await
-            .unwrap()
-        else {
-            panic!("expected a desktop tabs watch")
-        };
-        assert_eq!(watch.next().await.unwrap()["layout"], serde_json::Value::Null);
-        let layout = serde_json::json!({
-            "tabs": [{"kind":"leaf","id":"a","key":"a"}, {"kind":"row","key":"b","children":[{"kind":"leaf","id":"b"},{"kind":"leaf","id":"c"}]}],
-            "pinned": ["a"],
-        });
-        rpc.handle(methods::MUTATE, serde_json::json!({"op":"setDesktopTabs","layout":layout}))
-            .await
-            .unwrap();
-        assert_eq!(watch.next().await.unwrap()["layout"], layout);
-        assert!(rpc
-            .handle(methods::MUTATE, serde_json::json!({"op":"setDesktopTabs","layout":[]}))
-            .await
-            .is_err());
-        let many = vec![serde_json::json!({"kind":"leaf","id":"x".repeat(200)}); 100];
-        assert!(rpc
-            .handle(methods::MUTATE, serde_json::json!({"op":"setDesktopTabs","layout":{"tabs":many}}))
-            .await
-            .is_err());
     }
 
     #[test]

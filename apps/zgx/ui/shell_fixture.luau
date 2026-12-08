@@ -366,23 +366,6 @@ stub.place = function(p: any)
 	model.places = p
 	publish()
 end
-local tab_sync = require("@app/screens/shell/tab_sync")
-local stub_tab_sync = tab_sync :: any
-stub_tab_sync.share = function(layout: any): any
-	local keys: { string } = {}
-	for _, t in layout.tabs do
-		table.insert(keys, t.key)
-	end
-	note(`share:{table.concat(keys, "+")}`)
-	return answered(nil)
-end
-local remote_tabs = ui.state("fixture_tab_sync", nil :: any)
-ui.effect(function()
-	local r = remote_tabs:get()
-	if r then
-		tab_sync.remote:set(r)
-	end
-end)
 stub.warm = function(id: string)
 	note(`warm:{id}`)
 end
