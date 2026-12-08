@@ -320,7 +320,7 @@ private fun StagedThumbnails(model: ComposerModel) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
                     androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
                 }
-                RemoveBadge(if (tile.video) "Remove video" else "Remove image", Modifier.align(Alignment.TopEnd)) { model.staging.remove(tile) }
+                RemoveBadge(if (tile.video) "Remove video" else "Remove image", Modifier.align(Alignment.TopEnd)) { model.drop(tile) }
             }
         }
     }

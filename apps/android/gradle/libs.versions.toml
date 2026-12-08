@@ -12,6 +12,7 @@ jna = "5.19.1"
 browser = "1.10.0"
 coreSplashscreen = "1.2.0"
 camerax = "1.7.0"
+media3 = "1.11.1"
 # Google WebRTC M150 (same milestone as the iOS stasel/WebRTC 150 pin), audio only.
 webrtc = "150.7871.01"
 junit = "4.13.2"
@@ -29,6 +30,7 @@ androidx-camera-core = { group = "androidx.camera", name = "camera-core", versio
 androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
 androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
 androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
+androidx-media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 compose-ui = { group = "androidx.compose.ui", name = "ui" }
 compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }

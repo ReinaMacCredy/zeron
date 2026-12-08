@@ -144,11 +144,16 @@ fun rememberAttachments(model: ComposerModel): Attachments {
             scope.launch {
                 for ((uri, tile) in tiles) {
                     if (tile !in model.staging) continue
-                    tile.poster = Staging.poster(context, uri, tile.video)
-                    val item = Staging.stageMedia(context, uri, tile.poster) { toast(context, Staging.VIDEO_TOO_BIG) }
-                    if (!model.staging.remove(tile) || item == null) continue
-                    model.images.add(item)
-                    if (fromGrid) GridPicks.ids[uri] = item.id
+                    val job = launch {
+                        tile.poster = Staging.poster(context, uri, tile.video)
+                        val item = Staging.stageMedia(context, uri, tile.poster) { toast(context, Staging.VIDEO_TOO_BIG) }
+                        if (!model.staging.remove(tile) || item == null) return@launch
+                        model.images.add(item)
+                        if (fromGrid) GridPicks.ids[uri] = item.id
+                    }
+                    tile.job = job
+                    job.join()
+                    model.staging.remove(tile)
                 }
             }
         }
