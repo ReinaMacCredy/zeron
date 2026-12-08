@@ -2520,6 +2520,7 @@ async fn run_session(session: Session) {
                     );
                 }
 
+                Some(Incoming::ResponseBarrier { .. }) => {}
                 Some(Incoming::Eof) | None => break 'main,
             },
 
@@ -2987,6 +2988,7 @@ async fn compact_session(session: CompactSession) {
                         &request_slots,
                     );
                 }
+                Some(Incoming::ResponseBarrier { .. }) => {}
 
                 Some(Incoming::Eof) | None => {
                     if !compacted {

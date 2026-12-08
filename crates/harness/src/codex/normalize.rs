@@ -1270,7 +1270,10 @@ mod tests {
                 path: "/b.rs".into(),
                 old_text: Some("keep\nold\ntail\nx\n".into()),
                 new_text: "keep\nnew\nmore\ntail\ny\n".into(),
-                line_offset: Some(3),
+                start_line: Some(4),
+                truncated: false,
+                total_additions: None,
+                total_deletions: None,
             })
         );
         let add = map_item(

@@ -658,7 +658,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::FORGET_PROJECT
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
-            | methods::ADD_AGENT_API_KEY
             | methods::DELETE_ACCOUNT
             | methods::REVIEW_TEMPLATE
             | methods::NEW_PLUGIN

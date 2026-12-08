@@ -1720,7 +1720,10 @@ fn demo_blob(params: &serde_json::Value) -> serde_json::Value {
             path: "crates/ui/src/markdown/veil.rs".into(),
             old_text: Some("fn veil(alpha: f32) -> f32 {\n    alpha\n}\n".into()),
             new_text: "fn veil(alpha: f32) -> f32 {\n    alpha.clamp(0.0, 1.0) * VEIL_DIM\n}\n\nconst VEIL_DIM: f32 = 0.6;\n".into(),
-            line_offset: Some(40),
+            start_line: Some(41),
+            truncated: false,
+            total_additions: None,
+            total_deletions: None,
         })
         .unwrap_or_default(),
         None => (1..=60).map(|i| format!("line {i} of the full output\n")).collect(),

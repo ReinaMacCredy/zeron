@@ -1258,7 +1258,7 @@ fn a_stats_only_change_offers_its_full_diff_and_shows_it_once_fetched() {
     let d = w.pass().display(0).unwrap();
     assert!(d.text.contains("Show full diff"), "{}", d.text);
     assert!(d.links.iter().any(|l| l.url.starts_with("zeron-blob://fetch?ref=c") && l.url.ends_with("t1.diff")), "{:?}", d.links);
-    let diff = zeron_proto::ToolDiff { path: "a.rs".into(), old_text: Some("old line\n".into()), new_text: "new line\n".into(), line_offset: None };
+    let diff = zeron_proto::ToolDiff { path: "a.rs".into(), old_text: Some("old line\n".into()), new_text: "new line\n".into(), start_line: None, truncated: false, total_additions: None, total_deletions: None };
     w.builder.blobs.insert("c/t1.diff".into(), (rows::Blob::Ready(serde_json::to_string(&diff).unwrap().into()), 1));
     let d = w.pass().display(0).unwrap();
     assert!(d.text.contains("new line") && !d.text.contains("Show full diff"), "{}", d.text);
@@ -2373,4 +2373,73 @@ fn mention_titles_match_whole_words_and_take_their_quotes() {
     assert_eq!(named("Short one and Shared title here"), None, "under 12 characters, or two children's title, names nothing");
     assert_eq!(m.card_target(&run("Port the parser.")).as_deref(), Some("zeron-chat:a"));
     assert_eq!(m.card_target(&run("Port the parser, then more")), None);
+}
+
+#[test]
+fn truncated_tool_diff_shows_truncation_notice() {
+    use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    let tool = MessagePart::Tool {
+        id: "t-trunc".into(),
+        call: zeron_proto::ToolCall::EditFile {
+            path: "/repo/src/big.rs".into(),
+            old_string: None,
+            new_string: None,
+        },
+        is_error: false,
+        resolved: true,
+        output: None,
+        diff: Some(zeron_proto::ToolDiff {
+            path: "/repo/src/big.rs".into(),
+            old_text: Some("let a = 1;\n".into()),
+            new_text: "let a = 2;\n".into(),
+            start_line: Some(10),
+            truncated: true,
+            total_additions: Some(5),
+            total_deletions: Some(3),
+        }),
+        output_ref: None,
+        output_bytes: None,
+        diff_ref: None,
+        diff_stats: None,
+        subagent_ref: None,
+        subagent_status: None,
+        subagent_tail: None,
+        html_render: None,
+        delegate_route: None,
+        preview_paths: Vec::new(),
+        exit_code: None,
+        output_truncated: false,
+        output_lines: None,
+        review: None,
+        chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
+    };
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![Arc::new(SessionMessageEntry {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            parts: vec![tool],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+        })],
+        ..Default::default()
+    };
+    let key = rows::row_key("a#g0");
+    w.builder.expanded.insert(key);
+    w.builder.detail_open.insert(rows::row_key("a#g0/t-trunc"), true);
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    assert!(
+        d.text.contains("Diff truncated"),
+        "expected mobile diff truncation notice in rendered text, got: {}",
+        d.text
+    );
 }

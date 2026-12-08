@@ -73,7 +73,7 @@ use crate::{
     shutdown_child,
 };
 use child::Child;
-use normalize::{map_update, parse_commands, preferred_allow_option};
+use normalize::{map_update_with_kinds, parse_commands, preferred_allow_option};
 use subagent::SubagentTracker;
 use subagent_devin::DevinTracker;
 
@@ -524,6 +524,75 @@ fn hermes_spec() -> AcpAgentSpec {
 fn antigravity_archive() -> Option<crate::archive_install::ArchivePin> {
     let (url, entry, sha512) = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/darwin-arm/cli_mac_arm64.tar.gz",
+            "antigravity",
+            "5cb17fd5932e686d715b87eb4a5b901d8d23a3350aad73210f4e1ec8efdce9058a0d2401084598eecfea6bd074b0efac2c5ae874a56ea3552d4af96091197e28",
+        )
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/darwin-x64/cli_mac_x64.tar.gz",
+            "antigravity",
+            "144b130be74edece35dea9d2fc08acfcd23094303b1eacb975e33af3abd95a2faafdc4069db358ff5a5a9d9226e8aaec62dc0d37e8b5887f956872563fddb3b4",
+        )
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "musl"
+    )) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/linux-x64-musl/cli_linux_x64_musl.tar.gz",
+            "antigravity",
+            "d9e82be2b396e938571f02a44bc246b6ba0ac78a1ed82ee92ff9df103a9b0952f85bf3a7b21cfa98596d7ca79810c6508e92c3ff526464e25d2df92175965ecd",
+        )
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/linux-x64/cli_linux_x64.tar.gz",
+            "antigravity",
+            "00366289579d1e30e65a8b98ffff59ede938f3c2faf0b216701e2c78f0e9b71406026a93fced86aec98746e52f4c509cf7f5a2a96831d0441de1f34da1e20fe4",
+        )
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "musl"
+    )) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/linux-arm-musl/cli_linux_arm64_musl.tar.gz",
+            "antigravity",
+            "c67ba1b47c889d766116e95446e8d063ea57570d2dc3c10c157116ba3e306fefb939ae09c68efe62f93fd55cd50f61b23306607ceaa7326e43d2e61717679124",
+        )
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/linux-arm/cli_linux_arm64.tar.gz",
+            "antigravity",
+            "5349ccec3d7bafc36cbdd06237a190717c24df57288cbcc26636fec4b9d2f366ff7337cc1c64c50e028ad251de2a48e1b83baaa0682fba7921e5e3149936186c",
+        )
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/windows-x64/cli_windows_x64.exe",
+            "antigravity.exe",
+            "44165c2727647fdbb726cfc9198e34b96cde4d0c710f5300c5561cb357525432c864b07938cc4e08808fd91ebf98da1d4f223364de44c819b90481f4b8210ff9",
+        )
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        (
+            "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.24-5270640559783936/windows-arm/cli_windows_arm64.exe",
+            "antigravity.exe",
+            "2e688c387408e52818d8a9f73042f985ec564491aad7842096a59d746d1c8ee3928a5c3ba051bdc10b1abb43a3f9121d52609cf481b3f924ab69320a23fff816",
+        )
+    } else {
+        return None;
+    };
+    Some(crate::archive_install::ArchivePin {
+        name: "antigravity-acp",
+        version: "1.5.24",
+        url,
+        entry,
+        sha512,
+    })
+}
+
+fn antigravity_legacy_1_5_15_archive() -> Option<crate::archive_install::ArchivePin> {
+    let (url, entry, sha512) = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        (
             "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.15-5514532022517760/darwin-arm/cli_mac_arm64.tar.gz",
             "antigravity",
             "b03a841eb3a29be918a66960b775f68ed4f3bcc02f33962131bbbc26c46ea983ceac6c832ad46efd11d73d9a2cb97df4ab24d4bc92ee47d3d5ece7b8d8b61235",
@@ -849,6 +918,7 @@ fn antigravity_manifest_target() -> Option<&'static str> {
 fn trusted_antigravity_installs() -> Vec<(semver::Version, PathBuf)> {
     let pins: Vec<_> = [
         antigravity_archive(),
+        antigravity_legacy_1_5_15_archive(),
         antigravity_legacy_1_5_0_archive(),
         antigravity_previous_archive(),
         antigravity_legacy_archive(),
@@ -1284,6 +1354,7 @@ pub(crate) fn antigravity_skill_dirs_in(home: Option<&Path>) -> Vec<PathBuf> {
         .map_or_else(antigravity_paths::home, Ok)
         .map(|home| {
             vec![
+                home.join("skills"),
                 home.join("config").join("skills"),
                 home.join("antigravity-cli").join("skills"),
             ]
@@ -1356,11 +1427,28 @@ fn signs_in_to(env: &[(String, std::ffi::OsString)], live: Option<&Path>) -> Opt
     env.iter()
         .rev()
         .find(|(key, _)| key == "GEMINI_HOME")
-        .map(|(_, home)| PathBuf::from(home))
+        .filter(|(_, home)| !home.is_empty())
+        .and_then(|(_, home)| {
+            antigravity_paths::resolve_override(Some(home.as_os_str()))
+                .ok()
+                .or_else(|| Some(PathBuf::from(home)))
+        })
         .or_else(|| live.map(Path::to_path_buf))
 }
 
+fn resolve_antigravity_home(
+    run_env: &std::collections::BTreeMap<String, String>,
+) -> Result<PathBuf, HarnessError> {
+    let override_home = run_env
+        .get("GEMINI_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::ffi::OsStr::new);
+    antigravity_paths::resolve_override(override_home)
+}
+
 pub const ANTIGRAVITY_SSH_FILE_STORAGE_VALUE: &str = "127.0.0.1 0 127.0.0.1 0";
+
+pub const ANTIGRAVITY_FORCE_FILE_TOKEN_STORAGE_ENV: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
 pub fn antigravity_oauth_token_file(home: &Path) -> PathBuf {
     home.join("antigravity-acp").join("antigravity-oauth-token")
@@ -1377,32 +1465,136 @@ fn json_has_nonempty_str(value: &Value, pointer: &str) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
-pub fn antigravity_reads_token_file(home: &Path) -> bool {
-    let has_unified = std::fs::read(antigravity_oauth_token_file(home))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|doc| json_has_nonempty_str(&doc, "/token/refresh_token"));
-    if has_unified {
+fn json_has_valid_access_token(value: &Value, pointer: &str) -> bool {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty() && s != "expired")
+}
+
+pub fn parse_antigravity_expiry(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Some(dt.with_timezone(&chrono::Utc));
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f") {
+        return Some(naive.and_utc());
+    }
+    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S") {
+        return Some(naive.and_utc());
+    }
+    None
+}
+
+fn json_expiry_is_elapsed(value: &Value, pointer: &str) -> bool {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .and_then(parse_antigravity_expiry)
+        .is_some_and(|expiry| expiry <= chrono::Utc::now())
+}
+
+fn antigravity_unified_token_doc_usable(doc: &Value) -> bool {
+    if json_has_nonempty_str(doc, "/token/refresh_token") {
         return true;
     }
+    json_has_valid_access_token(doc, "/token/access_token")
+        && !json_expiry_is_elapsed(doc, "/token/expiry")
+}
+
+fn antigravity_legacy_token_doc_usable(token: &Value) -> bool {
+    if json_has_nonempty_str(token, "/refresh_token") {
+        return true;
+    }
+    (json_has_valid_access_token(token, "/token")
+        || json_has_valid_access_token(token, "/access_token"))
+        && !json_expiry_is_elapsed(token, "/expiry")
+}
+
+fn canonical_lock_key(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut missing = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if let Ok(mut canon) = std::fs::canonicalize(parent) {
+            for part in missing.into_iter().rev() {
+                canon.push(part);
+            }
+            return canon;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+pub fn with_antigravity_token_lock<R>(
+    home: &Path,
+    f: impl FnOnce() -> R,
+) -> std::io::Result<R> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let dir = home.join("antigravity-acp");
+    std::fs::create_dir_all(&dir)?;
+
+    let canonical = canonical_lock_key(&dir);
+    let mem_lock = {
+        let mut map = LOCKS
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            map.entry(canonical)
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    };
+    let _mem_guard = mem_lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    let lock_path = dir.join(".token.lock");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&lock_path)?;
+    file.lock()?;
+    let _file_guard = file;
+
+    Ok(f())
+}
+
+pub fn antigravity_reads_unified_token_file(home: &Path) -> bool {
+    std::fs::read(antigravity_oauth_token_file(home))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|doc| antigravity_unified_token_doc_usable(&doc))
+}
+
+pub fn antigravity_reads_legacy_token_file(home: &Path) -> bool {
     std::fs::read(antigravity_token_file(home))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|token| json_has_nonempty_str(&token, "/refresh_token"))
+        .is_some_and(|token| antigravity_legacy_token_doc_usable(&token))
 }
 
-pub fn ensure_antigravity_oauth_token(home: &Path) {
-    let dest = antigravity_oauth_token_file(home);
-    let already_populated = std::fs::read(&dest)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|doc| {
-            json_has_nonempty_str(&doc, "/token/refresh_token")
-                || json_has_nonempty_str(&doc, "/token/access_token")
-        });
-    if already_populated {
+pub fn antigravity_reads_token_file(home: &Path) -> bool {
+    antigravity_reads_unified_token_file(home) || antigravity_reads_legacy_token_file(home)
+}
+
+fn ensure_antigravity_oauth_token_locked(home: &Path) {
+    if antigravity_reads_unified_token_file(home) {
         return;
     }
+    let dest = antigravity_oauth_token_file(home);
     let Ok(bytes) = std::fs::read(antigravity_token_file(home)) else {
         return;
     };
@@ -1439,6 +1631,10 @@ pub fn ensure_antigravity_oauth_token(home: &Path) {
     }
 }
 
+pub fn ensure_antigravity_oauth_token(home: &Path) -> std::io::Result<()> {
+    with_antigravity_token_lock(home, || ensure_antigravity_oauth_token_locked(home))
+}
+
 fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut opts = std::fs::OpenOptions::new();
@@ -1460,10 +1656,7 @@ pub fn antigravity_saved_auth_method(home: &Path) -> Option<String> {
         .map(|method| method.canonical)
 }
 
-async fn antigravity_has_active_background_task(
-    run_env: &std::collections::BTreeMap<String, String>,
-    session_id: &str,
-) -> bool {
+async fn antigravity_has_active_background_task(home: Option<&Path>, session_id: &str) -> bool {
     if session_id.is_empty()
         || session_id.contains('/')
         || session_id.contains('\\')
@@ -1471,11 +1664,6 @@ async fn antigravity_has_active_background_task(
     {
         return false;
     }
-    let home = run_env
-        .get("GEMINI_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| antigravity_home().ok());
     let Some(home) = home else {
         return false;
     };
@@ -2170,6 +2358,7 @@ impl AntigravityPasteLogin {
 struct ChildGuards {
     _scratch: Option<ScratchDir>,
     thoughts_proxy: Option<ccpa_thoughts::ThoughtsProxy>,
+    unified_antigravity_cli: bool,
 }
 
 type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
@@ -2311,11 +2500,11 @@ impl AcpHarness {
         gemini_home: &Path,
     ) -> Result<AntigravityPasteLogin, HarnessError> {
         let (exe, _) = self.resolve_program(false).await?;
+        let effective_home =
+            antigravity_paths::resolve_override(Some(gemini_home.as_os_str()))
+                .unwrap_or_else(|_| gemini_home.to_path_buf());
         let mut cmd = Command::new(&exe);
-        cmd.args(["acp", "--login", "--disable-telemetry"])
-            .arg("--gemini-dir")
-            .arg(gemini_home)
-            .args(["--app-data-dir", "antigravity-acp"]);
+        cmd.args(["acp", "--login", "--disable-telemetry"]);
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
         self.configure_adapter_environment(&mut cmd, &exe);
@@ -2323,9 +2512,8 @@ impl AcpHarness {
         if let Some(home) = crate::executable::home_dir() {
             cmd.current_dir(home);
         }
-        cmd.env("GEMINI_HOME", gemini_home)
-            .env("SSH_CONNECTION", ANTIGRAVITY_SSH_FILE_STORAGE_VALUE)
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+        self.configure_antigravity_cli(&mut cmd, &exe, &effective_home, None, true)
+            .await?;
         if let Ok(browser) = noop_browser() {
             cmd.env("BROWSER", browser);
         }
@@ -2443,6 +2631,7 @@ impl AcpHarness {
             "SSH_CONNECTION".into(),
             ANTIGRAVITY_SSH_FILE_STORAGE_VALUE.into(),
         );
+        env.insert(ANTIGRAVITY_FORCE_FILE_TOKEN_STORAGE_ENV.into(), "1".into());
         env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into());
         env.insert("ZERON_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
 
@@ -2502,7 +2691,7 @@ impl AcpHarness {
     }
 
     pub async fn sign_out(&self) -> Result<(), HarnessError> {
-        let home = std::env::var("HOME").ok();
+        let home = crate::executable::home_dir().map(|p| p.to_string_lossy().into_owned());
         let (_guards, mut child, _stderr, sign_in_prompted) = self
             .spawn_agent(home.as_deref(), false, None, &Default::default(), false, None)
             .await?;
@@ -2528,6 +2717,7 @@ impl AcpHarness {
             )
             .await
         };
+        let flow = unless_sign_in_prompted(flow, &sign_in_prompted, &self.spec.display_name);
         let result = tokio::time::timeout(SIGN_OUT_TIMEOUT, flow).await;
         client.close_stdin_for_teardown();
         child.shutdown(self.kill_grace).await;
@@ -2616,7 +2806,10 @@ impl AcpHarness {
         let gemini_home = (self.spec.id == HarnessId::Antigravity)
             .then(|| self.gemini_home())
             .transpose()?;
-        let configured_method = signs_in_to(&env, gemini_home.as_deref())
+        let effective_gemini_home = (self.spec.id == HarnessId::Antigravity)
+            .then(|| signs_in_to(&env, gemini_home.as_deref()))
+            .flatten();
+        let configured_method = effective_gemini_home
             .as_ref()
             .map(|home| {
                 configured_auth_method_in(&home.join("antigravity-acp").join("settings.json"))
@@ -2630,18 +2823,26 @@ impl AcpHarness {
         crate::compose_child_path(&mut cmd, &exe);
         self.configure_adapter_environment(&mut cmd, &exe);
         self.launch.apply(&mut cmd, None);
-        if let Some(home) = std::env::var_os("HOME") {
+        let user_home = crate::executable::home_dir();
+        if let Some(home) = &user_home {
             cmd.current_dir(home);
         }
-        if let Some(home) = gemini_home {
-            cmd.env("GEMINI_HOME", home);
+        if let Some(home) = &effective_gemini_home {
+            self.configure_antigravity_cli(&mut cmd, &exe, home, None, false)
+                .await?;
         }
         self.registry_environment(&mut cmd);
         if let Some(browser) = browser {
             cmd.env("BROWSER", browser);
         }
         for (key, value) in env {
-            cmd.env(key, value);
+            if key == "GEMINI_HOME"
+                && let Some(home) = &effective_gemini_home
+            {
+                cmd.env(key, home);
+            } else {
+                cmd.env(key, value);
+            }
         }
         let scratch = self.adapter_scratch()?;
         if let Some(dir) = &scratch {
@@ -2652,9 +2853,9 @@ impl AcpHarness {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
-            let home = std::env::var_os("HOME");
-            let cwd = home.as_deref().map(std::path::Path::new);
-            crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
+            crate::executable::spawn_error(e, user_home.as_deref(), || {
+                crate::executable::binary_hint(&exe)
+            })
         })?;
         if !exits_on_stdin_eof(self.spec.id) {
             crate::process::ignores_stdin_eof(&mut child);
@@ -3150,6 +3351,16 @@ impl AcpHarness {
         }
     }
 
+    fn antigravity_run_home(
+        &self,
+        run_env: &std::collections::BTreeMap<String, String>,
+    ) -> Result<PathBuf, HarnessError> {
+        match run_env.get("GEMINI_HOME").filter(|v| !v.is_empty()) {
+            Some(_) => resolve_antigravity_home(run_env),
+            None => self.gemini_home(),
+        }
+    }
+
     /// Test seam: tail subagent transcripts from this sessions root instead
     /// of the agent's real one (`~/.grok/sessions`).
     #[doc(hidden)]
@@ -3343,12 +3554,61 @@ impl AcpHarness {
 
     pub async fn cli_command(&self, args: &[&str]) -> Result<Command, HarnessError> {
         let (exe, mut launch_args) = self.resolve_program(false).await?;
-        let prefix = launch_args.len().saturating_sub(self.spec.args.len());
-        launch_args.truncate(prefix);
+        let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
+        let server_args = self.antigravity_launch_args(&exe, &spec_args);
+        if launch_args.ends_with(&server_args) {
+            launch_args.truncate(launch_args.len() - server_args.len());
+        } else {
+            let prefix = launch_args.len().saturating_sub(self.spec.args.len());
+            launch_args.truncate(prefix);
+        }
         let mut cmd = Command::new(&exe);
         cmd.args(launch_args).args(args);
         crate::compose_child_path(&mut cmd, &exe);
         Ok(cmd)
+    }
+
+    async fn configure_antigravity_cli(
+        &self,
+        cmd: &mut Command,
+        exe: &Path,
+        effective_home: &Path,
+        access: Option<AccessMode>,
+        force_file_storage: bool,
+    ) -> Result<(), HarnessError> {
+        if is_unified_antigravity_cli(exe) {
+            let home_for_lock = effective_home.to_path_buf();
+            let reads_token_file = tokio::task::spawn_blocking(move || {
+                with_antigravity_token_lock(&home_for_lock, || {
+                    ensure_antigravity_oauth_token_locked(&home_for_lock);
+                    antigravity_reads_unified_token_file(&home_for_lock)
+                })
+            })
+            .await
+            .map_err(|err| {
+                HarnessError::Protocol(format!("antigravity token preparation failed: {err}"))
+            })??;
+            cmd.arg("--gemini-dir")
+                .arg(effective_home)
+                .args(["--app-data-dir", "antigravity-acp"]);
+            if access == Some(AccessMode::FullAccess) {
+                cmd.arg("--dangerously-skip-permissions");
+            }
+            cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+            if force_file_storage || reads_token_file {
+                cmd.env("SSH_CONNECTION", ANTIGRAVITY_SSH_FILE_STORAGE_VALUE)
+                    .env(ANTIGRAVITY_FORCE_FILE_TOKEN_STORAGE_ENV, "1");
+            } else if std::env::var("SSH_CONNECTION").as_deref()
+                == Ok(ANTIGRAVITY_SSH_FILE_STORAGE_VALUE)
+            {
+                cmd.env_remove("SSH_CONNECTION")
+                    .env_remove(ANTIGRAVITY_FORCE_FILE_TOKEN_STORAGE_ENV);
+            }
+        } else if force_file_storage || antigravity_reads_legacy_token_file(effective_home) {
+            cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");
+        }
+        cmd.env("GEMINI_HOME", effective_home);
+        Ok(())
     }
 
     fn configure_adapter_environment(&self, cmd: &mut Command, executable: &Path) {
@@ -3400,31 +3660,12 @@ impl AcpHarness {
             cmd.current_dir(cwd);
         }
         self.registry_environment(&mut cmd);
+        let mut effective_antigravity_home = None;
         if self.spec.id == HarnessId::Antigravity {
-            let effective_home = run_env
-                .get("GEMINI_HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .map(Ok)
-                .unwrap_or_else(|| self.gemini_home())?;
-            if is_unified_antigravity_cli(&exe) {
-                ensure_antigravity_oauth_token(&effective_home);
-                cmd.arg("--gemini-dir")
-                    .arg(&effective_home)
-                    .args(["--app-data-dir", "antigravity-acp"]);
-                if access == Some(AccessMode::FullAccess) {
-                    cmd.arg("--dangerously-skip-permissions");
-                }
-                cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
-                if antigravity_reads_token_file(&effective_home)
-                    || antigravity_oauth_token_file(&effective_home).is_file()
-                {
-                    cmd.env("SSH_CONNECTION", ANTIGRAVITY_SSH_FILE_STORAGE_VALUE);
-                }
-            } else if antigravity_reads_token_file(&effective_home) {
-                cmd.env("AGY_ACP_FORCE_FILE_STORAGE", "1");
-            }
-            cmd.env("GEMINI_HOME", &effective_home);
+            let effective_home = self.antigravity_run_home(run_env)?;
+            self.configure_antigravity_cli(&mut cmd, &exe, &effective_home, access, false)
+                .await?;
+            effective_antigravity_home = Some(effective_home);
             match noop_browser() {
                 Ok(browser) => {
                     cmd.env("BROWSER", browser);
@@ -3453,6 +3694,9 @@ impl AcpHarness {
             None
         };
         crate::apply_run_env(&mut cmd, run_env);
+        if let Some(home) = &effective_antigravity_home {
+            cmd.env("GEMINI_HOME", home);
+        }
         if let Some(proxy) = &thoughts_proxy {
             cmd.env(ccpa_thoughts::CCPA_BASE_URL_ENV, proxy.base_url());
             cmd.env(ccpa_thoughts::CLOUD_CODE_URL_ENV, proxy.base_url());
@@ -3490,6 +3734,8 @@ impl AcpHarness {
         let guards = ChildGuards {
             _scratch: scratch,
             thoughts_proxy,
+            unified_antigravity_cli: self.spec.id == HarnessId::Antigravity
+                && is_unified_antigravity_cli(&exe),
         };
         Ok((guards, child, stderr_tail, sign_in_prompted))
     }
@@ -3498,12 +3744,13 @@ impl AcpHarness {
         &self,
         cwd: Option<&std::path::Path>,
     ) -> Result<Vec<SlashCommand>, HarnessError> {
+        let env = crate::catalog_env::get(self.id());
         let (_guards, mut child, _stderr, sign_in_prompted) = self
             .spawn_agent(
                 cwd.and_then(|p| p.to_str()),
                 false,
                 None,
-                &Default::default(),
+                &env,
                 false,
                 None,
             )
@@ -4009,6 +4256,9 @@ impl Harness for AcpHarness {
             && live.cwd == next.cwd
             && live.access == next.access
             && live.plan == next.plan
+            && live.system_instructions == next.system_instructions
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
             && self.access_for(live) == self.access_for(next)
             && live.computer_control == next.computer_control
     }
@@ -4019,6 +4269,10 @@ impl Harness for AcpHarness {
     /// mode and the computer grant are fixed when the session starts.
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
+            && live.plan == next.plan
+            && live.system_instructions == next.system_instructions
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
             && self.access_for(next).is_some()
             && self.access_for(live) == self.access_for(next)
             && live.computer_control == next.computer_control
@@ -4128,7 +4382,6 @@ impl Harness for AcpHarness {
         let extra = if self.id() == HarnessId::Antigravity {
             let root = self.gemini_home()?.join("antigravity-acp");
             vec![
-                root.join("settings.json"),
                 root.join("oauth_creds.json"),
                 root.join("google_accounts.json"),
                 root.join("credentials.json"),
@@ -4167,7 +4420,13 @@ impl Harness for AcpHarness {
                             .refresh(&exe, self.model_discovery_timeout)
                             .await
                     } else {
-                        self.discover_models().await
+                        self.discover_models().await.map_err(|error| {
+                            if is_auth_required(&error) {
+                                HarnessError::NotSignedIn(signed_out(self.display_name(), &error))
+                            } else {
+                                error
+                            }
+                        })
                     }
                 },
             )
@@ -4197,12 +4456,25 @@ impl Harness for AcpHarness {
         if self.id() == HarnessId::Fx {
             return crate::skills::discover(self.id(), cwd, &self.launch).await.map(Some);
         }
-        let (mut skills, commands) = tokio::try_join!(
+        let (skills, commands) = tokio::join!(
             crate::skills::discover(self.id(), cwd, &self.launch),
             self.workspace_commands
                 .get(cwd, self.discover_commands(Some(cwd))),
-        )?;
-        crate::skills::attach_advertised_commands(self.id(), &mut skills, &commands);
+        );
+        let mut skills = skills?;
+        match commands {
+            Ok(commands) => {
+                crate::skills::attach_advertised_commands(self.id(), &mut skills, &commands);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: "zeron_harness::acp",
+                    harness = ?self.id(),
+                    %error,
+                    "command discovery failed during skill scan; returning local skills only"
+                );
+            }
+        }
         Ok(Some(skills))
     }
 
@@ -4406,15 +4678,11 @@ impl AcpHarness {
             _ => None,
         };
         let eligibility_home = if self.spec.id == HarnessId::Antigravity {
-            request
-                .env
-                .get("GEMINI_HOME")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| antigravity_paths::home().ok())
+            self.antigravity_run_home(&request.env).ok()
         } else {
             None
         };
+        let concurrent_prompt_steer = guards.unified_antigravity_cli;
         tokio::spawn(run_session(Session {
             child,
             guards,
@@ -4431,6 +4699,8 @@ impl AcpHarness {
             effort_values: self.spec.effort_values,
             prompt_complete_extension: self.spec.prompt_complete_extension,
             preempt_steers: self.spec.steering_mode == SteeringMode::StepBoundary,
+            concurrent_prompt_steer,
+            antigravity_home: eligibility_home.clone(),
             devin_selection,
             devin_catalog,
             resend_unstarted: self.spec.drops_unstarted_cancelled_prompt,
@@ -4480,6 +4750,8 @@ struct Session {
     agent_name: String,
     prompt_complete_extension: bool,
     preempt_steers: bool,
+    concurrent_prompt_steer: bool,
+    antigravity_home: Option<PathBuf>,
     devin_selection: Option<devin_models::Selection>,
     devin_catalog: Option<DevinCatalog>,
     resend_unstarted: bool,
@@ -4558,6 +4830,45 @@ fn run_initialize_params(harness: HarnessId, access: AccessMode) -> Value {
     let mut params = initialize_params(harness);
     if harness == HarnessId::Grok && access == AccessMode::AutoReview {
         params["_meta"] = json!({ "clientType": "extension" });
+    }
+    params
+}
+
+fn antigravity_supports_system_prompt_append(init: &Value, harness: HarnessId) -> bool {
+    harness == HarnessId::Antigravity
+        && init
+            .pointer("/agentCapabilities/_meta/antigravity/systemPrompt/append")
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+fn with_antigravity_system_prompt(
+    init: &Value,
+    harness: HarnessId,
+    system_instructions: Option<&str>,
+    mut params: Value,
+) -> Value {
+    if !antigravity_supports_system_prompt_append(init, harness) {
+        return params;
+    }
+    let Some(append) = system_instructions.map(str::trim).filter(|s| !s.is_empty()) else {
+        return params;
+    };
+    let meta = params
+        .as_object_mut()
+        .and_then(|obj| {
+            obj.entry("_meta")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+        });
+    if let Some(meta) = meta {
+        let agy = meta
+            .entry("antigravity")
+            .or_insert_with(|| json!({}))
+            .as_object_mut();
+        if let Some(agy) = agy {
+            agy.insert("systemPrompt".into(), json!({ "append": append }));
+        }
     }
     params
 }
@@ -4825,6 +5136,7 @@ fn config_option_category<'a>(session_response: &'a Value, config_id: &str) -> O
 /// so it's testable; the returned value is the request's flattened `value`
 /// payload (select: `{"value": id}`, boolean: `{"type":"boolean","value": b}`).
 fn config_option_sets(
+    harness: HarnessId,
     session_response: &Value,
     model: Option<&str>,
     efforts: &[&'static str],
@@ -4873,7 +5185,7 @@ fn config_option_sets(
                 .filter(|c| available.contains(c))
                 .map(|c| Value::String(c.to_owned()))
                 .or_else(|| {
-                    mode_preferences(access)
+                    mode_preferences(harness, access)
                         .iter()
                         .find(|v| available.contains(v))
                         .map(|v| Value::String((*v).to_owned()))
@@ -4917,21 +5229,24 @@ fn config_option_sets(
 
 enum SubagentObserver {
     Devin(DevinTracker),
-    Grok(SubagentTracker),
+    Grok {
+        tracker: SubagentTracker,
+        tool_kinds: std::collections::HashMap<String, String>,
+    },
 }
 
 impl SubagentObserver {
     fn observe(&mut self, update: &Value) {
         match self {
             SubagentObserver::Devin(_) => {}
-            SubagentObserver::Grok(tracker) => tracker.observe(update),
+            SubagentObserver::Grok { tracker, .. } => tracker.observe(update),
         }
     }
 
     fn finish_open(&mut self, status: DoneStatus) -> Vec<AgentEvent> {
         match self {
             SubagentObserver::Devin(tracker) => tracker.finish_open(status),
-            SubagentObserver::Grok(_) => Vec::new(),
+            SubagentObserver::Grok { .. } => Vec::new(),
         }
     }
 }
@@ -4949,9 +5264,12 @@ fn session_update_events(
     match method {
         "session/update" => match subagents {
             SubagentObserver::Devin(tracker) => tracker.map(update),
-            _ => {
-                subagents.observe(update);
-                map_update(update)
+            SubagentObserver::Grok {
+                tracker,
+                tool_kinds,
+            } => {
+                tracker.observe(update);
+                map_update_with_kinds(update, tool_kinds)
             }
         },
         "_x.ai/session_notification" => {
@@ -4962,8 +5280,7 @@ fn session_update_events(
     }
 }
 
-fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> {
-    let resp = res.as_ref().ok()?;
+fn usage_from_value(resp: &Value) -> Option<AgentEvent> {
     let usage = resp.get("usage").or_else(|| resp.get("_meta"))?;
     let count = |keys: &[&str]| {
         keys.iter()
@@ -4976,6 +5293,10 @@ fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> 
         input_tokens: input.unwrap_or(0),
         output_tokens: output.unwrap_or(0),
     })
+}
+
+fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> {
+    usage_from_value(res.as_ref().ok()?)
 }
 
 fn stop_outcome(
@@ -5002,12 +5323,20 @@ fn stop_outcome(
     }
 }
 
+fn is_cancelled_prompt_error(err: &HarnessError) -> bool {
+    let HarnessError::Protocol(msg) = err else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("cancel") || lower.contains("-32800")
+}
+
 fn prompt_turn(
     client: RpcClient,
     session_id: String,
     prompt: &PromptInput,
     prompt_id: Option<String>,
-) -> BoxFuture<'static, Result<Value, HarnessError>> {
+) -> (i64, BoxFuture<'static, Result<Value, HarnessError>>) {
     let mut params = json!({
         "sessionId": session_id,
         "prompt": prompt.blocks(),
@@ -5015,13 +5344,24 @@ fn prompt_turn(
     if let Some(id) = prompt_id {
         params["_meta"] = json!({ "promptId": id, "requestId": id });
     }
-    client.request_now("session/prompt", params)
+    client.request_now_with_barrier("session/prompt", params)
 }
 
 /// The agent mode values each permission mode prefers, most specific first
 /// (claude-agent-acp, codex-acp, Devin, generic spellings).
-fn mode_preferences(mode: zeron_proto::AccessMode) -> &'static [&'static str] {
+fn mode_preferences(
+    harness: HarnessId,
+    mode: zeron_proto::AccessMode,
+) -> &'static [&'static str] {
     match mode {
+        zeron_proto::AccessMode::AutoAcceptEdits if harness == HarnessId::Antigravity => {
+            &["accept-edits", "auto_edit"]
+        }
+        zeron_proto::AccessMode::AutoAcceptEdits | zeron_proto::AccessMode::AutoReview
+            if harness == HarnessId::Grok =>
+        {
+            &["default"]
+        }
         zeron_proto::AccessMode::Supervised => &["default", "ask", "askPermissions", "read-only"],
         zeron_proto::AccessMode::AutoAcceptEdits | zeron_proto::AccessMode::AutoReview => {
             &["acceptEdits", "accept_edits", "auto_edit", "auto", "agent"]
@@ -5046,6 +5386,8 @@ struct PromptInput {
     text: String,
     images: Vec<Value>,
     instructions_attached: bool,
+    prepared: bool,
+    turn_gen: Option<u64>,
 }
 
 impl PromptInput {
@@ -5067,7 +5409,39 @@ impl PromptInput {
             text,
             images,
             instructions_attached,
+            prepared: true,
+            turn_gen: None,
         }
+    }
+
+    async fn raw(
+        text: String,
+        attachments: &[String],
+        inline_images: bool,
+        turn_gen: Option<u64>,
+    ) -> Self {
+        let mut input = Self::new(text, attachments, inline_images, false).await;
+        input.prepared = false;
+        input.turn_gen = turn_gen;
+        input
+    }
+
+    fn prepare(
+        &mut self,
+        prompt_instructions: &mut crate::PromptInstructions,
+        prompt_transform: fn(Option<ReasoningLevel>, &str) -> String,
+        reasoning: Option<ReasoningLevel>,
+    ) {
+        if self.prepared {
+            return;
+        }
+        let (delivered, attached) = prompt_instructions.prepare(
+            &self.text,
+            crate::starts_with_slash_command(&self.text),
+        );
+        self.text = prompt_transform(reasoning, &delivered);
+        self.instructions_attached = attached;
+        self.prepared = true;
     }
 
     fn blocks(&self) -> Vec<Value> {
@@ -5076,19 +5450,48 @@ impl PromptInput {
             .collect()
     }
 
-    fn join(prompts: impl IntoIterator<Item = PromptInput>) -> Self {
+    fn join_prepared(
+        prompts: impl IntoIterator<Item = PromptInput>,
+        prompt_instructions: &mut crate::PromptInstructions,
+        prompt_transform: fn(Option<ReasoningLevel>, &str) -> String,
+        reasoning: Option<ReasoningLevel>,
+    ) -> Self {
+        let mut items: Vec<PromptInput> = prompts.into_iter().collect();
+        let any_prepared_attached = items
+            .iter()
+            .any(|p| p.prepared && p.instructions_attached);
+        let mut attached_here = false;
+        for item in &mut items {
+            if item.prepared {
+                continue;
+            }
+            if any_prepared_attached || attached_here {
+                item.text = prompt_transform(reasoning, &item.text);
+                item.prepared = true;
+            } else {
+                item.prepare(prompt_instructions, prompt_transform, reasoning);
+                attached_here |= item.instructions_attached;
+            }
+        }
         let mut texts = Vec::new();
         let mut images = Vec::new();
         let mut instructions_attached = false;
-        for prompt in prompts {
+        let mut turn_gen: Option<u64> = None;
+        for prompt in items {
             texts.push(prompt.text);
             images.extend(prompt.images);
             instructions_attached |= prompt.instructions_attached;
+            turn_gen = match (turn_gen, prompt.turn_gen) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
         }
         Self {
             text: texts.join("\n\n"),
             images,
             instructions_attached,
+            prepared: true,
+            turn_gen,
         }
     }
 }
@@ -5513,13 +5916,18 @@ async fn open_session(
     turn_control: &TurnControl,
     event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
 ) -> Result<(String, Value, Option<String>), HarnessError> {
-    let params = with_permission_meta(
+    let params = with_antigravity_system_prompt(
+        init,
         harness,
-        access,
-        json!({
-            "cwd": request.cwd,
-            "mcpServers": mcp_servers,
-        }),
+        request.system_instructions.as_deref(),
+        with_permission_meta(
+            harness,
+            access,
+            json!({
+                "cwd": request.cwd,
+                "mcpServers": mcp_servers,
+            }),
+        ),
     );
     let mut fallback: Option<(String, HarnessError)> = None;
     if let Some(resume) = &request.resume {
@@ -5992,19 +6400,143 @@ fn prompt_like_request(
     Box::pin(async move { client.request(method, params).await })
 }
 
+#[derive(Default)]
+struct ClosedTools {
+    set: std::collections::HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl ClosedTools {
+    const CAP: usize = 256;
+
+    fn contains(&self, id: &str) -> bool {
+        self.set.contains(id)
+    }
+
+    fn insert(&mut self, id: String) {
+        if self.set.insert(id.clone()) {
+            self.order.push_back(id);
+            while self.order.len() > Self::CAP {
+                if let Some(old) = self.order.pop_front() {
+                    self.set.remove(&old);
+                }
+            }
+        }
+    }
+}
+
+struct SupersededPrompt {
+    instructions_attached: bool,
+    had_progress: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingSteerCutover {
+    predecessor_rpc_id: i64,
+    predecessor_settled: bool,
+}
+
+fn keep_after_stop(item_gen: Option<u64>, target_gen: Option<u64>) -> bool {
+    matches!((item_gen, target_gen), (Some(g), Some(t)) if g > t)
+}
+
+fn note_stopped_gen(stopped_through_gen: &mut Option<u64>, generation: u64) {
+    *stopped_through_gen = Some(stopped_through_gen.map_or(generation, |prev| prev.max(generation)));
+}
+
+fn is_stopped_steer(item_gen: Option<u64>, stopped_through_gen: Option<u64>) -> bool {
+    matches!((item_gen, stopped_through_gen), (Some(g), Some(cutoff)) if g <= cutoff)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_queues_after_stop(
+    target: Option<u64>,
+    turn_control: &crate::TurnControl,
+    queued_steers: &mut VecDeque<PromptInput>,
+    steer_backlog: &mut VecDeque<PromptInput>,
+    steering_call: &mut Option<(PromptInput, BoxFuture<'static, Result<Value, HarnessError>>)>,
+    deferred: &mut VecDeque<crate::SteerMessage>,
+    deferred_check_deadline: &mut Option<tokio::time::Instant>,
+    released: &mut Option<crate::SteerMessage>,
+) -> bool {
+    let mut dropped_any = false;
+    let before_queued = queued_steers.len();
+    queued_steers.retain(|p| keep_after_stop(p.turn_gen, target));
+    dropped_any |= queued_steers.len() != before_queued;
+    let before_backlog = steer_backlog.len();
+    steer_backlog.retain(|p| keep_after_stop(p.turn_gen, target));
+    dropped_any |= steer_backlog.len() != before_backlog;
+    if let Some((text, _)) = steering_call.take() {
+        if keep_after_stop(text.turn_gen, target) {
+            queued_steers.push_back(text);
+        } else {
+            dropped_any = true;
+        }
+    }
+    let mut kept_deferred = VecDeque::new();
+    while let Some(d) = deferred.pop_front() {
+        if keep_after_stop(
+            turn_control.peek_steer_gen(d.message_id.as_deref()),
+            target,
+        ) {
+            kept_deferred.push_back(d);
+        } else {
+            let _ = turn_control.take_steer_gen(d.message_id.as_deref());
+            dropped_any = true;
+        }
+    }
+    *deferred = kept_deferred;
+    if deferred.is_empty() {
+        *deferred_check_deadline = None;
+    }
+    if let Some(r) = released.take() {
+        if keep_after_stop(
+            turn_control.peek_steer_gen(r.message_id.as_deref()),
+            target,
+        ) {
+            *released = Some(r);
+        } else {
+            let _ = turn_control.take_steer_gen(r.message_id.as_deref());
+            dropped_any = true;
+        }
+    }
+    dropped_any
+}
+
+fn update_opens_tool(method: &str, params: &Value) -> bool {
+    if method != "session/update" {
+        return false;
+    }
+    params
+        .get("update")
+        .and_then(|u| u.get("sessionUpdate"))
+        .and_then(Value::as_str)
+        == Some("tool_call")
+}
+
 /// Track tools to avoid prompting into an unowned self-continued turn, and
 /// whether text or reasoning has streamed since the last tool event.
 fn track_open_tools(
     ev: &AgentEvent,
+    opens_tool: bool,
     open_tools: &mut std::collections::HashSet<String>,
+    closed_tools: &mut ClosedTools,
     streaming: &mut bool,
 ) {
     match ev {
-        AgentEvent::ToolCall { id, .. } => {
+        AgentEvent::ToolCall { id, .. }
+            if opens_tool
+                && !id.is_empty()
+                && id != zeron_proto::LIVE_PLAN_TOOL_ID
+                && !closed_tools.contains(id) =>
+        {
             open_tools.insert(id.clone());
             *streaming = false;
         }
-        AgentEvent::ToolResult { id, .. } => {
+        AgentEvent::ToolResult { id, .. }
+            if !id.is_empty() && id != zeron_proto::LIVE_PLAN_TOOL_ID =>
+        {
+            closed_tools.insert(id.clone());
             open_tools.remove(id);
             *streaming = false;
         }
@@ -6142,6 +6674,7 @@ async fn select_session_config(
     let efforts = (rules.effort_values)(request.reasoning, request.model.as_deref());
     let mut options_snapshot = session_response;
     let mut sets = config_option_sets(
+        rules.harness,
         &options_snapshot,
         requested_model.as_deref(),
         &efforts,
@@ -6227,6 +6760,7 @@ async fn select_session_config(
             break;
         }
         sets = config_option_sets(
+            rules.harness,
             &options_snapshot,
             requested_model.as_deref(),
             &efforts,
@@ -6258,6 +6792,8 @@ async fn run_session(session: Session) {
         agent_name,
         prompt_complete_extension,
         preempt_steers,
+        concurrent_prompt_steer,
+        antigravity_home,
         devin_selection,
         devin_catalog,
         resend_unstarted,
@@ -6286,6 +6822,9 @@ async fn run_session(session: Session) {
         turn: turn_control,
         ..
     } = controls;
+    if concurrent_prompt_steer {
+        turn_control.enable_generation_scoped_stop();
+    }
     let request_input = std::sync::Arc::new(request_input);
     let rules = ConfigRules {
         harness,
@@ -6312,6 +6851,7 @@ async fn run_session(session: Session) {
         );
         let inline_images =
             init["agentCapabilities"]["promptCapabilities"]["image"].as_bool() == Some(true);
+        let native_system_prompt = antigravity_supports_system_prompt_append(&init, harness);
 
         let mut authenticated = false;
         let (session_id, session_response, recovered_prompt) = loop {
@@ -6365,10 +6905,11 @@ async fn run_session(session: Session) {
             devin_selection.clone(),
         )
         .await?;
-        Ok::<(String, bool, bool, Vec<SlashCommand>, Value, Option<String>), HarnessError>((
+        Ok::<(String, bool, bool, bool, Vec<SlashCommand>, Value, Option<String>), HarnessError>((
             session_id,
             steer_ext,
             inline_images,
+            native_system_prompt,
             init_commands,
             session_options,
             recovered_prompt,
@@ -6429,6 +6970,7 @@ async fn run_session(session: Session) {
         session_id,
         steer_ext,
         inline_images,
+        native_system_prompt,
         init_commands,
         mut session_options,
         recovered_prompt,
@@ -6508,11 +7050,14 @@ async fn run_session(session: Session) {
     let mut subagents = if harness == HarnessId::Devin {
         SubagentObserver::Devin(DevinTracker::default())
     } else {
-        SubagentObserver::Grok(SubagentTracker::new(
-            session_id.clone(),
-            event_tx.clone(),
-            sessions_root,
-        ))
+        SubagentObserver::Grok {
+            tracker: SubagentTracker::new(
+                session_id.clone(),
+                event_tx.clone(),
+                sessions_root,
+            ),
+            tool_kinds: std::collections::HashMap::new(),
+        }
     };
 
     let mut prompt_seq: u64 = 1;
@@ -6534,7 +7079,9 @@ async fn run_session(session: Session) {
         .map(ccpa_thoughts::ThoughtsProxy::subscribe_activity);
     let mut prompt_instructions = crate::PromptInstructions::new(
         harness,
-        request.system_instructions.as_deref(),
+        (!native_system_prompt)
+            .then_some(request.system_instructions.as_deref())
+            .flatten(),
         request.resume.as_deref(),
         recovered_prompt.is_some(),
     );
@@ -6554,14 +7101,22 @@ async fn run_session(session: Session) {
         initial_instructions_attached,
     )
     .await;
-    let mut turn: Option<BoxFuture<'static, Result<Value, HarnessError>>> = Some({
-        prompt_turn(
-            client.clone(),
-            session_id.clone(),
-            &current_prompt,
-            current_prompt_id.clone(),
-        )
-    });
+    let (initial_rpc_id, initial_turn) = prompt_turn(
+        client.clone(),
+        session_id.clone(),
+        &current_prompt,
+        current_prompt_id.clone(),
+    );
+    let mut current_rpc_id: Option<i64> = Some(initial_rpc_id);
+    let mut current_rpc_barrier: Option<(i64, Result<Value, String>)> = None;
+    let mut turn: Option<BoxFuture<'static, Result<Value, HarnessError>>> = Some(initial_turn);
+    let mut turn_gen: u64 = 1;
+    turn_control.set_turn_gen(turn_gen);
+    let mut completed_turn_gen: u64 = 0;
+    let mut stopped_through_gen: Option<u64> = None;
+    let mut superseded_prompts: std::collections::HashMap<i64, SupersededPrompt> =
+        std::collections::HashMap::new();
+    let mut pending_steer_cutover: Option<PendingSteerCutover> = None;
     let allow_computer_calls =
         request.computer_control && records_computer_permission_shape(harness);
     // Steers waiting for the turn boundary (agents without the extension, or
@@ -6605,16 +7160,23 @@ async fn run_session(session: Session) {
     // unowned turn, give it CANCEL_FLUSH to die and drain, then prompt.
     // This makes the interactive path starve-free; the settle layers below
     // remain for the notification race a client cannot see coming.
+    let mut carried_over_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut current_prompt_tools: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
+    let mut closed_tools = ClosedTools::default();
     const BUSY_RECENT: Duration = Duration::from_secs(3);
     const CANCEL_FLUSH: Duration = Duration::from_secs(2);
     let mut cancel_flush_deadline: Option<tokio::time::Instant> = None;
     const OWN_TAIL: Duration = Duration::from_millis(500);
     let mut prompt_settled_at: Option<tokio::time::Instant> = None;
     let mut deferred: VecDeque<crate::SteerMessage> = VecDeque::new();
+    let mut deferred_check_deadline: Option<tokio::time::Instant> = None;
     let mut released: Option<crate::SteerMessage> = None;
     macro_rules! quiet {
         () => {
             turn.is_none()
+                && superseded_prompts.is_empty()
+                && pending_steer_cutover.is_none()
                 && cancel_flush_deadline.is_none()
                 && queued_steers.is_empty()
                 && steering_call.is_none()
@@ -6623,6 +7185,131 @@ async fn run_session(session: Session) {
                 && !(last_update_at.elapsed() < BUSY_RECENT
                     && prompt_settled_at.is_none_or(|settled| last_update_at > settled + OWN_TAIL))
         };
+    }
+    macro_rules! dispatch_concurrent_steer {
+        ($main:lifetime, $next_prompt:expr) => {{
+            let mut next_prompt: PromptInput = $next_prompt;
+            if interrupt.is_cancelled() {
+                interrupt_sent = true;
+                interrupted = true;
+                client.notify("session/cancel", Some(cancel_params(harness, &session_id)));
+                questions.cancel_all(&client);
+                if let Some(pid) = crate::process::signal_target(&child) {
+                    escalation_target = Some(pid);
+                    escalation_deadline = Some(tokio::time::Instant::now() + interrupt_grace);
+                }
+                continue $main;
+            }
+            if turn_control.take_pending_stop_for(turn_gen) {
+                note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                let target = Some(turn_gen);
+                superseded_prompts.clear();
+                pending_steer_cutover = None;
+                filter_queues_after_stop(
+                    target,
+                    &turn_control,
+                    &mut queued_steers,
+                    &mut steer_backlog,
+                    &mut steering_call,
+                    &mut deferred,
+                    &mut deferred_check_deadline,
+                    &mut released,
+                );
+                // Preserve a steer that was already stamped for a later generation
+                // (sent after Stop) so it runs immediately once Stop settles.
+                if keep_after_stop(next_prompt.turn_gen, target) {
+                    queued_steers.push_front(next_prompt);
+                }
+                preempt_pending = false;
+                preempt_deadline = None;
+                stopping = true;
+                stop_deadline = Some(tokio::time::Instant::now() + stop_timeout);
+                client.notify("session/cancel", Some(cancel_params(harness, &session_id)));
+                questions.cancel_all(&client);
+                continue $main;
+            }
+            if let Some(_prev_turn) = turn.take() {
+                carried_over_tools.extend(open_tools.iter().cloned());
+                current_prompt_tools.clear();
+                let prev_attached = std::mem::take(&mut current_prompt.instructions_attached);
+                let prev_had_progress = progress_seq == prompt_seq;
+                if let Some(prev_rpc_id) = current_rpc_id.take() {
+                    if let Some((barrier_id, outcome)) = current_rpc_barrier.take()
+                        && barrier_id == prev_rpc_id
+                    {
+                        // Predecessor's ResponseBarrier was already consumed before this steer
+                        // won select! Reconcile predecessor ack/usage now and initialize the
+                        // cutover as already settled so replacement progress emits Steered.
+                        let cancelled_before_progress = outcome
+                            .as_ref()
+                            .ok()
+                            .and_then(|r| r.get("stopReason"))
+                            .and_then(Value::as_str)
+                            == Some("cancelled")
+                            && !prev_had_progress;
+                        if outcome.is_ok() && !cancelled_before_progress && prev_attached {
+                            prompt_instructions.acknowledge_sent(true);
+                        }
+                        if let Ok(ref resp) = outcome
+                            && let Some(usage) = usage_from_value(resp)
+                            && !send(&event_tx, usage).await
+                        {
+                            break $main;
+                        }
+                        pending_steer_cutover = Some(PendingSteerCutover {
+                            predecessor_rpc_id: prev_rpc_id,
+                            predecessor_settled: true,
+                        });
+                    } else {
+                        superseded_prompts.insert(
+                            prev_rpc_id,
+                            SupersededPrompt {
+                                instructions_attached: prev_attached,
+                                had_progress: prev_had_progress,
+                            },
+                        );
+                        pending_steer_cutover = Some(PendingSteerCutover {
+                            predecessor_rpc_id: prev_rpc_id,
+                            predecessor_settled: false,
+                        });
+                    }
+                } else {
+                    let (prev, next) = rotate(&mut assistant_message_id);
+                    if !send(
+                        &event_tx,
+                        AgentEvent::Steered {
+                            assistant_message_id: Some(prev),
+                            next_assistant_message_id: Some(next),
+                        },
+                    )
+                    .await
+                    {
+                        break $main;
+                    }
+                }
+            }
+            preempt_pending = preempt_steers && !queued_steers.is_empty();
+            done_current = false;
+            last_update_at = tokio::time::Instant::now();
+            prompt_seq += 1;
+            current_prompt_id = prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+            prompt_stall_deadline = if open_tools.is_empty() && questions.is_empty() {
+                prompt_stall.map(|d| tokio::time::Instant::now() + d)
+            } else {
+                None
+            };
+            next_prompt.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
+            current_prompt = next_prompt;
+            let (rpc_id, next_turn) = prompt_turn(
+                client.clone(),
+                session_id.clone(),
+                &current_prompt,
+                current_prompt_id.clone(),
+            );
+            current_rpc_id = Some(rpc_id);
+            current_rpc_barrier = None;
+            turn = Some(next_turn);
+        }};
     }
 
     let mut child_exit = None;
@@ -6652,16 +7339,46 @@ async fn run_session(session: Session) {
 
             res = async { turn.as_mut().expect("guarded by if").await }, if turn.is_some() => {
                 turn = None;
+                current_rpc_id = None;
+                current_rpc_barrier = None;
                 stop_deadline = None;
                 preempt_deadline = None;
                 if res.is_err() && client.is_closed() {
                     break 'main;
                 }
-                if res.is_ok() && std::mem::take(&mut current_prompt.instructions_attached) {
+                // Reconcile any Stop targeting the settling generation BEFORE emitting Done,
+                // confirming cutovers, or advancing turn_gen so a normal response winning select
+                // cannot promote pre-Stop queued steers into the next generation.
+                if !interrupted && !stopping && turn_control.take_pending_stop_for(turn_gen) {
+                    stopping = true;
+                    note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                    superseded_prompts.clear();
+                    pending_steer_cutover = None;
+                    filter_queues_after_stop(
+                        Some(turn_gen),
+                        &turn_control,
+                        &mut queued_steers,
+                        &mut steer_backlog,
+                        &mut steering_call,
+                        &mut deferred,
+                        &mut deferred_check_deadline,
+                        &mut released,
+                    );
+                }
+                let cancelled_before_progress = res
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.get("stopReason"))
+                    .and_then(Value::as_str)
+                    == Some("cancelled")
+                    && progress_seq != prompt_seq;
+                if res.is_ok()
+                    && !cancelled_before_progress
+                    && std::mem::take(&mut current_prompt.instructions_attached)
+                {
                     prompt_instructions.acknowledge_sent(true);
                 }
                 prompt_settled_at = Some(tokio::time::Instant::now());
-                open_tools.clear();
                 streaming = false;
                 starve_deadline = None;
                 prompt_stall_deadline = None;
@@ -6700,20 +7417,70 @@ async fn run_session(session: Session) {
                         {
                             break 'main;
                         }
-                    } else {
+                    } else if !is_stopped_steer(text.turn_gen, stopped_through_gen) {
                         queued_steers.push_back(text);
                     }
                     while let Some(next_text) = steer_backlog.pop_front() {
-                        queued_steers.push_back(next_text);
+                        if !is_stopped_steer(next_text.turn_gen, stopped_through_gen) {
+                            queued_steers.push_back(next_text);
+                        }
                     }
                 }
+                let replacement_rejected = match &res {
+                    Err(err) => !is_cancelled_prompt_error(err),
+                    Ok(resp) => resp.get("stopReason").and_then(Value::as_str) == Some("error"),
+                };
+                let had_unconfirmed_cutover = pending_steer_cutover.is_some();
                 let mut consumer_gone = false;
                 while let Ok(inc) = incoming.try_recv() {
                     match inc {
                         Incoming::Notification { method, params } => {
+                            if params
+                                .get("sessionId")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| id != session_id)
+                            {
+                                continue;
+                            }
+                            let opens_tool = update_opens_tool(&method, &params);
+                            let predecessor_still_active =
+                                pending_steer_cutover.is_some_and(|c| !c.predecessor_settled);
                             let events =
                                 session_update_events(&method, &params, &session_id, &mut subagents);
                             for ev in events {
+                                let attributable = match &ev {
+                                    AgentEvent::ToolCall { id, .. } => {
+                                        if id == zeron_proto::LIVE_PLAN_TOOL_ID {
+                                            true
+                                        } else if opens_tool {
+                                            let is_new = !carried_over_tools.contains(id)
+                                                && !closed_tools.contains(id);
+                                            if is_new && !predecessor_still_active && !id.is_empty()
+                                            {
+                                                current_prompt_tools.insert(id.clone());
+                                            }
+                                            is_new
+                                        } else {
+                                            current_prompt_tools.contains(id)
+                                        }
+                                    }
+                                    AgentEvent::ToolResult { id, .. } => {
+                                        id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                            || current_prompt_tools.contains(id)
+                                    }
+                                    _ => true,
+                                };
+                                track_open_tools(
+                                    &ev,
+                                    opens_tool,
+                                    &mut open_tools,
+                                    &mut closed_tools,
+                                    &mut streaming,
+                                );
+                                if let AgentEvent::ToolResult { id, .. } = &ev {
+                                    carried_over_tools.remove(id);
+                                    current_prompt_tools.remove(id);
+                                }
                                 if (preempt_sent
                                     || stopping
                                     || interrupted
@@ -6722,6 +7489,30 @@ async fn run_session(session: Session) {
                                 {
                                     continue;
                                 }
+                                if attributable
+                                    && !stopping
+                                    && !interrupted
+                                    && !replacement_rejected
+                                    && pending_steer_cutover
+                                        .as_ref()
+                                        .is_some_and(|c| c.predecessor_settled)
+                                    && is_turn_progress_event(&ev)
+                                {
+                                    pending_steer_cutover = None;
+                                    let (prev, next) = rotate(&mut assistant_message_id);
+                                    if !send(
+                                        &event_tx,
+                                        AgentEvent::Steered {
+                                            assistant_message_id: Some(prev),
+                                            next_assistant_message_id: Some(next),
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        consumer_gone = true;
+                                        break;
+                                    }
+                                }
                                 if !send(&event_tx, ev).await {
                                     consumer_gone = true;
                                     break;
@@ -6729,21 +7520,98 @@ async fn run_session(session: Session) {
                             }
                         }
                         Incoming::Request { id, method, params } => {
-                            for ev in handle_server_request_live(
-                                &client,
-                                id,
-                                &method,
-                                &params,
-                                access,
-                                allow_computer_calls,
-                                &request_input,
-                                &session_id, &mut questions,
-                                &agent_name,
-                            ) {
-                                if !send(&event_tx, ev).await {
-                                    consumer_gone = true;
-                                    break;
+                            if (preempt_sent || stopping || interrupted)
+                                && method == "session/request_permission"
+                                && params
+                                    .get("sessionId")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|sid| sid == session_id)
+                            {
+                                client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+                            } else {
+                                let req_tool_id = params
+                                    .get("toolCall")
+                                    .and_then(|t| t.get("toolCallId"))
+                                    .and_then(Value::as_str);
+                                let req_attributable = method == "session/request_permission"
+                                    && params
+                                        .get("sessionId")
+                                        .and_then(Value::as_str)
+                                        .is_none_or(|sid| sid == session_id)
+                                    && req_tool_id.is_none_or(|tid| {
+                                        !carried_over_tools.contains(tid)
+                                            && !closed_tools.contains(tid)
+                                    });
+                                if req_attributable
+                                    && !stopping
+                                    && !interrupted
+                                    && !replacement_rejected
+                                    && pending_steer_cutover
+                                        .as_ref()
+                                        .is_some_and(|c| c.predecessor_settled)
+                                {
+                                    pending_steer_cutover = None;
+                                    let (prev, next) = rotate(&mut assistant_message_id);
+                                    if !send(
+                                        &event_tx,
+                                        AgentEvent::Steered {
+                                            assistant_message_id: Some(prev),
+                                            next_assistant_message_id: Some(next),
+                                        },
+                                    )
+                                    .await
+                                    {
+                                        consumer_gone = true;
+                                        break;
+                                    }
                                 }
+                                for ev in handle_server_request_live(
+                                    &client,
+                                    id,
+                                    &method,
+                                    &params,
+                                    access,
+                                    allow_computer_calls,
+                                    &request_input,
+                                    &session_id,
+                                    &mut questions,
+                                    &agent_name,
+                                ) {
+                                    if !send(&event_tx, ev).await {
+                                        consumer_gone = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Incoming::ResponseBarrier { id: rpc_id, outcome } => {
+                            if let Some(sup) = superseded_prompts.remove(&rpc_id) {
+                                let cancelled_before_progress = outcome
+                                    .as_ref()
+                                    .ok()
+                                    .and_then(|r| r.get("stopReason"))
+                                    .and_then(Value::as_str)
+                                    == Some("cancelled")
+                                    && !sup.had_progress;
+                                if outcome.is_ok()
+                                    && !cancelled_before_progress
+                                    && sup.instructions_attached
+                                {
+                                    prompt_instructions.acknowledge_sent(true);
+                                }
+                                if let Ok(ref resp) = outcome
+                                    && let Some(usage) = usage_from_value(resp)
+                                    && !send(&event_tx, usage).await
+                                {
+                                    consumer_gone = true;
+                                }
+                            }
+                            if !consumer_gone
+                                && let Some(cutover) = pending_steer_cutover.as_mut()
+                                && cutover.predecessor_rpc_id == rpc_id
+                            {
+                                cutover.predecessor_settled = true;
+                                carried_over_tools.extend(open_tools.iter().cloned());
                             }
                         }
                         _ => {}
@@ -6752,8 +7620,28 @@ async fn run_session(session: Session) {
                         break;
                     }
                 }
+                carried_over_tools.extend(open_tools.drain());
+                current_prompt_tools.clear();
                 if consumer_gone {
                     break 'main;
+                }
+                if !stopping && !interrupted && !replacement_rejected {
+                    if pending_steer_cutover.take().is_some() {
+                        let (prev, next) = rotate(&mut assistant_message_id);
+                        if !send(
+                            &event_tx,
+                            AgentEvent::Steered {
+                                assistant_message_id: Some(prev),
+                                next_assistant_message_id: Some(next),
+                            },
+                        )
+                        .await
+                        {
+                            break 'main;
+                        }
+                    }
+                } else {
+                    pending_steer_cutover = None;
                 }
                 let (prev, _next) = rotate(&mut assistant_message_id);
                 if !send(
@@ -6770,13 +7658,17 @@ async fn run_session(session: Session) {
                     break 'main;
                 }
                 let stopped = std::mem::take(&mut stopping);
+                queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
                 let preempted = std::mem::take(&mut preempt_sent)
                     && !interrupted
                     && !stopped
-                    && res.is_ok()
+                    && (res.is_ok() || res.as_ref().is_err_and(is_cancelled_prompt_error))
                     && !queued_steers.is_empty();
                 preempt_pending = false;
                 if !preempted {
+                    // Any superseded RPC that never answered before the replacement
+                    // completed must not pin quiet!() false forever.
+                    superseded_prompts.clear();
                     let (status, mut error) = stop_outcome(&res, interrupted || stopped);
                     if !interrupted
                         && signs_in_from_settings
@@ -6785,6 +7677,7 @@ async fn run_session(session: Session) {
                         error = Some(not_signed_in(&agent_name));
                     }
                     done_current = true;
+                    completed_turn_gen = turn_gen;
                     if interrupted {
                         done_after_interrupt = true;
                     }
@@ -6793,11 +7686,47 @@ async fn run_session(session: Session) {
                             break 'main;
                         }
                     }
-                    if interrupted || (res.is_err() && !stopped) {
+                    if interrupted
+                        || ((res.is_err() || (replacement_rejected && had_unconfirmed_cutover))
+                            && !stopped)
+                    {
                         break 'main;
                     }
                 }
+                queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
                 if !queued_steers.is_empty() {
+                    if !preempted {
+                        turn_gen += 1;
+                        turn_control.set_turn_gen(turn_gen);
+                        if turn_control.take_pending_stop_for(turn_gen) {
+                            note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                            queued_steers.retain(|p| keep_after_stop(p.turn_gen, Some(turn_gen)));
+                            while let Some(next_text) = steer_backlog.pop_front() {
+                                if keep_after_stop(next_text.turn_gen, Some(turn_gen)) {
+                                    queued_steers.push_back(next_text);
+                                }
+                            }
+                            done_current = true;
+                            completed_turn_gen = turn_gen;
+                            if !send(
+                                &event_tx,
+                                AgentEvent::Done {
+                                    status: DoneStatus::Interrupted,
+                                    result: None,
+                                    error: None,
+                                    session_id: Some(session_id.clone()),
+                                },
+                            )
+                            .await
+                            {
+                                break 'main;
+                            }
+                            if !queued_steers.is_empty() {
+                                cancel_flush_deadline = Some(tokio::time::Instant::now());
+                            }
+                            continue 'main;
+                        }
+                    }
                     let mut prompts = Vec::with_capacity(queued_steers.len() + 1);
                     if preempted && resend_unstarted && progress_seq != prompt_seq {
                         prompts.push(std::mem::take(&mut current_prompt));
@@ -6818,7 +7747,8 @@ async fn run_session(session: Session) {
                         prompts.push(steer);
                     }
                     done_current = false;
-                    open_tools.clear();
+                    carried_over_tools.extend(open_tools.drain());
+                    current_prompt_tools.clear();
                     streaming = false;
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
@@ -6826,13 +7756,21 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    current_prompt = PromptInput::join(prompts);
-                    turn = Some(prompt_turn(
+                    current_prompt = PromptInput::join_prepared(
+                        prompts,
+                        &mut prompt_instructions,
+                        prompt_transform,
+                        request.reasoning,
+                    );
+                    let (rpc_id, next_turn) = prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         &current_prompt,
                         current_prompt_id.clone(),
-                    ));
+                    );
+                    current_rpc_id = Some(rpc_id);
+                    current_rpc_barrier = None;
+                    turn = Some(next_turn);
                 } else if !steering_open {
                     break 'main;
                 }
@@ -6843,7 +7781,6 @@ async fn run_session(session: Session) {
                     if params.get("sessionId").and_then(Value::as_str).is_some_and(|id| id != session_id) {
                         continue;
                     }
-                    last_update_at = tokio::time::Instant::now();
                     let boilerplate = method == "session/update"
                         && matches!(
                             params
@@ -6853,21 +7790,70 @@ async fn run_session(session: Session) {
                             Some("available_commands_update")
                                 | Some("config_option_update")
                                 | Some("current_mode_update")
+                                | Some("usage_update")
+                                | Some("session_info_update")
                         );
+                    if !boilerplate {
+                        last_update_at = tokio::time::Instant::now();
+                    }
                     if !boilerplate && harness != HarnessId::Antigravity {
                         prompt_stall_deadline = None;
                     }
+                    let predecessor_still_active =
+                        pending_steer_cutover.is_some_and(|c| !c.predecessor_settled);
                     if method == "session/update" {
-                        match params
-                            .get("update")
+                        let update = params.get("update");
+                        let update_kind = update
                             .and_then(|u| u.get("sessionUpdate"))
-                            .and_then(Value::as_str)
-                        {
+                            .and_then(Value::as_str);
+                        let tool_call_id = update
+                            .and_then(|u| u.get("toolCallId"))
+                            .and_then(Value::as_str);
+                        let tool_belongs_to_current = match update_kind {
+                            Some("tool_call") => tool_call_id.is_some_and(|id| {
+                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                    || (!carried_over_tools.contains(id)
+                                        && !closed_tools.contains(id))
+                            }),
+                            Some("tool_call_update") => tool_call_id.is_some_and(|id| {
+                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                    || current_prompt_tools.contains(id)
+                            }),
+                            _ => false,
+                        };
+                        match update_kind {
                             Some("agent_message_chunk")
                             | Some("agent_thought_chunk")
-                            | Some("tool_call")
-                            | Some("tool_call_update")
-                            | Some("plan") => progress_seq = prompt_seq,
+                            | Some("plan") => {
+                                if let Some(PendingSteerCutover {
+                                    predecessor_rpc_id,
+                                    predecessor_settled: false,
+                                }) = pending_steer_cutover
+                                {
+                                    if let Some(sup) =
+                                        superseded_prompts.get_mut(&predecessor_rpc_id)
+                                    {
+                                        sup.had_progress = true;
+                                    }
+                                } else {
+                                    progress_seq = prompt_seq;
+                                }
+                            }
+                            Some("tool_call") | Some("tool_call_update") => {
+                                if let Some(PendingSteerCutover {
+                                    predecessor_rpc_id,
+                                    predecessor_settled: false,
+                                }) = pending_steer_cutover
+                                {
+                                    if let Some(sup) =
+                                        superseded_prompts.get_mut(&predecessor_rpc_id)
+                                    {
+                                        sup.had_progress = true;
+                                    }
+                                } else if tool_belongs_to_current {
+                                    progress_seq = prompt_seq;
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -6901,11 +7887,44 @@ async fn run_session(session: Session) {
                             }));
                         }
                     }
+                    let opens_tool = update_opens_tool(&method, &params);
                     let events =
                         session_update_events(&method, &params, &session_id, &mut subagents);
                     let mut saw_turn_progress = false;
+                    let mut cutover_confirmed_now = false;
                     for ev in events {
-                        track_open_tools(&ev, &mut open_tools, &mut streaming);
+                        let attributable = match &ev {
+                            AgentEvent::ToolCall { id, .. } => {
+                                if id == zeron_proto::LIVE_PLAN_TOOL_ID {
+                                    true
+                                } else if opens_tool {
+                                    let is_new = !carried_over_tools.contains(id)
+                                        && !closed_tools.contains(id);
+                                    if is_new && !predecessor_still_active && !id.is_empty() {
+                                        current_prompt_tools.insert(id.clone());
+                                    }
+                                    is_new
+                                } else {
+                                    current_prompt_tools.contains(id)
+                                }
+                            }
+                            AgentEvent::ToolResult { id, .. } => {
+                                id == zeron_proto::LIVE_PLAN_TOOL_ID
+                                    || current_prompt_tools.contains(id)
+                            }
+                            _ => true,
+                        };
+                        track_open_tools(
+                            &ev,
+                            opens_tool,
+                            &mut open_tools,
+                            &mut closed_tools,
+                            &mut streaming,
+                        );
+                        if let AgentEvent::ToolResult { id, .. } = &ev {
+                            carried_over_tools.remove(id);
+                            current_prompt_tools.remove(id);
+                        }
                         if (preempt_sent
                             || stopping
                             || interrupted
@@ -6914,20 +7933,66 @@ async fn run_session(session: Session) {
                         {
                             continue;
                         }
-                        if is_turn_progress_event(&ev) {
+                        if attributable && is_turn_progress_event(&ev) {
                             saw_turn_progress = true;
+                            if !stopping
+                                && !interrupted
+                                && pending_steer_cutover
+                                    .as_ref()
+                                    .is_some_and(|c| c.predecessor_settled)
+                            {
+                                pending_steer_cutover = None;
+                                cutover_confirmed_now = true;
+                                let (prev, next) = rotate(&mut assistant_message_id);
+                                if !send(
+                                    &event_tx,
+                                    AgentEvent::Steered {
+                                        assistant_message_id: Some(prev),
+                                        next_assistant_message_id: Some(next),
+                                    },
+                                )
+                                .await
+                                {
+                                    break 'main;
+                                }
+                            }
                         }
                         if !send(&event_tx, ev).await {
                             break 'main;
                         }
                     }
-                    if turn.is_some()
-                        && !boilerplate
-                        && saw_turn_progress
-                        && progress_seq == prompt_seq
-                        && std::mem::take(&mut current_prompt.instructions_attached)
+                    if turn.is_some() && !boilerplate && saw_turn_progress {
+                        if let Some(PendingSteerCutover {
+                            predecessor_rpc_id,
+                            predecessor_settled: false,
+                        }) = pending_steer_cutover
+                        {
+                            if let Some(sup) = superseded_prompts.get_mut(&predecessor_rpc_id) {
+                                sup.had_progress = true;
+                                if std::mem::take(&mut sup.instructions_attached) {
+                                    prompt_instructions.acknowledge_sent(true);
+                                }
+                            }
+                        } else if progress_seq == prompt_seq
+                            && std::mem::take(&mut current_prompt.instructions_attached)
+                        {
+                            prompt_instructions.acknowledge_sent(true);
+                        }
+                    }
+                    if cutover_confirmed_now
+                        && turn.is_some()
+                        && concurrent_prompt_steer
+                        && !open_tools.is_empty()
+                        && !stopping
+                        && !interrupted
+                        && !preempt_sent
+                        && pending_steer_cutover.is_none()
                     {
-                        prompt_instructions.acknowledge_sent(true);
+                        queued_steers
+                            .retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
+                        if let Some(next_prompt) = queued_steers.pop_front() {
+                            dispatch_concurrent_steer!('main, next_prompt);
+                        }
                     }
                     if harness == HarnessId::Antigravity && !boilerplate && turn.is_some() {
                         prompt_stall_deadline = if open_tools.is_empty() && questions.is_empty() {
@@ -6941,28 +8006,126 @@ async fn run_session(session: Session) {
                         && !preempt_sent
                         && turn.is_some()
                         && open_tools.is_empty()
-                        && !streaming
+                        && (!streaming || harness == HarnessId::Antigravity)
+                        && !queued_steers.is_empty()
                     {
                         client.notify("session/cancel", Some(cancel_params(harness, &session_id)));
+                        questions.cancel_all(&client);
                         preempt_sent = true;
                         preempt_deadline = Some(tokio::time::Instant::now() + stop_timeout);
                     }
                 }
                 Some(Incoming::Request { id, method, params }) => {
                     prompt_stall_deadline = None;
-                    for ev in handle_server_request_live(
-                        &client,
-                        id,
-                        &method,
-                        &params,
-                        access,
-                        allow_computer_calls,
-                        &request_input,
-                        &session_id, &mut questions,
-                        &agent_name,
-                    ) {
-                        if !send(&event_tx, ev).await {
-                            break 'main;
+                    if (preempt_sent || stopping || interrupted)
+                        && method == "session/request_permission"
+                        && params
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .is_none_or(|sid| sid == session_id)
+                    {
+                        client.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }));
+                    } else {
+                        let req_tool_id = params
+                            .get("toolCall")
+                            .and_then(|t| t.get("toolCallId"))
+                            .and_then(Value::as_str);
+                        let req_attributable = method == "session/request_permission"
+                            && params
+                                .get("sessionId")
+                                .and_then(Value::as_str)
+                                .is_none_or(|sid| sid == session_id)
+                            && req_tool_id.is_none_or(|tid| {
+                                !carried_over_tools.contains(tid) && !closed_tools.contains(tid)
+                            });
+                        let mut cutover_confirmed_now = false;
+                        if req_attributable
+                            && !stopping
+                            && !interrupted
+                            && pending_steer_cutover
+                                .as_ref()
+                                .is_some_and(|c| c.predecessor_settled)
+                        {
+                            pending_steer_cutover = None;
+                            cutover_confirmed_now = true;
+                            let (prev, next) = rotate(&mut assistant_message_id);
+                            if !send(
+                                &event_tx,
+                                AgentEvent::Steered {
+                                    assistant_message_id: Some(prev),
+                                    next_assistant_message_id: Some(next),
+                                },
+                            )
+                            .await
+                            {
+                                break 'main;
+                            }
+                        }
+                        for ev in handle_server_request_live(
+                            &client,
+                            id,
+                            &method,
+                            &params,
+                            access,
+                            allow_computer_calls,
+                            &request_input,
+                            &session_id,
+                            &mut questions,
+                            &agent_name,
+                        ) {
+                            if !send(&event_tx, ev).await {
+                                break 'main;
+                            }
+                        }
+                        if cutover_confirmed_now
+                            && turn.is_some()
+                            && concurrent_prompt_steer
+                            && !open_tools.is_empty()
+                            && !stopping
+                            && !interrupted
+                            && !preempt_sent
+                            && pending_steer_cutover.is_none()
+                        {
+                            queued_steers
+                                .retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
+                            if let Some(next_prompt) = queued_steers.pop_front() {
+                                dispatch_concurrent_steer!('main, next_prompt);
+                            }
+                        }
+                    }
+                }
+                Some(Incoming::ResponseBarrier { id: rpc_id, outcome }) => {
+                    if current_rpc_id == Some(rpc_id) {
+                        current_rpc_barrier = Some((rpc_id, outcome));
+                    } else {
+                        if let Some(sup) = superseded_prompts.remove(&rpc_id) {
+                            let cancelled_before_progress = outcome
+                                .as_ref()
+                                .ok()
+                                .and_then(|r| r.get("stopReason"))
+                                .and_then(Value::as_str)
+                                == Some("cancelled")
+                                && !sup.had_progress;
+                            if outcome.is_ok()
+                                && !cancelled_before_progress
+                                && sup.instructions_attached
+                            {
+                                prompt_instructions.acknowledge_sent(true);
+                            }
+                            if let Ok(ref resp) = outcome
+                                && let Some(usage) = usage_from_value(resp)
+                                && !send(&event_tx, usage).await
+                            {
+                                break 'main;
+                            }
+                        }
+                        if !stopping
+                            && !interrupted
+                            && let Some(cutover) = pending_steer_cutover.as_mut()
+                            && cutover.predecessor_rpc_id == rpc_id
+                        {
+                            cutover.predecessor_settled = true;
+                            carried_over_tools.extend(open_tools.iter().cloned());
                         }
                     }
                 }
@@ -7030,9 +8193,27 @@ async fn run_session(session: Session) {
                         while let Ok(inc) = incoming.try_recv() {
                             match inc {
                                 Incoming::Notification { method, params } => {
+                                    if params
+                                        .get("sessionId")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|id| id != session_id)
+                                    {
+                                        continue;
+                                    }
+                                    let opens_tool = update_opens_tool(&method, &params);
                                     let events =
                                         session_update_events(&method, &params, &session_id, &mut subagents);
                                     for ev in events {
+                                        track_open_tools(
+                                            &ev,
+                                            opens_tool,
+                                            &mut open_tools,
+                                            &mut closed_tools,
+                                            &mut streaming,
+                                        );
+                                        if let AgentEvent::ToolResult { id, .. } = &ev {
+                                            carried_over_tools.remove(id);
+                                        }
                                         if (preempt_sent
                                             || stopping
                                             || interrupted
@@ -7103,8 +8284,51 @@ async fn run_session(session: Session) {
                         starve_deadline =
                             Some(tokio::time::Instant::now() + STARVE_GRACE);
                     }
-                    queued_steers.push_back(text);
+                    if !is_stopped_steer(text.turn_gen, stopped_through_gen) {
+                        queued_steers.push_back(text);
+                    }
                 } else {
+                    if is_stopped_steer(text.turn_gen, stopped_through_gen) {
+                        queued_steers
+                            .retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
+                        while let Some(next_text) = steer_backlog.pop_front() {
+                            if !is_stopped_steer(next_text.turn_gen, stopped_through_gen) {
+                                queued_steers.push_back(next_text);
+                            }
+                        }
+                        if !queued_steers.is_empty() {
+                            cancel_flush_deadline = Some(tokio::time::Instant::now());
+                        }
+                        continue 'main;
+                    }
+                    turn_gen += 1;
+                    turn_control.set_turn_gen(turn_gen);
+                    if turn_control.take_pending_stop_for(turn_gen) {
+                        note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                        if keep_after_stop(text.turn_gen, Some(turn_gen)) {
+                            queued_steers.push_front(text);
+                        }
+                        queued_steers.retain(|p| keep_after_stop(p.turn_gen, Some(turn_gen)));
+                        while let Some(next_text) = steer_backlog.pop_front() {
+                            if keep_after_stop(next_text.turn_gen, Some(turn_gen)) {
+                                queued_steers.push_back(next_text);
+                            }
+                        }
+                        done_current = true;
+                        completed_turn_gen = turn_gen;
+                        if !send(&event_tx, AgentEvent::Done {
+                            status: DoneStatus::Interrupted,
+                            result: None,
+                            error: None,
+                            session_id: Some(session_id.clone()),
+                        }).await {
+                            break 'main;
+                        }
+                        if !queued_steers.is_empty() {
+                            cancel_flush_deadline = Some(tokio::time::Instant::now());
+                        }
+                        continue 'main;
+                    }
                     let (prev, next) = rotate(&mut assistant_message_id);
                     if !send(
                         &event_tx,
@@ -7118,7 +8342,8 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                     done_current = false;
-                    open_tools.clear();
+                    carried_over_tools.extend(open_tools.drain());
+                    current_prompt_tools.clear();
                     streaming = false;
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
@@ -7126,16 +8351,29 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                    let mut text = text;
+                    text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
                     current_prompt = text;
-                    turn = Some(prompt_turn(
+                    let (rpc_id, next_turn) = prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         &current_prompt,
                         current_prompt_id.clone(),
-                    ));
+                    );
+                    current_rpc_id = Some(rpc_id);
+                    current_rpc_barrier = None;
+                    turn = Some(next_turn);
                 }
-                while let Some(next_text) = steer_backlog.pop_front() {
+                while let Some(mut next_text) = steer_backlog.pop_front() {
+                    if is_stopped_steer(next_text.turn_gen, stopped_through_gen) {
+                        continue;
+                    }
                     if turn.is_some() && !interrupted {
+                        next_text.prepare(
+                            &mut prompt_instructions,
+                            prompt_transform,
+                            request.reasoning,
+                        );
                         let fut = steering_call_future(&client, &session_id, &next_text);
                         steering_call = Some((next_text, fut));
                         break;
@@ -7148,9 +8386,38 @@ async fn run_session(session: Session) {
                 cancel_flush_deadline.unwrap_or_else(tokio::time::Instant::now)
             ), if cancel_flush_deadline.is_some() && !interrupted => {
                 cancel_flush_deadline = None;
+                queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
                 if turn.is_none()
-                    && let Some(text) = queued_steers.pop_front()
+                    && let Some(mut text) = queued_steers.pop_front()
                 {
+                    turn_gen += 1;
+                    turn_control.set_turn_gen(turn_gen);
+                    if turn_control.take_pending_stop_for(turn_gen) {
+                        note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                        if keep_after_stop(text.turn_gen, Some(turn_gen)) {
+                            queued_steers.push_front(text);
+                        }
+                        queued_steers.retain(|p| keep_after_stop(p.turn_gen, Some(turn_gen)));
+                        while let Some(next_text) = steer_backlog.pop_front() {
+                            if keep_after_stop(next_text.turn_gen, Some(turn_gen)) {
+                                queued_steers.push_back(next_text);
+                            }
+                        }
+                        done_current = true;
+                        completed_turn_gen = turn_gen;
+                        if !send(&event_tx, AgentEvent::Done {
+                            status: DoneStatus::Interrupted,
+                            result: None,
+                            error: None,
+                            session_id: Some(session_id.clone()),
+                        }).await {
+                            break 'main;
+                        }
+                        if !queued_steers.is_empty() {
+                            cancel_flush_deadline = Some(tokio::time::Instant::now());
+                        }
+                        continue 'main;
+                    }
                     let (prev, next) = rotate(&mut assistant_message_id);
                     if !send(
                         &event_tx,
@@ -7164,7 +8431,8 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                     done_current = false;
-                    open_tools.clear();
+                    carried_over_tools.extend(open_tools.drain());
+                    current_prompt_tools.clear();
                     streaming = false;
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
@@ -7172,13 +8440,17 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                    text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
                     current_prompt = text;
-                    turn = Some(prompt_turn(
+                    let (rpc_id, next_turn) = prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         &current_prompt,
                         current_prompt_id.clone(),
-                    ));
+                    );
+                    current_rpc_id = Some(rpc_id);
+                    current_rpc_barrier = None;
+                    turn = Some(next_turn);
                 } else if turn.is_none() && !steering_open {
                     break 'main;
                 }
@@ -7194,7 +8466,23 @@ async fn run_session(session: Session) {
                      the dead turn (and promoting any queued steer)"
                 );
                 turn = None;
+                current_rpc_id = None;
+                current_rpc_barrier = None;
                 stop_deadline = None;
+                if !stopping && turn_control.take_pending_stop_for(turn_gen) {
+                    stopping = true;
+                    note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                    filter_queues_after_stop(
+                        Some(turn_gen),
+                        &turn_control,
+                        &mut queued_steers,
+                        &mut steer_backlog,
+                        &mut steering_call,
+                        &mut deferred,
+                        &mut deferred_check_deadline,
+                        &mut released,
+                    );
+                }
                 let (prev, _next) = rotate(&mut assistant_message_id);
                 if !send(
                     &event_tx,
@@ -7204,7 +8492,12 @@ async fn run_session(session: Session) {
                 {
                     break 'main;
                 }
+                superseded_prompts.clear();
+                pending_steer_cutover = None;
+                carried_over_tools.extend(open_tools.drain());
+                current_prompt_tools.clear();
                 done_current = true;
+                completed_turn_gen = turn_gen;
                 if !send(
                     &event_tx,
                     AgentEvent::Done {
@@ -7222,7 +8515,36 @@ async fn run_session(session: Session) {
                 {
                     break 'main;
                 }
-                if let Some(text) = queued_steers.pop_front() {
+                queued_steers.retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
+                if let Some(mut text) = queued_steers.pop_front() {
+                    turn_gen += 1;
+                    turn_control.set_turn_gen(turn_gen);
+                    if turn_control.take_pending_stop_for(turn_gen) {
+                        note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                        if keep_after_stop(text.turn_gen, Some(turn_gen)) {
+                            queued_steers.push_front(text);
+                        }
+                        queued_steers.retain(|p| keep_after_stop(p.turn_gen, Some(turn_gen)));
+                        while let Some(next_text) = steer_backlog.pop_front() {
+                            if keep_after_stop(next_text.turn_gen, Some(turn_gen)) {
+                                queued_steers.push_back(next_text);
+                            }
+                        }
+                        done_current = true;
+                        completed_turn_gen = turn_gen;
+                        if !send(&event_tx, AgentEvent::Done {
+                            status: DoneStatus::Interrupted,
+                            result: None,
+                            error: None,
+                            session_id: Some(session_id.clone()),
+                        }).await {
+                            break 'main;
+                        }
+                        if !queued_steers.is_empty() {
+                            cancel_flush_deadline = Some(tokio::time::Instant::now());
+                        }
+                        continue 'main;
+                    }
                     let (prev, next) = rotate(&mut assistant_message_id);
                     if !send(
                         &event_tx,
@@ -7236,7 +8558,8 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                     done_current = false;
-                    open_tools.clear();
+                    carried_over_tools.extend(open_tools.drain());
+                    current_prompt_tools.clear();
                     streaming = false;
                     last_update_at = tokio::time::Instant::now();
                     prompt_seq += 1;
@@ -7244,22 +8567,34 @@ async fn run_session(session: Session) {
                         prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
                     prompt_stall_deadline =
                         prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                    text.prepare(&mut prompt_instructions, prompt_transform, request.reasoning);
                     current_prompt = text;
-                    turn = Some(prompt_turn(
+                    let (rpc_id, next_turn) = prompt_turn(
                         client.clone(),
                         session_id.clone(),
                         &current_prompt,
                         current_prompt_id.clone(),
-                    ));
+                    );
+                    current_rpc_id = Some(rpc_id);
+                    current_rpc_barrier = None;
+                    turn = Some(next_turn);
                 } else if !steering_open {
                     break 'main;
                 }
             },
 
-            _ = tokio::time::sleep(Duration::from_millis(100)),
-                if released.is_none() && !deferred.is_empty() && !interrupted && quiet!() =>
+            _ = tokio::time::sleep_until(
+                deferred_check_deadline.unwrap_or_else(tokio::time::Instant::now)
+            ), if released.is_none() && !deferred.is_empty() && deferred_check_deadline.is_some() && !interrupted =>
             {
-                released = deferred.pop_front();
+                if quiet!() {
+                    released = deferred.pop_front();
+                    deferred_check_deadline = (!deferred.is_empty())
+                        .then(|| tokio::time::Instant::now() + Duration::from_millis(100));
+                } else {
+                    deferred_check_deadline =
+                        Some(tokio::time::Instant::now() + Duration::from_millis(100));
+                }
             },
 
             steer = async {
@@ -7269,10 +8604,22 @@ async fn run_session(session: Session) {
                 }
             }, if (released.is_some() || (steering_open && deferred.is_empty())) && !interrupted => match steer {
                 Some(msg) => {
-                    if msg.config.is_some() && !quiet!() {
-                        deferred.push_back(msg);
+                    if is_stopped_steer(
+                        turn_control.peek_steer_gen(msg.message_id.as_deref()),
+                        stopped_through_gen,
+                    ) {
+                        let _ = turn_control.take_steer_gen(msg.message_id.as_deref());
                         continue 'main;
                     }
+                    if msg.config.is_some() && !quiet!() {
+                        deferred.push_back(msg);
+                        if deferred_check_deadline.is_none() {
+                            deferred_check_deadline =
+                                Some(tokio::time::Instant::now() + Duration::from_millis(100));
+                        }
+                        continue 'main;
+                    }
+                    let msg_turn_gen = turn_control.take_steer_gen(msg.message_id.as_deref());
                     if let Some(next) = msg.config.as_deref() {
                         let selection = match (&devin_catalog, next.model.as_deref()) {
                             (Some(devin), Some(model)) => {
@@ -7280,7 +8627,12 @@ async fn run_session(session: Session) {
                             }
                             _ => None,
                         };
-                        let applied = tokio::select! {
+                        enum ConfigWait {
+                            Applied(Result<Value, HarnessError>),
+                            Interrupted,
+                            Stopped,
+                        }
+                        let wait_outcome = tokio::select! {
                             res = select_session_config(
                                 &client,
                                 &mut incoming,
@@ -7289,30 +8641,65 @@ async fn run_session(session: Session) {
                                 session_options.clone(),
                                 next,
                                 selection,
-                            ) => Some(res),
+                            ) => ConfigWait::Applied(res),
                             _ = interrupt.cancelled() => {
                                 interrupt_sent = true;
                                 interrupted = true;
-                                None
+                                ConfigWait::Interrupted
                             }
-                            _ = turn_control.stop_requested() => None,
+                            _ = async {
+                                loop {
+                                    let target = turn_control.stop_requested_for().await;
+                                    let matches_this = target.is_none_or(|g| {
+                                        msg_turn_gen.map_or(g > completed_turn_gen, |mg| g >= mg)
+                                    });
+                                    if matches_this {
+                                        break;
+                                    }
+                                }
+                            } => ConfigWait::Stopped,
                         };
-                        let Some(applied) = applied else {
-                            if interrupted {
+                        let applied = match wait_outcome {
+                            ConfigWait::Applied(res) => res,
+                            ConfigWait::Interrupted => break 'main,
+                            ConfigWait::Stopped if !concurrent_prompt_steer => {
+                                deferred.clear();
+                                deferred_check_deadline = None;
+                                released = None;
+                                done_current = true;
+                                if !send(
+                                    &event_tx,
+                                    AgentEvent::Done {
+                                        status: DoneStatus::Interrupted,
+                                        result: None,
+                                        error: None,
+                                        session_id: Some(session_id.clone()),
+                                    },
+                                )
+                                .await
+                                {
+                                    break 'main;
+                                }
+                                continue 'main;
+                            }
+                            ConfigWait::Stopped => {
+                                done_current = true;
+                                // An in-flight session/set_config_option or session/set_model RPC
+                                // was abandoned mid-flight and may still be applied by the child.
+                                // Retire the child cleanly after reporting Done(Interrupted) so no
+                                // subsequent prompt can run under a drifted model or config.
+                                let _ = send(
+                                    &event_tx,
+                                    AgentEvent::Done {
+                                        status: DoneStatus::Interrupted,
+                                        result: None,
+                                        error: None,
+                                        session_id: Some(session_id.clone()),
+                                    },
+                                )
+                                .await;
                                 break 'main;
                             }
-                            deferred.clear();
-                            released = None;
-                            done_current = true;
-                            if !send(&event_tx, AgentEvent::Done {
-                                status: DoneStatus::Interrupted,
-                                result: None,
-                                error: None,
-                                session_id: Some(session_id.clone()),
-                            }).await {
-                                break 'main;
-                            }
-                            continue 'main;
                         };
                         match applied {
                             Ok(options) => {
@@ -7325,6 +8712,9 @@ async fn run_session(session: Session) {
                                 let (prev, next) = rotate(&mut assistant_message_id);
                                 let message = e.to_string();
                                 done_current = true;
+                                turn_gen += 1;
+                                turn_control.set_turn_gen(turn_gen);
+                                completed_turn_gen = turn_gen;
                                 if !send(&event_tx, AgentEvent::Steered {
                                     assistant_message_id: Some(prev),
                                     next_assistant_message_id: Some(next),
@@ -7343,19 +8733,11 @@ async fn run_session(session: Session) {
                             }
                         }
                     }
-                    // Same transform as the initial prompt: Claude's
-                    // Ultrathink prefix rides every steer too, plus any
-                    // deferred `<zeron_cli>` instructions if turn 1 was a command.
-                    let rewritten = crate::skill_mentions_as_slash(&msg.prompt, &skills);
-                    let (delivered, steer_instructions_attached) = prompt_instructions.prepare(
-                        &rewritten,
-                        crate::starts_with_slash_command(&rewritten),
-                    );
-                    let prompt = PromptInput::new(
-                        prompt_transform(request.reasoning, &delivered),
+                    let mut prompt = PromptInput::raw(
+                        crate::skill_mentions_as_slash(&msg.prompt, &skills),
                         &msg.attachments,
                         inline_images,
-                        steer_instructions_attached,
+                        msg_turn_gen,
                     )
                     .await;
                     if turn.is_none() && cancel_flush_deadline.is_some() {
@@ -7376,6 +8758,28 @@ async fn run_session(session: Session) {
                         cancel_flush_deadline =
                             Some(tokio::time::Instant::now() + CANCEL_FLUSH);
                     } else if turn.is_none() {
+                        turn_gen += 1;
+                        turn_control.set_turn_gen(turn_gen);
+                        if turn_control.take_pending_stop_for(turn_gen) {
+                            note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                            if keep_after_stop(prompt.turn_gen, Some(turn_gen)) {
+                                queued_steers.push_back(prompt);
+                            }
+                            done_current = true;
+                            completed_turn_gen = turn_gen;
+                            if !send(&event_tx, AgentEvent::Done {
+                                status: DoneStatus::Interrupted,
+                                result: None,
+                                error: None,
+                                session_id: Some(session_id.clone()),
+                            }).await {
+                                break 'main;
+                            }
+                            if !queued_steers.is_empty() {
+                                cancel_flush_deadline = Some(tokio::time::Instant::now());
+                            }
+                            continue 'main;
+                        }
                         let (prev, next) = rotate(&mut assistant_message_id);
                         if !send(
                             &event_tx,
@@ -7389,37 +8793,66 @@ async fn run_session(session: Session) {
                             break 'main;
                         }
                         done_current = false;
-                        open_tools.clear();
+                        carried_over_tools.extend(open_tools.drain());
+                        current_prompt_tools.clear();
                         streaming = false;
                         last_update_at = tokio::time::Instant::now();
                         prompt_seq += 1;
-                    current_prompt_id =
-                        prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
-                    prompt_stall_deadline =
-                        prompt_stall.map(|d| tokio::time::Instant::now() + d);
-                    current_prompt = prompt;
-                    turn = Some(prompt_turn(
-                        client.clone(),
-                        session_id.clone(),
-                        &current_prompt,
-                        current_prompt_id.clone(),
-                    ));
+                        current_prompt_id =
+                            prompt_complete_extension.then(|| format!("zeron-p{prompt_seq}"));
+                        prompt_stall_deadline =
+                            prompt_stall.map(|d| tokio::time::Instant::now() + d);
+                        prompt.prepare(
+                            &mut prompt_instructions,
+                            prompt_transform,
+                            request.reasoning,
+                        );
+                        current_prompt = prompt;
+                        let (rpc_id, next_turn) = prompt_turn(
+                            client.clone(),
+                            session_id.clone(),
+                            &current_prompt,
+                            current_prompt_id.clone(),
+                        );
+                        current_rpc_id = Some(rpc_id);
+                        current_rpc_barrier = None;
+                        turn = Some(next_turn);
                     } else if steer_ext {
                         if steering_call.is_some() {
                             steer_backlog.push_back(prompt);
                         } else {
+                            prompt.prepare(
+                                &mut prompt_instructions,
+                                prompt_transform,
+                                request.reasoning,
+                            );
                             let fut = steering_call_future(&client, &session_id, &prompt);
                             steering_call = Some((prompt, fut));
                         }
+                    } else if concurrent_prompt_steer
+                        && !open_tools.is_empty()
+                        && !stopping
+                        && !preempt_sent
+                        && pending_steer_cutover.is_none()
+                    {
+                        // Preserve strict FIFO ordering with the engine's routed_steers ledger:
+                        // never let a newly arriving steer overtake older messages already in
+                        // `queued_steers`.
+                        queued_steers
+                            .retain(|p| !is_stopped_steer(p.turn_gen, stopped_through_gen));
+                        queued_steers.push_back(prompt);
+                        let next_prompt = queued_steers.pop_front().expect("just pushed");
+                        dispatch_concurrent_steer!('main, next_prompt);
                     } else {
                         queued_steers.push_back(prompt);
                         preempt_pending = preempt_steers;
                         if preempt_pending
                             && !preempt_sent
                             && open_tools.is_empty()
-                            && !streaming
+                            && (!streaming || harness == HarnessId::Antigravity)
                         {
                             client.notify("session/cancel", Some(cancel_params(harness, &session_id)));
+                            questions.cancel_all(&client);
                             preempt_sent = true;
                             preempt_deadline = Some(tokio::time::Instant::now() + stop_timeout);
                         }
@@ -7433,12 +8866,41 @@ async fn run_session(session: Session) {
                 }
             },
 
-            _ = turn_control.stop_requested(), if !interrupted => {
-                queued_steers.clear();
-                steer_backlog.clear();
-                steering_call = None;
-                deferred.clear();
-                released = None;
+            target_gen = turn_control.stop_requested_for(), if !interrupted => {
+                if turn.is_some() {
+                    if let Some(g) = target_gen
+                        && g != turn_gen
+                    {
+                        if g > turn_gen {
+                            continue 'main;
+                        }
+                        note_stopped_gen(&mut stopped_through_gen, g);
+                        if current_prompt.turn_gen.is_none_or(|pg| pg > g) {
+                            continue 'main;
+                        }
+                    }
+                } else if let Some(g) = target_gen && g <= completed_turn_gen {
+                    note_stopped_gen(&mut stopped_through_gen, g);
+                    continue 'main;
+                }
+                if let Some(g) = target_gen {
+                    note_stopped_gen(&mut stopped_through_gen, g);
+                } else if turn.is_some() {
+                    note_stopped_gen(&mut stopped_through_gen, turn_gen);
+                }
+                superseded_prompts.clear();
+                pending_steer_cutover = None;
+                let dropped_any = filter_queues_after_stop(
+                    target_gen,
+                    &turn_control,
+                    &mut queued_steers,
+                    &mut steer_backlog,
+                    &mut steering_call,
+                    &mut deferred,
+                    &mut deferred_check_deadline,
+                    &mut released,
+                );
+                let had_cancel_flush = cancel_flush_deadline.take().is_some();
                 preempt_pending = false;
                 preempt_deadline = None;
                 if turn.is_some() {
@@ -7449,7 +8911,34 @@ async fn run_session(session: Session) {
                     }
                     questions.cancel_all(&client);
                 } else {
+                    if let Some(target) = target_gen {
+                        if !dropped_any
+                            && !had_cancel_flush
+                            && released.is_none()
+                            && deferred.is_empty()
+                        {
+                            while let Ok(msg) = steering.try_recv() {
+                                let g = turn_control.peek_steer_gen(msg.message_id.as_deref());
+                                if keep_after_stop(g, Some(target)) {
+                                    released = Some(msg);
+                                    break;
+                                }
+                                let _ = turn_control.take_steer_gen(msg.message_id.as_deref());
+                            }
+                        }
+                        turn_gen = turn_gen.max(target);
+                        turn_control.set_turn_gen(turn_gen);
+                    }
+                    while let Some(next_text) = steer_backlog.pop_front() {
+                        if !is_stopped_steer(next_text.turn_gen, stopped_through_gen) {
+                            queued_steers.push_back(next_text);
+                        }
+                    }
+                    if !open_tools.is_empty() {
+                        client.notify("session/cancel", Some(cancel_params(harness, &session_id)));
+                    }
                     done_current = true;
+                    completed_turn_gen = turn_gen;
                     if !send(&event_tx, AgentEvent::Done {
                         status: DoneStatus::Interrupted,
                         result: None,
@@ -7458,10 +8947,17 @@ async fn run_session(session: Session) {
                     }).await {
                         break 'main;
                     }
+                    if !queued_steers.is_empty() {
+                        cancel_flush_deadline = Some(tokio::time::Instant::now());
+                    }
                 }
             },
 
             _ = interrupt.cancelled(), if !interrupt_sent => {
+                superseded_prompts.clear();
+                pending_steer_cutover = None;
+                deferred.clear();
+                deferred_check_deadline = None;
                 interrupt_sent = true;
                 interrupted = true;
                 if turn.is_some() {
@@ -7559,7 +9055,7 @@ async fn run_session(session: Session) {
                 && !preempt_sent =>
             {
                 if harness == HarnessId::Antigravity
-                    && antigravity_has_active_background_task(&request.env, &session_id).await
+                    && antigravity_has_active_background_task(antigravity_home.as_deref(), &session_id).await
                 {
                     tracing::debug!(
                         target: "zeron_harness::acp",
@@ -7845,7 +9341,7 @@ mod tests {
         std::fs::write(&file, r#"{"refresh_token":"grt","client_id":"c"}"#).unwrap();
         assert!(antigravity_reads_token_file(home.path()));
 
-        ensure_antigravity_oauth_token(home.path());
+        ensure_antigravity_oauth_token(home.path()).unwrap();
         let migrated: Value = serde_json::from_slice(
             &std::fs::read(antigravity_oauth_token_file(home.path())).unwrap(),
         )
@@ -7856,6 +9352,226 @@ mod tests {
 
         std::fs::remove_file(&file).unwrap();
         assert!(antigravity_reads_token_file(home.path()));
+
+        // Cloud Runner writes access-token-only files without a refresh_token (no expiry or future expiry).
+        std::fs::write(
+            antigravity_oauth_token_file(home.path()),
+            r#"{"token":{"access_token":"ya29.cloud","refresh_token":""},"auth_method":"consumer"}"#,
+        )
+        .unwrap();
+        assert!(antigravity_reads_token_file(home.path()));
+        std::fs::write(
+            antigravity_oauth_token_file(home.path()),
+            r#"{"token":{"access_token":"ya29.cloud","refresh_token":"","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer"}"#,
+        )
+        .unwrap();
+        assert!(antigravity_reads_token_file(home.path()));
+
+        // Explicitly elapsed access-only credentials must NOT force file storage / block Keychain,
+        // and migration must overwrite them when a valid legacy refresh_token exists.
+        std::fs::write(
+            antigravity_oauth_token_file(home.path()),
+            r#"{"token":{"access_token":"ya29.stale","refresh_token":"","expiry":"2020-01-01T00:00:00Z"},"auth_method":"consumer"}"#,
+        )
+        .unwrap();
+        assert!(!antigravity_reads_unified_token_file(home.path()));
+        assert!(!antigravity_reads_token_file(home.path()));
+
+        // Legacy access-only file with explicitly elapsed expiry is also unusable.
+        std::fs::write(
+            &file,
+            r#"{"token":"ya29.legacy-stale","refresh_token":"","expiry":"2020-01-01T00:00:00"}"#,
+        )
+        .unwrap();
+        assert!(!antigravity_reads_legacy_token_file(home.path()));
+        assert!(!antigravity_reads_token_file(home.path()));
+
+        // Migration replaces an elapsed access-only unified file when a valid legacy refresh_token exists.
+        std::fs::write(&file, r#"{"refresh_token":"grt-migrated","client_id":"c"}"#).unwrap();
+        ensure_antigravity_oauth_token(home.path()).unwrap();
+        let replaced: Value = serde_json::from_slice(
+            &std::fs::read(antigravity_oauth_token_file(home.path())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(replaced["token"]["refresh_token"], "grt-migrated");
+        assert!(antigravity_reads_unified_token_file(home.path()));
+        std::fs::remove_file(&file).unwrap();
+
+        // Empty, corrupt, or expired-sentinel-only files must NOT force file storage / block Keychain.
+        std::fs::write(
+            antigravity_oauth_token_file(home.path()),
+            r#"{"token":{"access_token":"expired","refresh_token":""},"auth_method":"consumer"}"#,
+        )
+        .unwrap();
+        assert!(!antigravity_reads_token_file(home.path()));
+        std::fs::write(antigravity_oauth_token_file(home.path()), "not json").unwrap();
+        assert!(!antigravity_reads_token_file(home.path()));
+    }
+
+    #[test]
+    fn with_antigravity_token_lock_creates_lock_dir_and_propagates_lock_errors() {
+        // 1. Fresh home without `antigravity-acp` still creates and acquires `.token.lock`.
+        let fresh_home = tempfile::tempdir().unwrap();
+        let lock_path = fresh_home.path().join("antigravity-acp").join(".token.lock");
+        assert!(!lock_path.parent().unwrap().exists());
+        let ran = with_antigravity_token_lock(fresh_home.path(), || {
+            assert!(lock_path.is_file(), ".token.lock must exist while locked");
+            let probe = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
+                .unwrap();
+            assert!(
+                matches!(
+                    probe.try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ),
+                "OS file lock must be held even when antigravity-acp did not exist beforehand"
+            );
+            true
+        })
+        .expect("fresh home lock succeeds");
+        assert!(ran);
+
+        // 2. When `.token.lock` cannot be opened (e.g. it is a directory), the lock returns Err
+        //    and never executes the closure or mutates token files.
+        let blocked_home = tempfile::tempdir().unwrap();
+        let acp_dir = blocked_home.path().join("antigravity-acp");
+        std::fs::create_dir_all(acp_dir.join(".token.lock")).unwrap();
+        std::fs::write(
+            antigravity_token_file(blocked_home.path()),
+            r#"{"refresh_token":"1//should-not-migrate","client_id":"c"}"#,
+        )
+        .unwrap();
+        let mut closure_ran = false;
+        let err = with_antigravity_token_lock(blocked_home.path(), || {
+            closure_ran = true;
+        })
+        .expect_err("unopenable .token.lock must fail");
+        assert!(!closure_ran, "closure must not run without the lock ({err})");
+        assert!(
+            ensure_antigravity_oauth_token(blocked_home.path()).is_err(),
+            "migration must propagate lock error"
+        );
+        assert!(
+            !antigravity_oauth_token_file(blocked_home.path()).exists(),
+            "token file must not be created when lock acquisition fails"
+        );
+
+        // 3. When `antigravity-acp` is a regular file, create_dir_all fails and closure never runs.
+        let file_collision_home = tempfile::tempdir().unwrap();
+        std::fs::write(file_collision_home.path().join("antigravity-acp"), "blocker").unwrap();
+        let mut collision_ran = false;
+        assert!(
+            with_antigravity_token_lock(file_collision_home.path(), || {
+                collision_ran = true;
+            })
+            .is_err()
+        );
+        assert!(!collision_ran);
+    }
+
+    #[test]
+    fn antigravity_archive_pins_1_5_24_and_retains_1_5_15_legacy_pin() {
+        if let Some(pin) = antigravity_archive() {
+            assert_eq!(pin.version, "1.5.24");
+            assert!(is_sha512_hex(pin.sha512), "invalid sha512: {}", pin.sha512);
+            assert!(is_google_release_url(pin.url), "invalid url: {}", pin.url);
+        }
+        if let Some(legacy) = antigravity_legacy_1_5_15_archive() {
+            assert_eq!(legacy.version, "1.5.15");
+            assert!(is_sha512_hex(legacy.sha512));
+        }
+    }
+
+    #[test]
+    fn antigravity_1_5_24_auto_mode_and_native_system_prompt_helpers() {
+        let session = json!({
+            "configOptions": [{
+                "id": "mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default"},
+                    {"value": "accept-edits"},
+                    {"value": "auto"},
+                    {"value": "plan"}
+                ]
+            }]
+        });
+        assert_eq!(
+            config_option_sets(
+                HarnessId::Antigravity,
+                &session,
+                None,
+                &[],
+                &serde_json::Map::new(),
+                AccessMode::AutoReview
+            ),
+            vec![("mode".into(), json!({ "value": "auto" }))]
+        );
+        assert_eq!(
+            config_option_sets(
+                HarnessId::Antigravity,
+                &session,
+                None,
+                &[],
+                &serde_json::Map::new(),
+                AccessMode::Supervised
+            ),
+            vec![]
+        );
+        let grok_session = json!({
+            "configOptions": [{
+                "id": "mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "auto",
+                "options": [{"value": "default"}, {"value": "auto"}]
+            }]
+        });
+        assert_eq!(
+            config_option_sets(
+                HarnessId::Grok,
+                &grok_session,
+                None,
+                &[],
+                &serde_json::Map::new(),
+                AccessMode::AutoReview
+            ),
+            vec![("mode".into(), json!({ "value": "default" }))]
+        );
+
+        let init_with_append = json!({
+            "agentCapabilities": {
+                "_meta": {
+                    "antigravity": {
+                        "systemPrompt": { "append": true }
+                    }
+                }
+            }
+        });
+        let base = json!({ "cwd": "/tmp", "mcpServers": [] });
+        let enriched = with_antigravity_system_prompt(
+            &init_with_append,
+            HarnessId::Antigravity,
+            Some("use zeron cli"),
+            base.clone(),
+        );
+        assert_eq!(
+            enriched.pointer("/_meta/antigravity/systemPrompt/append"),
+            Some(&json!("use zeron cli"))
+        );
+        assert_eq!(
+            with_antigravity_system_prompt(
+                &json!({ "agentCapabilities": {} }),
+                HarnessId::Antigravity,
+                Some("use zeron cli"),
+                base.clone(),
+            ),
+            base
+        );
     }
 
     #[test]
@@ -8684,6 +10400,7 @@ mod tests {
         // model-option selection.
         assert_eq!(
             config_option_sets(
+                HarnessId::ClaudeCode,
                 &response,
                 Some("claude-opus-5"),
                 &["medium"],
@@ -8697,6 +10414,7 @@ mod tests {
         );
         assert_eq!(
             config_option_sets(
+                HarnessId::ClaudeCode,
                 &response,
                 None,
                 &["xhigh", "max"],
@@ -8710,6 +10428,7 @@ mod tests {
         opts.insert("fastMode".into(), json!("on"));
         assert_eq!(
             config_option_sets(
+                HarnessId::ClaudeCode,
                 &response,
                 Some("claude-opus-5"),
                 &["high"],
@@ -8726,6 +10445,7 @@ mod tests {
         );
         assert_eq!(
             config_option_sets(
+                HarnessId::ClaudeCode,
                 &response,
                 Some("claude-sonnet-5"),
                 &["high"],
@@ -8736,6 +10456,7 @@ mod tests {
         );
         assert_eq!(
             config_option_sets(
+                HarnessId::ClaudeCode,
                 &response,
                 Some("gpt-5.6-sol"),
                 &[],
@@ -8746,6 +10467,7 @@ mod tests {
         );
         assert_eq!(
             config_option_sets(
+                HarnessId::ClaudeCode,
                 &json!({"sessionId": "s"}),
                 Some("x"),
                 &["high"],
@@ -9207,18 +10929,39 @@ mod tests {
         });
         let no_opts = serde_json::Map::new();
         assert_eq!(
-            config_option_sets(&codex, None, &[], &no_opts, AccessMode::FullAccess),
+            config_option_sets(
+                HarnessId::Codex,
+                &codex,
+                None,
+                &[],
+                &no_opts,
+                AccessMode::FullAccess
+            ),
             vec![("mode".to_owned(), json!({ "value": "agent-full-access" }))]
         );
         // Auto is the agent's own default here (already current → no set);
         // Ask falls to the read-only mode; the handler still routes
         // permission requests by mode either way.
         assert_eq!(
-            config_option_sets(&codex, None, &[], &no_opts, AccessMode::AutoAcceptEdits),
+            config_option_sets(
+                HarnessId::Codex,
+                &codex,
+                None,
+                &[],
+                &no_opts,
+                AccessMode::AutoAcceptEdits
+            ),
             Vec::new()
         );
         assert_eq!(
-            config_option_sets(&codex, None, &[], &no_opts, AccessMode::Supervised),
+            config_option_sets(
+                HarnessId::Codex,
+                &codex,
+                None,
+                &[],
+                &no_opts,
+                AccessMode::Supervised
+            ),
             vec![("mode".to_owned(), json!({ "value": "read-only" }))]
         );
     }
@@ -9243,15 +10986,36 @@ mod tests {
         });
         let no_opts = serde_json::Map::new();
         assert_eq!(
-            config_option_sets(&claude, None, &[], &no_opts, AccessMode::FullAccess),
+            config_option_sets(
+                HarnessId::ClaudeCode,
+                &claude,
+                None,
+                &[],
+                &no_opts,
+                AccessMode::FullAccess
+            ),
             vec![("mode".to_owned(), json!({ "value": "bypassPermissions" }))]
         );
         assert_eq!(
-            config_option_sets(&claude, None, &[], &no_opts, AccessMode::AutoAcceptEdits),
+            config_option_sets(
+                HarnessId::ClaudeCode,
+                &claude,
+                None,
+                &[],
+                &no_opts,
+                AccessMode::AutoAcceptEdits
+            ),
             vec![("mode".to_owned(), json!({ "value": "acceptEdits" }))]
         );
         assert_eq!(
-            config_option_sets(&claude, None, &[], &no_opts, AccessMode::Supervised),
+            config_option_sets(
+                HarnessId::ClaudeCode,
+                &claude,
+                None,
+                &[],
+                &no_opts,
+                AccessMode::Supervised
+            ),
             Vec::new()
         );
     }
@@ -9277,7 +11041,14 @@ mod tests {
         };
         let no_opts = serde_json::Map::new();
         let sets = |current, permission_mode| {
-            config_option_sets(&antigravity(current), None, &[], &no_opts, permission_mode)
+            config_option_sets(
+                HarnessId::Antigravity,
+                &antigravity(current),
+                None,
+                &[],
+                &no_opts,
+                permission_mode,
+            )
         };
         let mode = |value: &str| vec![("mode".to_owned(), json!({ "value": value }))];
         assert_eq!(sets("default", AccessMode::FullAccess), mode("yolo"));
