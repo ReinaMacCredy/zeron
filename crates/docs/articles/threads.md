@@ -1,4 +1,4 @@
-Besides running child agents of its own, an agent can work with your other chats on this device: find and read them, start new ones, message them, wait for them or watch them, stop a turn, answer their questions, and rename, archive or settle them. These are ordinary chats you can open from the sidebar, or, for a chat an agent started, from beside the chat that started it. For child agents that belong to one chat, see [Delegation and subagents](zeron://docs/delegation).
+Besides running child agents of its own, an agent can work with your other chats on this device: find and read them, start new ones, message them, wait for them or watch them, stop a turn, answer their questions, and rename, archive, settle or group them. These are ordinary chats you can open from the sidebar, or, for a chat an agent started, from beside the chat that started it. For child agents that belong to one chat, see [Delegation and subagents](zeron://docs/delegation).
 
 Ask in your own words:
 
@@ -63,14 +63,15 @@ While it holds the takeover, Zeron wakes that chat at once when a thread asks a 
 
 On the tab bar, the tabs it manages fold into small tiles inside one thin outline, and the Zeron logo at the end of the bar shows how many threads it manages. Click the logo for the list and **Hand back**. One chat holds the takeover at a time. It lasts across restarts, and ends when you say to hand the threads back, press **Hand back**, or archive that chat. Stop in that chat only stops its running turn.
 
-## Stop, rename, archive and settle
+## Stop, rename, archive, settle and group
 
 - `interrupt_thread` stops another chat's running turn, as its stop button does. An agent never stops its own chat this way.
-`set_thread` does one of three things per call, each with its own switch in Settings > Context & tools > Tools:
+`set_thread` does one of these per call, each with its own switch in Settings > Context & tools > Tools:
 
 - With a title (`set_thread_title`), it renames a chat, the agent's own included.
 - With archived (`set_thread_archived`), it archives or unarchives one chat or several. A working chat cannot be archived, and archiving one never archives others.
 - With settled (`set_thread_settled`), it moves chats to the **Settled** shelf of the sidebar's Inbox view, as **Settle** does, or brings them back. A chat that is working or waiting on a question cannot be settled, and a settled chat comes back with its next message. See [Sessions in the sidebar](zeron://docs/sessions-sidebar).
+- With a group (`set_thread_group`), it puts one chat or several in the sidebar group of that name, making the group if there is none, so related chats from different projects sit together; an empty name takes them out of their group. `list_threads` says which group each chat is in. A chat the agent did not open needs `peer: true`, as for archiving.
 
 ## Point an agent at a chat
 

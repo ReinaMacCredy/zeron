@@ -3313,6 +3313,9 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			return finish()
 		end
 		local narrow = props.narrowed ~= nil and props.narrowed()
+		local function section_trunk(): number
+			return 2 + words_inset() + 16 / 2
+		end
 		for _, sec in p.sections do
 			local own = sessions_of(sec.sessions)
 			if narrow and #own == 0 and d == nil then
@@ -3322,7 +3325,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local f = section_fold(sec.id)
 			add({ kind = "own", key = `own:{sec.id}`, place = sec.id, chain = zoned({}, for_drag), sec = sec, n = #own, base = title_h })
 			inset(zoned({ f }, for_drag), sec.id, `own:{sec.id}`)
-			sessions_rows(sec.id, own, "none", { f }, sec.id, nil, folding({}, f))
+			sessions_rows(sec.id, own, "none", { f }, sec.id, section_trunk, folding({}, f))
 			if f.present then
 				if #own == 0 then
 					drop_row(zoned({ f }, for_drag), sec.id, "ds.sidebar.drop_sessions")
@@ -3856,6 +3859,14 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 				-- (A long name fades at the card's end, as on its row.)
 				return lifted(TITLE, FadeText { sec_now().name, literal = true, grow = 1, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.secondary" })
 			end,
+			ui.div {
+				shrink = 0,
+				group_tile(QUIET, Icon { name = "lucide-list-tree", size = 12 }, function(): { Session }
+					return sessions_of(sec_now().sessions)
+				end, function(): boolean
+					return not open()
+				end),
+			},
 			FadeText {
 				function(): string
 					return sec_now().name

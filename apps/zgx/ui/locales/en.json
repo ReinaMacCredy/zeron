@@ -485,14 +485,14 @@
       "drop_to_pin": "Drop here to pin",
       "drop_sessions": "Drop sessions here",
       "archived": "Archived",
-      "section_options": "Section options",
+      "section_options": "Group options",
       "rename": "Rename",
       "archive_all": "Archive all",
       "delete": "Delete",
-      "section_name": "Section name",
+      "section_name": "Group name",
       "project_actions": "Project actions",
       "show_more": "Show {n} more",
-      "new_section": "New section",
+      "new_section": "New group",
       "settings": "Settings",
       "view": {
         "by_project": "By project",
@@ -512,7 +512,7 @@
         "sort": "Sort",
         "show": "Show",
         "compact": "Compact",
-        "create_section": "Create Section",
+        "create_section": "Create Group",
         "keep_active": "Active when collapsed",
         "devices_first": "Devices first",
         "projects_first": "Projects first",
@@ -563,9 +563,9 @@
         "tasks": "{n, plural, one {# task} other {# tasks}}"
       },
       "new_chat_on": "New chat on {device}",
-      "edit_section": "Edit section",
-      "section_hint": "Group sessions however you like",
-      "create_section": "Create section"
+      "edit_section": "Edit group",
+      "section_hint": "Keep related chats together, from any project",
+      "create_section": "Create group"
     },
     "git": {
       "pull_request": "Pull request",
@@ -4374,8 +4374,8 @@
         "couldnt_ask": "Couldn't look for other devices"
       },
       "menu": {
-        "sections": "Sections",
-        "new_section": "New section",
+        "sections": "Groups",
+        "new_section": "New group",
         "path": "Path",
         "no_folder": "It has no folder yet",
         "zeron_link": "Zeron conversation link",
