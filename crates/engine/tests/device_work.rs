@@ -806,7 +806,21 @@ async fn an_agents_child_on_another_device_works_on_its_code_and_the_wake_names_
         "work coming back changes nothing here"
     );
     let status = tools.call("task_status", &json!({})).await.unwrap();
-    assert_eq!(status["tasks"][0]["work"]["branch"], branch, "{status}");
+    let work = &status["tasks"][0]["work"];
+    assert_eq!(work["branch"], branch, "{status}");
+    assert_eq!(
+        git(
+            &here,
+            &[
+                "diff",
+                "--name-only",
+                work["base"].as_str().unwrap(),
+                work["commit"].as_str().unwrap()
+            ]
+        ),
+        "made.rs",
+        "from its base the work is only what the child changed"
+    );
 
     let again = tools
         .call("fetch_work", &json!({ "threadId": child }))

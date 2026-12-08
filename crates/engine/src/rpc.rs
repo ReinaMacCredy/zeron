@@ -5763,55 +5763,21 @@ impl EngineRpc {
             methods::MOVE_CHAT => self.move_chat(params).await,
             methods::CANCEL_MOVE_CHAT => self.cancel_move_chat(params),
             methods::REQUEST_MOVE_CHAT => self.request_move_chat(params).await,
-            methods::ADOPT_MOVED_CHAT => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.adopt_moved_chat(params).await }).await
-            }
             methods::READ_MOVE_BUNDLE => self.read_move_bundle(params).await,
-            methods::WORK_OFFER => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.work_offer(params).await }).await
-            }
-            methods::RECEIVE_WORK => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.receive_work(params).await }).await
-            }
-            methods::PACK_WORK => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.pack_work(params).await }).await
-            }
-            methods::RELEASE_WORK => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.release_work(params).await }).await
-            }
+            methods::ADOPT_MOVED_CHAT
+            | methods::WORK_OFFER
+            | methods::RECEIVE_WORK
+            | methods::PACK_WORK
+            | methods::RELEASE_WORK
+            | methods::SEND_WORK
+            | methods::FETCH_WORK
+            | methods::DEVICE_PROFILE
+            | methods::FORGET_PROJECT
+            | methods::MOVE_BOT
+            | methods::ADOPT_BOT_FILES => self.deep(method, params).await,
             methods::BOT_FILES_AT => Box::pin(self.bot_files_at(params)).await,
-            methods::MOVE_BOT => {
-                let rpc = self.clone();
-                let peer = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
-                work::fresh(async move { rpc.move_bot(params, peer).await }).await
-            }
-            methods::ADOPT_BOT_FILES => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.adopt_bot_files(params).await }).await
-            }
-            methods::SEND_WORK => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.send_work(params).await }).await
-            }
-            methods::FETCH_WORK => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.fetch_work(params).await }).await
-            }
             methods::SENT_WORK => self.sent_work(),
             methods::SET_ACCEPT_WORK => self.set_accept_work(params),
-            methods::DEVICE_PROFILE => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.device_profile().await }).await
-            }
-            methods::FORGET_PROJECT => {
-                let rpc = self.clone();
-                work::fresh(async move { rpc.forget_project(params).await }).await
-            }
             methods::CREATE_THREAD => {
                 let p: CreateThreadParams = parse_params(params)?;
                 let chat_id = self
