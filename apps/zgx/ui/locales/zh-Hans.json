@@ -937,6 +937,10 @@
         "needs_approval": "需要批准",
         "asks": "有问题",
         "failed": "失败",
+        "working": "进行中",
+        "finished": "已完成",
+        "view_diff": "查看差异",
+        "not_back": "工作未能带回：{why}",
         "untitled": "子代理"
       },
       "forked_from": "分叉自 {title}",

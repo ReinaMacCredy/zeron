@@ -1127,6 +1127,25 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         });
         Ok(Value::List(sent.collect::<Vec<_>>().into()))
     });
+    host.async_action("sessions.delegated_work", move |args| {
+        let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        async move {
+            let tasks = engine::get().call("ListDelegatedTasks", params).await?;
+            let back = tasks.as_array().into_iter().flatten().map(|t| {
+                let word = |v: &Json| v.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+                let w = &t["work"];
+                Value::record([
+                    ("chat", word(&t["childChatId"])),
+                    ("settled", Value::Bool(matches!(t["status"].as_str(), Some("completed" | "failed" | "cancelled")))),
+                    ("branch", word(&w["branch"])),
+                    ("commit", word(&w["commit"])),
+                    ("base", word(&w["base"])),
+                    ("error", word(&w["error"])),
+                ])
+            });
+            Ok(Value::List(back.collect::<Vec<_>>().into()))
+        }
+    });
     host.async_action("sessions.device_profile", move |args| {
         let params = json!({ "targetDeviceId": args.field("device").map(text).unwrap_or_default() });
         async move {

@@ -2489,6 +2489,44 @@ sessions_stub.device_profile = function(id: string): any
 	end }
 end
 sessions_stub.load_sent = function() end
+local work_answers: { any } = {}
+sessions_stub.ask_work = function(parent: string): any
+	note(`ask_work:{parent}`)
+	return settled(table.remove(work_answers, 1) or {})
+end
+for _, look in { "working", "settled", "lost", "failed" } do
+	ui.command {
+		id = `delegated_away_{look}`,
+		title = `s2's child on Build box: {look}`,
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local kids = {}
+			for _, c in children.s2 or {} do
+				local kid = table.clone(c)
+				if kid.id == "k1" then
+					kid.status = if look == "working" then "working" elseif look == "failed" then "failed" else nil
+					kid.delegation = if look == "working" then "running" elseif look == "failed" then "failed" else "completed"
+				end
+				table.insert(kids, kid)
+			end
+			if look == "settled" then
+				work_answers = {
+					{ { chat = "k1", settled = false } },
+					{ { chat = "k1", settled = true, branch = "zeron/build-box/audit-parser", commit = "c0ffee12", base = "ba5e0001" } },
+				}
+			elseif look == "lost" then
+				sessions.work:set({ k1 = { chat = "k1", settled = true, error = "That device did not answer in time." } })
+			elseif look == "failed" then
+				sessions.work:set({})
+			end
+			children.s2 = kids
+			now.children = children
+			sessions.now:set(now)
+			ui.shared("chat.asks", {} :: { [string]: string }):set({})
+		end,
+	}
+end
 
 ui.command {
 	id = "model_less",
@@ -3166,6 +3204,10 @@ ui.command {
 local panel_stub: any = (require :: any)("@app/screens/panel")
 ;(require("@app/screens/chat/threads") :: any).opener = function(session: string, thread: string?)
 	note(`threads_open:{session}:{thread or ""}`)
+end
+panel_stub.open_plugin_tab = function(session: any, tab: any)
+	local c = if type(tab.data) == "table" then tab.data.commit else nil
+	note(`plugin_tab:{if type(session) == "table" then session.id else session}:{tab.plugin}:{tab.kind}:{if c then `{c.base}..{c.sha}` else ""}`)
 end
 panel_stub.open_file = function(session: any, path: string, _project: any?, at: any?)
 	local line = if type(at) == "table" then at.line elseif type(at) == "number" then at else nil

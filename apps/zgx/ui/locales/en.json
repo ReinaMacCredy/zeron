@@ -937,6 +937,10 @@
         "needs_approval": "Needs approval",
         "asks": "Has a question",
         "failed": "Failed",
+        "working": "Working",
+        "finished": "Finished",
+        "view_diff": "View diff",
+        "not_back": "Its work didn't come back: {why}",
         "untitled": "Subagent"
       },
       "forked_from": "Forked from {title}",

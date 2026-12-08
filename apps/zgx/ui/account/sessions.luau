@@ -223,6 +223,47 @@ function M.load_sent()
 	end, quietly())
 end
 
+export type Work = { chat: string, settled: boolean?, branch: string?, commit: string?, base: string?, error: string? }
+M.work = ui.state("sessions_delegated_work", {} :: { [string]: Work })
+
+function M.ask_work(parent: string): any
+	return ui.call("sessions.delegated_work", { chat = parent })
+end
+
+-- A child's chat reads settled before its task does: the task waits on the reply and on fetching the work back (up to minutes).
+local WORK_WAITS = { 2, 4, 8, 15, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 }
+function M.load_work(parent: string, child: string, tries: number?)
+	local n = tries or 0
+	local function again()
+		local wait = WORK_WAITS[n + 1]
+		if wait then
+			ui.after(wait * 1000, function()
+				M.load_work(parent, child, n + 1)
+			end)
+		end
+	end
+	local ok, asked = pcall(M.ask_work, parent)
+	if not ok then
+		return
+	end
+	asked:after(function(list: any)
+		local by = table.clone(M.work:peek())
+		local found: Work? = nil
+		for _, w in list or {} do
+			if w.branch or w.commit or w.error then
+				by[w.chat] = w
+			end
+			if w.chat == child then
+				found = w
+			end
+		end
+		M.work:set(by)
+		if found and not found.settled then
+			again()
+		end
+	end, again)
+end
+
 function M.fork_from(source: string, entry: string, id: string?): any
 	return ui.call("sessions.fork_from", { source = source, entry = entry, id = id })
 end
@@ -276,7 +317,7 @@ end
 
 -- What a chat runs on, in words: its agent, and its device where that isn't
 -- the one it was started from ("Codex · Build box"). Nil with nothing to say.
-function M.ran_on(c: { [string]: any }): string?
+function M.away(c: { [string]: any }): Device?
 	local now = M.now:get()
 	local home: string? = nil
 	if c.parent then
@@ -287,18 +328,27 @@ function M.ran_on(c: { [string]: any }): string?
 			end
 		end
 	end
+	for _, d in now.devices or {} do
+		if d.id == c.device then
+			local away = if home then home ~= d.id else not d.here
+			return if away and d.name and d.name ~= "" then d else nil
+		end
+	end
+	return nil
+end
+
+function M.device_icon(platform: string): any
+	return if platform == "linux" then "remote-server" elseif platform == "ios" or platform == "android" then "smartphone" else "laptop"
+end
+
+function M.ran_on(c: { [string]: any }): string?
 	local said: { string } = {}
 	if c.harness_name and c.harness_name ~= "" then
 		table.insert(said, c.harness_name)
 	end
-	for _, d in now.devices or {} do
-		if d.id == c.device then
-			local away = if home then home ~= d.id else not d.here
-			if away and d.name and d.name ~= "" then
-				table.insert(said, d.name)
-			end
-			break
-		end
+	local d = M.away(c)
+	if d then
+		table.insert(said, d.name)
 	end
 	return if #said > 0 then table.concat(said, " · ") else nil
 end

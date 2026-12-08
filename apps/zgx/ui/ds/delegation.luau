@@ -1,3 +1,4 @@
+local Button = require("@self/button")
 local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
 local Mark = require("@self/mark")
@@ -18,6 +19,9 @@ export type Row = {
 	detail: string?,
 	wordless: boolean?,
 	chat: string?,
+	device: { name: string, icon: string }?,
+	branch: string?,
+	diff: boolean?,
 }
 export type Props = {
 	key: string,
@@ -27,6 +31,7 @@ export type Props = {
 	note: (() -> string?)?,
 	rows: () -> { Row },
 	on_open: ((chat: string, title: string) -> ())?,
+	on_diff: ((chat: string) -> ())?,
 }
 
 local T = tree_line.TREE
@@ -43,7 +48,41 @@ local WORDS: { [string]: { key: string, ink: string } } = {
 	stopped = { key = "ds.transcript.delegated.stopped", ink = "$text.tertiary" },
 }
 
+local AWAY: { [string]: { kind: string, key: string, ink: string } } = {
+	working = { kind = "working", key = "ds.transcript.delegated.working", ink = "$text.secondary" },
+	waiting = { kind = "working", key = "ds.transcript.delegated.working", ink = "$text.secondary" },
+	connecting = { kind = "working", key = "ds.transcript.delegated.working", ink = "$text.secondary" },
+	done = { kind = "done", key = "ds.transcript.delegated.finished", ink = "$text.secondary" },
+	failed = { kind = "failed", key = WORDS.failed.key, ink = WORDS.failed.ink },
+	input = { kind = "input", key = WORDS.input.key, ink = WORDS.input.ink },
+	approval = { kind = "approval", key = WORDS.approval.key, ink = WORDS.approval.ink },
+}
+local function away(r: Row): { kind: string, key: string, ink: string }?
+	return if r.device then AWAY[r.state] else nil
+end
+
+local function chip(class: string, icon: () -> string, words: () -> string, grows: boolean): Node
+	return ui.row {
+		class = class,
+		shrink = if grows then 1 else 0,
+		min_w = if grows then ui.raw(64, "a few letters of a branch's name") else nil,
+		h = 20,
+		px = "$space.2",
+		gap = "$space.1",
+		items = "center",
+		rounded = "$radius.full",
+		border = 1,
+		border_color = "$border",
+		color = "$text.primary",
+		Icon { name = icon :: any, size = 12 },
+		ui.text { words, literal = true, truncate = true, min_w = 0, text_size = "$font.size.xs" },
+	}
+end
+
 local function marked(r: Row): string
+	if away(r) then
+		return `by:{r.agent or ""}`
+	end
 	local s = r.state
 	if s == "working" or s == "waiting" or s == "connecting" then
 		return "working"
@@ -84,7 +123,7 @@ local function mark(now: () -> Row): Node
 	}
 end
 
-local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string, title: string) -> ())?): Node
+local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string, title: string) -> ())?, on_diff: ((chat: string) -> ())?): Node
 	local r = now()
 	local opens = r.chat ~= nil and on_open ~= nil
 	local inside: { [any]: any } = {
@@ -116,7 +155,47 @@ local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string
 		},
 		ui.show(
 			function(): boolean
-				return WORDS[now().state] ~= nil and not now().wordless
+				return now().device ~= nil
+			end,
+			chip("delegation-device", function(): string
+				local d = now().device
+				return if d then d.icon else "monitor"
+			end, function(): string
+				local d = now().device
+				return if d then d.name else ""
+			end, false)
+		),
+		ui.show(
+			function(): boolean
+				return away(now()) ~= nil
+			end,
+			ui.row {
+				class = "delegation-state",
+				shrink = 0,
+				gap = "$space.1",
+				items = "center",
+				ui.presence(function(): string
+					local a = away(now())
+					return if a then a.kind else ""
+				end, function(kind: string): Node
+					return if kind == "" then ui.div {} else status.StatusDot { kind = kind :: any, size = 10 }
+				end),
+				ui.text {
+					function(): string
+						local a = away(now())
+						return if a then locale.s(a.key) else ""
+					end,
+					text_size = "$font.size.sm",
+					color = function(): string
+						local a = away(now())
+						return if a then a.ink else "$text.tertiary"
+					end,
+				},
+			}
+		),
+		ui.show(
+			function(): boolean
+				return WORDS[now().state] ~= nil and not now().wordless and away(now()) == nil
 			end,
 			ui.text {
 				function(): string
@@ -130,6 +209,16 @@ local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string
 					return if word then word.ink else "$text.tertiary"
 				end,
 			}
+		),
+		ui.show(
+			function(): boolean
+				return now().branch ~= nil
+			end,
+			chip("delegation-branch", function(): string
+				return "git-branch"
+			end, function(): string
+				return now().branch or ""
+			end, true)
 		),
 		ui.show(
 			function(): boolean
@@ -180,6 +269,24 @@ local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string
 			end,
 		},
 		if opens then ui.button(inside) else ui.row(inside),
+		ui.show(
+			function(): boolean
+				return now().diff == true and now().chat ~= nil and on_diff ~= nil
+			end,
+			Button {
+				locale.t("ds.transcript.delegated.view_diff"),
+				tone = "secondary",
+				size = "xs",
+				shrink = 0,
+				ml = "$space.1",
+				on_click = function()
+					local n = now()
+					if n.chat and on_diff then
+						on_diff(n.chat)
+					end
+				end,
+			}
+		),
 	}
 end
 
@@ -260,7 +367,7 @@ M.Delegation = ui.component(function(props: Props): Node
 						end
 						return row(now, function(): boolean
 							return i < count:get()
-						end, props.on_open)
+						end, props.on_open, props.on_diff)
 					end, {
 						key = function(r: Row): string
 							return `{r.id}:{r.chat or ""}`

@@ -209,6 +209,10 @@ async fn branch_turn_and_commit_scopes() {
     assert_eq!(by_path(&commit["files"]).keys().collect::<Vec<_>>(), vec!["b.txt"]);
     let diff = f.ok("diff", json!({ "cwd": c, "a": commit["a"], "b": commit["b"], "path": "b.txt" })).await;
     assert!(diff["text"].as_str().unwrap().contains("+b"), "{diff}");
+    let first = git(&repo, &["rev-parse", "HEAD~1"]).trim().to_string();
+    let against = f.ok("changes", json!({ "cwd": c, "scope": "commit", "sha": first, "base": sha })).await;
+    assert_eq!(against["a"], sha.as_str(), "{against}");
+    assert_eq!(by_path(&against["files"]).keys().collect::<Vec<_>>(), vec!["b.txt"], "{against}");
 
     let history = f.ok("history", json!({ "cwd": c })).await;
     let commits = history["commits"].as_array().unwrap();

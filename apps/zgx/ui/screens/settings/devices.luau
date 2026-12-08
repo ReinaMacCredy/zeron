@@ -131,9 +131,7 @@ local function remove()
 	end)
 end
 
-function M.icon(platform: string): any
-	return if platform == "linux" then "remote-server" elseif platform == "ios" or platform == "android" then "smartphone" else "laptop"
-end
+M.icon = sessions.device_icon
 local icon_of = M.icon
 
 function M.picker(shown: () -> string?, choose: (id: string) -> (), extra: (() -> { any })?): Node
