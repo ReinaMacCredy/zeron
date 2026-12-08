@@ -19,6 +19,13 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
         // The selected tab reads through the glass pill + label weight; the
         // violet accent made it shout.
         tabBar.tintColor = Palette.text
+        let hidden: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 0.1), .foregroundColor: UIColor.clear]
+        let look = UITabBarAppearance()
+        for layout in [look.stackedLayoutAppearance, look.inlineLayoutAppearance, look.compactInlineLayoutAppearance] {
+            for state in [layout.normal, layout.selected, layout.focused, layout.disabled] { state.titleTextAttributes = hidden }
+        }
+        tabBar.standardAppearance = look
+        tabBar.scrollEdgeAppearance = look
         tabBarMinimizeBehavior = .onScrollDown
 
         let home = UITab(title: "Home", image: UIImage(systemName: "house"), identifier: "sessions") { [unowned self] _ in
@@ -226,8 +233,6 @@ final class MainTabController: UITabBarController, UITabBarControllerDelegate, U
     }
 
     func syncHome(animated: Bool) {
-        let composing = home?.composing == true
-        if isTabBarHidden != composing { setTabBarHidden(composing, animated: animated) }
         syncAccessory(animated: animated)
     }
 

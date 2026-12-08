@@ -48,7 +48,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         self.source = source
         self.embedded = embedded
         super.init(nibName: nil, bundle: nil)
-        hidesBottomBarWhenPushed = !embedded
     }
 
     required init?(coder: NSCoder) { fatalError() }
