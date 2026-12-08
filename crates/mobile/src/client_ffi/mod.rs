@@ -549,6 +549,11 @@ impl CoreClient {
         Ok(bytes.as_ref().clone())
     }
 
+    pub async fn read_chat_file(&self, chat_id: String, path: String) -> CoreResult<Vec<u8>> {
+        let client = self.client.clone();
+        on_runtime(async move { client.read_chat_file(&chat_id, &path).await }).await
+    }
+
     pub fn set_network_online(&self, online: bool) {
         self.client.set_network_online(online);
     }

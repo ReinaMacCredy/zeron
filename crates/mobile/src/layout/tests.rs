@@ -2374,3 +2374,95 @@ fn mention_titles_match_whole_words_and_take_their_quotes() {
     assert_eq!(m.card_target(&run("Port the parser.")).as_deref(), Some("zeron-chat:a"));
     assert_eq!(m.card_target(&run("Port the parser, then more")), None);
 }
+
+#[test]
+fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
+    use files::{Ask, FileScope};
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let scope = || {
+        let asked = asked.clone();
+        Some(Arc::new(FileScope {
+            cwd: "/work/atlas".into(),
+            ask: Box::new(move |ask| {
+                asked.lock().unwrap().push(match ask {
+                    Ask::Folder(dir) => format!("folder:{dir}"),
+                    Ask::Outside(path) => format!("outside:{path}"),
+                })
+            }),
+        }))
+    };
+    let reply = [
+        "Proposal: put the TTL back at **300 s**. The report and the raw numbers:",
+        "[checkout-latency-report.md](checkout-latency-report.md)\ncheckout-latency.csv",
+        "- /work/atlas/shots/chart.png\n- notes.txt",
+        "string.find",
+        "notes.txt missing.md",
+        "See checkout-latency-report.md for the rest.",
+        "/tmp/scratch/My Notes/plan.md",
+        "The mockup is in two files: /tmp/scratch/page.html /tmp/scratch/gone.css",
+        "Both pages: /tmp/scratch/page.html",
+    ]
+    .join("\n\n");
+    let input = |streaming: bool| TranscriptInput {
+        files: scope(),
+        ..debug_input(vec![DebugEntry { id: "a".into(), user: false, text: reply.clone(), streaming }], streaming)
+    };
+    let shown = |f: &LayoutFrame| {
+        let rows: Vec<RowDisplay> = (0..f.row_count()).map(|i| f.display(i).unwrap()).collect();
+        let links: Vec<String> = rows.iter().flat_map(|d| d.links.iter().map(|l| l.url.clone())).filter(|l| l.starts_with(files::FILE_SCHEME)).collect();
+        (rows.iter().map(|d| d.text.clone()).collect::<Vec<_>>(), links)
+    };
+    let mut w = worker(390.0);
+    w.input = input(true);
+    let (_, links) = shown(&w.pass());
+    assert!(links.is_empty() && asked.lock().unwrap().is_empty(), "a reply being written asks for nothing and keeps its words");
+
+    w.input = input(false);
+    let (text, links) = shown(&w.pass());
+    assert!(links.is_empty(), "words until the folders answer: {links:?}");
+    assert!(text.iter().any(|t| t.contains("checkout-latency.csv")));
+    let mut asks = asked.lock().unwrap().clone();
+    asks.sort();
+    assert_eq!(
+        asks,
+        ["folder:", "folder:shots", "outside:/tmp/scratch/My Notes/plan.md", "outside:/tmp/scratch/gone.css", "outside:/tmp/scratch/page.html"],
+        "each folder once, and each file outside the chat's folder by itself"
+    );
+
+    let listed = |names: &[(&str, u64)]| Some((names.iter().map(|(n, s)| ((*n).to_owned(), Some(*s))).collect(), true));
+    w.builder.known.folder("".into(), listed(&[("checkout-latency-report.md", 4100), ("checkout-latency.csv", 5200), ("notes.txt", 8)]));
+    w.builder.known.folder("shots".into(), listed(&[("shots/chart.png", 81_000)]));
+    w.builder.known.outside("/tmp/scratch/My Notes/plan.md".into(), Some(12));
+    w.builder.known.outside("/tmp/scratch/page.html".into(), Some(54_000));
+    w.builder.known.outside("/tmp/scratch/gone.css".into(), None);
+    let frame = w.pass();
+    let (text, links) = shown(&frame);
+    let paths: Vec<&str> = links.iter().map(|l| l.split_once("path=").unwrap().1).collect();
+    assert_eq!(
+        paths,
+        [
+            "checkout-latency-report.md&name=checkout-latency-report.md&outside=0",
+            "checkout-latency.csv&name=checkout-latency.csv&outside=0",
+            "shots%2Fchart.png&name=chart.png&outside=0",
+            "notes.txt&name=notes.txt&outside=0",
+            "%2Ftmp%2Fscratch%2FMy%20Notes%2Fplan.md&name=plan.md&outside=1",
+            "%2Ftmp%2Fscratch%2Fpage.html&name=page.html&outside=1",
+        ],
+        "the paragraph and the list after it are one list; a whole path with a space is one file; words to a colon keep their words"
+    );
+    let card = text.iter().find(|t| t.contains("4 files")).expect("the first list's head");
+    assert!(card.starts_with("atlas4 files") && card.contains("Markdown · 4 KB") && card.contains("CSV · 5 KB") && card.contains("PNG · 79 KB") && card.contains("shots"), "{card}");
+    assert!(text.iter().any(|t| t == "string.find") && text.iter().any(|t| t == "notes.txt missing.md"), "a dotted word the folder does not list stays words: {text:?}");
+    assert!(text.iter().any(|t| t.starts_with("The mockup is in two files:") && t.contains("gone.css")), "one missing file keeps the whole paragraph words");
+    assert!(text.iter().any(|t| t.starts_with("Both pages:") && t.contains("HTML · 53 KB") && !t.contains("/tmp")), "{text:?}");
+    assert_eq!(asked.lock().unwrap().len(), 5, "nothing is asked twice while its answer is fresh");
+
+    let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
+    assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));
+    assert_eq!(r("/work/atlas/x/y.png#L4-L9"), Some(("x/y.png".into(), false)));
+    assert_eq!(r("zeron-file:docs/My%20Plan.md"), Some(("docs/My Plan.md".into(), false)));
+    assert_eq!(r("/etc/hosts.conf"), Some(("/etc/hosts.conf".into(), true)));
+    for none in ["~/notes.md", "https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co"] {
+        assert_eq!(r(none), None, "{none}");
+    }
+}

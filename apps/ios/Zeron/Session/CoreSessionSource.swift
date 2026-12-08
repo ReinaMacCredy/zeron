@@ -908,6 +908,10 @@ final class CoreSessionSource: SessionSource {
         return String(decoding: data, as: UTF8.self)
     }
 
+    func chatFile(_ path: String) async throws -> Data {
+        try await client.readChatFile(chatId: chatId, path: path)
+    }
+
     func loadImage(_ reference: String, into view: UIImageView) {
         view.accessibilityIdentifier = reference
         if let hit = Self.images.object(forKey: reference as NSString) {

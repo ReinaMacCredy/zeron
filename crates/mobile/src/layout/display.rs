@@ -232,6 +232,7 @@ pub enum WidgetKind {
     /// An agent visual; `TranscriptView::visual(id)` is its live session.
     Visual { id: String },
     Action { action: String, label: String },
+    Open { url: String, label: String },
     HtmlRender { id: String, device_id: String, path: String, scrolls: bool },
     HtmlExpand {
         id: String,

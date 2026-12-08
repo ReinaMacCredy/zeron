@@ -11,6 +11,7 @@
 
 mod claude;
 mod composer;
+mod files;
 mod fixtures;
 mod git;
 mod png;
@@ -1126,8 +1127,14 @@ impl DemoHost {
                 "description": "Review the current diff before it merges.",
                 "enabled": true,
             }]),
+            m::LIST_WORKSPACE_DIRECTORY => {
+                files::list(params["directory"].as_str().unwrap_or_default())
+            }
             m::READ_WORKSPACE_FILE => {
                 let path = params["path"].as_str().unwrap_or_default();
+                if let Some(file) = files::read(path) {
+                    return Ok(file);
+                }
                 let text = match path {
                     DEMO_SKILL_PATH => DEMO_SKILL_MD.to_owned(),
                     claude::SETTINGS_FILE => claude::settings_text(&lock(&self.claude_settings)),
@@ -1641,7 +1648,7 @@ impl DemoHost {
         if let Some(bytes) = lock(&self.uploads).get(path) {
             return Ok(bytes.clone());
         }
-        if let Some(bytes) = visuals::read(path) {
+        if let Some(bytes) = visuals::read(path).or_else(|| files::chart(path)) {
             return Ok(Arc::new(bytes));
         }
         if let Some(bytes) = pages::read(path, false).or_else(|| composer::icon(path)) {

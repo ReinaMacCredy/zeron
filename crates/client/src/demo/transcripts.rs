@@ -1794,7 +1794,10 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
             host,
             now,
             "Audit the wrangler config for hibernation hygiene.",
-            "Flush timer now only arms while dirty; ping/pong uses the auto-response path so the DO never wakes for keepalives.",
+            &format!(
+                "Flush timer now only arms while dirty; ping/pong uses the auto-response path so the DO never wakes for keepalives.{}",
+                super::files::REPLY_TAIL
+            ),
         ),
         "chat-ios-keyboard" => short(
             host,

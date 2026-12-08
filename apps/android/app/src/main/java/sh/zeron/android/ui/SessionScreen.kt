@@ -250,6 +250,19 @@ fun SessionScreen(
                     "zeron-limit" -> uri.getQueryParameter("chat")?.let { limitFor = it }
                     "zeron-skill" -> uri.getQueryParameter("name")?.let { name -> openSkill(name, uri.getQueryParameter("path")) }
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
+                    "zeron-file-card" -> {
+                        val path = uri.getQueryParameter("path").orEmpty()
+                        val name = uri.getQueryParameter("name").orEmpty()
+                        scope.launch {
+                            val bytes = runCatching { core.readChatFile(chatId, path) }.getOrNull()
+                            val picture = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
+                            when {
+                                bytes == null -> android.widget.Toast.makeText(context, "$name has no preview on the phone", android.widget.Toast.LENGTH_SHORT).show()
+                                picture != null -> viewing = picture
+                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true)
+                            }
+                        }
+                    }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
                         when {

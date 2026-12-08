@@ -150,6 +150,7 @@ protocol SessionSource: AnyObject {
     func loadImage(_ reference: String, into view: UIImageView)
     func image(_ reference: String) async -> UIImage?
     func attachmentText(_ reference: String) async -> String?
+    func chatFile(_ path: String) async throws -> Data
     /// Workspace files for `@` mentions.
     func searchFiles(_ query: String) async -> [FileMatch]
     func branchBlocked(rewind: Bool) async -> String?
@@ -363,6 +364,7 @@ final class FixtureSessionSource: SessionSource {
     func loadImage(_ reference: String, into view: UIImageView) {}
     func image(_ reference: String) async -> UIImage? { nil }
     func attachmentText(_ reference: String) async -> String? { nil }
+    func chatFile(_ path: String) async throws -> Data { throw CancellationError() }
     func searchFiles(_ query: String) async -> [FileMatch] { [] }
     func branchBlocked(rewind: Bool) async -> String? { "Not available in the lab" }
     func fork(from entryId: String) async throws -> String { throw CancellationError() }
