@@ -269,6 +269,30 @@ ui.command { id = "session_menu", title = "Session menu", run = function()
 	local sidebar: any = require("@app/screens/shell/sidebar")
 	menu_labels:set(labels(sidebar.session_menu(menu_of:peek())))
 end }
+stub_sessions.fetch_work = function(key: string): any
+	note(`fetch_work:{key}`)
+	if key == "side-a" then
+		return settled(false, { message = "That device did not answer in time." })
+	end
+	return settled(true, { branch = "zeron/gaming-pc/main" })
+end
+stub_sessions.load_sent = function() end
+do
+	local stub_toast = ds.toast :: any
+	local shown = stub_toast.show
+	stub_toast.show = function(t: any): any
+		note(`toast:{t.title}{if t.body then ` {t.body}` else ""}`)
+		return shown(t)
+	end
+end
+ui.command { id = "bring_back", title = "Bring the menu's chat's work back", run = function()
+	local sidebar: any = require("@app/screens/shell/sidebar")
+	for _, e in sidebar.session_menu(menu_of:peek()) or {} do
+		if e.label == "Bring work back" then
+			e.on_select()
+		end
+	end
+end }
 ui.command { id = "subagent_menu", title = "Subagent menu", run = function()
 	local entries = require("@app/screens/panel/home").subagent_menu(function()
 		lanes.open_subagent("chat-1", { ref = "chat-1--sub--1", title = "scan the repo", status = "running" })

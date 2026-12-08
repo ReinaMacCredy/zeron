@@ -506,6 +506,7 @@ local function Composer(): Node
 		checkout = checkout,
 		branch = branch,
 		active = new_chat,
+		sends = true,
 	}
 	local warm = Warm.bind {
 		session = function(): string?
@@ -571,6 +572,7 @@ local function Composer(): Node
 	-- (fresh for each question); its queue and todos. (The same as
 	-- a split pane's composer shows them: screens/chat/asks.)
 	local own_notice = ui.state("chat_own_notice", nil :: any)
+	local sending_work = ui.state("chat_sending_work", nil :: string?)
 	local saving_row = ui.state("chat_queue_saving", nil :: string?)
 	-- The lane of the transcript at its foot (screens/chat/shared's
 	-- `at_foot`), while that's the chat `id`'s: in a split, the focused
@@ -717,6 +719,10 @@ local function Composer(): Node
 		end
 	end)
 	local notice = ui.computed(function(): any
+		local pending = sending_work:get()
+		if pending and new_chat() then
+			return { text = pending, spinner = true }
+		end
 		local mine = own_notice:get()
 		local refused = shared.refused:get()
 		if refused and not mine then
@@ -1124,6 +1130,48 @@ local function Composer(): Node
 			own_notice:set { tone = "danger", text = too_large, dismissable = true }
 			return false
 		end
+		local first = if session_id:peek() then nil else where.plan()
+		if first and first.send then
+			local to = first.send :: Where.Send
+			if sending_work:peek() then
+				return false
+			end
+			local harness: string? = nil
+			for _, m in store.catalog:peek().models do
+				if m.value == model:peek() then
+					harness = m.harness
+				end
+			end
+			local chat_id = store.new_id()
+			own_notice:set(nil)
+			sending_work:set(ui.t("chat.where.send.sending", { branch = to.branch or to.project, device = to.name }):get())
+			sessions.send_work({ device = to.device, cwd = first.cwd :: string, chat = chat_id, harness = harness }):after(function(got: any)
+				sending_work:set(nil)
+				if not new_chat() then
+					sessions.fetch_work(chat_id, true):after(function() end, function() end)
+					return
+				end
+				local sent = table.clone(sessions.sent:peek())
+				sent[chat_id] = { key = chat_id, device = to.name }
+				sessions.sent:set(sent)
+				where.land { project = got.project, device = to.device, branch = got.branch or to.branch, cwd = got.path, worktree = false, chat = chat_id }
+				send(shared.text:peek(), opts)
+				where.land(nil)
+			end, function(e: any)
+				sending_work:set(nil)
+				local why = if type(e) == "table" then e.message else e
+				if not new_chat() then
+					ds.toast.show { title = if type(why) == "string" and why ~= "" and why ~= "offline" then why else ui.t("chat.composer.didnt_start"):get(), tone = "danger" }
+				elseif why == "offline" then
+					own_notice:set { tone = "warning", key = "chat.composer.engine_not_connected", dismissable = true }
+				elseif type(why) == "string" and why ~= "" then
+					own_notice:set { tone = "danger", text = why, dismissable = true }
+				else
+					own_notice:set { tone = "danger", key = "chat.composer.didnt_start", dismissable = true }
+				end
+			end)
+			return false
+		end
 		local typed, carried = shared.take()
 		local parts = Outgoing.parts(if resume then "" else typed, text, carried, Pages.open(session_id:peek(), store.messages:peek(), carried))
 		local words, text_out, attachments = parts.words, parts.text, parts.attachments
@@ -1315,12 +1363,12 @@ local function Composer(): Node
 		req.project = plan.project
 		req.device = plan.device
 		req.branch = plan.branch
-		local warmed = warm.take()
+		local warmed = if plan.chat then nil else warm.take()
 		sessions
 			.create({
-				id = warmed,
+				id = plan.chat or warmed,
 				project = plan.project,
-				device = if plan.project then nil else plan.device,
+				device = if plan.project and not plan.chat then nil else plan.device,
 				branch = plan.branch,
 				cwd = if plan.worktree then nil else plan.cwd,
 				cloud = plan.cloud,
@@ -1356,6 +1404,9 @@ local function Composer(): Node
 				-- (Never made: the agent started for it goes.)
 				if warmed then
 					store.unwarm(warmed)
+				end
+				if plan.chat then
+					sessions.fetch_work(plan.chat, true):after(function() end, function() end)
 				end
 				local why = if plan.cloud and type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
 					then e.message
@@ -2010,6 +2061,15 @@ local function Composer(): Node
 			},
 			device = device,
 			devices = where.devices,
+			devices_foot = where.devices_foot,
+			device_profile = where.profile,
+			where_note = where.note,
+			checkout_when = function(): boolean
+				return not where.sending_here()
+			end,
+			send_held = function(): boolean
+				return sending_work:get() ~= nil and new_chat()
+			end,
 			checkout = checkout,
 			branch = branch,
 			branches = where.branches,

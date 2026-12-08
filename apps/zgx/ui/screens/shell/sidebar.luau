@@ -184,6 +184,15 @@ ui.effect(function()
 	end
 end)
 
+local sent_loaded = false
+ui.effect(function()
+	if sent_loaded or sessions.state:get() ~= "ready" then
+		return
+	end
+	sent_loaded = true
+	sessions.load_sent()
+end)
+
 local settled = false
 ui.effect(function()
 	route.current:get()
@@ -1287,6 +1296,40 @@ local function ask_move(id: string)
 	end)
 end
 
+local function bring_back(id: string)
+	local c = chat(id)
+	local sent = sessions.sent:peek()[id]
+	sessions.fetch_work(id):after(function(got: any)
+		local back = if type(got) == "table" then got else {}
+		if back.unchanged or not back.branch then
+			ds.toast.show { title = locale.s("shell.sidebar.work_back.unchanged", { device = if sent and sent.device then sent.device else "" }) }
+			return
+		end
+		local name = ""
+		local in_project = if c then c.project else nil
+		for _, p in sessions.projects:peek() do
+			if in_project and p.id == in_project then
+				name = p.name
+				for _, q in sessions.projects:peek() do
+					if q.device == sessions.here:peek() and q.repository ~= nil and q.repository == p.repository then
+						name = q.name
+					end
+				end
+			end
+		end
+		local next = table.clone(sessions.sent:peek())
+		next[id] = { key = id, device = if sent then sent.device else nil, back = back.branch }
+		sessions.sent:set(next)
+		ds.toast.show { title = locale.s("shell.sidebar.work_back.done", { branch = back.branch, project = name }), tone = "success" }
+	end, function(err: any)
+		local why = if type(err) == "table" then err.message else err
+		if why == "offline" then
+			why = locale.s("chat.composer.engine_not_connected")
+		end
+		ds.toast.show { title = locale.s("shell.sidebar.work_back.failed"), body = if type(why) == "string" and why ~= "" then why else nil, tone = "danger" }
+	end)
+end
+
 -- A session's menu, as the gallery's (Zeron's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1360,6 +1403,13 @@ local function menu_of(wanted: { string }): { any }?
 			icon = "monitor",
 			on_select = function()
 				ask_move(ids[1])
+			end,
+		},
+		one ~= nil and sessions.sent:peek()[one.id] ~= nil and {
+			label = locale.s("shell.sidebar.menu.bring_back"),
+			icon = "git-branch",
+			on_select = function()
+				bring_back(ids[1])
 			end,
 		},
 		not side and activity.on:peek() and sleep_entry(chats),

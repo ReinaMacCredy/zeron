@@ -694,7 +694,9 @@
       "device": {
         "label": "设备",
         "search": "搜索设备…",
-        "you": "你"
+        "you": "你",
+        "signed_in": "已登录：{agents}",
+        "signed_out": "未登录：{agents}"
       },
       "context_used": "已用上下文",
       "dismiss": "关闭",
@@ -4357,7 +4359,8 @@
         "remove": "移除…",
         "edit_project": "编辑项目…",
         "settle": "归入已定",
-        "unsettle": "移出已定"
+        "unsettle": "移出已定",
+        "bring_back": "取回工作"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -4445,6 +4448,11 @@
         "pin_cap": "最多可置顶 200 个会话",
         "clear_filter": "清除项目筛选后才能重命名此会话",
         "archive_failed": "有 {n} 个会话无法归档，请重试。"
+      },
+      "work_back": {
+        "done": "{branch} 已在 {project} 中，尚未合并。",
+        "unchanged": "{device} 没有带回新的工作。",
+        "failed": "无法取回工作"
       }
     },
     "boundary": {
@@ -5174,7 +5182,12 @@
       },
       "device": {
         "offline": "离线",
-        "offline_seen": "离线 · 上次在线：{ago}"
+        "offline_seen": "离线 · 上次在线：{ago}",
+        "has": "已有 {project}",
+        "clones": "将先克隆 {project}",
+        "off": "不接收任务",
+        "old": "需在该设备上更新 Zeron",
+        "foot": "你的分支和未保存的更改会随对话一起发送。"
       },
       "project": {
         "missing": "项目不存在",
@@ -5184,7 +5197,9 @@
       "branch": {
         "default": "默认",
         "current": "当前",
-        "worktree": "工作树"
+        "worktree": "工作树",
+        "from_here": "此设备",
+        "on_device": "在 {device} 上"
       },
       "branches_empty": {
         "no_matches": "无匹配项",
@@ -5201,6 +5216,11 @@
       "blocked": {
         "project_gone": "该项目已不存在。请选择其他项目或不选择项目。",
         "cloud_needs_project": "Cloud 对话需要在项目中运行。请选择 Cloud 可以打开的项目。"
+      },
+      "send": {
+        "goes": "{branch} 及其未保存的更改将发送到 {device}。工作会以分支的形式返回。",
+        "clones": "{device} 会在首次运行时克隆 {project}，之后保留它。工作会以分支的形式返回。",
+        "sending": "正在将 {branch} 发送到 {device}…"
       }
     },
     "composer": {

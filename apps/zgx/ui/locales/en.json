@@ -694,7 +694,9 @@
       "device": {
         "label": "Device",
         "search": "Search devices…",
-        "you": "You"
+        "you": "You",
+        "signed_in": "Signed in: {agents}",
+        "signed_out": "Signed out: {agents}"
       },
       "context_used": "Context used",
       "dismiss": "Dismiss",
@@ -4357,7 +4359,8 @@
         "remove": "Remove…",
         "edit_project": "Edit project…",
         "settle": "Settle",
-        "unsettle": "Unsettle"
+        "unsettle": "Unsettle",
+        "bring_back": "Bring work back"
       },
       "project": {
         "rename_title": "Rename project",
@@ -4445,6 +4448,11 @@
         "pin_cap": "You can pin up to 200 sessions",
         "clear_filter": "Clear the project filter to rename this session",
         "archive_failed": "{n, plural, one {Could not archive # session. Try again.} other {Could not archive # sessions. Try again.}}"
+      },
+      "work_back": {
+        "done": "{branch} is in {project}, not merged.",
+        "unchanged": "Nothing new came back from {device}.",
+        "failed": "Couldn't bring the work back"
       }
     },
     "boundary": {
@@ -5174,7 +5182,12 @@
       },
       "device": {
         "offline": "Offline",
-        "offline_seen": "Offline · last seen {ago}"
+        "offline_seen": "Offline · last seen {ago}",
+        "has": "has {project}",
+        "clones": "clones {project} first",
+        "off": "not accepting work",
+        "old": "update Zeron there",
+        "foot": "Your branch and unsaved changes go with the chat."
       },
       "project": {
         "missing": "Missing project",
@@ -5184,7 +5197,9 @@
       "branch": {
         "default": "Default",
         "current": "Current",
-        "worktree": "Worktree"
+        "worktree": "Worktree",
+        "from_here": "This device",
+        "on_device": "On {device}"
       },
       "branches_empty": {
         "no_matches": "No matches",
@@ -5201,6 +5216,11 @@
       "blocked": {
         "project_gone": "That project is no longer there. Pick another, or none.",
         "cloud_needs_project": "Cloud chats work in a project. Pick one Cloud can open."
+      },
+      "send": {
+        "goes": "{branch} and its unsaved changes go to {device}. The work comes back as a branch.",
+        "clones": "{device} clones {project} on this first run, then keeps it. The work comes back as a branch.",
+        "sending": "Sending {branch} to {device}…"
       }
     },
     "composer": {

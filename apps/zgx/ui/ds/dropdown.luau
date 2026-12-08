@@ -103,6 +103,7 @@ export type Props = {
 	-- Whether `extra` (and its rule) shows; always, by default.
 	extra_when: (() -> boolean)?,
 	trailing_item: ((item: Item, lit: () -> boolean) -> Node?)?,
+	item_card: ((item: Item) -> Node?)?,
 	wrap_item: ((item: Item, row: Node) -> Node)?,
 	list_when: (() -> boolean)?,
 	-- While true, a ghost bar in its name's place and a spinner in its mark's:
@@ -1305,8 +1306,9 @@ return ui.component(function(props: Props): Node
 								return value:get() == item.value
 							end,
 							h = if item.description == nil and row_h ~= ROW then row_h else nil,
-							tooltip = item.tip,
-							tooltip_delay = if item.tip then 500 else nil,
+							tooltip = if props.item_card then props.item_card(item) or item.tip else item.tip,
+							tooltip_delay = if item.tip or props.item_card then 500 else nil,
+							tooltip_placement = if props.item_card then { side = "right", align = "start", offset = 12 } else nil,
 							bg = function()
 								-- The chosen item in the selected state (as a
 								-- sidebar's row), the highlight (pointer or keys) a
@@ -1397,9 +1399,10 @@ return ui.component(function(props: Props): Node
 						-- (A row whose hint changes, or comes or goes, is built
 						-- again: its hint is part of what it is.)
 						key = function(item: Item)
+							local base = if item.disabled then `{item.value}\0off` else item.value
 							return if item.hint
-								then `{item.value}\0{item.hint}\0{if item.hint_when_found then "found" else "always"}`
-								else item.value
+								then `{base}\0{item.hint}\0{if item.hint_when_found then "found" else "always"}`
+								else base
 						end,
 						w_full = true,
 					})

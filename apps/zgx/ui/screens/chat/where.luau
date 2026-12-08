@@ -10,6 +10,8 @@ local M = {}
 
 M.NO_PROJECT = "none"
 M.CLOUD = "cloud"
+-- (Git refuses ":" in a ref name, so no branch can be called this.)
+M.HERE_CHECKOUT = ":here"
 local ONLINE_WINDOW = 70
 
 M.remembered = ui.persist("chat_where", {
@@ -25,8 +27,10 @@ export type Choices = {
 	active: () -> boolean,
 	slot: string?,
 	remember: boolean?,
+	sends: boolean?,
 }
 
+export type Send = { device: string, name: string, project: string, branch: string?, clones: boolean }
 export type Plan = {
 	project: string?,
 	device: string?,
@@ -34,6 +38,8 @@ export type Plan = {
 	cwd: string?,
 	worktree: boolean,
 	cloud: boolean?,
+	send: Send?,
+	chat: string?,
 }
 
 local function ago(seconds: number): string
@@ -127,17 +133,53 @@ function M.bind(c: Choices)
 		end
 		return #on_device(M.CLOUD) > 0
 	end
+	local function same_repo(p: sessions.Project, q: sessions.Project): boolean
+		if p.repository and p.repository == q.repository then
+			return true
+		end
+		return p.github ~= nil and q.github ~= nil and string.lower(p.github) == string.lower(q.github)
+	end
+	local function copy_on(p: sessions.Project, device: string): sessions.Project?
+		for _, q in sessions.projects:get() do
+			if q.device == device and q.id ~= p.id and q.git and same_repo(p, q) then
+				return q
+			end
+		end
+		return nil
+	end
+	local function own(id: string?): sessions.Project?
+		local p = project_row(id)
+		return if c.sends and p and p.git and p.device == sessions.here:get() then p else nil
+	end
+	local function takes(d: sessions.Device?): boolean
+		return c.sends == true and d ~= nil and not d.here and d.work == true and d.work_off ~= true and online(d)
+	end
+	local function sends_to(): (sessions.Project?, sessions.Device?)
+		local p = own(c.project:get())
+		local d = device_row(c.device:get())
+		if p and d and takes(d) then
+			return p, d
+		end
+		return nil, nil
+	end
 
 	local devices = ui.computed(function(): { any }
 		local out = {}
+		local mine = own(c.project:get())
 		for _, d in computers() do
 			local up = online(d)
+			local state: string? = nil
+			if mine and up and not d.here then
+				state = if d.work_off then "off" elseif copy_on(mine, d.id) then "has" elseif not d.work then "old" else "clones"
+			end
 			table.insert(out, {
 				value = d.id,
 				label = d.name,
 				you = d.here or nil,
 				offline = not up or nil,
-				disabled = not up or nil,
+				disabled = (not up or state == "off") or nil,
+				state = state,
+				note = if state and mine then ui.t(`chat.where.device.{state}`, { project = mine.name }):get() else nil,
 				description = if up
 					then nil
 					elseif d.seen then ui.t("chat.where.device.offline_seen", { ago = ago(clock:get() - d.seen) }):get()
@@ -154,6 +196,26 @@ function M.bind(c: Choices)
 		local out = {}
 		local chosen = c.project:get()
 		local list = on_device(c.device:get())
+		if takes(device_row(c.device:get())) then
+			local sendable: { sessions.Project } = {}
+			for _, p in on_device(sessions.here:get()) do
+				if p.git then
+					table.insert(sendable, p)
+				end
+			end
+			for _, p in list do
+				local copied = false
+				for _, q in sendable do
+					if q.device ~= p.device and same_repo(q, p) then
+						copied = true
+					end
+				end
+				if not copied then
+					table.insert(sendable, p)
+				end
+			end
+			list = sendable
+		end
 		local copies: { [string]: { sessions.Project } } = {}
 		if c.device:get() == M.CLOUD then
 			for _, p in list do
@@ -223,6 +285,9 @@ function M.bind(c: Choices)
 			return
 		end
 		if p and p.device ~= c.device:peek() and device_row(p.device) then
+			if own(p.id) and takes(device_row(c.device:peek())) then
+				return
+			end
 			c.device:set(p.device)
 		end
 	end)
@@ -249,6 +314,17 @@ function M.bind(c: Choices)
 			c.device:set(pick)
 		end
 	end)
+	local arrived = false
+	ui.effect(function()
+		local on = c.active()
+		if on and not arrived then
+			local mine, d = sends_to()
+			if mine and d then
+				c.device:set(mine.device)
+			end
+		end
+		arrived = on
+	end)
 	local device_was: string? = c.device:peek()
 	ui.effect(function()
 		local d = c.device:get()
@@ -272,6 +348,18 @@ function M.bind(c: Choices)
 		end
 		if chosen ~= nil and there(chosen) then
 			return
+		end
+		local mine = own(chosen)
+		local row = device_row(d)
+		if mine and row then
+			if takes(row) then
+				return
+			end
+			local copy = copy_on(mine, row.id)
+			if copy then
+				c.project:set(copy.id)
+				return
+			end
 		end
 		local last = if d then M.remembered:peek().projects[d] else nil
 		local pick = if last and there(last) then last elseif here[1] then here[1].id else M.NO_PROJECT
@@ -403,9 +491,73 @@ function M.bind(c: Choices)
 			end
 		end)
 	end)
+	local copy_refs = ui.state(if c.slot then `chat_where_copy_refs.{c.slot}` else "chat_where_copy_refs", { key = "", state = "idle", list = {} } :: Refs)
+	ui.effect(function()
+		if not c.active() then
+			return
+		end
+		local mine, d = sends_to()
+		local copy = if mine and d then copy_on(mine, d.id) else nil
+		if not copy then
+			if copy_refs:peek().key ~= "" then
+				copy_refs:set { key = "", state = "idle", list = {} }
+			end
+			return
+		end
+		local key = `{copy.id}|{copy.device}|{copy.path}`
+		if copy_refs:peek().key == key then
+			return
+		end
+		copy_refs:set { key = key, state = "loading", list = {} }
+		local ok, answer = pcall(store.refs, copy.path, copy.device)
+		if not ok or answer == nil then
+			copy_refs:set { key = key, state = "error", list = {} }
+			return
+		end
+		answer:after(function(list: any)
+			if copy_refs:peek().key == key then
+				copy_refs:set { key = key, state = "ready", list = list or {} }
+			end
+		end, function()
+			if copy_refs:peek().key == key then
+				copy_refs:set { key = key, state = "error", list = {} }
+			end
+		end)
+	end)
+	local function here_branch(): string?
+		for _, ref in refs:get().list do
+			if ref.current then
+				return ref.name
+			end
+		end
+		return nil
+	end
+	local sent_to: string? = nil
+	ui.effect(function()
+		if not c.active() then
+			return
+		end
+		local mine, d = sends_to()
+		local copies = copy_refs:get().list
+		local key = if mine and d then `{mine.id}|{d.id}` else nil
+		local fresh = key ~= sent_to
+		sent_to = key
+		local chosen = c.branch:peek()
+		if not key or chosen == M.HERE_CHECKOUT then
+			return
+		end
+		if not fresh then
+			for _, ref in copies do
+				if ref.name == chosen then
+					return
+				end
+			end
+		end
+		c.branch:set(M.HERE_CHECKOUT)
+	end)
 	ui.effect(function()
 		local r = refs:get()
-		if not c.active() or r.state ~= "ready" or #r.list == 0 then
+		if not c.active() or r.state ~= "ready" or #r.list == 0 or sends_to() then
 			return
 		end
 		local chosen = c.branch:peek()
@@ -425,6 +577,28 @@ function M.bind(c: Choices)
 
 	local branches = ui.computed(function(): { any }
 		local out = {}
+		local mine, d = sends_to()
+		if mine and d then
+			table.insert(out, {
+				value = M.HERE_CHECKOUT,
+				label = here_branch() or mine.name,
+				icon = "monitor",
+				tag = ui.t("chat.where.branch.from_here"):get(),
+			})
+			for i, ref in copy_refs:get().list do
+				table.insert(out, {
+					value = ref.name,
+					label = ref.name,
+					icon = "git-branch",
+					heading = if i == 1 then ui.t("chat.where.branch.on_device", { device = d.name }):get() else nil,
+					tag = if ref.current
+						then ui.t("chat.where.branch.current"):get()
+						elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
+						else nil,
+				})
+			end
+			return out
+		end
 		for _, ref in refs:get().list do
 			table.insert(out, {
 				value = ref.name,
@@ -471,12 +645,40 @@ function M.bind(c: Choices)
 		end
 		return nil
 	end)
+	local landed: Plan? = nil
 	local function plan(): Plan
+		if landed then
+			return landed
+		end
 		local p = project_row(c.project:peek())
 		if not p then
 			return { project = nil, device = c.device:peek(), branch = nil, cwd = nil, worktree = false }
 		end
 		local name = c.branch:peek()
+		local mine, d = sends_to()
+		if mine and d then
+			local copy = copy_on(mine, d.id)
+			if name == M.HERE_CHECKOUT or name == nil or not copy then
+				local branch = here_branch()
+				return {
+					project = mine.id,
+					device = d.id,
+					branch = branch,
+					cwd = mine.path,
+					worktree = false,
+					send = { device = d.id, name = d.name, project = mine.name, branch = branch, clones = copy == nil },
+				}
+			end
+			if c.checkout:peek() == "worktree" then
+				return { project = copy.id, device = copy.device, branch = name, cwd = copy.path, worktree = true }
+			end
+			for _, ref in copy_refs:peek().list do
+				if ref.name == name and ref.worktree then
+					return { project = copy.id, device = copy.device, branch = name, cwd = ref.worktree, worktree = false }
+				end
+			end
+			return { project = copy.id, device = copy.device, branch = name, cwd = copy.path, worktree = false }
+		end
 		if c.device:peek() == M.CLOUD and cloud_repo(p) then
 			return { project = p.id, device = nil, branch = name, cwd = nil, worktree = false, cloud = true }
 		end
@@ -491,6 +693,57 @@ function M.bind(c: Choices)
 		return { project = p.id, device = p.device, branch = name, cwd = p.path, worktree = false }
 	end
 
+	local function sending_here(): boolean
+		local mine, d = sends_to()
+		local b = c.branch:get()
+		return c.active() and mine ~= nil and d ~= nil and (b == nil or b == M.HERE_CHECKOUT)
+	end
+	local function note(): { text: string, clones: boolean }?
+		local mine, d = sends_to()
+		if not mine or not d or not sending_here() then
+			return nil
+		end
+		if copy_on(mine, d.id) then
+			return { text = ui.t("chat.where.send.goes", { branch = here_branch() or mine.name, device = d.name }):get(), clones = false }
+		end
+		return { text = ui.t("chat.where.send.clones", { device = d.name, project = mine.name }):get(), clones = true }
+	end
+	local function devices_foot(): string?
+		if not c.active() or not own(c.project:get()) then
+			return nil
+		end
+		for _, d in computers() do
+			if not d.here then
+				return ui.t("chat.where.device.foot"):get()
+			end
+		end
+		return nil
+	end
+	local profiles = ui.state(if c.slot then `chat_where_profiles.{c.slot}` else "chat_where_profiles", {} :: { [string]: any })
+	local function set_profile(id: string, p: any)
+		local next = table.clone(profiles:peek())
+		next[id] = p
+		profiles:set(next)
+	end
+	local profile = {
+		get = function(id: string): any?
+			local p = profiles:get()[id]
+			return if type(p) == "table" then p else nil
+		end,
+		want = function(id: string)
+			local d = device_row(id)
+			if profiles:peek()[id] ~= nil or not d or d.here or not online(d) then
+				return
+			end
+			set_profile(id, "asked")
+			sessions.device_profile(id):after(function(p: any)
+				set_profile(id, if type(p) == "table" then p else false)
+			end, function()
+				set_profile(id, false)
+			end)
+		end,
+	}
+
 	return {
 		devices = devices,
 		projects = projects,
@@ -499,6 +752,13 @@ function M.bind(c: Choices)
 		blocked = blocked,
 		plan = plan,
 		refs = refs,
+		note = note,
+		sending_here = sending_here,
+		devices_foot = devices_foot,
+		profile = profile,
+		land = function(p: Plan?)
+			landed = p
+		end,
 	}
 end
 

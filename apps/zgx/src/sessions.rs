@@ -1096,6 +1096,58 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let a = a.clone();
         async move { a.cancel_move(args).await }
     });
+    host.async_action("sessions.send_work", move |args| {
+        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
+        let mut params = json!({ "toDeviceId": field("device"), "land": "job", "cwd": field("cwd"), "forChatId": field("chat") });
+        if let Some(harness) = field("harness") {
+            params["harness"] = Json::from(harness);
+        }
+        async move {
+            let sent = engine::get().call("SendWork", params).await.map_err(|error| work_words(&error))?;
+            let word = |key: &str| sent[key].as_str().map_or(Value::Nil, Value::from);
+            if sent["path"].as_str().is_none_or(str::is_empty) {
+                return Err("There is no code in this folder to send.".to_string());
+            }
+            Ok(Value::record([("path", word("path")), ("project", word("spaceId")), ("branch", word("branch")), ("device", word("device"))]))
+        }
+    });
+    host.async_action("sessions.fetch_work", move |args| {
+        let params = json!({ "key": args.field("key").map(text).unwrap_or_default(), "release": args.field("release").is_some_and(Value::truthy) });
+        async move {
+            let back = engine::get().call("FetchWork", params).await.map_err(|error| work_words(&error))?;
+            let word = |key: &str| back[key].as_str().map_or(Value::Nil, Value::from);
+            Ok(Value::record([("branch", word("branch")), ("unchanged", Value::Bool(back["unchanged"] == true))]))
+        }
+    });
+    host.async_action("sessions.sent_work", move |_| async move {
+        let reply = engine::get().call("SentWork", json!({})).await?;
+        let sent = reply["sent"].as_array().into_iter().flatten().map(|s| {
+            let word = |v: &Json| v.as_str().map_or(Value::Nil, Value::from);
+            Value::record([("key", word(&s["key"])), ("device", word(&s["device"])), ("back", word(&s["back"]["branch"]))])
+        });
+        Ok(Value::List(sent.collect::<Vec<_>>().into()))
+    });
+    host.async_action("sessions.device_profile", move |args| {
+        let params = json!({ "targetDeviceId": args.field("device").map(text).unwrap_or_default() });
+        async move {
+            let p = engine::get().call("DeviceProfile", params).await?;
+            let agents = |signed: bool| {
+                let named = p["agents"].as_array().into_iter().flatten().filter(|a| a["installed"] == true && (a["signedIn"] == true) == signed);
+                Value::List(named.filter_map(|a| a["name"].as_str().map(Value::from)).collect::<Vec<_>>().into())
+            };
+            let tools = p["toolchains"].as_array().into_iter().flatten().filter_map(|t| {
+                let name = t["name"].as_str()?;
+                let version = t["version"].as_str().filter(|v| !v.is_empty());
+                Some(Value::from(version.map_or_else(|| name.to_owned(), |v| format!("{name} {v}")).as_str()))
+            });
+            Ok(Value::record([
+                ("os", p["os"].as_str().map_or(Value::Nil, Value::from)),
+                ("toolchains", Value::List(tools.collect::<Vec<_>>().into())),
+                ("agents", agents(true)),
+                ("signed_out", agents(false)),
+            ]))
+        }
+    });
     let a = s.clone();
     host.async_action("sessions.fork_from", move |args| {
         let a = a.clone();
@@ -1581,6 +1633,13 @@ impl Sessions {
                 if let Some(version) = d["version"].as_str().filter(|v| !v.is_empty()) {
                     fields.push(("version", Value::from(version)));
                 }
+                let supports = |c: &str| d["capabilities"].as_array().is_some_and(|all| all.iter().any(|x| x.as_str() == Some(c)));
+                if supports(zeron_proto::capabilities::DEVICE_WORK_V1) {
+                    fields.push(("work", Value::Bool(true)));
+                }
+                if supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1) {
+                    fields.push(("work_off", Value::Bool(true)));
+                }
                 Some(Value::record(fields))
             })
             .collect();
@@ -2055,6 +2114,16 @@ fn fail(error: &str) -> Outcome {
         "offline" => "offline",
         _ => "failed",
     }
+}
+
+fn work_words(error: &str) -> String {
+    let mut words = error.trim();
+    for prefix in ["forwarded:", "failed:"] {
+        while let Some(rest) = words.strip_prefix(prefix) {
+            words = rest.trim();
+        }
+    }
+    if matches!(words, "offline" | "closed") { "offline".into() } else { words.to_string() }
 }
 
 pub(crate) fn cloud_words(error: &str) -> String {

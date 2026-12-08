@@ -120,7 +120,7 @@ export type Child = {
 }
 export type ProjectIcon = { emoji: string?, image: string?, hue: string? }
 export type Project = { id: string, name: string, device: string, path: string, git: boolean, github: string?, repository: string?, created: number?, icon: ProjectIcon? }
-export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
+export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean?, work: boolean?, work_off: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
 export type Places = { pinned: { string }, sections: { Section } }
 export type Now = {
@@ -192,6 +192,35 @@ end
 
 function M.cancel_move(chat: string): any
 	return ui.call("sessions.cancel_move", { chat = chat })
+end
+
+function M.send_work(req: { device: string, cwd: string, chat: string, harness: string? }): any
+	return ui.call("sessions.send_work", req)
+end
+
+function M.fetch_work(key: string, release: boolean?): any
+	return ui.call("sessions.fetch_work", { key = key, release = release })
+end
+
+function M.device_profile(device: string): any
+	return ui.call("sessions.device_profile", { device = device })
+end
+
+export type Sent = { key: string, device: string?, back: string? }
+M.sent = ui.state("sessions_sent_work", {} :: { [string]: Sent })
+
+function M.load_sent()
+	local ok, asked = pcall(ui.call, "sessions.sent_work", {})
+	if not ok then
+		return
+	end
+	asked:after(function(list: any)
+		local by: { [string]: Sent } = {}
+		for _, s in list or {} do
+			by[s.key] = s
+		end
+		M.sent:set(by)
+	end, quietly())
 end
 
 function M.fork_from(source: string, entry: string, id: string?): any
