@@ -2277,6 +2277,11 @@
         "terms": "interface font typeface text size menus conversations bigger smaller",
         "description": "Menus and conversations. Code has its own, below."
       },
+      "font_smoothing": {
+        "label": "Font smoothing",
+        "terms": "font smoothing antialiasing text rendering crisp thin bold blurry jagged cleartype",
+        "description": "Fuller, smoother text strokes, as macOS draws its own. Off draws thinner outlines."
+      },
       "code_font_size": {
         "label": "Code & diff font size",
         "terms": "monospace typeface editor files size points",

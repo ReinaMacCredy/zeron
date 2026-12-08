@@ -27,6 +27,11 @@ local copy_on_select_shown = ui.shared("selection.copy_on_select", false)
 ui.effect(function()
 	copy_on_select_shown:set(M.copy_on_select:get())
 end)
+M.font_smoothing = ui.persist("settings_font_smoothing", true)
+local font_smoothing_shown = ui.shared("appearance.font_smoothing", true)
+ui.effect(function()
+	font_smoothing_shown:set(M.font_smoothing:get())
+end)
 M.open_links = ui.persist("settings_open_links", "zeron")
 M.hide_emails = PrivateText.hidden
 

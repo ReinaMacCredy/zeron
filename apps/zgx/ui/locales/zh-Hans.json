@@ -2277,6 +2277,11 @@
         "terms": "界面 字体 文字 大小 菜单 对话 放大 缩小 interface font typeface text size menus conversations bigger smaller",
         "description": "适用于菜单和对话。代码大小可在下方单独设置。"
       },
+      "font_smoothing": {
+        "label": "字体平滑",
+        "terms": "字体 平滑 抗锯齿 文字 渲染 清晰 粗细 font smoothing antialiasing text rendering crisp thin bold blurry jagged cleartype",
+        "description": "让文字笔画更饱满平滑，与 macOS 自身的绘制方式一致。关闭后笔画更细。"
+      },
       "code_font_size": {
         "label": "代码与差异字体大小",
         "terms": "等宽 字体 编辑器 文件 大小 磅 monospace typeface editor files size points",

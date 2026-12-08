@@ -930,6 +930,16 @@ fn serve_with(
         })
     });
     let commands = serve_commands(cx, &host, role);
+    let font_smoothing = {
+        let (smoothing, window) = (host.shared("appearance.font_smoothing", Value::Nil).signal(), cx.window.clone());
+        cx.ui.runtime.effect(move || {
+            // A window whose script never sets it (onboarding's) leaves the process's alone.
+            if let Value::Bool(on) = smoothing.get() {
+                zgx_gpu::text::set_font_smoothing(Some(on));
+                window.request_redraw();
+            }
+        })
+    };
     let reloading: Rc<RefCell<Option<ScriptHost>>> = Rc::new(RefCell::new(Some(host.clone())));
     let (slot, tasks) = (reloading.clone(), cx.tasks.clone());
     host.action("app.reload_interface", move |_| {
@@ -963,10 +973,10 @@ fn serve_with(
             told.set(Value::from(if square { 0. } else { radius.get() }));
         })
     });
-    let keep = RefCell::new(Some((host, devtools, commands, corner)));
+    let keep = RefCell::new(Some((host, devtools, commands, corner, font_smoothing)));
     cx.on_closed(move || {
         reloading.borrow_mut().take();
-        if let Some((host, devtools, commands, corner)) = keep.borrow_mut().take() {
+        if let Some((host, devtools, commands, corner, font_smoothing)) = keep.borrow_mut().take() {
             host.shared("app.closing", Value::Bool(false))
                 .set(Value::Bool(true));
             host.save();
@@ -975,6 +985,7 @@ fn serve_with(
             }
             drop(commands);
             drop(corner);
+            drop(font_smoothing);
         }
     });
     handle
