@@ -13,6 +13,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     let attached: [String]
     let gridLimit: Int
     var onDrop: (([String]) -> Void)?
+    var onStaging: (([UIImage?]) -> Void)?
     private let completion: ([StagedImage]) -> Void
     private var retainSelf: AttachmentPicker?
 
@@ -45,13 +46,14 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     /// The inline recent-photos grid's selection: photos it no longer holds
     /// leave the composer, new ones are attached in selection order.
-    func attach(_ ids: [String]) {
+    func attach(_ ids: [String], previews: [String: UIImage] = [:]) {
         let dropped = attached.filter { !ids.contains($0) }
         if !dropped.isEmpty { onDrop?(dropped) }
         let new = ids.filter { !attached.contains($0) }
         var found: [String: PHAsset] = [:]
         PHAsset.fetchAssets(withLocalIdentifiers: new, options: nil).enumerateObjects { asset, _, _ in found[asset.localIdentifier] = asset }
         let assets = new.compactMap { found[$0] }
+        if !assets.isEmpty { onStaging?(assets.map { previews[$0.localIdentifier] }) }
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
@@ -95,6 +97,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     func take(_ image: UIImage) {
+        onStaging?([image])
         DispatchQueue.global(qos: .userInitiated).async { [completion] in
             let staged = AttachmentPicker.stage(image: image)
             DispatchQueue.main.async { completion(staged.map { [$0] } ?? []) }
@@ -143,6 +146,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
+        if !results.isEmpty { onStaging?(results.map { _ in nil }) }
         let group = DispatchGroup()
         var staged: [(Int, StagedImage)] = []
         let lock = NSLock()
@@ -191,6 +195,7 @@ final class AttachmentPicker: NSObject, PHPickerViewControllerDelegate, UIImageP
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        onStaging?(urls.map { _ in nil })
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var oversize = false
             let staged = urls.compactMap { url -> StagedImage? in

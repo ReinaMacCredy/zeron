@@ -4,7 +4,7 @@ import UIKit
 final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
     var onBack: (() -> Void)?
     var onAllPhotos: (() -> Void)?
-    var onAdd: (([String]) -> Void)?
+    var onAdd: (([String], [String: UIImage]) -> Void)?
 
     private static let gap: CGFloat = 2
 
@@ -13,6 +13,7 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
     private let imageManager = PHCachingImageManager()
     private let attached: [String]
     private var selected: [String]
+    private var previews: [String: UIImage] = [:]
     private var thumbSize = CGSize(width: 200, height: 200)
     private let collection: UICollectionView
     private let backButton = UIButton(type: .system)
@@ -78,7 +79,7 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
         mainButton.accessibilityIdentifier = "attach-grid-main"
         mainButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
-            if self.selected == self.attached { self.onAllPhotos?() } else { self.onAdd?(self.selected) }
+            if self.selected == self.attached { self.onAllPhotos?() } else { self.onAdd?(self.selected, self.previews) }
         }, for: .touchUpInside)
         mainButton.translatesAutoresizingMaskIntoConstraints = false
         addSubview(mainButton)
@@ -166,6 +167,7 @@ final class RecentPhotosGrid: UIView, UICollectionViewDataSource, UICollectionVi
             selected.remove(at: i)
         } else if selected.count < limit {
             selected.append(asset.localIdentifier)
+            previews[asset.localIdentifier] = (collectionView.cellForItem(at: indexPath) as? PhotoCell)?.imageView.image
         } else {
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
             return false

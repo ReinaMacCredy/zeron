@@ -4,7 +4,7 @@ struct SessionChrome: Equatable {
     enum Banner: Equatable {
         case none
         case working(since: Date?, word: String)
-        case sending
+        case sending(progress: Double?)
         case offline
         case reconnecting(in: Int)
         case notDelivered
@@ -138,6 +138,7 @@ protocol SessionSource: AnyObject {
     /// The queue error was shown; a repeat of it shows again.
     func clearQueueError()
     func retryDelivery()
+    func discardPending()
     func beginEdit(_ id: String) async -> String?
     func finishEdit(text: String?) async
     func modelCardController() -> ComposerCard?
@@ -337,6 +338,7 @@ final class FixtureSessionSource: SessionSource {
     }
 
     func retryDelivery() {}
+    func discardPending() {}
     func beginEdit(_ id: String) async -> String? { chrome.queue.first { $0.id == id }?.text }
     func finishEdit(text: String?) async {}
     func modelCardController() -> ComposerCard? {

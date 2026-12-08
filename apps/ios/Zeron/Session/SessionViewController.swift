@@ -242,6 +242,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             if case .limit = self.shown.banner { self.limitActions() }
             if case let .offer(title, body) = self.shown.banner { self.offerCompaction(title: title, body: body) }
         }
+        notice.onDiscard = { [weak self] in
+            let alert = UIAlertController(title: "Discard this message?", message: "It has not reached the host yet. Its attachments stop uploading.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Keep", style: .cancel))
+            alert.addAction(UIAlertAction(title: "Discard", style: .destructive) { _ in self?.source.discardPending() })
+            self?.present(alert, animated: true)
+        }
 
         // Watched whatever the row says now: a just-created Cloud chat's row
         // may not have arrived yet.
@@ -1628,6 +1634,7 @@ final class MoveNotice: UIView {
 final class NoticeLine: UIControl {
     var onTap: (() -> Void)?
     var onAddCredits: (() -> Void)?
+    var onDiscard: (() -> Void)?
     private(set) var banner: SessionChrome.Banner = .none
     private(set) var credits = false
     private let glass = Glass.surface(radius: 16)
@@ -1652,6 +1659,18 @@ final class NoticeLine: UIControl {
         button.accessibilityIdentifier = "add-credits"
         return button
     }()
+    private lazy var discard: UIButton = {
+        var c = UIButton.Configuration.plain()
+        c.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        c.baseForegroundColor = Palette.secondary
+        c.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+        let button = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in self?.onDiscard?() })
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        button.accessibilityLabel = "Discard message"
+        button.accessibilityIdentifier = "notice-discard"
+        return button
+    }()
     private var timer: Timer?
 
     override init(frame: CGRect) {
@@ -1666,7 +1685,8 @@ final class NoticeLine: UIControl {
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         glyph.setContentHuggingPriority(.required, for: .horizontal)
         button.isHidden = true
-        for v in [glyph, label, button] as [UIView] { row.addArrangedSubview(v) }
+        discard.isHidden = true
+        for v in [glyph, label, button, discard] as [UIView] { row.addArrangedSubview(v) }
         row.spacing = 9
         row.alignment = .center
         row.isLayoutMarginsRelativeArrangement = true
@@ -1703,6 +1723,7 @@ final class NoticeLine: UIControl {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard !isHidden, alpha > 0.01, isUserInteractionEnabled, self.point(inside: point, with: event) else { return nil }
         if !button.isHidden, let hit = button.hitTest(convert(point, to: button), with: event) { return hit }
+        if !discard.isHidden, let hit = discard.hitTest(convert(point, to: discard), with: event) { return hit }
         return self
     }
 
@@ -1712,7 +1733,16 @@ final class NoticeLine: UIControl {
         timer?.invalidate()
         timer = nil
         button.isHidden = !credits
-        row.directionalLayoutMargins.trailing = credits ? 8 : 13
+        let discardable: Bool = switch banner {
+        case .sending, .notDelivered: !credits
+        default: false
+        }
+        discard.isHidden = !discardable
+        accessibilityCustomActions = discardable ? [UIAccessibilityCustomAction(name: "Discard message") { [weak self] _ in
+            self?.onDiscard?()
+            return true
+        }] : nil
+        row.directionalLayoutMargins.trailing = credits ? 8 : discardable ? 4 : 13
         isAccessibilityElement = !credits
         let tone: Tone
         if credits {
@@ -1732,9 +1762,9 @@ final class NoticeLine: UIControl {
                 }
                 render()
                 timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in render() }
-            case .sending:
+            case let .sending(progress):
                 tone = .busy
-                label.text = "Sending to host…"
+                label.text = progress.map { "Sending to host… \(Int(($0 * 100).rounded(.down)))%" } ?? "Sending to host…"
             case .offline:
                 tone = .idle
                 label.text = "Offline — sends are saved"

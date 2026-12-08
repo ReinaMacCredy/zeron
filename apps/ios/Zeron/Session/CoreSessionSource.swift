@@ -122,7 +122,7 @@ final class CoreSessionSource: SessionSource {
                 next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
             }
         } else if c.sendState == .sending {
-            next.banner = .sending
+            next.banner = .sending(progress: c.transferProgress)
         } else if app?.connectivity?.state == .offline {
             next.banner = .offline
         } else if !c.room.connected, let retry = c.room.retryAtMs {
@@ -365,6 +365,10 @@ final class CoreSessionSource: SessionSource {
 
     func retryDelivery() {
         try? handle.retryDelivery()
+    }
+
+    func discardPending() {
+        for send in handle.composer().pendingSends { _ = try? handle.removeSend(messageId: send.messageId) }
     }
 
     func modelCardController() -> ComposerCard? {

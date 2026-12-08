@@ -136,6 +136,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private let thumbs = UIStackView()
     private let thumbsScroll = UIScrollView()
     private var thumbCells: [String: ThumbCell] = [:]
+    private var stagingCells: [String: [StagingCell]] = [:]
+    private var swappingTiles = false
     private var quoteChip: UIButton?
     private var commentsChipView: UIButton?
     private var collapseDelay: TimeInterval = 0
@@ -373,7 +375,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// The card is for composing: focused, holding photos, or pinned open
     /// (new-session canvas). An unfocused draft rests as the capsule.
     private var wantsCard: Bool {
-        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !quotes.isEmpty || hasComments || shownCard != nil
+        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !stagingCells.isEmpty || !quotes.isEmpty || hasComments || shownCard != nil
     }
 
     private func updateMode(animated: Bool) {
@@ -677,7 +679,14 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private func toggleAttachCard() {
         if let attachCard { return attachCard.close() }
         guard let host = findViewController() else { return }
-        let picker = AttachmentPicker(host: host, limit: 8 - images.count, attached: images.compactMap(\.assetId)) { [weak self] in self?.addImages($0) }
+        let batch = UUID().uuidString
+        let picker = AttachmentPicker(host: host, limit: 8 - images.count, attached: images.compactMap(\.assetId)) { [weak self] in
+            guard let self else { return }
+            self.swappingTiles = self.endStaging(batch)
+            self.addImages($0)
+            self.swappingTiles = false
+        }
+        picker.onStaging = { [weak self] in self?.beginStaging(batch, $0) }
         picker.onDrop = { [weak self] ids in
             for img in self?.images ?? [] where img.assetId.map(ids.contains) == true { self?.removeImage(id: img.id) }
         }
@@ -689,8 +698,48 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
         }
         if textView.isFirstResponder { return present() }
+        let center = NotificationCenter.default
+        var waits: [NSObjectProtocol] = []
+        var rising = false
+        let go = {
+            guard !waits.isEmpty else { return }
+            waits.forEach(center.removeObserver)
+            waits = []
+            present()
+        }
+        waits = [
+            center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] _ in
+                rising = true
+                DispatchQueue.main.async {
+                    guard let window = self?.window, KeyboardWindow.over(window) != nil else { return }
+                    go()
+                }
+            },
+            center.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { _ in go() },
+        ]
         textView.becomeFirstResponder()
-        DispatchQueue.main.async(execute: present)
+        DispatchQueue.main.async { if !rising { go() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: go)
+    }
+
+    private func beginStaging(_ batch: String, _ previews: [UIImage?]) {
+        let room = max(0, 8 - images.count - stagingCells.values.reduce(0) { $0 + $1.count })
+        let cells = previews.prefix(room).map(StagingCell.init)
+        guard !cells.isEmpty else { return }
+        stagingCells[batch, default: []] += cells
+        cells.forEach(thumbs.addArrangedSubview)
+        syncThumbs()
+        refreshAction(animated: true)
+        updateMode(animated: true)
+    }
+
+    private func endStaging(_ batch: String) -> Bool {
+        guard let cells = stagingCells.removeValue(forKey: batch) else { return false }
+        cells.forEach { $0.removeFromSuperview() }
+        syncThumbs()
+        refreshAction(animated: true)
+        updateMode(animated: true)
+        return true
     }
 
     @objc private func keyboardWillChangeFrame(_ note: Notification) {
@@ -782,12 +831,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             thumbCells[img.id]?.accessibilityLabel = "Image \(i + 1) of \(pictures.count)"
         }
 
-        let height: CGFloat = !images.isEmpty ? 118 : quotes.isEmpty && !hasComments ? 0 : 46
-        thumbs.layoutMargins = images.isEmpty
+        let tiles = !images.isEmpty || !stagingCells.isEmpty
+        let height: CGFloat = tiles ? 118 : quotes.isEmpty && !hasComments ? 0 : 46
+        thumbs.layoutMargins = !tiles
             ? UIEdgeInsets(top: 12, left: 8, bottom: 0, right: 8)
             : UIEdgeInsets(top: 8, left: 8, bottom: 6, right: 8)
         let animated = window != nil && !UIAccessibility.isReduceMotionEnabled
-        if animated, !added.isEmpty {
+        if animated, !swappingTiles, !added.isEmpty {
             UIView.performWithoutAnimation {
                 for cell in added {
                     cell.alpha = 0
@@ -800,7 +850,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
                 UIView.animate(withDuration: 0.42, delay: delay, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) { cell.transform = .identity }
                 UIView.animate(withDuration: 0.16, delay: delay, options: [.allowUserInteraction, .beginFromCurrentState]) { cell.alpha = 1 }
             }
-        } else if !added.isEmpty, window != nil {
+        } else if !added.isEmpty, !swappingTiles, window != nil {
             added.forEach { $0.alpha = 0 }
             UIView.animate(withDuration: 0.12) { added.forEach { $0.alpha = 1 } }
         }
@@ -969,7 +1019,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
 
     private func refreshAction(animated: Bool) {
         let action: Action = running ? (hasContent ? .queue : .stop) : (resumable && !hasContent ? .resume : .send)
-        let enabled = !closed && (action == .stop || action == .resume || hasContent)
+        let enabled = !closed && stagingCells.isEmpty && (action == .stop || action == .resume || hasContent)
         let steering = action == .queue && preferredDelivery == .steer && canSteer
         var config = UIButton.Configuration.filled()
         config.cornerStyle = .capsule
@@ -1157,6 +1207,46 @@ private final class ThumbCell: UIView {
     }
 
     @objc private func open() { onOpen?() }
+}
+
+private final class StagingCell: UIView {
+    init(preview: UIImage?) {
+        super.init(frame: .zero)
+        let picture = UIImageView(image: preview)
+        picture.contentMode = .scaleAspectFill
+        picture.backgroundColor = Palette.controlFill
+        let shade = UIView()
+        shade.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.color = .white
+        spinner.startAnimating()
+        for v in [picture, shade, spinner] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(v)
+        }
+        clipsToBounds = true
+        layer.cornerRadius = 22
+        layer.cornerCurve = .continuous
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 104),
+            heightAnchor.constraint(equalToConstant: 104),
+            picture.topAnchor.constraint(equalTo: topAnchor),
+            picture.bottomAnchor.constraint(equalTo: bottomAnchor),
+            picture.leadingAnchor.constraint(equalTo: leadingAnchor),
+            picture.trailingAnchor.constraint(equalTo: trailingAnchor),
+            shade.topAnchor.constraint(equalTo: topAnchor),
+            shade.bottomAnchor.constraint(equalTo: bottomAnchor),
+            shade.leadingAnchor.constraint(equalTo: leadingAnchor),
+            shade.trailingAnchor.constraint(equalTo: trailingAnchor),
+            spinner.centerXAnchor.constraint(equalTo: centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        isAccessibilityElement = true
+        accessibilityLabel = "Preparing attachment"
+        accessibilityIdentifier = "composer-staging"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 final class ContextGauge: UIControl {

@@ -335,11 +335,11 @@ final class AttachCard: UIView {
         let grid = RecentPhotosGrid(limit: picker.gridLimit, attached: picker.attached, assets: assets)
         grid.onBack = { [weak self] in self?.show(nil) }
         grid.onAllPhotos = { [weak self] in self?.close { $0.presentPhotos() } }
-        grid.onAdd = { [weak self] ids in
+        grid.onAdd = { [weak self] ids, previews in
             guard let self else { return }
             let picker = self.picker
             self.close()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { picker.attach(ids) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { picker.attach(ids, previews: previews) }
         }
         self.grid = grid
         return grid
