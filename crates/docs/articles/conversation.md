@@ -106,7 +106,7 @@ A picture an agent names by a whole path shows in the reply, also from outside t
 
 ## Annotate a reply
 
-Drag across the transcript to select text; selections can span messages. Double-click selects a word and triple-click a block. Cmd+C copies the selection (Ctrl+C on Windows and Linux).
+Drag across the transcript to select text; selections can span messages. Double-click selects a word and triple-click a block. Cmd+C copies the selection (Ctrl+C on Windows and Linux). With **Copy on select** on in [Settings > General > Chat](zeron://settings/chat), text you select with the pointer goes to the clipboard as you let go. It is off by default.
 
 When you let go, a pill appears at the selection with **Add to chat** and **Ask in side chat**.
 
@@ -125,13 +125,13 @@ The agent's tool calls fold into groups. Each group's title sums up what happene
 
 ![The agent's tool calls grouped under one summary](conversation-tools.jpg)
 
-Inside a group, each chip names one call. Click a chip to see exactly what ran and its output or diff. A long line in a diff scrolls sideways.
+Inside a group, each chip names one call. Click a chip to see exactly what ran and its output or diff. A command opens into one box: its top line holds the command, which scrolls sideways when it is long, a copy button for the command, and a button that folds the box again. Below it is the command's whole output. When the agent was given only part of it, Zeron loads the rest by itself, and the foot of the box reads **Loading all N lines…** meanwhile. Output longer than 14 lines scrolls inside the box, and JSON output and a file the agent read are colored as code. The foot shows the number of lines, or **Exit code N** in red when the command failed, and **Copy** copies the output. When the rest of the output can't be loaded, the foot says why, such as **The device that ran this command is offline. Try again when it's back.**, with **Try again**. A long line in a diff or in the output scrolls sideways.
 
 | On a chip | What it does |
 | --- | --- |
 | A file name | Opens the file in the right pane: the **Changes** tab on its **Working tree** diff, scrolled to the file, when the file has uncommitted changes, otherwise the file itself. |
 | A violet skill name | Opens that skill's `SKILL.md`. See [Commands and mentions](zeron://docs/commands-and-mentions). |
-| **Show full output** / **Show full diff** | Long output is cut short; this loads the rest. The label may include the size, such as **Show full output (12 KB)**. |
+| **Show full output** / **Show full diff** | A long diff, or output Zeron did not load by itself, is cut short; this loads the rest. The label may include the size, such as **Show full output (12 KB)**. |
 
 The agent's reasoning shows as a **Thought process** chip; click it to read it.
 

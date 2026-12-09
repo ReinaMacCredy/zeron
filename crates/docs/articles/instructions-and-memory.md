@@ -35,7 +35,7 @@ Claude Code keeps notes about a project in a memory folder, with `MEMORY.md` lis
 
 ![The Memory dialog with a note selected](claude-memory-dialog.jpg)
 
-**Saved by Claude** lists the notes by title, in the order `MEMORY.md` gives them. Choose one to see its title, its file, when it was last saved, and its text. Claude reads these notes at the start of every session here, and other Claude sessions in this folder or repository use them too, including the terminal.
+**Saved by Claude** lists the notes by title, in the order `MEMORY.md` gives them. Choose one to see its title, its file, when it was last saved, and its text. **Search notes** above the list keeps the notes whose title, file name or text holds every word you type: titles match at once, text a moment later. When the chosen note drops out, the top match is chosen; with nothing left the list reads **No notes match** and your words. The field empties when the dialog closes. Claude reads these notes at the start of every session here, and other Claude sessions in this folder or repository use them too, including the terminal.
 
 - **Edit** turns the text into a field with **Cancel** and **Save**; Cmd+S saves too. Saving changes the note's text and keeps the frontmatter at its top as it was. While the field holds changes, choosing another note does nothing and the dialog says "Save or cancel this edit first." Closing the dialog drops an edit you haven't saved.
 - **Delete** asks "Delete this note? Claude will no longer remember it." Deleting removes the note's file and its line in `MEMORY.md`.

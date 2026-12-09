@@ -72,10 +72,11 @@ Zeron shows at most one sheet each time it starts. A new install opens on setup 
 
 ## What Zeron sends on its own
 
-**What Zeron sends on its own**, under **Privacy** in [Settings > General](zeron://settings/general), lists five kinds of request Zeron and its agents make without you asking. Each is on until you turn it off, and the row says how many are on, such as **5 of 5 on**.
+**What Zeron sends on its own**, under **Privacy** in [Settings > General](zeron://settings/general), lists four kinds of request Zeron and its agents make without you asking. Each is on until you turn it off, and the row says how many are on, such as **4 of 4 on**. Click the row to show its switches.
 
 - **Check agent usage automatically** asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns. Off, it asks only when you open the account picker.
 - **Check for agent and plugin updates** looks for new agent versions every 6 hours, and for plugin updates. Off, it looks only when you check yourself. Zeron's own updates are not affected.
 - **Download model lists and prices** fetches model lists, prices from models.dev, and which agent versions Zeron works with. Off, Zeron uses the copies it has and cannot warn about an agent version it does not support.
 - **Let agents send their own telemetry**: off, every agent Zeron starts gets its telemetry and error reports turned off. Claude Code and Codex honor this; another agent may still send its own. It applies as each agent starts.
-- **Send crash and error reports** sends Zeron's server a report when Zeron, its engine or the phone app crashes or hits an error, including macOS's crash logs for this Zeron. When you're signed in, a report is linked to your Zeron account. Off, nothing is kept to send later, and reports waiting to go are deleted.
+
+**Send crash and error reports** is its own row below it, on until you turn it off. It sends Zeron's server a scrubbed report when Zeron or its engine crashes or hits an error, including macOS's crash logs for this Zeron, whether or not you're signed in. When you're signed in, a report is linked to your Zeron account. Off, nothing is kept to send later, and reports waiting to go are deleted. With the `ZERON_DISABLE_ERROR_REPORTING` environment variable set, the row reads **Disabled by ZERON_DISABLE_ERROR_REPORTING.** and its switch is off and can't be changed.
