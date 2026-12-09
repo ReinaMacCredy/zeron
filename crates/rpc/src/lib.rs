@@ -104,6 +104,9 @@ pub mod methods {
     /// `{chatId}` -> `{text}`: what a Claude Code compaction must keep, asked
     /// by `zeron hook` on PreCompact.
     pub const PRE_COMPACT_NOTE: &str = "PreCompactNote";
+    /// `{chatId}` -> `{text}`: what Zeron kept from before a Claude Code
+    /// compaction, asked by `zeron hook` on SessionStart after one.
+    pub const COMPACTED_NOTE: &str = "CompactedNote";
     /// Tail of a live background process's output: `{chatId, taskId}` →
     /// stream of `{lines, running}`, ending after the task leaves the set.
     pub const WATCH_BACKGROUND_OUTPUT: &str = "WatchBackgroundOutput";
@@ -827,6 +830,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::LIST_TERMINALS
             | methods::MID_TURN_NUDGE
             | methods::PRE_COMPACT_NOTE
+            | methods::COMPACTED_NOTE
             | methods::OPEN_TERMINAL
             | methods::PREVIEW_ROUTES
             | methods::PUBLISH_HTML_RENDER
