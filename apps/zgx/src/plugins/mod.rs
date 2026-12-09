@@ -1968,10 +1968,26 @@ fn use_built_in_interface() {
         eprintln!("zeron-zgx: the custom interface wasn't put away: {error}");
         return;
     }
-    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade()) {
+    if let Some(b) = BRIDGE.with(|b| b.borrow().upgrade())
+        && !tell_relaunch(&b)
+    {
         b.look();
         b.rewatch();
     }
+}
+
+/// A window that started on the bundled fallback can't change its entry, so an interface chosen there waits for a relaunch.
+fn tell_relaunch(b: &Bridge) -> bool {
+    use zgx_desktop::{PromptLevel, PromptOptions};
+    if b.uses_live_entry {
+        return false;
+    }
+    let dialogs = b.dialogs.clone();
+    b.tasks.spawn(async move {
+        let why = "Your choice is saved. This window started on Zeron's built-in interface because its own copy couldn't be set up, so the change shows the next time Zeron opens.";
+        let _ = dialogs.prompt(PromptOptions::new("Relaunch Zeron to switch interfaces", why).level(PromptLevel::Info)).await;
+    });
+    true
 }
 
 fn choose_interface() {
@@ -2003,7 +2019,9 @@ fn choose_interface() {
             return;
         }
         preview::leave_safe();
-        if let Some(b) = me.upgrade() {
+        if let Some(b) = me.upgrade()
+            && !tell_relaunch(&b)
+        {
             b.look();
             b.rewatch();
         }

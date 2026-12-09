@@ -1144,19 +1144,22 @@ local function Composer(): Node
 			own_notice:set(nil)
 			local sending = { branch = to.branch or to.project, device = to.name }
 			sending_work:set(ui.t("chat.where.send.sending", sending):get())
+			-- (Its own flag, not the shared label: a send started right after this one ends must not keep this one's poll.)
+			local settled = false
 			-- (The other device reads the code in pieces: a slow link shows how far it got.)
 			ui.every(1000, function(): boolean?
-				if sending_work:peek() == nil then
+				if settled then
 					return false
 				end
 				sessions.work_progress(chat_id):after(function(p: any)
-					if type(p) == "table" and type(p.total) == "number" and p.total > 0 and sending_work:peek() ~= nil then
+					if type(p) == "table" and type(p.total) == "number" and p.total > 0 and not settled then
 						sending_work:set(ui.t("chat.where.send.progress", { branch = sending.branch, device = sending.device, sent = size_text(p.sent or 0), total = size_text(p.total) }):get())
 					end
 				end, function() end)
 				return nil
 			end)
 			sessions.send_work({ device = to.device, cwd = first.cwd :: string, chat = chat_id, harness = harness }):after(function(got: any)
+				settled = true
 				sending_work:set(nil)
 				if not new_chat() then
 					sessions.fetch_work(chat_id, true):after(function() end, function() end)
@@ -1169,6 +1172,7 @@ local function Composer(): Node
 				send(shared.text:peek(), opts)
 				where.land(nil)
 			end, function(e: any)
+				settled = true
 				sending_work:set(nil)
 				local why = if type(e) == "table" then e.message else tostring(e)
 				if not new_chat() then

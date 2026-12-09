@@ -2197,8 +2197,12 @@ pub(crate) fn work_words(error: &str) -> String {
             words = rest.trim();
         }
     }
-    if matches!(words, "offline" | "closed") || words.contains("device is offline") {
+    if matches!(words, "offline" | "closed") {
         return "offline".into();
+    }
+    // ("offline" alone reads as this device's engine; the device room says this of the other one.)
+    if words.contains("device is offline") {
+        return "That device is offline. Try again once Zeron is open there.".into();
     }
     if words == "connection closed" || words.starts_with("transport:") || words.starts_with("no reply from device") {
         return "The link to that device dropped while the code was on its way. Try again.".into();
