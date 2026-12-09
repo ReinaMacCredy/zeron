@@ -54,6 +54,8 @@ local VISUALS: { [string]: Visual } = {
 	["rail-customize"] = require("@app/screens/shell/whats_new_visuals/rail_customize"),
 	["sidebar-groups"] = require("@app/screens/shell/whats_new_visuals/sidebar_groups"),
 	["phone-shell"] = require("@app/screens/shell/whats_new_visuals/phone_shell"),
+	["agent-activity"] = require("@app/screens/shell/whats_new_visuals/agent_activity"),
+	["pinned-keys"] = require("@app/screens/shell/whats_new_visuals/pinned_keys"),
 }
 
 function M.has(id: string?): boolean

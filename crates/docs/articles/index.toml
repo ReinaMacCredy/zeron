@@ -245,6 +245,14 @@ blurb = "Edit the folder's AGENTS.md and CLAUDE.md, and read, edit or delete the
 actions = []
 
 [[article]]
+id = "workspace-activity"
+section = "work"
+title = "Activity in the Workspace card"
+icon = "checklist"
+blurb = "What a chat and the agents it started did, under each of your prompts: files changed, tests run, threads started and questions asked."
+actions = []
+
+[[article]]
 id = "right-pane"
 section = "work"
 title = "Right pane and files"

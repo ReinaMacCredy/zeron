@@ -74,6 +74,10 @@ pub const BODIES: &[(&str, &str)] = &[
         "instructions-and-memory",
         include_str!("../articles/instructions-and-memory.md"),
     ),
+    (
+        "workspace-activity",
+        include_str!("../articles/workspace-activity.md"),
+    ),
     ("right-pane", include_str!("../articles/right-pane.md")),
     ("live-state", include_str!("../articles/live-state.md")),
     ("terminal", include_str!("../articles/terminal.md")),

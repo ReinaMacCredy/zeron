@@ -70,6 +70,20 @@ details = "The model control opens a card with effort, Fast and access; the cont
 visual = "phone-shell"
 
 [[entry.features]]
+id = "agent-activity"
+title = "See what a chat and its agents did, in the Workspace card"
+description = "Open the Workspace card, the first of the three buttons at the top right of a chat, and switch Threads to Activity. The card widens and lists what happened under each of your prompts: the files an agent wrote or edited, the tests it ran and whether they passed or failed, the threads and subagents it started, each on a lane of its own that joins back when it reports, and the question it is waiting on with its choices."
+details = "Activity shows milestones, not every tool call. A question you answered stays in the list with what was asked and what you chose. The head counts the events, or reads Working while an agent runs. Where the chat has no room for the wider card, Activity keeps the card's width and shows a narrower list. It works in ordinary chats and in chats that lead a plan, and the switch remembers your choice."
+visual = "agent-activity"
+
+[[entry.features]]
+id = "pinned-keys"
+title = "Pinned tabs become small keys you can pull down to unpin"
+description = "A pinned tab now shows as a key: the agent's mark over the first word of the chat's title, past a short rule after New tab, with a short bar under the one you are on. Rest the pointer on a key for a card with the chat's full title, its state and Unpin tab. Drag a key down just past the tab bar: it turns red and reads Unpin, and letting go there unpins it."
+details = "Dragged on into the chat, a pinned key still opens it as a split, as any tab does. Right-click a key for Unpin tab as before. The key's mark gives way to the chat's state while it has one, such as the working ring."
+visual = "pinned-keys"
+
+[[entry.features]]
 id = "upstream-0-3-27"
 title = "From upstream Zeron 0.3.26 and 0.3.27: redesigned tool rows, Antigravity steering, and API keys on your other devices"
 description = "A command's row opens to the command and its whole output in one scrolling box, with a copy button and, when the command failed, its exit code. Output of the zeron command line and Zeron's MCP tools shows in the transcript. Antigravity takes a message while it works and signs in with the macOS Keychain. Provider API keys reach your other devices, and Cloud keys have names you can change. Files in a new chat's first message go to the device that runs the chat. Delegation always runs in the background, so its setting is gone. Settings > General > Privacy has a Send crash and error reports switch. A streamed inline code chip stays in one piece, and a Claude subscription no longer disappears at startup. On Windows, skills linked into ~/.claude/skills load, and paths in the interface and plugins are fixed. The desktop interface has fewer runtime errors."
