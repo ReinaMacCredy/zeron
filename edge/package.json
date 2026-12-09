@@ -20,7 +20,7 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
-    "@cloudflare/puppeteer": "^1.4.0",
+    "@cloudflare/puppeteer": "^2.0.1",
     "jose": "^6.0.11",
     "loro-crdt": "^1.17.1",
     "loro-protocol": "^0.3.0"
@@ -32,7 +32,7 @@
     "loro-crdt-legacy": "npm:loro-crdt@1.13.7",
     "loro-websocket": "^0.6.2",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.10",
+    "vitest": "^4.1.12",
     "wrangler": "^4.151.1"
   }
 }
