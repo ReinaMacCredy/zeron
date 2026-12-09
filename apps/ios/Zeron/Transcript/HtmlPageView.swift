@@ -1,14 +1,23 @@
 import UIKit
 import WebKit
 
-final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
+final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate, UIGestureRecognizerDelegate {
     var onHeight: ((CGFloat) -> Void)?
     var openURL: ((URL) -> Void)?
     var onLoad: (() -> Void)?
+    /// A tap on one of the page's options, or the options it reported once loaded.
+    var onPageMessage: ((PageMessage) -> Void)?
+    /// The marks for its options (`pagePicksScript`), put back after every load.
+    var picksState: String? {
+        didSet { if picksState != oldValue { applyPicks() } }
+    }
+    var onQuote: ((String) -> Void)? {
+        didSet { web.onQuote = onQuote == nil ? nil : { [weak self] in self?.quoteSelection() } }
+    }
     var scrolls = false {
         didSet { web.scrollView.isScrollEnabled = scrolls }
     }
-    private let web: WKWebView
+    private let web: PageWebView
     private let source: () async throws -> String
     private(set) var html: String?
     private let status = UIView()
@@ -20,6 +29,9 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
     private var rendered: (UIUserInterfaceStyle, Float)?
     // zeron_proto PAGE_BASE_URL: a host that never resolves, so relative references fail closed while import.meta.url resolves.
     private static let pageBase = URL(string: "https://page.zeron.invalid/")!
+    // The pick script's own world: the page's scripts see the same DOM but not its channel or functions.
+    private static let pickWorld = WKContentWorld.world(name: "zeron-picks")
+    private static let pickScript = WKUserScript(source: htmlPickScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true, in: pickWorld)
 
     init(source: @escaping () async throws -> String) {
         self.source = source
@@ -28,7 +40,8 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.allowsInlineMediaPlayback = true
         config.dataDetectorTypes = []
-        web = WKWebView(frame: .zero, configuration: config)
+        config.userContentController.addUserScript(Self.pickScript)
+        web = PageWebView(frame: .zero, configuration: config)
         var retryStyle = UIButton.Configuration.gray()
         retryStyle.title = "Retry"
         retryStyle.image = UIImage(systemName: "arrow.clockwise", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
@@ -43,6 +56,7 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
         retry = UIButton(configuration: retryStyle)
         super.init(frame: .zero)
         config.userContentController.add(HeightRelay(self), name: "zeron")
+        config.userContentController.add(PickRelay(self), contentWorld: Self.pickWorld, name: "zeronPicks")
         web.isOpaque = false
         web.backgroundColor = .clear
         web.scrollView.backgroundColor = .clear
@@ -55,6 +69,12 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
         web.frame = bounds
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         web.accessibilityIdentifier = "html-render-page"
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        press.cancelsTouchesInView = false
+        press.delaysTouchesBegan = false
+        press.minimumPressDuration = 0.3
+        press.delegate = self
+        web.addGestureRecognizer(press)
         addSubview(web)
         addStatus()
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) { (self: HtmlPageView, _) in
@@ -140,6 +160,37 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
 
     deinit {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "zeron")
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "zeronPicks", contentWorld: Self.pickWorld)
+    }
+
+    private func applyPicks() {
+        guard let picksState, html != nil else { return }
+        web.evaluateJavaScript(picksState, in: nil, in: Self.pickWorld) { _ in }
+    }
+
+    // A selection's menu shows only once the composer gives up focus.
+    @objc private func pressed(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+
+    private func quoteSelection() {
+        web.evaluateJavaScript(htmlSelectionCall(), in: nil, in: Self.pickWorld) { [weak self] result in
+            guard case let .success(value) = result, let text = value as? String,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return }
+            self?.onQuote?(text)
+        }
+    }
+
+    fileprivate func received(_ body: Any) {
+        guard let text = body as? String, let message = pageMessage(body: text) else { return }
+        if case .ready = message { applyPicks() }
+        onPageMessage?(message)
     }
 
     override func didMoveToWindow() {
@@ -200,6 +251,29 @@ final class HtmlPageView: UIView, WKNavigationDelegate, WKUIDelegate {
 
     private static func leavesForBrowser(_ url: URL) -> Bool {
         (url.scheme == "http" || url.scheme == "https") && url.host() != nil && url.host() != pageBase.host() && url.user == nil && url.password == nil
+    }
+}
+
+/// Adds "Quote in reply" to the menu over a selection in the page.
+private final class PageWebView: WKWebView {
+    var onQuote: (() -> Void)?
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        guard let onQuote, builder.system == .context else { return }
+        let quote = UIAction(title: "Quote in reply", image: UIImage(systemName: "text.quote")) { _ in onQuote() }
+        builder.insertChild(UIMenu(options: .displayInline, children: [quote]), atStartOfMenu: .root)
+    }
+}
+
+private final class PickRelay: NSObject, WKScriptMessageHandler {
+    weak var page: HtmlPageView?
+
+    init(_ page: HtmlPageView) { self.page = page }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame else { return }
+        page?.received(message.body)
     }
 }
 

@@ -150,7 +150,8 @@ final class CoreSessionSource: SessionSource {
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }
-        next.error = c.queueError
+        next.error = pickFailure ?? c.queueError
+        next.pickPages = handle.pickPages()
         let roster = handle.backgroundRoster(nowMs: nowMs())
         next.background = .init(roster: roster, review: c.review)
         next.emptyNotice = switch c.transcriptLoad {
@@ -320,7 +321,24 @@ final class CoreSessionSource: SessionSource {
         }
     }
 
-    func clearQueueError() { handle.clearQueueError() }
+    func clearQueueError() {
+        pickFailure = nil
+        handle.clearQueueError()
+    }
+
+    private var pickFailure: String?
+
+    func closePickPage(_ title: String) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                try await self.handle.closePickPage(title: title)
+            } catch {
+                self.pickFailure = "Couldn't close the page: \(error)"
+            }
+            self.refresh()
+        }
+    }
 
     private var lease: QueueEditLease?
     private var renewal: Task<Void, Never>?

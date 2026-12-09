@@ -84,15 +84,18 @@ pub(crate) struct HtmlRow {
     pub slot: Arc<HtmlSlot>,
     pub title: PText,
     pub name: String,
+    /// "Closed": the agent closed the page, so it takes no more picks.
+    pub closed: Option<PText>,
 }
 
-pub(crate) fn html_row(ctx: &mut Ctx, slot: Arc<HtmlSlot>, title: &str) -> HtmlRow {
+pub(crate) fn html_row(ctx: &mut Ctx, slot: Arc<HtmlSlot>, title: &str, closed: bool) -> HtmlRow {
     let (size, lh) = super::style::TYPE.small;
     let style = ctx.typo.style(Family::Sans, Weight::Medium, false, size);
     let lh = ctx.typo.px(lh);
     HtmlRow {
         title: prepare_plain(ctx, title, style, lh, ColorRole::TextSecondary, WhiteSpace::Normal),
         name: title.to_owned(),
+        closed: closed.then(|| prepare_plain(ctx, "Closed", style, lh, ColorRole::TextTertiary, WhiteSpace::Pre)),
         slot,
     }
 }
@@ -109,15 +112,14 @@ pub(crate) fn place_html(row: &HtmlRow, frame: f32, px: Px, x: f32, top: f32, cw
         );
         let tx = x + icon + px.v(6.0);
         let expand = px.v(EXPAND);
-        place_text_lines(
-            &row.title,
-            tx,
-            top + (header - row.title.lh) / 2.0,
-            (cw - (tx - x) - expand - px.v(6.0)).max(1.0),
-            1,
-            px,
-            out,
-        );
+        let mut end = x + cw - expand - px.v(6.0);
+        if let Some(closed) = &row.closed {
+            let w = closed.p.max_content_width().ceil();
+            end -= w;
+            place_text_lines(closed, end, top + (header - closed.lh) / 2.0, w + 1.0, 1, px, out);
+            end -= px.v(8.0);
+        }
+        place_text_lines(&row.title, tx, top + (header - row.title.lh) / 2.0, (end - tx).max(1.0), 1, px, out);
         let slot = &row.slot;
         out.widget(
             WidgetKind::HtmlExpand {

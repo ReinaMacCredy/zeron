@@ -84,6 +84,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     private var pages: [(id: String, view: HtmlPageView)] = []
     private let maxPages = 6
     var htmlLoader: ((_ deviceId: String, _ path: String) async throws -> String)?
+    var pagePicks: PagePicks?
+    private var menuGestures: [UIGestureRecognizer] = []
     private var memoryObserver: NSObjectProtocol?
     private var mathObserver: NSObjectProtocol?
 
@@ -233,7 +235,9 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.cancelsTouchesInView = false
         addGestureRecognizer(tap)
+        let before = gestureRecognizers ?? []
         addInteraction(UIContextMenuInteraction(delegate: self))
+        menuGestures = (gestureRecognizers ?? []).filter { g in !before.contains { $0 === g } }
         panGestureRecognizer.addTarget(self, action: #selector(panned(_:)))
         delegate = self
         memoryObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
@@ -730,6 +734,8 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             guard let self, let row = page?.superview as? RowView else { return }
             self.rowView(row, open: url)
         }
+        page.onQuote = onQuote
+        pagePicks?.attach(page, card: id)
         pages.append((id, page))
         if pages.count > maxPages, let i = pages.firstIndex(where: { $0.view.superview == nil || $0.view.superview?.isHidden == true }) {
             pages.remove(at: i)
@@ -737,12 +743,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         return page
     }
 
-    func rowView(_ view: RowView, expandPage title: String, deviceId: String, path: String) {
+    func rowView(_ view: RowView, expandPage title: String, id: String, deviceId: String, path: String) {
         guard let vc = findViewController() else { return }
         let sheet = HtmlSheetViewController(title: title, html: pageSource(deviceId: deviceId, path: path)) { [weak self, weak view] url in
             guard let self, let view else { return }
             self.rowView(view, open: url)
         }
+        sheet.attach(picks: pagePicks, card: id, onQuote: onQuote)
         let nav = UINavigationController(rootViewController: sheet)
         nav.modalPresentationStyle = .pageSheet
         nav.sheetPresentationController?.prefersGrabberVisible = true
@@ -755,6 +762,18 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             guard let loader else { throw CancellationError() }
             return try await loader(deviceId, path)
         }
+    }
+
+    // A page keeps its own long press (text selection and its menu, "Quote in reply" among them):
+    // the row's context menu, starting there, would cancel it.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        if event?.type == .touches {
+            var view = hit
+            while let v = view, !(v is HtmlPageView) { view = v.superview }
+            for g in menuGestures where g.isEnabled != (view == nil) { g.isEnabled = view == nil }
+        }
+        return hit
     }
 
     fileprivate func row(at point: CGPoint) -> RowView? {

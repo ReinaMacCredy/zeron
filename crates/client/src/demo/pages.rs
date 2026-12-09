@@ -4,7 +4,7 @@ use zeron_proto::html_render::HtmlRenderRef;
 
 pub(crate) const PATH: &str = "/Users/dev/.zeron/html/chat-visuals/onboarding.html";
 const TITLE: &str = "Onboarding card, three treatments";
-const HEIGHT: u32 = 520;
+const HEIGHT: u32 = 700;
 
 pub(crate) fn read(path: &str, large: bool) -> Option<Vec<u8>> {
     if path != PATH {
@@ -44,7 +44,7 @@ pub(crate) fn part() -> MessagePart {
             title: TITLE.into(),
             height: HEIGHT,
             url: None,
-            groups: Vec::new(),
+            groups: zeron_proto::html_render::pick_groups(PAGE),
             closed: false,
         });
     }
@@ -67,6 +67,8 @@ button{font:inherit;font-size:var(--font-size-sm);border-radius:999px;padding:7p
 .ghost{background:transparent;color:var(--foreground);border:1px solid var(--border-strong)}
 .row{display:flex;gap:8px;align-items:center}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--success)}
+.pick{margin-top:14px}.pick .row{flex-wrap:wrap;margin-top:6px}
+.pick button[data-zeron-chosen]{background:var(--accent-surface);color:var(--accent-surface-foreground)}
 </style></head>
 <body>
 <div class="grid">
@@ -77,6 +79,13 @@ button{font:inherit;font-size:var(--font-size-sm);border-radius:999px;padding:7p
     <button class="soft">Pair a second host</button></div>
   <div class="card"><div class="tag">C · Minimal</div><h3>You're almost there</h3><p>Pair a host to run agents from your phone.</p><button class="solid">Pair host</button></div>
 </div>
+<div class="pick" data-zeron-group-label="Treatment"><div class="tag">Which treatment ships? <span data-zeron-count></span></div><div class="row">
+  <button class="ghost" data-zeron-pick="A" data-zeron-group="T" data-zeron-label="Progress">A · Progress</button>
+  <button class="ghost" data-zeron-pick="B" data-zeron-group="T" data-zeron-label="Checklist">B · Checklist</button>
+  <button class="ghost" data-zeron-pick="C" data-zeron-group="T" data-zeron-label="Minimal">C · Minimal</button></div></div>
+<div class="pick" data-zeron-group-label="Placement"><div class="tag">Where does it sit?</div><div class="row">
+  <button class="ghost" data-zeron-pick="P1" data-zeron-group="P" data-zeron-label="Top of Home">Top of Home</button>
+  <button class="ghost" data-zeron-pick="P2" data-zeron-group="P" data-zeron-label="In Settings">In Settings</button></div></div>
 <script>
 var w=40;document.getElementById('next').onclick=function(){w=w>=100?20:w+20;document.getElementById('bar').style.width=w+'%';};
 </script>

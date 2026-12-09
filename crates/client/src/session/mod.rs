@@ -2002,6 +2002,13 @@ impl SessionHandle {
         Ok(reply["revoked"].as_bool().unwrap_or(false))
     }
 
+    pub async fn close_pick_page(&self, title: &str) -> Result<()> {
+        let _: serde_json::Value = self
+            .chat_host_rpc(zeron_rpc::methods::CLOSE_PICK_PAGE, serde_json::json!({ "title": title }))
+            .await?;
+        Ok(())
+    }
+
     pub async fn list_terminals(&self) -> Result<Vec<zeron_proto::TerminalInfo>> {
         self.chat_host_rpc(zeron_rpc::methods::LIST_TERMINALS, serde_json::json!({}))
             .await

@@ -39,7 +39,7 @@ protocol RowViewDelegate: AnyObject {
     func rowView(_ view: RowView, visualFor id: String) -> UIView?
     func rowView(_ view: RowView, perform action: String)
     func rowView(_ view: RowView, pageFor id: String, deviceId: String, path: String) -> UIView?
-    func rowView(_ view: RowView, expandPage title: String, deviceId: String, path: String)
+    func rowView(_ view: RowView, expandPage title: String, id: String, deviceId: String, path: String)
     /// A subagent card was tapped: its transcript doc, title, and whether it
     /// still runs.
     func rowView(_ view: RowView, openSubagent docId: String, title: String, running: Bool)
@@ -355,7 +355,7 @@ final class RowView: UIView {
             case let .htmlRender(id, deviceId, path, scrolls):
                 view = delegate?.rowView(self, pageFor: id, deviceId: deviceId, path: path) ?? UIView()
                 (view as? HtmlPageView)?.scrolls = scrolls
-            case let .htmlExpand(_, deviceId, path, title):
+            case let .htmlExpand(id, deviceId, path, title):
                 let b = UIButton(type: .system)
                 b.setImage(TaskGlyph.asset("tool-expand-arrows", side: 13), for: .normal)
                 b.tintColor = Palette.tertiary
@@ -363,7 +363,7 @@ final class RowView: UIView {
                 b.accessibilityIdentifier = "html-render-expand"
                 b.addAction(UIAction { [weak self] _ in
                     guard let self else { return }
-                    self.delegate?.rowView(self, expandPage: title, deviceId: deviceId, path: path)
+                    self.delegate?.rowView(self, expandPage: title, id: id, deviceId: deviceId, path: path)
                 }, for: .touchUpInside)
                 view = b
             }

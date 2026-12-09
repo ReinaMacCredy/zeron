@@ -84,6 +84,8 @@ struct SessionChrome: Equatable {
     }
 
     var background = Background()
+    /// The agent's pages in this chat and what was sent on each (`PagePicks`).
+    var pickPages: [PickPage] = []
     /// What to say in place of an empty transcript, if anything.
     var emptyNotice: EmptyNotice?
 
@@ -111,7 +113,7 @@ struct SessionChrome: Equatable {
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.limitPill == b.limitPill && a.prediction == b.prediction
             && a.comments == b.comments && a.background == b.background && a.emptyNotice == b.emptyNotice
-            && a.move == b.move && a.moveChatId == b.moveChatId && a.closed == b.closed
+            && a.move == b.move && a.moveChatId == b.moveChatId && a.closed == b.closed && a.pickPages == b.pickPages
     }
 }
 
@@ -183,6 +185,7 @@ protocol SessionSource: AnyObject {
     func retryClaudeCard(messageId: String, command: String)
     func claudeSettingsFile() async throws -> SkillFile
     func exportMarkdown() -> ChatExport?
+    func closePickPage(_ title: String)
 }
 
 extension SessionSource {
@@ -195,6 +198,7 @@ extension SessionSource {
     func retryClaudeCard(messageId: String, command: String) {}
     func claudeSettingsFile() async throws -> SkillFile { throw CancellationError() }
     func exportMarkdown() -> ChatExport? { nil }
+    func closePickPage(_ title: String) {}
     func clearQueueError() {}
     func accessMenu() -> UIMenu? { nil }
     func contextCardController() -> ComposerCard? { nil }

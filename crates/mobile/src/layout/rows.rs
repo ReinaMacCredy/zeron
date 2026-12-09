@@ -1015,7 +1015,7 @@ impl RowBuilder {
             version: next_version(),
             kind: RowKind::Html,
             entry_id: Arc::from(entry.id.as_str()),
-            content: Content::Html(super::html::html_row(ctx, slot, &page.title)),
+            content: Content::Html(super::html::html_row(ctx, slot, &page.title, page.closed)),
             copy_text: page.title.clone(),
         }
     }
@@ -1058,6 +1058,8 @@ impl RowBuilder {
         // Shared parser: strips the image trailer *and* hidden Appshot context.
         let mut parsed = zeron_client::attachments::parse_user_message(content);
         let (rest, badges) = zeron_proto::badges::split(&parsed.text);
+        // Picks on an agent's page read as chips; the open pages' note is the agent's alone.
+        let (rest, picked) = zeron_proto::html_render::extract_picks(&rest);
         parsed.text = rest;
         let (size, lh) = TYPE.body;
         let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
@@ -1103,7 +1105,7 @@ impl RowBuilder {
             })
             .map(|(icon, name, open)| (icon, prepare_plain(ctx, &name, mstyle, ctx.typo.px(mlh), ColorRole::Text, WhiteSpace::Pre), open))
             .collect();
-        let badges = badges
+        let mut badges: Vec<UserBadge> = badges
             .into_iter()
             .map(|badge| UserBadge {
                 icon: badge_icon(badge.kind),
@@ -1112,6 +1114,20 @@ impl RowBuilder {
                 details: badge.details,
             })
             .collect();
+        for (card, picks) in picked {
+            for pick in picks {
+                let label = match &pick.group {
+                    Some(_) => format!("{} · {}", pick.code, pick.label),
+                    None => pick.label.clone(),
+                };
+                badges.push(UserBadge {
+                    icon: "checkmark.circle",
+                    label: prepare_plain(ctx, &label, mstyle, ctx.typo.px(mlh), ColorRole::TextSecondary, WhiteSpace::Pre),
+                    title: label,
+                    details: vec![zeron_proto::badges::BadgeDetail { location: card.clone(), tag: pick.group, body: pick.label }],
+                });
+            }
+        }
         let expanded = self.expanded.contains(&key);
         let more = prepare_plain(
             ctx,

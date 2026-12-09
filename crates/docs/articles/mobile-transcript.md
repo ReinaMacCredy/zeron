@@ -10,6 +10,7 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 - Lines across the transcript mark events such as **Context compacted**, **Model changed**, **Host restarted** and **Resumed**. A hand-off or a switch to another provider shows a "Continued from" line; tap it to read what was handed over.
 - While the agent waits on compaction, the working row says so, even on an idle chat.
 - Pages an agent renders with `html_render` show inline in the transcript; their links open outside the app. A page reads **Loading page** until it arrives; if it cannot load, it reads **Couldn't load this page.** with **Retry**.
+- On iPhone, tapping one of a page's options puts it in the composer: the chip above the field lists each group with its options, **Skip this page** closes the page for the agent, and your picks go with your next message and show as chips on it. A page the agent closed reads **Closed** and takes no picks. Select text in a page and choose **Quote in reply** to quote it.
 - A skill's name shows in violet; tap it to read its SKILL.md.
 - Messages carrying a pull request's context, or review comments, show a pill such as **PR context**; tap it to read what was attached.
 - When you scroll up, **Jump to latest** takes you back to the bottom.

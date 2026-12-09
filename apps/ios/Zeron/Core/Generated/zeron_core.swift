@@ -5858,6 +5858,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func clearQueueError() 
     
+    /**
+     * Closes an agent page for the agent, as its own html_render `close` would.
+     */
+    func closePickPage(title: String) async throws 
+    
     func composer()  -> ComposerState
     
     func computerStillFrame() async throws  -> ComputerStill?
@@ -5892,6 +5897,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func moveQueued(id: String, to: UInt32) throws  -> Bool
     
     func moveQueuedBy(id: String, delta: Int32) throws  -> Bool
+    
+    /**
+     * The agent pages in this chat and what was sent on each, queued messages included.
+     */
+    func pickPages()  -> [PickPage]
     
     func readTerminal(terminalId: String, dark: Bool) async throws  -> AgentTerminalScreen
     
@@ -6347,6 +6357,25 @@ open func clearQueueError()  {try! rustCall() {
 }
 }
     
+    /**
+     * Closes an agent page for the agent, as its own html_render `close` would.
+     */
+open func closePickPage(title: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_close_pick_page(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(title)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_void,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_void,
+            freeFunc: ffi_zeron_mobile_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func composer() -> ComposerState  {
     return try!  FfiConverterTypeComposerState_lift(try! rustCall() {
         uniffiCallStatus in
@@ -6545,6 +6574,18 @@ open func moveQueuedBy(id: String, delta: Int32)throws  -> Bool  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(id),
         FfiConverterInt32.lower(delta),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The agent pages in this chat and what was sent on each, queued messages included.
+     */
+open func pickPages() -> [PickPage]  {
+    return try!  FfiConverterSequenceTypePickPage.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_pick_pages(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -12887,6 +12928,72 @@ public func FfiConverterTypeDocsSection_lower(_ value: DocsSection) -> RustBuffe
 }
 
 
+public struct DraftPick: Equatable, Hashable {
+    public var card: String
+    public var title: String
+    public var group: String
+    public var code: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(card: String, title: String, group: String, code: String, label: String) {
+        self.card = card
+        self.title = title
+        self.group = group
+        self.code = code
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DraftPick: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDraftPick: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DraftPick {
+        return
+            try DraftPick(
+                card: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                group: FfiConverterString.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DraftPick, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.card, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.group, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDraftPick_lift(_ buf: RustBuffer) throws -> DraftPick {
+    return try FfiConverterTypeDraftPick.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDraftPick_lower(_ value: DraftPick) -> RustBuffer {
+    return FfiConverterTypeDraftPick.lower(value)
+}
+
+
 public struct FaceData: Equatable, Hashable {
     public var role: FaceRole
     public var bytes: Data
@@ -16591,6 +16698,63 @@ public func FfiConverterTypeOutgoingAttachment_lower(_ value: OutgoingAttachment
 }
 
 
+/**
+ * The groups a loaded page reported (names and options), by card.
+ */
+public struct PageMenu: Equatable, Hashable {
+    public var card: String
+    public var groups: [PickMenuGroup]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(card: String, groups: [PickMenuGroup]) {
+        self.card = card
+        self.groups = groups
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PageMenu: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePageMenu: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PageMenu {
+        return
+            try PageMenu(
+                card: FfiConverterString.read(from: &buf), 
+                groups: FfiConverterSequenceTypePickMenuGroup.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PageMenu, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.card, into: &buf)
+        FfiConverterSequenceTypePickMenuGroup.write(value.groups, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageMenu_lift(_ buf: RustBuffer) throws -> PageMenu {
+    return try FfiConverterTypePageMenu.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageMenu_lower(_ value: PageMenu) -> RustBuffer {
+    return FfiConverterTypePageMenu.lower(value)
+}
+
+
 public struct ParsedUserMessage: Equatable, Hashable {
     public var text: String
     public var images: [UserImage]
@@ -16774,6 +16938,196 @@ public func FfiConverterTypePendingSend_lift(_ buf: RustBuffer) throws -> Pendin
 #endif
 public func FfiConverterTypePendingSend_lower(_ value: PendingSend) -> RustBuffer {
     return FfiConverterTypePendingSend.lower(value)
+}
+
+
+public struct PickMenuGroup: Equatable, Hashable {
+    public var code: String
+    public var name: String
+    public var options: [PickOption]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: String, name: String, options: [PickOption]) {
+        self.code = code
+        self.name = name
+        self.options = options
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PickMenuGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePickMenuGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickMenuGroup {
+        return
+            try PickMenuGroup(
+                code: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                options: FfiConverterSequenceTypePickOption.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickMenuGroup, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterSequenceTypePickOption.write(value.options, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePickMenuGroup_lift(_ buf: RustBuffer) throws -> PickMenuGroup {
+    return try FfiConverterTypePickMenuGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePickMenuGroup_lower(_ value: PickMenuGroup) -> RustBuffer {
+    return FfiConverterTypePickMenuGroup.lower(value)
+}
+
+
+public struct PickOption: Equatable, Hashable {
+    public var code: String
+    public var label: String
+    public var desc: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(code: String, label: String, desc: String) {
+        self.code = code
+        self.label = label
+        self.desc = desc
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PickOption: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePickOption: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickOption {
+        return
+            try PickOption(
+                code: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                desc: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickOption, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.desc, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePickOption_lift(_ buf: RustBuffer) throws -> PickOption {
+    return try FfiConverterTypePickOption.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePickOption_lower(_ value: PickOption) -> RustBuffer {
+    return FfiConverterTypePickOption.lower(value)
+}
+
+
+/**
+ * A page in the transcript as its picks stand. `card` is its row's id; `sent` counts queued
+ * and not yet adopted sends, and `closed` a page a later one of the same title replaced.
+ */
+public struct PickPage: Equatable, Hashable {
+    public var card: String
+    public var title: String
+    public var groups: [String]
+    public var closed: Bool
+    public var sent: [SentPick]
+    public var locked: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(card: String, title: String, groups: [String], closed: Bool, sent: [SentPick], locked: [String]) {
+        self.card = card
+        self.title = title
+        self.groups = groups
+        self.closed = closed
+        self.sent = sent
+        self.locked = locked
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PickPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePickPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PickPage {
+        return
+            try PickPage(
+                card: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                groups: FfiConverterSequenceString.read(from: &buf), 
+                closed: FfiConverterBool.read(from: &buf), 
+                sent: FfiConverterSequenceTypeSentPick.read(from: &buf), 
+                locked: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PickPage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.card, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterSequenceString.write(value.groups, into: &buf)
+        FfiConverterBool.write(value.closed, into: &buf)
+        FfiConverterSequenceTypeSentPick.write(value.sent, into: &buf)
+        FfiConverterSequenceString.write(value.locked, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePickPage_lift(_ buf: RustBuffer) throws -> PickPage {
+    return try FfiConverterTypePickPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePickPage_lower(_ value: PickPage) -> RustBuffer {
+    return FfiConverterTypePickPage.lower(value)
 }
 
 
@@ -20494,6 +20848,64 @@ public func FfiConverterTypeSendRequest_lift(_ buf: RustBuffer) throws -> SendRe
 #endif
 public func FfiConverterTypeSendRequest_lower(_ value: SendRequest) -> RustBuffer {
     return FfiConverterTypeSendRequest.lower(value)
+}
+
+
+public struct SentPick: Equatable, Hashable {
+    public var group: String
+    public var code: String
+    public var label: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(group: String, code: String, label: String) {
+        self.group = group
+        self.code = code
+        self.label = label
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension SentPick: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSentPick: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SentPick {
+        return
+            try SentPick(
+                group: FfiConverterString.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: SentPick, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.group, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSentPick_lift(_ buf: RustBuffer) throws -> SentPick {
+    return try FfiConverterTypeSentPick.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSentPick_lower(_ value: SentPick) -> RustBuffer {
+    return FfiConverterTypeSentPick.lower(value)
 }
 
 
@@ -24541,6 +24953,78 @@ public func FfiConverterTypeVoiceMediaRequest_lower(_ value: VoiceMediaRequest) 
 }
 
 
+public struct WaitingPage: Equatable, Hashable {
+    public var card: String
+    public var title: String
+    public var left: UInt32
+    public var total: UInt32
+    /**
+     * "2 groups left", "all picked".
+     */
+    public var leftLabel: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(card: String, title: String, left: UInt32, total: UInt32, 
+        /**
+         * "2 groups left", "all picked".
+         */leftLabel: String) {
+        self.card = card
+        self.title = title
+        self.left = left
+        self.total = total
+        self.leftLabel = leftLabel
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WaitingPage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaitingPage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaitingPage {
+        return
+            try WaitingPage(
+                card: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                left: FfiConverterUInt32.read(from: &buf), 
+                total: FfiConverterUInt32.read(from: &buf), 
+                leftLabel: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WaitingPage, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.card, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterUInt32.write(value.left, into: &buf)
+        FfiConverterUInt32.write(value.total, into: &buf)
+        FfiConverterString.write(value.leftLabel, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaitingPage_lift(_ buf: RustBuffer) throws -> WaitingPage {
+    return try FfiConverterTypeWaitingPage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaitingPage_lower(_ value: WaitingPage) -> RustBuffer {
+    return FfiConverterTypeWaitingPage.lower(value)
+}
+
+
 /**
  * The post-update card: `entry` to show, or `advance` to record `version`
  * as seen without one (a fresh install, or an update with no entry).
@@ -27573,6 +28057,81 @@ public func FfiConverterTypeOrbPreset_lift(_ buf: RustBuffer) throws -> OrbPrese
 #endif
 public func FfiConverterTypeOrbPreset_lower(_ value: OrbPreset) -> RustBuffer {
     return FfiConverterTypeOrbPreset.lower(value)
+}
+
+
+
+
+public enum PageMessage: Equatable, Hashable {
+    
+    case pick(group: String, code: String, label: String, menu: [PickMenuGroup]
+    )
+    case ready(menu: [PickMenuGroup]
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PageMessage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePageMessage: FfiConverterRustBuffer {
+    typealias SwiftType = PageMessage
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PageMessage {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .pick(group: try FfiConverterString.read(from: &buf), code: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf), menu: try FfiConverterSequenceTypePickMenuGroup.read(from: &buf)
+        )
+        
+        case 2: return .ready(menu: try FfiConverterSequenceTypePickMenuGroup.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PageMessage, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .pick(group,code,label,menu):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(group, into: &buf)
+            FfiConverterString.write(code, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            FfiConverterSequenceTypePickMenuGroup.write(menu, into: &buf)
+            
+        
+        case let .ready(menu):
+            writeInt(&buf, Int32(2))
+            FfiConverterSequenceTypePickMenuGroup.write(menu, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageMessage_lift(_ buf: RustBuffer) throws -> PageMessage {
+    return try FfiConverterTypePageMessage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePageMessage_lower(_ value: PageMessage) -> RustBuffer {
+    return FfiConverterTypePageMessage.lower(value)
 }
 
 
@@ -33690,6 +34249,30 @@ fileprivate struct FfiConverterOptionTypeUsageMeter: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWaitingPage: FfiConverterRustBuffer {
+    typealias SwiftType = WaitingPage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaitingPage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaitingPage.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeWorktreeSpec: FfiConverterRustBuffer {
     typealias SwiftType = WorktreeSpec?
 
@@ -33754,6 +34337,30 @@ fileprivate struct FfiConverterOptionTypeAuthCallback: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeAuthCallback.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypePageMessage: FfiConverterRustBuffer {
+    typealias SwiftType = PageMessage?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypePageMessage.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypePageMessage.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -34728,6 +35335,31 @@ fileprivate struct FfiConverterSequenceTypeDocsSection: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeDraftPick: FfiConverterRustBuffer {
+    typealias SwiftType = [DraftPick]
+
+    public static func write(_ value: [DraftPick], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDraftPick.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DraftPick] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DraftPick]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDraftPick.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFaceData: FfiConverterRustBuffer {
     typealias SwiftType = [FaceData]
 
@@ -35403,6 +36035,31 @@ fileprivate struct FfiConverterSequenceTypeOutgoingAttachment: FfiConverterRustB
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePageMenu: FfiConverterRustBuffer {
+    typealias SwiftType = [PageMenu]
+
+    public static func write(_ value: [PageMenu], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePageMenu.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PageMenu] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PageMenu]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePageMenu.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePendingSend: FfiConverterRustBuffer {
     typealias SwiftType = [PendingSend]
 
@@ -35420,6 +36077,81 @@ fileprivate struct FfiConverterSequenceTypePendingSend: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePendingSend.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePickMenuGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [PickMenuGroup]
+
+    public static func write(_ value: [PickMenuGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickMenuGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickMenuGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickMenuGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickMenuGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePickOption: FfiConverterRustBuffer {
+    typealias SwiftType = [PickOption]
+
+    public static func write(_ value: [PickOption], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickOption.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickOption] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickOption]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickOption.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePickPage: FfiConverterRustBuffer {
+    typealias SwiftType = [PickPage]
+
+    public static func write(_ value: [PickPage], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePickPage.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PickPage] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PickPage]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePickPage.read(from: &buf))
         }
         return seq
     }
@@ -36095,6 +36827,31 @@ fileprivate struct FfiConverterSequenceTypeSectionView: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeSectionView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeSentPick: FfiConverterRustBuffer {
+    typealias SwiftType = [SentPick]
+
+    public static func write(_ value: [SentPick], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeSentPick.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SentPick] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [SentPick]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeSentPick.read(from: &buf))
         }
         return seq
     }
@@ -37752,6 +38509,87 @@ public func htmlRenderSource(html: String) -> String  {
     )
 })
 }
+public func htmlPickScript() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_html_pick_script(uniffiCallStatus
+    )
+})
+}
+public func htmlSelectionCall() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_html_selection_call(uniffiCallStatus
+    )
+})
+}
+/**
+ * What the pick script posted, cleaned as the desktop cleans it; nil for anything else.
+ */
+public func pageMessage(body: String) -> PageMessage?  {
+    return try!  FfiConverterOptionTypePageMessage.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_page_message(
+        FfiConverterString.lower(body),uniffiCallStatus
+    )
+})
+}
+/**
+ * The call that marks a loaded page's options (chosen, sent, locked) and fills its `data-zeron-count`.
+ */
+public func pagePicksScript(page: PickPage, draft: [DraftPick], menu: [PickMenuGroup]) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_page_picks_script(
+        FfiConverterTypePickPage_lower(page),
+        FfiConverterSequenceTypeDraftPick.lower(draft),
+        FfiConverterSequenceTypePickMenuGroup.lower(menu),uniffiCallStatus
+    )
+})
+}
+/**
+ * The draft after a tap on `pick`: added, swapped within its group, or taken back (desktop `Pages.place`).
+ */
+public func placePick(draft: [DraftPick], page: PickPage, pick: DraftPick) -> [DraftPick]  {
+    return try!  FfiConverterSequenceTypeDraftPick.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_place_pick(
+        FfiConverterSequenceTypeDraftPick.lower(draft),
+        FfiConverterTypePickPage_lower(page),
+        FfiConverterTypeDraftPick_lower(pick),uniffiCallStatus
+    )
+})
+}
+/**
+ * The page whose options are still to pick, for the composer's pill and tray (desktop `Pages.waiting`):
+ * the focused one, else the latest with picks in the draft, else the latest with groups left.
+ */
+public func waitingPage(pages: [PickPage], draft: [DraftPick], menus: [PageMenu], focus: String?) -> WaitingPage?  {
+    return try!  FfiConverterOptionTypeWaitingPage.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_waiting_page(
+        FfiConverterSequenceTypePickPage.lower(pages),
+        FfiConverterSequenceTypeDraftPick.lower(draft),
+        FfiConverterSequenceTypePageMenu.lower(menus),
+        FfiConverterOptionString.lower(focus),uniffiCallStatus
+    )
+})
+}
+/**
+ * The prompt with the draft's picks and the open pages' note, as the desktop sends them
+ * (`with_picks`, then `with_open_pages`; quotes and the rest go after).
+ */
+public func withPagePicks(words: String, pages: [PickPage], draft: [DraftPick], menus: [PageMenu]) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_with_page_picks(
+        FfiConverterString.lower(words),
+        FfiConverterSequenceTypePickPage.lower(pages),
+        FfiConverterSequenceTypeDraftPick.lower(draft),
+        FfiConverterSequenceTypePageMenu.lower(menus),uniffiCallStatus
+    )
+})
+}
 public func wallpaperRender(rgba: Data, width: UInt32, height: UInt32, effect: WallpaperEffect, light: Bool) -> Data  {
     return try!  FfiConverterData.lift(try! rustCall() {
         uniffiCallStatus in
@@ -38018,6 +38856,27 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_html_render_source() != 61759) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_html_pick_script() != 40376) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_html_selection_call() != 58439) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_page_message() != 19727) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_page_picks_script() != 30718) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_place_pick() != 42564) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_waiting_page() != 30626) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_with_page_picks() != 58910) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_wallpaper_render() != 14285) {
@@ -38779,6 +39638,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_clear_queue_error() != 4521) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_close_pick_page() != 55635) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_composer() != 39437) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -38825,6 +39687,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_move_queued_by() != 46268) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_pick_pages() != 49283) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_read_terminal() != 290) {

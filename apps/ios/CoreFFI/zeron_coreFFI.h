@@ -1768,6 +1768,11 @@ RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_chat_id(uint64_t ptr, Rus
 void uniffi_zeron_mobile_fn_method_sessionhandle_clear_queue_error(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_CLOSE_PICK_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_CLOSE_PICK_PAGE
+uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_close_pick_page(uint64_t ptr, RustBuffer title
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_COMPOSER
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_COMPOSER
 RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_composer(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -1846,6 +1851,11 @@ int8_t uniffi_zeron_mobile_fn_method_sessionhandle_move_queued(uint64_t ptr, Rus
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_MOVE_QUEUED_BY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_MOVE_QUEUED_BY
 int8_t uniffi_zeron_mobile_fn_method_sessionhandle_move_queued_by(uint64_t ptr, RustBuffer id, int32_t delta, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_PICK_PAGES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_PICK_PAGES
+RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_pick_pages(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_READ_TERMINAL
@@ -2866,6 +2876,43 @@ RustBuffer uniffi_zeron_mobile_fn_func_html_render_file_name(RustBuffer title, R
 RustBuffer uniffi_zeron_mobile_fn_func_html_render_source(RustBuffer html, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_PICK_SCRIPT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_PICK_SCRIPT
+RustBuffer uniffi_zeron_mobile_fn_func_html_pick_script(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_SELECTION_CALL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HTML_SELECTION_CALL
+RustBuffer uniffi_zeron_mobile_fn_func_html_selection_call(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_MESSAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_MESSAGE
+RustBuffer uniffi_zeron_mobile_fn_func_page_message(RustBuffer body, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_PICKS_SCRIPT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PAGE_PICKS_SCRIPT
+RustBuffer uniffi_zeron_mobile_fn_func_page_picks_script(RustBuffer page, RustBuffer draft, RustBuffer menu, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PLACE_PICK
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PLACE_PICK
+RustBuffer uniffi_zeron_mobile_fn_func_place_pick(RustBuffer draft, RustBuffer page, RustBuffer pick, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WAITING_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WAITING_PAGE
+RustBuffer uniffi_zeron_mobile_fn_func_waiting_page(RustBuffer pages, RustBuffer draft, RustBuffer menus, RustBuffer focus, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WITH_PAGE_PICKS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WITH_PAGE_PICKS
+RustBuffer uniffi_zeron_mobile_fn_func_with_page_picks(RustBuffer words, RustBuffer pages, RustBuffer draft, RustBuffer menus, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WALLPAPER_RENDER
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WALLPAPER_RENDER
 RustBuffer uniffi_zeron_mobile_fn_func_wallpaper_render(RustBuffer rgba, uint32_t width, uint32_t height, RustBuffer effect, int8_t light, RustCallStatus *_Nonnull out_status
@@ -3583,6 +3630,48 @@ uint16_t uniffi_zeron_mobile_checksum_func_html_render_file_name(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_RENDER_SOURCE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_RENDER_SOURCE
 uint16_t uniffi_zeron_mobile_checksum_func_html_render_source(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_PICK_SCRIPT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_PICK_SCRIPT
+uint16_t uniffi_zeron_mobile_checksum_func_html_pick_script(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_SELECTION_CALL
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HTML_SELECTION_CALL
+uint16_t uniffi_zeron_mobile_checksum_func_html_selection_call(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_MESSAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_MESSAGE
+uint16_t uniffi_zeron_mobile_checksum_func_page_message(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_PICKS_SCRIPT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PAGE_PICKS_SCRIPT
+uint16_t uniffi_zeron_mobile_checksum_func_page_picks_script(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PLACE_PICK
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PLACE_PICK
+uint16_t uniffi_zeron_mobile_checksum_func_place_pick(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_WAITING_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_WAITING_PAGE
+uint16_t uniffi_zeron_mobile_checksum_func_waiting_page(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_WITH_PAGE_PICKS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_WITH_PAGE_PICKS
+uint16_t uniffi_zeron_mobile_checksum_func_with_page_picks(void
     
 );
 #endif
@@ -5104,6 +5193,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_clear_queue_error(voi
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_CLOSE_PICK_PAGE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_CLOSE_PICK_PAGE
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_close_pick_page(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_COMPOSER
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_COMPOSER
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_composer(void
@@ -5197,6 +5292,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_move_queued(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_MOVE_QUEUED_BY
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_MOVE_QUEUED_BY
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_move_queued_by(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_PICK_PAGES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_PICK_PAGES
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_pick_pages(void
     
 );
 #endif
