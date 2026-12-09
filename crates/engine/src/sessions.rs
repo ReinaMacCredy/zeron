@@ -10822,6 +10822,7 @@ fn render_parts_with_policy(
                 chats,
                 privacy_suppressed,
                 execution_key,
+                called_at_ms,
             } => {
                 let is_zeron_cli = matches!(
                     call,
@@ -10878,6 +10879,7 @@ fn render_parts_with_policy(
                     chats: chats.clone(),
                     privacy_suppressed: suppress,
                     execution_key: execution_key.clone(),
+                    called_at_ms: *called_at_ms,
                 }
             }
             other => other.clone(),
@@ -13396,9 +13398,11 @@ async fn drive_run(
             }
             if matches!(
                 event,
-                AgentEvent::InputRequested { .. } | AgentEvent::InputResolved { .. }
+                AgentEvent::ToolCall { .. }
+                    | AgentEvent::InputRequested { .. }
+                    | AgentEvent::InputResolved { .. }
             ) {
-                zeron_doc::stamp_input_times(&mut folded, crate::now_ms());
+                zeron_doc::stamp_part_times(&mut folded, crate::now_ms());
             }
             if matches!(
                 event,
@@ -13510,7 +13514,7 @@ async fn drive_run(
                     *resolved = true;
                 }
             }
-            zeron_doc::stamp_input_times(&mut folded, crate::now_ms());
+            zeron_doc::stamp_part_times(&mut folded, crate::now_ms());
             // Drain any last-moment CLI dispatches BEFORE committing the final
             // segment so ambiguous/authenticated suppression lands in both the
             // transcript doc and journal output policy atomically.
@@ -17286,6 +17290,7 @@ mod tests {
                     execution_key: None,
                     html_render: None,
                     delegate_route: None,
+                    called_at_ms: None,
                 },
                 MessagePart::Tool {
                     id: "w2".into(),
@@ -17313,6 +17318,7 @@ mod tests {
                     execution_key: None,
                     html_render: None,
                     delegate_route: None,
+                    called_at_ms: None,
                 },
             ],
             created_at: 1,

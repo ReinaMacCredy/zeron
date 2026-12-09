@@ -183,6 +183,7 @@ mod tests {
             preview_paths: Vec::new(),
             privacy_suppressed: false,
             execution_key: None,
+            called_at_ms: None,
         }
     }
 

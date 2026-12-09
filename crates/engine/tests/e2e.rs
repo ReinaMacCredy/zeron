@@ -650,10 +650,12 @@ async fn queued_run_command_executes_end_to_end() {
             call,
             resolved,
             is_error,
+            called_at_ms,
             ..
         } => {
             assert!(*resolved);
             assert!(!*is_error);
+            assert!(called_at_ms.is_some(), "the live pump stamps when the tool was called");
             assert_eq!(
                 call,
                 &ToolCall::WriteFile {
@@ -1351,6 +1353,7 @@ fn spawn_chip(id: &str, status: SubagentStatus) -> MessagePart {
         chats: Vec::new(),
         privacy_suppressed: false,
         execution_key: None,
+        called_at_ms: None,
     }
 }
 

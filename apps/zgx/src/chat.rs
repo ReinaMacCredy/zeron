@@ -7328,6 +7328,12 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
                 InputOutcome::Answered(lines) => ("answered", lines.iter().map(said).collect::<Vec<_>>().join(" · "), lines.iter().map(row).collect()),
             };
             let mut fields = vec![("text", Value::from(text.as_str())), ("outcome", Value::from(outcome)), ("answers", Value::List(lines.into()))];
+            if let Some(ms) = part["askedAtMs"].as_f64() {
+                fields.push(("asked", Value::Num(ms / 1000.)));
+            }
+            if let [q] = questions.as_slice() {
+                fields.push(("question_text", Value::from(q.question.as_str())));
+            }
             let quick = matches!(questions.as_slice(), [q] if q.quick && !q.multi_select);
             let reply = answers.as_deref().and_then(|a| a.first()).map(|a| a.labels.join(", ")).filter(|r| !r.trim().is_empty());
             if quick && outcome == "answered" && let Some(reply) = reply {
@@ -8732,6 +8738,9 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     }
     if part["isError"].as_bool() == Some(true) {
         fields.push(("failed", Value::Bool(true)));
+    }
+    if let Some(ms) = part["calledAtMs"].as_f64() {
+        fields.push(("called", Value::Num(ms / 1000.)));
     }
     if zeron_tool(&part["call"]) == Some("plan") && part["call"]["input"]["action"].as_str() == Some("write") {
         fields.push(("plan", Value::from("write")));

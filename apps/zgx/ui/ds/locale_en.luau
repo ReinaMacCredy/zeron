@@ -728,6 +728,8 @@ return {
 	["ds.activity.review.denied_hint"] = "The agent's reviewer stopped this. It didn't run.",
 	["ds.activity.review.timed-out_hint"] = "The agent's reviewer didn't decide in time, so this didn't run.",
 	["ds.activity.review.risk"] = "Risk: {risk}",
+	["ds.agent_log.working"] = "Working",
+	["ds.agent_log.events"] = "{n, plural, one {# event} other {# events}}",
 	["ds.message_rail.attached_image"] = "Attached image",
 	["ds.message_rail.attached_file"] = "Attached file",
 	["ds.message_rail.attached_images"] = "{n} attached images",

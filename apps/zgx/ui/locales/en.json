@@ -902,6 +902,10 @@
         "risk": "Risk: {risk}"
       }
     },
+    "agent_log": {
+      "working": "Working",
+      "events": "{n, plural, one {# event} other {# events}}"
+    },
     "message_rail": {
       "attached_image": "Attached image",
       "attached_file": "Attached file",
@@ -4997,11 +5001,34 @@
       "commit": "Commit, push & PR",
       "changes": "Changes",
       "threads": "Threads",
-      "threads_running": "Threads · {n} running",
       "opened_by": "Opened by",
       "previous": "Previous agents",
       "side_chats": "Side chats",
-      "show_more": "Show {n} more"
+      "show_more": "Show {n} more",
+      "view": "View",
+      "activity": "Activity",
+      "no_threads": "No threads yet",
+      "running": "{n} running"
+    },
+    "activity": {
+      "asks": "asks",
+      "you_chose": "You chose {answer}",
+      "needs_approval": "needs approval",
+      "agent": "Agent",
+      "thread": "thread",
+      "got_back": "got back from {title}",
+      "wrote": "wrote",
+      "edited": "edited",
+      "ran_tests": "ran the tests",
+      "passed": "passed",
+      "failed": "failed",
+      "sent": "sent a subagent",
+      "started": "started a thread",
+      "child_asking": "is waiting on you",
+      "child_working": "is working",
+      "child_failed": "failed",
+      "child_stopped": "stopped",
+      "child_done": "finished"
     },
     "goal": {
       "title": "Goal",

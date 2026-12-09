@@ -875,6 +875,7 @@ mod tests {
                 output_truncated: false,
                 output_lines: None,
                 preview_paths: Vec::new(),
+                called_at_ms: None,
             }],
             created_at: 0,
             device_id: "dev".into(),
