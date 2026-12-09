@@ -1162,7 +1162,7 @@ local function Composer(): Node
 				where.land(nil)
 			end, function(e: any)
 				sending_work:set(nil)
-				local why = if type(e) == "table" then e.message else e
+				local why = if type(e) == "string" then e else e.message
 				if not new_chat() then
 					ds.toast.show { title = if type(why) == "string" and why ~= "" and why ~= "offline" then why else ui.t("chat.composer.didnt_start"):get(), tone = "danger" }
 				elseif why == "offline" then

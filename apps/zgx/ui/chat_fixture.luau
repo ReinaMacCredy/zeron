@@ -2466,7 +2466,10 @@ sessions_stub.send_work = function(req: any): any
 	local landed = { path = `/home/{req.device}/atlas`, project = `atlas-{req.device}`, branch = "main", device = req.device }
 	if mode == "refused" then
 		return { after = function(_self: any, _ok: any, bad: (any) -> ())
-			bad({ message = "Lab box has no Claude Code signed in." })
+			-- The host rejects with a userdata error, not a table.
+			local refusal = newproxy(true)
+			getmetatable(refusal).__index = { message = "Lab box has no Claude Code signed in." }
+			bad(refusal)
 		end }
 	elseif mode == "slow" then
 		return { after = function(_self: any, ok: (any) -> (), _bad: any)

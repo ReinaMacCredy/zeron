@@ -55,12 +55,27 @@ fn failed(err: impl std::fmt::Display) -> RpcError {
 }
 
 // Process-wide: the app's and each peer's connections are served by separate EngineRpc values.
-static BUNDLES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>,
-> = std::sync::LazyLock::new(Default::default);
+static BUNDLES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Bundle>>> =
+    std::sync::LazyLock::new(Default::default);
 
-pub(super) fn bundles()
--> std::sync::MutexGuard<'static, std::collections::HashMap<String, std::path::PathBuf>> {
+pub(super) struct Bundle {
+    pub(super) path: std::path::PathBuf,
+    pub(super) read_to: u64,
+    pub(super) read_at: tokio::time::Instant,
+}
+
+impl Bundle {
+    pub(super) fn new(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            read_to: 0,
+            read_at: tokio::time::Instant::now(),
+        }
+    }
+}
+
+pub(super) fn bundles() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, Bundle>>
+{
     BUNDLES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -644,7 +659,7 @@ impl EngineRpc {
             self.sessions
                 .note_chat_move(chat_id, ChatMoveNote { sent: true, ..note });
         }
-        bundles().insert(move_id.clone(), bundle);
+        bundles().insert(move_id.clone(), Bundle::new(bundle));
         let reply = self
             .forward(
                 &moved.device_id,
@@ -736,7 +751,7 @@ impl EngineRpc {
         let p: ReadMoveBundleParams = parse_params(params)?;
         let bundle = bundles()
             .get(&p.move_id)
-            .cloned()
+            .map(|bundle| bundle.path.clone())
             .ok_or_else(|| failed("That move is over."))?;
         let mut file = tokio::fs::File::open(&bundle).await.map_err(failed)?;
         file.seek(std::io::SeekFrom::Start(p.offset))
@@ -747,6 +762,10 @@ impl EngineRpc {
             .read_to_end(&mut data)
             .await
             .map_err(failed)?;
+        if let Some(bundle) = bundles().get_mut(&p.move_id) {
+            bundle.read_to = p.offset + data.len() as u64;
+            bundle.read_at = tokio::time::Instant::now();
+        }
         RpcReply::value(&serde_json::json!({
             "data": base64::engine::general_purpose::STANDARD.encode(&data),
         }))

@@ -6,7 +6,7 @@ use tokio::io::AsyncWriteExt;
 use zeron_proto::HarnessId;
 use zeron_proto::capabilities::{DEVICE_WORK_OFF_V1, DEVICE_WORK_V1};
 
-use super::chat_move::bundles;
+use super::chat_move::{Bundle, bundles};
 use super::*;
 use crate::chat_move::{self, WorkPackage};
 use crate::work::{self, Back, Job, Landed, Sent, Source};
@@ -139,6 +139,37 @@ static LANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const SETTLE_FETCH: std::time::Duration = std::time::Duration::from_secs(3 * 60);
 const SWEEP_PAUSE: std::time::Duration = std::time::Duration::from_secs(5);
 const SWEEP_RETRY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+const READ_STALL: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+const LAND_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+
+// The receiver pulls the bundle read by read: a slow link is fine while reads keep coming.
+async fn while_read(
+    receive: impl Future<Output = Result<RpcReply, RpcError>>,
+    work_id: &str,
+    bytes: u64,
+) -> Result<RpcReply, RpcError> {
+    tokio::pin!(receive);
+    loop {
+        tokio::select! {
+            reply = &mut receive => return reply,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+                let Some((read_to, read_at)) = bundles()
+                    .get(work_id)
+                    .map(|bundle| (bundle.read_to, bundle.read_at))
+                else {
+                    continue;
+                };
+                if read_to < bytes && read_at.elapsed() > READ_STALL {
+                    return Err(failed("That device stopped taking the code."));
+                }
+                if read_to >= bytes && read_at.elapsed() > LAND_LIMIT {
+                    return Err(failed("That device took the code but didn't finish setting it up."));
+                }
+            }
+        }
+    }
+}
 
 pub(super) fn keep_key(device_id: &str, checkout: &str) -> String {
     format!("keep:{device_id}:{checkout}")
@@ -333,7 +364,7 @@ impl EngineRpc {
         };
         RpcReply::value(&WorkOffer {
             refusal: None,
-            haves: work::known(&repo, &source.ancestry).await,
+            haves: work::haves_for(&repo, &source, !cloned && !empty).await,
             space_id: Some(space.id),
             path: Some(space.path),
             cloned,
@@ -579,7 +610,7 @@ impl EngineRpc {
             })
             .map_err(failed)?;
         }
-        bundles().insert(p.work_id.clone(), bundle);
+        bundles().insert(p.work_id.clone(), Bundle::new(bundle));
         RpcReply::value(&Packed {
             package,
             tree,
@@ -594,7 +625,7 @@ impl EngineRpc {
         let p: ReleaseWorkParams = parse_params(params)?;
         let bundle = bundles().remove(&p.work_id);
         if let Some(bundle) = bundle {
-            let _ = tokio::fs::remove_file(bundle).await;
+            let _ = tokio::fs::remove_file(bundle.path).await;
         }
         let mut released = false;
         if p.release
@@ -708,7 +739,7 @@ impl EngineRpc {
         .await
         .map_err(failed)?;
         let checkout = self.repos.checkout_identity(cwd).await.ok().map(|c| c.id);
-        bundles().insert(work_id.clone(), bundle);
+        bundles().insert(work_id.clone(), Bundle::new(bundle));
         let receive = serde_json::to_value(ReceiveWorkParams {
             work_id: work_id.clone(),
             from_device_id: self.doc_host.device_id().to_string(),
@@ -718,7 +749,12 @@ impl EngineRpc {
             checkout: checkout.clone(),
         })
         .map_err(failed)?;
-        let reply = Box::pin(self.forward(to_device_id, methods::RECEIVE_WORK, receive)).await;
+        let reply = while_read(
+            Box::pin(self.forward(to_device_id, methods::RECEIVE_WORK, receive)),
+            &work_id,
+            package.bundle_bytes,
+        )
+        .await;
         bundles().remove(&work_id);
         match reply? {
             RpcReply::Value(value) => Ok((value, package, work_id, checkout)),

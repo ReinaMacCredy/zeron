@@ -4238,9 +4238,9 @@ fn forward_deadline(method: &str) -> std::time::Duration {
             Duration::from_secs(15 * 60)
         }
         methods::MOVE_CHAT | methods::ADOPT_MOVED_CHAT => Duration::from_secs(15 * 60),
-        methods::WORK_OFFER | methods::RECEIVE_WORK | methods::PACK_WORK => {
-            Duration::from_secs(20 * 60)
-        }
+        methods::WORK_OFFER | methods::PACK_WORK => Duration::from_secs(20 * 60),
+        // The sender ends it once the receiver stops reading the bundle (rpc::work::while_read).
+        methods::RECEIVE_WORK => Duration::from_secs(24 * 60 * 60),
         methods::READ_MOVE_BUNDLE => Duration::from_secs(100),
         methods::MOVE_BOT => Duration::from_secs(5 * 60),
         methods::ADOPT_BOT_FILES => Duration::from_secs(100),

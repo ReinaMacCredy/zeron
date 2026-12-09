@@ -15,7 +15,10 @@ const ANCESTRY_RECENT: usize = 128;
 const ANCESTRY_MAX: usize = 400;
 const REMOTE_TIPS_MAX: usize = 100;
 const CLONE_LIMIT: Duration = Duration::from_secs(15 * 60);
+const CATCH_UP_LIMIT: Duration = Duration::from_secs(2 * 60);
+const NEAR_ENOUGH: usize = 32;
 const KEPT_PREFIX: &str = "refs/zeron/kept/";
+const NEAR_REF: &str = "refs/zeron/near";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -101,22 +104,35 @@ pub async fn describe(repos: &Repos, cwd: &Path) -> Result<Source, EngineError> 
         .map(|name| name.to_string_lossy().trim_end_matches(".git").to_string())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "project".to_string());
-    let mut remotes = Vec::new();
     let names = git(cwd, &["remote"], &[]).await.unwrap_or_default();
-    let mut names: Vec<&str> = names
-        .lines()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .collect();
-    names.sort_by_key(|name| *name != "origin");
-    for name in names {
-        if let Ok(url) = git(cwd, &["remote", "get-url", name], &[]).await
-            && reaches_another_device(&url)
-            && !remotes.contains(&url)
-        {
-            remotes.push(url);
+    let mut near: Vec<(u64, bool, String)> = Vec::new();
+    for name in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
+        let Ok(url) = git(cwd, &["remote", "get-url", name], &[]).await else {
+            continue;
+        };
+        if !reaches_another_device(&url) || near.iter().any(|(.., known)| *known == url) {
+            continue;
         }
+        // The receiver clones the first one: a fork's upstream can lack thousands of this HEAD's commits.
+        let ahead = git(
+            cwd,
+            &[
+                "rev-list",
+                "--count",
+                "HEAD",
+                "--not",
+                &format!("--remotes={name}"),
+            ],
+            &[],
+        )
+        .await
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(u64::MAX);
+        near.push((ahead, name != "origin", url));
     }
+    near.sort();
+    let remotes = near.into_iter().map(|(.., url)| url).collect();
     let listed = git(
         cwd,
         &["rev-list", "--first-parent", "-n", "20000", "HEAD"],
@@ -140,7 +156,12 @@ pub async fn describe(repos: &Repos, cwd: &Path) -> Result<Source, EngineError> 
     }
     let tips = git(
         cwd,
-        &["for-each-ref", "--format=%(objectname)", "refs/remotes"],
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(objectname)",
+            "refs/remotes",
+        ],
         &[],
     )
     .await
@@ -199,6 +220,32 @@ pub async fn known(repo: &Path, shas: &[String]) -> Vec<String> {
         .filter(|sha| !loose.lines().any(|line| line == *sha))
         .map(str::to_string)
         .collect()
+}
+
+// A copy this device already had can be far behind the sender's history: what its nearest remote has need not cross the relay.
+pub async fn haves_for(repo: &Path, source: &Source, catch_up: bool) -> Vec<String> {
+    let haves = known(repo, &source.ancestry).await;
+    let recent = &source.ancestry[..source.ancestry.len().min(NEAR_ENOUGH)];
+    if !catch_up || haves.iter().any(|have| recent.contains(have)) {
+        return haves;
+    }
+    for url in source.remotes.iter().filter(|url| !url.starts_with('-')) {
+        let args = [
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--",
+            url.as_str(),
+            &format!("+HEAD:{NEAR_REF}"),
+        ];
+        if matches!(
+            tokio::time::timeout(CATCH_UP_LIMIT, git(repo, &args, &UNATTENDED)).await,
+            Ok(Ok(_))
+        ) {
+            return known(repo, &source.ancestry).await;
+        }
+    }
+    haves
 }
 
 fn folder_name(name: &str) -> String {
@@ -1147,6 +1194,54 @@ mod tests {
 
         let (second, _) = clone_project(&data, &source).await.unwrap();
         assert_eq!(second, projects_root(&data).join("shallow-2"));
+    }
+
+    #[tokio::test]
+    async fn a_receiver_builds_on_the_nearest_remote() {
+        let rig = rig().await;
+        let base = run(&rig.here, &["rev-parse", "HEAD~1"]).await;
+        for step in 0..NEAR_ENOUGH {
+            run(
+                &rig.here,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    &format!("step {step}"),
+                ],
+            )
+            .await;
+        }
+        let near = run(&rig.here, &["rev-parse", "HEAD~1"]).await;
+        for (name, tip) in [("origin", &base), ("fork", &near)] {
+            let url = format!("https://{name}.invalid/project.git");
+            run(&rig.here, &["remote", "add", name, &url]).await;
+            run(
+                &rig.here,
+                &["update-ref", &format!("refs/remotes/{name}/main"), tip],
+            )
+            .await;
+        }
+        let mut source = describe(&rig.repos, &rig.here).await.unwrap();
+        assert_eq!(
+            source.remotes,
+            [
+                "https://fork.invalid/project.git",
+                "https://origin.invalid/project.git"
+            ],
+            "the remote this HEAD is closest to comes first"
+        );
+
+        let head = run(&rig.here, &["rev-parse", "HEAD"]).await;
+        assert!(!haves_for(&rig.there, &source, false).await.contains(&head));
+        source.remotes = vec![format!("file://{}", rig.here.to_string_lossy())];
+        let haves = haves_for(&rig.there, &source, true).await;
+        assert_eq!(
+            haves.first(),
+            Some(&head),
+            "a copy far behind fetches the nearest remote before it answers"
+        );
     }
 
     #[tokio::test]

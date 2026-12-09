@@ -10,7 +10,8 @@ use crate::EngineError;
 use crate::repos::Repos;
 
 pub const MAX_BUNDLE_BYTES: u64 = 50 * 1024 * 1024;
-pub const BUNDLE_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+// A read's reply holds the relay's echo replies behind it: on a link of a few dozen KB/s a 2 MiB read outlasted the 20 s echo deadline.
+pub const BUNDLE_CHUNK_BYTES: usize = 256 * 1024;
 
 pub(crate) const REF_PREFIX: &str = "refs/zeron/move/";
 const MAX_SUBMODULE_DEPTH: usize = 16;
