@@ -64,7 +64,7 @@ local function line(icon: Icon.Name | () -> Icon.Name, text: () -> string, ink: 
 					end)
 					else Icon { name = icon :: Icon.Name, size = 12 },
 		},
-		ui.text { text, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = ink or "$text.secondary" },
+		ui.text { text, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = ink or "$text.secondary" },
 	}
 end
 

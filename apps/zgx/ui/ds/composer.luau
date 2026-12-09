@@ -1014,6 +1014,7 @@ local function place_line(p: Place): { Child }
 	return {
 		ui.text {
 			name,
+			literal = true,
 			ref = natural,
 			absolute = true,
 			left = 0,
@@ -1024,6 +1025,7 @@ local function place_line(p: Place): { Child }
 		},
 		ui.text {
 			p.branch,
+			literal = true,
 			ref = branch_natural,
 			absolute = true,
 			left = 0,
@@ -1034,6 +1036,7 @@ local function place_line(p: Place): { Child }
 		},
 		ui.text {
 			device_name,
+			literal = true,
 			ref = device_natural,
 			absolute = true,
 			left = 0,
@@ -1915,7 +1918,7 @@ return ui.component(function(props: Props): Node
 		local level = level_now
 		local f, r, m = pill_w:peek(), right_w:peek(), model_w:peek()
 		-- (Not laid out yet: as it was.)
-		if f <= 0 or r <= 0 or m <= 0 then
+		if f <= 0 or r <= 0 or m <= 0 or r < m - 0.5 then
 			return
 		end
 		local a = if props.access then access_w:peek() else 0
@@ -1932,7 +1935,7 @@ return ui.component(function(props: Props): Node
 		access_at[math.min(left_fold(level), 2)] = a
 		model_at[model_fold(level)] = m
 		local chips = (if props.branch then 1 else 0) + (if props.access then 1 else 0)
-		local room = f - FOOTER_SIDES - FOOTER_GAP * math.max(chips, 1) - (r - m)
+		local room = f - FOOTER_SIDES - FOOTER_GAP * math.max(chips, 1) - math.max(0, r - m)
 		local function needs(lv: number): number?
 			local left = left_fold(lv)
 			local access_w = access_at[math.min(left, 2)]

@@ -861,6 +861,7 @@ local function todo_row(t: Todo, row: State<Todo>, live: () -> boolean): Node
 		glyph,
 		ui.text {
 			t.text,
+			literal = true,
 			wrap = true,
 			grow = 1,
 			min_w = 0,
