@@ -10,7 +10,7 @@ Each of your prompts heads a group, and under it:
 - the question an agent is waiting on (**asks**, or **needs approval** for a permission), with its choices;
 - a question you answered, with what was asked and **You chose** with your answer.
 
-In the wider card each row also shows the time it happened. Only milestones are listed; an agent's other tool calls stay in the transcript. The list reads the chat's last 300 messages.
+In the wider card each row also shows the time it happened. Only milestones are listed; an agent's other tool calls stay in the transcript. The list reads the chat's last 300 messages and shows their latest 100 milestones, under the prompt they belong to.
 
 ## The card's head
 

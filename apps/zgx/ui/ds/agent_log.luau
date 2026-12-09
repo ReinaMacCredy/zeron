@@ -412,6 +412,26 @@ M.Log = ui.component(function(props: Props): Node
 		}
 	end)
 
+	-- Rows report their heights one by one as they lay out; written one key
+	-- at a time, each write re-ran the layout of every row, quadratic in a
+	-- long chat's log. They land together, once a frame.
+	local pending: { [string]: number }? = nil
+	local function measure(id: string, h: number)
+		local now = pending
+		if not now then
+			now = {}
+			pending = now
+			ui.after(0, function()
+				pending = nil
+				local next = table.clone(heights:peek())
+				for k, v in now do
+					next[k] = v
+				end
+				heights:set(next)
+			end)
+		end
+		now[id] = h
+	end
 	-- An each with enter motion builds a row once per key and passes no item
 	-- state, so a row reads its current item here.
 	local by_id = ui.computed(function(): { [string]: Item }
@@ -422,13 +442,18 @@ M.Log = ui.component(function(props: Props): Node
 		return out
 	end)
 	local function row(it: Item): Node
-		local function now(): Item
+		-- Its own item, so a new row restyles this one only when its item changed.
+		local mine = ui.computed(function(): Item
 			return by_id:get()[it.id] or it
+		end)
+		local function now(): Item
+			return mine:get()
 		end
 		local function measured(size: { w: number, h: number })
 			local h = math.floor(size.h * 2 + 0.5) / 2
-			if heights:peek()[it.id] ~= h then
-				heights:set_key({ it.id }, h)
+			local was = if pending and pending[it.id] then pending[it.id] else heights:peek()[it.id]
+			if was ~= h then
+				measure(it.id, h)
 			end
 		end
 		if it.group then

@@ -15,6 +15,9 @@ type Item = AgentLog.Item
 
 -- How far back it reads: a long chat's oldest turns are its history, not its activity.
 local MESSAGES = 300
+-- How many rows it shows, the latest: every row is mounted (the rail is drawn
+-- from all their heights), and a long chat's hundreds took over 100 ms to mount.
+local ROWS = 100
 local GROUP_CHARS = 80
 local NAMES: { [string]: string } = { ["claude-code"] = "Claude", codex = "Codex", grok = "Grok", cursor = "Cursor", opencode = "OpenCode", mock = "Mock" }
 -- A command runs tests when a runner is told to test, or is a test tool.
@@ -33,19 +36,38 @@ local function base(path: string): string
 	return string.match(path, "([^/\\]+)$") or path
 end
 
-local function runs_test(t: any): boolean
-	local words = string.lower((t.target or "") .. " " .. (t.call or ""))
-	for _, r in RUNNERS do
-		if string.find(words, `%f[%w]{r}%s+test%f[%W]`) or string.find(words, `%f[%w]{r}%s+run%s+test%f[%W]`) then
-			return true
+-- By the tool's table, which a transcript keeps while the call is unchanged:
+-- a long chat's commands (heredocs and all) were scanned again on every
+-- streamed token, hundreds of milliseconds a time.
+local tested: { [any]: boolean } = setmetatable({}, { __mode = "k" }) :: any
+
+local function scan(words: string): boolean
+	-- A plain find first: the patterns are slow over a long command, and
+	-- each needs its word somewhere in it.
+	if string.find(words, "test", 1, true) then
+		for _, r in RUNNERS do
+			if string.find(words, r, 1, true) and (string.find(words, `%f[%w]{r}%s+test%f[%W]`) or string.find(words, `%f[%w]{r}%s+run%s+test%f[%W]`)) then
+				return true
+			end
 		end
 	end
 	for _, w in TOOLS do
-		if string.find(words, `%f[%w]{w}%f[%W]`) then
+		if string.find(words, w, 1, true) and string.find(words, `%f[%w]{w}%f[%W]`) then
 			return true
 		end
 	end
 	return false
+end
+
+local function runs_test(t: any): boolean
+	local known = tested[t]
+	if known ~= nil then
+		return known
+	end
+	local target, call = t.target or "", t.call or ""
+	local yes = scan(string.lower(if call == target then target else target .. " " .. call))
+	tested[t] = yes
+	return yes
 end
 
 local function tools_of(blocks: { any }?, out: { any })
@@ -297,6 +319,27 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 		if not (it.group and (next == nil or next.group)) and not ids[it.id] then
 			ids[it.id] = true
 			table.insert(out, it)
+		end
+	end
+	local rows = 0
+	for i = #out, 1, -1 do
+		if not out[i].group then
+			rows += 1
+			if rows > ROWS then
+				-- The rows kept start under the heading of the prompt they belong to.
+				local heading: Item? = nil
+				for j = i, 1, -1 do
+					if out[j].group then
+						heading = out[j]
+						break
+					end
+				end
+				local kept = table.move(out, i + 1, #out, 1, {})
+				if heading and not kept[1].group then
+					table.insert(kept, 1, heading)
+				end
+				return kept
+			end
 		end
 	end
 	return out
