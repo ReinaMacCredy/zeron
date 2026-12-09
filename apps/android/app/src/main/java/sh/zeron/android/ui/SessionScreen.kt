@@ -250,6 +250,19 @@ fun SessionScreen(
                     "zeron-limit" -> uri.getQueryParameter("chat")?.let { limitFor = it }
                     "zeron-skill" -> uri.getQueryParameter("name")?.let { name -> openSkill(name, uri.getQueryParameter("path")) }
                     "zeron-blob" -> uri.getQueryParameter("ref")?.let { runCatching { transcript.engine.fetchBlob(it) } }
+                    "zeron-file-card" -> {
+                        val path = uri.getQueryParameter("path").orEmpty()
+                        val name = uri.getQueryParameter("name").orEmpty()
+                        scope.launch {
+                            val bytes = runCatching { core.readChatFile(chatId, path) }.getOrNull()
+                            val picture = bytes?.let { withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
+                            when {
+                                bytes == null -> android.widget.Toast.makeText(context, "$name has no preview on the phone", android.widget.Toast.LENGTH_SHORT).show()
+                                picture != null -> viewing = picture
+                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true)
+                            }
+                        }
+                    }
                     else -> {
                         val pr = uniffi.zeron_core.pullRequestLink(url)
                         when {
@@ -508,6 +521,7 @@ fun SessionScreen(
                         composer,
                         connectivity?.state,
                         onRetry = { runCatching { handle.retryDelivery() } },
+                        onDiscard = { handle.composer().pendingSends.forEach { runCatching { handle.removeSend(it.messageId) } } },
                         cloud = if (isCloud) model.cloud else null,
                         chatId = chatId,
                         deviceId = row?.deviceId,
@@ -758,6 +772,7 @@ private fun Banner(
     c: ComposerState,
     connectivity: ConnectivityState?,
     onRetry: () -> Unit,
+    onDiscard: () -> Unit,
     cloud: sh.zeron.android.core.CloudStore? = null,
     chatId: String = "",
     deviceId: String? = null,
@@ -784,8 +799,23 @@ private fun Banner(
     }
     compactNotice?.let { return TapBanner(it, onClick = onNotice) }
     if (c.compacting) return TapBanner("Compacting context", working = true)
-    val text = bannerText(c.sendState, c.host.name, isCloud = cloud != null, connectivity, c.room.connected, retryAt, now)
-    if (text != null) return StatusBanner(text, if (c.sendState == SendState.FAILED) "Retry" to onRetry else null)
+    val text = bannerText(c.sendState, c.host.name, isCloud = cloud != null, connectivity, c.room.connected, retryAt, now, c.transferProgress)
+    if (text != null) {
+        val discardable = c.sendState == SendState.FAILED || c.sendState == SendState.SENDING && connectivity != ConnectivityState.OFFLINE
+        var confirming by remember { mutableStateOf(false) }
+        if (confirming) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirming = false },
+                title = { Text("Discard this message?") },
+                text = { Text("It has not reached the host yet. Its attachments stop uploading.") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirming = false; onDiscard() }) { Text("Discard", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = { androidx.compose.material3.TextButton(onClick = { confirming = false }) { Text("Keep") } },
+            )
+        }
+        return StatusBanner(text, if (c.sendState == SendState.FAILED) "Retry" to onRetry else null, if (discardable) ({ confirming = true }) else null)
+    }
     c.limitPill?.let { return TapBanner(it.text, onClick = onLimit) }
     c.resumeCompaction?.let { TapBanner("${it.title} \u00B7 ${it.body}", onClick = onOffer) }
 }
@@ -819,11 +849,12 @@ internal fun bannerText(
     roomConnected: Boolean,
     retryAtMs: Long?,
     nowMs: Long,
+    progress: Double? = null,
 ): String? = when {
     send == SendState.FAILED -> "Not delivered"
     connectivity == ConnectivityState.OFFLINE -> "Offline — sends are saved"
     send == SendState.QUEUED -> if (isCloud) null else "${hostName ?: "Host"} is offline — will send when it's back"
-    send == SendState.SENDING -> "Sending to host…"
+    send == SendState.SENDING -> progress?.let { "Sending to host… ${(it * 100).toInt()}%" } ?: "Sending to host…"
     !roomConnected && retryAtMs != null -> "Reconnecting in ${maxOf(1L, (retryAtMs - nowMs) / 1000)}s"
     else -> null
 }

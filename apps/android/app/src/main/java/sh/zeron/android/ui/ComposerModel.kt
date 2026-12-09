@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import uniffi.zeron_core.FileMatch
 import uniffi.zeron_core.InvocationEntry
@@ -36,6 +37,11 @@ class StagedImage(val id: String, val name: String, val bytes: ByteArray, val th
     val outgoing get() = OutgoingAttachment(name, mime, bytes)
 }
 
+class StagingMedia(val video: Boolean) {
+    var poster by mutableStateOf<ImageBitmap?>(null)
+    var job: Job? = null
+}
+
 class PastedText(val id: String, val name: String, val text: String) {
     val outgoing get() = OutgoingAttachment(name, "text/plain", text.toByteArray())
 }
@@ -47,12 +53,19 @@ class ComposerModel(initial: String = "") {
     var value by mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
     val images = mutableStateListOf<StagedImage>()
     val pasted = mutableStateListOf<PastedText>()
+    val staging = mutableStateListOf<StagingMedia>()
+
+    fun drop(tile: StagingMedia) {
+        tile.job?.cancel()
+        staging.remove(tile)
+    }
+
     val quotes = mutableStateListOf<String>()
     private val tokens = LinkedHashMap<String, String>()
 
     val text: String get() = value.text
     val mentionTokens: Set<String> get() = tokens.keys
-    val staged: Int get() = images.size + pasted.size
+    val staged: Int get() = images.size + pasted.size + staging.size
     val hasContent: Boolean get() = value.text.isNotBlank() || images.isNotEmpty() || pasted.isNotEmpty() || quotes.isNotEmpty()
     val attachments: List<OutgoingAttachment> get() = images.map { it.outgoing } + pasted.map { it.outgoing }
 
@@ -63,6 +76,7 @@ class ComposerModel(initial: String = "") {
     fun clear() {
         setText("")
         images.clear()
+        staging.toList().forEach(::drop)
         pasted.clear()
         quotes.clear()
         tokens.clear()
@@ -158,48 +172,64 @@ object Staging {
     const val MAX_IMAGES = 8
     private const val MAX_SIDE = 2560
     private const val MAX_BYTES = 24 * 1024 * 1024
-    const val VIDEO_TOO_BIG = "That video is over 24 MB, the most a message can carry."
+    const val VIDEO_TOO_BIG = "That video stays over 24 MB even compressed, the most a message can carry."
 
-    suspend fun stageMedia(context: Context, uri: Uri, tooBig: () -> Unit): StagedImage? {
-        val mime = context.contentResolver.getType(uri)
-        return if (mime?.startsWith("video/") == true) stageVideo(context, uri, mime, tooBig) else stage(context, uri)
-    }
+    fun isVideo(context: Context, uri: Uri): Boolean = context.contentResolver.getType(uri)?.startsWith("video/") == true
 
-    private suspend fun stageVideo(context: Context, uri: Uri, mime: String, tooBig: () -> Unit): StagedImage? = withContext(Dispatchers.IO) {
+    suspend fun poster(context: Context, uri: Uri, video: Boolean): ImageBitmap? = withContext(Dispatchers.IO) {
         runCatching {
-            val resolver = context.contentResolver
-            var name: String? = null
-            var size = -1L
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    name = c.getString(0)
-                    if (!c.isNull(1)) size = c.getLong(1)
-                }
-            }
-            val bytes = if (size > MAX_BYTES) null else resolver.openInputStream(uri)?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(1 shl 16)
-                while (out.size() <= MAX_BYTES) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                }
-                out.toByteArray()
-            }
-            if (size > MAX_BYTES || bytes != null && bytes.size > MAX_BYTES) {
-                tooBig()
-                return@runCatching null
-            }
-            if (bytes == null) return@runCatching null
-            val poster = runCatching {
+            if (video) {
                 MediaMetadataRetriever().use {
                     it.setDataSource(context, uri)
                     it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 360)
                 }
+            } else {
+                context.contentResolver.loadThumbnail(uri, android.util.Size(360, 360), null)
+            }
+        }.getOrNull()?.asImageBitmap()
+    }
+
+    suspend fun stageMedia(context: Context, uri: Uri, poster: ImageBitmap?, tooBig: () -> Unit): StagedImage? {
+        val mime = context.contentResolver.getType(uri)
+        return if (mime?.startsWith("video/") == true) stageVideo(context, uri, mime, poster, tooBig) else stage(context, uri)
+    }
+
+    private fun readCapped(input: java.io.InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(1 shl 16)
+        while (out.size() <= MAX_BYTES) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private suspend fun stageVideo(context: Context, uri: Uri, mime: String, poster: ImageBitmap?, tooBig: () -> Unit): StagedImage? {
+        val resolver = context.contentResolver
+        var name: String? = null
+        val direct = withContext(Dispatchers.IO) {
+            runCatching {
+                var size = -1L
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        name = c.getString(0)
+                        if (!c.isNull(1)) size = c.getLong(1)
+                    }
+                }
+                if (size > MAX_BYTES) ByteArray(0) else resolver.openInputStream(uri)?.use(::readCapped)
             }.getOrNull()
-            val id = UUID.randomUUID().toString()
-            StagedImage(id, name ?: "video-${id.take(8)}.mp4", bytes, poster?.asImageBitmap() ?: ImageBitmap(180, 180), mime)
-        }.getOrNull()
+        } ?: return null
+        val id = UUID.randomUUID().toString()
+        val thumb = poster ?: ImageBitmap(180, 180)
+        if (direct.isNotEmpty() && direct.size <= MAX_BYTES) return StagedImage(id, name ?: "video-${id.take(8)}.mp4", direct, thumb, mime)
+        val shrunk = sh.zeron.android.ui.composer.VideoShrink.shrink(context, uri, MAX_BYTES.toLong())
+        if (shrunk == null) {
+            tooBig()
+            return null
+        }
+        val bytes = withContext(Dispatchers.IO) { runCatching { shrunk.readBytes() }.also { shrunk.delete() }.getOrNull() } ?: return null
+        return StagedImage(id, (name?.substringBeforeLast('.') ?: "video-${id.take(8)}") + ".mp4", bytes, thumb, "video/mp4")
     }
 
     suspend fun stage(context: Context, uri: Uri): StagedImage? = withContext(Dispatchers.IO) {

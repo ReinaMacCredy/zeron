@@ -24,3 +24,4 @@ CLAUDE.md
 /.mcp.json
 .dev.vars
 .dev.vars.*
+.alchemy/

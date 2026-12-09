@@ -123,6 +123,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     var imageFetcher: ((String) async -> UIImage?)?
     var onLink: ((URL) -> Bool)?
     var textFetcher: ((String) async -> String?)?
+    var fileFetcher: ((String) async throws -> Data)?
 
     private struct OwnTurn {
         var key: UInt64?
@@ -631,6 +632,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
                 guard let image = await self?.imageFetcher?(reference), let view, let vc else { return }
                 vc.present(ImageViewer(image: image, source: view), animated: true)
             }
+            return
+        }
+        if url.scheme == "zeron-file-card" {
+            FilePreviewController.open(url, from: vc, fetch: fileFetcher)
             return
         }
         if url.scheme == "zeron-badge" {

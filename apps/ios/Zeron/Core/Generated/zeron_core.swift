@@ -1370,6 +1370,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func readAttachment(deviceId: String, path: String) async throws  -> Data
     
+    func readChatFile(chatId: String, path: String) async throws  -> Data
+    
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
     
     func renameProject(spaceId: String, name: String?) throws 
@@ -2145,6 +2147,22 @@ open func readAttachment(deviceId: String, path: String)async throws  -> Data  {
             rustFutureFunc: {
                 uniffi_zeron_mobile_fn_method_coreclient_read_attachment(
                         self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func readChatFile(chatId: String, path: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_read_chat_file(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(path)
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
@@ -31910,6 +31928,8 @@ public enum WidgetKind: Equatable, Hashable {
     )
     case action(action: String, label: String
     )
+    case `open`(url: String, label: String
+    )
     case htmlRender(id: String, deviceId: String, path: String, scrolls: Bool
     )
     case htmlExpand(id: String, deviceId: String, path: String, title: String
@@ -31983,13 +32003,16 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
         case 15: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
         )
         
-        case 16: return .htmlRender(id: try FfiConverterString.read(from: &buf), deviceId: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), scrolls: try FfiConverterBool.read(from: &buf)
+        case 16: return .`open`(url: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
         )
         
-        case 17: return .htmlExpand(id: try FfiConverterString.read(from: &buf), deviceId: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        case 17: return .htmlRender(id: try FfiConverterString.read(from: &buf), deviceId: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), scrolls: try FfiConverterBool.read(from: &buf)
         )
         
-        case 18: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
+        case 18: return .htmlExpand(id: try FfiConverterString.read(from: &buf), deviceId: try FfiConverterString.read(from: &buf), path: try FfiConverterString.read(from: &buf), title: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 19: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -32084,8 +32107,14 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             FfiConverterString.write(label, into: &buf)
             
         
-        case let .htmlRender(id,deviceId,path,scrolls):
+        case let .`open`(url,label):
             writeInt(&buf, Int32(16))
+            FfiConverterString.write(url, into: &buf)
+            FfiConverterString.write(label, into: &buf)
+            
+        
+        case let .htmlRender(id,deviceId,path,scrolls):
+            writeInt(&buf, Int32(17))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(deviceId, into: &buf)
             FfiConverterString.write(path, into: &buf)
@@ -32093,7 +32122,7 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             
         
         case let .htmlExpand(id,deviceId,path,title):
-            writeInt(&buf, Int32(17))
+            writeInt(&buf, Int32(18))
             FfiConverterString.write(id, into: &buf)
             FfiConverterString.write(deviceId, into: &buf)
             FfiConverterString.write(path, into: &buf)
@@ -32101,7 +32130,7 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             
         
         case let .subagent(docId,title,running,failed):
-            writeInt(&buf, Int32(18))
+            writeInt(&buf, Int32(19))
             FfiConverterOptionString.write(docId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             FfiConverterBool.write(running, into: &buf)
@@ -38130,6 +38159,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_attachment() != 26476) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_chat_file() != 26343) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {

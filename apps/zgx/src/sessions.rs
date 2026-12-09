@@ -112,6 +112,7 @@ struct Section {
     name: String,
     sessions: Vec<String>,
     collapsed: bool,
+    pinned: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -607,6 +608,7 @@ struct Layout {
     opened: HashMap<String, Vec<String>>,
     continued: HashMap<String, String>,
     left: HashSet<String>,
+    grouped: HashSet<String>,
     /// The lists as given.
     chats: Value,
     children: Value,
@@ -622,6 +624,7 @@ impl Layout {
         known: &HashSet<&str>,
         now: i64,
         icons: u64,
+        grouped: HashSet<String>,
     ) -> Layout {
         #[cfg(test)]
         BUILT_WHOLE.with(|n| n.set(n.get() + 1));
@@ -641,6 +644,7 @@ impl Layout {
             opened: HashMap::new(),
             continued: HashMap::new(),
             left: HashSet::new(),
+            grouped,
             chats: Value::Nil,
             children: Value::Nil,
             archived: Value::Nil,
@@ -697,7 +701,7 @@ impl Layout {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 // (A side chat whose parent isn't listed stands at the top too.)
-                Place::Top | Place::Child(_) if !openers.hides(c) => {
+                Place::Top | Place::Child(_) if !openers.hides(c) || layout.stands_in_group(c, id) => {
                     let (side_chats, working) = counts(&layout, id);
                     let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id), layout.left.contains(id));
                     layout.top_at.insert(id.to_owned(), layout.top.len());
@@ -718,6 +722,10 @@ impl Layout {
         layout.chats = Value::List(layout.top.clone().into());
         layout.archived = Value::List(layout.gone.clone().into());
         layout
+    }
+
+    fn stands_in_group(&self, c: &Json, id: &str) -> bool {
+        self.grouped.contains(id) && c["childKind"].is_null() && !c["delegation"].is_object() && c["sidechatSourceChatId"].is_null()
     }
 
     /// The tiles of `id`'s side chats that run or ask, for its fan.
@@ -1769,6 +1777,7 @@ impl Sessions {
                     ("name", Value::from(s.name.as_str())),
                     ("sessions", ids(&s.sessions)),
                     ("collapsed", Value::Bool(s.collapsed)),
+                    ("pinned", Value::Bool(s.pinned)),
                 ])
             })
             .collect();
@@ -1810,15 +1819,17 @@ impl Sessions {
         let mut layout = self.layout.borrow_mut();
         let dirty = std::mem::take(&mut *self.dirty_rows.borrow_mut());
         let icons = crate::agents::icons_generation();
+        let grouped: HashSet<String> = self.expected.borrow().sections.iter().flat_map(|s| s.sessions.iter().cloned()).collect();
         let current = layout.as_ref().filter(|l| {
             l.built_at <= now
                 && l.icons == icons
                 && l.spaces.len() == known.len()
                 && known.iter().all(|s| l.spaces.contains(*s))
                 && index.covers(all)
+                && l.grouped == grouped
         });
         let Some(since) = current.map(|l| l.built_at) else {
-            let built = Layout::build(all, &mut rows, &live, at, known, now, icons);
+            let built = Layout::build(all, &mut rows, &live, at, known, now, icons, grouped);
             let lists = built.values();
             *layout = Some(built);
             return lists;
@@ -1944,7 +1955,10 @@ impl Sessions {
                 }
             }
             None => {
-                self.mutate(params.clone()).await?;
+                let reply = engine::get().call("Mutate", params.clone()).await.map_err(|error| fail(&error))?;
+                if let Some(device) = reply["deviceId"].as_str().filter(|d| !d.is_empty()) {
+                    params["deviceId"] = Json::from(device);
+                }
             }
         }
         // Known to the chat's sender at once (a side chat's first message
@@ -1983,6 +1997,9 @@ impl Sessions {
             }
         })?;
         let cwd = made["cwd"].as_str().unwrap_or_default();
+        if let Some(device) = made["deviceId"].as_str().filter(|d| !d.is_empty()) {
+            crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
+        }
         Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
     }
 
@@ -2620,6 +2637,7 @@ fn places_of_json(value: &Json) -> Places {
                     name: s["name"].as_str().unwrap_or_default().into(),
                     sessions: ids(&s["session_ids"]),
                     collapsed: s["collapsed"].as_bool().unwrap_or(false),
+                    pinned: s["pinned"].as_bool().unwrap_or(false),
                 })
             })
             .collect(),
@@ -2640,6 +2658,7 @@ fn places_of_value(value: &Value) -> Places {
                 name: s.field("name").map(text).unwrap_or_default(),
                 sessions: ids(s.field("sessions")),
                 collapsed: s.field("collapsed").is_some_and(Value::truthy),
+                pinned: s.field("pinned").is_some_and(Value::truthy),
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
@@ -2711,12 +2730,14 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
                 change["before"] = Json::from(before.as_str());
             }
             out.push(section(change));
+            let was_pinned = sim.pinned.contains(id);
             sim.pinned.retain(|p| p != id);
             for o in &mut sim.sections {
                 o.sessions.retain(|v| v != id);
             }
             if let Some(o) = sim.sections.iter_mut().find(|o| o.id == s.id) {
                 put(&mut o.sessions, id, after.as_deref(), before.as_deref());
+                o.pinned |= was_pinned;
             }
         }
     }
@@ -2727,6 +2748,14 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
                 out.push(section(json!({ "action": "assign", "sessionId": id, "sectionId": null })));
                 o.sessions.retain(|v| *v != id);
             }
+        }
+    }
+    for s in &to.sections {
+        if let Some(o) = sim.sections.iter_mut().find(|o| o.id == s.id)
+            && o.pinned != s.pinned
+        {
+            out.push(section(json!({ "action": "pin", "id": s.id, "pinned": s.pinned })));
+            o.pinned = s.pinned;
         }
     }
     let pinned: HashSet<&str> = to.pinned.iter().map(String::as_str).collect();
@@ -3005,6 +3034,7 @@ mod tests {
                     name: name.to_string(),
                     sessions: ids.iter().map(|s| s.to_string()).collect(),
                     collapsed: false,
+                    pinned: false,
                 })
                 .collect(),
         }
@@ -3034,7 +3064,9 @@ mod tests {
     fn sections_are_made_filled_renamed_and_emptied() {
         let from = places(&["a"], &[]);
         let to = places(&[], &[("s1", "Later", &["a"])]);
-        let out = changes(&from, &to);
+        let mut pinned = to.clone();
+        pinned.sections[0].pinned = true;
+        let out = changes(&from, &pinned);
         assert_eq!(
             out,
             vec![
@@ -3048,6 +3080,9 @@ mod tests {
         assert_eq!(out, vec![section(json!({ "action": "assign", "sessionId": "a", "sectionId": null }))]);
         let out = changes(&to, &places(&[], &[]));
         assert_eq!(out, vec![section(json!({ "action": "delete", "id": "s1" }))]);
+        let mut pinned = to.clone();
+        pinned.sections[0].pinned = true;
+        assert_eq!(changes(&pinned, &to), vec![section(json!({ "action": "pin", "id": "s1", "pinned": false }))]);
     }
 
     #[test]

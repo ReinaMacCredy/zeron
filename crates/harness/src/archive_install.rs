@@ -538,10 +538,10 @@ fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessE
         let mut entry = archive.by_index(index).map_err(|error| {
             HarnessError::Install(format!("could not read archive entry {index}: {error}"))
         })?;
-        extracted = extracted.checked_add(entry.size()).ok_or_else(|| {
+        let declared_total = extracted.checked_add(entry.size()).ok_or_else(|| {
             HarnessError::Install("archive's extracted size overflows its limit".into())
         })?;
-        if extracted > MAX_EXTRACTED_BYTES {
+        if declared_total > MAX_EXTRACTED_BYTES {
             return Err(HarnessError::Install(format!(
                 "archive expands beyond the {} MiB limit",
                 MAX_EXTRACTED_BYTES / (1024 * 1024)
@@ -582,6 +582,9 @@ fn extract_zip_blocking(archive_path: &Path, dest: &Path) -> Result<(), HarnessE
                 output.display()
             )));
         }
+        extracted = extracted.checked_add(copied).ok_or_else(|| {
+            HarnessError::Install("archive's extracted size overflows its limit".into())
+        })?;
         output_file.flush()?;
     }
     Ok(())

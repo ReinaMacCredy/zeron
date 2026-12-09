@@ -10,7 +10,7 @@ final class InboxFlowTests: XCTestCase {
         app.launchArguments = ["-demo", "-fast", "-route", "drawer"]
         // The argument domain pins the persisted list menu so one test's choice can't leak into the next.
         if pinnedView { app.launchArguments += ["-sidebarOrganization", "inbox", "-sidebarSort", "lastUpdated", "-activeFirst", "NO"] }
-        app.launch()
+        app.launchFresh()
         let list = app.collectionViews.firstMatch
         XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 20))
         return (app, list)

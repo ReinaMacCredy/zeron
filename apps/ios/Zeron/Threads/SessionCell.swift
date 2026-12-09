@@ -37,6 +37,8 @@ struct SessionRowVM: Hashable {
     var expired = false
     /// 1 for a step thread or opened chat drawn under its lead.
     var depth = 0
+    /// A row of a sidebar group, on the group's rail.
+    var railed = false
     var childCount = 0
     var childrenOpen = false
     /// Waiting on background work that will wake its agent (drawn as
@@ -75,7 +77,10 @@ final class SessionCell: UICollectionViewListCell {
     private let status = StatusGlyph()
     private let prBadge = PRBadgeView()
     private let more = UILabel()
+    private let rail = UIView()
     private var vm: SessionRowVM?
+    private var instanceIcon: UIImage?
+    private var draft = false
     var isCurrent = false { didSet { if isCurrent != oldValue { setNeedsUpdateConfiguration() } } }
 
     override init(frame: CGRect) {
@@ -87,12 +92,13 @@ final class SessionCell: UICollectionViewListCell {
         disclosure.tintColor = Palette.tertiary
         disclosure.addAction(UIAction { [weak self] _ in self?.onToggleChildren?() }, for: .touchUpInside)
         more.textAlignment = .right
-        for v in [harness, title, meta, time, status, prBadge, disclosure, more] as [UIView] { contentView.addSubview(v) }
+        rail.backgroundColor = Palette.tertiary.withAlphaComponent(0.35)
+        for v in [rail, harness, title, meta, time, status, prBadge, disclosure, more] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: SessionCell, _) in
-            if let vm = cell.vm { cell.configure(vm) }
+            if let vm = cell.vm { cell.configure(vm, instanceIcon: cell.instanceIcon, draft: cell.draft) }
         }
     }
 
@@ -131,8 +137,10 @@ final class SessionCell: UICollectionViewListCell {
         }
     }
 
-    func configure(_ vm: SessionRowVM, instanceIcon: UIImage? = nil) {
+    func configure(_ vm: SessionRowVM, instanceIcon: UIImage? = nil, draft: Bool = false) {
         self.vm = vm
+        self.instanceIcon = instanceIcon
+        self.draft = draft
         harness.image = BrandMarks.stack(vm.marks.isEmpty ? [vm.harness ?? "claude-code"] : vm.marks, side: Self.markSide, tint: Palette.text.resolvedColor(with: traitCollection), current: instanceIcon)
         title.text = vm.title
         title.font = Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
@@ -141,7 +149,14 @@ final class SessionCell: UICollectionViewListCell {
         let tileSide = (14 * TypeScale.factor).rounded()
         let tile = NSTextAttachment(image: ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
-        let metaText = NSMutableAttributedString(attachment: tile)
+        let metaText = NSMutableAttributedString()
+        if draft, let pen = UIImage(systemName: "square.and.pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: TypeScale.size(11.5), weight: .semibold))?.withTintColor(Palette.warning.resolvedColor(with: traitCollection), renderingMode: .alwaysOriginal) {
+            let mark = NSTextAttachment(image: pen)
+            mark.bounds = CGRect(x: 0, y: (metaFont.capHeight - pen.size.height) / 2, width: pen.size.width, height: pen.size.height)
+            metaText.append(NSAttributedString(attachment: mark))
+            metaText.append(NSAttributedString(string: "  ", attributes: [.font: metaFont]))
+        }
+        metaText.append(NSAttributedString(attachment: tile))
         if let waitingOn = vm.waitingOn {
             metaText.append(NSAttributedString(string: "  Waiting on " + waitingOn, attributes: [.font: metaFont, .foregroundColor: Palette.secondary]))
         } else {
@@ -187,7 +202,7 @@ final class SessionCell: UICollectionViewListCell {
             status.kind = .none
             status.isHidden = true
         }
-        accessibilityLabel = [vm.title, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel, vm.settled ? "Settled" : nil].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = [vm.title, vm.projectName, draft ? "Draft" : nil, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel, vm.settled ? "Settled" : nil].compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "session-\(vm.id)"
         setNeedsLayout()
     }
@@ -195,7 +210,10 @@ final class SessionCell: UICollectionViewListCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let b = contentView.bounds
-        let left: CGFloat = 20 + CGFloat(vm?.depth ?? 0) * Self.indent
+        let railed = vm?.railed == true
+        let left: CGFloat = 20 + CGFloat((vm?.depth ?? 0) + (railed ? 1 : 0)) * Self.indent
+        rail.isHidden = !railed
+        rail.frame = CGRect(x: 20 + Self.indent / 2 - 0.5, y: 0, width: 1, height: b.height)
         let right: CGFloat = 20
         let k = TypeScale.factor
         let titleY = vm?.settled == true ? (b.height - (22 * k).rounded()) / 2 : (10 * k).rounded()

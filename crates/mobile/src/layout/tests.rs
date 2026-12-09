@@ -188,6 +188,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: None,
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -866,6 +867,7 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: Some("sub-1".into()),
+        called_at_ms: None,
         subagent_status: Some(status),
         subagent_tail: None,
         html_render: None,
@@ -986,6 +988,7 @@ fn computer_part(id: &str, tool: &str, input: Option<serde_json::Value>, is_erro
         diff_ref: None,
         diff_stats: None,
         subagent_ref: None,
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: None,
@@ -1258,7 +1261,7 @@ fn a_stats_only_change_offers_its_full_diff_and_shows_it_once_fetched() {
     let d = w.pass().display(0).unwrap();
     assert!(d.text.contains("Show full diff"), "{}", d.text);
     assert!(d.links.iter().any(|l| l.url.starts_with("zeron-blob://fetch?ref=c") && l.url.ends_with("t1.diff")), "{:?}", d.links);
-    let diff = zeron_proto::ToolDiff { path: "a.rs".into(), old_text: Some("old line\n".into()), new_text: "new line\n".into(), line_offset: None };
+    let diff = zeron_proto::ToolDiff { path: "a.rs".into(), old_text: Some("old line\n".into()), new_text: "new line\n".into(), start_line: None, truncated: false, total_additions: None, total_deletions: None };
     w.builder.blobs.insert("c/t1.diff".into(), (rows::Blob::Ready(serde_json::to_string(&diff).unwrap().into()), 1));
     let d = w.pass().display(0).unwrap();
     assert!(d.text.contains("new line") && !d.text.contains("Show full diff"), "{}", d.text);
@@ -2230,6 +2233,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: None,
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
@@ -2312,6 +2316,7 @@ fn mentions_chip_card_and_fold_once_the_reply_settles() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: Some(child.into()),
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -2373,4 +2378,167 @@ fn mention_titles_match_whole_words_and_take_their_quotes() {
     assert_eq!(named("Short one and Shared title here"), None, "under 12 characters, or two children's title, names nothing");
     assert_eq!(m.card_target(&run("Port the parser.")).as_deref(), Some("zeron-chat:a"));
     assert_eq!(m.card_target(&run("Port the parser, then more")), None);
+}
+
+#[test]
+fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
+    use files::{Ask, FileScope};
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let scope = || {
+        let asked = asked.clone();
+        Some(Arc::new(FileScope {
+            cwd: "/work/atlas".into(),
+            ask: Box::new(move |ask| {
+                asked.lock().unwrap().push(match ask {
+                    Ask::Folder(dir) => format!("folder:{dir}"),
+                    Ask::Outside(path) => format!("outside:{path}"),
+                })
+            }),
+        }))
+    };
+    let reply = [
+        "Proposal: put the TTL back at **300 s**. The report and the raw numbers:",
+        "[checkout-latency-report.md](checkout-latency-report.md)\ncheckout-latency.csv",
+        "- /work/atlas/shots/chart.png\n- notes.txt",
+        "string.find",
+        "notes.txt missing.md",
+        "See checkout-latency-report.md for the rest.",
+        "/tmp/scratch/My Notes/plan.md",
+        "The mockup is in two files: /tmp/scratch/page.html /tmp/scratch/gone.css",
+        "Both pages: /tmp/scratch/page.html",
+    ]
+    .join("\n\n");
+    let input = |streaming: bool| TranscriptInput {
+        files: scope(),
+        ..debug_input(vec![DebugEntry { id: "a".into(), user: false, text: reply.clone(), streaming }], streaming)
+    };
+    let shown = |f: &LayoutFrame| {
+        let rows: Vec<RowDisplay> = (0..f.row_count()).map(|i| f.display(i).unwrap()).collect();
+        let links: Vec<String> = rows.iter().flat_map(|d| d.links.iter().map(|l| l.url.clone())).filter(|l| l.starts_with(files::FILE_SCHEME)).collect();
+        (rows.iter().map(|d| d.text.clone()).collect::<Vec<_>>(), links)
+    };
+    let mut w = worker(390.0);
+    w.input = input(true);
+    let (_, links) = shown(&w.pass());
+    assert!(links.is_empty() && asked.lock().unwrap().is_empty(), "a reply being written asks for nothing and keeps its words");
+
+    w.input = input(false);
+    let (text, links) = shown(&w.pass());
+    assert!(links.is_empty(), "words until the folders answer: {links:?}");
+    assert!(text.iter().any(|t| t.contains("checkout-latency.csv")));
+    let mut asks = asked.lock().unwrap().clone();
+    asks.sort();
+    assert_eq!(
+        asks,
+        ["folder:", "folder:shots", "outside:/tmp/scratch/My Notes/plan.md", "outside:/tmp/scratch/gone.css", "outside:/tmp/scratch/page.html"],
+        "each folder once, and each file outside the chat's folder by itself"
+    );
+
+    let listed = |names: &[(&str, u64)]| Some((names.iter().map(|(n, s)| ((*n).to_owned(), Some(*s))).collect(), true));
+    w.builder.known.folder("".into(), listed(&[("checkout-latency-report.md", 4100), ("checkout-latency.csv", 5200), ("notes.txt", 8)]));
+    w.builder.known.folder("shots".into(), listed(&[("shots/chart.png", 81_000)]));
+    w.builder.known.outside("/tmp/scratch/My Notes/plan.md".into(), Some(12));
+    w.builder.known.outside("/tmp/scratch/page.html".into(), Some(54_000));
+    w.builder.known.outside("/tmp/scratch/gone.css".into(), None);
+    let frame = w.pass();
+    let (text, links) = shown(&frame);
+    let paths: Vec<&str> = links.iter().map(|l| l.split_once("path=").unwrap().1).collect();
+    assert_eq!(
+        paths,
+        [
+            "checkout-latency-report.md&name=checkout-latency-report.md&outside=0",
+            "checkout-latency.csv&name=checkout-latency.csv&outside=0",
+            "shots%2Fchart.png&name=chart.png&outside=0",
+            "notes.txt&name=notes.txt&outside=0",
+            "%2Ftmp%2Fscratch%2FMy%20Notes%2Fplan.md&name=plan.md&outside=1",
+            "%2Ftmp%2Fscratch%2Fpage.html&name=page.html&outside=1",
+        ],
+        "the paragraph and the list after it are one list; a whole path with a space is one file; words to a colon keep their words"
+    );
+    let card = text.iter().find(|t| t.contains("4 files")).expect("the first list's head");
+    assert!(card.starts_with("atlas4 files") && card.contains("Markdown · 4 KB") && card.contains("CSV · 5 KB") && card.contains("PNG · 79 KB") && card.contains("shots"), "{card}");
+    assert!(text.iter().any(|t| t == "string.find") && text.iter().any(|t| t == "notes.txt missing.md"), "a dotted word the folder does not list stays words: {text:?}");
+    assert!(text.iter().any(|t| t.starts_with("The mockup is in two files:") && t.contains("gone.css")), "one missing file keeps the whole paragraph words");
+    assert!(text.iter().any(|t| t.starts_with("Both pages:") && t.contains("HTML · 53 KB") && !t.contains("/tmp")), "{text:?}");
+    assert_eq!(asked.lock().unwrap().len(), 5, "nothing is asked twice while its answer is fresh");
+
+    let r = |target: &str| files::resolve(target, "/work/atlas").map(|p| (p.path, p.outside));
+    assert_eq!(r("src/a.rs:12:3"), Some(("src/a.rs".into(), false)));
+    assert_eq!(r("/work/atlas/x/y.png#L4-L9"), Some(("x/y.png".into(), false)));
+    assert_eq!(r("zeron-file:docs/My%20Plan.md"), Some(("docs/My Plan.md".into(), false)));
+    assert_eq!(r("/etc/hosts.conf"), Some(("/etc/hosts.conf".into(), true)));
+    for none in ["~/notes.md", "https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co"] {
+        assert_eq!(r(none), None, "{none}");
+    }
+}
+
+#[test]
+fn truncated_tool_diff_shows_truncation_notice() {
+    use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    let tool = MessagePart::Tool {
+        id: "t-trunc".into(),
+        call: zeron_proto::ToolCall::EditFile {
+            path: "/repo/src/big.rs".into(),
+            old_string: None,
+            new_string: None,
+        },
+        is_error: false,
+        resolved: true,
+        output: None,
+        diff: Some(zeron_proto::ToolDiff {
+            path: "/repo/src/big.rs".into(),
+            old_text: Some("let a = 1;\n".into()),
+            new_text: "let a = 2;\n".into(),
+            start_line: Some(10),
+            truncated: true,
+            total_additions: Some(5),
+            total_deletions: Some(3),
+        }),
+        output_ref: None,
+        output_bytes: None,
+        diff_ref: None,
+        diff_stats: None,
+        subagent_ref: None,
+        subagent_status: None,
+        subagent_tail: None,
+        html_render: None,
+        delegate_route: None,
+        preview_paths: Vec::new(),
+        exit_code: None,
+        output_truncated: false,
+        output_lines: None,
+        review: None,
+        chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
+        called_at_ms: None,
+    };
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![Arc::new(SessionMessageEntry {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            parts: vec![tool],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+        })],
+        ..Default::default()
+    };
+    w.builder.expanded.insert(rows::row_key("a#work"));
+    let key = rows::row_key("a#g0");
+    w.builder.expanded.insert(key);
+    w.builder.detail_open.insert(rows::row_key("a#g0/t-trunc"), true);
+    let frame = w.pass();
+    let text: String = (0..frame.row_count()).map(|i| frame.display(i).unwrap().text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(
+        text.contains("Diff truncated"),
+        "expected mobile diff truncation notice in rendered text, got: {}",
+        text
+    );
 }

@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -703,16 +704,19 @@ private fun ReviewChip(review: uniffi.zeron_core.ReviewChipView, handle: Session
 }
 
 @Composable
-fun StatusBanner(text: String, action: Pair<String, () -> Unit>?) {
+fun StatusBanner(text: String, action: Pair<String, () -> Unit>?, onDiscard: (() -> Unit)? = null) {
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.secondaryContainer,
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
-        Row(Modifier.padding(start = 16.dp, end = if (action != null) 4.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 16.dp, end = if (action != null || onDiscard != null) 4.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(text, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(vertical = 10.dp).weight(1f, fill = false))
             action?.let { (label, run) -> TextButton(onClick = run) { Text(label) } }
+            onDiscard?.let {
+                IconButton(onClick = it, modifier = Modifier.size(36.dp).testTag("notice-discard")) { ZIcon(ZIcons.Close, "Discard message", Modifier.size(16.dp)) }
+            }
         }
     }
 }

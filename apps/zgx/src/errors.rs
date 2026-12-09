@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -71,24 +71,56 @@ struct State {
 
 struct Reporter {
     edge_url: String,
-    install_id: String,
+    data_dir: Option<PathBuf>,
+    install_id: OnceLock<String>,
     spool_dir: Option<PathBuf>,
     state: Mutex<State>,
     seq: AtomicU64,
 }
 
 static REPORTER: OnceLock<Arc<Reporter>> = OnceLock::new();
+static ENABLED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
-fn disabled() -> bool {
-    cfg!(test)
-        || matches!(
-            std::env::var("ZERON_DISABLE_ERROR_REPORTING").as_deref(),
-            Ok("1" | "true" | "TRUE" | "yes")
-        )
+fn disabled_by_env() -> bool {
+    cfg!(test) || zeron_proto::error_reporting_disabled_by_env()
+}
+
+// Reports need both the toggle's marker file and privacy.json's errorReports (Settings > Privacy) on.
+fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire) && !disabled_by_env() && REPORTER.get().is_some_and(|r| r.reports_on())
+}
+
+pub fn status() -> (bool, bool) {
+    let env_disabled = zeron_proto::error_reporting_disabled_by_env();
+    let pref = crate::engine::data_dir().is_none_or(|dir| {
+        zeron_proto::error_reporting_preference(&dir) && zeron_proto::error_reports::on(&dir)
+    });
+    (pref && !env_disabled, env_disabled)
+}
+
+pub fn set_enabled(on: bool) -> Result<(bool, bool), String> {
+    let dir = crate::engine::data_dir().ok_or_else(|| "offline".to_string())?;
+    set_enabled_at(&dir, on)
+}
+
+fn set_enabled_at(data_dir: &Path, on: bool) -> Result<(bool, bool), String> {
+    zeron_proto::set_error_reporting_enabled(data_dir, on).map_err(|err| err.to_string())?;
+    let env_disabled = zeron_proto::error_reporting_disabled_by_env();
+    let effective = on && !env_disabled;
+    ENABLED.store(effective && !cfg!(test), Ordering::Release);
+    if !effective {
+        if let Some(reporter) = REPORTER.get()
+            && let Ok(mut state) = reporter.state.lock()
+        {
+            state.queue.clear();
+        }
+        zeron_proto::error_reports::clear_spool(data_dir);
+    }
+    Ok((effective, env_disabled))
 }
 
 fn now_ms() -> i64 {
@@ -138,7 +170,8 @@ fn generate_id() -> String {
 }
 
 pub fn init() {
-    if disabled() {
+    if disabled_by_env() {
+        ENABLED.store(false, Ordering::Release);
         return;
     }
     if REPORTER.get().is_some() {
@@ -146,15 +179,16 @@ pub fn init() {
     }
     let edge_url = crate::auth::endpoint().edge;
     let data_dir = crate::engine::data_dir();
-    let reports_on = data_dir
+    let enabled = data_dir
         .as_deref()
-        .is_some_and(zeron_proto::error_reports::on);
-    let install_id = load_or_create_install_id(data_dir.as_deref().filter(|_| reports_on));
-    let spool_dir = data_dir.map(|d| d.join("crash-reports"));
+        .is_none_or(zeron_proto::error_reporting_preference);
+    ENABLED.store(enabled, Ordering::Release);
+    let spool_dir = data_dir.as_ref().map(|d| d.join("crash-reports"));
 
     let reporter = Arc::new(Reporter {
         edge_url,
-        install_id,
+        data_dir,
+        install_id: OnceLock::new(),
         spool_dir,
         state: Mutex::new(State::default()),
         seq: AtomicU64::new(1),
@@ -166,12 +200,13 @@ pub fn init() {
 
     install_panic_hook(Arc::clone(&reporter));
 
-    if !reports_on && let Some(data_dir) = reporter.data_dir() {
+    if !is_enabled()
+        && let Some(data_dir) = reporter.data_dir.as_deref()
+    {
         zeron_proto::error_reports::clear_spool(data_dir);
     }
 
-    // Only spawn an uploader thread if there are actual crash files to drain.
-    if has_pending_crash_reports(&reporter) {
+    if is_enabled() && has_pending_crash_reports(&reporter) {
         reporter.enqueue(Delivery::DrainSpool, Some(Duration::from_secs(2)));
     }
 }
@@ -179,30 +214,32 @@ pub fn init() {
 fn install_panic_hook(reporter: Arc<Reporter>) {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let already_in = IN_PANIC_HOOK.with(|flag| flag.replace(true));
-        if !already_in {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let message = panic_payload_message(info.payload());
-                let location = info
-                    .location()
-                    .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()));
-                let thread_name = std::thread::current()
-                    .name()
-                    .map(String::from)
-                    .unwrap_or_else(|| "unnamed".into());
-                let backtrace = Backtrace::force_capture().to_string();
-                let context = json!({ "thread": thread_name });
-                reporter.capture(
-                    "panic",
-                    "error",
-                    &message,
-                    location.as_deref(),
-                    Some(&backtrace),
-                    Some(context),
-                    true,
-                );
-            }));
-            IN_PANIC_HOOK.with(|flag| flag.set(false));
+        if is_enabled() {
+            let already_in = IN_PANIC_HOOK.with(|flag| flag.replace(true));
+            if !already_in {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let message = panic_payload_message(info.payload());
+                    let location = info
+                        .location()
+                        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()));
+                    let thread_name = std::thread::current()
+                        .name()
+                        .map(String::from)
+                        .unwrap_or_else(|| "unnamed".into());
+                    let backtrace = Backtrace::force_capture().to_string();
+                    let context = json!({ "thread": thread_name });
+                    reporter.capture(
+                        "panic",
+                        "error",
+                        &message,
+                        location.as_deref(),
+                        Some(&backtrace),
+                        Some(context),
+                        true,
+                    );
+                }));
+                IN_PANIC_HOOK.with(|flag| flag.set(false));
+            }
         }
         prev(info);
     }));
@@ -282,7 +319,7 @@ pub fn set_bearer(token: Option<String>) {
     } else {
         false
     };
-    if had_none && token.is_some() && has_pending_crash_reports(reporter) {
+    if had_none && token.is_some() && is_enabled() && has_pending_crash_reports(reporter) {
         reporter.enqueue(Delivery::DrainSpool, None);
     }
 }
@@ -304,8 +341,10 @@ pub fn set_screen(screen: &str) {
 }
 
 pub fn record_breadcrumb(category: &str, message: &str) {
+    if !is_enabled() {
+        return;
+    }
     if let Some(reporter) = REPORTER.get()
-        && reporter.reports_on()
         && let Ok(mut state) = reporter.state.lock()
     {
         if state.breadcrumbs.len() >= MAX_BREADCRUMBS {
@@ -320,15 +359,20 @@ pub fn record_breadcrumb(category: &str, message: &str) {
 }
 
 impl Reporter {
-    fn data_dir(&self) -> Option<&Path> {
-        self.spool_dir.as_deref().and_then(Path::parent)
+    fn reports_on(&self) -> bool {
+        self.data_dir.as_deref().is_some_and(zeron_proto::error_reports::on)
     }
 
-    fn reports_on(&self) -> bool {
-        self.data_dir().is_some_and(zeron_proto::error_reports::on)
+    fn install_id(&self) -> &str {
+        self.install_id
+            .get_or_init(|| load_or_create_install_id(self.data_dir.as_deref()))
+            .as_str()
     }
 
     fn enqueue(self: &Arc<Self>, item: Delivery, initial_delay: Option<Duration>) {
+        if !is_enabled() {
+            return;
+        }
         let should_spawn = {
             let Ok(mut state) = self.state.lock() else {
                 return;
@@ -371,7 +415,7 @@ impl Reporter {
         context: Option<Json>,
         spool_to_disk: bool,
     ) {
-        if !self.reports_on() {
+        if !is_enabled() {
             return;
         }
         let scrubbed_msg = scrub_text(message);
@@ -414,7 +458,7 @@ impl Reporter {
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "screen": screen,
-            "installId": self.install_id,
+            "installId": self.install_id(),
             "breadcrumbs": breadcrumbs,
             "context": context,
             "createdAt": now_ms(),
@@ -475,8 +519,8 @@ fn drain_queue_and_exit(reporter: Arc<Reporter>, initial_delay: Option<Duration>
         let Some(item) = next else {
             return;
         };
-        if !reporter.reports_on() {
-            if let Some(data_dir) = reporter.data_dir() {
+        if !is_enabled() {
+            if let Some(data_dir) = reporter.data_dir.as_deref() {
                 zeron_proto::error_reports::clear_spool(data_dir);
             }
             continue;
@@ -561,7 +605,7 @@ fn drain_spool_dir(reporter: &Reporter) {
     }
 
     for chunk in fresh.chunks(MAX_BATCH) {
-        if !upload_spool_files(reporter, chunk) {
+        if !is_enabled() || !upload_spool_files(reporter, chunk) {
             break;
         }
     }
@@ -578,7 +622,7 @@ fn upload_spool_files(reporter: &Reporter, paths: &[PathBuf]) -> bool {
             Ok(mut ev) => {
                 if let Some(obj) = ev.as_object_mut() {
                     obj.entry("installId".to_string())
-                        .or_insert_with(|| Json::String(reporter.install_id.clone()));
+                        .or_insert_with(|| Json::String(reporter.install_id().to_string()));
                 }
                 events.push(ev);
                 valid_paths.push(path.clone());
@@ -700,6 +744,9 @@ fn collect_unseen_ips_in(reports_dir: &Path, watermark_ms: i64) -> Vec<(i64, Pat
 
 #[cfg(target_os = "macos")]
 fn drain_macos_ips_reports(reporter: &Reporter) {
+    if !is_enabled() {
+        return;
+    }
     let Some(spool_dir) = &reporter.spool_dir else {
         return;
     };
@@ -729,13 +776,16 @@ fn drain_macos_ips_reports(reporter: &Reporter) {
         if !ips_from_dir(&raw, &own_dir) {
             continue;
         }
-        if let Some(ev) = parse_macos_ips(&raw, &reporter.install_id, *ts) {
+        if let Some(ev) = parse_macos_ips(&raw, reporter.install_id(), *ts) {
             events.push(ev);
         }
     }
 
     if events.is_empty() {
         write_ips_watermark(spool_dir, max_ts);
+        return;
+    }
+    if !is_enabled() {
         return;
     }
 
@@ -1155,5 +1205,33 @@ mod tests {
     fn skips_non_crash_ips_reports() {
         let ips = "{\"app_name\":\"Zeron\",\"bug_type\":\"210\"}\n{\"procName\":\"Zeron\"}\n";
         assert!(parse_macos_ips(ips, "install_abc", 1_700_000_000_000).is_none());
+    }
+
+    #[test]
+    fn disabling_error_reporting_writes_marker_and_clears_spooled_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "zeron-zgx-errors-toggle-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let crash_dir = dir.join("crash-reports");
+        fs::create_dir_all(&crash_dir).unwrap();
+        let spooled = crash_dir.join("desktop-1-1-1.json");
+        let watermark = crash_dir.join(".ips-watermark");
+        fs::write(&spooled, b"{\"message\":\"boom\"}").unwrap();
+        fs::write(&watermark, b"123").unwrap();
+
+        let (enabled, env_disabled) = set_enabled_at(&dir, false).unwrap();
+        assert!(!enabled);
+        assert!(!env_disabled);
+        assert!(!zeron_proto::error_reporting_preference(&dir));
+        assert!(!spooled.exists());
+        assert!(watermark.exists());
+
+        let (enabled, _) = set_enabled_at(&dir, true).unwrap();
+        assert!(enabled);
+        assert!(zeron_proto::error_reporting_preference(&dir));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

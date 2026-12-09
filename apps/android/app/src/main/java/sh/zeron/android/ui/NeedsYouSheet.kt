@@ -199,6 +199,48 @@ fun NeedsYouSheet(model: AppModel, excluding: String?, onDismiss: () -> Unit, on
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun WorkingSheet(working: List<SessionRow>, onDismiss: () -> Unit, onOpenChat: (String) -> Unit) {
+    val sheet = rememberModalBottomSheetState()
+    val scope = rememberCoroutineScope()
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Text(
+            "Working · ${working.size}",
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 8.dp),
+        )
+        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), modifier = Modifier.fillMaxWidth().testTag("working-list")) {
+            if (working.isEmpty()) {
+                item("empty") {
+                    Text(
+                        "No agents working",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 20.dp),
+                    )
+                }
+            }
+            itemsIndexed(working, key = { _, row -> row.id }) { i, row ->
+                SegmentedListItem(
+                    onClick = { scope.launch { sheet.hide() }.invokeOnCompletion { onOpenChat(row.id) } },
+                    shapes = segmentedShapes(i, working.size),
+                    colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                    modifier = Modifier.padding(bottom = ListItemDefaults.SegmentedGap).testTag("working-${row.id}"),
+                    leadingContent = {
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    },
+                    supportingContent = {
+                        Text(listOfNotNull(row.deviceName, row.backgroundLabel ?: "Working", row.project?.name).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                    },
+                ) {
+                    Text(row.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WaitingList(waiting: List<SessionRow>, inputs: Map<String, InputRequest>, onOpen: (SessionRow) -> Unit) {

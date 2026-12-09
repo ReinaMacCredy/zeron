@@ -502,8 +502,13 @@ final class AppModel {
         }
         page.sectionSessions["pinned"] = pinned
         for s in ws.front.sections {
-            let list = s.sessions.map(vm)
-            page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: "folder", collapsed: s.collapsed))
+            let list = s.sessions.map(vm).map { row -> SessionRowVM in
+                var on = row
+                on.railed = true
+                return on
+            }
+            let pinnedGroup = s.sessions.first?.pinned == true
+            page.folders.append(FolderRowVM(id: s.id, name: s.name, count: list.count, symbol: pinnedGroup ? "pin" : "list.bullet.indent", collapsed: s.collapsed))
             page.sectionSessions[s.id] = list
         }
         page.sessions = ws.front.recent.map(vm)

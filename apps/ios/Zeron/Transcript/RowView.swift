@@ -72,7 +72,8 @@ final class RowView: UIView {
             let e = UIAccessibilityElement(accessibilityContainer: self)
             let url = URL(string: l.url)
             // A caption over a message between chats opens the other chat.
-            e.accessibilityLabel = url?.scheme == "zeron-chat" ? "Open chat" : url?.scheme == "zeron-agent" ? "Open subagent" : url?.host() ?? l.url
+            let file = url?.scheme == "zeron-file-card" ? URLComponents(string: l.url)?.queryItems?.first(where: { $0.name == "name" })?.value : nil
+            e.accessibilityLabel = file ?? (url?.scheme == "zeron-chat" ? "Open chat" : url?.scheme == "zeron-agent" ? "Open subagent" : url?.host() ?? l.url)
             e.accessibilityValue = l.url
             e.accessibilityTraits = .link
             e.accessibilityIdentifier = "transcript-link"
@@ -291,6 +292,16 @@ final class RowView: UIView {
                     guard let self else { return }
                     UISelectionFeedbackGenerator().selectionChanged()
                     self.delegate?.rowView(self, toggleDetail: detail, open: open)
+                }, for: .touchUpInside)
+                view = b
+            case let .open(url, label):
+                let b = ToolToggleControl()
+                b.accessibilityTraits = .button
+                b.accessibilityLabel = label
+                b.accessibilityIdentifier = "transcript-open-file"
+                b.addAction(UIAction { [weak self] _ in
+                    guard let self, let url = URL(string: url) else { return }
+                    self.delegate?.rowView(self, open: url)
                 }, for: .touchUpInside)
                 view = b
             case let .action(action, label):

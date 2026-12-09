@@ -123,7 +123,8 @@ fun ComposerSurface(
     var attachAnchor by remember { mutableStateOf(Rect.Zero) }
     var composerLeft by remember { mutableFloatStateOf(0f) }
     val attachments = rememberAttachments(model)
-    val card = alwaysCard || focused || model.images.isNotEmpty() || model.pasted.isNotEmpty() || model.quotes.isNotEmpty()
+    val card = alwaysCard || focused || model.staged > 0 || model.quotes.isNotEmpty()
+    val actionEnabled = enabled && (model.staging.isEmpty() || action == ComposerAction.Stop && !model.hasContent)
     val ghost = if (enabled) predictionPlaceholder(prediction, model.text) else null
     Column(modifier.fillMaxWidth()) {
     Surface(
@@ -187,7 +188,7 @@ fun ComposerSurface(
                             .onPreviewKeyEvent { e ->
                                 val send = e.type == androidx.compose.ui.input.key.KeyEventType.KeyDown &&
                                     e.key == androidx.compose.ui.input.key.Key.Enter && (e.isCtrlPressed || e.isMetaPressed)
-                                if (send && action != ComposerAction.Stop && model.hasContent) onAction()
+                                if (send && action != ComposerAction.Stop && model.hasContent && model.staging.isEmpty()) onAction()
                                 send
                             },
                     )
@@ -199,7 +200,7 @@ fun ComposerSurface(
                     }
                     Spacer(Modifier.width(8.dp))
                     Box {
-                        ActionButton(action, model.hasContent, onAction, enabled, onActionLongClick)
+                        ActionButton(action, model.hasContent, onAction, actionEnabled, onActionLongClick)
                         actionMenu()
                     }
                     Spacer(Modifier.width(8.dp))
@@ -235,7 +236,7 @@ fun ComposerSurface(
                     )
                     Spacer(Modifier.width(8.dp))
                     Box {
-                        ActionButton(action, model.hasContent, onAction, enabled, onActionLongClick)
+                        ActionButton(action, model.hasContent, onAction, actionEnabled, onActionLongClick)
                         actionMenu()
                     }
                 }
@@ -311,6 +312,15 @@ private fun StagedThumbnails(model: ComposerModel) {
                     }
                 }
                 RemoveBadge(if (image.video) "Remove video" else "Remove image", Modifier.align(Alignment.TopEnd)) { model.images.remove(image) }
+            }
+        }
+        for (tile in model.staging) {
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).testTag("composer-staging")) {
+                tile.poster?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
+                }
+                RemoveBadge(if (tile.video) "Remove video" else "Remove image", Modifier.align(Alignment.TopEnd)) { model.drop(tile) }
             }
         }
     }

@@ -1365,7 +1365,7 @@ fn a_completed_edit_carries_its_filediff() {
             if d.path == "/r/a.rs"
                 && d.old_text.as_deref() == Some("keep\nold\ntail\n")
                 && d.new_text == "keep\nnew\ntail\n"
-                && d.line_offset == Some(1)
+                && d.start_line == Some(2)
     ));
 }
 

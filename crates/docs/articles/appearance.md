@@ -2,6 +2,16 @@
 
 The page opens on the basics: light or dark, themes, accent, fonts and **Reduce motion**. The look-only controls (**Match wallpaper colors**, glass, inset card, background art, animations and scrolling, the theme library, and math) sit under **Advanced look**, folded until you click it. Searching Settings for one of them opens the fold.
 
+## Customize from the rail
+
+**Customize**, the pen button above your avatar on the rail, opens a panel with the settings you change most, without opening Settings:
+
+- **Background**: a preview of the background picture, or **No background picture**, with **Choose Image** (**Replace** once one is set), **Shuffle** when you have a **Wallpaper folder**, and **Remove**. With a picture set, the panel also has **Effect**, the **Chat background** switch and, while that is on, its **Opacity**.
+- **Colors**: **System**, **Light** or **Dark**, and the accent color.
+- **All appearance settings** closes the panel and opens [Settings > Appearance](zeron://settings/appearance).
+
+Each change applies at once and is the same setting as on the Appearance page.
+
 ## Color scheme and themes
 
 Pick **System**, **Light**, or **Dark** at the top of the page. **System** follows macOS. This is the only place light and dark are set.

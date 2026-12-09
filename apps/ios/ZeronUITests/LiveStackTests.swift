@@ -5,7 +5,7 @@ final class LiveStackTests: XCTestCase {
         let edge = try XCTUnwrap(ProcessInfo.processInfo.environment["ZERON_LIVE_EDGE"], "set TEST_RUNNER_ZERON_LIVE_EDGE")
         let app = XCUIApplication()
         app.launchArguments = ["-signedout", "-dev", "alice", "org1", "-edge", edge, "-harness", "mock"]
-        app.launch()
+        app.launchFresh()
 
         let accessory = app.buttons["new-session"]
         XCTAssertTrue(accessory.waitForExistence(timeout: 15))
@@ -44,7 +44,7 @@ final class LiveStackTests: XCTestCase {
 
         let app = XCUIApplication()
         app.launchArguments = ["-signedout", "-dev", "alice", "org1", "-edge", edge, "-harness", "mock", "-wallpaper", phoneArt]
-        app.launch()
+        app.launchFresh()
         for _ in 0..<6 {
             guard let step = ["Skip for now", "Continue", "Not now", "I'll do this later"].map({ app.buttons[$0] }).first(where: { $0.waitForExistence(timeout: 2) }) else { break }
             step.tap()

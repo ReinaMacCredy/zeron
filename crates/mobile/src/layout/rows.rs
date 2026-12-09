@@ -59,6 +59,7 @@ pub struct TranscriptInput {
     /// live title and provider, and whether it opens.
     pub workspace: Option<Arc<zeron_client::workspace::WorkspaceSnapshot>>,
     pub mentions: Arc<super::mentions::Mentions>,
+    pub files: Option<Arc<super::files::FileScope>>,
 }
 
 pub const OPEN_CHAT_SCHEME: &str = "zeron-chat";
@@ -131,6 +132,8 @@ pub(crate) enum Content {
     Strip(Strip),
     Html(super::html::HtmlRow),
     Mention(super::mentions::Card),
+    Files(super::files::Card),
+    Merged,
 }
 
 pub(crate) struct RowCore {
@@ -204,7 +207,14 @@ struct PartState {
     source_hash: u64,
     streaming: bool,
     mentions: u64,
+    files: Option<u64>,
     blocks: Vec<(Arc<TopBlock>, Arc<RowCore>)>,
+}
+
+enum FilePlan {
+    Words,
+    Card(Option<Block>, Vec<super::files::Found>),
+    Merged,
 }
 
 struct EntryState {
@@ -231,6 +241,9 @@ pub(crate) struct RowBuilder {
     pub(crate) blob_clock: u64,
     pub(crate) chat_id: Option<String>,
     named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
+    pub(crate) known: super::files::Known,
+    file_scope: Option<Arc<super::files::FileScope>>,
+    file_entries: HashSet<String>,
 }
 
 pub(crate) enum Blob {
@@ -266,6 +279,7 @@ impl RowBuilder {
             self.chat_id = input.chat_id.clone();
             self.blobs.clear();
         }
+        self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
@@ -432,6 +446,7 @@ impl RowBuilder {
             sig
         };
         let sig = if named { sig.rotate_left(7) ^ input.mentions.sig() } else { sig };
+        let sig = if self.file_entries.contains(&entry.id) { sig.rotate_left(7) ^ self.known.rev } else { sig };
         let refs = seams::entry_refs(entry);
         let native = entry.parts.iter().any(|p| matches!(p, MessagePart::Tool { delegate_route: Some(_), .. }));
         if refs.is_empty() && !native {
@@ -496,6 +511,9 @@ impl RowBuilder {
                 let pkey = format!("{}#peer", entry.id);
                 live_parts.insert(pkey.clone());
                 for (bi, (_, core)) in self.text_blocks(ctx, &pkey, &body, false).iter().enumerate() {
+                    if matches!(core.content, Content::Merged) {
+                        continue;
+                    }
                     let heading = matches!(core.content, Content::Block(PBlock::Heading(_)));
                     rows.push(Placed { core: core.clone(), gap: if heading && bi > 0 { Gap::Heading } else if bi == 0 { Gap::First } else { Gap::Block } });
                 }
@@ -688,6 +706,9 @@ impl RowBuilder {
                             let part_streaming = streaming && pi + 1 == nparts;
                             let blocks = self.text_blocks(ctx, &pkey, text, part_streaming);
                             for (bi, (_, core)) in blocks.iter().enumerate() {
+                                if matches!(core.content, Content::Merged) {
+                                    continue;
+                                }
                                 let heading = matches!(core.content, Content::Block(PBlock::Heading(_)));
                                 let gap = gap_for(&rows, heading && bi > 0);
                                 rows.push(Placed { core: core.clone(), gap });
@@ -861,11 +882,14 @@ impl RowBuilder {
             source_hash: 0,
             streaming,
             mentions: 0,
+            files: None,
             blocks: Vec::new(),
         });
         let mentions = ctx.mentions.clone().filter(|m| m.may_name(text));
         let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1);
-        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig {
+        let scope = self.file_scope.clone().filter(|_| !streaming);
+        let files_same = scope.is_some() == state.files.is_some() && state.files.is_none_or(|rev| rev == u64::MAX || rev == self.known.rev);
+        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same {
             return state.blocks.clone();
         }
         let same = state.mentions == msig;
@@ -875,13 +899,62 @@ impl RowBuilder {
         state.source_hash = hash;
         state.streaming = streaming;
         let tree = if streaming { state.parser.display_tree() } else { state.parser.tree().clone() };
+        let mut plans: Vec<FilePlan> = Vec::with_capacity(tree.blocks.len());
+        state.files = scope.as_ref().map(|_| u64::MAX);
+        if let Some(scope) = &scope {
+            let mut found: Vec<Option<(Option<Block>, Vec<super::files::Found>)>> = tree
+                .blocks
+                .iter()
+                .map(|b| {
+                    let (lead, items) = match super::files::items_of(&b.block) {
+                        Some(items) => (None, items),
+                        None => super::files::led(&b.block).map(|(lead, items)| (Some(lead), items))?,
+                    };
+                    state.files = Some(self.known.rev);
+                    self.known.all(&items, scope).map(|files| (lead, files))
+                })
+                .collect();
+            let mut i = 0;
+            while i < found.len() {
+                let Some((lead, mut files)) = found[i].take() else {
+                    plans.push(FilePlan::Words);
+                    i += 1;
+                    continue;
+                };
+                let mut j = i + 1;
+                while lead.is_none()
+                    && let Some(Some((None, more))) = found.get(j)
+                    && files.len() + more.len() <= super::files::MOST
+                {
+                    for f in more {
+                        if !files.contains(f) {
+                            files.push(f.clone());
+                        }
+                    }
+                    j += 1;
+                }
+                plans.push(FilePlan::Card(lead, files));
+                plans.extend((i + 1..j).map(|_| FilePlan::Merged));
+                i = j;
+            }
+            if state.files != Some(u64::MAX) {
+                self.file_entries.insert(pkey.split('#').next().unwrap_or("").to_owned());
+            }
+        }
         let mut next = Vec::with_capacity(tree.blocks.len());
         for (bi, block) in tree.blocks.iter().enumerate() {
             let copy = text.get(block.range.clone()).unwrap_or("").trim_end();
+            let plan = plans.get(bi).unwrap_or(&FilePlan::Words);
             let reuse = state
                 .blocks
                 .get(bi)
                 .filter(|(b, core)| same && (Arc::ptr_eq(b, block) || b.block == block.block) && core.copy_text == copy)
+                .filter(|(_, core)| match (plan, &core.content) {
+                    (FilePlan::Card(lead, files), Content::Files(card)) => card.sig == super::files::sig(lead.is_some(), files),
+                    (FilePlan::Merged, Content::Merged) => true,
+                    (FilePlan::Words, content) => !matches!(content, Content::Files(_) | Content::Merged),
+                    _ => false,
+                })
                 .map(|(_, core)| core.clone());
             let card = match (&mentions, &block.block) {
                 (Some(m), Block::Paragraph { runs }) if ctx.named => m.card_target(runs).map(|target| (m.clone(), target)),
@@ -890,6 +963,21 @@ impl RowBuilder {
             let core = reuse.unwrap_or_else(|| {
                 let id = format!("{pkey}.{bi}");
                 let entry_id = pkey.split('#').next().unwrap_or("");
+                let filed = match (plan, &scope) {
+                    (FilePlan::Card(lead, files), Some(scope)) => Some(Content::Files(super::files::card(ctx, lead.as_ref(), files, &scope.cwd))),
+                    (FilePlan::Merged, _) => Some(Content::Merged),
+                    _ => None,
+                };
+                if let Some(content) = filed {
+                    return Arc::new(RowCore {
+                        key: row_key(&id),
+                        version: next_version(),
+                        kind: RowKind::Markdown,
+                        entry_id: Arc::from(entry_id),
+                        content,
+                        copy_text: copy.to_owned(),
+                    });
+                }
                 if let Some(core) = card.and_then(|(m, target)| super::mentions::card_row(ctx, &id, entry_id, copy, &target, &m)) {
                     return Arc::new(core);
                 }
@@ -1614,6 +1702,8 @@ pub(crate) fn place_row(
         Content::Command(card) => super::command_cards::place_command_card(card, px, x, top, cw, out),
         Content::Strip(strip) => place_strip(strip, px, x, top, cw, out),
         Content::Mention(card) => super::mentions::place_card(card, px, x, top, cw, out),
+        Content::Files(card) => super::files::place_card(card, px, x, top, cw, out),
+        Content::Merged => 0.0,
         Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot().1), px, x, top, cw, out),
         Content::Visual(slot) => {
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
@@ -1852,6 +1942,8 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Command(card) => super::command_cards::heap_bytes(card),
         Content::Strip(strip) => super::strip::heap_bytes(strip),
         Content::Mention(card) => super::mentions::heap_bytes(card),
+        Content::Files(card) => super::files::heap_bytes(card),
+        Content::Merged => 0,
         Content::Html(row) => row.title.p.heap_bytes(),
     }
 }

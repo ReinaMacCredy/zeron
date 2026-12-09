@@ -577,6 +577,7 @@ function M.bind(c: Choices)
 
 	local branches = ui.computed(function(): { any }
 		local out = {}
+		local seen: { [string]: boolean } = {}
 		local mine, d = sends_to()
 		if mine and d then
 			table.insert(out, {
@@ -585,30 +586,38 @@ function M.bind(c: Choices)
 				icon = "monitor",
 				tag = ui.t("chat.where.branch.from_here"):get(),
 			})
-			for i, ref in copy_refs:get().list do
-				table.insert(out, {
-					value = ref.name,
-					label = ref.name,
-					icon = "git-branch",
-					heading = if i == 1 then ui.t("chat.where.branch.on_device", { device = d.name }):get() else nil,
-					tag = if ref.current
-						then ui.t("chat.where.branch.current"):get()
-						elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
-						else nil,
-				})
+			local first = true
+			for _, ref in copy_refs:get().list do
+				if type(ref) == "table" and ref.name ~= nil and not seen[ref.name] then
+					seen[ref.name] = true
+					table.insert(out, {
+						value = ref.name,
+						label = ref.name,
+						icon = "git-branch",
+						heading = if first then ui.t("chat.where.branch.on_device", { device = d.name }):get() else nil,
+						tag = if ref.current
+							then ui.t("chat.where.branch.current"):get()
+							elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
+							else nil,
+					})
+					first = false
+				end
 			end
 			return out
 		end
 		for _, ref in refs:get().list do
-			table.insert(out, {
-				value = ref.name,
-				label = ref.name,
-				icon = "git-branch",
-				tag = if ref.current
-					then ui.t(if on_cloud() then "chat.where.branch.default" else "chat.where.branch.current"):get()
-					elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
-					else nil,
-			})
+			if type(ref) == "table" and ref.name ~= nil and not seen[ref.name] then
+				seen[ref.name] = true
+				table.insert(out, {
+					value = ref.name,
+					label = ref.name,
+					icon = "git-branch",
+					tag = if ref.current
+						then ui.t(if on_cloud() then "chat.where.branch.default" else "chat.where.branch.current"):get()
+						elseif ref.worktree then ui.t("chat.where.branch.worktree"):get()
+						else nil,
+				})
+			end
 		end
 		return out
 	end)

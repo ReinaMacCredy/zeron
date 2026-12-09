@@ -9,7 +9,7 @@ final class VoiceFlowTests: XCTestCase {
     private func launch(_ args: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-voice-preview"] + args
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -45,7 +45,7 @@ final class VoiceFlowTests: XCTestCase {
     func testVoiceSettings() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-remote-voice", "-route", "more"]
-        app.launch()
+        app.launchFresh()
         let row = app.cells["settings-voice"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()

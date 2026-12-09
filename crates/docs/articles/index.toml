@@ -245,6 +245,14 @@ blurb = "Edit the folder's AGENTS.md and CLAUDE.md, and read, edit or delete the
 actions = []
 
 [[article]]
+id = "workspace-activity"
+section = "work"
+title = "Activity in the Workspace card"
+icon = "checklist"
+blurb = "What a chat and the agents it started did, under each of your prompts: files changed, tests run, threads started and questions asked."
+actions = []
+
+[[article]]
 id = "right-pane"
 section = "work"
 title = "Right pane and files"
@@ -385,6 +393,14 @@ title = "Command line and servers"
 icon = "astra-terminal"
 blurb = "The zeron command, running Zeron on a server, and conversation links."
 actions = ["settings/devices"]
+
+[[article]]
+id = "custom-interface"
+section = "tools"
+title = "Custom interface"
+icon = "folder"
+blurb = "Run your own copy of Zeron's interface, with every save shown live."
+actions = []
 
 [[article]]
 id = "mobile"

@@ -9,6 +9,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     private let wash = CAGradientLayer()
     private let head = UIStackView()
     private let search = UISearchBar()
+    private var searching = false
     private let navRows = UIStackView()
     private let chipScroll = FadingScrollView()
     private let chips = UIStackView()
@@ -57,7 +58,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         search.searchTextField.accessibilityIdentifier = "drawer-search-field"
         navRows.axis = .vertical
         navRows.alignment = .leading
-        navRows.spacing = 7
+        navRows.spacing = 4
         navRows.isLayoutMarginsRelativeArrangement = true
         navRows.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
         chips.axis = .horizontal
@@ -137,16 +138,15 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     private func layoutHead() {
         guard let cv = list.collectionView else { return }
-        let searching = !search.isHidden
         let pinned = searching ? search.frame.height + 8 : 0
         if list.additionalSafeAreaInsets.top != pinned { list.additionalSafeAreaInsets.top = pinned }
-        head.isHidden = searching
         let fitted = head.systemLayoutSizeFitting(
             CGSize(width: cv.bounds.width, height: UIView.layoutFittingCompressedSize.height),
             withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
         ).height
-        let inset = searching ? 0 : ceil(fitted) + 8
-        head.frame = CGRect(x: 0, y: -inset, width: cv.bounds.width, height: max(inset - 8, 0))
+        let own = ceil(fitted) + 8
+        let inset = searching ? 0 : own
+        head.frame = CGRect(x: 0, y: -own, width: cv.bounds.width, height: own - 8)
         guard cv.contentInset.top != inset else { return }
         let atTop = cv.contentOffset.y <= -cv.adjustedContentInset.top + 1
         cv.contentInset.top = inset
@@ -246,15 +246,15 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             var config = UIButton.Configuration.plain()
             config.title = tab.title
             config.image = tab.image
-            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 19, weight: .regular)
-            config.imagePadding = 14
+            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
+            config.imagePadding = 12
             config.baseForegroundColor = Palette.text
             config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 18)
-            config.background.cornerRadius = 18
+            config.background.cornerRadius = 16
             config.background.backgroundColor = on ? Palette.controlFill : .clear
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
                 var a = attrs
-                a.font = Fonts.ui(.sansMedium, 20)
+                a.font = Fonts.ui(.sansMedium, 17)
                 return a
             }
             let identifier = tab.identifier
@@ -264,7 +264,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             })
             row.accessibilityIdentifier = "drawer-nav-\(identifier)"
             if on { row.accessibilityTraits.insert(.selected) }
-            row.heightAnchor.constraint(equalToConstant: 50).isActive = true
+            row.heightAnchor.constraint(equalToConstant: 42).isActive = true
             navRows.addArrangedSubview(row)
         }
     }
@@ -284,7 +284,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
 
     private func rebuildChips() {
         chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        chipScroll.isHidden = devices.count < 2 || !search.isHidden
+        chipScroll.isHidden = devices.count < 2
         viewIfLoaded?.setNeedsLayout()
         guard devices.count > 1 else { return }
         chips.addArrangedSubview(chip(title: "All", device: nil))
@@ -320,10 +320,46 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
             list.query = ""
             search.resignFirstResponder()
         }
-        search.isHidden = !on
-        navRows.isHidden = on
-        chipScroll.isHidden = on || devices.count < 2
-        view.setNeedsLayout()
+        guard on != searching else {
+            if on, focus { search.becomeFirstResponder() }
+            return
+        }
+        searching = on
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        let lifted = reduce ? CGAffineTransform.identity : CGAffineTransform(translationX: 0, y: -12)
+        let change = {
+            self.search.alpha = on ? 1 : 0
+            self.search.transform = on ? .identity : lifted
+            self.head.alpha = on ? 0 : 1
+            self.list.collectionView.transform = .identity
+        }
+        let settle = {
+            self.search.isHidden = !self.searching
+            self.head.isHidden = self.searching
+        }
+        guard view.window != nil, let cv = list.collectionView else {
+            change()
+            settle()
+            view.setNeedsLayout()
+            return
+        }
+        // The list's own offset change does not animate, so it lands at once and a transform carries it there.
+        let before = cv.contentOffset.y
+        UIView.performWithoutAnimation {
+            if on {
+                search.isHidden = false
+                search.alpha = 0
+                search.transform = lifted
+            } else {
+                head.isHidden = false
+                head.alpha = 0
+            }
+            layoutHead()
+            view.layoutIfNeeded()
+            cv.layoutIfNeeded()
+            if !reduce { cv.transform = CGAffineTransform(translationX: 0, y: cv.contentOffset.y - before) }
+        }
+        UIView.animate(withDuration: reduce ? 0.12 : 0.38, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: change) { done in if done { settle() } }
         if on, focus { search.becomeFirstResponder() }
     }
 
@@ -336,10 +372,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
     }
 
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.25) {
-            self.setSearching(false, focus: false)
-            self.view.layoutIfNeeded()
-        }
+        setSearching(false, focus: false)
     }
 
     func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
@@ -348,7 +381,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         guard let pan = g as? UIPanGestureRecognizer else { return true }
         let v = pan.velocity(in: view)
         guard v.x < 0, abs(v.x) > abs(v.y) else { return false }
-        if !chipScroll.isHidden, chipScroll.bounds.contains(pan.location(in: chipScroll)) { return false }
+        if !searching, !chipScroll.isHidden, chipScroll.bounds.contains(pan.location(in: chipScroll)) { return false }
         return list.collectionView.indexPathForItem(at: pan.location(in: list.collectionView)) == nil
     }
 

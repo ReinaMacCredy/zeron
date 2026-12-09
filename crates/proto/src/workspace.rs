@@ -54,6 +54,7 @@ pub mod capabilities {
         ZGX_INTERFACE_V1,
         UPDATE_ABILITY_V1,
         ATTACHMENT_STORE_V1,
+        ASYNC_DELEGATION_V1,
         crate::voice::remote::CAPABILITY,
     ];
 
@@ -63,6 +64,7 @@ pub mod capabilities {
 }
 
 pub const KEEP_CHATS_LOCAL_FILE: &str = "keep-chats-local";
+pub const DISABLE_ERROR_REPORTING_FILE: &str = "disable-error-reporting";
 
 pub fn keeps_chats_local(data_dir: &std::path::Path) -> bool {
     data_dir.join(KEEP_CHATS_LOCAL_FILE).exists()
@@ -79,6 +81,42 @@ pub fn set_keep_chats_local(data_dir: &std::path::Path, on: bool) -> std::io::Re
             other => other,
         }
     }
+}
+
+pub fn error_reporting_disabled_by_env() -> bool {
+    matches!(
+        std::env::var("ZERON_DISABLE_ERROR_REPORTING")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+pub fn error_reporting_preference(data_dir: &std::path::Path) -> bool {
+    !data_dir.join(DISABLE_ERROR_REPORTING_FILE).exists()
+        && !crate::error_reports::legacy_off(data_dir)
+}
+
+pub fn error_reporting_enabled(data_dir: &std::path::Path) -> bool {
+    !error_reporting_disabled_by_env() && error_reporting_preference(data_dir)
+}
+
+pub fn set_error_reporting_enabled(data_dir: &std::path::Path, on: bool) -> std::io::Result<()> {
+    let was = error_reporting_preference(data_dir);
+    crate::error_reports::drop_legacy(data_dir)?;
+    let marker = data_dir.join(DISABLE_ERROR_REPORTING_FILE);
+    if on {
+        match std::fs::remove_file(marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            other => other?,
+        }
+    } else {
+        std::fs::create_dir_all(data_dir)?;
+        std::fs::write(marker, b"")?;
+    }
+    crate::error_reports::switched(data_dir, was, on);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +201,7 @@ mod tests {
                     "zgx-interface-v1",
                     "update-ability-v1",
                     "attachment-store-v1",
+                    "async-delegation-v1",
                     "voice-client-media-v1"
                 ],
             })
@@ -180,5 +219,24 @@ mod tests {
         assert!(info.cursor_sdk_version.is_none());
         assert!(!info.supports(capabilities::MESSAGE_QUEUE_V1));
         assert!(!info.supports(capabilities::COMPOSER_REFERENCES_V1));
+    }
+
+    #[test]
+    fn error_reporting_preference_persists_with_marker_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "zeron-proto-err-pref-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(error_reporting_preference(&dir));
+        set_error_reporting_enabled(&dir, false).unwrap();
+        assert!(!error_reporting_preference(&dir));
+        assert!(dir.join(DISABLE_ERROR_REPORTING_FILE).exists());
+        set_error_reporting_enabled(&dir, true).unwrap();
+        assert!(error_reporting_preference(&dir));
+        assert!(!dir.join(DISABLE_ERROR_REPORTING_FILE).exists());
+        set_error_reporting_enabled(&dir, true).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

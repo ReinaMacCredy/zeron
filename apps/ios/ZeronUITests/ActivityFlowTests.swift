@@ -8,7 +8,7 @@ final class ActivityFlowTests: XCTestCase {
     private func launch(activity: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-fresh-demo", "-activity", activity ? "on" : "off", "-route", "drawer"]
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -85,7 +85,7 @@ final class ActivityFlowTests: XCTestCase {
         XCTAssertTrue(woke.label.contains("Woke"), woke.label)
         menu(app)
         XCTAssertFalse(app.buttons["Group by Project"].isEnabled)
-        XCTAssertFalse(app.buttons["New Section…"].isEnabled)
+        XCTAssertFalse(app.buttons["New Group…"].isEnabled)
         snapshot(app, "activity-menu")
         app.buttons["Activity"].tap()
         XCTAssertTrue(section(app, "activity").waitForNonExistence(timeout: 5), "off again")

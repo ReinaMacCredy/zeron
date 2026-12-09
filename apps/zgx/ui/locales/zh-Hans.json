@@ -535,6 +535,8 @@
       "new_project": "新建项目",
       "pin_chat": "置顶会话",
       "unpin_chat": "取消置顶",
+      "pin_group": "置顶分组",
+      "unpin_group": "取消置顶分组",
       "settle_thread": "归入已定",
       "unsettle_thread": "移出已定",
       "settle_word": "归入",
@@ -901,6 +903,10 @@
         "timed-out_hint": "智能体的审查未能及时做出判断，此操作没有执行。",
         "risk": "风险：{risk}"
       }
+    },
+    "agent_log": {
+      "working": "运行中",
+      "events": "{n, plural, other {# 个事件}}"
     },
     "message_rail": {
       "attached_image": "已附加图片",
@@ -1295,7 +1301,6 @@
       "add_named_account": "添加 {name} 账户",
       "add_api_key": "添加 API 密钥",
       "key_offline": "Zeron 引擎没有响应——请稍后再试。",
-      "key_remote": "API 密钥需在运行 {name} 的电脑上添加。",
       "key_failed": "无法添加该密钥——请重试。",
       "key_title": "添加 API 密钥",
       "key_provider": "提供方",
@@ -1308,7 +1313,8 @@
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）"
+      "key_name_optional": "名称（可选）",
+      "key_base_url": "Base URL（可选）"
     },
     "command_palette": {
       "scope": {
@@ -1951,6 +1957,13 @@
         "description": "否则面板会保持打开并显示主页。",
         "terms": "右侧 面板 标签页 关闭 空"
       },
+      "sync_tabs": {
+        "label": "在设备间同步标签页",
+        "description": "这里打开的标签页会在你其他也开启此项的电脑上的 Zeron 中保持一致。",
+        "signed_out": "登录后即可与你的其他电脑同步标签页。",
+        "failed": "无法同步你的标签页",
+        "terms": "标签栏 标签页 同步 mac pc windows linux 电脑 设备 桌面 远程"
+      },
       "privacy": "隐私",
       "hide_emails": {
         "label": "隐藏电子邮件地址",
@@ -1966,7 +1979,7 @@
         "label": "Zeron 自动发送的内容",
         "description": "Zeron 及其代理在你未要求时发出的请求。每项默认开启，直到你关闭。",
         "count": "已开启 {on}/{total}",
-        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send 崩溃 错误 报告 crash crashes error errors report reports",
+        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
         "usage_checks": {
           "label": "自动检查代理用量",
           "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此电脑上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
@@ -1982,11 +1995,13 @@
         "agent_telemetry": {
           "label": "允许代理发送自己的遥测",
           "description": "关闭后：Zeron 启动的每个代理都会带上 DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING 和 DO_NOT_TRACK，Codex 的 analytics 也会关闭。Claude Code 和 Codex 会遵守这些设置；其他代理可能仍会发送自己的数据。在每个代理启动时生效。"
-        },
-        "error_reports": {
-          "label": "发送崩溃和错误报告",
-          "description": "Zeron、其引擎或手机应用崩溃或出错时，向 Zeron 的服务器发送一份报告：出了什么错、代码位置、版本和最近的页面，以及 macOS 为此 Zeron 记录的崩溃日志。登录时，报告会关联到你的 Zeron 账户。关闭后：不保存任何待发送内容，并删除尚未发送的报告。"
         }
+      },
+      "error_reporting": {
+        "label": "发送崩溃和错误报告",
+        "description": "自动向 Zeron 发送脱敏后的崩溃和错误报告以帮助修复问题。适用于此应用及其引擎，未登录时也会生效。",
+        "env": "已由 ZERON_DISABLE_ERROR_REPORTING 禁用。",
+        "terms": "崩溃 错误 报告 遥测 诊断 隐私 日志 crash error reports telemetry diagnostics privacy bug logging"
       },
       "links_in": {
         "external": "默认浏览器。",
@@ -2032,11 +2047,6 @@
         "on": "对话会继续进行，其他设备也能访问它们。",
         "off": "退出时，Zeron 会在对话完成后停止。",
         "terms": "后台 退出 关闭 引擎 智能体 运行 停止 内存 电池 background quit close engine agents"
-      },
-      "async_delegation": {
-        "label": "在后台委派",
-        "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
-        "terms": "子代理, 编排, 等待, 异步"
       },
       "description": "语言、切换、隐私、工作树和提交。"
     },
@@ -2771,6 +2781,8 @@
       "couldnt_switch": "无法切换账户",
       "cloud": "云端",
       "cloud_key_kept": "保存在 Zeron 的保管库中供 Cloud 使用，绝不存放在此电脑上。每台 Cloud 机器从下一轮起，在未使用登录的地方使用它。",
+      "that_device": "那台设备",
+      "remote_key_kept": "保存在 {device} 上 {agent} 的设置中。它通过你的设备连接发送过去，只保存在那台电脑上。",
       "zeron_mcp_only": {
         "label": "仅使用 Zeron 的 MCP 服务器",
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
@@ -4789,6 +4801,11 @@
       "help": "帮助",
       "help_shortcuts": "键盘快捷键",
       "help_star": "在 GitHub 上为 Zeron 加星",
+      "customize": "自定义",
+      "customize_background": "背景",
+      "customize_none": "没有背景图片",
+      "customize_colors": "颜色",
+      "customize_more": "所有外观设置",
       "usage": {
         "loading": "正在加载用量…",
         "none": "没有报告套餐用量",
@@ -4817,6 +4834,8 @@
       "close_idle": "关闭空闲标签页",
       "pin": "固定标签页",
       "unpin": "取消固定标签页",
+      "unpin_short": "取消固定",
+      "drag_to_unpin": "或向下拖动",
       "new_session": "新建会话",
       "takeover": {
         "count": "{n, plural, other {# 个托管的会话}}",
@@ -5002,11 +5021,34 @@
       "commit": "提交、推送并创建 PR",
       "changes": "更改",
       "threads": "线程",
-      "threads_running": "线程 · {n} 个运行中",
       "opened_by": "打开者",
       "previous": "之前的代理",
       "side_chats": "侧边聊天",
-      "show_more": "再显示 {n} 个"
+      "show_more": "再显示 {n} 个",
+      "view": "视图",
+      "activity": "活动",
+      "no_threads": "还没有线程",
+      "running": "{n} 个运行中"
+    },
+    "activity": {
+      "asks": "提问",
+      "you_chose": "你选择了 {answer}",
+      "needs_approval": "需要批准",
+      "agent": "代理",
+      "thread": "线程",
+      "got_back": "从{title}返回",
+      "wrote": "写入了",
+      "edited": "编辑了",
+      "ran_tests": "运行了测试",
+      "passed": "通过",
+      "failed": "失败",
+      "sent": "派出了子代理",
+      "started": "开启了线程",
+      "child_asking": "正在等你",
+      "child_working": "工作中",
+      "child_failed": "失败了",
+      "child_stopped": "已停止",
+      "child_done": "已完成"
     },
     "goal": {
       "title": "目标",

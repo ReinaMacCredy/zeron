@@ -13,6 +13,7 @@ mod command_cards;
 pub mod display;
 mod markdown;
 mod file_icons;
+pub mod files;
 mod html;
 mod mentions;
 mod rows;
@@ -509,6 +510,8 @@ enum Msg {
     Visual(Option<u64>),
     FetchBlob(String, Box<dyn FnOnce() + Send>),
     Blob(String, rows::Blob),
+    Folder(String, Option<(Vec<(String, Option<u64>)>, bool)>),
+    Outside(String, Option<u64>),
     HtmlHeight { id: String, height: f32 },
     Shutdown,
 }
@@ -530,10 +533,32 @@ pub struct TranscriptView {
 
 /// A session snapshot as layout input, with the workspace as it stands (for
 /// the chats its rows name: agent messages' senders, delegated chats' state).
+fn file_scope(client: &crate::client_ffi::CoreClient, chat_id: &str, tx: &Sender<Msg>) -> Option<Arc<files::FileScope>> {
+    let cwd = client.client.chat(chat_id)?.cwd?;
+    let (client, chat, tx) = (client.client().clone(), chat_id.to_owned(), Mutex::new(tx.clone()));
+    let ask = move |ask: files::Ask| {
+        let (client, chat, tx) = (client.clone(), chat.clone(), tx.lock().unwrap().clone());
+        zeron_client::runtime::handle().spawn(async move {
+            let _ = tx.send(match ask {
+                files::Ask::Folder(dir) => {
+                    let listed = client.chat_folder(&chat, &dir).await.ok().map(|f| (f.files, f.whole));
+                    Msg::Folder(dir, listed)
+                }
+                files::Ask::Outside(path) => {
+                    let size = client.chat_file_size(&chat, &path).await.ok();
+                    Msg::Outside(path, size)
+                }
+            });
+        });
+    };
+    Some(Arc::new(files::FileScope { cwd, ask: Box::new(ask) }))
+}
+
 fn session_input(
     snap: &zeron_client::SessionSnapshot,
     client: &crate::client_ffi::CoreClient,
     chat_id: &str,
+    tx: &Sender<Msg>,
 ) -> TranscriptInput {
     let harness = client.client.workspace().session(chat_id).and_then(|session| {
         let wire = session.harness.clone()?;
@@ -569,6 +594,7 @@ fn session_input(
         chats: Arc::new(chats),
         workspace: Some(client.client().workspace()),
         mentions,
+        files: file_scope(client, chat_id, tx),
     }
 }
 
@@ -651,7 +677,8 @@ impl TranscriptView {
         let weak = Arc::downgrade(&client);
         let guard = handle.watch(move |snap| {
             if let Some(client) = weak.upgrade() {
-                let _ = tx.lock().unwrap().send(Msg::Input(session_input(&snap, &client, &chat_id)));
+                let tx = tx.lock().unwrap();
+                let _ = tx.send(Msg::Input(session_input(&snap, &client, &chat_id, &tx)));
             }
         });
         *self.watch.lock().unwrap() = Some(guard);
@@ -664,7 +691,8 @@ impl TranscriptView {
         let Some((client, handle)) = self.followed.lock().unwrap().clone() else {
             return;
         };
-        self.send(Msg::Input(session_input(&handle.snapshot(), &client, handle.chat_id())));
+        let tx = self.tx.lock().unwrap().clone();
+        self.send(Msg::Input(session_input(&handle.snapshot(), &client, handle.chat_id(), &tx)));
     }
 
     pub fn attach_subagent(
@@ -787,6 +815,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         chats: Default::default(),
         workspace: None,
         mentions: Default::default(),
+        files: None,
     }
 }
 
@@ -885,6 +914,14 @@ impl Worker {
                             dirty = true;
                         }
                     }
+                    Msg::Folder(dir, listed) => {
+                        self.builder.known.folder(dir, listed);
+                        dirty = true;
+                    }
+                    Msg::Outside(path, size) => {
+                        self.builder.known.outside(path, size);
+                        dirty = true;
+                    }
                     Msg::HtmlHeight { id, height } => {
                         if let Some(slot) = self.builder.html_slots.get(&id)
                             && slot.set_content(height)
@@ -931,6 +968,7 @@ impl Worker {
         self.builder.detail_open = old.detail_open;
         self.builder.visual_slots = old.visual_slots;
         self.builder.html_slots = old.html_slots;
+        self.builder.known = old.known;
         self.heights.clear();
     }
 

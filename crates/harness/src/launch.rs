@@ -20,7 +20,7 @@ impl LaunchOverrides {
         }
     }
 
-    pub(crate) fn home_or(&self, variable: &str, fallback: PathBuf) -> PathBuf {
+    pub(crate) fn home_override(&self, variable: &str) -> Option<PathBuf> {
         self.home
             .clone()
             .or_else(|| {
@@ -29,6 +29,14 @@ impl LaunchOverrides {
                     .filter(|value| !value.is_empty())
                     .map(PathBuf::from)
             })
-            .unwrap_or_else(|| crate::model_context::root(variable, fallback))
+            .or_else(|| {
+                std::env::var_os(variable)
+                    .filter(|value| !value.is_empty())
+                    .map(PathBuf::from)
+            })
+    }
+
+    pub(crate) fn home_or(&self, variable: &str, fallback: PathBuf) -> PathBuf {
+        self.home_override(variable).unwrap_or(fallback)
     }
 }

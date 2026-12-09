@@ -15,7 +15,7 @@ final class VisualFlowTests: XCTestCase {
     func testDashboardControlsDriveTheScript() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-route", "chat:chat-visuals"]
-        app.launch()
+        app.launchFresh()
 
         let toggle = app.buttons["Show table"]
         XCTAssertTrue(toggle.waitForExistence(timeout: 15))

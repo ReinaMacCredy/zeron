@@ -9,7 +9,7 @@ final class IPadLayoutTests: XCTestCase {
     private func launch(_ args: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast"] + args
-        app.launch()
+        app.launchFresh()
         return app
     }
 

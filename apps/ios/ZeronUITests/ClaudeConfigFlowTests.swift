@@ -8,7 +8,7 @@ final class ClaudeConfigFlowTests: XCTestCase {
     private func open(_ chat: String) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:\(chat)"]
-        app.launch()
+        app.launchFresh()
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()

@@ -8,7 +8,7 @@ final class ActivityPillFlowTests: XCTestCase {
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-home"]
-        app.launch()
+        app.launchFresh()
         return app
     }
 

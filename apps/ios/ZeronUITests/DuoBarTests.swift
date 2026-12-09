@@ -10,7 +10,7 @@ final class DuoBarTests: XCTestCase {
     private func launch() throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-veil", "-remote-voice"]
-        app.launch()
+        app.launchFresh()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
         let companions = app.buttons["session-companions"]
         XCTAssertTrue(companions.waitForExistence(timeout: 5))

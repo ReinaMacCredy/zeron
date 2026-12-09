@@ -40,31 +40,27 @@ fn path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn load(data_dir: &Path) -> PrivacySettings {
-    zeron_harness::bounded_file::read(&path(data_dir), 64 * 1024)
+    let stored: PrivacySettings = zeron_harness::bounded_file::read(&path(data_dir), 64 * 1024)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    PrivacySettings {
+        error_reports: zeron_proto::error_reporting_preference(data_dir),
+        ..stored
+    }
 }
 
 pub fn save(data_dir: &Path, settings: &PrivacySettings) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
-    let was = load(data_dir);
-    let tmp = data_dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec(settings)?)?;
-    std::fs::rename(&tmp, path(data_dir))?;
-    if !settings.error_reports {
-        zeron_proto::error_reports::clear_spool(data_dir);
-    } else if !was.error_reports {
-        let spool = data_dir.join("crash-reports");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        let _ = std::fs::create_dir_all(&spool);
-        let _ = std::fs::write(
-            spool.join(zeron_proto::error_reports::IPS_WATERMARK),
-            now.to_string(),
-        );
+    zeron_proto::set_error_reporting_enabled(data_dir, settings.error_reports)?;
+    // The error-report choice lives in zeron_proto's marker file, which the app writes too.
+    let mut stored = serde_json::to_value(settings)?;
+    if let Some(stored) = stored.as_object_mut() {
+        stored.remove("errorReports");
     }
+    let tmp = data_dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(&stored)?)?;
+    std::fs::rename(&tmp, path(data_dir))?;
     apply(settings);
     Ok(())
 }
@@ -101,5 +97,12 @@ mod tests {
         save(dir.path(), &PrivacySettings::default()).unwrap();
         assert!(zeron_proto::error_reports::on(dir.path()));
         assert!(spool.join(".ips-watermark").exists());
+
+        let before = tempfile::tempdir().unwrap();
+        std::fs::write(path(before.path()), br#"{"errorReports":false,"catalogs":false}"#).unwrap();
+        assert!(!load(before.path()).error_reports, "an off from before the marker file holds");
+        zeron_proto::set_error_reporting_enabled(before.path(), true).unwrap();
+        let kept = load(before.path());
+        assert!(kept.error_reports && !kept.catalogs);
     }
 }

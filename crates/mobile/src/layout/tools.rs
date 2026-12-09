@@ -57,6 +57,7 @@ pub(crate) struct ToolLine {
     pub label: PText,
     pub detail: Option<PText>,
     pub badge: Option<(String, PText)>,
+    pub file: Option<String>,
     /// A file change's `+N −M` after the badge.
     pub stats: Option<(PText, PText)>,
     pub failed: bool,
@@ -105,6 +106,7 @@ pub(crate) enum DetailBlock {
 }
 
 pub(crate) struct StatRow {
+    pub file: String,
     pub icon: String,
     pub path: PText,
     pub add: PText,
@@ -302,6 +304,7 @@ fn capped_lines(ctx: &mut Ctx, st: &Styles, text: &str, wrap: Option<usize>, max
 
 fn diff_block(ctx: &mut Ctx, st: &Styles, diff: &zeron_proto::ToolDiff) -> Option<DetailBlock> {
     let old = diff.old_text.as_deref().unwrap_or("");
+    let base = diff.start_line.unwrap_or(1).max(1) as u32;
     let text_diff = similar::TextDiff::configure()
         .timeout(std::time::Duration::from_millis(100))
         .diff_lines(old, &diff.new_text);
@@ -310,7 +313,7 @@ fn diff_block(ctx: &mut Ctx, st: &Styles, diff: &zeron_proto::ToolDiff) -> Optio
         let (Some(first), Some(last)) = (group.first(), group.last()) else { continue };
         let o = first.old_range().start..last.old_range().end;
         let n = first.new_range().start..last.new_range().end;
-        raw.push((DiffKind::Hunk, None, None, format!("@@ -{},{} +{},{} @@", o.start + 1, o.len(), n.start + 1, n.len())));
+        raw.push((DiffKind::Hunk, None, None, format!("@@ -{},{} +{},{} @@", o.start as u32 + base, o.len(), n.start as u32 + base, n.len())));
         for op in &group {
             for change in text_diff.iter_changes(op) {
                 let kind = match change.tag() {
@@ -320,20 +323,30 @@ fn diff_block(ctx: &mut Ctx, st: &Styles, diff: &zeron_proto::ToolDiff) -> Optio
                 };
                 raw.push((
                     kind,
-                    change.old_index().map(|i| i as u32 + 1),
-                    change.new_index().map(|i| i as u32 + 1),
+                    change.old_index().map(|i| i as u32 + base),
+                    change.new_index().map(|i| i as u32 + base),
                     change.value().trim_end_matches('\n').to_owned(),
                 ));
             }
         }
     }
-    if raw.is_empty() {
+    if raw.is_empty() && !diff.truncated {
         return None;
     }
     let total = raw.iter().filter(|r| r.0 != DiffKind::Hunk).count();
-    let mut notice = if diff.old_text.is_none() { Some("New file".to_owned()) } else { None };
+    let mut notice = if diff.truncated {
+        Some("Diff truncated — later edits omitted".to_owned())
+    } else if diff.old_text.is_none() {
+        Some("New file".to_owned())
+    } else {
+        None
+    };
     if total > DIFF_MAX_LINES {
-        notice = Some(format!("Diff truncated — showing first {DIFF_MAX_LINES} of {total} lines"));
+        notice = Some(if diff.truncated {
+            format!("Diff truncated — showing first {DIFF_MAX_LINES} lines of excerpt")
+        } else {
+            format!("Diff truncated — showing first {DIFF_MAX_LINES} of {total} lines")
+        });
         let mut kept = 0;
         raw.retain(|r| {
             if r.0 != DiffKind::Hunk {
@@ -394,6 +407,7 @@ fn result_block(ctx: &mut Ctx, st: &Styles, part: &MessagePart) -> Option<Detail
             stats
                 .iter()
                 .map(|s| StatRow {
+                    file: s.path.clone(),
                     icon: file_icon_asset(&s.path),
                     path: prepare_plain(ctx, &s.path, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Pre),
                     add: prepare_plain(ctx, &format!("+{}", s.additions), st.label, st.out_lh, ColorRole::Success, WhiteSpace::Pre),
@@ -1037,6 +1051,7 @@ impl RowBuilder {
                             },
                             label: prepare_plain(ctx, &label, if agents { medium } else { st.label }, st.lh, color, WhiteSpace::Pre),
                             detail,
+                            file: badge.as_ref().and_then(|_| file_path(call)).map(str::to_owned),
                             badge,
                             stats,
                             failed: *is_error,
@@ -1061,6 +1076,7 @@ impl RowBuilder {
                             label: prepare_plain(ctx, "Thought process", st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre),
                             detail: None,
                             badge: None,
+        file: None,
                             stats: None,
                             failed: false,
                             running: false,
@@ -1159,6 +1175,7 @@ fn delegate_line(
         label: prepare_plain(ctx, &label, medium, st.lh, if failed { ColorRole::Danger } else { ColorRole::TextSecondary }, WhiteSpace::Pre),
         detail: Some(prepare_plain(ctx, &title, st.label, st.lh, if failed { ColorRole::Danger } else { ColorRole::TextSoft }, WhiteSpace::Pre)),
         badge: None,
+        file: None,
         stats: None,
         failed,
         running: status == Some(DelegationStatus::Running),
@@ -1243,6 +1260,7 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
     let stats_w = line.stats.as_ref().map_or(0.0, |(add, del)| add.p.max_content_width() + d(px, 4.0) + del.p.max_content_width());
     let avail = (x + cw - dx - if stats_w > 0.0 { stats_w + d(px, 8.0) } else { 0.0 }).max(0.0);
     let mut used = 0.0;
+    let mut file = None;
     if let Some((asset, name)) = &line.badge {
         let bh = d(px, 22.0);
         let by = ry + (row_h - bh) / 2.0;
@@ -1260,6 +1278,7 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
             );
             place_text_lines(name, dx + d(px, 27.0), ry + (row_h - name.lh) / 2.0, (bw - d(px, 33.0)).max(1.0), 1, px, o);
             used = bw;
+            file = line.file.as_ref().map(|path| (path, (dx, by, bw, bh)));
         }
     } else if let Some(detail) = &line.detail {
         if avail > 1.0 {
@@ -1278,6 +1297,9 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
         None => {
             o.widget(WidgetKind::ToolToggle { detail: line.key, open: line.open }, (x, ry, cw, row_h), None);
         }
+    }
+    if let Some((path, at)) = file {
+        o.widget(WidgetKind::Open { url: super::files::open_link(path), label: format!("Open {}", basename(path)) }, at, None);
     }
 }
 
@@ -1342,6 +1364,11 @@ fn place_block(block: &DetailBlock, px: Px, bx: f32, by: f32, bw: f32, out: Opti
                     let ax = px0 + pw + d(px, 8.0);
                     place_text(&r.add, ax, ry + (lh - r.add.lh) / 2.0, aw + 1.0, Some(o));
                     place_text(&r.del, ax + aw + d(px, 8.0), ry + (lh - r.del.lh) / 2.0, dw + 1.0, Some(o));
+                    o.widget(
+                        WidgetKind::Open { url: super::files::open_link(&r.file), label: format!("Open {}", basename(&r.file)) },
+                        (bx, ry, ax - bx, lh),
+                        None,
+                    );
                 }
             }
             h

@@ -1,5 +1,6 @@
 //! [`Client`] — the account-scoped root object.
 
+pub(crate) mod chat_files;
 mod host_git;
 
 use std::collections::HashMap;

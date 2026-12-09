@@ -45,6 +45,10 @@ enum DraftHandoffAnimator {
         let reduce = UIAccessibility.isReduceMotionEnabled
         h.scene.frame = h.sceneFrame
         h.composer.frame = h.composerFrame
+        h.composer.contentMode = .bottom
+        h.composer.clipsToBounds = true
+        h.composer.layer.cornerRadius = 25
+        h.composer.layer.cornerCurve = .continuous
         let bubble = BubbleFlight(text: h.text)
         bubble.frame = BubbleFlight.frame(aroundText: h.textFrame)
         for v in [h.scene, h.composer, bubble] as [UIView] {
@@ -66,8 +70,7 @@ enum DraftHandoffAnimator {
             if !reduce { h.scene.transform = CGAffineTransform(scaleX: 0.985, y: 0.985) }
         }
         ComposerGlide.run(view: h.composer, from: h.composerFrame, duration: reduce ? 0.2 : 0.55) {
-            let live = session.arrivalComposerFrame(in: window) ?? composerTarget ?? h.composerFrame
-            return CGRect(x: live.minX, y: live.maxY - h.composerFrame.height, width: h.composerFrame.width, height: h.composerFrame.height)
+            session.arrivalComposerFrame(in: window) ?? composerTarget ?? h.composerFrame
         }
         UIView.animate(withDuration: 0.18, delay: reduce ? 0 : 0.36, options: [.curveEaseInOut]) {
             session.revealArrivalComposer()
@@ -108,17 +111,18 @@ enum DraftHandoffAnimator {
 }
 
 @MainActor
-private final class ComposerGlide: NSObject {
+final class ComposerGlide: NSObject {
     private var link: CADisplayLink?
     private let view: UIView
     private let from: CGRect
     private let duration: CFTimeInterval
     private let target: () -> CGRect
+    private let done: (() -> Void)?
     private let start = CACurrentMediaTime()
     private var retain: ComposerGlide?
 
-    static func run(view: UIView, from: CGRect, duration: CFTimeInterval, target: @escaping () -> CGRect) {
-        let glide = ComposerGlide(view: view, from: from, duration: duration, target: target)
+    static func run(view: UIView, from: CGRect, duration: CFTimeInterval, target: @escaping () -> CGRect, done: (() -> Void)? = nil) {
+        let glide = ComposerGlide(view: view, from: from, duration: duration, target: target, done: done)
         glide.retain = glide
         let link = CADisplayLink(target: glide, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -126,11 +130,12 @@ private final class ComposerGlide: NSObject {
         glide.link = link
     }
 
-    private init(view: UIView, from: CGRect, duration: CFTimeInterval, target: @escaping () -> CGRect) {
+    private init(view: UIView, from: CGRect, duration: CFTimeInterval, target: @escaping () -> CGRect, done: (() -> Void)?) {
         self.view = view
         self.from = from
         self.duration = duration
         self.target = target
+        self.done = done
     }
 
     @objc private func tick() {
@@ -142,6 +147,7 @@ private final class ComposerGlide: NSObject {
         if t >= 1 || view.superview == nil {
             link?.invalidate()
             link = nil
+            done?()
             retain = nil
         }
     }

@@ -53,6 +53,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -204,6 +208,11 @@ private fun MainNav(model: AppModel) {
     var taskPending by rememberSaveable { mutableStateOf<String?>(null) }
     var needsYou by remember { mutableStateOf(false) }
     var needsYouExcluding by remember { mutableStateOf<String?>(null) }
+    var workingOpen by remember { mutableStateOf(false) }
+    val workspaceNow by model.workspace.collectAsState()
+    val workingRows = remember(workspaceNow) {
+        workspaceNow?.let { ws -> frontRows(ws).filter { it.indicator == uniffi.zeron_core.ChatIndicator.WORKING } }.orEmpty()
+    }
     // A debug `companion` extra opens over the launch route's chat, once.
     var companionPending by rememberSaveable { mutableStateOf(model.launch.companion) }
     var companionChat by rememberSaveable { mutableStateOf(model.launch.route?.removePrefix("chat:")?.substringBefore('/')) }
@@ -356,7 +365,26 @@ private fun MainNav(model: AppModel) {
                 translationX = 36.dp.toPx() * p
                 renderEffect = if (p > 0f && !reduceMotion) androidx.compose.ui.graphics.BlurEffect(12.dp.toPx() * p, 12.dp.toPx() * p) else null
             }
-            .then(if (drawerOpen && !wide) Modifier.clearAndSetSemantics {} else Modifier),
+            .then(if (drawerOpen && !wide) Modifier.clearAndSetSemantics {} else Modifier)
+            .pointerInput(wide) {
+                if (wide) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                    val route = nav.currentBackStackEntry?.destination?.route
+                    if (route != Routes.HOME && route != Routes.CHAT) return@awaitEachGesture
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Final).changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed || change.isConsumed) break
+                        val dx = change.position.x - down.position.x
+                        val dy = kotlin.math.abs(change.position.y - down.position.y)
+                        if (dx > viewConfiguration.touchSlop * 3 && dx > dy * 2) {
+                            drawerOpen = true
+                            break
+                        }
+                        if (dy > viewConfiguration.touchSlop * 3) break
+                    }
+                }
+            },
     ) {
     NavHost(
         nav,
@@ -398,6 +426,8 @@ private fun MainNav(model: AppModel) {
                             onComposing = { homeComposing = it },
                             needsYou = drawerCount,
                             onNeedsYou = { openRoute("needs-you") },
+                            working = workingRows.size,
+                            onWorking = { workingOpen = true },
                         )
                         PhoneTab.Bot -> BotPage(
                             model,
@@ -609,6 +639,10 @@ private fun MainNav(model: AppModel) {
             shell.settings = null
             openRoute(route)
         })
+    }
+    if (workingOpen) WorkingSheet(workingRows, onDismiss = { workingOpen = false }) {
+        workingOpen = false
+        open(it)
     }
     if (needsYou) {
         NeedsYouSheet(

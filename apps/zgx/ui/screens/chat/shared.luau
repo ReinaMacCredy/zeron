@@ -2318,7 +2318,28 @@ local function antigravity_group(model: string): string
 	return if string.find(id, "gemini", 1, true) then "Gemini" else "Claude & GPT"
 end
 
+-- Claude's per-model weekly limits are named by model (crates/proto plan_usage.rs);
+-- one bounds only the model it names, beside Session and Week.
+local CLAUDE_SHARED = { Session = true, ["5h"] = true, Week = true, Weekly = true, Day = true, Daily = true }
+local function claude_windows(account: any, model: string): { any }
+	local id = string.lower(model)
+	local mine = {}
+	for _, w in account.windows do
+		local named = CLAUDE_SHARED[w.label]
+		for word in string.gmatch(string.lower(w.label), "%a+") do
+			named = named or (word ~= "claude" and string.find(id, word, 1, true) ~= nil)
+		end
+		if named then
+			table.insert(mine, w)
+		end
+	end
+	return mine
+end
+
 local function group_windows(account: any, harness: string, model: string): { any }?
+	if harness == "claude-code" then
+		return claude_windows(account, model)
+	end
 	if harness ~= "antigravity" then
 		return nil
 	end
@@ -2414,6 +2435,7 @@ function M.model_accounts(device: () -> string?): any
 			end
 			local out = table.create(#list)
 			for i, a in list do
+				local mine = group_windows(a, harness, model)
 				out[i] = {
 					id = a.id,
 					email = a.email,
@@ -2422,7 +2444,7 @@ function M.model_accounts(device: () -> string?): any
 					can_switch = a.can_switch,
 					used = account_used(a, harness, model),
 					detail = account_detail(a, harness, model),
-					windows = a.windows,
+					windows = if mine and #mine > 0 then mine else a.windows,
 				}
 			end
 			return out
