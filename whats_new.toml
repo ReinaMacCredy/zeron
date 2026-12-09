@@ -112,6 +112,12 @@ text = "Fixed: a Claude Code chat that loaded a skill could freeze behind an err
 [[entry.improvements]]
 text = "Stop and messages sent while Claude Code works now reach a Claude Code Mode chat whose script waits between steps, and a chat whose turn ended while its background subagents still run no longer shows Working or a Stop that does nothing."
 
+[[entry.improvements]]
+text = "The plan chip counts a Claude account's weekly limit for one model only for that model, so an Opus chat no longer shows another model's percentage beside its name."
+
+[[entry.improvements]]
+text = "On iPhone and Android, files a reply names show as a card you can open, a picked video opens in the attachment preview (on Android a video over 24 MB is compressed first), and a message just sent no longer flashes the Resume button before Stop."
+
 [[entry]]
 version = "0.3.25"
 date = "Dec 7"
