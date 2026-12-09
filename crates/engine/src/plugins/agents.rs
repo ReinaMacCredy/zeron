@@ -409,6 +409,7 @@ fn usage_row(a: &AgentAccount) -> Json {
         .usage_windows
         .iter()
         .filter(|w| w.used_fraction >= 1.0)
+        .filter(|w| zeron_proto::plan_usage::window_model(a.harness, &w.label).is_none())
         .filter_map(|w| w.resets_at.map(|t| t.timestamp_millis()))
         .filter(|at| *at > crate::now_ms())
         .max();

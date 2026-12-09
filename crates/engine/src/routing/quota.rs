@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Deserialize;
+use zeron_proto::plan_usage::window_model;
 use zeron_proto::{AgentUsageWindow, ChildRoute, HarnessId, RouteTarget};
 
 use super::{NativePolicy, OutOfQuota, QuotaState, Resolved, RoutingSettings};
@@ -11,15 +12,27 @@ use crate::resume_schedule::RESET_SLACK_MS;
 const STALE_MS: i64 = 15 * 60 * 1000;
 const UNKNOWN_RESET_MS: i64 = 60 * 60 * 1000;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CachedQuota {
     pub used_fraction: f64,
     pub resets_at: Option<i64>,
     pub fetched_at: i64,
+    pub exhausted_models: BTreeMap<String, Option<i64>>,
 }
 
 impl CachedQuota {
-    pub fn from_windows(windows: &[AgentUsageWindow], fetched_at: i64) -> Self {
+    pub fn from_windows(harness: HarnessId, windows: &[AgentUsageWindow], fetched_at: i64) -> Self {
+        let model = |window: &AgentUsageWindow| window_model(harness, &window.label);
+        let exhausted_models = windows
+            .iter()
+            .filter(|window| window.used_fraction >= 1.0)
+            .filter_map(|window| {
+                let reset = window.resets_at.map(|at| at.timestamp_millis());
+                Some((model(window)?.to_string(), reset))
+            })
+            .collect();
+        let windows: Vec<&AgentUsageWindow> =
+            windows.iter().filter(|w| model(w).is_none()).collect();
         let used_fraction = windows
             .iter()
             .map(|window| f64::from(window.used_fraction))
@@ -38,6 +51,7 @@ impl CachedQuota {
             used_fraction,
             resets_at,
             fetched_at,
+            exhausted_models,
         }
     }
 }
@@ -48,18 +62,39 @@ pub struct Memo {
     pub noted_at: i64,
 }
 
-pub fn merge(cache: Option<CachedQuota>, memo: Option<Memo>, now: i64) -> QuotaState {
+/// `memo` is a harness-wide limit; `models` are limits on one model's own window, keyed by family.
+pub fn merge(
+    cache: Option<CachedQuota>,
+    memo: Option<Memo>,
+    models: &BTreeMap<String, Memo>,
+    now: i64,
+) -> QuotaState {
     let cache = cache.filter(|cache| now - cache.fetched_at <= STALE_MS);
-    if let Some(memo) = memo.filter(|memo| memo.until > now)
-        && cache
-            .as_ref()
-            .is_none_or(|cache| cache.fetched_at <= memo.noted_at)
-    {
+    let holds = |memo: &Memo| {
+        memo.until > now
+            && cache
+                .as_ref()
+                .is_none_or(|cache| cache.fetched_at <= memo.noted_at)
+    };
+    let mut exhausted_models: BTreeMap<String, Option<i64>> = cache
+        .iter()
+        .flat_map(|cache| &cache.exhausted_models)
+        .filter(|(_, at)| at.is_none_or(|at| at > now))
+        .map(|(family, at)| (family.clone(), *at))
+        .collect();
+    exhausted_models.extend(
+        models
+            .iter()
+            .filter(|(_, memo)| holds(memo))
+            .map(|(family, memo)| (family.clone(), Some(memo.until))),
+    );
+    if let Some(memo) = memo.filter(|memo| holds(memo)) {
         return QuotaState {
             known: true,
             used_fraction: Some(1.0),
             resets_at: Some(memo.until),
             exhausted: true,
+            exhausted_models,
         };
     }
     match cache {
@@ -70,9 +105,14 @@ pub fn merge(cache: Option<CachedQuota>, memo: Option<Memo>, now: i64) -> QuotaS
                 used_fraction: Some(cache.used_fraction),
                 resets_at: cache.resets_at,
                 exhausted,
+                exhausted_models,
             }
         }
-        None => QuotaState::default(),
+        None => QuotaState {
+            known: !exhausted_models.is_empty(),
+            exhausted_models,
+            ..QuotaState::default()
+        },
     }
 }
 
@@ -91,6 +131,7 @@ fn fake(harness: HarnessId, now: i64) -> Option<CachedQuota> {
             used_fraction: fraction,
             resets_at: Some(now + secs * 1000),
             fetched_at: now,
+            ..CachedQuota::default()
         })
     })
 }
@@ -98,7 +139,7 @@ fn fake(harness: HarnessId, now: i64) -> Option<CachedQuota> {
 #[derive(Default)]
 pub struct QuotaBook {
     accounts: OnceLock<AgentAccounts>,
-    limited: Mutex<HashMap<HarnessId, Memo>>,
+    limited: Mutex<HashMap<(HarnessId, Option<String>), Memo>>,
 }
 
 impl QuotaBook {
@@ -110,7 +151,13 @@ impl QuotaBook {
         let _ = self.accounts.set(accounts);
     }
 
-    pub fn note_limit(&self, harness: HarnessId, resets_at: Option<i64>, now: i64) {
+    pub fn note_limit(
+        &self,
+        harness: HarnessId,
+        model: Option<&str>,
+        resets_at: Option<i64>,
+        now: i64,
+    ) {
         let until = resets_at
             .filter(|at| *at > now)
             .unwrap_or(now + UNKNOWN_RESET_MS);
@@ -118,7 +165,7 @@ impl QuotaBook {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
-                harness,
+                (harness, model.map(str::to_owned)),
                 Memo {
                     until,
                     noted_at: now,
@@ -126,26 +173,40 @@ impl QuotaBook {
             );
     }
 
-    pub fn clear(&self, harness: HarnessId) {
+    /// A completed run on `model` shows the harness and that model's own window have room.
+    pub fn clear(&self, harness: HarnessId, model: Option<&str>) {
+        let family = model.and_then(zeron_proto::routing::model_family);
         self.limited
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&harness);
+            .retain(|(of, scope), _| {
+                *of != harness || scope.as_deref().is_some_and(|s| Some(s) != family)
+            });
     }
 
     pub fn state(&self, harness: HarnessId, now: i64) -> QuotaState {
-        let limited = self
+        let mut limited = None;
+        let mut models = BTreeMap::new();
+        for ((_, model), memo) in self
             .limited
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&harness)
-            .copied();
+            .iter()
+            .filter(|((of, _), _)| *of == harness)
+        {
+            match model {
+                None => limited = Some(*memo),
+                Some(model) => {
+                    models.insert(model.clone(), *memo);
+                }
+            }
+        }
         let cache = fake(harness, now).or_else(|| {
             self.accounts
                 .get()
                 .and_then(|accounts| accounts.cached_quota(harness))
         });
-        merge(cache, limited, now)
+        merge(cache, limited, &models, now)
     }
 }
 
@@ -190,14 +251,19 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
     if route.source != ChildRoute::ROUTED {
         return Gated::Run(resolved);
     }
-    let quota = (gate.quota)(harness);
+    let all = (gate.quota)(harness);
+    let quota = all.for_model(resolved.model.as_deref());
     if !quota.exhausted {
         return Gated::Run(resolved);
     }
     let role = route.role.clone().unwrap_or_default();
     let resets_at = quota.resets_at;
     let until = resets_at.map_or_else(|| "its reset".to_string(), clock);
-    let out = format!("{} out of quota", harness.display_name());
+    let name = match resolved.model.as_deref().filter(|_| !all.exhausted) {
+        Some(model) => format!("{model} on {}", harness.display_name()),
+        None => harness.display_name().to_string(),
+    };
+    let out = format!("{name} out of quota");
     let fell_back = |reason: String| ChildRoute {
         source: ChildRoute::FELL_BACK.to_string(),
         reason: Some(reason),
@@ -229,7 +295,10 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
             .fallback
             .iter()
             .find(|target| {
-                gate.offered.contains(&target.harness) && !(gate.quota)(target.harness).exhausted
+                gate.offered.contains(&target.harness)
+                    && !(gate.quota)(target.harness)
+                        .for_model(target.model.as_deref())
+                        .exhausted
             })
             .map_or_else(wait, |target: &RouteTarget| {
                 Gated::Run(Resolved {
@@ -249,7 +318,11 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
     match policy {
         OutOfQuota::Native => {
             let parent_harness = parent.map(|config| config.harness);
-            if parent_harness.is_some_and(|harness| (gate.quota)(harness).exhausted) {
+            if parent.is_some_and(|config| {
+                (gate.quota)(config.harness)
+                    .for_model(config.model.as_deref())
+                    .exhausted
+            }) {
                 return next_in_list();
             }
             if !gate.step
@@ -259,9 +332,7 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
                 return Gated::UseNative {
                     route: fell_back(out.clone()),
                     message: format!(
-                        "No child was created: {} is out of quota until {until}, and Settings > Routing falls back to your native sub-agent. Run this task with your own sub-agent tool (Agent) on this chat's model now; after {until}, {role} routes to {} again.",
-                        harness.display_name(),
-                        harness.display_name()
+                        "No child was created: {name} is out of quota until {until}, and Settings > Routing falls back to your native sub-agent. Run this task with your own sub-agent tool (Agent) on this chat's model now; after {until}, {role} routes to {name} again.",
                     ),
                 };
             }
@@ -270,8 +341,7 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
         OutOfQuota::NextInList => next_in_list(),
         OutOfQuota::Wait => wait(),
         OutOfQuota::Ask => Gated::Exhausted(format!(
-            "quota_exhausted: {} is out of quota until {until}, so the {role} route cannot start. Ask the person with ask_user whether to run it as your native sub-agent, on the next harness in the fallback list, or wait for the reset, then call again with quotaChoice native, fallback or wait.",
-            harness.display_name()
+            "quota_exhausted: {name} is out of quota until {until}, so the {role} route cannot start. Ask the person with ask_user whether to run it as your native sub-agent, on the next harness in the fallback list, or wait for the reset, then call again with quotaChoice native, fallback or wait.",
         )),
     }
 }
@@ -287,7 +357,9 @@ pub fn offer(
     let usable = |target: &RouteTarget| {
         target.harness != child
             && offered.contains(&target.harness)
-            && !quota(target.harness).exhausted
+            && !quota(target.harness)
+                .for_model(target.model.as_deref())
+                .exhausted
     };
     let listed = || {
         settings
@@ -390,6 +462,7 @@ mod tests {
             }),
             resets_at: Some(NOW + 3_600_000),
             exhausted: exhausted.contains(&harness),
+            ..QuotaState::default()
         };
         gate(
             resolved,
@@ -553,17 +626,19 @@ mod tests {
             used_fraction: 1.0,
             resets_at: Some(NOW + 60_000),
             fetched_at: NOW - STALE_MS - 1,
+            ..CachedQuota::default()
         };
-        assert!(!merge(Some(full.clone()), None, NOW).known);
+        let none = BTreeMap::new();
+        assert!(!merge(Some(full.clone()), None, &none, NOW).known);
         let fresh = CachedQuota {
             fetched_at: NOW - 1_000,
             ..full
         };
-        assert!(merge(Some(fresh.clone()), None, NOW).exhausted);
+        assert!(merge(Some(fresh.clone()), None, &none, NOW).exhausted);
         let noted = |until, noted_at| Some(Memo { until, noted_at });
-        let memo = merge(None, noted(NOW + 5_000, NOW - 2_000), NOW);
+        let memo = merge(None, noted(NOW + 5_000, NOW - 2_000), &none, NOW);
         assert!(memo.exhausted && memo.resets_at == Some(NOW + 5_000));
-        assert!(!merge(None, noted(NOW - 1, NOW - 2_000), NOW).known);
+        assert!(!merge(None, noted(NOW - 1, NOW - 2_000), &none, NOW).known);
         let probed_after = CachedQuota {
             used_fraction: 0.1,
             ..fresh
@@ -572,12 +647,84 @@ mod tests {
             !merge(
                 Some(probed_after.clone()),
                 noted(NOW + 5_000, NOW - 2_000),
+                &none,
                 NOW
             )
             .exhausted,
             "a usage probe fetched after the limit wins"
         );
-        assert!(merge(Some(probed_after), noted(NOW + 5_000, NOW), NOW).exhausted);
+        assert!(merge(Some(probed_after), noted(NOW + 5_000, NOW), &none, NOW).exhausted);
+    }
+
+    #[test]
+    fn a_spent_model_window_blocks_only_that_model() {
+        let reset = NOW + 7_200_000;
+        let window = |label: &str, used_fraction| AgentUsageWindow {
+            label: label.into(),
+            used_fraction,
+            resets_at: chrono::DateTime::from_timestamp_millis(reset),
+        };
+        let windows = [
+            window("Session", 0.2),
+            window("Week", 0.4),
+            window("Fable", 1.0),
+            window("Opus", 0.3),
+        ];
+        let probed = merge(
+            Some(CachedQuota::from_windows(
+                HarnessId::ClaudeCode,
+                &windows,
+                NOW,
+            )),
+            None,
+            &BTreeMap::new(),
+            NOW,
+        );
+        let book = QuotaBook::new();
+        book.note_limit(HarnessId::ClaudeCode, Some("fable"), Some(reset), NOW);
+        let noted = book.state(HarnessId::ClaudeCode, NOW);
+        for state in [probed, noted] {
+            assert!(!state.exhausted, "{state:?}");
+            assert!(state.used_fraction.unwrap_or(0.0) < 1.0, "{state:?}");
+            let fable = state.for_model(Some("claude-fable-5-2"));
+            assert!(
+                fable.exhausted && fable.resets_at == Some(reset),
+                "{fable:?}"
+            );
+            assert!(!state.for_model(Some("claude-opus-5-5")).exhausted);
+            let owner = crate::routing::target_of(&parent(HarnessId::ClaudeCode));
+            for (model, refused) in [("claude-fable-5-2", true), ("claude-opus-5-5", false)] {
+                let mut settings = settings(OutOfQuota::Ask);
+                settings
+                    .roles
+                    .insert(Role::Worker, RoleRoute::Target(claude(model)));
+                let request = Request {
+                    role: Some(Role::Worker),
+                    ..Request::default()
+                };
+                let resolved = resolve(&request, Some(&owner), &settings, &OFFERED);
+                let quota = |_| state.clone();
+                let gated = gate(
+                    resolved,
+                    &Gate {
+                        settings: &settings,
+                        owner: Some(owner.clone()),
+                        step: false,
+                        offered: &OFFERED,
+                        choice: None,
+                        quota: &quota,
+                        now: NOW,
+                    },
+                );
+                match gated {
+                    Gated::Exhausted(message) if refused => {
+                        assert!(message.contains(model), "{message}")
+                    }
+                    Gated::Run(ran) if !refused => assert_eq!(ran.model.as_deref(), Some(model)),
+                    other => panic!("{model}: {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
@@ -588,11 +735,11 @@ mod tests {
             crate::agent_accounts::AgentAccountsConfig::detect(dir.path()),
         ));
         assert!(!book.state(HarnessId::Codex, NOW).known);
-        book.note_limit(HarnessId::Grok, None, NOW);
+        book.note_limit(HarnessId::Grok, None, None, NOW);
         let grok = book.state(HarnessId::Grok, NOW);
         assert!(grok.exhausted);
         assert_eq!(grok.resets_at, Some(NOW + UNKNOWN_RESET_MS));
-        book.clear(HarnessId::Grok);
+        book.clear(HarnessId::Grok, None);
         assert!(!book.state(HarnessId::Grok, NOW).known);
     }
 

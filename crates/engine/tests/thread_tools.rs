@@ -143,6 +143,7 @@ impl Harness for RecordingHarness {
                     },
                     AgentEvent::UsageLimit {
                         resets_at: Some(resets_at),
+                        model: None,
                     },
                     AgentEvent::Done {
                         status: DoneStatus::Errored,
@@ -1622,7 +1623,7 @@ async fn an_exhausted_route_follows_the_out_of_quota_policy() {
     rig.core
         .sessions
         .quota()
-        .note_limit(HarnessId::Codex, Some(reset), now);
+        .note_limit(HarnessId::Codex, None, Some(reset), now);
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
     let call = |task: &str, extra: serde_json::Value| {
         let mut params =
@@ -2123,7 +2124,7 @@ async fn a_planned_step_role_routes_its_thread_and_survives_a_replan() {
     rig.core
         .sessions
         .quota()
-        .note_limit(HarnessId::ClaudeCode, Some(now + 3_600_000), now);
+        .note_limit(HarnessId::ClaudeCode, None, Some(now + 3_600_000), now);
     let Err(asked) = zeron_rpc::RpcService::handle(
         &*rpc,
         zeron_rpc::methods::DELEGATE_TASK,

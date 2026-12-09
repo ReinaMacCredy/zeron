@@ -10319,7 +10319,10 @@ mod tests {
             matches!(
                 &events[..],
                 [
-                    AgentEvent::UsageLimit { resets_at: Some(_) },
+                    AgentEvent::UsageLimit {
+                        resets_at: Some(_),
+                        ..
+                    },
                     AgentEvent::Done {
                         status: DoneStatus::Errored,
                         ..

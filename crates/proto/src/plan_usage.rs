@@ -120,6 +120,13 @@ pub fn claude_gateway(body: &serde_json::Value) -> Option<(Vec<AgentUsageWindow>
     Some((windows, Some(plan)))
 }
 
+/// The model family whose own weekly limit a usage window is; `None` for a window every model draws on.
+pub fn window_model(harness: HarnessId, label: &str) -> Option<&'static str> {
+    (harness == HarnessId::ClaudeCode)
+        .then(|| crate::routing::model_family(label))
+        .flatten()
+}
+
 /// Claude's `/api/oauth/usage`: the 5-hour session and weekly buckets, each
 /// a 0-100 `utilization` with an RFC3339 `resets_at`, then the per-model
 /// weekly limits (`limits[]` rows of kind `weekly_scoped`, named by model),

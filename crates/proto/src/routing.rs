@@ -237,6 +237,36 @@ pub struct QuotaState {
     pub used_fraction: Option<f64>,
     pub resets_at: Option<i64>,
     pub exhausted: bool,
+    /// Model families whose own window is spent while the harness still has room, each with its reset.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub exhausted_models: BTreeMap<String, Option<i64>>,
+}
+
+impl QuotaState {
+    /// What a child on `model` meets: the harness quota, or its model's own spent window.
+    pub fn for_model(&self, model: Option<&str>) -> QuotaState {
+        let spent = model
+            .and_then(model_family)
+            .and_then(|family| self.exhausted_models.get(family));
+        match spent {
+            Some(resets_at) if !self.exhausted => QuotaState {
+                known: true,
+                used_fraction: Some(1.0),
+                resets_at: *resets_at,
+                exhausted: true,
+                exhausted_models: self.exhausted_models.clone(),
+            },
+            _ => self.clone(),
+        }
+    }
+}
+
+/// The Claude model family a model id, alias or usage-window label names.
+pub fn model_family(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    ["fable", "opus", "sonnet", "haiku"]
+        .into_iter()
+        .find(|family| name.contains(family))
 }
 
 /// `PreviewRoutes` reply rows.

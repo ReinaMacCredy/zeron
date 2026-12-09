@@ -48,6 +48,7 @@ pub fn done_events(
         .filter(|error| status == DoneStatus::Errored && is_usage_limit(error))
         .map(|error| AgentEvent::UsageLimit {
             resets_at: throttled(error).then(|| now_ms() + THROTTLE_MS),
+            model: None,
         });
     limit
         .into_iter()
@@ -131,7 +132,7 @@ mod tests {
         let reset = |text: &str| match done_events(DoneStatus::Errored, Some(text.into()), None)[..]
         {
             [
-                AgentEvent::UsageLimit { resets_at },
+                AgentEvent::UsageLimit { resets_at, .. },
                 AgentEvent::Done { .. },
             ] => resets_at,
             ref other => panic!("{text}: {other:?}"),

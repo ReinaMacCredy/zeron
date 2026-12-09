@@ -300,7 +300,10 @@ impl RateLimitWindows {
                 reset.map(|secs| latest.max(Some(secs.saturating_mul(1000))))
             })
             .flatten();
-        Some(AgentEvent::UsageLimit { resets_at })
+        Some(AgentEvent::UsageLimit {
+            resets_at,
+            model: None,
+        })
     }
 }
 
@@ -967,7 +970,10 @@ mod tests {
         let limit = json!({"message": "limit", "codexErrorInfo": "usageLimitExceeded"});
         assert_eq!(
             windows.usage_limit(&limit),
-            Some(AgentEvent::UsageLimit { resets_at: None })
+            Some(AgentEvent::UsageLimit {
+                resets_at: None,
+                model: None,
+            })
         );
         windows.note(&json!({"rateLimits": {
             "primary": {"usedPercent": 100, "resetsAt": 50},
@@ -977,13 +983,17 @@ mod tests {
         assert_eq!(
             windows.usage_limit(&limit),
             Some(AgentEvent::UsageLimit {
-                resets_at: Some(50_000)
+                resets_at: Some(50_000),
+                model: None,
             })
         );
         windows.note(&json!({"rateLimits": {"secondary": {"usedPercent": 100}}}));
         assert_eq!(
             windows.usage_limit(&json!({"codexErrorInfo": {"rateLimitExceeded": {}}})),
-            Some(AgentEvent::UsageLimit { resets_at: None })
+            Some(AgentEvent::UsageLimit {
+                resets_at: None,
+                model: None,
+            })
         );
         assert_eq!(
             windows.usage_limit(&json!({"codexErrorInfo": "serverOverloaded"})),

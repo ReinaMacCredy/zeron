@@ -963,6 +963,7 @@ impl AgentAccounts {
             .filter_map(|key| {
                 let entry = usage.get(&usage_key(harness, key))?;
                 Some(crate::routing::quota::CachedQuota::from_windows(
+                    harness,
                     &entry.usage.as_ref()?.windows,
                     entry.fetched_at?,
                 ))

@@ -95,7 +95,7 @@ fn row(inputs: &Inputs, role: Role) -> Row {
             source: "off".to_string(),
             target: None,
             multiplier: Some(1.0),
-            quota: (inputs.quota)(base.harness),
+            quota: (inputs.quota)(base.harness).for_model(base.model.as_deref()),
             reason: None,
             fallback: None,
         };
@@ -110,7 +110,7 @@ fn row(inputs: &Inputs, role: Role) -> Row {
         role: role.name().to_string(),
         source: source.to_string(),
         multiplier: multiplier(inputs.price, &target, base),
-        quota: (inputs.quota)(target.harness),
+        quota: (inputs.quota)(target.harness).for_model(target.model.as_deref()),
         target: Some(target),
         reason,
         fallback,
@@ -118,7 +118,7 @@ fn row(inputs: &Inputs, role: Role) -> Row {
     if route.source != ChildRoute::ROUTED {
         return row(planned, ChildRoute::FELL_BACK, route.reason, None);
     }
-    let planned_quota = (inputs.quota)(planned.harness);
+    let planned_quota = (inputs.quota)(planned.harness).for_model(planned.model.as_deref());
     let fallback = |target: Option<RouteTarget>, native: bool, reason: Option<String>| {
         Some(Fallback {
             multiplier: target
@@ -260,6 +260,7 @@ mod tests {
             used_fraction: Some(1.0),
             resets_at: Some(5_000),
             exhausted: harness == HarnessId::Codex,
+            ..QuotaState::default()
         };
         let worker = |step| {
             preview(&Inputs {

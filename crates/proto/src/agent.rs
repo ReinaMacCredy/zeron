@@ -1849,10 +1849,13 @@ pub enum AgentEvent {
         message: String,
     },
     /// `resets_at`: epoch ms when every exhausted window has reset; `None` when any gave no reset time.
+    /// `model`: the model family (`fable`) when only that model's own window is spent; `None` blocks the whole harness.
     #[serde(rename_all = "camelCase")]
     UsageLimit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resets_at: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     InputRequested {

@@ -13930,10 +13930,12 @@ async fn drive_run(
             // still in place and tested.
         }
 
-        if let AgentEvent::UsageLimit { resets_at } = &event {
+        if let AgentEvent::UsageLimit { resets_at, model } = &event {
             turn_limit = Some(resets_at.or(turn_limit.flatten()));
             if resume_state.default_instance {
-                inner.quota.note_limit(harness_id, *resets_at, now_ms());
+                inner
+                    .quota
+                    .note_limit(harness_id, model.as_deref(), *resets_at, now_ms());
             }
         }
         if let AgentEvent::Done {
@@ -13961,7 +13963,7 @@ async fn drive_run(
                 })
                 .is_some();
             if *status == DoneStatus::Completed && resume_state.default_instance {
-                inner.quota.clear(harness_id);
+                inner.quota.clear(harness_id, priced_model.as_deref());
             }
             if let Some(resets_at) = turn_limit.take()
                 && !interrupted

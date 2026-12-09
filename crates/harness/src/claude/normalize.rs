@@ -52,6 +52,7 @@ fn rate_window_label(kind: &str) -> &'static str {
     match kind {
         "five_hour" => "5-hour",
         "seven_day" | "seven_day_overage_included" => "weekly",
+        "seven_day_fable" => "weekly (Fable)",
         "seven_day_opus" => "weekly (Opus)",
         "seven_day_sonnet" => "weekly (Sonnet)",
         "overage" => "overage",
@@ -928,7 +929,16 @@ impl Normalizer {
                 reset.map(|secs| latest.max(Some(secs.saturating_mul(1000))))
             })
             .flatten();
-        AgentEvent::UsageLimit { resets_at }
+        // `seven_day_<model>` windows bind one model; any other rejected window binds them all.
+        let mut families = self.rejected_windows.keys().map(|kind| {
+            kind.strip_prefix("seven_day_")
+                .and_then(zeron_proto::routing::model_family)
+        });
+        let first = families.next().flatten();
+        let model = first
+            .filter(|family| families.all(|other| other == Some(*family)))
+            .map(str::to_owned);
+        AgentEvent::UsageLimit { resets_at, model }
     }
 
     /// The CLI's task id for a subagent spawn: what `stop_task` addresses.
@@ -2539,6 +2549,21 @@ mod tests {
 
     #[test]
     fn usage_limit_resets_when_every_rejected_window_has() {
+        let mut fable = Normalizer::new();
+        let scoped = fable.normalize(
+            crate::claude::wire::parse_frame(
+                r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"seven_day_fable","resetsAt":300}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(
+            scoped.contains(&AgentEvent::UsageLimit {
+                resets_at: Some(300_000),
+                model: Some("fable".into()),
+            }),
+            "{scoped:?}"
+        );
         let mut n = Normalizer::new();
         let mut frame = |status: &str, kind: &str, reset: &str| {
             let raw = format!(
@@ -2547,7 +2572,7 @@ mod tests {
             n.normalize(crate::claude::wire::parse_frame(&raw).unwrap(), false)
                 .into_iter()
                 .find_map(|event| match event {
-                    AgentEvent::UsageLimit { resets_at } => Some(resets_at),
+                    AgentEvent::UsageLimit { resets_at, .. } => Some(resets_at),
                     _ => None,
                 })
         };
@@ -2569,7 +2594,8 @@ mod tests {
             false,
         );
         assert!(result.contains(&AgentEvent::UsageLimit {
-            resets_at: Some(200_000)
+            resets_at: Some(200_000),
+            model: None,
         }));
     }
 
@@ -2590,7 +2616,10 @@ mod tests {
             .unwrap(),
             false,
         );
-        assert!(result.contains(&AgentEvent::UsageLimit { resets_at: None }));
+        assert!(result.contains(&AgentEvent::UsageLimit {
+            resets_at: None,
+            model: None,
+        }));
     }
 
     fn result_done(raw: &str) -> AgentEvent {

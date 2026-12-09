@@ -1451,6 +1451,7 @@ fn limit_events(prompt: &str) -> Vec<AgentEvent> {
                         .ok()
                         .and_then(|now| i64::try_from(now.as_millis()).ok())
                         .map(|now| now + secs * 1000),
+                    model: None,
                 },
             ]
         })

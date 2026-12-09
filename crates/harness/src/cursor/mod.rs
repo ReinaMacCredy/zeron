@@ -1206,7 +1206,10 @@ mod tests {
         assert!(matches!(
             &map_shim_frame(&frame, false)[..],
             [
-                AgentEvent::UsageLimit { resets_at: None },
+                AgentEvent::UsageLimit {
+                    resets_at: None,
+                    ..
+                },
                 AgentEvent::Done {
                     status: DoneStatus::Errored,
                     ..
