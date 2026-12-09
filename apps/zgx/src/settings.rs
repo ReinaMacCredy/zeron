@@ -327,16 +327,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let on = matches!(on, Value::Bool(true));
         async move {
             allowed?;
-            // Settings > Privacy's Send crash and error reports is the same switch.
-            let mut privacy = engine::get()
-                .call("GetPrivacySettings", json!({}))
-                .await
-                .map_err(|error| engine::outcome(&error).to_string())?;
-            privacy["errorReports"] = Json::Bool(on);
-            engine::get()
-                .call("SetPrivacySettings", privacy)
-                .await
-                .map_err(|error| engine::outcome(&error).to_string())?;
             crate::errors::set_enabled(on)?;
             let (enabled, env_disabled) = crate::errors::status();
             Ok(Value::record([

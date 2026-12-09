@@ -10254,7 +10254,7 @@ struct OpenExec {
 
 fn is_delegation_dispatch(d: &zeron_mcp::AuthenticatedToolDispatch) -> bool {
     d.server.eq_ignore_ascii_case("zeron")
-        && zeron_proto::delegation::is_delegation_tool_name(&d.tool)
+        && zeron_proto::delegation::is_withheld_cli_tool_name(&d.tool)
 }
 
 #[derive(Debug, Default)]

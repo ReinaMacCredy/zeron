@@ -125,6 +125,8 @@ local function set_error_reporting(on: boolean)
 		if type(v) == "table" then
 			error_reporting:set({ enabled = v.enabled == true, envDisabled = v.envDisabled == true })
 		end
+		-- The other switches send this page's copy of the engine's settings, error reports among them.
+		load("privacy", "GetPrivacySettings", privacy)
 	end, function(err: any)
 		error_reporting:set(before)
 		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }

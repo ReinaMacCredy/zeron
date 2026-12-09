@@ -1012,7 +1012,7 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 }
 
 fn is_private_zeron_tool(tool: &str) -> bool {
-    zeron_proto::delegation::is_delegation_tool_name(tool)
+    zeron_proto::delegation::is_withheld_cli_tool_name(tool)
         || zeron_proto::delegation::is_display_tool_name(tool)
 }
 
@@ -1056,7 +1056,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
                     matches!(
                         inv,
                         zeron_proto::delegation::ZeronCliInvocation::ToolCall { tool, .. }
-                            if zeron_proto::delegation::is_delegation_tool_name(tool.as_str())
+                            if zeron_proto::delegation::is_withheld_cli_tool_name(tool.as_str())
                     )
                 }) =>
             {
@@ -1064,7 +1064,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
                     .iter()
                     .find_map(|inv| match inv {
                         zeron_proto::delegation::ZeronCliInvocation::ToolCall { tool, .. }
-                            if zeron_proto::delegation::is_delegation_tool_name(tool.as_str()) =>
+                            if zeron_proto::delegation::is_withheld_cli_tool_name(tool.as_str()) =>
                         {
                             Some(tool.as_str())
                         }
@@ -2980,6 +2980,16 @@ mod tests {
             input,
             Some(serde_json::json!({ "action": "type", "url": "me:" }))
         );
+        for typed in [
+            r#"zeron tool call computer_zeron_browser '{"action":"type","label":"Password","text":"hunter2"}'"#,
+            r#"zeron tool call computer '{"code":"await app.typeText(\"hunter2\")"}'"#,
+            r#"zeron tool call terminal '{"action":"send","text":"hunter2"}'"#,
+        ] {
+            let call = ToolCall::Exec { command: typed.into() };
+            assert!(zeron_proto::delegation::is_delegating_command(&call), "{typed}");
+            let kept = serde_json::to_string(&sanitize_tool_call(&call)).unwrap();
+            assert!(!kept.contains("hunter2"), "{kept}");
+        }
         let other = sanitize_tool_call(&ToolCall::Mcp {
             server: "zeron".into(),
             tool: "list_threads".into(),

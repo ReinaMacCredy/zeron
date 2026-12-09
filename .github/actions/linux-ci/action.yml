@@ -67,7 +67,9 @@ runs:
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
         fi
 
+    # A release tag's gate compiles everything itself, not from upstream's shared cache.
     - uses: ./.github/actions/setup-sccache
+      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
       with:
         write-token: ${{ inputs.sccache-write-token }}
 

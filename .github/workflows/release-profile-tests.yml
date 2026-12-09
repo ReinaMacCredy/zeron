@@ -23,6 +23,8 @@ jobs:
       - uses: ./.github/actions/linux-ci
         with:
           rust-cache: release-profile-core
+          apt-cache: core
+          apt-packages: libasound2-dev pkg-config cmake
       - name: Harness, engine, sync, update, doc and preview tests (release)
         run: scripts/ci/test-core.sh --release
 

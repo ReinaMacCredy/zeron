@@ -1361,6 +1361,12 @@ pub fn is_delegation_tool_name(tool: &str) -> bool {
     )
 }
 
+/// A tool whose CLI call stays out of the transcript: a delegation tool, or computer use and
+/// the terminal, whose arguments are what gets typed, a password included.
+pub fn is_withheld_cli_tool_name(tool: &str) -> bool {
+    is_delegation_tool_name(tool) || tool == "computer" || tool.starts_with("computer_") || tool == "terminal"
+}
+
 pub fn is_display_tool_name(tool: &str) -> bool {
     matches!(tool, "show_visual" | "show_image" | "html_render")
 }
@@ -1382,10 +1388,10 @@ pub fn is_delegating_command(call: &crate::ToolCall) -> bool {
     };
     match parse_zeron_cli_command(command) {
         Some(ZeronCliCommand::Direct(ZeronCliInvocation::ToolCall { tool, .. })) => {
-            is_delegation_tool_name(tool.as_str())
+            is_withheld_cli_tool_name(tool.as_str())
         }
         Some(ZeronCliCommand::Embedded(invs)) => invs.iter().any(|inv| match inv {
-            ZeronCliInvocation::ToolCall { tool, .. } => is_delegation_tool_name(tool.as_str()),
+            ZeronCliInvocation::ToolCall { tool, .. } => is_withheld_cli_tool_name(tool.as_str()),
             _ => false,
         }),
         _ => false,
