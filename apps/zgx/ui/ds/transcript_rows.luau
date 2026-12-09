@@ -442,7 +442,7 @@ M.Secret = ui.component(function(props: SecretProps): Node
 			value:set("")
 			secret_set(request, { sent = if save then "saved" else "declined" })
 		end, function(e: any)
-			secret_set(request, { failure = if type(e) == "table" and e.message == "offline" then s("secret.offline") else s("secret.failed") })
+			secret_set(request, { failure = if tostring(if type(e) == "table" then e.message else e) == "offline" then s("secret.offline") else s("secret.failed") })
 		end)
 	end
 	return ui.presence(function(): string
@@ -663,7 +663,7 @@ M.ComputerApproval = ui.component(function(props: ComputerProps): Node
 				props.on_approved()
 			end
 		end, function(e: any)
-			local why = if type(e) == "table" then e.message else e
+			local why = if type(e) == "table" then e.message elseif e ~= nil then tostring(e) else nil
 			computer_set(request, { failure = s("computer.failed", { why = if type(why) == "string" then why else "failed" }) })
 		end)
 	end

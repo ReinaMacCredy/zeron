@@ -5302,7 +5302,8 @@
       "send": {
         "goes": "{branch} 及其未保存的更改将发送到 {device}。工作会以分支的形式返回。",
         "clones": "{device} 会在首次运行时克隆 {project}，之后保留它。工作会以分支的形式返回。",
-        "sending": "正在将 {branch} 发送到 {device}…"
+        "sending": "正在将 {branch} 发送到 {device}…",
+        "progress": "正在将 {branch} 发送到 {device}… {sent} / {total}"
       }
     },
     "composer": {

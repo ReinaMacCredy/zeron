@@ -5301,7 +5301,8 @@
       "send": {
         "goes": "{branch} and its unsaved changes go to {device}. The work comes back as a branch.",
         "clones": "{device} clones {project} on this first run, then keeps it. The work comes back as a branch.",
-        "sending": "Sending {branch} to {device}…"
+        "sending": "Sending {branch} to {device}…",
+        "progress": "Sending {branch} to {device}… {sent} of {total}"
       }
     },
     "composer": {

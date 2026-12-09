@@ -127,7 +127,7 @@ local function card(row: State<agents.Agent>): Node
 		on_switch = function(acc)
 			if acc.id then
 				agents.switch(id, acc.id):after(function() end, function(err: any)
-					local message = if type(err) == "table" then err.message else nil
+					local message = if type(err) == "table" then err.message elseif err ~= nil then tostring(err) else nil
 					toast.show {
 						title = ui.t("settings.providers.couldnt_switch"):get(),
 						body = if message == "offline" then nil else message,

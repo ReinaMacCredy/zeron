@@ -5904,6 +5904,7 @@ impl EngineRpc {
             | methods::ADOPT_BOT_FILES => self.deep(method, params).await,
             methods::BOT_FILES_AT => Box::pin(self.bot_files_at(params)).await,
             methods::SENT_WORK => self.sent_work(),
+            methods::WORK_PROGRESS => self.work_progress(params),
             methods::SET_ACCEPT_WORK => self.set_accept_work(params),
             methods::CREATE_THREAD => {
                 let p: CreateThreadParams = parse_params(params)?;

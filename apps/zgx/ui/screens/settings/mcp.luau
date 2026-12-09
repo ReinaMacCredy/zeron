@@ -50,6 +50,9 @@ local function message_of(err: any): string?
 	if type(err) == "table" and type(err.message) == "string" and err.message ~= "" then
 		return err.message
 	end
+	if type(err) == "userdata" then
+		return tostring(err)
+	end
 	return nil
 end
 

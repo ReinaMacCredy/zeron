@@ -44,7 +44,7 @@ local function put(key: string, catalog: Catalog)
 end
 
 local function reason(err: any): string
-	local said = string.lower(tostring(if type(err) == "table" then err.message else err))
+	local said = string.lower(tostring(if type(err) == "table" then err.message elseif err ~= nil then tostring(err) else nil))
 	if string.find(said, "unknown method", 1, true) then
 		return "outdated"
 	end

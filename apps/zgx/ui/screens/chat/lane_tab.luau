@@ -1025,7 +1025,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		req.restores = true
 		local function failed(err: any)
 			Shared.restore(parts.text, cargo)
-			local why = if type(err) == "table" and err.message then tostring(err.message) else nil
+			local why = if type(err) == "table" and err.message then tostring(err.message) elseif err ~= nil then tostring(err) else nil
 			say({
 				tone = "danger",
 				text = if is_unsent and why then why else locale.s("chat.lane_tab.didnt_send"),

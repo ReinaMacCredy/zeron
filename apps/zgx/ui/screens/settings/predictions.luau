@@ -15,7 +15,7 @@ local function engine(method: string, params: { [string]: any }?): any
 end
 
 local function says(err: any): string
-	local word = if type(err) == "table" then err.message else err
+	local word = if type(err) == "table" then err.message elseif err ~= nil then tostring(err) else nil
 	if word == "outdated" then
 		return ui.t("settings.engine.outdated"):get()
 	elseif word == "offline" then

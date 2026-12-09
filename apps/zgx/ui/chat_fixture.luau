@@ -2469,6 +2469,9 @@ sessions_stub.send_work = function(req: any): any
 			-- The host rejects with a userdata error, not a table.
 			local refusal = newproxy(true)
 			getmetatable(refusal).__index = { message = "Lab box has no Claude Code signed in." }
+			getmetatable(refusal).__tostring = function()
+				return "Lab box has no Claude Code signed in."
+			end
 			bad(refusal)
 		end }
 	elseif mode == "slow" then
@@ -2477,6 +2480,9 @@ sessions_stub.send_work = function(req: any): any
 		end }
 	end
 	return settled(landed)
+end
+sessions_stub.work_progress = function(_chat: string): any
+	return settled(if held_work then { sent = 1572864, total = 4194304 } else nil)
 end
 sessions_stub.fetch_work = function(key: string, release: boolean?): any
 	note(`fetch_work:{key}{if release then "|release" else ""}`)

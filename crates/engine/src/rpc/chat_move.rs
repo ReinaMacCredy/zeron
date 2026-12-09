@@ -62,6 +62,8 @@ pub(super) struct Bundle {
     pub(super) path: std::path::PathBuf,
     pub(super) read_to: u64,
     pub(super) read_at: tokio::time::Instant,
+    pub(super) chat: Option<String>,
+    pub(super) size: u64,
 }
 
 impl Bundle {
@@ -70,6 +72,8 @@ impl Bundle {
             path,
             read_to: 0,
             read_at: tokio::time::Instant::now(),
+            chat: None,
+            size: 0,
         }
     }
 }

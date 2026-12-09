@@ -105,7 +105,7 @@ function M.Switch(id: string, label: Message): Node
 					M.set(id, value, function(err: any)
 						require("@ds").toast.show {
 							title = ui.t("plugins.page.couldnt_switch", { name = label:get() }),
-							body = if type(err) == "table" and err.message then tostring(err.message) else nil,
+							body = if type(err) == "table" and err.message then tostring(err.message) elseif err ~= nil then tostring(err) else nil,
 							tone = "warning",
 						}
 					end)

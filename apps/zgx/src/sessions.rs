@@ -1127,6 +1127,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             Ok(Value::record([("branch", word("branch")), ("unchanged", Value::Bool(back["unchanged"] == true))]))
         }
     });
+    host.async_action("sessions.work_progress", move |args| {
+        let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        async move {
+            let progress = engine::get().call("WorkProgress", params).await?;
+            let count = |key: &str| progress[key].as_f64().map_or(Value::Nil, Value::Num);
+            Ok(if progress.is_null() { Value::Nil } else { Value::record([("sent", count("sent")), ("total", count("total"))]) })
+        }
+    });
     host.async_action("sessions.sent_work", move |_| async move {
         let reply = engine::get().call("SentWork", json!({})).await?;
         let sent = reply["sent"].as_array().into_iter().flatten().map(|s| {

@@ -119,6 +119,12 @@ struct FetchWorkParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct WorkProgressParams {
+    chat_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SetAcceptWorkParams {
     accept: bool,
 }
@@ -653,6 +659,15 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "released": released }))
     }
 
+    pub(super) fn work_progress(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: WorkProgressParams = parse_params(params)?;
+        let progress = bundles()
+            .values()
+            .find(|bundle| bundle.chat.as_deref() == Some(p.chat_id.as_str()))
+            .map(|bundle| serde_json::json!({ "sent": bundle.read_to, "total": bundle.size }));
+        RpcReply::value(&progress)
+    }
+
     pub(super) fn sent_work(&self) -> Result<RpcReply, RpcError> {
         let sent: Vec<serde_json::Value> = work::ledger(self.data_dir())
             .sent
@@ -722,6 +737,7 @@ impl EngineRpc {
         space_id: &str,
         land: Land,
         haves: &[String],
+        for_chat: Option<&str>,
     ) -> Result<(serde_json::Value, WorkPackage, String, Option<String>), RpcError> {
         let staging = tempfile::Builder::new()
             .prefix("zeron-work-")
@@ -739,7 +755,14 @@ impl EngineRpc {
         .await
         .map_err(failed)?;
         let checkout = self.repos.checkout_identity(cwd).await.ok().map(|c| c.id);
-        bundles().insert(work_id.clone(), Bundle::new(bundle));
+        bundles().insert(
+            work_id.clone(),
+            Bundle {
+                chat: for_chat.map(str::to_owned),
+                size: package.bundle_bytes,
+                ..Bundle::new(bundle)
+            },
+        );
         let receive = serde_json::to_value(ReceiveWorkParams {
             work_id: work_id.clone(),
             from_device_id: self.doc_host.device_id().to_string(),
@@ -767,6 +790,7 @@ impl EngineRpc {
         to_device_id: &str,
         cwd: &Path,
         harness: Option<HarnessId>,
+        for_chat: Option<&str>,
     ) -> Result<(String, Option<String>, Vec<String>), RpcError> {
         let source = work::describe(&self.repos, cwd).await.map_err(failed)?;
         let (haves, space_id, path, empty) =
@@ -777,7 +801,7 @@ impl EngineRpc {
             return Ok((space_id, path, haves));
         }
         let (_, package, ..) =
-            Box::pin(self.ship(cwd, to_device_id, &space_id, Land::None, &[])).await?;
+            Box::pin(self.ship(cwd, to_device_id, &space_id, Land::None, &[], for_chat)).await?;
         Ok((space_id, path, vec![package.tip]))
     }
 
@@ -798,7 +822,7 @@ impl EngineRpc {
                 .map(|space| (space, None))
                 .ok_or_else(|| failed("That device can no longer take this chat."));
         }
-        let (space_id, _, haves) = Box::pin(self.place_on(to_device_id, cwd, None)).await?;
+        let (space_id, _, haves) = Box::pin(self.place_on(to_device_id, cwd, None, None)).await?;
         Ok((space_id, (!haves.is_empty()).then_some(haves)))
     }
 
@@ -864,14 +888,22 @@ impl EngineRpc {
             }));
         }
         let (space_id, path, haves) =
-            Box::pin(self.place_on(&p.to_device_id, &cwd, p.harness)).await?;
+            Box::pin(self.place_on(&p.to_device_id, &cwd, p.harness, p.for_chat_id.as_deref()))
+                .await?;
         if p.land == Land::None {
             return RpcReply::value(&serde_json::json!({
                 "spaceId": space_id, "path": path, "device": device.name,
             }));
         }
-        let (mut value, package, work_id, checkout) =
-            Box::pin(self.ship(&cwd, &p.to_device_id, &space_id, p.land, &haves)).await?;
+        let (mut value, package, work_id, checkout) = Box::pin(self.ship(
+            &cwd,
+            &p.to_device_id,
+            &space_id,
+            p.land,
+            &haves,
+            p.for_chat_id.as_deref(),
+        ))
+        .await?;
         let landed: Landed = serde_json::from_value(value.clone()).map_err(failed)?;
         let key = match (p.land, &p.for_chat_id) {
             (Land::Keep, _) => Some(keep_key(&p.to_device_id, checkout.as_deref().unwrap_or(""))),

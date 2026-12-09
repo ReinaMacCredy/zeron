@@ -138,6 +138,7 @@ pub mod methods {
     /// this device sent and has not been given back; `key` is the chat it
     /// was sent for, `back` the branch the last FetchWork wrote.
     pub const SENT_WORK: &str = "SentWork";
+    pub const WORK_PROGRESS: &str = "WorkProgress";
     pub const SET_ACCEPT_WORK: &str = "SetAcceptWork";
     pub const DEVICE_PROFILE: &str = "DeviceProfile";
     pub const FORGET_PROJECT: &str = "ForgetProject";
@@ -659,6 +660,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::SET_PRIVACY_SETTINGS
             | methods::SET_ACCEPT_WORK
             | methods::SENT_WORK
+            | methods::WORK_PROGRESS
             | methods::FORGET_PROJECT
             | methods::QUIT_CHECK
             | methods::APP_QUITTING

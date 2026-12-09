@@ -77,7 +77,7 @@ local function send()
 		if agreed == said then
 			agreed = nil
 		end
-		local words = if type(err) == "table" then err.message else err
+		local words = if type(err) == "table" then err.message elseif err ~= nil then tostring(err) else nil
 		toast.show { title = ui.t("settings.general.sync_tabs.failed"):get(), body = if type(words) == "string" then words else nil, tone = "danger" }
 	end)
 end

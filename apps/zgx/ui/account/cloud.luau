@@ -151,7 +151,7 @@ function M.load_repos(done: (() -> ())?)
 			done()
 		end
 	end, function(e: any)
-		local word = if type(e) == "table" and type(e.message) == "string" then e.message else "failed"
+		local word = if type(e) == "table" and type(e.message) == "string" then e.message elseif e ~= nil then tostring(e) else "failed"
 		if word == "github_not_connected" then
 			patch { repos = {}, repos_loading = false, repos_failure = word }
 		else
@@ -353,7 +353,7 @@ function M.clear_failure(chat: string)
 end
 
 local function word_of(e: any): string
-	return if type(e) == "table" and type(e.message) == "string" then e.message else "failed"
+	return if type(e) == "table" and type(e.message) == "string" then e.message elseif e ~= nil then tostring(e) else "failed"
 end
 
 local function act(chat: string, ask: () -> any)

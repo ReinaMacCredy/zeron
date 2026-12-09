@@ -170,6 +170,13 @@ end
 -- The deck's tab open (its queue or plan), kept across a reload.
 local TRAY = ui.state("chat_tray", nil :: ("todos" | "queue")?)
 
+local function size_text(n: number): string
+	if n >= 1048576 then
+		return string.format("%.1f MB", n / 1048576)
+	end
+	return string.format("%d KB", math.max(1, math.ceil(n / 1024)))
+end
+
 local function Composer(): Node
 	local session_id = ui.computed(function(): string?
 		local now = route.current:get()
@@ -1047,7 +1054,7 @@ local function Composer(): Node
 	-- Why a send failed, in words: the host's word for a file, else the
 	-- generic line.
 	local function failure_notice(e: any)
-		local why = if type(e) == "table" then e.message else e
+		local why = if type(e) == "table" then e.message elseif e ~= nil then tostring(e) else nil
 		local keys: { [string]: string } = {
 			too_large = "chat.composer.too_large",
 			too_large_remote = "chat.composer.too_large_remote",
@@ -1135,7 +1142,20 @@ local function Composer(): Node
 			end
 			local chat_id = store.new_id()
 			own_notice:set(nil)
-			sending_work:set(ui.t("chat.where.send.sending", { branch = to.branch or to.project, device = to.name }):get())
+			local sending = { branch = to.branch or to.project, device = to.name }
+			sending_work:set(ui.t("chat.where.send.sending", sending):get())
+			-- (The other device reads the code in pieces: a slow link shows how far it got.)
+			ui.every(1000, function(): boolean?
+				if sending_work:peek() == nil then
+					return false
+				end
+				sessions.work_progress(chat_id):after(function(p: any)
+					if type(p) == "table" and type(p.total) == "number" and p.total > 0 and sending_work:peek() ~= nil then
+						sending_work:set(ui.t("chat.where.send.progress", { branch = sending.branch, device = sending.device, sent = size_text(p.sent or 0), total = size_text(p.total) }):get())
+					end
+				end, function() end)
+				return nil
+			end)
 			sessions.send_work({ device = to.device, cwd = first.cwd :: string, chat = chat_id, harness = harness }):after(function(got: any)
 				sending_work:set(nil)
 				if not new_chat() then
@@ -1150,7 +1170,7 @@ local function Composer(): Node
 				where.land(nil)
 			end, function(e: any)
 				sending_work:set(nil)
-				local why = if type(e) == "string" then e else e.message
+				local why = if type(e) == "table" then e.message else tostring(e)
 				if not new_chat() then
 					ds.toast.show { title = if type(why) == "string" and why ~= "" and why ~= "offline" then why else ui.t("chat.composer.didnt_start"):get(), tone = "danger" }
 				elseif why == "offline" then
@@ -1329,8 +1349,8 @@ local function Composer(): Node
 					store.created(chat_id)
 					store.send(req):after(function() end, function(_e: any) end)
 				end, function(e: any)
-					local why = if type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
-						then e.message
+					local why = if string.find(tostring(if type(e) == "table" then e.message else e), " ", 1, true)
+						then tostring(if type(e) == "table" then e.message else e)
 						else nil
 					store.create_failed(chat_id)
 					if route.current:peek().name == "session" and route.current:peek().session == chat_id then
@@ -1403,8 +1423,8 @@ local function Composer(): Node
 				if plan.chat then
 					sessions.fetch_work(plan.chat, true):after(function() end, function() end)
 				end
-				local why = if plan.cloud and type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
-					then e.message
+				local why = if plan.cloud and string.find(tostring(if type(e) == "table" then e.message else e), " ", 1, true)
+					then tostring(if type(e) == "table" then e.message else e)
 					else nil
 				failed(why)
 			end)
@@ -2083,7 +2103,7 @@ local function Composer(): Node
 				local id = session_id:peek()
 				if id then
 					store.stop(id):after(function() end, function(e: any)
-						own_notice:set { tone = "danger", text = ui.t("chat.composer.stop_failed", { why = tostring(if type(e) == "table" then e.message else e) }):get(), dismissable = true }
+						own_notice:set { tone = "danger", text = ui.t("chat.composer.stop_failed", { why = tostring(if type(e) == "table" then e.message elseif e ~= nil then tostring(e) else nil) }):get(), dismissable = true }
 					end)
 				end
 			end,

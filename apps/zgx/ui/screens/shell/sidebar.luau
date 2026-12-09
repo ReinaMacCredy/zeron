@@ -1358,7 +1358,7 @@ local function bring_back(id: string)
 		sessions.sent:set(next)
 		ds.toast.show { title = locale.s("shell.sidebar.work_back.done", { branch = back.branch, project = name }), tone = "success" }
 	end, function(err: any)
-		local why = if type(err) == "table" then err.message else err
+		local why = if type(err) == "table" then err.message elseif err ~= nil then tostring(err) else nil
 		if why == "offline" then
 			why = locale.s("chat.composer.engine_not_connected")
 		end

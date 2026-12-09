@@ -312,6 +312,7 @@ test("a device without the project clones it first; the send waits on the work, 
 	expect(app:state("calls")).to_contain("send_work:lab|/tmp/atlas|")
 	expect(app:state("calls")).never.to_contain("made:")
 	expect(app:has('~"Sending main to Lab box…"')).to_be(true)
+	expect(app:wait('~"Sending main to Lab box… 1.5 MB of 4.0 MB"', { timeout_ms = 3000 })).to_be(true)
 	expect(app:tree('role:button "Send message"')).to_contain("disabled")
 	expect(app:text('role:textbox "Message"')).to_contain("Run the tests there")
 	expect(app:has("#chat-home")).to_be(true)

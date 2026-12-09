@@ -74,7 +74,7 @@ function M.choose()
 		host.call("wallpaper.keep", { path = f.path }):after(function(kept: any)
 			show_kept(kept, f.path)
 		end, function(err: any)
-			local word = if type(err) == "table" then err.message else nil
+			local word = if type(err) == "table" then err.message elseif err ~= nil then tostring(err) else nil
 			M.problem:set(if word == "invalid" then "settings.appearance.wallpaper.unsupported" else "settings.appearance.wallpaper.couldnt_keep")
 		end)
 	end)
