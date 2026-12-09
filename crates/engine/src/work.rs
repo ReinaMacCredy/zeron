@@ -18,7 +18,7 @@ const CLONE_LIMIT: Duration = Duration::from_secs(15 * 60);
 const CATCH_UP_LIMIT: Duration = Duration::from_secs(2 * 60);
 const NEAR_ENOUGH: usize = 32;
 const KEPT_PREFIX: &str = "refs/zeron/kept/";
-const NEAR_REF: &str = "refs/zeron/near";
+const NEAR_REFS: &str = "refs/zeron/near-heads/";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -224,28 +224,37 @@ pub async fn known(repo: &Path, shas: &[String]) -> Vec<String> {
 
 // A copy this device already had can be far behind the sender's history: what its nearest remote has need not cross the relay.
 pub async fn haves_for(repo: &Path, source: &Source, catch_up: bool) -> Vec<String> {
-    let haves = known(repo, &source.ancestry).await;
+    let mut haves = known(repo, &source.ancestry).await;
     let recent = &source.ancestry[..source.ancestry.len().min(NEAR_ENOUGH)];
-    if !catch_up || haves.iter().any(|have| recent.contains(have)) {
+    let near = |haves: &[String]| haves.iter().any(|have| recent.contains(have));
+    if !catch_up || near(&haves) {
         return haves;
     }
-    for url in source.remotes.iter().filter(|url| !url.starts_with('-')) {
-        let args = [
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--",
-            url.as_str(),
-            &format!("+HEAD:{NEAR_REF}"),
-        ];
+    // One budget for all of them: an offer naming many slow remotes still answers before the sender stops waiting.
+    let deadline = tokio::time::Instant::now() + CATCH_UP_LIMIT;
+    // Every branch, not the remote's HEAD: the one that made it nearest may be another.
+    let heads = format!("+refs/heads/*:{NEAR_REFS}*");
+    for url in source.remotes.iter().filter(|url| fetchable(url)) {
+        let args = ["fetch", "--quiet", "--no-tags", "--", url.as_str(), &heads];
         if matches!(
-            tokio::time::timeout(CATCH_UP_LIMIT, git(repo, &args, &UNATTENDED)).await,
+            tokio::time::timeout_at(deadline, git(repo, &args, &UNATTENDED)).await,
             Ok(Ok(_))
         ) {
-            return known(repo, &source.ancestry).await;
+            haves = known(repo, &source.ancestry).await;
+            if near(&haves) {
+                break;
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
         }
     }
     haves
+}
+
+/// The sender names the remotes; the receiver fetches only network ones, never a path on this device.
+fn fetchable(url: &str) -> bool {
+    !url.starts_with('-') && reaches_another_device(url)
 }
 
 fn folder_name(name: &str) -> String {
@@ -293,10 +302,7 @@ pub async fn clone_project(
         .find(|dir| !dir.exists())
         .ok_or_else(|| failed("No free folder for this project on this device."))?;
     let target = dir.to_string_lossy().to_string();
-    for url in &source.remotes {
-        if url.starts_with('-') {
-            continue;
-        }
+    for url in source.remotes.iter().filter(|url| fetchable(url)) {
         let args = ["clone", "--quiet", "--", url.as_str(), target.as_str()];
         let cloned = matches!(
             tokio::time::timeout(CLONE_LIMIT, git(&root, &args, &UNATTENDED)).await,
@@ -1236,6 +1242,17 @@ mod tests {
         let head = run(&rig.here, &["rev-parse", "HEAD"]).await;
         assert!(!haves_for(&rig.there, &source, false).await.contains(&head));
         source.remotes = vec![format!("file://{}", rig.here.to_string_lossy())];
+        assert!(
+            !haves_for(&rig.there, &source, true).await.contains(&head),
+            "a path on this device named by the sender is not fetched"
+        );
+        let here = format!("file://{}", rig.here.to_string_lossy());
+        run(
+            &rig.there,
+            &["config", &format!("url.{here}.insteadOf"), "https://near.invalid/project.git"],
+        )
+        .await;
+        source.remotes = vec!["https://near.invalid/project.git".into()];
         let haves = haves_for(&rig.there, &source, true).await;
         assert_eq!(
             haves.first(),
