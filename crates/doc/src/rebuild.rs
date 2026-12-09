@@ -425,6 +425,7 @@ mod tests {
                     chats: Vec::new(),
                     privacy_suppressed: false,
                     execution_key: None,
+                    called_at_ms: None,
                 }],
                 created_at: 10,
                 device_id: "dev-1".into(),
@@ -659,6 +660,7 @@ mod tests {
                         chats: Vec::new(),
                         privacy_suppressed: false,
                         execution_key: None,
+                        called_at_ms: None,
                     },
                     MessagePart::Tool {
                         id: "t-secret-cmd".into(),
@@ -686,6 +688,7 @@ mod tests {
                         chats: Vec::new(),
                         privacy_suppressed: false,
                         execution_key: None,
+                        called_at_ms: None,
                     },
                     MessagePart::Tool {
                         id: "t-grant-ref".into(),
@@ -713,6 +716,7 @@ mod tests {
                         chats: Vec::new(),
                         privacy_suppressed: false,
                         execution_key: None,
+                        called_at_ms: None,
                     },
                 ],
                 created_at: 1_700_000_000_000,

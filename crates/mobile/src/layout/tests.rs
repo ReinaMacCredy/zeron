@@ -2419,6 +2419,7 @@ fn truncated_tool_diff_shows_truncation_notice() {
         chats: Vec::new(),
         privacy_suppressed: false,
         execution_key: None,
+        called_at_ms: None,
     };
     let mut w = worker(390.0);
     w.input = TranscriptInput {
