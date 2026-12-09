@@ -119,6 +119,17 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var quotes: [String] = [] { didSet { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } }
     var comments: SessionChrome.Comments? { didSet { if comments != oldValue { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } } }
     private var hasComments: Bool { comments?.items.isEmpty == false }
+    /// Options picked on the agent's pages (`PagePicks`): the chip opens the tray.
+    struct Picks: Equatable {
+        var title: String
+        var detail: String
+        var drafted: Int
+    }
+    var picks: Picks? { didSet { if picks != oldValue { syncThumbs(); refreshAction(animated: true); updateMode(animated: true) } } }
+    var picksMenu: (() -> UIMenu?)?
+    var composePicks: ((String) -> String)?
+    var onPicksSent: (() -> Void)?
+    private var hasPicks: Bool { (picks?.drafted ?? 0) > 0 }
 
     var text: String {
         get { textView.text }
@@ -142,6 +153,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private var swappingTiles = false
     private var quoteChip: UIButton?
     private var commentsChipView: UIButton?
+    private var picksChip: UIButton?
     private var collapseDelay: TimeInterval = 0
     private let toolbar = UIView()
     private let controlRow = UIStackView()
@@ -385,7 +397,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     /// The card is for composing: focused, holding photos, or pinned open
     /// (new-session canvas). An unfocused draft rests as the capsule.
     private var wantsCard: Bool {
-        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !stagingCells.isEmpty || !quotes.isEmpty || hasComments || shownCard != nil
+        controlsAlwaysVisible || textView.isFirstResponder || !images.isEmpty || !stagingCells.isEmpty || !quotes.isEmpty || hasComments || hasPicks || shownCard != nil
     }
 
     private func updateMode(animated: Bool) {
@@ -821,6 +833,9 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         commentsChipView?.removeFromSuperview()
         commentsChipView = comments.flatMap { $0.items.isEmpty ? nil : commentsChip($0) }
         if let commentsChipView { thumbs.insertArrangedSubview(commentsChipView, at: quoteChip == nil ? 0 : 1) }
+        picksChip?.removeFromSuperview()
+        picksChip = picks.map(makePicksChip)
+        if let picksChip { thumbs.insertArrangedSubview(picksChip, at: 0) }
 
         let ids = Set(images.map(\.id))
         for (id, cell) in thumbCells where !ids.contains(id) {
@@ -846,7 +861,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
 
         let tiles = !images.isEmpty || !stagingCells.isEmpty
-        let height: CGFloat = tiles ? 118 : quotes.isEmpty && !hasComments ? 0 : 46
+        let height: CGFloat = tiles ? 118 : quotes.isEmpty && !hasComments && picks == nil ? 0 : 46
         thumbs.layoutMargins = !tiles
             ? UIEdgeInsets(top: 12, left: 8, bottom: 0, right: 8)
             : UIEdgeInsets(top: 8, left: 8, bottom: 6, right: 8)
@@ -882,6 +897,38 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: resize)
         }
         if delay > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: spring) } else { spring() }
+    }
+
+    private func makePicksChip(_ picks: Picks) -> UIButton {
+        var c = UIButton.Configuration.filled()
+        c.title = picks.title
+        c.subtitle = picks.detail
+        c.titleLineBreakMode = .byTruncatingTail
+        c.image = UIImage(systemName: picks.drafted > 0 ? "checklist.checked" : "checklist", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11.5, weight: .semibold))
+        c.imagePadding = 6
+        c.baseForegroundColor = Palette.text
+        c.baseBackgroundColor = picks.drafted > 0 ? Palette.accent.withAlphaComponent(0.18) : Palette.controlFill
+        c.cornerStyle = .capsule
+        c.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 11, bottom: 4, trailing: 11)
+        c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var a = attrs
+            a.font = Fonts.ui(.sansMedium, 12.5)
+            return a
+        }
+        c.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+            var a = attrs
+            a.font = Fonts.ui(.sans, 11)
+            a.foregroundColor = Palette.secondary
+            return a
+        }
+        let chip = UIButton(configuration: c)
+        chip.accessibilityIdentifier = "composer-picks"
+        chip.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
+        chip.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
+            complete(self?.picksMenu?().map { [$0] } ?? [])
+        }])
+        chip.showsMenuAsPrimaryAction = true
+        return chip
     }
 
     private func makeQuoteChip() -> UIButton {
@@ -1034,7 +1081,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private var hasContent: Bool {
-        !textView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || !quotes.isEmpty || hasComments
+        !textView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty || !quotes.isEmpty || hasComments || hasPicks
     }
 
     private func refreshAction(animated: Bool) {
@@ -1128,7 +1175,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             return
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let body = withQuotes(text: mentions.encode(textView.text.trimmingCharacters(in: .whitespacesAndNewlines)), quotes: quotes)
+        let words = mentions.encode(textView.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let body = withQuotes(text: composePicks?(words) ?? words, quotes: quotes)
         let staged = images
         let result = onSend?(body, staged, mode) ?? .sent
         guard result != .kept else { return }
@@ -1138,6 +1186,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textView.text = ""
         images = []
         quotes = []
+        onPicksSent?()
         textChanged()
     }
 

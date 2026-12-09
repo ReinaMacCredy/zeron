@@ -18,6 +18,13 @@ final class HtmlSheetViewController: UIViewController {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func attach(picks: PagePicks?, card: String, onQuote: ((String) -> Void)?) {
+        picks?.attach(page, card: card)
+        if let onQuote {
+            page.onQuote = { [weak self] text in self?.dismiss(animated: true) { onQuote(text) } }
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background

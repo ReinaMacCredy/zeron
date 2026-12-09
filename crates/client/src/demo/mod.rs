@@ -1177,6 +1177,11 @@ impl DemoHost {
                 let removed = core.write(|doc| doc.truncate_from(entry_id))?;
                 serde_json::json!({ "prompt": prompt, "removed": removed })
             }
+            m::CLOSE_PICK_PAGE => {
+                let title = params["title"].as_str().unwrap_or_default().to_owned();
+                let closed = core.write(|doc| doc.close_html_pages(std::slice::from_ref(&title)))?;
+                serde_json::json!({ "closed": closed })
+            }
             m::READ_CLAUDE_CONFIG => {
                 serde_json::to_value(claude::snapshot(&lock(&self.claude_settings)))
                     .unwrap_or_default()

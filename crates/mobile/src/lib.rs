@@ -7,6 +7,7 @@ pub mod layout;
 pub mod caption;
 pub mod icon;
 pub mod orb;
+pub mod picks;
 pub mod terminal;
 pub mod wallpaper;
 pub mod visual;

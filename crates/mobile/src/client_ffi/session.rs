@@ -355,7 +355,7 @@ impl From<&zc::ComposerState> for ComposerState {
                 .map(|q| QueueItem {
                     id: q.id.clone(),
                     text: q.text.clone(),
-                    visible_text: q.visible_text.clone(),
+                    visible_text: crate::picks::queued_words(&q.visible_text),
                     attachments: q.attachments.clone(),
                     hold_for_turn_end: q.hold_for_turn_end,
                     issued_by: q.issued_by.clone(),
@@ -570,7 +570,7 @@ impl SessionHandle {
             .collect();
         let joined = texts.join("\n\n");
         Some(if entry.message.role == zc::MessageRole::User {
-            zc::attachments::parse_user_message(&joined).text
+            crate::picks::prompt_words(&zc::attachments::parse_user_message(&joined).text).to_owned()
         } else {
             joined
         })
@@ -582,6 +582,19 @@ impl SessionHandle {
 
     pub fn mark_seen(&self) {
         self.inner.mark_seen();
+    }
+
+    /// The agent pages in this chat and what was sent on each, queued messages included.
+    pub fn pick_pages(&self) -> Vec<crate::picks::PickPage> {
+        let snap = self.inner.snapshot();
+        let composer = self.inner.composer();
+        crate::picks::pick_pages(snap.entries.iter().map(|e| &*e.message), composer.queue.iter().map(|q| q.text.as_str()))
+    }
+
+    /// Closes an agent page for the agent, as its own html_render `close` would.
+    pub async fn close_pick_page(&self, title: String) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        on_runtime(async move { inner.close_pick_page(&title).await }).await
     }
 
     pub fn send(&self, request: SendRequest) -> CoreResult<SendOutcome> {

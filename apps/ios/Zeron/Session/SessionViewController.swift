@@ -8,6 +8,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private lazy var engine = TranscriptView(text: TextEngine.shared, listener: relay)
     private lazy var list = TranscriptListView(engine: engine)
     private let composer = ComposerBar()
+    private let picks = PagePicks()
     private let questions = QuestionPanel()
     private let queue = QueuePanel()
     private let notice = NoticeLine()
@@ -121,6 +122,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { throw CancellationError() }
             return try await self.source.htmlPage(deviceId: device, path: path)
         }
+        list.pagePicks = picks
+        picks.closePage = { [weak self] title in self?.source.closePickPage(title) }
+        picks.onChange = { [weak self] in self?.syncPicks() }
         list.textFetcher = { [weak self] ref in await self?.source.attachmentText(ref) }
         list.fileFetcher = { [weak self] path in
             guard let self else { throw CancellationError() }
@@ -209,6 +213,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.onStop = { [weak self] in self?.source.stop() }
         composer.onCommentRemove = { [weak self] id in self?.source.removeStagedComment(id) }
         composer.onCommentsClear = { [weak self] in self?.source.clearStagedComments() }
+        composer.picksMenu = { [weak self] in self?.picks.menu() }
+        // (A queued message being edited keeps what it carried; a command's words are its arguments.)
+        composer.composePicks = { [weak self] words in
+            guard let self, self.editingQueueId == nil, !words.hasPrefix("/") else { return words }
+            return self.picks.compose(words)
+        }
+        composer.onPicksSent = { [weak self] in self?.picks.sent() }
         composer.text = Drafts.load(chatId)
         composer.images = Drafts.images(chatId)
         composer.onDraftChange = { [weak self] in self?.saveDraft() }
@@ -1282,6 +1293,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         return banner
     }
 
+    private func syncPicks() {
+        composer.picks = picks.waiting.map { .init(title: $0.title, detail: $0.leftLabel, drafted: picks.drafted) }
+    }
+
     private func render(animated: Bool) {
         var c = source.chrome
         if let placeholder, !c.closed { c.placeholder = placeholder }
@@ -1299,6 +1314,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             titleView.menu = sessionMenu(title: c.title, subtitle: c.subtitle)
         }
         syncTitle()
+        picks.update(pages: c.pickPages)
         list.uploadProgress = c.uploadProgress
         renderEmptyNotice(c.emptyNotice)
         composer.running = c.running

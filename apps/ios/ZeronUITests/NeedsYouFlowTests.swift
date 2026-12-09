@@ -150,6 +150,90 @@ final class NeedsYouFlowTests: XCTestCase {
         snapshot(app, "html-sheet-save")
     }
 
+    /// Drags the transcript until `element` sits between the top bar and the composer.
+    private func reveal(_ app: XCUIApplication, _ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 20))
+        for _ in 0..<16 {
+            let f = element.frame
+            if f.minY > 140, f.maxY < 560 { return }
+            let by: CGFloat = f.minY <= 140 ? 0.18 : -0.18
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.45))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.45 + by)))
+        }
+    }
+
+    func testPicksOnAPageGoWithTheMessage() {
+        let app = launch("chat:chat-visuals")
+        XCTAssertTrue(app.textViews["composer-input"].waitForExistence(timeout: 20))
+        let option = app.webViews["html-render-page"].switches["B · Checklist"]
+        reveal(app, option)
+        option.tap()
+        let chip = app.buttons["composer-picks"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        snapshot(app, "picks-chosen")
+        chip.tap()
+        let group = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Placement'")).firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        snapshot(app, "picks-tray")
+        group.tap()
+        let placement = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'In Settings'")).firstMatch
+        XCTAssertTrue(placement.waitForExistence(timeout: 5))
+        placement.tap()
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        snapshot(app, "picks-all-chosen")
+        app.buttons["composer-send"].tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: chip)
+        waitForExpectations(timeout: 10)
+        sleep(2)
+        snapshot(app, "picks-sent")
+    }
+
+    func testSkippingAPageClosesIt() {
+        let app = launch("chat:chat-visuals")
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 20))
+        let option = app.webViews["html-render-page"].switches["A · Progress"]
+        reveal(app, option)
+        input.tap()
+        let chip = app.buttons["composer-picks"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.tap()
+        let skip = app.buttons["Skip this page"]
+        XCTAssertTrue(skip.waitForExistence(timeout: 5))
+        skip.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: chip)
+        waitForExpectations(timeout: 10)
+        reveal(app, option)
+        option.tap()
+        XCTAssertFalse(chip.waitForExistence(timeout: 2), "a closed page takes no picks")
+        snapshot(app, "picks-closed")
+        let page = app.webViews["html-render-page"]
+        for _ in 0..<10 where page.frame.minY < 160 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.4))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.55)))
+        }
+        snapshot(app, "picks-closed-header")
+    }
+
+    func testQuotingFromAPage() {
+        let app = launch("chat:chat-visuals")
+        XCTAssertTrue(app.textViews["composer-input"].waitForExistence(timeout: 20))
+        let text = app.webViews["html-render-page"].staticTexts["Pair a host to run agents from your phone."]
+        reveal(app, text)
+        text.press(forDuration: 1.2)
+        sleep(1)
+        snapshot(app, "quote-menu")
+        let shown = app.descendants(matching: .any).matching(identifier: "Quote in reply").firstMatch
+        XCTAssertTrue(shown.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Select Text"].exists, "the row's context menu stays shut over a page")
+        shown.tap()
+        let chip = app.buttons["composer-quotes"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.tap()
+        sleep(1)
+        snapshot(app, "quote-chip")
+    }
+
     func testAPageThatFailsToLoadOffersRetry() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-flaky-pages", "-route", "chat:chat-visuals"]
