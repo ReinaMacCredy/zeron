@@ -8,7 +8,7 @@ final class ReviewFlowTests: XCTestCase {
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-tabs"]
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -142,7 +142,7 @@ final class ReviewFlowTests: XCTestCase {
     func testCodeReviewSettingsPageFromTheMacPage() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "page:mac"]
-        app.launch()
+        app.launchFresh()
         let link = app.cells["host-review"]
         XCTAssertTrue(link.waitForExistence(timeout: 15))
         link.tap()

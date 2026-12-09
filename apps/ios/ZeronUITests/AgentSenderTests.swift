@@ -23,7 +23,7 @@ final class AgentSenderTests: XCTestCase {
     func testSenderCaptionOpensTheSendingChat() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-route", "chat:chat-side"]
-        app.launch()
+        app.launchFresh()
 
         let body = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH 'You: Keeping the power curve'")).firstMatch
@@ -44,7 +44,7 @@ final class AgentSenderTests: XCTestCase {
     func testSentMessageOpensTheRecipient() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-route", "chat:chat-side-easing"]
-        app.launch()
+        app.launchFresh()
 
         openWork(app)
         // The send_message call reads as one line naming the recipient: no

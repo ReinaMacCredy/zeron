@@ -8,7 +8,7 @@ final class NeedsYouFlowTests: XCTestCase {
     private func launch(_ route: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast"] + (route.map { ["-route", $0] } ?? [])
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -153,7 +153,7 @@ final class NeedsYouFlowTests: XCTestCase {
     func testAPageThatFailsToLoadOffersRetry() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-flaky-pages", "-route", "chat:chat-visuals"]
-        app.launch()
+        app.launchFresh()
         let loading = app.staticTexts["Loading page"].firstMatch
         let retry = app.buttons["html-render-retry"].firstMatch
         XCTAssertTrue(retry.waitForExistence(timeout: 30))
