@@ -4826,6 +4826,8 @@
       "close_idle": "关闭空闲标签页",
       "pin": "固定标签页",
       "unpin": "取消固定标签页",
+      "unpin_short": "取消固定",
+      "drag_to_unpin": "或向下拖动",
       "new_session": "新建会话",
       "takeover": {
         "count": "{n, plural, other {# 个托管的会话}}",

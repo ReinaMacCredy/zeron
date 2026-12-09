@@ -4826,6 +4826,8 @@
       "close_idle": "Close idle tabs",
       "pin": "Pin tab",
       "unpin": "Unpin tab",
+      "unpin_short": "Unpin",
+      "drag_to_unpin": "or drag down",
       "new_session": "New session",
       "takeover": {
         "count": "{n, plural, one {# managed thread} other {# managed threads}}",
