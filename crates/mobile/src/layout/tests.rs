@@ -2530,14 +2530,15 @@ fn truncated_tool_diff_shows_truncation_notice() {
         })],
         ..Default::default()
     };
+    w.builder.expanded.insert(rows::row_key("a#work"));
     let key = rows::row_key("a#g0");
     w.builder.expanded.insert(key);
     w.builder.detail_open.insert(rows::row_key("a#g0/t-trunc"), true);
     let frame = w.pass();
-    let d = frame.display(0).unwrap();
+    let text: String = (0..frame.row_count()).map(|i| frame.display(i).unwrap().text.clone()).collect::<Vec<_>>().join("\n");
     assert!(
-        d.text.contains("Diff truncated"),
+        text.contains("Diff truncated"),
         "expected mobile diff truncation notice in rendered text, got: {}",
-        d.text
+        text
     );
 }
