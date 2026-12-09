@@ -24,6 +24,7 @@ local TexView = require("@self/tex_view")
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
 local Lightbox = require("@self/lightbox")
+local EditMarks = require("@self/edit_marks")
 
 export type Status = "modified" | "added" | "untracked" | "renamed" | "deleted" | "conflict" | "ignored"
 export type Head = "line" | "stack" | "path"
@@ -549,6 +550,43 @@ local function component(props: Props): Node
 		return (doc_of :: State<Doc?>):peek()
 	end
 	local find_open = ui.use_state(false)
+	-- An edit's changes in this file (opened from its row): marked in the
+	-- gutter, stepped through from the head; `stop_at`, the one shown.
+	local function edit_marks(): EditMarks.Marks?
+		local d = doc()
+		return if d then EditMarks.of(d.path, d.absolute) else nil
+	end
+	local stop_at = ui.use_state(0)
+	local function step(by: number): () -> ()
+		return function()
+			local m = edit_marks()
+			local reveal = props.reveal_line
+			if not m or not reveal or #m.stops == 0 then
+				return
+			end
+			local n, at = #m.stops, stop_at:peek()
+			local i = if at == 0 then (if by > 0 then 1 else n) else ((at - 1 + by) % n) + 1
+			stop_at:set(i)
+			reveal:set({ line = m.stops[i].line, end_line = m.stops[i].end_line })
+		end
+	end
+	if props.reveal_line then
+		local reveal = props.reveal_line
+		ui.effect(function()
+			local at = reveal:get()
+			local line = if type(at) == "table" then at.line elseif type(at) == "number" then at else nil
+			local m = if line then edit_marks() else nil
+			if not m or not line then
+				return
+			end
+			for i, s in m.stops do
+				if line >= s.line and line <= (s.end_line or s.line) then
+					stop_at:set(i)
+					return
+				end
+			end
+		end)
+	end
 	local wrap = ui.use_state(if props.wrap_default then props.wrap_default() else false)
 	if props.wrap_default then
 		local default = props.wrap_default
@@ -1342,6 +1380,31 @@ local function component(props: Props): Node
 				mr = "$space.1",
 				Button { locale.t("common.save"), tone = "secondary", size = "sm", on_click = save, tooltip = tip("common.save", "cmd+s") },
 			}),
+			ui.show(function(): boolean
+				return editing() and props.reveal_line ~= nil and edit_marks() ~= nil
+			end, ui.row {
+				gap = "$zeron.space.hair",
+				items = "center",
+				mr = "$space.1",
+				ui.show(function(): boolean
+					return room() >= ROOM_ALL
+				end, function(): Node
+					return ui.text {
+						function(): string
+							local m = edit_marks()
+							return locale.s("ds.file_viewer.change_of", { n = math.max(stop_at:get(), 1), total = if m then #m.stops else 0 })
+						end,
+						literal = true,
+						shrink = 0,
+						mr = "$space.1",
+						tabular = true,
+						text_size = "$font.size.xs",
+						color = "$text.tertiary",
+					}
+				end),
+				action("ds.file_viewer.prev_change", "alt-arrow-up", step(-1)),
+				action("ds.file_viewer.next_change", "alt-arrow-down", step(1)),
+			}),
 			ui.show(editing, ui.row {
 				gap = "$zeron.space.hair",
 				mr = function(): any
@@ -1489,6 +1552,7 @@ local function component(props: Props): Node
 		return CodeEditor {
 			value = text,
 			saved = base,
+			marks = edit_marks,
 			dirty = dirty,
 			commands = editor_commands,
 			language = language,

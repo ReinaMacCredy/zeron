@@ -4,6 +4,7 @@ local Icon = require("@self/icon")
 local Syntax = require("@self/syntax")
 local Git = require("@self/git")
 local control = require("@self/control")
+local EditMarks = require("@self/edit_marks")
 
 local M = {}
 
@@ -48,7 +49,7 @@ local FOOTER_HEIGHT = 26
 local HIGHLIGHT_MAX_BYTES = 16384
 local HIGHLIGHT_MAX_LINES = 200
 local LINE = 21
-local NUM, SIGN = 34, 16
+local NUM, SIGN, BAR, SKIP = 38, 18, 2, 24
 
 local BLOBS = ui.state("tool_blobs", {} :: { [string]: Blob })
 local WHOLE_OUTPUTS = ui.state("tool_whole_outputs", {} :: { [string]: Blob })
@@ -1003,47 +1004,126 @@ local function code_of(body: string, runs: { Git.Run }?): Node
 	return ui.rich(base)
 end
 
-local function diff_line(l: Line, runs: { Git.Run }?): Node
-	local body = if type(l.text) == "string" then l.text else ""
-	if l.kind == "hunk" then
-		return ui.text {
-			body,
-			literal = true,
-			h = LINE,
-			px = "$space.3",
-			font = "$font.mono",
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-		}
+local function hunk_of(text: string): (number?, number?)
+	local start, count = string.match(text, "^@@ %-(%d+),?(%d*) %+%d+,?%d* @@")
+	if not start then
+		return nil, nil
 	end
+	return tonumber(start), if count == "" then 1 else tonumber(count)
+end
+
+-- The new file's line a removed line opens at: the next one the hunk keeps
+-- or adds, else the one after the last it shows.
+local function landing(lines: { Line }, i: number): number?
+	for j = i + 1, #lines do
+		local l = lines[j]
+		if l.kind == "hunk" then
+			break
+		end
+		if type(l.new) == "number" then
+			return l.new
+		end
+	end
+	for j = i - 1, 1, -1 do
+		local l = lines[j]
+		if l.kind == "hunk" then
+			break
+		end
+		if type(l.new) == "number" then
+			return l.new + 1
+		end
+	end
+	return nil
+end
+
+local function skipped_rule(n: number?): Node
+	return ui.row {
+		w_full = true,
+		h = SKIP,
+		items = "center",
+		gap = "$space.2",
+		pl = "$space.3",
+		selectable = false,
+		if n and n > 0
+			then ui.text {
+				function(): string
+					return locale.s("ds.tool_detail.unchanged_lines", { n = n })
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			}
+			else nil,
+		ui.div { grow = 1, h = 1, mr = "$space.3", bg = "$border" },
+	}
+end
+
+local function diff_line(l: Line, runs: { Git.Run }?, go: ((line: number) -> ())?, target: number?): Node
+	local body = if type(l.text) == "string" then l.text else ""
+	local changed = l.kind == "+" or l.kind == "-"
 	local wash = if l.kind == "+" then "$zeron.tone.success.wash" elseif l.kind == "-" then "$zeron.tone.danger.wash" else nil
 	local ink = if l.kind == "+" then "$zeron.diff.added" elseif l.kind == "-" then "$zeron.diff.removed" else "$text.tertiary"
-	local function num(n: number?): Node
-		return ui.text {
-			if n then tostring(n) else "",
+	local n = if l.kind == "-" then l.old else (l.new or l.old)
+	local shown = if n then tostring(n) else ""
+	local num_ink = if l.kind == "-" then "$zeron.diff.removed" else "$text.tertiary"
+	local num: Node = if go and target
+		then ui.button {
+			label = function(): string
+				return locale.s("ds.tool_detail.open_at_line", { n = target })
+			end,
+			w = NUM,
+			h = LINE,
+			p = 0,
+			shrink = 0,
+			justify = "end",
+			items = "center",
+			bg = "#00000000",
+			color = num_ink,
+			hover = { bg = "#00000000", color = "$text.primary" },
+			active = { bg = "#00000000", color = "$text.primary" },
+			focusable = false,
+			cursor = "pointer",
+			selectable = false,
+			on_click = function()
+				go(target)
+			end,
+			ui.text { shown, literal = true, font = "$font.mono", text_size = "$font.size.xs", tabular = true },
+		}
+		else ui.text {
+			shown,
 			w = NUM,
 			shrink = 0,
 			align = "right",
 			font = "$font.mono",
 			text_size = "$font.size.xs",
-			color = "$text.tertiary",
+			color = num_ink,
 			tabular = true,
 		}
-	end
 	return ui.row {
 		w_full = true,
 		h = LINE,
 		items = "center",
 		bg = wash,
-		num(l.old),
-		num(l.new),
-		ui.text { l.kind or " ", w = SIGN, shrink = 0, align = "center", font = "$font.mono", text_size = "$font.size.sm", color = ink },
+		relative = true,
+		if changed then ui.div { absolute = true, left = 0, top = 0, bottom = 0, w = BAR, bg = ink } else nil,
+		num,
+		ui.text {
+			if l.kind == "-" then "−" elseif l.kind == "+" then "+" else "",
+			literal = true,
+			w = SIGN,
+			shrink = 0,
+			align = "center",
+			font = "$font.mono",
+			text_size = "$font.size.sm",
+			color = ink,
+		},
 		code_of(body, runs),
 	}
 end
-
-local function diff_view(d: Diff, hide_header: boolean, path: string?): Node
+local function diff_view(d: Diff, hide_header: boolean, path: string?, go: ((line: number) -> ())?, max_h: number?): Node
 	local rows: { Node } = {}
+	local height = 0
 	if type(d.lines) == "table" then
 		local lines: { Line } = {}
 		for _, l in d.lines do
@@ -1052,14 +1132,47 @@ local function diff_view(d: Diff, hide_header: boolean, path: string?): Node
 			end
 		end
 		local hl = Git.highlight(lines, if type(d.path) == "string" and d.path ~= "" then d.path else path)
+		-- (A hunk's @@ line gives way: the first starts at once, a later one
+		-- after a rule saying how many unchanged lines lie between.)
+		local hunks, prev_start, prev_count = 0, nil :: number?, nil :: number?
 		for i, l in lines do
-			table.insert(rows, diff_line(l, if hl then hl[i] else nil))
+			if l.kind == "hunk" and type(l.text) == "string" and string.sub(l.text, 1, 2) == "@@" then
+				local start, count = hunk_of(l.text)
+				hunks += 1
+				if hunks > 1 then
+					local gap = if start and prev_start and prev_count then start - (prev_start + prev_count) else nil
+					table.insert(rows, skipped_rule(gap))
+					height += SKIP
+				end
+				prev_start, prev_count = start, count
+			elseif l.kind == "hunk" then
+				table.insert(rows, ui.text {
+					l.text :: string,
+					literal = true,
+					h = LINE,
+					px = "$space.3",
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+				})
+				height += LINE
+			else
+				local target = if l.kind == "-" then landing(lines, i) elseif type(l.new) == "number" then l.new else nil
+				table.insert(rows, diff_line(l, if hl then hl[i] else nil, go, target))
+				height += LINE
+			end
 		end
+	end
+	local cap = max_h or MAX_DIFF_HEIGHT
+	-- (Its lines as wide as the view at least, so a wash runs to the edge:
+	-- a scroll_x's content doesn't take a percentage of it.)
+	local across = ui.ref()
+	local function full(): number
+		return across.width or 0
 	end
 	local has_head = not hide_header and type(d.path) == "string" and d.path ~= ""
 	return ui.column {
 		w_full = true,
-		bg = "$zeron.diff_bg",
 		class = "tool-diff",
 		label = if type(d.path) == "string" and d.path ~= ""
 			then locale.t("ds.tool_detail.diff_of", { path = d.path })
@@ -1094,24 +1207,26 @@ local function diff_view(d: Diff, hide_header: boolean, path: string?): Node
 				divider(),
 			}
 			else nil,
-		if #rows > 16
+		if height + 16 > cap
 			then ui.scroll {
 				w_full = true,
-				h = ui.raw(MAX_DIFF_HEIGHT, "bounded scrollable diff well"),
+				h = ui.raw(cap, "bounded scrollable diff well"),
 				fade = { 14, 14 },
 				fade_overflow = true,
 				ui.scroll_x {
+					ref = across,
 					w_full = true,
 					fade_x = { 16, 32 },
 					fade_overflow = true,
-					ui.column { min_w = "100%", py = "$space.2", table.unpack(rows) },
+					ui.column { min_w = full, py = "$space.2", table.unpack(rows) },
 				},
 			}
 			else ui.scroll_x {
+				ref = across,
 				w_full = true,
 				fade_x = { 16, 32 },
 				fade_overflow = true,
-				ui.column { min_w = "100%", py = "$space.2", table.unpack(rows) },
+				ui.column { min_w = full, py = "$space.2", table.unpack(rows) },
 			},
 		more_line(d.more),
 	}
@@ -1173,7 +1288,116 @@ end
 M.CopyButton = CopyButton
 M.highlighted_node = highlighted_node
 
-M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolean? }): Node
+-- The diff a tool shows: the whole one once fetched, else the one it carries.
+local function shown_diff(t: Tool): Diff?
+	local dr = t.diff_ref
+	if dr then
+		local b = BLOBS:get()[dr]
+		if b and b.state == "ready" and type(b.value) == "table" and type(b.value.lines) == "table" then
+			return b.value
+		end
+	end
+	return if type(t.diff) == "table" and type(t.diff.lines) == "table" then t.diff else nil
+end
+
+local function diff_lines_of(d: Diff): { Line }
+	local out: { Line } = {}
+	for _, l in d.lines do
+		if type(l) == "table" then
+			table.insert(out, l)
+		end
+	end
+	return out
+end
+
+-- Where its first change lies in the new file: the lines it added there, or
+-- the line after what it removed (nil when its diff has none to go by).
+function M.first_change(t: Tool): (number?, number?)
+	local d = shown_diff(t)
+	if not d then
+		return nil, nil
+	end
+	local lines = diff_lines_of(d)
+	for i, l in lines do
+		if l.kind == "+" or l.kind == "-" then
+			local first, last = nil :: number?, nil :: number?
+			for j = i, #lines do
+				local r = lines[j]
+				if r.kind ~= "+" and r.kind ~= "-" then
+					break
+				end
+				if r.kind == "+" and type(r.new) == "number" then
+					first = first or r.new
+					last = r.new
+				end
+			end
+			if first then
+				return first, if last and last > first then last else nil
+			end
+			return landing(lines, i), nil
+		end
+	end
+	return nil, nil
+end
+
+-- Its changes for the file it opens (ds/edit_marks): each run of changed
+-- lines, the lines added, and where removals were.
+function M.marks(t: Tool): EditMarks.Marks?
+	local d = shown_diff(t)
+	if not d then
+		return nil
+	end
+	local lines = diff_lines_of(d)
+	local stops: { EditMarks.Stop } = {}
+	local added: { [string]: boolean } = {}
+	local removed: { [string]: boolean } = {}
+	local i = 1
+	while i <= #lines do
+		local l = lines[i]
+		if l.kind == "+" or l.kind == "-" then
+			local first, last, cut = nil :: number?, nil :: number?, false
+			local j = i
+			while j <= #lines and (lines[j].kind == "+" or lines[j].kind == "-") do
+				local r = lines[j]
+				if r.kind == "+" and type(r.new) == "number" then
+					added[tostring(r.new)] = true
+					first = first or r.new
+					last = r.new
+				elseif r.kind == "-" then
+					cut = true
+				end
+				j += 1
+			end
+			local at = first or landing(lines, i)
+			if cut and at then
+				removed[tostring(at)] = true
+			end
+			if at then
+				table.insert(stops, { line = at, end_line = if last and last > at then last else nil })
+			end
+			i = j
+		else
+			i += 1
+		end
+	end
+	return if #stops > 0 then { stops = stops, added = added, removed = removed } else nil
+end
+
+-- Its diff as unified text, for the clipboard.
+function M.diff_text(t: Tool): string
+	local d = shown_diff(t)
+	if not d then
+		return ""
+	end
+	local out: { string } = {}
+	for _, l in diff_lines_of(d) do
+		local text = if type(l.text) == "string" then l.text else ""
+		table.insert(out, if l.kind == "hunk" then text else (l.kind or " ") .. text)
+	end
+	return table.concat(out, "\n")
+end
+
+M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolean?, open_line: ((line: number) -> ())?, max_h: number? }): Node
 	local embedded = props.embedded == true
 	local function now(): Tool
 		return props.tool()
@@ -1339,7 +1563,7 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 			if type(v) ~= "table" then
 				return ui.div {}
 			end
-			local view = diff_view(v, embedded and same_path(v.path, now().target), now().path)
+			local view = diff_view(v, embedded and same_path(v.path, now().target), now().path, props.open_line, props.max_h)
 			if key == "diff" then
 				return ui.column {
 					w_full = true,

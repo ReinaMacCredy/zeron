@@ -916,7 +916,7 @@ type View = {
 	mentions: Mentions.Resolver?,
 	folds: ((ref: string) -> boolean)?,
 	folds_any: (() -> boolean)?,
-	open_file: ((path: string) -> ())?,
+	open_file: ((path: string, at: Activity.At?) -> ())?,
 	file_opens: ((path: string) -> boolean)?,
 	on_sign_in: (() -> ())?,
 	run_code: Markdown.RunCode?,
@@ -1811,8 +1811,9 @@ local function Transcript(props: Props): Node
 	end
 	local open_link, file_link = props.open_link, props.file_link
 	local tool_open = if open_link and file_link
-		then function(path: string)
-			open_link(file_target(path))
+		then function(path: string, at: { line: number, end_line: number? }?)
+			local place = if at and at.end_line then `#L{at.line}-L{at.end_line}` elseif at then `#L{at.line}` else ""
+			open_link(file_target(path) .. place)
 		end
 		else nil
 	local tool_opens = if open_link and file_link

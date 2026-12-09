@@ -15,6 +15,7 @@ local Inline = require("@self/inline_block")
 local locale = require("@self/locale")
 local EditorMenu = require("@self/editor_menu")
 local look = require("@self/look")
+local EditMarks = require("@self/edit_marks")
 
 export type Block = { key: string, line: number, [any]: any }
 export type BlockContext = { inset: () -> number, joined: boolean, reveal: { offset: State<number>, frame: () -> any }? }
@@ -44,6 +45,8 @@ export type Props = {
 	text_size: number?,
 	escape_hint: string?,
 	place: Place?,
+	-- An edit's changes to mark in the gutter (ds/edit_marks).
+	marks: (() -> EditMarks.Marks?)?,
 	[any]: any,
 }
 
@@ -94,6 +97,7 @@ local OWN = {
 	commands = true,
 	label = true,
 	place = true,
+	marks = true,
 	children = true,
 }
 
@@ -2453,9 +2457,17 @@ return ui.component(function(props: Props): Node
 					end)
 				end
 				local x = numbers_end(w)
+				local marks = if props.marks then props.marks() else nil
 				for k, r in win.rows do
 					if not r.spacer and not r.more then
 						number_at(c, r.line, x, (k - 1) * LINE + LINE / 2, "$text.tertiary")
+						-- (An edit's changes: a bar by the lines it added, a tick where it removed some.)
+						if marks and marks.added[tostring(r.line)] then
+							c:rect(1, (k - 1) * LINE + 2, 3, LINE - 4, "$zeron.diff.added")
+						end
+						if marks and marks.removed[tostring(r.line)] then
+							c:rect(1, (k - 1) * LINE - 1, 7, 2, "$zeron.diff.removed")
+						end
 					end
 				end
 			end,

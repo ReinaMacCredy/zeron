@@ -11,7 +11,8 @@
 -- moves), or a failure's word ("offline", "update", "unavailable"). Fetches are stubbed (`test_tool_fetches`, one line
 -- each; the output's first fetch fails while `test_tool_fail` is set). The
 -- work is made again, as a reload makes it, when `test_tool_generation`
--- moves; it is the reply's live tail while `test_tool_live` is set.
+-- moves; it is the reply's live tail while `test_tool_live` is set. A file
+-- opened from a row is `test_tool_opened` ("path@line-end").
 -- Here, beside app.luau, as a mounted script loads modules from its own
 -- directory down.
 
@@ -28,6 +29,7 @@ local stream = ui.state("test_tool_stream", "Compiling zeron\n")
 local whole = ui.state("test_tool_whole", "ok")
 local release = ui.state("test_tool_release", 0)
 local live = ui.state("test_tool_live", false)
+local opened = ui.state("test_tool_opened", "")
 
 local function settled(value: any, err: any?): any
 	return {
@@ -116,7 +118,7 @@ for i = 1, 5000 do
 end
 
 local TOOLS = {
-	{ id = "p1", kind = "edit", verb = "Edited", target = "app.rs", added = 1, removed = 1, stats = { { path = "src/app.rs", added = 1, removed = 1 } }, diff_ref = "c/p1.diff" },
+	{ id = "p1", kind = "edit", verb = "Edited", target = "app.rs", path = "src/app.rs", added = 1, removed = 1, stats = { { path = "src/app.rs", added = 1, removed = 1 } }, diff_ref = "c/p1.diff" },
 	{ id = "p2", kind = "exec", verb = "Ran", target = "cargo test", output = table.concat(THIRTY, "\n"), output_ref = "c/p2", output_bytes = 12345 },
 	{ id = "p3", kind = "read", verb = "Read", target = "notes.md", call = "docs/notes.md", output = "# Notes\nThe first line." },
 	{
@@ -172,6 +174,12 @@ return ui.column {
 				tools = tools,
 				live = function(): boolean
 					return live:get()
+				end,
+				open_file = function(path: string, at: Activity.At?)
+					opened:set(if at then `{path}@{at.line}{if at.end_line then `-{at.end_line}` else ""}` else path)
+				end,
+				file_opens = function(): boolean
+					return true
 				end,
 			},
 		}
