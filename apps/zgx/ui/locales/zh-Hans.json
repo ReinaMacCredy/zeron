@@ -904,6 +904,10 @@
         "risk": "风险：{risk}"
       }
     },
+    "agent_log": {
+      "working": "运行中",
+      "events": "{n, plural, other {# 个事件}}"
+    },
     "message_rail": {
       "attached_image": "已附加图片",
       "attached_file": "已附加文件",
@@ -5013,11 +5017,34 @@
       "commit": "提交、推送并创建 PR",
       "changes": "更改",
       "threads": "线程",
-      "threads_running": "线程 · {n} 个运行中",
       "opened_by": "打开者",
       "previous": "之前的代理",
       "side_chats": "侧边聊天",
-      "show_more": "再显示 {n} 个"
+      "show_more": "再显示 {n} 个",
+      "view": "视图",
+      "activity": "活动",
+      "no_threads": "还没有线程",
+      "running": "{n} 个运行中"
+    },
+    "activity": {
+      "asks": "提问",
+      "you_chose": "你选择了 {answer}",
+      "needs_approval": "需要批准",
+      "agent": "代理",
+      "thread": "线程",
+      "got_back": "从{title}返回",
+      "wrote": "写入了",
+      "edited": "编辑了",
+      "ran_tests": "运行了测试",
+      "passed": "通过",
+      "failed": "失败",
+      "sent": "派出了子代理",
+      "started": "开启了线程",
+      "child_asking": "正在等你",
+      "child_working": "工作中",
+      "child_failed": "失败了",
+      "child_stopped": "已停止",
+      "child_done": "已完成"
     },
     "goal": {
       "title": "目标",

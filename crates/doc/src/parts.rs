@@ -408,6 +408,8 @@ pub enum MessagePart {
         privacy_suppressed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         execution_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        called_at_ms: Option<i64>,
     },
     #[serde(rename_all = "camelCase")]
     Input {
@@ -520,10 +522,12 @@ impl MessagePart {
     }
 }
 
-/// The fold stays pure; the live pump stamps wait times with the wall clock after it.
-pub fn stamp_input_times(parts: &mut [MessagePart], now_ms: i64) {
+/// The fold stays pure; the live pump stamps call and wait times with the wall clock after it.
+pub fn stamp_part_times(parts: &mut [MessagePart], now_ms: i64) {
     for part in parts {
-        if let MessagePart::Input {
+        if let MessagePart::Tool { called_at_ms, .. } = part {
+            called_at_ms.get_or_insert(now_ms);
+        } else if let MessagePart::Input {
             resolved,
             asked_at_ms,
             answered_at_ms,
@@ -665,6 +669,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     chats: Vec::new(),
                     privacy_suppressed: is_zeron_cli,
                     execution_key: None,
+                    called_at_ms: None,
                 });
             }
         }
@@ -2215,6 +2220,7 @@ mod tests {
                 chats: Vec::new(),
                 privacy_suppressed: false,
                 execution_key: None,
+                called_at_ms: None,
             },
         ];
         let chunks = split_parts(&parts);

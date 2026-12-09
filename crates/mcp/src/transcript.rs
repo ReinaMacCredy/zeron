@@ -275,6 +275,7 @@ mod tests {
                         execution_key: None,
                         html_render: None,
                         delegate_route: None,
+                        called_at_ms: None,
                     },
                     MessagePart::Text {
                         id: "t2".into(),
