@@ -262,6 +262,7 @@
       "prev_change": "Previous change",
       "next_change": "Next change",
       "change_of": "Change {n} of {total}",
+      "hide_changes": "Hide changes",
       "find": "Find",
       "deleted_on_disk": "Deleted on disk",
       "changed_on_disk": "Changed on disk",

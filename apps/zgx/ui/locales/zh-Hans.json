@@ -262,6 +262,7 @@
       "prev_change": "上一处改动",
       "next_change": "下一处改动",
       "change_of": "第 {n} 处改动，共 {total} 处",
+      "hide_changes": "隐藏改动",
       "find": "查找",
       "deleted_on_disk": "已从磁盘删除",
       "changed_on_disk": "磁盘上的文件已更改",

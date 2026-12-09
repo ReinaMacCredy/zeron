@@ -245,3 +245,24 @@ test("a whole output that can't come says why, keeps the ten lines, and retries 
 	expect(app:has('.tool-output-text >> ~"case 1 ok"')).to_be(true)
 	expect(app:has(".tool-output-trouble")).to_be(false)
 end)
+
+-- An edit's marks (ds/edit_marks) find their lines again after a later edit
+-- moved them, and go once their words are gone from the file.
+test("an edit's marks follow their lines after a later edit, and go with their words", function()
+	local EditMarks = require("@ds/edit_marks")
+	local raw = { stops = { { line = 42, end_line = 43, added = { 42, 43 }, words = { "  a();", "  b();" }, cut = true } } }
+	local lines = {}
+	for i = 1, 60 do
+		table.insert(lines, `  n({i});`)
+	end
+	lines[45], lines[46] = "  a();", "  b();"
+	local m = EditMarks.anchored(raw, table.concat(lines, "\n"))
+	expect(m and m.stops[1].line).to_be(45)
+	expect(m and m.stops[1].end_line).to_be(46)
+	expect(m and m.added["46"]).to_be(true)
+	expect(m and m.removed["45"]).to_be(true)
+	local at = EditMarks.correct({ line = 42, end_line = 43 }, raw, table.concat(lines, "\n"))
+	expect(at.line).to_be(45)
+	expect(at.end_line).to_be(46)
+	expect(EditMarks.anchored(raw, "  n(1);\n")).to_be_nil()
+end)

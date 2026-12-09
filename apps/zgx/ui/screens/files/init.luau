@@ -4,6 +4,7 @@ local ds = require("@ds")
 local control = require("@ds/control")
 local token = require("@ds/token")
 local FilesPane = require("@ds/files_pane")
+local EditMarks = require("@ds/edit_marks")
 local Workspace = require("@app/screens/files/workspace")
 local comments = require("@app/screens/files/comments")
 local prefs = require("@app/screens/settings/prefs")
@@ -185,7 +186,8 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		if want and d and d.path == want.path and d.state == "ready" then
 			ui.batch(function()
 				Workspace.lines:set_key(v.id, nil)
-				reveal_line:set(want.at)
+				-- (An edit's line, moved with the file's lines since that edit.)
+				reveal_line:set(EditMarks.correct(want.at, EditMarks.of(d.path, d.absolute), d.text))
 			end)
 		end
 	end)

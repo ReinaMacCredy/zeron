@@ -553,11 +553,35 @@ local function component(props: Props): Node
 		return (doc_of :: State<Doc?>):peek()
 	end
 	local find_open = ui.use_state(false)
-	-- An edit's changes in this file (opened from its row): marked in the
-	-- gutter, stepped through from the head; `stop_at`, the one shown.
-	local function edit_marks(): EditMarks.Marks?
+	-- An edit's changes in this file (opened from its row), as its text reads
+	-- now: marked in the gutter, stepped through from the head; `stop_at`,
+	-- the one shown. They go once this view shows another file or closes.
+	local anchored = ui.computed(function(): EditMarks.Marks?
 		local d = doc()
-		return if d then EditMarks.of(d.path, d.absolute) else nil
+		return if d then EditMarks.anchored(EditMarks.of(d.path, d.absolute), d.text) else nil
+	end)
+	local function edit_marks(): EditMarks.Marks?
+		return anchored:get()
+	end
+	local marked: { path: string?, absolute: string? } = {}
+	ui.effect(function()
+		local d = doc()
+		local path = if d then d.path else nil
+		if marked.path ~= nil and marked.path ~= path then
+			EditMarks.clear(marked.path, marked.absolute)
+		end
+		marked = { path = path, absolute = if d then d.absolute else nil }
+	end)
+	ui.on_cleanup(function()
+		if marked.path ~= nil then
+			EditMarks.clear(marked.path, marked.absolute)
+		end
+	end)
+	local function hide_marks()
+		local d = doc_peek()
+		if d then
+			EditMarks.clear(d.path, d.absolute)
+		end
 	end
 	local stop_at = ui.use_state(0)
 	local function step(by: number): () -> ()
@@ -1409,6 +1433,7 @@ local function component(props: Props): Node
 				end),
 				action("ds.file_viewer.prev_change", "alt-arrow-up", step(-1)),
 				action("ds.file_viewer.next_change", "alt-arrow-down", step(1)),
+				action("ds.file_viewer.hide_changes", "close", hide_marks),
 			}),
 			ui.show(editing, ui.row {
 				gap = "$zeron.space.hair",

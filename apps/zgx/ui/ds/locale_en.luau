@@ -215,6 +215,7 @@ return {
 	["ds.file_viewer.prev_change"] = "Previous change",
 	["ds.file_viewer.next_change"] = "Next change",
 	["ds.file_viewer.change_of"] = "Change {n} of {total}",
+	["ds.file_viewer.hide_changes"] = "Hide changes",
 	["ds.file_viewer.find"] = "Find",
 	["ds.file_viewer.deleted_on_disk"] = "Deleted on disk",
 	["ds.file_viewer.changed_on_disk"] = "Changed on disk",

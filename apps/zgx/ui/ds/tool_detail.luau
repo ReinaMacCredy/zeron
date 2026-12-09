@@ -1341,26 +1341,31 @@ function M.first_change(t: Tool): (number?, number?)
 end
 
 -- Its changes for the file it opens (ds/edit_marks): each run of changed
--- lines, the lines added, and where removals were.
-function M.marks(t: Tool): EditMarks.Marks?
+-- lines, the lines it added there and their first words, and whether lines
+-- were removed just above.
+local WORDS = 5
+function M.marks(t: Tool): EditMarks.Raw?
 	local d = shown_diff(t)
 	if not d then
 		return nil
 	end
 	local lines = diff_lines_of(d)
 	local stops: { EditMarks.Stop } = {}
-	local added: { [string]: boolean } = {}
-	local removed: { [string]: boolean } = {}
 	local i = 1
 	while i <= #lines do
 		local l = lines[i]
 		if l.kind == "+" or l.kind == "-" then
 			local first, last, cut = nil :: number?, nil :: number?, false
+			local added: { number } = {}
+			local words: { string } = {}
 			local j = i
 			while j <= #lines and (lines[j].kind == "+" or lines[j].kind == "-") do
 				local r = lines[j]
 				if r.kind == "+" and type(r.new) == "number" then
-					added[tostring(r.new)] = true
+					table.insert(added, r.new)
+					if #words < WORDS then
+						table.insert(words, if type(r.text) == "string" then r.text else "")
+					end
 					first = first or r.new
 					last = r.new
 				elseif r.kind == "-" then
@@ -1369,18 +1374,27 @@ function M.marks(t: Tool): EditMarks.Marks?
 				j += 1
 			end
 			local at = first or landing(lines, i)
-			if cut and at then
-				removed[tostring(at)] = true
+			if at and not first then
+				for k = j, #lines do
+					local r = lines[k]
+					if r.kind == "hunk" then
+						break
+					end
+					if r.new == at and type(r.text) == "string" then
+						table.insert(words, r.text)
+						break
+					end
+				end
 			end
 			if at then
-				table.insert(stops, { line = at, end_line = if last and last > at then last else nil })
+				table.insert(stops, { line = at, end_line = if last and last > at then last else nil, added = added, words = words, cut = cut or nil })
 			end
 			i = j
 		else
 			i += 1
 		end
 	end
-	return if #stops > 0 then { stops = stops, added = added, removed = removed } else nil
+	return if #stops > 0 then { stops = stops } else nil
 end
 
 -- Its diff as unified text, for the clipboard.
