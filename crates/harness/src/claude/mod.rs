@@ -617,6 +617,10 @@ impl ClaudeHarness {
                     "PreCompact": [{
                         "hooks": [{ "type": "command", "command": command }],
                     }],
+                    "SessionStart": [{
+                        "matcher": "compact",
+                        "hooks": [{ "type": "command", "command": command }],
+                    }],
                 }),
             );
         }
@@ -3753,7 +3757,7 @@ mod tests {
                 .collect();
             let at = args.iter().position(|a| a == "--settings").unwrap();
             let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
-            for event in ["PostToolUse", "PreCompact"] {
+            for event in ["PostToolUse", "PreCompact", "SessionStart"] {
                 assert_eq!(
                     settings["hooks"][event][0]["hooks"][0]["command"], hook,
                     "{event} with mcp {:?}",

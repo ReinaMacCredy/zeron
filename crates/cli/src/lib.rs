@@ -80,7 +80,8 @@ enum Command {
     },
     /// Claude Code PostToolUse hook: prints the compaction reminder the
     /// engine has for this chat's running turn, if any. On PreCompact it
-    /// prints what the compaction must keep.
+    /// prints what the compaction must keep, and on SessionStart after a
+    /// compaction what Zeron kept from before it.
     #[command(hide = true)]
     Hook {
         #[arg(long)]

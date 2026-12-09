@@ -5825,6 +5825,10 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.pre_compact_note(&p.chat_id) }))
             }
+            methods::COMPACTED_NOTE => {
+                let p: ChatParams = parse_params(params)?;
+                RpcReply::value(&serde_json::json!({ "text": self.sessions.compacted_note(&p.chat_id) }))
+            }
             methods::REQUEST_COMPACT => {
                 let p: RequestCompactParams = parse_params(params)?;
                 let queued = self

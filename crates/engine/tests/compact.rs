@@ -1067,6 +1067,13 @@ async fn a_claude_compaction_is_told_the_last_message() {
         note.starts_with("Keep in the summary:\n- The person's last message, word for word: hello"),
         "{note}"
     );
+    let after = core.sessions.compacted_note(CHAT).expect("a chat with a message");
+    assert!(
+        after.starts_with("This chat's context was just compacted")
+            && after.contains("word for word up to each cut:\n  - hello")
+            && after.len() < 10_000,
+        "{after}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

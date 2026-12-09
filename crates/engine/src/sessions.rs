@@ -1193,6 +1193,8 @@ struct Inner {
     agent_compacted: Mutex<std::collections::HashSet<String>>,
     compact_owed: Mutex<HashMap<String, String>>,
     compacted_owed: Mutex<HashMap<String, String>>,
+    /// Claude chats whose compaction already got its note through the SessionStart hook.
+    compacted_told: Mutex<HashSet<String>>,
     work_tree_owed: Mutex<HashMap<String, String>>,
     restart_owed: Mutex<HashMap<String, String>>,
     /// Holds `reach_ask_stop`'s read and write of a chat doc's ask record as one step.
@@ -1763,6 +1765,7 @@ impl SessionsEngine {
                 agent_compacted: Mutex::new(std::collections::HashSet::new()),
                 compact_owed: Mutex::new(HashMap::new()),
                 compacted_owed: Mutex::new(HashMap::new()),
+                compacted_told: Mutex::new(HashSet::new()),
                 work_tree_owed: Mutex::new(HashMap::new()),
                 restart_owed: Mutex::new(HashMap::new()),
                 ask_stops: Mutex::new(()),
@@ -4350,6 +4353,20 @@ impl SessionsEngine {
         (!lines.is_empty()).then(|| format!("Keep in the summary:\n{}", lines.join("\n")))
     }
 
+    /// What Zeron kept from before a Claude Code compaction, handed to the agent by a
+    /// SessionStart hook as soon as the compaction ends, in the middle of a turn too.
+    pub fn compacted_note(&self, chat_id: &str) -> Option<String> {
+        let queued = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| h.compaction.clone());
+        let focus = queued.and_then(|queued| lock(&queued).as_ref()?.note.focus.clone());
+        let note = self
+            .inner
+            .compacted_ledger(chat_id, focus.as_deref(), CLAUDE_LEDGER_CHARS)?;
+        lock(&self.inner.compacted_told).insert(chat_id.to_string());
+        Some(note)
+    }
+
     pub fn request_compact(
         &self,
         chat_id: &str,
@@ -4832,6 +4849,8 @@ impl SessionsEngine {
         note: &CompactionNote,
     ) -> Result<CompactOutcome, EngineError> {
         if let Some((pre_tokens, post_tokens)) = drain.compacted {
+            self.inner
+                .owe_compacted_note(handle.chat_id(), harness.id(), note.focus.as_deref());
             let written = record_compaction(
                 handle.doc(),
                 &self.inner.device_id,
@@ -4840,8 +4859,6 @@ impl SessionsEngine {
                 post_tokens,
             )?;
             attach_compaction_summary(&self.inner, harness, handle.chat_id(), written);
-            self.inner
-                .owe_compacted_note(handle.chat_id(), harness.id(), note.focus.as_deref());
         }
         self.compaction_outcome(handle.chat_id(), drain)
     }
@@ -6644,17 +6661,69 @@ impl Inner {
         lines
     }
 
-    /// Claude Code gets these facts before it compacts, through the PreCompact hook.
+    fn work_dir(&self, chat_id: &str) -> Option<String> {
+        let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
+        match chat.work_tree {
+            Some(tree) => Some(tree.path),
+            None => chat.cwd,
+        }
+    }
+
+    /// Runs before the compaction's own record is written, so the doc's records are the earlier ones.
     fn owe_compacted_note(&self, chat_id: &str, harness_id: HarnessId, focus: Option<&str>) {
-        if harness_id == HarnessId::ClaudeCode {
+        if harness_id == HarnessId::ClaudeCode && lock(&self.compacted_told).remove(chat_id) {
             return;
         }
+        if let Some(note) = self.compacted_ledger(chat_id, focus, LEDGER_CHARS) {
+            lock(&self.compacted_owed).insert(chat_id.to_string(), note);
+        }
+    }
+
+    /// Built from the chat's doc and its folder each time, never from an earlier summary.
+    fn compacted_ledger(&self, chat_id: &str, focus: Option<&str>, max: usize) -> Option<String> {
+        let entries = self
+            .doc_host()
+            .and_then(|host| host.open(chat_id).ok())
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .unwrap_or_default();
         let mut lines = Vec::new();
         if let Some(focus) = focus {
-            lines.push(format!("- The compaction was asked to keep: {focus}"));
+            lines.push(format!(
+                "- The compaction was asked to keep: {}",
+                clip_chars(focus, 2_000)
+            ));
+        }
+        let earlier: Vec<String> = entries
+            .iter()
+            .flat_map(|entry| &entry.parts)
+            .filter_map(|part| match part {
+                MessagePart::Compaction { record, .. } => record.focus.as_deref(),
+                _ => None,
+            })
+            .map(|focus| {
+                format!(
+                    "  - {}",
+                    clip_chars(&zeron_proto::view::single_line(focus), 300)
+                )
+            })
+            .collect();
+        if !earlier.is_empty() {
+            lines.push(format!(
+                "- Earlier compactions of this chat were asked to keep, oldest first:\n{}",
+                earlier[earlier.len().saturating_sub(5)..].join("\n")
+            ));
         }
         lines.extend(self.kept_state(chat_id));
-        let messages = self.person_messages(chat_id);
+        let dir = self.work_dir(chat_id);
+        if let Some(dir) = &dir {
+            let files = uncommitted_files(dir);
+            if !files.is_empty() {
+                lines.push(format!("- Not committed: {}", listed(&files, files.len())));
+            }
+        }
+        lines.extend(work_trail(&entries, dir.as_deref()));
+        let used: usize = lines.iter().map(|line| line.len() + 1).sum();
+        let messages = person_messages(&entries, max.saturating_sub(used + 400).min(12_000));
         if !messages.is_empty() {
             lines.push(format!(
                 "- The person's messages in this chat, oldest first, word for word up to each cut:\n{}",
@@ -6662,7 +6731,7 @@ impl Inner {
             ));
         }
         if lines.is_empty() {
-            return;
+            return None;
         }
         let config = self
             .workspace()
@@ -6672,49 +6741,10 @@ impl Inner {
                 "- Earlier turns in full: read_thread with threadId {chat_id}"
             ));
         }
-        lock(&self.compacted_owed).insert(
-            chat_id.to_string(),
-            format!(
-                "This chat's context was just compacted, and its summary may have lost details. What Zeron kept from before it:\n{}",
-                lines.join("\n")
-            ),
-        );
-    }
-
-    fn person_messages(&self, chat_id: &str) -> Vec<String> {
-        let Some(entries) = self
-            .doc_host()
-            .and_then(|host| host.open(chat_id).ok())
-            .and_then(|handle| handle.doc().read_entries().ok())
-        else {
-            return Vec::new();
-        };
-        let texts: Vec<String> = entries
-            .iter()
-            .filter(|entry| entry.role == MessageRole::User && entry.from_chat_id.is_none())
-            .map(entry_text)
-            .filter(|text| !text.is_empty())
-            .collect();
-        let mut kept = Vec::new();
-        let mut used = 0;
-        for (index, text) in texts.iter().enumerate().rev() {
-            let max = if index + 1 == texts.len() { 4_000 } else { 500 };
-            let line = format!(
-                "  - {}",
-                clip_chars(&zeron_proto::view::single_line(text), max)
-            );
-            if used + line.len() > 12_000 {
-                break;
-            }
-            used += line.len();
-            kept.push(line);
-        }
-        let left_out = texts.len() - kept.len();
-        kept.reverse();
-        if left_out > 0 {
-            kept.insert(0, format!("  - ({left_out} earlier messages left out)"));
-        }
-        kept
+        Some(format!(
+            "This chat's context was just compacted, and its summary may have lost details. What Zeron kept from before it:\n{}",
+            lines.join("\n")
+        ))
     }
 
     fn last_user_text(&self, chat_id: &str) -> Option<String> {
@@ -9314,6 +9344,133 @@ fn session_cwd_matches(session_cwd: &str, cwd: &str) -> bool {
 const HISTORY_REPLAY_CHARS: usize = 80_000;
 const HISTORY_MESSAGE_CHARS: usize = 8_000;
 const HISTORY_TOOL_OUTPUT_CHARS: usize = 600;
+
+/// The CLI shows the agent only the first 2K of a hook's output over 10,000 characters.
+const CLAUDE_LEDGER_CHARS: usize = 9_000;
+const LEDGER_CHARS: usize = 18_000;
+const LEDGER_FILES: usize = 20;
+
+fn person_messages(entries: &[SessionMessageEntry], budget: usize) -> Vec<String> {
+    let texts: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.role == MessageRole::User && entry.from_chat_id.is_none())
+        .map(entry_text)
+        .filter(|text| !text.is_empty())
+        .collect();
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for (index, text) in texts.iter().enumerate().rev() {
+        let max = if index + 1 == texts.len() { 4_000 } else { 500 };
+        let line = format!(
+            "  - {}",
+            clip_chars(&zeron_proto::view::single_line(text), max)
+        );
+        if used + line.len() > budget {
+            break;
+        }
+        used += line.len();
+        kept.push(line);
+    }
+    let left_out = texts.len() - kept.len();
+    kept.reverse();
+    if left_out > 0 {
+        kept.insert(0, format!("  - ({left_out} earlier messages left out)"));
+    }
+    kept
+}
+
+/// The newest `LEDGER_FILES` of `items`, which holds the last of `total`.
+fn listed(items: &[String], total: usize) -> String {
+    let shown = &items[items.len().saturating_sub(LEDGER_FILES)..];
+    match total - shown.len() {
+        0 => shown.join(", "),
+        more => format!("{} (and {more} more)", shown.join(", ")),
+    }
+}
+
+fn uncommitted_files(dir: &str) -> Vec<String> {
+    let mut git = std::process::Command::new("git");
+    // No index write, or diff-sync's watch would loop on this probe.
+    git.args(["--no-optional-locks", "status", "--porcelain"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x08000000);
+    }
+    let Ok(out) = git.output() else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| line.get(3..))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The files the agent edited and read and the last commands it ran, from the doc's tool calls.
+fn work_trail(entries: &[SessionMessageEntry], dir: Option<&str>) -> Vec<String> {
+    let short = |path: &str| {
+        dir.and_then(|dir| path.strip_prefix(dir))
+            .map(|rest| rest.trim_start_matches(['/', '\\']))
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(path)
+            .to_string()
+    };
+    let latest = |list: &mut Vec<String>, path: String| {
+        list.retain(|seen| *seen != path);
+        list.push(path);
+    };
+    let (mut edited, mut read, mut commands) = (Vec::new(), Vec::new(), Vec::new());
+    for part in entries.iter().flat_map(|entry| &entry.parts) {
+        let MessagePart::Tool {
+            call, exit_code, ..
+        } = part
+        else {
+            continue;
+        };
+        match call {
+            ToolCall::WriteFile { path, .. }
+            | ToolCall::EditFile { path, .. }
+            | ToolCall::ApplyPatch { path: Some(path) } => latest(&mut edited, short(path)),
+            ToolCall::ReadFile { path } => latest(&mut read, short(path)),
+            ToolCall::Exec { command } => commands.push((command, exit_code)),
+            _ => {}
+        }
+    }
+    read.retain(|path| !edited.contains(path));
+    let mut lines = Vec::new();
+    if !edited.is_empty() {
+        lines.push(format!(
+            "- Files edited in this chat, most recent last: {}",
+            listed(&edited, edited.len())
+        ));
+    }
+    if !read.is_empty() {
+        lines.push(format!(
+            "- Files read and not edited, most recent last: {}",
+            listed(&read, read.len())
+        ));
+    }
+    if !commands.is_empty() {
+        let last: Vec<String> = commands[commands.len().saturating_sub(3)..]
+            .iter()
+            .map(|(command, exit_code)| {
+                let command = clip_chars(&zeron_proto::view::single_line(command), 200);
+                match exit_code {
+                    Some(code) => format!("  - {command} (exit {code})"),
+                    None => format!("  - {command}"),
+                }
+            })
+            .collect();
+        lines.push(format!(
+            "- Last commands run, oldest first:\n{}",
+            last.join("\n")
+        ));
+    }
+    lines
+}
 
 fn clip_chars(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
