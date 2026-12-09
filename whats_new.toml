@@ -2,6 +2,35 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.28"
+date = "Dec 9"
+hero = "whats-new-0-3-28.jpg"
+
+[[entry.features]]
+id = "font-smoothing"
+title = "Turn font smoothing on or off"
+description = "Settings > Appearance > Fonts has a Font smoothing switch. On, the default, Zeron draws text with fuller, smoother strokes, as macOS draws its own, now on Windows too. Off draws thinner outlines."
+details = "The window redraws as you flip it. On a Mac whose system font smoothing is on, on is the look Zeron already had."
+visual = "font-smoothing"
+
+[[entry.features]]
+id = "upstream-0-3-28"
+title = "From upstream Zeron 0.3.28: smoother scrolling on fast displays and fewer interface crashes"
+description = "Scrolling on high refresh rate displays is smoother. The desktop interface has fewer crashes and no longer keeps reflowing at some widths. Plugins whose files were cleaned up while Zeron ran load again, and a template that cannot be laid down falls back to Zeron's own interface. Device connections through Zeron's relay are steadier. The privacy policy now describes the chat relay."
+
+[[entry.improvements]]
+text = "Sending a chat's code to another device builds on the copy of the repository closest to your branch, catches a stale copy there up first, and keeps going on a slow link. The composer shows how much has been sent, such as 1.5 MB of 4.0 MB."
+
+[[entry.improvements]]
+text = "When something fails, Zeron shows the real reason instead of a generic error: starting a Cloud chat, sending code to a device, providers, MCP servers, plugins, templates and other settings pages."
+
+[[entry.improvements]]
+text = "Pasting more than 64 KiB of text keeps all of it, where it used to arrive as an empty file."
+
+[[entry.improvements]]
+text = "After a chat compacts, every agent gets the same note of what Zeron kept: the focus you asked for, uncommitted and edited files, its last commands and your messages. Claude Code gets it at the compaction itself."
+
+[[entry]]
 version = "0.3.27"
 date = "Dec 9"
 hero = "whats-new-0-3-27.jpg"

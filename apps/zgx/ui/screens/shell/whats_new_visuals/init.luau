@@ -56,6 +56,7 @@ local VISUALS: { [string]: Visual } = {
 	["phone-shell"] = require("@app/screens/shell/whats_new_visuals/phone_shell"),
 	["agent-activity"] = require("@app/screens/shell/whats_new_visuals/agent_activity"),
 	["pinned-keys"] = require("@app/screens/shell/whats_new_visuals/pinned_keys"),
+	["font-smoothing"] = require("@app/screens/shell/whats_new_visuals/font_smoothing"),
 }
 
 function M.has(id: string?): boolean

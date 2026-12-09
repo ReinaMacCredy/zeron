@@ -55,7 +55,7 @@ Added themes are listed under **Imported** and **Linked**. Each one has **Reveal
 
 ## Fonts and layout
 
-Set the family and size for **Interface font**, **Terminal font**, and **Code & diff font**. Geist is the interface default, Geist Mono the default for terminal and code. **Conversation width** sets the maximum width for messages and the composer.
+Set the family and size for **Interface font**, **Terminal font**, and **Code & diff font**. Geist is the interface default, Geist Mono the default for terminal and code. **Font smoothing**, on by default, draws text with fuller strokes, as macOS draws its own, on Windows too; off draws thinner outlines. **Conversation width** sets the maximum width for messages and the composer.
 
 ### Math
 
