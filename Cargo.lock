@@ -8648,7 +8648,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-computer-host"
-version = "0.3.27"
+version = "0.3.28"
 dependencies = [
  "async-trait",
  "chrono",
@@ -8682,7 +8682,7 @@ dependencies = [
 
 [[package]]
 name = "zeron-docs"
-version = "0.3.27"
+version = "0.3.28"
 dependencies = [
  "serde",
  "toml 0.8.23",
