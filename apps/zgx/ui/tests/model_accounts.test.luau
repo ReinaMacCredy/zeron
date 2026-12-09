@@ -74,13 +74,15 @@ test("the plan shows on the footer from 80% of a window, its card listing each",
 	expect(app:error()).to_be_nil()
 end)
 
-test("the fullest window is the figure shown, whichever and however many", function()
+test("the fullest window is the figure shown, whichever and however many; another model's weekly limit is not this one's", function()
 	local list = accounts()
-	list[1].windows = { window("5h", 0.2), window("Opus", 0.8), window("Week", 0.3) }
+	list[1].windows = { window("5h", 0.2), window("Opus", 0.8), window("Fable", 0.93), window("Week", 0.3) }
 	local app = with_accounts(here(list))
+	expect(app:text("#composer-plan-word")).to_be("Opus 80%")
 	app:click('role:button "Model"')
 	app:frames(30)
 	expect(app:tree("#model-picker-account")).to_contain("80%")
+	expect(app:tree("#model-picker-account")).never.to_contain("93%")
 end)
 
 test("a chat on another computer reads that computer's accounts", function()
