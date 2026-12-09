@@ -116,7 +116,7 @@ text = "Stop and messages sent while Claude Code works now reach a Claude Code M
 text = "The plan chip counts a Claude account's weekly limit for one model only for that model, so an Opus chat no longer shows another model's percentage beside its name."
 
 [[entry.improvements]]
-text = "On iPhone and Android, files a reply names show as a card you can open, a picked video opens in the attachment preview (on Android a video over 24 MB is compressed first), and a message just sent no longer flashes the Resume button before Stop."
+text = "On iPhone and Android, files a reply names show as a card you can open, a picked video opens in the attachment preview (on Android a video over 24 MB is compressed first), a message just sent no longer flashes the Resume button before Stop, and on iPhone the attach card opens over the keyboard instead of under it."
 
 [[entry]]
 version = "0.3.25"
