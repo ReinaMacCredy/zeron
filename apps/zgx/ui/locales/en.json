@@ -1974,7 +1974,7 @@
         "label": "What Zeron sends on its own",
         "description": "Requests Zeron and its agents make without you asking. Each stays on until you turn it off.",
         "count": "{on} of {total} on",
-        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send crash crashes error errors report reports",
+        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
         "usage_checks": {
           "label": "Check agent usage automatically",
           "description": "Asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns, with the logins your agents keep on this computer. Off: only when you open the account picker."

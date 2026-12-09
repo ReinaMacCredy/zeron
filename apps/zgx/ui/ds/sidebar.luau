@@ -2559,7 +2559,7 @@ return ui.component(function(props: Props): Node
 						if not mine or #mine == 0 then
 							continue
 						end
-						own = mine
+						own = ordered(mine, placed)
 					else
 						own = ordered(p.sessions, placed)
 					end
@@ -2633,7 +2633,7 @@ return ui.component(function(props: Props): Node
 						if not raw or #raw == 0 then
 							continue
 						end
-						on = raw
+						on = ordered(raw, placed)
 					else
 						on = if raw then ordered(raw, placed) else {}
 					end

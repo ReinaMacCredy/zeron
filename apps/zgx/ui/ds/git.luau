@@ -396,7 +396,7 @@ function M.highlight(lines: { Line }, path: string?): { [number]: { Run } }?
 		if l.kind == "hunk" then
 			old_state, new_state = 0, 0
 		else
-			local text = expand(l.text)
+			local text = expand(if type(l.text) == "string" then l.text else "")
 			local spans
 			if l.kind ~= "+" then
 				spans, old_state = h(text, old_state)

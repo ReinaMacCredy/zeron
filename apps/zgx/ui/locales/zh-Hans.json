@@ -1975,7 +1975,7 @@
         "label": "Zeron 自动发送的内容",
         "description": "Zeron 及其代理在你未要求时发出的请求。每项默认开启，直到你关闭。",
         "count": "已开启 {on}/{total}",
-        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send 崩溃 错误 报告 crash crashes error errors report reports",
+        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
         "usage_checks": {
           "label": "自动检查代理用量",
           "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此电脑上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
