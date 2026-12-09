@@ -2,7 +2,7 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
-version = "0.3.26"
+version = "0.3.27"
 date = "Dec 9"
 hero_visual = "device-send-hero"
 
@@ -40,6 +40,63 @@ title = "Run your own copy of Zeron's interface in this window"
 description = "Choose View > Use Custom Interface… (on Windows and Linux, Use Custom Interface… in the command palette) and pick a folder with Zeron's interface in it: a checkout of Zeron, its apps/zgx folder, or apps/zgx/ui. After you confirm, the window runs that folder in place of its own, keeps your chats and agents as they are, and shows every change you save to it at once. View lists the folder, and Use Built-in Interface goes back."
 details = "The folder can do anything Zeron's own interface can, so Zeron asks before it runs one. Permission windows, built-in plugins and Zeron's templates always come from Zeron's own copy. When the folder's interface hits an error, a notice offers Use built-in interface. Holding Option as Zeron opens (Alt on Windows and Linux), pressing Command-Option-Shift-Home (Ctrl+Alt+Shift+Home), Use Zeron v3, and a folder that closes Zeron twice as it opens all put the folder away, so you choose it again to use it. A folder deleted and made again at the same path also has to be chosen again."
 visual = "custom-interface"
+
+[[entry.features]]
+id = "tab-sync"
+title = "Keep the same tabs in Zeron on each of your computers"
+description = "Turn on Sync tabs across devices in Settings > General, on each computer where you want it. The tabs open in Zeron, pinned tabs and splits included, then stay the same on your other computers that have the switch on: open, close, pin or move a tab on one and the others follow."
+details = "You need to be signed in to Zeron; signed out, the row says so. A computer leaves out the tabs of chats it cannot show, and a tab whose chat has not reached it yet comes back once the chat arrives. New chat tabs stay on the computer they were opened on. The first time you turn it on, this computer keeps its own tabs after the ones your other computers already share. The switch is off by default."
+visual = "tab-sync"
+
+[[entry.features]]
+id = "rail-customize"
+title = "Change the background and colors from the rail"
+description = "Click Customize, the pen button above your avatar at the foot of the rail. A panel opens beside it with your background picture: Choose Image or Replace, Shuffle when you have a wallpaper folder, and Remove. Under Colors, pick System, Light or Dark and an accent. All appearance settings opens the rest in Settings > Appearance."
+details = "With a picture set, the panel also has its Effect, the Chat background switch and, while that is on, its Opacity. Every change applies at once and is the same setting as in Settings > Appearance."
+visual = "rail-customize"
+
+[[entry.features]]
+id = "sidebar-groups"
+title = "Keep related chats together in sidebar groups, and pin a whole group"
+description = "Open Sidebar view options and click Create Group, name it, then drag chats onto its header. A group keeps its chats together whatever project or device each belongs to, under a header with a tree icon and a count, and sits by its most recently active chat. Choose Pin group in the group's … menu, or pin any chat in it, to move the whole group into Pinned."
+details = "A chat an agent opens with create_thread, or a fork, joins the group of the chat it came from; when that chat has no group, both go into a new group named after it. Subagents and side chats never join groups. Dragging a chat out of its group into Pinned pins it on its own. In the Activity view a group sits where its newest chat would be and moves to Working while one of its chats works. Edit group renames it, Archive all archives its chats, and Delete gives them back to the list. Agents can put chats in a group by name with set_thread. Groups show on iPhone and Android too, with Pin group."
+visual = "sidebar-groups"
+
+[[entry.features]]
+id = "phone-shell"
+title = "A new layout for the iPhone and Android apps"
+description = "The phone app opens on Home, where you start a new session. Your sessions are in a drawer: tap the button at the top left, or swipe right on a page or in a session. The tab bar holds Home, Bot and More as icons, with the composer above it. In a session, one notice line and an Activity pill sit above the composer, and the attach button opens one card with your recent photos and videos and the camera."
+details = "The model control opens a card with effort, Fast and access; the context ring opens a Context card; and project, branch and device are in a Run in sheet. More is a grid of pages, and holding its Tasks tile pins Tasks to the tab bar. The Bot tab shows one Bot's latest chat as a conversation that goes on. A video up to 24 MB is attached as the file it is. While a message with large files uploads, Sending to host counts the percentage, and its close button discards a message that has not reached the computer running the chat."
+visual = "phone-shell"
+
+[[entry.features]]
+id = "upstream-0-3-27"
+title = "From upstream Zeron 0.3.26 and 0.3.27: redesigned tool rows, Antigravity steering, and API keys on your other devices"
+description = "A command's row opens to the command and its whole output in one scrolling box, with a copy button and, when the command failed, its exit code. Output of the zeron command line and Zeron's MCP tools shows in the transcript. Antigravity takes a message while it works and signs in with the macOS Keychain. Provider API keys reach your other devices, and Cloud keys have names you can change. Files in a new chat's first message go to the device that runs the chat. Delegation always runs in the background, so its setting is gone. Settings > General > Privacy has a Send crash and error reports switch. A streamed inline code chip stays in one piece, and a Claude subscription no longer disappears at startup. On Windows, skills linked into ~/.claude/skills load, and paths in the interface and plugins are fixed. The desktop interface has fewer runtime errors."
+
+[[entry.improvements]]
+text = "Status marks: a finished chat shows a tick, a working one the loading ring, one waiting on you a ? and a failed one an x, where dots were before: in the sidebar, tabs, rail, Home cards, the chat card, mentions and the Terminals pill. On a project tile the mark is a badge in its status color."
+
+[[entry.improvements]]
+text = "The Memory dialog has a Search notes field that matches the notes' titles, file names and text, and a title no longer pops up a tooltip as the list scrolls."
+
+[[entry.improvements]]
+text = "Copy on select, in Settings > General > Chat and off by default, copies text you select with the pointer as you let go."
+
+[[entry.improvements]]
+text = "In a chat on a Windows device, a drive path in a reply, such as C:\\shop\\README.md or C:/shop/README.md, shows as a file of the chat, as a path does on a Mac."
+
+[[entry.improvements]]
+text = "A command's output in a tool row no longer folds behind Show all N lines: the whole output loads by itself and scrolls in its box."
+
+[[entry.improvements]]
+text = "Send crash and error reports is its own row under Privacy in Settings > General, and What Zeron sends on its own has four switches."
+
+[[entry.improvements]]
+text = "Fixed: a Claude Code chat that loaded a skill could freeze behind an error banner and close Zeron. Such chats open again."
+
+[[entry.improvements]]
+text = "Stop and messages sent while Claude Code works now reach a Claude Code Mode chat whose script waits between steps, and a chat whose turn ended while its background subagents still run no longer shows Working or a Stop that does nothing."
 
 [[entry]]
 version = "0.3.25"

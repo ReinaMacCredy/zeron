@@ -54,7 +54,7 @@ local function build(clock: K.Clock): Node
 			items = "baseline",
 			gap = K.sp(6),
 			ui.text { "Gaming PC", text_size = K.raw(13), weight = "$font.weight.semibold", color = "$text.primary", wrap = false },
-			K.text(9.5, "$text.tertiary", "Windows \u{b7} v0.3.26"),
+			K.text(9.5, "$text.tertiary", "Windows \u{b7} v0.3.27"),
 		},
 		K.card {
 			w_full = true,

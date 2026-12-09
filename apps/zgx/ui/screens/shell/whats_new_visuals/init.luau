@@ -50,6 +50,10 @@ local VISUALS: { [string]: Visual } = {
 	["device-page"] = require("@app/screens/shell/whats_new_visuals/device_page"),
 	["bot-move"] = require("@app/screens/shell/whats_new_visuals/bot_move"),
 	["custom-interface"] = require("@app/screens/shell/whats_new_visuals/custom_interface"),
+	["tab-sync"] = require("@app/screens/shell/whats_new_visuals/tab_sync"),
+	["rail-customize"] = require("@app/screens/shell/whats_new_visuals/rail_customize"),
+	["sidebar-groups"] = require("@app/screens/shell/whats_new_visuals/sidebar_groups"),
+	["phone-shell"] = require("@app/screens/shell/whats_new_visuals/phone_shell"),
 }
 
 function M.has(id: string?): boolean
