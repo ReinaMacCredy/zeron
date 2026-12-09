@@ -8,7 +8,7 @@ final class ScrollPerformanceTests: XCTestCase {
     private func launchLab(_ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-lab", "-turns", "300"] + extra
-        app.launch()
+        app.launchFresh()
         XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 10))
         return app
     }
@@ -43,7 +43,7 @@ final class ScrollPerformanceTests: XCTestCase {
     func testHitchRatioInApp() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-lab", "-turns", "300", "-bench"]
-        app.launch()
+        app.launchFresh()
         Thread.sleep(forTimeInterval: 32)
         let result = app.staticTexts["bench-result"]
         XCTAssertTrue(result.waitForExistence(timeout: 30))
@@ -67,7 +67,7 @@ final class ScrollPerformanceTests: XCTestCase {
         measure(metrics: [XCTApplicationLaunchMetric(waitUntilResponsive: true)]) {
             let app = XCUIApplication()
             app.launchArguments = ["-lab", "-turns", "300"]
-            app.launch()
+            app.launchFresh()
         }
     }
 }

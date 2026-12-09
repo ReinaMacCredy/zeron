@@ -8,7 +8,7 @@ final class TasksFlowTests: XCTestCase {
     private func launch(_ route: String, _ extra: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", route] + extra
-        app.launch()
+        app.launchFresh()
         return app
     }
 

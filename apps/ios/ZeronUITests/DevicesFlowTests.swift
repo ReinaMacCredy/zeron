@@ -8,7 +8,7 @@ final class DevicesFlowTests: XCTestCase {
     private func launch(_ route: String, _ args: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", route] + args
-        app.launch()
+        app.launchFresh()
         return app
     }
 

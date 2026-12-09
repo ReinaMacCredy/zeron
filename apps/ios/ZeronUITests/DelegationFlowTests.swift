@@ -8,7 +8,7 @@ final class DelegationFlowTests: XCTestCase {
     func testCompanionsListDelegatedSubagentsAndAllowTheirApproval() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-release", "-companions"]
-        app.launch()
+        app.launchFresh()
         let list = app.collectionViews["companions"]
         XCTAssertTrue(list.waitForExistence(timeout: 10))
         XCTAssertTrue(list.cells["companion-delegated-chat-release-audit"].waitForExistence(timeout: 10))
@@ -67,7 +67,7 @@ final class DelegationFlowTests: XCTestCase {
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-release", "-companions"]
-        app.launch()
+        app.launchFresh()
         XCTAssertTrue(app.collectionViews["companions"].waitForExistence(timeout: 10))
         return app
     }

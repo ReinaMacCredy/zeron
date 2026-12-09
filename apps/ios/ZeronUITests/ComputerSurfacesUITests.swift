@@ -8,7 +8,7 @@ final class ComputerSurfacesUITests: XCTestCase {
     private func launch(_ args: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-route", "chat:chat-computer"] + args
-        app.launch()
+        app.launchFresh()
         return app
     }
 

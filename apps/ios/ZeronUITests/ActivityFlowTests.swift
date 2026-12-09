@@ -8,7 +8,7 @@ final class ActivityFlowTests: XCTestCase {
     private func launch(activity: Bool) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast", "-fresh-demo", "-activity", activity ? "on" : "off", "-route", "drawer"]
-        app.launch()
+        app.launchFresh()
         return app
     }
 

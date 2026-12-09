@@ -7,7 +7,7 @@ final class TransitionTourTests: XCTestCase {
     func testTour() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
-        app.launch()
+        app.launchFresh()
         let hero = app.staticTexts["What are we building?"]
         XCTAssertTrue(hero.waitForExistence(timeout: 10))
         sleep(1)
@@ -44,7 +44,7 @@ extension TransitionTourTests {
     func testPushPop() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
-        app.launch()
+        app.launchFresh()
         XCTAssertTrue(app.staticTexts["What are we building?"].waitForExistence(timeout: 10))
         sleep(1)
         app.buttons["drawer-button"].firstMatch.tap()

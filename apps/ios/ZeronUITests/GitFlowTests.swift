@@ -10,7 +10,7 @@ final class GitFlowTests: XCTestCase {
     private func launch(_ route: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-fast"] + (route.map { ["-route", $0] } ?? [])
-        app.launch()
+        app.launchFresh()
         return app
     }
 

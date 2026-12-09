@@ -8,7 +8,7 @@ final class SessionFlowTests: XCTestCase {
     private func launch(_ args: [String] = [], fast: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"] + (fast ? ["-fast"] : []) + args
-        app.launch()
+        app.launchFresh()
         return app
     }
 
