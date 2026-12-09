@@ -890,6 +890,7 @@ fn done_ids(body: &Json) -> Value {
 pub fn text(value: &Value) -> String {
     match value {
         Value::Str(s) => s.to_string(),
+        Value::Text(t) => t.to_string(),
         _ => String::new(),
     }
 }

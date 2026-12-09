@@ -55,6 +55,9 @@ pub fn install(host: &ScriptHost, platform: Rc<RefCell<Option<PlatformService>>>
 
 // A folder of its own: two drafts' "Pasted text 1.txt" stay apart and the file keeps that name.
 fn write_text(dir: &Path, name: &str, words: &str) -> Result<PathBuf, String> {
+    if words.is_empty() {
+        return Err("Nothing to write".into());
+    }
     if words.len() as u64 > MAX_TEXT_BYTES {
         return Err("too_large".into());
     }
@@ -191,6 +194,47 @@ mod tests {
         assert_ne!(text, write_text(&dir, "Pasted text 1.txt", "more").expect("written again"));
         assert_eq!(std::fs::read_to_string(&text).unwrap(), "words");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The composer's ask, from a script: a string over 64 KiB crosses into the host as a long one (`Value::Text`).
+    const PASTE_APP: &str = r#"
+local size = ui.state("t_size", 0)
+local path = ui.state("t_path", "")
+local failed = ui.state("t_failed", "")
+ui.command {
+	id = "paste",
+	title = "Paste t_size bytes",
+	run = function()
+		ui.call("chat.paste_text", { text = string.rep("x", size:peek()), name = "Pasted text 1.txt" }):after(function(p: any)
+			path:set(tostring(p))
+		end, function(e: any)
+			failed:set(tostring(e))
+		end)
+	end,
+}
+return ui.text { "x" }
+"#;
+
+    fn paste_from_script(size: usize) -> Result<PathBuf, String> {
+        use zgx_script::testing::TestApp;
+        let state = |app: &TestApp, name: &str| app.host.states().into_iter().find(|(n, _)| n == name).map(|(_, v)| crate::auth::text(&v)).unwrap_or_default();
+        let mut app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", PASTE_APP));
+        install(&app.host, Rc::new(RefCell::new(None)));
+        app.frames(2);
+        app.host.set_state("t_size", Value::Num(size as f64)).expect("t_size");
+        assert!(app.host.run_command("paste"));
+        assert!(app.wait_until(|app| !state(app, "t_path").is_empty() || !state(app, "t_failed").is_empty()), "no answer");
+        let failed = state(&app, "t_failed");
+        if failed.is_empty() { Ok(state(&app, "t_path").into()) } else { Err(failed) }
+    }
+
+    #[test]
+    fn a_long_paste_is_written_whole() {
+        let path = paste_from_script(70_000).expect("written");
+        let len = std::fs::metadata(&path).map(|m| m.len());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        assert_eq!(len.ok(), Some(70_000), "{path:?}");
+        assert!(paste_from_script(0).is_err(), "an empty paste is refused, not filed");
     }
 
     #[test]

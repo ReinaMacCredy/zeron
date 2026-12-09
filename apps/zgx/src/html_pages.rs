@@ -230,7 +230,7 @@ async fn page(pages: Pages, arg: &Value) -> Result<Rc<str>, String> {
         return Ok(page.clone());
     }
     let html: Rc<str> = match arg.field("source") {
-        Some(Value::Str(source)) => Rc::from(source.as_ref()),
+        Some(source @ (Value::Str(_) | Value::Text(_))) => crate::auth::text(source).into(),
         _ => read_page(&path, device.as_deref()).await?.into(),
     };
     pages.borrow_mut().insert(key, html.clone());
