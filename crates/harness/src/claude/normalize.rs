@@ -808,6 +808,8 @@ pub(crate) struct Normalizer {
     pub session_id: Option<String>,
     rejected_windows: std::collections::BTreeMap<String, Option<i64>>,
     rate_limited: bool,
+    /// The model the CLI's limit message names ("You've hit your Fable limit").
+    limit_model: Option<&'static str>,
     goal_break: bool,
     text_tail: bool,
     /// The main channel's assistant-level error, held until the `result`
@@ -851,6 +853,7 @@ impl Normalizer {
             session_id: None,
             rejected_windows: std::collections::BTreeMap::new(),
             rate_limited: false,
+            limit_model: None,
             goal_break: false,
             text_tail: false,
             pending_error: None,
@@ -929,7 +932,8 @@ impl Normalizer {
                 reset.map(|secs| latest.max(Some(secs.saturating_mul(1000))))
             })
             .flatten();
-        // `seven_day_<model>` windows bind one model; any other rejected window binds them all.
+        // `seven_day_<model>` windows bind one model; any other rejected window binds them all,
+        // unless the CLI's message names the model (its Fable cap arrives as `seven_day_overage_included`).
         let mut families = self.rejected_windows.keys().map(|kind| {
             kind.strip_prefix("seven_day_")
                 .and_then(zeron_proto::routing::model_family)
@@ -937,6 +941,7 @@ impl Normalizer {
         let first = families.next().flatten();
         let model = first
             .filter(|family| families.all(|other| other == Some(*family)))
+            .or(self.limit_model)
             .map(str::to_owned);
         AgentEvent::UsageLimit { resets_at, model }
     }
@@ -1758,6 +1763,10 @@ impl Normalizer {
                             .filter(|t| !t.is_empty())
                             .collect::<Vec<_>>()
                             .join("\n");
+                        self.limit_model = text
+                            .split_once("hit your ")
+                            .and_then(|(_, rest)| rest.split_once(" limit"))
+                            .and_then(|(name, _)| zeron_proto::routing::model_family(name));
                         if !text.is_empty() {
                             text
                         } else {
@@ -1950,7 +1959,11 @@ impl Normalizer {
                         "Claude {window} limit reached — the turn was blocked. Try again after it resets."
                     ));
                 }
-                vec![self.usage_limit_event()]
+                // A window that names no model waits for the result, by when the CLI's message may have named one.
+                match self.usage_limit_event() {
+                    event @ AgentEvent::UsageLimit { model: Some(_), .. } => vec![event],
+                    _ => Vec::new(),
+                }
             }
 
             Frame::Result(f) => {
@@ -1987,6 +2000,7 @@ impl Normalizer {
                         std::mem::take(&mut self.rate_limited).then(|| self.usage_limit_event()),
                     );
                     self.rejected_windows.clear();
+                    self.limit_model = None;
                     out.extend(self.settle_typed_fork(status));
                     out.push(AgentEvent::Done {
                         status,
@@ -2054,6 +2068,7 @@ impl Normalizer {
                 let usage_limit =
                     std::mem::take(&mut self.rate_limited).then(|| self.usage_limit_event());
                 self.rejected_windows.clear();
+                self.limit_model = None;
                 let done = if let Some(error) = failure {
                     AgentEvent::Done {
                         status: DoneStatus::Errored,
@@ -2576,15 +2591,9 @@ mod tests {
                     _ => None,
                 })
         };
-        assert_eq!(
-            frame("rejected", "five_hour", r#","resetsAt":100"#),
-            Some(Some(100_000))
-        );
-        assert_eq!(
-            frame("rejected", "seven_day", r#","resetsAt":200"#),
-            Some(Some(200_000))
-        );
-        assert_eq!(frame("rejected", "seven_day_opus", ""), Some(None));
+        assert_eq!(frame("rejected", "five_hour", r#","resetsAt":100"#), None);
+        assert_eq!(frame("rejected", "seven_day", r#","resetsAt":200"#), None);
+        assert_eq!(frame("rejected", "seven_day_opus", ""), None);
         assert_eq!(frame("allowed", "seven_day_opus", ""), None);
         let result = n.normalize(
             crate::claude::wire::parse_frame(
@@ -4892,6 +4901,14 @@ mod tests {
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].starts_with("You've hit your Fable limit · resets Dec 5"));
         assert_eq!(done_of(&events), (DoneStatus::Errored, None));
+        let limits: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::UsageLimit { model, .. } => Some(model.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(limits, [Some("fable")]);
 
         let mut norm = Normalizer::new();
         let mut events =
