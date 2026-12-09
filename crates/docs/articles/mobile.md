@@ -1,6 +1,6 @@
 The Zeron iPhone app lets you follow and steer your sessions and tasks from your phone. The phone is one more device in your synced workspace: it shows the same sessions, sends your messages and answers, starts new sessions, and changes your Macs' settings, but no agent runs on it. Every session runs on one of your computers or servers, which has to be online to act on what you send.
 
-The app has three tabs, **Sessions**, **Tasks** and **Settings**, plus search. It also runs on iPad, where the session list sits in a sidebar next to the open session. The Android app has the same tabs and pages; on an Android tablet, Tasks, pull requests and Git open in the main column beside the session list.
+The app opens on **Home**, where you start a new session. Your sessions are in a drawer: tap the button at the top left, or swipe right on a page or in a session. The tab bar holds **Home**, a tab for your Bot and **More** as icons. **More** is a grid of pages, Settings among them, and touching and holding its Tasks tile pins **Tasks** to the tab bar. It also runs on iPad, where the session list sits in a sidebar next to the open session. The Android app has the same tabs and pages; on an Android tablet, Tasks, pull requests and Git open in the main column beside the session list.
 
 ## Sign in
 
@@ -12,11 +12,11 @@ Open the app and tap **Sign In**, then sign in in the browser sheet with the sam
 
 ## Your sessions
 
-The **Sessions** tab lists your sessions. Each row shows its project and a status: **Working**, **Input** (the agent is waiting on you), **Failed**, or **Done** for a finished run you have not opened yet. **Pinned** sessions and your own sections appear as folders at the top. To organize, sort and nest the list, see [The sessions list on iPhone](zeron://docs/mobile-inbox).
+The drawer lists your sessions. Each row shows its project and a status: **Working**, **Input** (the agent is waiting on you), **Failed**, or **Done** for a finished run you have not opened yet. **Pinned** sessions and your own sections appear as folders at the top. To organize, sort and nest the list, see [The sessions list on iPhone](zeron://docs/mobile-inbox).
 
 The search tab looks through **Sessions, projects, branches**.
 
-The bar above the tabs holds **New session** and a live summary such as "2 working · 1 needs you".
+On Home, the capsule above the tab bar holds **New session** and a live count such as "2 working", with a chip when sessions need you. Tap the count for a sheet of the sessions that are working; each row opens its session.
 
 Tap a session to open its transcript (see [The transcript on iPhone](zeron://docs/mobile-transcript)), and write in the composer at the bottom (see [The composer on iPhone](zeron://docs/mobile-composer)).
 
@@ -24,12 +24,13 @@ A line above the composer tells you how your message is doing: **Sending to host
 
 ## Start a session
 
-Tap **New session**. Describe the task under "What are we building?", then set where it runs with the chips:
+Tap **New session**. Describe the task under "What are we building?". The pill on Home opens **Run in** ("Where a new session starts"), which sets where it runs:
 
 - **Project**: one of your projects, **No Project…**, or **New Project…**.
 - **Run on**: which of your computers runs it (**Choose host** until you pick one).
 - **Checkout**: **New worktree**, or a **Branch** of the project.
-- **Model** and **Reasoning effort**.
+
+The model control in the composer opens a card with the model, its reasoning effort, Fast and access, and the context ring opens a **Context** card.
 
 If Zeron cannot tell where to run it, it says **Couldn't start the session**: choose a project or a host.
 
@@ -39,7 +40,7 @@ If Zeron cannot tell where to run it, it says **Couldn't start the session**: ch
 
 The phone can notify you when a run finishes (**Run finished**), when a session waits on you (**Waiting on your input**), and when a run fails (**Run failed**). Tap a notification to open that session. They stay quiet while the app is open.
 
-Turn them on or off in the phone's **Settings** tab under **Notifications**, with a switch for each kind. If iOS has notifications turned off for Zeron, the row says "Turned off in iOS Settings"; turning the switch on then shows **Notifications are off**, where **Open Settings** takes you to iOS Settings.
+Turn them on or off in the phone's **Settings**, in **More**, under **Notifications**, with a switch for each kind. If iOS has notifications turned off for Zeron, the row says "Turned off in iOS Settings"; turning the switch on then shows **Notifications are off**, where **Open Settings** takes you to iOS Settings.
 
 ## Voice
 
