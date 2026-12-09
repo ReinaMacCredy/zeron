@@ -1,4 +1,4 @@
-The **Tasks** tab on the iPhone holds your [tasks](zeron://docs/tasks) from every computer: a to-do list you can hand to an agent. Its badge counts the tasks that need you.
+The **Tasks** page on the iPhone, in **More** (touch and hold its tile to pin it to the tab bar as a tab), holds your [tasks](zeron://docs/tasks) from every computer: a to-do list you can hand to an agent. Its badge counts the tasks that need you.
 
 ![The Tasks tab](ios-tasks.jpg)
 
