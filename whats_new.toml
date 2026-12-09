@@ -28,6 +28,9 @@ text = "When something fails, Zeron shows the real reason instead of a generic e
 text = "When one Claude model's weekly limit runs out, such as Fable's, only that model is out: Opus and Sonnet keep working, and an agent picking a model for a child sees which one is spent and when it resets."
 
 [[entry.improvements]]
+text = "Activity in a chat's Workspace card opens at once in a long chat and no longer slows the app while the chat works. It lists the chat's latest 100 milestones."
+
+[[entry.improvements]]
 text = "Pasting more than 64 KiB of text keeps all of it, where it used to arrive as an empty file."
 
 [[entry.improvements]]
