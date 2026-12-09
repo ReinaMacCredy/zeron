@@ -2984,6 +2984,7 @@ mod tests {
             r#"zeron tool call computer_zeron_browser '{"action":"type","label":"Password","text":"hunter2"}'"#,
             r#"zeron tool call computer '{"code":"await app.typeText(\"hunter2\")"}'"#,
             r#"zeron tool call terminal '{"action":"send","text":"hunter2"}'"#,
+            r#"zeron tool call html_preview '{"html":"<p>x</p>","steps":[{"action":"type","text":"hunter2"}]}'"#,
         ] {
             let call = ToolCall::Exec { command: typed.into() };
             assert!(zeron_proto::delegation::is_delegating_command(&call), "{typed}");

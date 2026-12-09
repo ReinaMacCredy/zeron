@@ -1361,10 +1361,12 @@ pub fn is_delegation_tool_name(tool: &str) -> bool {
     )
 }
 
-/// A tool whose CLI call stays out of the transcript: a delegation tool, or computer use and
-/// the terminal, whose arguments are what gets typed, a password included.
+/// A tool whose CLI call stays out of the transcript: a delegation tool, or computer use, the
+/// terminal and the HTML preview, whose arguments are what gets typed, a password included.
 pub fn is_withheld_cli_tool_name(tool: &str) -> bool {
-    is_delegation_tool_name(tool) || tool == "computer" || tool.starts_with("computer_") || tool == "terminal"
+    is_delegation_tool_name(tool)
+        || tool.starts_with("computer_")
+        || matches!(tool, "computer" | "terminal" | "html_preview")
 }
 
 pub fn is_display_tool_name(tool: &str) -> bool {
