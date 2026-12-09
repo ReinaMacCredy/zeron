@@ -1506,7 +1506,10 @@ impl SessionDoc {
             message_id,
             &MessagePart::Error {
                 id: part_id.to_string(),
-                message: message.to_string(),
+                message: crate::parts::cap_utf8_bytes(
+                    message,
+                    crate::parts::ERROR_MESSAGE_MAX_BYTES,
+                ),
             },
         )
     }

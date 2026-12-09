@@ -47,6 +47,7 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
 	{ key = "sends", title = ui.t("settings.general.sends.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.sends.terms") },
+	{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.error_reporting.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
@@ -89,6 +90,8 @@ local function load(name: string, method: string, into: State<any>)
 end
 
 local keep_local = ui.state("settings_keep_chats_local", nil :: boolean?)
+type ErrorReporting = { enabled: boolean, envDisabled: boolean? }
+local error_reporting = ui.state("settings_error_reporting", nil :: ErrorReporting?)
 
 local function set_keep_local(on: boolean)
 	local before = keep_local:peek()
@@ -113,12 +116,29 @@ local SENDS = {
 	{ key = "updateChecks", name = "update_checks" },
 	{ key = "catalogs", name = "catalogs" },
 	{ key = "agentTelemetry", name = "agent_telemetry" },
-	{ key = "errorReports", name = "error_reports" },
 }
+
+local function set_error_reporting(on: boolean)
+	local before = error_reporting:peek()
+	error_reporting:set({ enabled = on, envDisabled = if before then before.envDisabled else false })
+	host.call("errors.set", on):after(function(v: any)
+		if type(v) == "table" then
+			error_reporting:set({ enabled = v.enabled == true, envDisabled = v.envDisabled == true })
+		end
+	end, function(err: any)
+		error_reporting:set(before)
+		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }
+	end)
+end
 
 local function load_all()
 	host.call("account.keeps_chats_local"):after(function(on: any)
 		keep_local:set(on == true)
+	end, function() end)
+	host.call("errors.get"):after(function(v: any)
+		if type(v) == "table" then
+			error_reporting:set({ enabled = v.enabled == true, envDisabled = v.envDisabled == true })
+		end
 	end, function() end)
 	load("credit", "GetCommitCredit", credit)
 	load("worktrees", "GetWorktreeSettings", worktrees)
@@ -436,6 +456,23 @@ function M.view(): Node
 					end, set_keep_local),
 				}),
 				sends_rows(),
+				row("error_reporting", {
+					label = ui.t("settings.general.error_reporting.label"),
+					description = function()
+						local e = error_reporting:get()
+						if e and e.envDisabled then
+							return ui.t("settings.general.error_reporting.env"):get()
+						end
+						return ui.t("settings.general.error_reporting.description"):get()
+					end,
+					control = engine_switch(ui.t("settings.general.error_reporting.label"), function(): boolean?
+						local e = error_reporting:get()
+						return if e then (e.enabled and not e.envDisabled) else nil
+					end, set_error_reporting, function()
+						local e = error_reporting:get()
+						return e == nil or e.envDisabled == true
+					end),
+				}),
 			},
 		},
 		ds.Settings.Section {

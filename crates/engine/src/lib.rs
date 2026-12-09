@@ -25,6 +25,12 @@ pub fn build_id() -> &'static str {
         format!("{}.{built}", env!("ZERON_GIT_COMMIT"))
     })
 }
+
+/// Canonical SHA-256 digest of the built-in plugins and SDK inventory embedded
+/// into this engine binary at compile time (`crates/engine/build.rs`).
+pub fn builtin_plugins_digest() -> &'static str {
+    plugins::EMBEDDED_BUILTIN_PLUGINS_DIGEST
+}
 pub mod auth;
 mod auto_compact;
 mod auto_review;
@@ -49,7 +55,6 @@ pub mod cloud_disk;
 pub mod commands;
 pub mod commit_credit;
 pub mod delegation;
-pub mod orchestration;
 pub mod credentials;
 pub mod deferred;
 pub mod desktop_notify;
@@ -332,7 +337,6 @@ impl EngineCore {
         let legacy_uploads_root = profile.claim_legacy_uploads_root()?;
         let device_id = load_or_create_device_id(data_dir)?;
         registry.load_prefs(data_dir);
-        let async_delegation = Arc::new(orchestration::AsyncDelegation::open(data_dir));
         let store = Arc::new(DocsStore::open(profile.store_root())?);
         if store.recovery().is_some() {
             runner::note_store_recovered(chrono::Utc::now().timestamp_millis());
@@ -343,7 +347,6 @@ impl EngineCore {
         if let Some(port) = tool_server_port {
             sessions.set_ipc_port(port);
         }
-        sessions.set_async_delegation(async_delegation.clone());
         sessions.set_delegations(delegation::Delegations::open(profile.store_root()));
         let doc_host = DocHost::new(
             store.clone(),
@@ -371,7 +374,6 @@ impl EngineCore {
             },
         )?;
         doc_host.set_workspace(workspace.clone());
-        async_delegation.set_workspace(workspace.clone());
         if runner::is_cloud_platform() {
             let workspace = workspace.clone();
             registry.follow_cloud_choices(move |harness| workspace.cloud_agent_choices(harness));
@@ -915,7 +917,7 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        self.plugins.shutdown();
+        self.plugins.shutdown().await;
         self.mcp_servers.shutdown();
         self.previews.shutdown().await;
         self.harness_updates.shutdown().await;
@@ -1441,7 +1443,8 @@ impl Engine {
             org_id: preview_org,
             tokens: Arc::new(auth.clone()),
         });
-        core.previews.start(projects, preview_signaling).await;
+        tokio::task::yield_now().await;
+        core.previews.start(projects, preview_signaling).await?;
         // Release checker: polls the fork's GitHub release feed hourly (wall
         // clock); headless installs with ZERON_AUTO_UPDATE=1 apply + restart
         // themselves — gated on quiescence so a restart never lands under a

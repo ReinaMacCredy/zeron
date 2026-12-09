@@ -30,7 +30,7 @@ end
 test("what Zeron sends is all on, each switch behind the details row", function()
 	local app = open()
 	expect(asked(app, "settings.engine:GetPrivacySettings")).to_be(true)
-	expect(shows(app, PAGE, "5 of 5 on")).to_be(true)
+	expect(shows(app, PAGE, "4 of 4 on")).to_be(true)
 	expect(shows(app, PAGE, "Check agent usage automatically")).to_be(false)
 	app:click(DETAILS)
 	app:frames(10)
@@ -39,7 +39,6 @@ test("what Zeron sends is all on, each switch behind the details row", function(
 		"Check for agent and plugin updates",
 		"Download model lists and prices",
 		"Let agents send their own telemetry",
-		"Send crash and error reports",
 	} do
 		expect(app:tree(`{PAGE} >> role:switch "{label}"`)).never.to_contain("unchecked")
 	end
@@ -47,5 +46,5 @@ test("what Zeron sends is all on, each switch behind the details row", function(
 	app:frames(10)
 	expect(asked(app, "settings.engine:SetPrivacySettings")).to_be(true)
 	expect(app:tree(USAGE)).to_contain("unchecked")
-	expect(shows(app, PAGE, "4 of 5 on")).to_be(true)
+	expect(shows(app, PAGE, "3 of 4 on")).to_be(true)
 end)

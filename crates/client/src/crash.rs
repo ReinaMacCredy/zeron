@@ -41,17 +41,12 @@ thread_local! {
     static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
-fn reporting_disabled() -> bool {
-    if cfg!(test) {
-        return true;
-    }
-    matches!(
-        std::env::var("ZERON_DISABLE_ERROR_REPORTING")
-            .ok()
-            .as_deref()
-            .map(str::trim),
-        Some("1" | "true" | "TRUE" | "yes" | "YES")
-    )
+fn reporting_disabled_globally() -> bool {
+    cfg!(test) || zeron_proto::error_reporting_disabled_by_env()
+}
+
+fn reporting_enabled_for(data_dir: &Path) -> bool {
+    !reporting_disabled_globally() && zeron_proto::error_reporting_preference(data_dir)
 }
 
 fn client_source() -> &'static str {
@@ -65,12 +60,13 @@ fn client_source() -> &'static str {
 }
 
 pub(crate) fn install_panic_hook(data_dir: &Path, device_id: &str) {
-    if reporting_disabled() {
+    if reporting_disabled_globally() {
         return;
     }
     if INSTALLED.swap(true, Ordering::SeqCst) {
         return;
     }
+    let data_dir = data_dir.to_path_buf();
     let crash_dir = data_dir.join("crash-reports");
     let device_id = device_id.to_owned();
     let prev = std::panic::take_hook();
@@ -78,6 +74,9 @@ pub(crate) fn install_panic_hook(data_dir: &Path, device_id: &str) {
         let already_in = IN_PANIC_HOOK.with(|flag| flag.replace(true));
         if !already_in {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if !reporting_enabled_for(&data_dir) {
+                    return;
+                }
                 let message = panic_payload_message(info.payload());
                 let location = info
                     .location()
@@ -108,7 +107,7 @@ pub(crate) fn maybe_spawn_startup_upload(
     edge_base: String,
     bearer: Option<String>,
 ) {
-    if reporting_disabled() {
+    if !reporting_enabled_for(&data_dir) {
         return;
     }
     *crate::lock(&PENDING_UPLOAD) = Some((edge_base, bearer));
@@ -127,9 +126,13 @@ fn upload_if_allowed(data_dir: &Path) {
     let Some((edge_base, bearer)) = crate::lock(&PENDING_UPLOAD).take() else {
         return;
     };
+    let data_dir = data_dir.to_path_buf();
     crate::runtime::shared().spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        drain_spool_async(&crash_dir, &edge_base, bearer.as_deref()).await;
+        if !reporting_enabled_for(&data_dir) {
+            return;
+        }
+        drain_spool_async(&data_dir, &crash_dir, &edge_base, bearer.as_deref()).await;
     });
 }
 
@@ -210,10 +213,12 @@ fn has_spooled_json(crash_dir: &Path) -> bool {
         .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
 }
 
-async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&str>) {
-    let Some(data_dir) = crash_dir.parent() else {
-        return;
-    };
+async fn drain_spool_async(
+    data_dir: &Path,
+    crash_dir: &Path,
+    edge_base: &str,
+    bearer: Option<&str>,
+) {
     if !uploads_allowed(data_dir) {
         return;
     }
@@ -264,6 +269,9 @@ async fn drain_spool_async(crash_dir: &Path, edge_base: &str, bearer: Option<&st
     let url = format!("{}/telemetry/errors", edge_base.trim_end_matches('/'));
 
     for chunk in fresh.chunks(MAX_BATCH) {
+        if !zeron_proto::error_reporting_enabled(data_dir) {
+            break;
+        }
         let mut events = Vec::with_capacity(chunk.len());
         let mut valid_paths = Vec::with_capacity(chunk.len());
         for path in chunk {
@@ -511,24 +519,24 @@ mod tests {
         });
         let crash_dir = dir.path().join("crash-reports");
         spool_event(&crash_dir, &ev).expect("unknown still spools");
-        drain_spool_async(&crash_dir, &edge_base, None).await;
+        drain_spool_async(dir.path(), &crash_dir, &edge_base, None).await;
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
         std::fs::write(dir.path().join("error-reports.json"), br#"{"mac":true}"#).unwrap();
-        drain_spool_async(&crash_dir, &edge_base, None).await;
+        drain_spool_async(dir.path(), &crash_dir, &edge_base, None).await;
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
         dialing("mac", true);
         dialing("mini", true);
         learn_host(dir.path(), "mac", true);
-        drain_spool_async(&crash_dir, &edge_base, None).await;
+        drain_spool_async(dir.path(), &crash_dir, &edge_base, None).await;
         assert!(has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 0);
 
         dialing("mini", false);
-        drain_spool_async(&crash_dir, &edge_base, None).await;
+        drain_spool_async(dir.path(), &crash_dir, &edge_base, None).await;
         assert!(!has_spooled_json(&crash_dir));
         assert_eq!(posts.load(Ordering::SeqCst), 1);
 
@@ -536,7 +544,7 @@ mod tests {
         learn_host(dir.path(), "mini", false);
         assert!(!has_spooled_json(&crash_dir));
         assert!(spool_event(&crash_dir, &ev).is_none());
-        drain_spool_async(&crash_dir, &edge_base, None).await;
+        drain_spool_async(dir.path(), &crash_dir, &edge_base, None).await;
         assert_eq!(posts.load(Ordering::SeqCst), 1);
 
         let racing = tempfile::tempdir().unwrap();

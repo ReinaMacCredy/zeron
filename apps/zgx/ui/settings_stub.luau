@@ -94,7 +94,6 @@ local invitations = {
 }
 local engine: { [string]: any } = {
 	GetCommitCredit = { enabled = false, cloud = false },
-	GetAsyncDelegation = { enabled = false, chosen = false },
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.zeron/worktrees",
@@ -199,6 +198,7 @@ local function tool_off(_: string): any
 	end
 	return off
 end
+local error_reporting = { enabled = true, envDisabled = false }
 
 local function find(list: { any }, id: string): number?
 	for i, item in list do
@@ -370,9 +370,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
-			if m == "SetAsyncDelegation" then
-				engine[get] = { enabled = arg.params.enabled, chosen = true }
-			elseif m == "SetCommitCredit" then
+			if m == "SetCommitCredit" then
 				engine[get] = { enabled = arg.params.enabled, cloud = false }
 			elseif m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])
@@ -528,6 +526,23 @@ local answers: { [string]: (arg: any) -> any } = {
 			keep_awake = arg.on == true
 		end
 		return r
+	end,
+	["errors.get"] = function()
+		return settled({
+			enabled = error_reporting.enabled and not error_reporting.envDisabled,
+			envDisabled = error_reporting.envDisabled,
+		})
+	end,
+	["errors.set"] = function(on: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		error_reporting.enabled = on == true
+		return settled({
+			enabled = error_reporting.enabled and not error_reporting.envDisabled,
+			envDisabled = error_reporting.envDisabled,
+		})
 	end,
 	["agents.update"] = function()
 		return settled(nil)
@@ -934,6 +949,13 @@ ui.command {
 	title = "Refuse the next change",
 	run = function()
 		refuse:set(true)
+	end,
+}
+ui.command {
+	id = "settings_stub.error_reporting_env_disabled",
+	title = "Error reporting disabled by env",
+	run = function()
+		error_reporting.envDisabled = true
 	end,
 }
 ui.command {

@@ -1990,11 +1990,13 @@
         "agent_telemetry": {
           "label": "Let agents send their own telemetry",
           "description": "Off: every agent Zeron starts gets DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and DO_NOT_TRACK, and Codex has its analytics turned off. Claude Code and Codex honor these; another agent may still send its own. Applies as each agent starts."
-        },
-        "error_reports": {
-          "label": "Send crash and error reports",
-          "description": "When Zeron, its engine or the phone app crashes or hits an error, sends Zeron's server a report: what went wrong, where in the code, versions and recent screens, plus macOS's crash logs for this Zeron. Signed in, a report is linked to your Zeron account. Off: nothing is kept to send later, and reports waiting to go are deleted."
         }
+      },
+      "error_reporting": {
+        "label": "Send crash and error reports",
+        "description": "Automatically send scrubbed crash and error reports to Zeron to help fix bugs. Applies to this app and its engine, including when signed out.",
+        "env": "Disabled by ZERON_DISABLE_ERROR_REPORTING.",
+        "terms": "crash error reports telemetry diagnostics privacy bug logging"
       },
       "links_in": {
         "external": "Your default browser.",
@@ -2040,11 +2042,6 @@
         "on": "Chats keep working, and other devices can reach them.",
         "off": "When you quit, Zeron stops once its chats are done.",
         "terms": "background quit close engine agents running stop memory battery"
-      },
-      "async_delegation": {
-        "label": "Delegate in the background",
-        "description": "Agents hand work to subagents on any provider or device, end their turn, and are woken with the results. Off, they wait for each one. Applies to each chat's next turn.",
-        "terms": "subagents, orchestration, waiting, async"
       },
       "description": "Language, switching, privacy, worktrees and commits."
     },

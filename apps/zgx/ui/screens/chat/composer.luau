@@ -440,6 +440,7 @@ local function Composer(): Node
 				for _, m in store.catalog:peek().models do
 					if m.value == patch.model then
 						patch.harness = m.harness
+						break
 					end
 				end
 			end
@@ -545,6 +546,7 @@ local function Composer(): Node
 			for _, m in store.catalog:get().models do
 				if m.value == req.model then
 					(req :: any).harness = m.harness
+					break
 				end
 			end
 			if (req :: any).harness == nil then
@@ -756,12 +758,13 @@ local function Composer(): Node
 		-- The connection: this device's, then the chat's host.
 		local now = sessions.now:get()
 		local host_unreachable, host = LinkNotice.host_of(now, s)
+		local intent = Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0
 		return LinkNotice.of {
 			connection = sessions.connection:get(),
-			cloud = machine.cloud_link(Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0),
+			cloud = machine.cloud_link(intent),
 			host_unreachable = host_unreachable,
 			host = host,
-			intent = Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0,
+			intent = intent,
 		}
 	end)
 
@@ -1197,6 +1200,7 @@ local function Composer(): Node
 						req.model = m.value
 						req.effort = effort:peek()
 						req.harness = m.harness
+						break
 					end
 				end
 			end
@@ -1300,6 +1304,7 @@ local function Composer(): Node
 		for _, m in store.catalog:peek().models do
 			if m.value == req.model then
 				req.harness = m.harness
+				break
 			end
 		end
 		local plan = where.plan()
@@ -1455,42 +1460,55 @@ local function Composer(): Node
 			for _, ref in list or {} do
 				if ref.current then
 					live_branch:set { key = key, name = ref.name }
+					break
 				end
 			end
 		end, function() end)
 	end)
 	local accounts = shared.model_accounts(run_device)
-	local function branch_fixed(): ds.ComposerFixed?
+	local branch_fixed_state = ui.computed(function(): ds.ComposerFixed?
 		local s = open()
 		if not s then
 			return nil
 		end
 		local path: string?, project: string? = nil, nil
-		for _, p in sessions.projects:get() do
-			if p.id == s.project then
-				path, project = p.path, p.name
+		if s.project then
+			for _, p in sessions.projects:get() do
+				if p.id == s.project then
+					path, project = p.path, p.name
+					break
+				end
 			end
 		end
 		local lb = live_branch:get()
 		local name = if lb.key:sub(1, #s.id + 1) == `{s.id}|` then lb.name else (s :: any).branch
+		local dev = (s :: any).device
 		local on: string? = nil
-		for _, d in sessions.devices:get() do
-			if d.id == (s :: any).device then
-				on = d.name
+		if dev then
+			for _, d in sessions.devices:get() do
+				if d.id == dev then
+					on = d.name
+					break
+				end
 			end
 		end
-		local machine = if cloud.on_device((s :: any).device) then cloud.session_for(s.id, (s :: any).device) else nil
+		local is_cloud = cloud.on_device(dev)
+		local machine = if is_cloud then cloud.session_for(s.id, dev) else nil
+		local look = if project and s.project then route.look(s.project) else nil
 		return {
 			device = on,
 			name = name,
-			cloud = cloud.on_device((s :: any).device),
+			cloud = is_cloud,
 			reach = if machine then machine.reach else nil,
 			worktree = path ~= nil and s.cwd ~= nil and s.cwd ~= path,
 			project = project,
-			hue = if project and s.project then (route.look(s.project) or { hue = route.hue(s.project) }).hue else nil,
-			src = if project and s.project then (route.look(s.project) or {}).src else nil,
-			emoji = if project and s.project then (route.look(s.project) or {}).emoji else nil,
+			hue = if project and s.project then (if look then look.hue else route.hue(s.project)) else nil,
+			src = if look then look.src else nil,
+			emoji = if look then look.emoji else nil,
 		}
+	end)
+	local function branch_fixed(): ds.ComposerFixed?
+		return branch_fixed_state:get()
 	end
 	local function add_project()
 		local add: any = require("@app/screens/shell/boundary").load("@app/screens/shell/add_project")
@@ -2193,6 +2211,7 @@ local function Composer(): Node
 						for _, w in outbox:peek() or {} do
 							if w.id == sent then
 								message = w.message
+								break
 							end
 						end
 						store.remove_held(chat, sent, message):after(function() end, function()

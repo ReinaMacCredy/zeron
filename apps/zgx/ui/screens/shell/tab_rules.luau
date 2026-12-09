@@ -45,7 +45,7 @@ ui.effect(function()
 		is[c.id] = status or ""
 		local before = was[c.id]
 		-- (First seen: one made since this launch starts from rest, an older one is only being listed.)
-		if before == nil and c.created > since then
+		if before == nil and (c.created or 0) > since then
 			before = ""
 		end
 		-- (Gone quiet, not finished: its return is no new run.)

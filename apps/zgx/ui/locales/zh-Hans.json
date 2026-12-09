@@ -1991,11 +1991,13 @@
         "agent_telemetry": {
           "label": "允许代理发送自己的遥测",
           "description": "关闭后：Zeron 启动的每个代理都会带上 DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING 和 DO_NOT_TRACK，Codex 的 analytics 也会关闭。Claude Code 和 Codex 会遵守这些设置；其他代理可能仍会发送自己的数据。在每个代理启动时生效。"
-        },
-        "error_reports": {
-          "label": "发送崩溃和错误报告",
-          "description": "Zeron、其引擎或手机应用崩溃或出错时，向 Zeron 的服务器发送一份报告：出了什么错、代码位置、版本和最近的页面，以及 macOS 为此 Zeron 记录的崩溃日志。登录时，报告会关联到你的 Zeron 账户。关闭后：不保存任何待发送内容，并删除尚未发送的报告。"
         }
+      },
+      "error_reporting": {
+        "label": "发送崩溃和错误报告",
+        "description": "自动向 Zeron 发送脱敏后的崩溃和错误报告以帮助修复问题。适用于此应用及其引擎，未登录时也会生效。",
+        "env": "已由 ZERON_DISABLE_ERROR_REPORTING 禁用。",
+        "terms": "崩溃 错误 报告 遥测 诊断 隐私 日志 crash error reports telemetry diagnostics privacy bug logging"
       },
       "links_in": {
         "external": "默认浏览器。",
@@ -2041,11 +2043,6 @@
         "on": "对话会继续进行，其他设备也能访问它们。",
         "off": "退出时，Zeron 会在对话完成后停止。",
         "terms": "后台 退出 关闭 引擎 智能体 运行 停止 内存 电池 background quit close engine agents"
-      },
-      "async_delegation": {
-        "label": "在后台委派",
-        "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
-        "terms": "子代理, 编排, 等待, 异步"
       },
       "description": "语言、切换、隐私、工作树和提交。"
     },

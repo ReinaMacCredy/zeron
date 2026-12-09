@@ -13,7 +13,7 @@ import {
 } from "../../src/cloud/routes";
 import type { Env } from "../../src/env";
 import { dialDeviceRoom } from "../../src/device-link";
-import { deviceParam, forward } from "../../src/forward";
+import { deviceParam, forward, isRegistryRowsSafeToRetry } from "../../src/forward";
 import { runnerChatGate, runnerDeviceGate } from "../../src/runner-access";
 import type { RunnerDrop } from "../../src/runner-revocation";
 import { previewRoute } from "../../src/preview-route";
@@ -25,7 +25,8 @@ import { handleUserDirectoryRoute } from "../../src/user-directory";
 import { handleOnboardingRoute } from "../../src/onboarding-routes";
 import { handlePluginKeyRoute } from "../../src/plugin-keys";
 import { handleAdminDashboard, isAdminHost } from "../../src/admin-ui";
-import { handleErrorIngest } from "../../src/errors";
+import { handleAuthRoute } from "../../src/auth-routes";
+import { handleErrorIngest, withEdgeFetchErrorHandling } from "../../src/errors";
 export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
@@ -35,6 +36,7 @@ export { CloudIndex } from "../../src/cloud/cloud-index";
 export { UserDirectory } from "../../src/user-directory";
 export { PrReviewer } from "../../src/pr-reviewer-do";
 export { DeleteWorkflow, ProvisionWorkflow, SleepWorkflow, WakeWorkflow } from "../../src/cloud/workflows";
+export { AccountPurgeWorkflow } from "../../src/account-purge";
 
 export class TestLogRoom extends DurableObject {}
 
@@ -75,6 +77,10 @@ export class VaultStub extends WorkerEntrypoint {
     return this.answer("authorize", [caller, provider, devices], this.connections(caller));
   }
   disconnect(caller: Caller, provider: string) { return this.answer("disconnect", [caller, provider], STATUS); }
+  purgeUser(userId: string) {
+    vaultCalls.push({ method: "purgeUser", args: [userId] });
+    return { ok: true, value: { pendingRevocations: 0 } };
+  }
   enrollDevice(caller: Caller, req: unknown) { return this.answer("enrollDevice", [caller, req], STATUS); }
   revokeDevice(caller: Caller, deviceId: string) { return this.answer("revokeDevice", [caller, deviceId], STATUS); }
   setDisabled(caller: Caller, disabled: boolean) { return this.answer("setDisabled", [caller, disabled], STATUS); }
@@ -351,6 +357,11 @@ const json = (value: unknown, status = 200) =>
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    return withEdgeFetchErrorHandling(request, env, ctx, url, () => routeFixture(request, env, ctx, url));
+  }
+};
+
+const routeFixture = async (request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> => {
     if (isAdminHost(url)) return handleAdminDashboard(request, env, url);
     const release = await releaseRoute(request, env, url);
     if (release) return release;
@@ -358,6 +369,8 @@ export default {
     if (modelList) return modelList;
     const errorIngest = await handleErrorIngest(request, env, url);
     if (errorIngest) return errorIngest;
+    const authRouted = await handleAuthRoute(request, env, url, ctx);
+    if (authRouted) return authRouted;
     const admin = await handleAdminRoute(request, env, url);
     if (admin) return admin;
     const billing = await handleBillingPublicRoute(request, env, url);
@@ -409,7 +422,20 @@ export default {
       const room = `reg1/${parts[1]}/${auth.userId}`;
       if (parts[2] === "ws") return forward(env.REGISTRY_ROOMS, room, request, auth, "/ws", `?${deviceParam(url).replace(/^&/, "")}`);
       if (parts[2] === "rows" || parts[2] === "push" || parts[2] === "stats") {
-        return forward(env.REGISTRY_ROOMS, room, request, auth, `/${parts[2]}`, url.search);
+        return forward(
+          env.REGISTRY_ROOMS,
+          room,
+          request,
+          auth,
+          `/${parts[2]}`,
+          url.search,
+          undefined,
+          undefined,
+          undefined,
+          parts[2] === "rows" && request.method === "GET"
+            ? { safeToRetry: isRegistryRowsSafeToRetry(url, auth) }
+            : undefined
+        );
       }
     }
     let chatRunner: RunnerDrop | undefined;
@@ -427,5 +453,4 @@ export default {
       return handleToolSidecarBlob(request, env, auth, parts[1], parts[2], 1024 * 1024);
     }
     return new Response("test fixture", { status: 404 });
-  }
 };

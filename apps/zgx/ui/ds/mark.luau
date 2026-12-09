@@ -61,23 +61,29 @@ local MONO: { [Name]: boolean } = {
 }
 
 
-export type Props = { name: Name | string | () -> (Name | string), size: number?, bare: boolean? }
+export type Props = { name: (Name | string | () -> (Name | string)?)?, size: number?, bare: boolean? }
 
 local function registry(name: string): boolean
 	return string.sub(name, 1, 4) == "acp."
 end
 
-local function file(name: Name): string
-	local f = FILES[name]
+local function file(name: string): string?
+	local f = FILES[name :: Name]
+	if not f then
+		return nil
+	end
 	return if string.find(f, "%.%a+$") then `assets/icons/{f}` else `assets/icons/{f}.svg`
 end
 
-local function picture(name: Name, side: number, tint: string?): Node
+local function picture(name: string, side: number, tint: string?): Node?
 	local src = file(name)
+	if not src then
+		return nil
+	end
 	if string.sub(src, -4) == ".png" then
 		return ui.image { src = src, w = side, h = side, shrink = 0, fit = "contain" }
 	end
-	return ui.svg { src = src, tint = if MONO[name] then tint else nil, w = side, h = side, shrink = 0 }
+	return ui.svg { src = src, tint = if MONO[name :: Name] then tint else nil, w = side, h = side, shrink = 0 }
 end
 
 -- (Loaded as it's drawn: `glyph` and `chip_icon` need nothing of a registry's.)
@@ -85,26 +91,24 @@ local function RegistryMark(props: any): Node
 	return (require("@self/registry_mark") :: any)(props)
 end
 
-local function component(props: Props): Node
-	local size = props.size or 40
-	local name = props.name
-	if props.bare then
-		if type(name) ~= "function" then
-			if registry(name :: string) then
-				return RegistryMark { harness = name :: string, size = size, bare = true }
-			end
-			return picture(name :: Name, size, "currentColor")
-		end
-		return ui.presence(name :: any, function(now: string): Node
-			if registry(now) then
-				return RegistryMark { harness = now, size = size, bare = true }
-			end
-			return picture(now :: Name, size, "currentColor")
-		end)
+local function draw_bare(name: any, size: number): Node
+	if type(name) ~= "string" or name == "" or registry(name) then
+		return RegistryMark { harness = if type(name) == "string" then name else "", size = size, bare = true }
 	end
-	assert(type(name) == "string", "a tiled mark takes a name, not a function")
-	if registry(name :: string) then
-		return RegistryMark { harness = name :: string, size = size }
+	local node = picture(name, size, "currentColor")
+	if node then
+		return node
+	end
+	return RegistryMark { harness = name, size = size, bare = true }
+end
+
+local function draw_tiled(name: any, size: number): Node
+	if type(name) ~= "string" or name == "" or registry(name) then
+		return RegistryMark { harness = if type(name) == "string" then name else "", size = size }
+	end
+	local node = picture(name, size * 0.56, nil)
+	if not node then
+		return RegistryMark { harness = name, size = size }
 	end
 	return ui.column {
 		w = size,
@@ -116,7 +120,7 @@ local function component(props: Props): Node
 		border = 1,
 		border_color = "$zeron.mark.border",
 		shadow = "$shadow.sm",
-		picture(name :: Name, size * 0.56, nil),
+		node,
 	}
 end
 
@@ -125,7 +129,7 @@ local function glyph(name: string): (string?, boolean)
 	if registry(name) or not FILES[name :: Name] then
 		return nil, false
 	end
-	return file(name :: Name), MONO[name :: Name] == true
+	return file(name), MONO[name :: Name] == true
 end
 
 -- A span's icon of a mark at `size`: a one-ink mark in the text's ink. nil for a mark it hasn't.
@@ -138,6 +142,31 @@ local function chip_icon(name: string?, size: number, gap: number): { [string]: 
 		return nil
 	end
 	return { src = src, size = size, gap = gap, tint = if mono then "currentColor" else nil }
+end
+
+local function component(props: Props): Node
+	local size = props.size or 40
+	local name = props.name
+	if props.bare then
+		if type(name) ~= "function" then
+			return draw_bare(name, size)
+		end
+		return ui.presence(function(): string
+			local now = (name :: any)()
+			return if type(now) == "string" then now else ""
+		end, function(now: string): Node
+			return draw_bare(now, size)
+		end)
+	end
+	if type(name) == "function" then
+		return ui.presence(function(): string
+			local now = (name :: any)()
+			return if type(now) == "string" then now else ""
+		end, function(now: string): Node
+			return draw_tiled(now, size)
+		end)
+	end
+	return draw_tiled(name, size)
 end
 
 return setmetatable({ glyph = glyph, chip_icon = chip_icon }, {

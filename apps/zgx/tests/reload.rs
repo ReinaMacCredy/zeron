@@ -73,6 +73,8 @@ const CALLS: &[&str] = &[
     "plugins.set_off",
     "notifications.get",
     "notifications.set",
+    "errors.get",
+    "errors.set",
     "settings.engine",
     "sessions.archive",
     "sessions.create",
@@ -148,6 +150,7 @@ fn fetches(name: &str) -> bool {
                 | "account.members"
                 | "account.invitations"
                 | "notifications.get"
+                | "errors.get"
                 | "settings.engine"
                 | "about.check"
                 | "account.photo_file"
@@ -157,6 +160,7 @@ fn fetches(name: &str) -> bool {
 
 const ANSWERS: &[(&str, &str)] = &[
     ("account.username", r#""ada""#),
+    ("errors.get", r#"{"enabled":true,"envDisabled":false}"#),
     ("account.orgs", "[]"),
     ("account.onboarding", "[]"),
     (

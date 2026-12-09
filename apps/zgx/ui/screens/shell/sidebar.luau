@@ -28,7 +28,7 @@ export type Props = {
 	limit: (() -> number)?,
 	direct: (() -> boolean)?,
 	island: boolean?,
-	top: number?,
+	top: (number | () -> number)?,
 	card: boolean?,
 }
 
@@ -2042,7 +2042,16 @@ M.Sidebar = ui.component(function(props: Props): Node
 			else nil,
 	}
 	if card then
-		table.insert(holder, ui.div { absolute = true, left = 0, top = 0, w = ui.raw(5, "the window's gap"), h = ui.raw(42, "the top bar"), window_drag = true })
+		table.insert(holder, ui.div {
+			absolute = true,
+			left = 0,
+			top = 0,
+			w = ui.raw(5, "the window's gap"),
+			h = function(): number
+				return ui.raw(42, "the top bar")
+			end,
+			window_drag = true,
+		})
 	end
 	-- (Kept under the Bots panel, unseen: the column's width and its fold are the list's.)
 	table.insert(holder, ui.div {

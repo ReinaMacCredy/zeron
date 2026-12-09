@@ -104,11 +104,15 @@ local recent = ui.persist("shell_session_tabs_recent", {} :: { string })
 local shown = ui.computed(function(): { string }
 	local live = rows:get()
 	local out: { string } = {}
+	local seen: { [string]: boolean } = {}
 	for _, key in splits.tabs:get() do
-		for _, id in splits.panes(key) do
-			if live[id] then
-				table.insert(out, key)
-				break
+		if not seen[key] then
+			for _, id in splits.panes(key) do
+				if live[id] then
+					seen[key] = true
+					table.insert(out, key)
+					break
+				end
 			end
 		end
 	end
@@ -1864,7 +1868,16 @@ local Managed = ui.component(function(): Node
 	})
 end)
 
-function M.Strip(props: { window_x: () -> number, start: () -> number, right: () -> number, card_right: () -> number, hidden: (() -> boolean)? }): Node
+local function read_num(v: any): number
+	if type(v) == "function" then
+		local n = v()
+		return if type(n) == "number" then n else 0
+	end
+	return if type(v) == "number" then v else 0
+end
+
+function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, right: (() -> number)?, card_right: (() -> number)?, hidden: (() -> boolean)?, left: (() -> number)? }): Node
+	local p = props or {} :: any
 	-- Each edge fades in full as soon as tabs run a little past it: a band only
 	-- as wide as the overflow (`fade_overflow`) is a hard edge while that's a
 	-- few points. Over the last few, as the end comes to rest, it goes.
@@ -1874,7 +1887,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		return if takeover.holder:get() ~= nil then ending.width or 0 else 0
 	end
 	local function bands(): { number }
-		local at = offset:get()
+		local at = offset:get() or 0
 		local past = (content.width or 0) - (view.width or 0) - at
 		return { math.clamp(at * FADE_RATE, 0, FADE), math.clamp(past * FADE_RATE, 0, FADE) }
 	end
@@ -1884,7 +1897,10 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	local function slot_w_at(at: number): number
 		return width_of(rest:get()[at] or "")
 	end
-	local start = props.start
+	local start_source = p.start or p.left
+	local function start(): number
+		return read_num(start_source)
+	end
 	local function pins_left(): number
 		return start() - top_bar.PAST_NAV + PIN_LEAD
 	end
@@ -1929,7 +1945,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		local total = slot_left(n) + slot_w_at(n) + PAD
 		local left = slot_left(at_slot)
 		local right = left + w
-		local at = offset:peek()
+		local at = offset:peek() or 0
 		local want = at
 		if w + 2 * FADE >= room then
 			want = left - (room - w) / 2
@@ -1975,7 +1991,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	local cut_params: { [any]: { [string]: number } } = {}
 	ui.effect(function()
 		local room = view.width or 0
-		local hidden = props.hidden ~= nil and props.hidden()
+		local hidden = p.hidden ~= nil and p.hidden()
 		local a = wall()
 		local b = a + room + end_room()
 		local n = slots()
@@ -1983,7 +1999,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			b -= hug:get() * math.max(b - (a + slot_left(n) + slot_w_at(n) + PAD - offset:get()), 0)
 		end
 		local left = not hidden and room > 0 and a - frame.NOTCH_FLARE > art.card_left:get()
-		local right = not hidden and room > 0 and b + frame.NOTCH_FLARE < props.card_right()
+		local right = not hidden and room > 0 and b + frame.NOTCH_FLARE < read_num(p.card_right)
 		local x0, x1 = if left then a else -NO_WALL, if right then b else NO_WALL
 		local cove_l, cove_r = top_bar.cove()
 		if hidden then
@@ -2120,7 +2136,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 	return ui.row {
 		absolute = true,
 		left = function(): number
-			return -props.window_x()
+			return -read_num(p.window_x)
 		end,
 		right = 0,
 		top = function(): number
@@ -2128,7 +2144,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 		end,
 		h = BAR + 1,
 		pointer_events = "none",
-		hidden = props.hidden,
+		hidden = p.hidden,
 		theme = function(): any
 			return require("@app/screens/shell/frame").bar_theme()
 		end,
@@ -2146,7 +2162,7 @@ function M.Strip(props: { window_x: () -> number, start: () -> number, right: ()
 			window_drag = true,
 			pointer_events = "auto",
 			pr = function(): any
-				return ui.raw(props.right(), "clear of the title bar's controls at the right")
+				return ui.raw(read_num(p.right), "clear of the title bar's controls at the right")
 			end,
 			ui.row {
 				id = "session-tabs-pinned",
