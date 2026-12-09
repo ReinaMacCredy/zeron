@@ -188,6 +188,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: None,
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -866,6 +867,7 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: Some("sub-1".into()),
+        called_at_ms: None,
         subagent_status: Some(status),
         subagent_tail: None,
         html_render: None,
@@ -986,6 +988,7 @@ fn computer_part(id: &str, tool: &str, input: Option<serde_json::Value>, is_erro
         diff_ref: None,
         diff_stats: None,
         subagent_ref: None,
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: None,
@@ -1258,7 +1261,7 @@ fn a_stats_only_change_offers_its_full_diff_and_shows_it_once_fetched() {
     let d = w.pass().display(0).unwrap();
     assert!(d.text.contains("Show full diff"), "{}", d.text);
     assert!(d.links.iter().any(|l| l.url.starts_with("zeron-blob://fetch?ref=c") && l.url.ends_with("t1.diff")), "{:?}", d.links);
-    let diff = zeron_proto::ToolDiff { path: "a.rs".into(), old_text: Some("old line\n".into()), new_text: "new line\n".into(), line_offset: None };
+    let diff = zeron_proto::ToolDiff { path: "a.rs".into(), old_text: Some("old line\n".into()), new_text: "new line\n".into(), start_line: None, truncated: false, total_additions: None, total_deletions: None };
     w.builder.blobs.insert("c/t1.diff".into(), (rows::Blob::Ready(serde_json::to_string(&diff).unwrap().into()), 1));
     let d = w.pass().display(0).unwrap();
     assert!(d.text.contains("new line") && !d.text.contains("Show full diff"), "{}", d.text);
@@ -2230,6 +2233,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: None,
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
@@ -2312,6 +2316,7 @@ fn mentions_chip_card_and_fold_once_the_reply_settles() {
         diff_ref: None,
         diff_stats: None,
         subagent_ref: Some(child.into()),
+        called_at_ms: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -2465,4 +2470,74 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     for none in ["~/notes.md", "https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co"] {
         assert_eq!(r(none), None, "{none}");
     }
+}
+
+#[test]
+fn truncated_tool_diff_shows_truncation_notice() {
+    use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+    let tool = MessagePart::Tool {
+        id: "t-trunc".into(),
+        call: zeron_proto::ToolCall::EditFile {
+            path: "/repo/src/big.rs".into(),
+            old_string: None,
+            new_string: None,
+        },
+        is_error: false,
+        resolved: true,
+        output: None,
+        diff: Some(zeron_proto::ToolDiff {
+            path: "/repo/src/big.rs".into(),
+            old_text: Some("let a = 1;\n".into()),
+            new_text: "let a = 2;\n".into(),
+            start_line: Some(10),
+            truncated: true,
+            total_additions: Some(5),
+            total_deletions: Some(3),
+        }),
+        output_ref: None,
+        output_bytes: None,
+        diff_ref: None,
+        diff_stats: None,
+        subagent_ref: None,
+        subagent_status: None,
+        subagent_tail: None,
+        html_render: None,
+        delegate_route: None,
+        preview_paths: Vec::new(),
+        exit_code: None,
+        output_truncated: false,
+        output_lines: None,
+        review: None,
+        chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
+        called_at_ms: None,
+    };
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![Arc::new(SessionMessageEntry {
+            id: "a".into(),
+            role: MessageRole::Assistant,
+            parts: vec![tool],
+            created_at: 0,
+            device_id: String::new(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+        })],
+        ..Default::default()
+    };
+    let key = rows::row_key("a#g0");
+    w.builder.expanded.insert(key);
+    w.builder.detail_open.insert(rows::row_key("a#g0/t-trunc"), true);
+    let frame = w.pass();
+    let d = frame.display(0).unwrap();
+    assert!(
+        d.text.contains("Diff truncated"),
+        "expected mobile diff truncation notice in rendered text, got: {}",
+        d.text
+    );
 }

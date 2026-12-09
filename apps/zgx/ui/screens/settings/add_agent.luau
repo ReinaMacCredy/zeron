@@ -42,6 +42,9 @@ local function sub_page(where: Node, page: Node): Node
 	}
 end
 
+M.back = back
+M.sub_page = sub_page
+
 local BUILT_IN_MARKS: { [string]: string } = {
 	["claude-code"] = "claude",
 	codex = "openai",

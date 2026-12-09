@@ -176,7 +176,7 @@ fn cli_and_dir(id: HarnessId) -> (&'static str, &'static str) {
         Grok => ("grok", "~/.grok/bin or the npm global bin"),
         Hermes => ("hermes", "~/.local/bin or ~/.hermes/bin"),
         Devin => ("devin", "~/.local/bin"),
-        Antigravity => ("agy_acp_server", "~/.zeron/adapters"),
+        Antigravity => ("antigravity", "~/.zeron/adapters"),
         Acp => ("acp", "PATH"),
         Muse => ("muse", "~/.local/bin"),
         Mock => ("mock", "PATH"),
@@ -206,10 +206,12 @@ pub fn installed(id: HarnessId) -> bool {
 
 fn invalidate_versions(id: HarnessId) {
     let (cli, _) = cli_and_dir(id);
-    if id == HarnessId::Cursor {
-        crate::executable::invalidate_versions(&[cli, "agent"]);
-    } else {
-        crate::executable::invalidate_versions(&[cli]);
+    match id {
+        HarnessId::Cursor => crate::executable::invalidate_versions(&[cli, "agent"]),
+        HarnessId::Antigravity => {
+            crate::executable::invalidate_versions(&[cli, "agy_acp_server"]);
+        }
+        _ => crate::executable::invalidate_versions(&[cli]),
     }
 }
 

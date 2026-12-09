@@ -62,6 +62,7 @@ local references = require("@self/references")
 local PromptClip = require("@self/prompt_clip")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
+local HoverCard = require("@self/hover_card")
 local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
 local motion = require("@self/motion")
@@ -79,7 +80,11 @@ export type Device = {
 	offline: boolean?,
 	description: string?,
 	disabled: boolean?,
+	state: string?,
+	note: string?,
 }
+export type DeviceProfile = { os: string?, toolchains: { string }?, agents: { string }?, signed_out: { string }? }
+export type DeviceProfiles = { get: (id: string) -> DeviceProfile?, want: (id: string) -> () }
 export type Notice = {
 	tone: ("neutral" | "info" | "success" | "warning" | "danger")?,
 	text: string,
@@ -144,6 +149,11 @@ export type Props = {
 	over_art: (() -> boolean)?,
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
+	devices_foot: (() -> string?)?,
+	device_profile: DeviceProfiles?,
+	where_note: (() -> { text: string, clones: boolean }?)?,
+	checkout_when: (() -> boolean)?,
+	send_held: (() -> boolean)?,
 	checkout: State<string?>?,
 	branch: State<string?>?,
 	branches: ({ Dropdown.Item } | State<{ Dropdown.Item }> | () -> { Dropdown.Item })?,
@@ -535,13 +545,19 @@ local function submenu(
 	search: string?,
 	actions: { Dropdown.Action }?,
 	unlisted: ({ Choice } | () -> { Choice })?,
-	on_choose: ((v: string) -> ())?
+	on_choose: ((v: string) -> ())?,
+	more: { [string]: any }?
 ): Node
-	local function current(): Choice
+	local current_state = ui.computed(function(): Choice
 		local v = value:get()
 		local listed = list_of(choices) :: { Choice }
-		for _, list in { listed, list_of(unlisted) :: { Choice } } do
-			for _, c in list do
+		for _, c in listed do
+			if c.value == v then
+				return c
+			end
+		end
+		if unlisted then
+			for _, c in list_of(unlisted) :: { Choice } do
 				if c.value == v then
 					return c
 				end
@@ -549,6 +565,9 @@ local function submenu(
 		end
 		local at: number = if type(fallback) == "function" then fallback() else fallback
 		return listed[at] or listed[1] or { value = "", label = "" }
+	end)
+	local function current(): Choice
+		return current_state:get()
 	end
 	return Dropdown {
 		corridor = corridor,
@@ -561,6 +580,10 @@ local function submenu(
 		width = 260,
 		submenu = true,
 		placement = { side = "right", align = "start", offset = 7 },
+		trailing_item = more and more.trailing_item,
+		item_card = more and more.item_card,
+		extra = more and more.extra,
+		extra_when = more and more.extra_when,
 		trigger = function(menu: Dropdown.Menu): Node
 			return ui.menu_item(Menu.look {
 				label = label,
@@ -620,6 +643,105 @@ local function on_cloud(device: State<string?>?, devices: any): boolean
 	return false
 end
 
+local OS_NAMES = { macos = "macOS", linux = "Linux", windows = "Windows" }
+
+local function device_state(devices: any, value: string): Node
+	local function row(): Device?
+		for _, d in list_of(devices) :: { Device } do
+			if d.value == value then
+				return d
+			end
+		end
+		return nil
+	end
+	return ui.show(function(): boolean
+		local d = row()
+		return d ~= nil and d.note ~= nil
+	end, ui.row {
+		self = "center",
+		shrink = 0,
+		gap = "$zeron.space.tight",
+		items = "center",
+		ui.div {
+			w = 6,
+			h = 6,
+			shrink = 0,
+			rounded = "$radius.full",
+			bg = function(): string
+				local d = row()
+				local s = if d then d.state else nil
+				return if s == "has" then "$zeron.tone.success.ink" elseif s == "clones" then "$zeron.tone.warning.ink" else "$text.disabled"
+			end,
+		},
+		ui.text {
+			function(): string
+				local d = row()
+				return if d and d.note then d.note else ""
+			end,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+			wrap = false,
+		},
+	})
+end
+
+local function device_card(profiles: DeviceProfiles, value: string): Node
+	local function lines(): { string }
+		local p = profiles.get(value)
+		if not p then
+			return {}
+		end
+		local out: { string } = {}
+		if p.toolchains and #p.toolchains > 0 then
+			table.insert(out, table.concat(p.toolchains, ", "))
+		end
+		if p.agents and #p.agents > 0 then
+			table.insert(out, locale.s("ds.composer.device.signed_in", { agents = table.concat(p.agents, ", ") }))
+		end
+		if p.signed_out and #p.signed_out > 0 then
+			table.insert(out, locale.s("ds.composer.device.signed_out", { agents = table.concat(p.signed_out, ", ") }))
+		end
+		return out
+	end
+	local function line(n: number): Node
+		return ui.show(function(): boolean
+			return lines()[n] ~= nil
+		end, ui.text {
+			function(): string
+				return lines()[n] or ""
+			end,
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.tertiary",
+			wrap = true,
+		})
+	end
+	return HoverCard.Card {
+		w = 248,
+		p = "$space.2",
+		gap = "$zeron.space.hair",
+		opacity = function(): number
+			return if profiles.get(value) then 1 else 0
+		end,
+		on_mount = function()
+			profiles.want(value)
+		end,
+		ui.text {
+			function(): string
+				local p = profiles.get(value)
+				local os = if p and p.os then p.os else ""
+				return OS_NAMES[os] or os
+			end,
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+			color = "$text.primary",
+		},
+		line(1),
+		line(2),
+		line(3),
+	}
+end
+
 local function work_in(
 	corridor: Menu.Corridor,
 	project: State<string?>?,
@@ -629,13 +751,49 @@ local function work_in(
 	device: State<string?>?,
 	devices: ({ Device } | State<{ Device }> | () -> { Device })?,
 	reach: State<string?>?,
-	reach_default: (() -> string?)?
+	reach_default: (() -> string?)?,
+	where: Props?
 ): Node
 	local rows: { Node } = {
 		Menu.Heading { locale.t("ds.composer.work_in") },
 	}
 	if device and devices then
-		local function choices(): { Choice }
+		local foot = where and where.devices_foot
+		local profiles = where and where.device_profile
+		local more: { [string]: any } = {
+			trailing_item = function(item: Choice): Node?
+				return device_state(devices, item.value)
+			end,
+			item_card = if profiles
+				then function(item: Choice): Node?
+					for _, d in list_of(devices) :: { Device } do
+						if d.value == item.value and (d.you or d.cloud) then
+							return nil
+						end
+					end
+					return device_card(profiles, item.value)
+				end
+				else nil,
+			extra = if foot
+				then ui.text {
+					function(): string
+						return foot() or ""
+					end,
+					px = "$space.2",
+					py = "$zeron.space.tight",
+					text_size = "$font.size.xs",
+					line_height = "$font.line.xs",
+					color = "$text.tertiary",
+					wrap = true,
+				}
+				else nil,
+			extra_when = if foot
+				then function(): boolean
+					return foot() ~= nil
+				end
+				else nil,
+		}
+		local choices_state = ui.computed(function(): { Choice }
 			local out: { Choice } = {}
 			for _, d in list_of(devices) :: { Device } do
 				local icon: Icon.Name = if d.cloud then "cloud" else "monitor"
@@ -650,16 +808,19 @@ local function work_in(
 				})
 			end
 			return out
+		end)
+		local function choices(): { Choice }
+			return choices_state:get()
 		end
 		table.insert(
 			rows,
 			ui.show(function(): boolean
-				return #choices() > 0
-			end, submenu(corridor, locale.t("ds.composer.device.label"), device, choices, 1, locale.s("ds.composer.device.search")))
+				return #(list_of(devices) :: { Device }) > 0
+			end, submenu(corridor, locale.t("ds.composer.device.label"), device, choices, 1, locale.s("ds.composer.device.search"), nil, nil, nil, more))
 		)
 	end
 	if project and projects then
-		local function choices(): { Choice }
+		local choices_state = ui.computed(function(): { Choice }
 			local out: { Choice } = {}
 			for _, p in list_of(projects) :: { Project } do
 				local icon: Icon.Name? = if p.hue or p.src or p.emoji then nil else "folder"
@@ -676,6 +837,9 @@ local function work_in(
 				})
 			end
 			return out
+		end)
+		local function choices(): { Choice }
+			return choices_state:get()
 		end
 		local p = project
 		table.insert(
@@ -712,7 +876,8 @@ local function work_in(
 		table.insert(
 			rows,
 			ui.show(function(): boolean
-				return (project == nil or project:get() ~= NO_PROJECT) and not plain() and not on_cloud(device, devices)
+				local shown = where and where.checkout_when
+				return (project == nil or project:get() ~= NO_PROJECT) and not plain() and not on_cloud(device, devices) and (shown == nil or shown())
 			end, submenu(corridor, locale.t("ds.composer.checkout.label"), checkout, CHECKOUTS, 2))
 		)
 	end
@@ -730,8 +895,11 @@ local function work_in(
 end
 
 local function fixed_work_in(corridor: Menu.Corridor, fixed: () -> Fixed?, on_reach: ((reach: string) -> ())?): Node
-	local function f(): Fixed
+	local f_state = ui.computed(function(): Fixed
 		return fixed() or { worktree = false }
+	end)
+	local function f(): Fixed
+		return f_state:get()
 	end
 	local rows: { Node } = {
 		Menu.Heading { locale.t("ds.composer.work_in") },
@@ -1298,7 +1466,7 @@ return ui.component(function(props: Props): Node
 		if not string.find(text, "%S") and not has_cargo() then
 			return
 		end
-		if access_blocked() then
+		if access_blocked() or (props.send_held ~= nil and props.send_held()) then
 			return
 		end
 		if props.on_send and (props.on_send :: any)(text, opts) == false then
@@ -2026,7 +2194,7 @@ return ui.component(function(props: Props): Node
 				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
 			end,
 			disabled = function()
-				return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
+				return disabled() or access_blocked() or (props.send_held ~= nil and props.send_held()) or not (has_text() or has_cargo() or dictating())
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
@@ -3446,7 +3614,8 @@ return ui.component(function(props: Props): Node
 						props.device,
 						props.devices :: any,
 						props.reach,
-						props.reach_default
+						props.reach_default,
+						props
 					)
 					else nil
 			end
@@ -3454,7 +3623,7 @@ return ui.component(function(props: Props): Node
 			local function in_project(): boolean
 				return project == nil or project:get() ~= NO_PROJECT
 			end
-			local function chosen_project(): Project?
+			local chosen_project_state = ui.computed(function(): Project?
 				if not project or not props.projects or not in_project() then
 					return nil
 				end
@@ -3465,9 +3634,12 @@ return ui.component(function(props: Props): Node
 					end
 				end
 				return nil
+			end)
+			local function chosen_project(): Project?
+				return chosen_project_state:get()
 			end
 			local branch_state = props.branch :: State<string?>
-			local function branch_name(): string
+			local branch_name_state = ui.computed(function(): string
 				local v = branch_state:get()
 				for _, item in list_of(props.branches) :: { Dropdown.Item } do
 					if item.value == v then
@@ -3475,6 +3647,9 @@ return ui.component(function(props: Props): Node
 					end
 				end
 				return v or locale.s("ds.composer.branch.no_ref")
+			end)
+			local function branch_name(): string
+				return branch_name_state:get()
 			end
 			local function runs_in(): Icon.Name?
 				if on_cloud(props.device, props.devices) then
@@ -3489,7 +3664,7 @@ return ui.component(function(props: Props): Node
 			local function folded(): boolean
 				return where_folded:get()
 			end
-			local function chosen_device(): string?
+			local chosen_device_state = ui.computed(function(): string?
 				if not props.device or not props.devices then
 					return nil
 				end
@@ -3500,6 +3675,9 @@ return ui.component(function(props: Props): Node
 					end
 				end
 				return nil
+			end)
+			local function chosen_device(): string?
+				return chosen_device_state:get()
 			end
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
 				return ui.button {
@@ -3545,7 +3723,13 @@ return ui.component(function(props: Props): Node
 					})
 				end,
 			}
-			local fixed = props.branch_fixed
+			local fixed_raw = props.branch_fixed
+			local fixed_state = if fixed_raw then ui.computed(fixed_raw) else nil
+			local fixed: (() -> Fixed?)? = if fixed_state
+				then function(): Fixed?
+					return fixed_state:get()
+				end
+				else nil
 			local static_corridor = if fixed then Menu.corridor() else nil
 			local static: Node? = if fixed and static_corridor
 				then Dropdown {
@@ -4079,6 +4263,54 @@ return ui.component(function(props: Props): Node
 				else nil,
 		},
 		footer,
+		if props.where_note
+			then (function(): Node
+				local said = props.where_note :: () -> { text: string, clones: boolean }?
+				ui.effect(function()
+					if said() == nil and composer_surface.under:peek() ~= 0 then
+						composer_surface.under:set(0)
+					end
+				end)
+				return ui.show(function(): boolean
+					return said() ~= nil
+				end, ui.row {
+					id = "composer-where-note",
+					w_full = true,
+					on_resize = function(size: { w: number, h: number })
+						if said() ~= nil and math.abs(composer_surface.under:peek() - size.h) >= 0.5 then
+							composer_surface.under:set(size.h)
+						end
+					end,
+					pl = "$zeron.composer.chip.inset",
+					pr = "$space.2",
+					pt = "$zeron.space.tight",
+					gap = "$zeron.space.tight",
+					items = "center",
+					ui.div {
+						w = 6,
+						h = 6,
+						shrink = 0,
+						rounded = "$radius.full",
+						bg = function(): string
+							local n = said()
+							return if n and n.clones then "$zeron.tone.warning.ink" else "$zeron.tone.success.ink"
+						end,
+					},
+					ui.text {
+						function(): string
+							local n = said()
+							return if n then n.text else ""
+						end,
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.xs",
+						line_height = "$font.line.xs",
+						color = "$text.tertiary",
+						wrap = true,
+					},
+				})
+			end)()
+			else nil,
 	}
 
 	-- The pill row and the folded pill stand over all of it, the notice

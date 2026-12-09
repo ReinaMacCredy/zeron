@@ -12,6 +12,7 @@ local toast = require("@ds/toast")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local composer_surface = require("@ds/composer_surface")
 local route = require("@app/screens/shell/route")
+local boundary = require("@app/screens/shell/boundary")
 
 local Draft = require("@ds/draft_text")
 local M = {}
@@ -1536,7 +1537,7 @@ function M.mention_chat(id: string, key: string?)
 end
 
 local chat_asks = ui.shared("chat.asks", {} :: { [string]: string })
-function M.chat_of(id: string): { title: string, mark: string?, status: string?, detail: string? }?
+function M.chat_of(id: string): { title: string, mark: string?, status: string?, detail: string?, device: { name: string, icon: string }?, agent_name: string?, work: sessions.Work? }?
 	local found = sessions.find(sessions.now:get(), id)
 	if not found then
 		return nil
@@ -1548,12 +1549,57 @@ function M.chat_of(id: string): { title: string, mark: string?, status: string?,
 	elseif status == nil and found.parent ~= nil and (found.updated or 0) <= (found.created or 0) then
 		status = "connecting"
 	end
+	local away = sessions.away(found)
 	return {
 		title = if title ~= "" then title else string.sub(id, 1, 8),
 		mark = found.agent,
 		status = status,
 		detail = sessions.ran_on(found),
+		device = if away then { name = away.name, icon = sessions.device_icon(away.platform) } else nil,
+		agent_name = found.harness_name,
+		work = if away then sessions.work:get()[id] else nil,
 	}
+end
+
+local SETTLED = { completed = true, failed = true, cancelled = true, interrupted = true }
+local asked_work: { [string]: boolean } = {}
+ui.effect(function()
+	local now = sessions.now:get()
+	local known = sessions.work:get()
+	for parent, list in now.children or {} do
+		for _, c in list do
+			local ask = `{c.id}:{c.delegation or ""}`
+			if SETTLED[c.delegation or ""] and not known[c.id] and not asked_work[ask] then
+				asked_work[ask] = true
+				if sessions.away(c) then
+					sessions.load_work(parent, c.id)
+				end
+			end
+		end
+	end
+end)
+
+function M.open_work(child: string)
+	local c = sessions.find(sessions.now:peek(), child)
+	local w = sessions.work:peek()[child]
+	if not (c and c.parent and w and w.commit) then
+		return
+	end
+	local panel: any = boundary.load("@app/screens/panel")
+	if not (panel and panel.open_plugin_tab) then
+		return
+	end
+	(panel.open_plugin_tab :: any)({ id = c.parent }, {
+		plugin = "git",
+		kind = "git-commit",
+		title = w.branch or c.title,
+		icon = "git-branch",
+		data = {
+			session = c.parent,
+			key = `work:{child}`,
+			commit = { sha = w.commit, base = w.base, subject = c.title or "", parents = if w.base then { w.base } else {}, refs = if w.branch then { w.branch } else {} },
+		},
+	})
 end
 
 local function listed(id: string): any

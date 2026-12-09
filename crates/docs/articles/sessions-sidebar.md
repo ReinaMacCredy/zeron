@@ -27,7 +27,7 @@ A card row carries more than the title:
 
 Hover a row to get its quick buttons: **Pin chat** and **Archive session**, plus **Settle** in Inbox mode. Hover longer and a card shows the session's project, device, branch, agent and model, which chat opened it, how many subagents are running, and any pull request. **Compact** rows have neither the **Pin chat** button nor the card: hovering shows only the archive button in place of the time.
 
-Right-click a row for the full menu: **Rename**, **Add plan** (on a chat of this computer that has no plan yet), **Pin** or **Unpin**, **Settle** or **Unsettle** (in Inbox mode, on a row that is not pinned, not in a section, and not working or waiting on you), **Archive**, **Copy**, **Continue on another device…** (with more than one device in the workspace; see [Hand off a thread](zeron://docs/handoff)), and **Delete…**, which removes the session for good after you confirm. A Task lead's row also has **Collapse step threads** or **Expand step threads**. A chat that another chat opened gets only **Rename** and **Delete…**, plus **Add plan** when it is not a side chat.
+Right-click a row for the full menu: **Rename**, **Add plan** (on a chat of this computer that has no plan yet), **Pin** or **Unpin**, **Settle** or **Unsettle** (in Inbox mode, on a row that is not pinned, not in a group, and not working or waiting on you), **Archive**, **Copy**, **Continue on another device…** (with more than one device in the workspace; see [Hand off a thread](zeron://docs/handoff)), and **Delete…**, which removes the session for good after you confirm. A Task lead's row also has **Collapse step threads** or **Expand step threads**. A chat that another chat opened gets only **Rename** and **Delete…**, plus **Add plan** when it is not a side chat.
 
 **Copy** has:
 
@@ -66,7 +66,7 @@ The **…** button at the sidebar's top edge (**Sidebar view options**) changes 
 - **Sort**: **Last updated** (the default) or **Created**. **Active first** is a separate check that combines with either and lifts every session showing a status (**Working**, **Asking**, **Failed**, or **Done**) above idle ones; it is off by default.
 - **Show**: checkmarks for **Branch**, **Pull request**, **Harness**, **Project icon**, **Location**, **Project filter**, **Working**, and **Archived**. All are on by default except **Working**, which only applies in Inbox mode. Turning off **Pull request** also stops Zeron from looking up pull requests.
 - **Compact**: one-line rows with a status glyph instead of cards. Off by default.
-- **Create Section**: a named group you fill yourself. See Sections below.
+- **Create Group**: a named group you fill yourself, from any project. See Groups below.
 
 ![Sidebar view options](sidebar-view-options.jpg)
 
@@ -76,23 +76,30 @@ In Inbox mode, **Sort** and **Show > Archived** do nothing.
 
 The filter button in the sidebar header (tooltip **Filter by project**) opens a list of your projects, with **Search projects…** at the top, **All projects** first, and **New project** at the bottom. A project with no reachable device shows a crossed-out wifi glyph. Pick a project and the session list, **Drafts**, and **Archived** show only its sessions, **By project** grouping turns into one flat list, and the button's tooltip reads **Filter:** and the project name. **Search** then reads "Search" and the project name, but the palette still searches every thread. Pick **All projects** to clear the filter; hiding the button with **Show > Project filter** clears it too. Right-click a project in the list to rename or remove it (see [Projects and worktrees](zeron://docs/projects)).
 
-## Sections
+## Groups
 
-Sections are named groups you build by hand. They sit under Pinned and Drafts, above the rest of your sessions.
+Groups keep related sessions together, whatever project or device each belongs to: the iOS checks and the server work of one change, say. They sit under Pinned and Drafts, above the rest of your sessions, the group with the most recently active session first: a group follows its newest session. A group's header has a tree icon, a count, and its sessions hang off a line drawn down from it.
 
-1. Open **Sidebar view options** and click **Create Section**.
-2. In the **New section** dialog, type a name (**Section name**, up to 120 characters) and click **Create section**.
-3. Drag sessions onto the section's header or into it. An empty section says "Drop sessions here".
+1. Open **Sidebar view options** and click **Create Group**.
+2. In the **New group** dialog, type a name (**Group name**, up to 120 characters) and click **Create group**.
+3. Drag sessions onto the group's header or into it. An empty group says "Drop sessions here". Drag a session out to take it out of the group.
 
-Sessions in a section keep the order you put them in, not activity order. Click the header to collapse the section. Hover the header and click its **…** (**Section options**) for:
+A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that needs you. Hover the header and click its **…** (**Group options**), or right-click the header, for:
 
-- **Edit section**: rename it, then **Save**.
+- **Pin group** or **Unpin group**: move the whole group into **Pinned**, or back.
+- **Edit group**: rename it, then **Save**.
 - **Archive all**: archive every session in it.
-- **Delete**: remove the section. Its sessions go back to the regular list.
+- **Delete**: remove the group. Its sessions go back to the regular list.
 
-With two or more sections, drag a section's header to move it above or below the others.
+Pinning a session in a group pins its group: the group moves into **Pinned** with all its sessions, and unpinning any of them takes the group out again. A pinned session you drag into a group pins that group; a session you drag out of its group into **Pinned** leaves the group and is pinned on its own. Pinned groups sit at the top of **Pinned**; drag a pinned group's header to reorder them.
 
-Sections and pins follow your account in a synced workspace, and stay on this device in a local one.
+In the **Activity** view, a group sits where its newest session would be. While one of its sessions works, the group waits in **Working** with it, until a session in it needs you. Sleeping sessions stay in **Asleep** on their own.
+
+A chat an agent starts joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group. Take it out and it stays out. Subagents and side chats never join groups.
+
+Agents can organize groups too: an agent's `set_thread` tool puts chats in a group by name, making it if needed, or takes them out (see [Agents and other threads](zeron://docs/threads)).
+
+Groups and pins follow your account in a synced workspace, and stay on this device in a local one.
 
 ## Inbox shelves
 

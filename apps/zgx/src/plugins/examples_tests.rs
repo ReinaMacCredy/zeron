@@ -619,7 +619,15 @@ fn sidebar_backsteps(steps: usize) -> (Vec<(usize, f32)>, TestApp) {
         let _ = app;
     };
     let rows = |app: &mut TestApp| -> Vec<(String, f32)> {
-        (1..=1500)
+        let mut ids: Vec<usize> = app
+            .texts()
+            .into_iter()
+            .filter_map(|t| t.strip_prefix("Session ")?.parse::<usize>().ok())
+            .filter(|n| (1..=1500).contains(n))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter()
             .filter_map(|n| {
                 let t = format!("#shell-sidebar >> role:button \"Session {n}\"");
                 app.find(&t)?;
@@ -2865,6 +2873,14 @@ fn git_s_history_draws_the_graph_and_opens_a_commit() {
     assert!((subject.x - card_word.x).abs() < 0.5, "text on text: {subject:?} {card_word:?}");
     let sha = app.bounds(&format!("#git-commit-facts >> \"{}\"", "1".repeat(7)));
     assert!((sha.x - card_word.x).abs() < 0.5, "the id's word on it too: {sha:?} {card_word:?}");
+    let based = json!({ "sha": "e".repeat(40), "base": "d".repeat(40), "subject": "Audit the parser", "parents": ["d".repeat(40)], "refs": ["zeron/build-box/audit-parser"] });
+    app.host.set_state("git_fixture.commit", json_value(&based)).unwrap();
+    git_fixture(&mut app, "view", zgx_script::Value::from("history"));
+    git_fixture(&mut app, "view", zgx_script::Value::from("commit"));
+    assert!(app.wait_until(|_| asked_service(&heard, "changes").iter().any(|c| c["args"]["base"] == "d".repeat(40))), "{:?}", service_calls(&heard));
+    let against = asked_service(&heard, "changes").into_iter().find(|c| c["args"]["base"] == "d".repeat(40)).unwrap();
+    assert_eq!((against["args"]["scope"].as_str(), against["args"]["sha"].as_str()), (Some("commit"), Some("e".repeat(40).as_str())));
+    assert!(app.wait_until(|app| app.find("#git-commit-head >> \"Audit the parser\"").is_some() && app.find("#git-commit-files >> \"A\"").is_some()), "{}", app.tree());
     assert_eq!(app.error(), None);
 }
 

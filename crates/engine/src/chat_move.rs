@@ -641,7 +641,7 @@ mod tests {
 
     async fn rig() -> Rig {
         let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         let origin = root.join("origin.git");
         let seed = root.join("seed");
         std::fs::create_dir_all(&seed).unwrap();

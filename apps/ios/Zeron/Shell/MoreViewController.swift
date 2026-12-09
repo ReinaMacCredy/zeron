@@ -186,7 +186,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         }
         rows += [
             Row(id: "activity", title: "Activity", subtitle: app.activityOn ? "On — the chats that need you, in one list" : "Off", symbol: "tray.full"),
-            Row(id: "groupByProject", title: "Group by Project", subtitle: app.activityOn ? "Not while Activity is on" : "Sessions outside your sections, under their project", symbol: "square.stack.3d.up", accessory: .toggle(app.groupByProject), disabled: app.activityOn),
+            Row(id: "groupByProject", title: "Group by Project", subtitle: app.activityOn ? "Not while Activity is on" : "Sessions outside your groups, under their project", symbol: "square.stack.3d.up", accessory: .toggle(app.groupByProject), disabled: app.activityOn),
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
         ]
         let steer = UserDefaults.standard.string(forKey: "followUpBehavior") == "steer"

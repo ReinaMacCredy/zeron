@@ -485,14 +485,14 @@
       "drop_to_pin": "拖到此处以置顶",
       "drop_sessions": "将会话拖到此处",
       "archived": "已归档",
-      "section_options": "分区选项",
+      "section_options": "分组选项",
       "rename": "重命名",
       "archive_all": "全部归档",
       "delete": "删除",
-      "section_name": "分区名称",
+      "section_name": "分组名称",
       "project_actions": "项目操作",
       "show_more": "再显示 {n} 项",
-      "new_section": "新建分区",
+      "new_section": "新建分组",
       "settings": "设置",
       "view": {
         "by_project": "按项目",
@@ -512,7 +512,7 @@
         "sort": "排序",
         "show": "显示",
         "compact": "紧凑",
-        "create_section": "创建分区",
+        "create_section": "创建分组",
         "keep_active": "折叠时显示活跃会话",
         "devices_first": "设备优先",
         "projects_first": "项目优先",
@@ -535,6 +535,8 @@
       "new_project": "新建项目",
       "pin_chat": "置顶会话",
       "unpin_chat": "取消置顶",
+      "pin_group": "置顶分组",
+      "unpin_group": "取消置顶分组",
       "settle_thread": "归入已定",
       "unsettle_thread": "移出已定",
       "settle_word": "归入",
@@ -564,7 +566,7 @@
       },
       "new_chat_on": "在 {device} 上新建会话",
       "edit_section": "编辑分组",
-      "section_hint": "按你的方式整理会话",
+      "section_hint": "把相关会话放在一起，不论属于哪个项目",
       "create_section": "创建分组"
     },
     "git": {
@@ -694,7 +696,9 @@
       "device": {
         "label": "设备",
         "search": "搜索设备…",
-        "you": "你"
+        "you": "你",
+        "signed_in": "已登录：{agents}",
+        "signed_out": "未登录：{agents}"
       },
       "context_used": "已用上下文",
       "dismiss": "关闭",
@@ -900,6 +904,10 @@
         "risk": "风险：{risk}"
       }
     },
+    "agent_log": {
+      "working": "运行中",
+      "events": "{n, plural, other {# 个事件}}"
+    },
     "message_rail": {
       "attached_image": "已附加图片",
       "attached_file": "已附加文件",
@@ -935,6 +943,10 @@
         "needs_approval": "需要批准",
         "asks": "有问题",
         "failed": "失败",
+        "working": "进行中",
+        "finished": "已完成",
+        "view_diff": "查看差异",
+        "not_back": "工作未能带回：{why}",
         "untitled": "子代理"
       },
       "forked_from": "分叉自 {title}",
@@ -1289,7 +1301,6 @@
       "add_named_account": "添加 {name} 账户",
       "add_api_key": "添加 API 密钥",
       "key_offline": "Zeron 引擎没有响应——请稍后再试。",
-      "key_remote": "API 密钥需在运行 {name} 的电脑上添加。",
       "key_failed": "无法添加该密钥——请重试。",
       "key_title": "添加 API 密钥",
       "key_provider": "提供方",
@@ -1302,7 +1313,8 @@
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）"
+      "key_name_optional": "名称（可选）",
+      "key_base_url": "Base URL（可选）"
     },
     "command_palette": {
       "scope": {
@@ -1945,6 +1957,13 @@
         "description": "否则面板会保持打开并显示主页。",
         "terms": "右侧 面板 标签页 关闭 空"
       },
+      "sync_tabs": {
+        "label": "在设备间同步标签页",
+        "description": "这里打开的标签页会在你其他也开启此项的电脑上的 Zeron 中保持一致。",
+        "signed_out": "登录后即可与你的其他电脑同步标签页。",
+        "failed": "无法同步你的标签页",
+        "terms": "标签栏 标签页 同步 mac pc windows linux 电脑 设备 桌面 远程"
+      },
       "privacy": "隐私",
       "hide_emails": {
         "label": "隐藏电子邮件地址",
@@ -1960,7 +1979,7 @@
         "label": "Zeron 自动发送的内容",
         "description": "Zeron 及其代理在你未要求时发出的请求。每项默认开启，直到你关闭。",
         "count": "已开启 {on}/{total}",
-        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send 崩溃 错误 报告 crash crashes error errors report reports",
+        "terms": "遥测 分析 跟踪 用量 更新 检查 模型 价格 后台 网络 请求 隐私 退出 telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
         "usage_checks": {
           "label": "自动检查代理用量",
           "description": "启动时、每 5 分钟以及每轮对话后，使用你的代理在此电脑上保存的登录信息，向各个已登录代理的提供方查询套餐用量。关闭后：仅在你打开账户选择器时查询。"
@@ -1976,11 +1995,13 @@
         "agent_telemetry": {
           "label": "允许代理发送自己的遥测",
           "description": "关闭后：Zeron 启动的每个代理都会带上 DISABLE_TELEMETRY、DISABLE_ERROR_REPORTING 和 DO_NOT_TRACK，Codex 的 analytics 也会关闭。Claude Code 和 Codex 会遵守这些设置；其他代理可能仍会发送自己的数据。在每个代理启动时生效。"
-        },
-        "error_reports": {
-          "label": "发送崩溃和错误报告",
-          "description": "Zeron、其引擎或手机应用崩溃或出错时，向 Zeron 的服务器发送一份报告：出了什么错、代码位置、版本和最近的页面，以及 macOS 为此 Zeron 记录的崩溃日志。登录时，报告会关联到你的 Zeron 账户。关闭后：不保存任何待发送内容，并删除尚未发送的报告。"
         }
+      },
+      "error_reporting": {
+        "label": "发送崩溃和错误报告",
+        "description": "自动向 Zeron 发送脱敏后的崩溃和错误报告以帮助修复问题。适用于此应用及其引擎，未登录时也会生效。",
+        "env": "已由 ZERON_DISABLE_ERROR_REPORTING 禁用。",
+        "terms": "崩溃 错误 报告 遥测 诊断 隐私 日志 crash error reports telemetry diagnostics privacy bug logging"
       },
       "links_in": {
         "external": "默认浏览器。",
@@ -2026,11 +2047,6 @@
         "on": "对话会继续进行，其他设备也能访问它们。",
         "off": "退出时，Zeron 会在对话完成后停止。",
         "terms": "后台 退出 关闭 引擎 智能体 运行 停止 内存 电池 background quit close engine agents"
-      },
-      "async_delegation": {
-        "label": "在后台委派",
-        "description": "代理将工作交给任意提供方或设备上的子代理，结束自己的回合，并在有结果时被唤醒。关闭后，代理会逐个等待。对每个对话的下一回合生效。",
-        "terms": "子代理, 编排, 等待, 异步"
       },
       "description": "语言、切换、隐私、工作树和提交。"
     },
@@ -2760,6 +2776,8 @@
       "couldnt_switch": "无法切换账户",
       "cloud": "云端",
       "cloud_key_kept": "保存在 Zeron 的保管库中供 Cloud 使用，绝不存放在此电脑上。每台 Cloud 机器从下一轮起，在未使用登录的地方使用它。",
+      "that_device": "那台设备",
+      "remote_key_kept": "保存在 {device} 上 {agent} 的设置中。它通过你的设备连接发送过去，只保存在那台电脑上。",
       "zeron_mcp_only": {
         "label": "仅使用 Zeron 的 MCP 服务器",
         "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
@@ -2801,7 +2819,38 @@
       "remove_confirm": "移除设备",
       "couldnt_remove": "无法移除",
       "online_now": "它当前在线。请在该设备上退出 Zeron 后重试。",
-      "offline_title": "无法显示你的设备"
+      "offline_title": "无法显示你的设备",
+      "others": "其他设备",
+      "accepts": "接受任务",
+      "refuses": "不接受任务",
+      "projects_n": "{n, plural, other {# 个项目}}",
+      "running": "{n, plural, other {# 个对话运行中}}",
+      "open": "打开 {name}",
+      "toolchains": "工具链",
+      "agents": "智能体",
+      "none_found": "未找到",
+      "agent_signed_out": "{name}（未登录）",
+      "accept": "接受来自你其他设备的任务",
+      "accept_body": "你其他设备上的对话和 Bot 可以在这里运行。",
+      "accept_elsewhere": "你其他设备上的对话和 Bot 可以在这里运行。请在 {device} 上更改。",
+      "couldnt_switch": "无法更改",
+      "projects_here": "此设备上的项目",
+      "lives_here": "原本就在这里",
+      "forget": "忘记",
+      "forget_one": "忘记 {project}",
+      "forget_ask": "从 {device} 删除 {project}？它的克隆和构建缓存会被删除；项目仍保留在你的其他设备上。",
+      "couldnt_forget": "无法忘记 {project}",
+      "no_projects": "还没有项目。对话第一次在这里运行某个项目时，会把它克隆到这里。",
+      "unread_offline": "{device} 已离线。它重新上线后会显示其余信息。",
+      "unread": "现在无法从 {device} 读取其余信息。",
+      "accept_one": {
+        "label": "接受来自你其他设备的任务",
+        "terms": "任务 委派 在此运行 接收 work delegate run here receive jobs bots chats"
+      },
+      "projects_one": {
+        "label": "此设备上的项目",
+        "terms": "项目 克隆 忘记 磁盘空间 构建缓存 工具链 智能体 projects clones forget disk build cache"
+      }
     },
     "projects": {
       "title": "项目",
@@ -4337,8 +4386,8 @@
         "couldnt_ask": "无法查找其他设备"
       },
       "menu": {
-        "sections": "分区",
-        "new_section": "新建分区",
+        "sections": "分组",
+        "new_section": "新建分组",
         "path": "路径",
         "no_folder": "尚无文件夹",
         "zeron_link": "Zeron 对话链接",
@@ -4357,7 +4406,8 @@
         "remove": "移除…",
         "edit_project": "编辑项目…",
         "settle": "归入已定",
-        "unsettle": "移出已定"
+        "unsettle": "移出已定",
+        "bring_back": "取回工作"
       },
       "project": {
         "rename_title": "重命名项目",
@@ -4445,6 +4495,11 @@
         "pin_cap": "最多可置顶 200 个会话",
         "clear_filter": "清除项目筛选后才能重命名此会话",
         "archive_failed": "有 {n} 个会话无法归档，请重试。"
+      },
+      "work_back": {
+        "done": "{branch} 已在 {project} 中，尚未合并。",
+        "unchanged": "{device} 没有带回新的工作。",
+        "failed": "无法取回工作"
       }
     },
     "boundary": {
@@ -4741,6 +4796,11 @@
       "help": "帮助",
       "help_shortcuts": "键盘快捷键",
       "help_star": "在 GitHub 上为 Zeron 加星",
+      "customize": "自定义",
+      "customize_background": "背景",
+      "customize_none": "没有背景图片",
+      "customize_colors": "颜色",
+      "customize_more": "所有外观设置",
       "usage": {
         "loading": "正在加载用量…",
         "none": "没有报告套餐用量",
@@ -4769,6 +4829,8 @@
       "close_idle": "关闭空闲标签页",
       "pin": "固定标签页",
       "unpin": "取消固定标签页",
+      "unpin_short": "取消固定",
+      "drag_to_unpin": "或向下拖动",
       "new_session": "新建会话",
       "takeover": {
         "count": "{n, plural, other {# 个托管的会话}}",
@@ -4954,11 +5016,34 @@
       "commit": "提交、推送并创建 PR",
       "changes": "更改",
       "threads": "线程",
-      "threads_running": "线程 · {n} 个运行中",
       "opened_by": "打开者",
       "previous": "之前的代理",
       "side_chats": "侧边聊天",
-      "show_more": "再显示 {n} 个"
+      "show_more": "再显示 {n} 个",
+      "view": "视图",
+      "activity": "活动",
+      "no_threads": "还没有线程",
+      "running": "{n} 个运行中"
+    },
+    "activity": {
+      "asks": "提问",
+      "you_chose": "你选择了 {answer}",
+      "needs_approval": "需要批准",
+      "agent": "代理",
+      "thread": "线程",
+      "got_back": "从{title}返回",
+      "wrote": "写入了",
+      "edited": "编辑了",
+      "ran_tests": "运行了测试",
+      "passed": "通过",
+      "failed": "失败",
+      "sent": "派出了子代理",
+      "started": "开启了线程",
+      "child_asking": "正在等你",
+      "child_working": "工作中",
+      "child_failed": "失败了",
+      "child_stopped": "已停止",
+      "child_done": "已完成"
     },
     "goal": {
       "title": "目标",
@@ -5174,7 +5259,12 @@
       },
       "device": {
         "offline": "离线",
-        "offline_seen": "离线 · 上次在线：{ago}"
+        "offline_seen": "离线 · 上次在线：{ago}",
+        "has": "已有 {project}",
+        "clones": "将先克隆 {project}",
+        "off": "不接收任务",
+        "old": "需在该设备上更新 Zeron",
+        "foot": "你的分支和未保存的更改会随对话一起发送。"
       },
       "project": {
         "missing": "项目不存在",
@@ -5184,7 +5274,9 @@
       "branch": {
         "default": "默认",
         "current": "当前",
-        "worktree": "工作树"
+        "worktree": "工作树",
+        "from_here": "此设备",
+        "on_device": "在 {device} 上"
       },
       "branches_empty": {
         "no_matches": "无匹配项",
@@ -5201,6 +5293,11 @@
       "blocked": {
         "project_gone": "该项目已不存在。请选择其他项目或不选择项目。",
         "cloud_needs_project": "Cloud 对话需要在项目中运行。请选择 Cloud 可以打开的项目。"
+      },
+      "send": {
+        "goes": "{branch} 及其未保存的更改将发送到 {device}。工作会以分支的形式返回。",
+        "clones": "{device} 会在首次运行时克隆 {project}，之后保留它。工作会以分支的形式返回。",
+        "sending": "正在将 {branch} 发送到 {device}…"
       }
     },
     "composer": {
@@ -6925,7 +7022,14 @@
       "archive": "归档",
       "unarchive": "取消归档",
       "delete": "删除",
-      "delete_confirm": "删除此 Bot？它的对话会保留。"
+      "delete_confirm": "删除此 Bot？它的对话会保留。",
+      "move": "移到设备"
+    },
+    "move": {
+      "moving": "正在移到 {device}…",
+      "moved": "{name} 现在在 {device} 上。它的记忆和计划任务已移过去。",
+      "failed": "无法移动 {name}",
+      "kept_on": "记忆和计划任务保存在 {device} 上"
     },
     "panel": {
       "empty": "还没有 Bot。创建一个开始吧。"
@@ -6997,7 +7101,8 @@
       "days": "日期",
       "days_hint": "不选择则每天运行。",
       "need_prompt": "请写下 Bot 要做什么。",
-      "need_time": "请按 HH:MM 填写时间。"
+      "need_time": "请按 HH:MM 填写时间。",
+      "runs_on": "这些计划任务在 {device} 上运行，而不是在这台电脑上。"
     },
     "days": {
       "mon": "周一",

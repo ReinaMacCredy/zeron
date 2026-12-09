@@ -2263,7 +2263,7 @@ mod tests {
             "replaceAll": false,
         }))
         .unwrap();
-        assert_eq!(diff.line_offset, Some(3997));
+        assert_eq!(diff.start_line, Some(3998));
         assert_eq!(
             diff.old_text.as_deref(),
             Some(
@@ -2675,7 +2675,10 @@ mod tests {
                     path: "/w/hello.txt".into(),
                     old_text: None,
                     new_text: "hi\nthere".into(),
-                    line_offset: None,
+                    start_line: None,
+                    truncated: false,
+                    total_additions: None,
+                    total_deletions: None,
                 }),
                 exit_code: None,
                 image_payloads: Vec::new(),
@@ -2695,7 +2698,10 @@ mod tests {
                     path: "/w/big.txt".into(),
                     old_text: Some("one\ntwo\nthree\n".into()),
                     new_text: "one\nTWO\nthree\nfour\n".into(),
-                    line_offset: None,
+                    start_line: None,
+                    truncated: false,
+                    total_additions: None,
+                    total_deletions: None,
                 }),
                 exit_code: None,
                 image_payloads: Vec::new(),
@@ -2717,7 +2723,10 @@ mod tests {
                     path: "/w/notes.txt".into(),
                     old_text: Some("alpha\nbeta\ngamma\nbeta\n".into()),
                     new_text: "alpha\ndelta\ngamma\nbeta\n".into(),
-                    line_offset: None,
+                    start_line: None,
+                    truncated: false,
+                    total_additions: None,
+                    total_deletions: None,
                 }),
                 exit_code: None,
                 image_payloads: Vec::new(),

@@ -50,6 +50,7 @@ pub const BLOCKED: &[&str] = &[
     "tasks.delete",
     "bots.create",
     "bots.update",
+    "bots.move",
     "bots.delete",
     "tasks.assign",
     "tasks.start",
@@ -101,6 +102,8 @@ pub const BLOCKED: &[&str] = &[
     "home.save_action",
     "sessions.delete",
     "sessions.remove_device",
+    "sessions.set_accept_work",
+    "sessions.forget_project",
     "projects.clone",
     "projects.create_folder",
     "projects.delete",
@@ -123,6 +126,7 @@ pub const BLOCKED: &[&str] = &[
     "mcp.cancel_auth",
     "mcp.disconnect_auth",
     "mcp.resolve_request",
+    "errors.set",
 ];
 
 pub fn blocked(action: &str) -> bool {

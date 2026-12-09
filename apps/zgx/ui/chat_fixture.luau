@@ -2136,6 +2136,20 @@ ui.command { id = "learn_icons", title = "Hear of the registry icons", run = fun
 	agent_icons:set(ICONS)
 end }
 
+local work_devices = false
+local function add_work_devices(now: any)
+	for i, p in now.projects do
+		if p.id == "atlas" then
+			local kept = table.clone(p)
+			kept.repository = "commit:atlas"
+			now.projects[i] = kept
+		end
+	end
+	table.insert(now.devices, { id = "pc", name = "Gaming PC", platform = "windows", here = false, online = true, work = true })
+	table.insert(now.devices, { id = "lab", name = "Lab box", platform = "linux", here = false, online = true, work = true })
+	table.insert(now.devices, { id = "shelf", name = "Shelf mini", platform = "macos", here = false, online = true, work = true, work_off = true })
+	table.insert(now.projects, { id = "atlas-pc", name = "atlas", device = "pc", path = "C:/src/atlas", git = true, repository = "commit:atlas" })
+end
 local function seed()
 	local chats: { any } = {}
 	for id, m in META do
@@ -2144,7 +2158,7 @@ local function seed()
 	table.sort(chats, function(a, b)
 		return (a.id :: string) < (b.id :: string)
 	end)
-	sessions.now:set(({
+	local now: any = {
 		state = "ready",
 		here = "mac",
 		devices = {
@@ -2163,7 +2177,11 @@ local function seed()
 		places = { pinned = {}, sections = {} },
 		places_ready = true,
 		archived = {},
-	}) :: any)
+	}
+	if work_devices then
+		add_work_devices(now)
+	end
+	sessions.now:set(now)
 end
 seed()
 ui.command {
@@ -2390,6 +2408,7 @@ sessions_stub.create = function(req: any)
 	local id = req.id or `new{made_chats}`
 	note(`create:{req.project or "none"}:{req.config and req.config.model or ""}`)
 	note(`made:{req.project or "-"}|{req.device or "-"}|{req.branch or "-"}|{req.cwd or "-"}{if req.cloud then "|cloud" else ""}`)
+	note(`made_id:{id}`)
 	META[id] = { title = "New chat", project = req.project, model = req.config and req.config.model }
 	if req.cloud then
 		META[id].device = `cloud-{id}`
@@ -2415,6 +2434,98 @@ sessions_stub.create = function(req: any)
 end
 sessions_stub.archive = function(id: string)
 	note(`archive:{id}`)
+end
+REFS["C:/src/atlas"] = { { name = "main", current = true }, { name = "pc/experiment", current = false } }
+ui.command {
+	id = "fixture.work_devices",
+	title = "Fixture: devices that take work from this one",
+	run = function()
+		work_devices = true
+		seed()
+	end,
+}
+local WORK = ui.state("fixture_work", "")
+local held_work: { ok: (any) -> (), value: any }? = nil
+ui.command { id = "work_slow", title = "The next send of work takes a while", run = function()
+	WORK:set("slow")
+end }
+ui.command { id = "work_refused", title = "The next send of work is refused", run = function()
+	WORK:set("refused")
+end }
+ui.command { id = "work_lands", title = "The work held has landed", run = function()
+	local h = held_work
+	held_work = nil
+	if h then
+		h.ok(h.value)
+	end
+end }
+sessions_stub.send_work = function(req: any): any
+	note(`send_work:{req.device}|{req.cwd}|{req.chat}|{req.harness or "-"}`)
+	local mode = WORK:peek()
+	WORK:set("")
+	local landed = { path = `/home/{req.device}/atlas`, project = `atlas-{req.device}`, branch = "main", device = req.device }
+	if mode == "refused" then
+		return { after = function(_self: any, _ok: any, bad: (any) -> ())
+			bad({ message = "Lab box has no Claude Code signed in." })
+		end }
+	elseif mode == "slow" then
+		return { after = function(_self: any, ok: (any) -> (), _bad: any)
+			held_work = { ok = ok, value = landed }
+		end }
+	end
+	return settled(landed)
+end
+sessions_stub.fetch_work = function(key: string, release: boolean?): any
+	note(`fetch_work:{key}{if release then "|release" else ""}`)
+	return settled({ branch = "zeron/lab-box/main" })
+end
+sessions_stub.device_profile = function(id: string): any
+	note(`profile:{id}`)
+	if id == "pc" then
+		return settled({ os = "windows", toolchains = { "rustc 1.91.0", "node 22.1.0" }, agents = { "Claude Code" }, signed_out = { "Codex" } })
+	end
+	return { after = function(_self: any, _ok: any, bad: (any) -> ())
+		bad("offline")
+	end }
+end
+sessions_stub.load_sent = function() end
+local work_answers: { any } = {}
+sessions_stub.ask_work = function(parent: string): any
+	note(`ask_work:{parent}`)
+	return settled(table.remove(work_answers, 1) or {})
+end
+for _, look in { "working", "settled", "lost", "failed" } do
+	ui.command {
+		id = `delegated_away_{look}`,
+		title = `s2's child on Build box: {look}`,
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local kids = {}
+			for _, c in children.s2 or {} do
+				local kid = table.clone(c)
+				if kid.id == "k1" then
+					kid.status = if look == "working" then "working" elseif look == "failed" then "failed" else nil
+					kid.delegation = if look == "working" then "running" elseif look == "failed" then "failed" else "completed"
+				end
+				table.insert(kids, kid)
+			end
+			if look == "settled" then
+				work_answers = {
+					{ { chat = "k1", settled = false } },
+					{ { chat = "k1", settled = true, branch = "zeron/build-box/audit-parser", commit = "c0ffee12", base = "ba5e0001" } },
+				}
+			elseif look == "lost" then
+				sessions.work:set({ k1 = { chat = "k1", settled = true, error = "That device did not answer in time." } })
+			elseif look == "failed" then
+				sessions.work:set({})
+			end
+			children.s2 = kids
+			now.children = children
+			sessions.now:set(now)
+			ui.shared("chat.asks", {} :: { [string]: string }):set({})
+		end,
+	}
 end
 
 ui.command {
@@ -3093,6 +3204,10 @@ ui.command {
 local panel_stub: any = (require :: any)("@app/screens/panel")
 ;(require("@app/screens/chat/threads") :: any).opener = function(session: string, thread: string?)
 	note(`threads_open:{session}:{thread or ""}`)
+end
+panel_stub.open_plugin_tab = function(session: any, tab: any)
+	local c = if type(tab.data) == "table" then tab.data.commit else nil
+	note(`plugin_tab:{if type(session) == "table" then session.id else session}:{tab.plugin}:{tab.kind}:{if c then `{c.base}..{c.sha}` else ""}`)
 end
 panel_stub.open_file = function(session: any, path: string, _project: any?, at: any?)
 	local line = if type(at) == "table" then at.line elseif type(at) == "number" then at else nil

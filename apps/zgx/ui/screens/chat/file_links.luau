@@ -183,12 +183,20 @@ local function suffix(target: string): (string | false, number?, number?, number
 	return before, n, nil, nil
 end
 
+local function drive(path: string): boolean
+	return string.match(path, "^%a:[\\/]") ~= nil
+end
+
 local function inside(path: string, root: string?): string?
 	if not root or root == "" then
 		return nil
 	end
-	local r = string.gsub(root, "/+$", "")
-	if string.sub(path, 1, #r + 1) ~= r .. "/" then
+	local r = string.gsub((string.gsub(root, "\\", "/")), "/+$", "")
+	local head = string.sub(path, 1, #r + 1)
+	if drive(r) then
+		head, r = string.lower(head), string.lower(r)
+	end
+	if head ~= r .. "/" then
 		return nil
 	end
 	local rest = string.sub(path, #r + 2)
@@ -232,6 +240,11 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 	elseif string.find(target, "://", 1, true) or string.sub(target, 1, 7) == "mailto:" then
 		return nil
 	end
+	-- (Its device takes a Windows path on the wire only with `/`.)
+	local windows = root ~= nil and drive(root)
+	if windows then
+		raw = string.gsub(raw, "\\", "/")
+	end
 	local p1, line1, column1, end1 = fragment(raw)
 	if not p1 then
 		return nil
@@ -249,7 +262,7 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 		path = string.gsub(home, "/+$", "") .. string.sub(path, 2)
 	end
 	local end_line = if line1 then end1 else end2
-	if string.sub(path, 1, 1) == "/" then
+	if string.sub(path, 1, 1) == "/" or (windows and drive(path)) then
 		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not string.find(file_name(path), ".", 1, true)) then
 			return nil
 		end

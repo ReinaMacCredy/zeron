@@ -95,6 +95,7 @@ fn resolve_claude_executable() -> Option<PathBuf> {
     if let Some(home) = crate::executable::home_dir() {
         extra.push(home.join(".claude").join("local").join("claude"));
         extra.push(home.join(".local").join("bin").join("claude"));
+        extra.push(home.join(".npm-global").join("bin").join("claude"));
     }
     extra.push(PathBuf::from("/opt/homebrew/bin/claude"));
     extra.push(PathBuf::from("/usr/local/bin/claude"));
@@ -535,7 +536,11 @@ impl ClaudeHarness {
     }
 
     fn resolve_executable(&self) -> Result<PathBuf, HarnessError> {
-        if let Some(p) = &self.launch.executable {
+        Self::resolve_executable_for(self.launch.executable.as_deref())
+    }
+
+    fn resolve_executable_for(override_path: Option<&std::path::Path>) -> Result<PathBuf, HarnessError> {
+        if let Some(p) = override_path {
             return crate::executable::validate_native_override(p);
         }
         if let Some(p) = std::env::var_os("CLAUDE_CODE_EXECUTABLE")
@@ -665,13 +670,78 @@ impl ClaudeHarness {
         }
     }
 
-    async fn initialize(&self) -> Result<Value, HarnessError> {
+    async fn resolve_cacheable_key(&self) -> Result<[u8; 32], HarnessError> {
+        self.resolve_model_context(Duration::from_millis(1500))
+            .await?
+            .filter(|c| c.cacheable)
+            .map(|c| c.key())
+            .ok_or_else(|| {
+                HarnessError::Protocol(
+                    "Harness credentials changed during model discovery; retry".into(),
+                )
+            })
+    }
+
+    async fn uncached_model_catalog(
+        &self,
+        cli: Option<String>,
+    ) -> Result<crate::ModelCatalog, HarnessError> {
+        let cli = match cli {
+            Some(cli) => Some(cli),
+            None => {
+                let executable = self.launch.executable.clone();
+                tokio::task::spawn_blocking(move || {
+                    let exe = Self::resolve_executable_for(executable.as_deref())?;
+                    Ok::<Option<String>, HarnessError>(
+                        crate::executable::binary_version(&exe).map(|v| v.to_string()),
+                    )
+                })
+                .await
+                .map_err(|err| {
+                    HarnessError::Protocol(format!("model discovery task failed: {err}"))
+                })??
+            }
+        };
+        let response = tokio::time::timeout(Duration::from_secs(35), self.probe_initialize(None))
+            .await
+            .map_err(|_| {
+                HarnessError::from(crate::CatalogFailure {
+                    code: crate::CatalogFailureCode::Timeout,
+                    message: "Harness model discovery timed out".into(),
+                })
+            })??;
+        let models = catalog::with_discovered_models_for(
+            catalog::configured_models(&self.config_dir()),
+            &response,
+            cli.as_deref(),
+        )?;
+        Ok(crate::ModelCatalog {
+            models,
+            source: "live",
+        })
+    }
+
+    async fn initialize_for(&self, ctx: &crate::ModelContext) -> Result<Value, HarnessError> {
+        if !ctx.cacheable {
+            return self.probe_initialize(None).await;
+        }
         self.initialize
-            .get(
-                || self.model_context().map(|c| c.unwrap().key()),
+            .get_async(
+                ctx.key(),
+                || self.resolve_cacheable_key(),
                 || self.probe_initialize(None),
             )
             .await
+    }
+
+    async fn initialize(&self) -> Result<Value, HarnessError> {
+        let Some(ctx) = self
+            .resolve_model_context(Duration::from_millis(1500))
+            .await?
+        else {
+            return self.probe_initialize(None).await;
+        };
+        self.initialize_for(&ctx).await
     }
 
     async fn discover_commands(
@@ -983,23 +1053,67 @@ impl Harness for ClaudeHarness {
     }
 
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
-        crate::model_context::context(self.id(), &self.resolve_executable()?, &[], &self.launch)
-            .map(Some)
+        crate::model_context::context_opt(
+            self.id(),
+            &self.resolve_executable()?,
+            &[],
+            &self.launch,
+        )
+    }
+    async fn resolve_model_context(
+        &self,
+        budget: Duration,
+    ) -> Result<Option<crate::ModelContext>, HarnessError> {
+        let id = self.id();
+        let launch = self.launch.clone();
+        tokio::task::spawn_blocking(move || {
+            let exe = Self::resolve_executable_for(launch.executable.as_deref())?;
+            crate::model_context::context_opt_with_budget(id, &exe, &[], &launch, budget)
+        })
+        .await
+        .map_err(|err| HarnessError::Protocol(format!("model context task failed: {err}")))?
     }
     fn fallback_models(&self) -> Vec<Model> {
-        let cli = self.model_context().ok().flatten().and_then(|c| c.binary_version);
+        let cli = self
+            .resolve_executable()
+            .ok()
+            .and_then(|p| crate::executable::binary_version(&p).map(|v| v.to_string()));
         catalog::fallback_models(&self.config_dir(), cli.as_deref())
     }
     async fn model_catalog(&self, force: bool) -> Result<crate::ModelCatalog, HarnessError> {
-        self.model_context()?.unwrap().log();
+        self.model_catalog_with_context(force, None).await
+    }
+    async fn model_catalog_uncached(&self) -> Result<crate::ModelCatalog, HarnessError> {
+        self.uncached_model_catalog(None).await
+    }
+    async fn model_catalog_with_context(
+        &self,
+        force: bool,
+        initial_context: Option<&crate::ModelContext>,
+    ) -> Result<crate::ModelCatalog, HarnessError> {
+        let ctx = match initial_context {
+            Some(ctx) => ctx.clone(),
+            None => match self
+                .resolve_model_context(Duration::from_millis(1500))
+                .await?
+            {
+                Some(ctx) => ctx,
+                None => return self.uncached_model_catalog(None).await,
+            },
+        };
+        if !ctx.cacheable {
+            return self.uncached_model_catalog(ctx.binary_version.clone()).await;
+        }
+        ctx.log();
+        let cli = ctx.binary_version.clone();
         self.models_cache
-            .get_with_timeout(
+            .get_with_timeout_async(
                 force,
                 Duration::from_secs(35),
-                || self.model_context().map(|c| c.unwrap().key()),
+                ctx.key(),
+                || self.resolve_cacheable_key(),
                 || async {
-                    let response = self.initialize().await?;
-                    let cli = self.model_context()?.and_then(|c| c.binary_version);
+                    let response = self.initialize_for(&ctx).await?;
                     catalog::with_discovered_models_for(
                         catalog::configured_models(&self.config_dir()),
                         &response,
@@ -1993,6 +2107,7 @@ async fn run_session(session: Session) {
                             _ => {}
                         }
                     }
+                    observe_tool_execution(&frame, &turn);
                     if let Frame::ControlRequest(req) = frame {
                         handle_control_request(req, title_only, &config, &request_input, &stdin.tx);
                         continue;
@@ -2359,6 +2474,7 @@ async fn run_session(session: Session) {
                         break 'main;
                     }
                     turn_open = false;
+                    turn.set_running_tool(false);
                     stop_done_at = Some(tokio::time::Instant::now());
                     active_since_stop = false;
                 }
@@ -3913,5 +4029,99 @@ mod resolution_tests {
             serde_json::from_str(&mcp_servers_config_arg(None, &[extra]).unwrap()).unwrap();
         assert!(only["mcpServers"].get("zeron").is_none());
         assert!(only["mcpServers"].get("plugin-focus").is_some());
+    }
+
+    #[test]
+    fn code_mode_repl_tool_execution_is_tracked_across_inner_sleeps() {
+        let turn = crate::TurnControl::default();
+        let feed = |line: &str| observe_tool_execution(&wire::parse_frame(line).unwrap(), &turn);
+
+        // Parent message ending in tool_use starts the tool-execution phase
+        // even when no `tool_use` block was emitted (Code Mode `REPL`).
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(turn.running_tool());
+
+        // Subagent stream events must not clear the parent's flag.
+        feed(r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"message_start"}}"#);
+        assert!(turn.running_tool());
+
+        // Next parent API request clears it.
+        feed(r#"{"type":"system","subtype":"status","status":"requesting"}"#);
+        assert!(!turn.running_tool());
+
+        // Also clears on parent message_start or result when status is absent.
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(turn.running_tool());
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start"}}"#);
+        assert!(!turn.running_tool());
+
+        feed(r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(turn.running_tool());
+        feed(r#"{"type":"result","subtype":"success"}"#);
+        assert!(!turn.running_tool());
+
+        // Subagent tool_use delta must not mark the parent as running a tool.
+        feed(r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"}}}"#);
+        assert!(!turn.running_tool());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn uncached_catalog_probes_cli_without_populating_caches() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let count_file = dir.path().join("calls.txt");
+        let script = dir.path().join("fake-claude");
+        let body = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo \"2.1.0\"\n  exit 0\nfi\necho 1 >> '{}'\nread -r _line\nprintf '%s\\n' '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"zeron-command-probe\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"claude-opus-5-5\",\"displayName\":\"Opus 5.5\"}}]}}}}}}'\n",
+            count_file.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let harness = ClaudeHarness::new().with_executable(&script);
+        let first = harness.model_catalog_uncached().await.unwrap();
+        assert_eq!(first.source, "live");
+        assert!(first.models.iter().any(|m| m.id == "claude-opus-5-5"));
+        let second = harness.model_catalog_uncached().await.unwrap();
+        assert_eq!(second.source, "live");
+        let calls = std::fs::read_to_string(&count_file)
+            .unwrap()
+            .lines()
+            .count();
+        assert_eq!(
+            calls, 2,
+            "uncached discovery must run live probe every time without populating in-memory caches"
+        );
+    }
+}
+
+/// Track Claude's parent-feed tool execution phase on [`TurnControl`].
+/// Claude Code Mode suppresses the outer `REPL` `tool_use` frame on
+/// `stream-json` and emits only inner `host-row` calls, so `open_tools`
+/// drops to 0 while the script sleeps between calls.
+fn observe_tool_execution(frame: &Frame, turn: &crate::TurnControl) {
+    match frame {
+        Frame::StreamEvent(ev) if ev.parent_tool_use_id.is_none() => match ev.event.kind.as_str() {
+            "message_delta" if ev.event.delta.stop_reason.as_deref() == Some("tool_use") => {
+                turn.set_running_tool(true);
+            }
+            "message_start" => {
+                turn.set_running_tool(false);
+            }
+            _ => {}
+        },
+        Frame::System(system)
+            if system.subtype == "status" && system.status.as_deref() == Some("requesting") =>
+        {
+            turn.set_running_tool(false);
+        }
+        Frame::Result(_) => {
+            turn.set_running_tool(false);
+        }
+        _ => {}
     }
 }

@@ -44,7 +44,7 @@ M.Panel = ui.component(function(): Node
 		local foot = composer_surface.foot:get()
 		local _ = box.height
 		local el = box:peek()
-		return math.max(0, foot - (if el and el.y then el.y else 0) + GRID_GAP)
+		return math.max(0, foot - (if el and el.y then el.y else 0) + GRID_GAP + composer_surface.under:get())
 	end)
 	local width = ui.computed(function(): number
 		local _ = composer_surface.moved:get()

@@ -169,8 +169,9 @@ export type Props = {
 	-- names, a prompt's file mention): what opens it. Without it, it's
 	-- styled only.
 	open_link: ((target: string) -> ())?,
-	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
+	chat_of: ((id: string) -> Listed?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
+	open_work: ((chat: string) -> ())?,
 	-- Those links' context menus where they aren't the web's (ds/markdown's
 	-- `link_menu`).
 	link_menu: ((target: string, selected: boolean?) -> { Markdown.LinkEntry }?)?,
@@ -528,7 +529,15 @@ local function relay_line(m: Message, find: Rows.Find?): Node
 end
 
 -- A chat as it's listed now (the chat page's `chat_of`).
-type Listed = { title: string, mark: Mark.Name?, status: string?, detail: string? }
+type Listed = {
+	title: string,
+	mark: Mark.Name?,
+	status: string?,
+	detail: string?,
+	device: { name: string, icon: string }?,
+	agent_name: string?,
+	work: { branch: string?, commit: string?, error: string? }?,
+}
 type ChatOf = ((id: string) -> Listed?)?
 type OpenChat = ((chat: string, title: string) -> ())?
 
@@ -568,18 +577,27 @@ local function handed_state(t: Handed, live: Listed?): Delegation.Standing
 	end
 	return st :: any
 end
-local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat): Node
+local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat, open_work: ((chat: string) -> ())?): Node
 	local rows = ui.computed(function(): { Delegation.Row }
 		local out: { Delegation.Row } = {}
 		for i, t in now().tasks or {} do
 			local live = if chat_of and t.chat then chat_of(t.chat) else nil
+			local device = live and live.device
+			local work = if device then live and live.work else nil
+			local detail = live and live.detail
+			if device then
+				detail = if work and work.error then locale.s("ds.transcript.delegated.not_back", { why = work.error }) elseif live and live.agent_name ~= "" then live.agent_name else nil
+			end
 			table.insert(out, {
 				id = tostring(i),
 				title = (live and live.title) or t.title or locale.s("ds.transcript.delegated.untitled"),
 				agent = (live and live.mark) or t.agent,
 				state = handed_state(t, live),
-				detail = live and live.detail,
+				detail = detail,
 				chat = if live then t.chat else nil,
+				device = device,
+				branch = if work and not work.error then work.branch else nil,
+				diff = work ~= nil and work.commit ~= nil and not work.error,
 			})
 		end
 		return out
@@ -601,6 +619,7 @@ local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat):
 			return rows:get()
 		end,
 		on_open = open,
+		on_diff = open_work,
 	}
 end
 
@@ -707,6 +726,32 @@ local function seed_of(id: string): number
 		n = (n * 31 + string.byte(id, i)) % 9973
 	end
 	return n
+end
+
+-- (`step`: said as a setup step's tool row, `summary` its group's line.)
+export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string? }
+
+-- The line said in a working word's place: a ring while it's still on its
+-- way, then its words, in the working word's quiet ink.
+local function turn_line(line: () -> TurnLine?): Node
+	return ui.row {
+		gap = "$space.2",
+		items = "center",
+		role = "status",
+		ui.show(function(): boolean
+			local l = line()
+			return l ~= nil and l.spinner == true
+		end, status.StatusIcon { kind = "working", size = 14 }),
+		ui.text {
+			function(): string
+				local l = line()
+				return if l then l.text else ""
+			end,
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.tertiary",
+		},
+	}
 end
 
 -- Under a person's newest prompt while its reply hasn't begun, in that
@@ -823,29 +868,10 @@ local function track(id: string): (block: Ref) -> () -> ()
 	end
 end
 
-export type TurnLine = { text: string, spinner: boolean?, step: string?, summary: string? }
-
-local function turn_line(line: () -> TurnLine?): Node
-	return ui.row {
-		gap = "$space.2",
-		items = "center",
-		role = "status",
-		ui.show(function(): boolean
-			local l = line()
-			return l ~= nil and l.spinner == true
-		end, status.StatusIcon { kind = "working", size = 14 }),
-		ui.text {
-			function(): string
-				local l = line()
-				return if l then l.text else ""
-			end,
-			text_size = "$font.size.sm",
-			line_height = "$font.line.sm",
-			color = "$text.tertiary",
-		},
-	}
-end
-
+-- Where a reply's words are windowed: the transcript's list and its scroll
+-- (Markdown's `window`), so a long reply builds only what's near the view.
+-- (And the pictures its replies show: Props' `pictures`.)
+-- (`at_end`: whether the list rests at its end, the end then what it holds.)
 type View = {
 	turn_state: ((m: Message, sending: boolean) -> TurnLine?)?,
 	actions: (() -> Node?)?,
@@ -869,8 +895,9 @@ type View = {
 	plan_body: ((text: string, key: string?) -> Node)?,
 	plan_found: ((key: string) -> boolean)?,
 	-- A chat work was handed to: as it's listed now, and what opens it.
-	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
+	chat_of: ((id: string) -> Listed?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
+	open_work: ((chat: string) -> ())?,
 	find: ((key: string) -> any)?,
 	-- The text an open annotation input washes in it.
 	wash: (() -> string?)?,
@@ -1112,7 +1139,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 		if b.kind == "delegated" then
 			return delegated_row(function(): Block
 				return brow:get()
-			end, if view then view.chat_of else nil, if view then view.open_chat else nil)
+			end, if view then view.chat_of else nil, if view then view.open_chat else nil, if view then view.open_work else nil)
 		end
 		if b.kind == "visual" then
 			local send = if view then view.on_visual_send else nil
@@ -3806,7 +3833,7 @@ local function Transcript(props: Props): Node
 						strip(m, state, hovered, branch_actions(m, state)),
 						waiting_line(state, props.on_retry, props.working, compaction_wait, wait_since_of, props.turn_state),
 					})
-					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, file_cards = props.file_cards, mentions = mentions, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, threads = props.threads, plan_call = plan_call, plan = if plan_call then plan_card else nil, plan_lookup = if plan_call then plan_lookup else nil, plan_closed = if plan_call then plan_closed else nil, plan_ref = plan_ref, plan_place = function(step: string, ref: Ref, gone: boolean?)
+					else reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, file_cards = props.file_cards, mentions = mentions, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, open_work = props.open_work, threads = props.threads, plan_call = plan_call, plan = if plan_call then plan_card else nil, plan_lookup = if plan_call then plan_lookup else nil, plan_closed = if plan_call then plan_closed else nil, plan_ref = plan_ref, plan_place = function(step: string, ref: Ref, gone: boolean?)
 								if not gone then
 									step_refs[step] = ref
 								elseif step_refs[step] == ref then

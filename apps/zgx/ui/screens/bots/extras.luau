@@ -1,6 +1,7 @@
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local store = require("@app/screens/bots/store")
+local sessions = require("@account/sessions")
 
 local M = {}
 
@@ -42,13 +43,13 @@ local function card(props: { [any]: any }): { [any]: any }
 	return props
 end
 
-local function lines(top: any, bottom: any, id: string?): Node
+local function lines(top: any, bottom: any, id: string?, wraps: boolean?): Node
 	return ui.column {
 		grow = 1,
 		min_w = 0,
 		gap = ui.raw(2, "the mockup's extra card"),
 		ui.text { top, id = id, literal = true, truncate = true, text_size = "$font.size.md", color = "$text.primary" },
-		ui.text { bottom, literal = true, truncate = true, text_size = "$font.size.sm", color = "$text.secondary" },
+		ui.text { bottom, id = if wraps and id then `{id}-line` else nil, literal = true, truncate = not wraps, wrap = wraps, text_size = "$font.size.sm", color = "$text.secondary" },
 	}
 end
 
@@ -60,12 +61,21 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 	local time = ui.use_state("9:00")
 	local days = ui.use_state({} :: { string })
 	local said = ui.use_state(nil :: string?)
+	local away = ui.use_state(nil :: string?)
 	local function load()
 		local p = store.host.schedule { botId = id, action = "list" }
 		if p then
 			p:after(function(reply: any)
-				list:set(if type(reply) == "table" then reply.schedules or {} else {})
-			end, function() end)
+				ui.batch(function()
+					away:set(nil)
+					list:set(if type(reply) == "table" then reply.schedules or {} else {})
+				end)
+			end, function(err: any)
+				ui.batch(function()
+					away:set(sessions.work_words(err))
+					list:set({})
+				end)
+			end)
 		end
 	end
 	local function act(args: { [string]: any })
@@ -76,7 +86,9 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 		end
 	end
 	ui.effect(function()
-		local _ = props.bot().schedules
+		local b = props.bot()
+		local _ = b.schedules
+		local _home = b.home
 		load()
 	end)
 	local function Row(s: Schedule): Node
@@ -168,8 +180,23 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 			color = "$text.secondary",
 			ds.Icon { name = "clock-circle", size = 15 },
 			ui.text { ui.t("bots.schedules"), grow = 1, text_size = "$font.size.md", color = "$text.primary" },
-			ds.IconButton { id = "bot-schedule-add", icon = "plus", label = ui.t("bots.schedule.add"), size = "sm", tone = "quiet", on_click = ui.toggle(adding) },
+			ui.show(function(): boolean
+				return away:get() == nil
+			end, ds.IconButton { id = "bot-schedule-add", icon = "plus", label = ui.t("bots.schedule.add"), size = "sm", tone = "quiet", on_click = ui.toggle(adding) }),
 		},
+		ui.show(function(): boolean
+			return away:get() == nil and store.kept_on(props.bot()) ~= nil
+		end, ui.text {
+			function(): string
+				local d = store.kept_on(props.bot())
+				return locale.s("bots.schedule.runs_on", { device = if d then d.name else "" })
+			end,
+			id = "bot-schedules-where",
+			literal = true,
+			wrap = true,
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+		}),
 		ui.each(list, function(s: Schedule): Node
 			return Row(s)
 		end, {
@@ -179,7 +206,16 @@ local Schedules = ui.component(function(props: { bot: () -> store.Bot }): Node
 		}),
 		ui.show(function(): boolean
 			return #list:get() == 0
-		end, ui.text { id = "bot-schedules-none", ui.t("bots.schedule.none"), text_size = "$font.size.sm", color = "$text.tertiary" }),
+		end, ui.text {
+			function(): string
+				return away:get() or locale.s("bots.schedule.none")
+			end,
+			id = "bot-schedules-none",
+			literal = true,
+			wrap = true,
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+		}),
 		ds.Dialog {
 			open = adding,
 			title = ui.t("bots.schedule.add") :: any,
@@ -219,12 +255,21 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 	local open = ui.use_state(false)
 	local shown = ui.use_state("MEMORY.md")
 	local text = ui.use_state("")
+	local away = ui.use_state(nil :: string?)
 	local function load()
 		local p = store.host.memory { botId = id, action = "list" }
 		if p then
 			p:after(function(reply: any)
-				notes:set(if type(reply) == "table" then reply.notes or {} else {})
-			end, function() end)
+				ui.batch(function()
+					away:set(nil)
+					notes:set(if type(reply) == "table" then reply.notes or {} else {})
+				end)
+			end, function(err: any)
+				ui.batch(function()
+					away:set(sessions.work_words(err))
+					notes:set({})
+				end)
+			end)
 		end
 	end
 	local function read(path: string)
@@ -240,7 +285,9 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 		end
 	end
 	ui.effect(function()
-		local _ = props.bot().memory
+		local b = props.bot()
+		local _ = b.memory
+		local _home = b.home
 		load()
 	end)
 	return ui.column(card {
@@ -257,13 +304,21 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 			cursor = "pointer",
 			color = "$text.secondary",
 			on_click = function()
+				if away:peek() then
+					load()
+					return
+				end
 				read("MEMORY.md")
 				open:set(true)
 			end,
 			ds.Icon { name = "document", size = 15 },
-			lines(ui.t("bots.memory"), function(): string
+			ui.show(function(): boolean
+				return away:get() == nil
+			end, lines(ui.t("bots.memory"), function(): string
 				return locale.s("bots.memory_line", { n = #notes:get() })
-			end, "bot-memory-title"),
+			end, "bot-memory-title"), lines(ui.t("bots.memory"), function(): string
+				return away:get() or ""
+			end, "bot-memory-title", true)),
 			ui.div { shrink = 0, color = "$text.tertiary", ds.Icon { name = "chevron-right", size = 14 } },
 		},
 		ds.Dialog {
@@ -313,6 +368,53 @@ local Memory = ui.component(function(props: { bot: () -> store.Bot }): Node
 				},
 				ds.TextArea { value = text, name = ui.t("bots.memory"), rows = 10, max_rows = 18, mono = true, w_full = true },
 			},
+		},
+	})
+end)
+
+M.Where = ui.component(function(props: { bot: () -> store.Bot }): Node
+	local function moving(): sessions.Device?
+		return store.moving_to(props.bot())
+	end
+	local function kept(): sessions.Device?
+		local b = props.bot()
+		return if b.schedules or b.memory then store.kept_on(b) else nil
+	end
+	return ui.show(function(): boolean
+		return moving() ~= nil or kept() ~= nil
+	end, ui.row {
+		id = "bot-home-where",
+		w_full = true,
+		mt = ui.raw(12, "the mockup's extras"),
+		px = ui.raw(2, "the mockup's chats head"),
+		gap = "$space.2",
+		items = "center",
+		color = function(): string
+			return if moving() then "$info" else "$text.secondary"
+		end,
+		ds.Icon {
+			name = (function(): string
+				local d = moving() or kept()
+				return sessions.device_icon(if d then d.platform else "")
+			end) :: any,
+			size = 14,
+		},
+		ui.text {
+			function(): string
+				local to = moving()
+				if to then
+					return locale.s("bots.move.moving", { device = to.name })
+				end
+				local d = kept()
+				return locale.s("bots.move.kept_on", { device = if d then d.name else "" })
+			end,
+			literal = true,
+			truncate = true,
+			min_w = 0,
+			text_size = "$font.size.sm",
+			color = function(): string
+				return if moving() then "$info" else "$text.secondary"
+			end,
 		},
 	})
 end)

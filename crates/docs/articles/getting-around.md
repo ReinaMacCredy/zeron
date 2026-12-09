@@ -24,6 +24,7 @@ Further down the rail:
 - A microphone button for voice mode, when Codex is installed and turned on in [Settings > Providers](zeron://settings/providers). See [Voice and dictation](zeron://docs/voice).
 - **Help**: these docs, what's new, keyboard shortcuts, **Star Zeron on GitHub**, and **Agent updates** when an agent CLI has one. See [Updates and what's new](zeron://docs/updates).
 - A download button, when an app update is available.
+- **Customize**, the pen button above your avatar, opens a panel beside the rail to choose, replace, shuffle or remove the background picture, set its effect and the chat background, and pick **System**, **Light** or **Dark** and an accent. See [Appearance](zeron://docs/appearance).
 - **Settings** at the bottom. Cmd+, opens and closes it too. Settings opens as a panel over the app, with a tree on the left (General, Appearance, Notifications, Providers, Agents, Context & tools, This Mac, Devices & updates, then **Account** and **Lab**) and **Search settings** on top. A group with more than one page opens to them under a guide line while you are on one of them. **Lab** holds what is still being tried: compaction experiments, agent access and Zeron Beta. Press / or Cmd+F to search: the tree lists each found setting with its path, such as **Appearance › Advanced look**, and picking one opens its page, glides to that row and flashes it. The header names the section, for example **Settings › Devices & updates**, and holds that page's actions. **Account** shows who you are signed in as, or **Stored on this device**, with **Enable sync** or **Sign out**. To sync with your other devices, see [Devices](zeron://docs/devices). Close it with the **×**, Escape, or a click outside the panel.
 
 ## The sidebar
@@ -94,11 +95,17 @@ Closing a tab only hides it here. The session keeps running and stays in the sid
 
 ### Pinned tabs
 
-**Pin tab**, in a tab's menu or as the pin button that shows between the tick and the close button when you hover a tab, turns it into a small tile with the agent's mark, which gives way to the chat's state while it has one, such as the working ring or the done check. Pinned tiles stand in a fixed row on the card's raised corner, right after **New tab**, and only the other tabs scroll. The pinned tab you are on sits bare on the card. Hover the tile for the chat's title. Pinned tabs stand in the order you pinned them, and dragging reorders them among themselves.
+**Pin tab**, in a tab's menu or as the pin button that shows between the tick and the close button when you hover a tab, turns it into a small key: the agent's mark over the first word of the chat's title, with no fill of its own. The mark gives way to the chat's state while it has one, such as the working ring or the done check. Pinned keys stand in a fixed row on the card's raised corner, past a short rule after **New tab**, and only the other tabs scroll. The pinned tab you are on has a short bar under its word. Hover a key for a card with the chat's full title, its state and **Unpin tab**. Pinned tabs stand in the order you pinned them, and dragging reorders them among themselves.
 
-A pinned tab stays until you unpin it: it has no close button, Cmd+W and a middle-click leave it, and **Close others**, **Close to the right**, **Close to the left** and **Close idle tabs** skip it. Hover the tile and click the unpin button at its corner, or right-click it and choose **Unpin tab**, to make it a normal tab again, first among the unpinned ones.
+A pinned tab stays until you unpin it: it has no close button, Cmd+W and a middle-click leave it, and **Close others**, **Close to the right**, **Close to the left** and **Close idle tabs** skip it. Click **Unpin tab** in the key's card, drag the key down just past the bar and let go (it turns red and reads Unpin on the way; dragged on into the chat, it splits it as any tab does), or right-click it and choose **Unpin tab**, to make it a normal tab again, first among the unpinned ones.
 
 Only a tab of one chat can be pinned, and a chat dropped on a pinned tab does not join it. A pinned tab that becomes a split is unpinned. Pinning a tab is separate from **Pin chat** in the sidebar.
+
+### Sync tabs across devices
+
+Turn on **Sync tabs across devices** in [Settings > General](zeron://settings/general) to keep the same tabs in Zeron on each of your computers that has it on: "The tabs open here stay the same in Zeron on your other computers that have this on." Opening, closing, moving and pinning a tab, and splits, carry over to the others. The switch is off by default, is set on each computer, and needs you signed in to Zeron; signed out, the row reads **Sign in to sync your tabs with your other computers.**
+
+A computer leaves out the tabs of chats it can't show, and a tab whose chat hasn't reached it yet, such as after it wakes from sleep, comes back once the chat arrives. **New chat** tabs stay on the computer they were opened on. The first time you turn it on, this computer keeps its own tabs after the ones your other computers already share. When a change can't be sent, a notice reads **Couldn't sync your tabs**.
 
 Cmd+W closes the active tab in the right pane first, then the session tab you are on. With neither left, it closes the window. Click Zeron's Dock icon to open the window again.
 

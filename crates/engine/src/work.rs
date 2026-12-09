@@ -783,7 +783,7 @@ mod tests {
 
     async fn rig() -> Rig {
         let tmp = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
         let here = root.join("here");
         std::fs::create_dir_all(&here).unwrap();
         run(&here, &["init", "--quiet", "-b", "main"]).await;

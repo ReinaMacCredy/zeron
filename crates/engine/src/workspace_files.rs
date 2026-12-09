@@ -539,7 +539,7 @@ impl WorkspaceFiles {
             .await?;
         // Only a chat target may read by absolute path; space targets keep
         // the workspace-relative grammar.
-        let absolute = request.target.chat_id.is_some() && request.path.starts_with('/');
+        let absolute = request.target.chat_id.is_some() && host_absolute(&request.path);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_on_drop = CancelOnDrop::new(cancel.clone());
         let result = tokio::task::spawn_blocking(move || {
@@ -564,7 +564,7 @@ impl WorkspaceFiles {
         let workspace = self
             .resolve_read_target(&request.target, &request.path)
             .await?;
-        let absolute = request.target.chat_id.is_some() && request.path.starts_with('/');
+        let absolute = request.target.chat_id.is_some() && host_absolute(&request.path);
         if !absolute
             && (request.expected_checkout_id.is_empty()
                 || request.expected_checkout_id != workspace.checkout_id)
@@ -1641,6 +1641,11 @@ enum AbsoluteRead {
         base: PathBuf,
         relative: WorkspaceRelativePath,
     },
+}
+
+// A Windows drive's path comes as `C:/…`; on another system that is a relative path.
+fn host_absolute(path: &str) -> bool {
+    path.starts_with('/') || (cfg!(windows) && Path::new(path).is_absolute())
 }
 
 fn resolve_absolute_read(

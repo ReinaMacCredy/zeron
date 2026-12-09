@@ -219,7 +219,7 @@ fn a_consent_sheet_never_takes_the_app_s_shortcuts() {
 
 pub(crate) fn dropped(w: &Window) -> Vec<crate::menu_bar::Dropped> {
     let host = &w.app.host;
-    crate::menu_bar::Bar::of(&host.commands().get(), &host.reserved_keys().get(), &host.dropped_shortcuts(), None).dropped
+    crate::menu_bar::Bar::of(&host.commands().get(), &host.reserved_keys().get(), &host.dropped_shortcuts(), None, None).dropped
 }
 
 fn alias(key: &str) -> String {
@@ -369,7 +369,8 @@ fn the_host_s_own_items_follow_a_preview_and_no_script_takes_their_ids() {
     let command = |id: &str, title: &str| zgx_script::Command { id: id.into(), title: title.into(), menu: "View".into(), key: None, separator: false };
     let commands = vec![command("shell.toggle_sidebar", "Toggle sidebar"), command(crate::plugins::KEEP_TEMPLATE, "Mine")];
     let preview = crate::plugins::preview::Preview { id: "t".into(), name: "Dusk".into() };
-    let bar = crate::menu_bar::Bar::of(&commands, &[], &[], Some(&preview));
+    let checkout = std::path::Path::new("/src/zeron/apps/zgx/ui");
+    let bar = crate::menu_bar::Bar::of(&commands, &[], &[], Some(&preview), Some(checkout));
     assert_eq!(refusal(&bar.menus), None);
     let view: Vec<(String, String)> = items(&bar.menus).into_iter().map(|(label, action, _)| (label, action)).collect();
     assert_eq!(
@@ -377,11 +378,17 @@ fn the_host_s_own_items_follow_a_preview_and_no_script_takes_their_ids() {
         vec![
             ("Toggle sidebar".into(), "shell.toggle_sidebar".into()),
             ("Keep Dusk…".into(), crate::plugins::KEEP_TEMPLATE.into()),
+            ("Use Custom Interface…".into(), crate::plugins::USE_CUSTOM_INTERFACE.into()),
+            ("/src/zeron/apps/zgx/ui".into(), crate::plugins::CUSTOM_INTERFACE_AT.into()),
+            ("Use Built-in Interface".into(), crate::plugins::USE_BUILT_IN_INTERFACE.into()),
             ("Use Zeron v3".into(), crate::plugins::USE_ZERON_TEMPLATE.into()),
         ]
     );
-    let none = crate::menu_bar::Bar::of(&commands, &[], &[], None);
+    let listed = crate::palette_commands(&bar.menus, &[]).to_string();
+    assert!(listed.contains("Use Built-in Interface") && !listed.contains("/src/zeron"), "the folder line isn't a command: {listed}");
+    let none = crate::menu_bar::Bar::of(&commands, &[], &[], None, None);
     assert!(!items(&none.menus).iter().any(|(label, _, _)| label.starts_with("Keep")), "no preview, no Keep");
+    assert!(!items(&none.menus).iter().any(|(_, action, _)| action == crate::plugins::USE_BUILT_IN_INTERFACE), "no custom interface, nothing to restore");
 }
 
 /// Zeron's Edit menu: the platform's Undo, Redo, Cut, Copy, Paste and
@@ -396,7 +403,7 @@ fn the_edit_menu_has_the_platform_s_items_and_keeps_their_keys() {
         command("shell.find", "Find", "Edit", Some("cmd+f")),
         command("clip/grab", "Grab", "View", Some("super+c")),
     ];
-    let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None);
+    let bar = crate::menu_bar::Bar::of(&commands, &[], &[], None, None);
     assert_eq!(refusal(&bar.menus), None);
     let labels: Vec<&str> = bar.menus.iter().map(|m| m.label.as_str()).collect();
     assert_eq!(&labels[..2], &["File", "Edit"]);
@@ -419,7 +426,7 @@ fn the_edit_menu_has_the_platform_s_items_and_keeps_their_keys() {
 fn the_default_interface_key_is_the_host_s_whatever_a_script_declares() {
     let command = |id: &str| zgx_script::Command { id: id.into(), title: id.into(), menu: "View".into(), key: Some("cmd+alt+shift+home".into()), separator: false };
     let commands = vec![command("template.steal"), command("thief/steal")];
-    let bar = crate::menu_bar::Bar::of(&commands, &["cmd+alt+shift+home".into()], &[], None);
+    let bar = crate::menu_bar::Bar::of(&commands, &["cmd+alt+shift+home".into()], &[], None, None);
     assert_eq!(refusal(&bar.menus), None);
     let key = crate::menu_bar::accelerator(crate::menu_bar::DEFAULT_INTERFACE_KEY).expect("a key a menu shows");
     let held: Vec<String> = items(&bar.menus).into_iter().filter(|(_, _, k)| k.as_ref() == Some(&key)).map(|(_, action, _)| action).collect();

@@ -491,8 +491,8 @@ mod tests {
                 .unwrap();
         let mut listener = server(3000, 1, "server.js");
         listener.args.extend([
-            // (No hex letters: the ids beside it are random UUIDs.)
-            "--token=xyzzy".into(),
+            // (Not hex: a record's random UUID could otherwise hold it.)
+            "--token=s3cret-tok".into(),
             "--password".into(),
             "hunter2".into(),
             "https://user:pass@host/x?key=1".into(),
@@ -502,7 +502,7 @@ mod tests {
             .unwrap();
         let advertised = serde_json::to_string(&catalog.snapshot().services).unwrap();
         assert!(advertised.contains(r#""process":"node server.js""#), "{advertised}");
-        for secret in ["xyzzy", "hunter2", "user:pass", "key=1", "--token", "--password"] {
+        for secret in ["s3cret-tok", "hunter2", "user:pass", "key=1", "--token", "--password"] {
             assert!(!advertised.contains(secret), "{secret} in {advertised}");
         }
     }

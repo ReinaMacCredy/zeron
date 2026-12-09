@@ -51,6 +51,56 @@ impl RegistryDoc {
         }
     }
 
+    pub(super) fn sidebar_section_of(&self, id: &str) -> Option<String> {
+        let at = self.sidebar_location(id, self.overlay_row(KIND_SIDEBAR_PINS, id).as_ref());
+        (!at.is_empty() && at != "pinned" && self.live_sidebar_section(&at)).then_some(at)
+    }
+
+    pub(super) fn pin_sidebar_section(&mut self, id: &str, pinned: bool) {
+        if self.live_sidebar_section(id) {
+            self.observe_sidebar_row(SECTIONS, id);
+            self.write(
+                SECTIONS,
+                id,
+                OpKind::Upsert,
+                fields([("pinned", json!(pinned))]),
+            );
+        }
+    }
+
+    pub fn group_opened(
+        &mut self,
+        opener: &str,
+        opened: &str,
+        name: &str,
+        fresh_id: &str,
+    ) -> Result<(), DocError> {
+        use SidebarSectionChange::*;
+        let section = match self.sidebar_section_of(opener) {
+            Some(id) => id,
+            None => {
+                let name: String = name.trim().chars().take(120).collect();
+                self.change_sidebar_section(&Create {
+                    id: fresh_id.into(),
+                    name: if name.is_empty() { "Chat".into() } else { name },
+                })?;
+                self.change_sidebar_section(&Assign {
+                    session_id: opener.into(),
+                    section_id: Some(fresh_id.into()),
+                    after: None,
+                    before: None,
+                })?;
+                fresh_id.into()
+            }
+        };
+        self.change_sidebar_section(&Assign {
+            session_id: opened.into(),
+            section_id: Some(section),
+            after: None,
+            before: None,
+        })
+    }
+
     pub(super) fn sidebar_location_is_pinned(&self, id: &str, pin: &RegistryRow) -> bool {
         self.sidebar_location(id, Some(pin)) == "pinned"
     }
@@ -107,6 +157,11 @@ impl RegistryDoc {
                     collapsed: row
                         .fields
                         .get("collapsed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    pinned: row
+                        .fields
+                        .get("pinned")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
                     id: row.id,
@@ -243,7 +298,7 @@ impl RegistryDoc {
             {
                 return Err(DocError::Schema("Invalid section name or ID".into()));
             }
-            Collapse { id, .. } | Delete { id } if !valid_section_id(id) => {
+            Collapse { id, .. } | Pin { id, .. } | Delete { id } if !valid_section_id(id) => {
                 return Err(DocError::Schema("Invalid section ID".into()));
             }
             Assign {
@@ -320,6 +375,7 @@ impl RegistryDoc {
                     );
                 }
             }
+            Pin { id, pinned } => self.pin_sidebar_section(id, *pinned),
             Delete { id } => {
                 self.observe_sidebar_row(SECTIONS, id);
                 self.write(
@@ -344,6 +400,10 @@ impl RegistryDoc {
                 if self.overlay_row(KIND_CHATS, session_id).is_none() {
                     return Err(DocError::Schema("Session no longer exists".into()));
                 }
+                let was_pinned = self.sidebar_location(
+                    session_id,
+                    self.overlay_row(KIND_SIDEBAR_PINS, session_id).as_ref(),
+                ) == "pinned";
                 self.observe_sidebar_row(KIND_SIDEBAR_PINS, session_id);
                 self.write(
                     KIND_SIDEBAR_PINS,
@@ -360,6 +420,9 @@ impl RegistryDoc {
                         id: id.clone(),
                         collapsed: false,
                     })?;
+                    if was_pinned {
+                        self.pin_sidebar_section(id, true);
+                    }
                 }
             }
             Import { sections } => {

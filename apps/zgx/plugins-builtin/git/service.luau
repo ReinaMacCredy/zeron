@@ -459,7 +459,7 @@ local function changes(args: any): any
 		elseif scope == "commit" then
 			local sha = check_oid(args.sha, "The commit")
 			local parents = string.split(trim(git(cwd, { "rev-list", "--parents", "-n", "1", "--end-of-options", sha })), " ")
-			out.a = if parents[2] then parents[2] else r.empty
+			out.a = if args.base ~= nil then check_oid(args.base, "The base") elseif parents[2] then parents[2] else r.empty
 			out.b = parents[1]
 			out.files = diff_files(cwd, out.a, out.b)
 		else

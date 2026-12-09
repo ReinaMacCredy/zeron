@@ -28,7 +28,7 @@ export type Props = {
 	limit: (() -> number)?,
 	direct: (() -> boolean)?,
 	island: boolean?,
-	top: number?,
+	top: (number | () -> number)?,
 	card: boolean?,
 }
 
@@ -91,7 +91,7 @@ end
 local function plain(p: sessions.Places): sessions.Places
 	local sections = {}
 	for _, s in p.sections do
-		table.insert(sections, { id = s.id, name = s.name, sessions = table.clone(s.sessions) })
+		table.insert(sections, { id = s.id, name = s.name, sessions = table.clone(s.sessions), pinned = s.pinned == true })
 	end
 	return { pinned = table.clone(p.pinned), sections = sections }
 end
@@ -182,6 +182,15 @@ ui.effect(function()
 	if shared.selected:peek() ~= s then
 		shared.selected:set(s)
 	end
+end)
+
+local sent_loaded = false
+ui.effect(function()
+	if sent_loaded or sessions.state:get() ~= "ready" then
+		return
+	end
+	sent_loaded = true
+	sessions.load_sent()
 end)
 
 local settled = false
@@ -912,9 +921,16 @@ local function put(ids: { string }, where: string?)
 		end
 		return out
 	end
+	local was_pinned = false
+	for _, id in ids do
+		was_pinned = was_pinned or table.find(p.pinned, id) ~= nil
+	end
 	p.pinned = after(p.pinned, where == "pinned")
 	for _, s in p.sections do
 		s.sessions = after(s.sessions, where == s.id)
+		if where == s.id and was_pinned then
+			s.pinned = true
+		end
 	end
 	shared.places:set(p)
 end
@@ -1029,12 +1045,41 @@ local function can_place(what: string): boolean
 	end
 	return true
 end
+local function pin_all(ids: { string }, on: boolean)
+	local p = plain(shared.places:peek())
+	local loose: { string } = {}
+	for _, id in ids do
+		local held = false
+		for _, s in p.sections do
+			if table.find(s.sessions, id) then
+				held = true
+				s.pinned = on
+			end
+		end
+		if not held then
+			table.insert(loose, id)
+		end
+	end
+	shared.places:set(p)
+	put(loose, if on then "pinned" else nil)
+end
+local function pinned_in(p: sessions.Places, id: string): boolean
+	if table.find(p.pinned, id) then
+		return true
+	end
+	for _, s in p.sections do
+		if s.pinned and table.find(s.sessions, id) then
+			return true
+		end
+	end
+	return false
+end
 M.pin = function(id: string)
-	local pinned = table.find(shared.places:peek().pinned, id) ~= nil
+	local pinned = pinned_in(shared.places:peek(), id)
 	if not can_place(if pinned then "section" else "pinned") then
 		return
 	end
-	put({ id }, if pinned then nil else "pinned")
+	pin_all({ id }, not pinned)
 end
 local function is_settled(c: any): boolean
 	local now = sessions.now:peek() :: any
@@ -1287,6 +1332,40 @@ local function ask_move(id: string)
 	end)
 end
 
+local function bring_back(id: string)
+	local c = chat(id)
+	local sent = sessions.sent:peek()[id]
+	sessions.fetch_work(id):after(function(got: any)
+		local back = if type(got) == "table" then got else {}
+		if back.unchanged or not back.branch then
+			ds.toast.show { title = locale.s("shell.sidebar.work_back.unchanged", { device = if sent and sent.device then sent.device else "" }) }
+			return
+		end
+		local name = ""
+		local in_project = if c then c.project else nil
+		for _, p in sessions.projects:peek() do
+			if in_project and p.id == in_project then
+				name = p.name
+				for _, q in sessions.projects:peek() do
+					if q.device == sessions.here:peek() and q.repository ~= nil and q.repository == p.repository then
+						name = q.name
+					end
+				end
+			end
+		end
+		local next = table.clone(sessions.sent:peek())
+		next[id] = { key = id, device = if sent then sent.device else nil, back = back.branch }
+		sessions.sent:set(next)
+		ds.toast.show { title = locale.s("shell.sidebar.work_back.done", { branch = back.branch, project = name }), tone = "success" }
+	end, function(err: any)
+		local why = if type(err) == "table" then err.message else err
+		if why == "offline" then
+			why = locale.s("chat.composer.engine_not_connected")
+		end
+		ds.toast.show { title = locale.s("shell.sidebar.work_back.failed"), body = if type(why) == "string" and why ~= "" then why else nil, tone = "danger" }
+	end)
+end
+
 -- A session's menu, as the gallery's (Zeron's sidebar chat menu): rename,
 -- pin, copy, move into one of your sections, archive (kept: Settings →
 -- Archived lists it), delete (for good, asked once more); then plugins'
@@ -1309,7 +1388,10 @@ local function menu_of(wanted: { string }): { any }?
 	end
 	local one = if #ids == 1 then chats[1] else nil
 	local side = one ~= nil and is_side(one.id)
-	local pinned = all_in(ids, shared.places:peek().pinned)
+	local pinned = true
+	for _, id in ids do
+		pinned = pinned and pinned_in(shared.places:peek(), id)
+	end
 	local all: { any } = {
 		one ~= nil and {
 			label = locale.s("common.rename"),
@@ -1324,7 +1406,7 @@ local function menu_of(wanted: { string }): { any }?
 			shortcut = if one then "cmd+shift+p" else nil,
 			on_select = function()
 				if can_place(if pinned then "section" else "pinned") then
-					put(ids, if pinned then nil else "pinned")
+					pin_all(ids, not pinned)
 				end
 			end,
 		},
@@ -1360,6 +1442,13 @@ local function menu_of(wanted: { string }): { any }?
 			icon = "monitor",
 			on_select = function()
 				ask_move(ids[1])
+			end,
+		},
+		one ~= nil and sessions.sent:peek()[one.id] ~= nil and {
+			label = locale.s("shell.sidebar.menu.bring_back"),
+			icon = "git-branch",
+			on_select = function()
+				bring_back(ids[1])
 			end,
 		},
 		not side and activity.on:peek() and sleep_entry(chats),
@@ -1953,7 +2042,16 @@ M.Sidebar = ui.component(function(props: Props): Node
 			else nil,
 	}
 	if card then
-		table.insert(holder, ui.div { absolute = true, left = 0, top = 0, w = ui.raw(5, "the window's gap"), h = ui.raw(42, "the top bar"), window_drag = true })
+		table.insert(holder, ui.div {
+			absolute = true,
+			left = 0,
+			top = 0,
+			w = ui.raw(5, "the window's gap"),
+			h = function(): number
+				return ui.raw(42, "the top bar")
+			end,
+			window_drag = true,
+		})
 	end
 	-- (Kept under the Bots panel, unseen: the column's width and its fold are the list's.)
 	table.insert(holder, ui.div {
@@ -2108,7 +2206,7 @@ function M.walk_key(): string
 	local p = shared.places:peek()
 	table.insert(parts, table.concat(p.pinned, ","))
 	for _, sec in p.sections do
-		table.insert(parts, `{sec.id}={table.concat(sec.sessions, ",")}`)
+		table.insert(parts, `{sec.id}{if sec.pinned then "^" else ""}={table.concat(sec.sessions, ",")}`)
 	end
 	for key in shared.folded:peek() do
 		table.insert(parts, key)

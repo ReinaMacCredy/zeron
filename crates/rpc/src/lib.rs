@@ -259,6 +259,7 @@ pub mod methods {
     pub const REMOVE_HELD_SEND: &str = "RemoveHeldSend";
     pub const WATCH_CHATS: &str = "WatchChats";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
+    pub const WATCH_DESKTOP_TABS: &str = "WatchDesktopTabs";
     pub const WATCH_DEVICES: &str = "WatchDevices";
     pub const WATCH_SESSIONS: &str = "WatchSessions";
     pub const WATCH_SPACES: &str = "WatchSpaces";
@@ -369,6 +370,7 @@ pub mod methods {
     pub const NOTE_HANDED: &str = "NoteHanded";
     pub const UPDATE_DELEGATED_TASK: &str = "UpdateDelegatedTask";
     pub const LIST_DELEGATED_TASKS: &str = "ListDelegatedTasks";
+    /// Legacy compatibility RPCs for pre-upgrade clients; background delegation is always on.
     pub const GET_ASYNC_DELEGATION: &str = "GetAsyncDelegation";
     pub const SET_ASYNC_DELEGATION: &str = "SetAsyncDelegation";
     pub const READ_TOOL_OUTPUT: &str = "ReadToolOutput";
@@ -657,7 +659,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::FORGET_PROJECT
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
-            | methods::ADD_AGENT_API_KEY
             | methods::DELETE_ACCOUNT
             | methods::REVIEW_TEMPLATE
             | methods::NEW_PLUGIN
@@ -852,6 +853,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::UPSERT_AGENT_PROFILE
             | methods::UPSERT_PROJECT_ACTION
             | methods::WATCH_QUEUE
+            | methods::WATCH_SIDEBAR_PREFERENCES
             | methods::WATCH_TASKS
             | methods::WATCH_TASK_STEPS
     )

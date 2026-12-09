@@ -19,6 +19,7 @@ export type Bot = {
 	schedules: boolean?,
 	memory: boolean?,
 	created: number?,
+	home: string?,
 }
 
 local sessions = require("@account/sessions")
@@ -26,6 +27,7 @@ local route = require("@app/screens/shell/route")
 local locale = require("@ds/locale")
 local avatar = require("@app/screens/bots/avatar")
 local chat_store = require("@app/screens/chat/store")
+local toast = require("@ds/toast")
 
 local M = {}
 
@@ -55,6 +57,9 @@ M.host = {
 	end,
 	schedule = function(args: any): any
 		return call("bots.schedule", args)
+	end,
+	move = function(args: any): any
+		return call("bots.move", args)
 	end,
 }
 
@@ -499,6 +504,61 @@ function M.archive(id: string, archived: boolean): any
 		M.editing:set(false)
 	end
 	return M.host.update { id = id, archived = archived }
+end
+
+function M.home_of(bot: Bot): string?
+	return bot.home or sessions.here:get()
+end
+
+function M.kept_on(bot: Bot): sessions.Device?
+	if not bot.home or bot.home == sessions.here:get() then
+		return nil
+	end
+	for _, d in sessions.devices:get() do
+		if d.id == bot.home then
+			return d
+		end
+	end
+	return nil
+end
+
+M.moving = ui.state("bots_moving", {} :: { [string]: string })
+
+local function set_moving(id: string, device: string?)
+	local now = table.clone(M.moving:peek())
+	now[id] = device
+	M.moving:set(now)
+end
+
+function M.moving_to(bot: Bot): sessions.Device?
+	local to = M.moving:get()[bot.id]
+	if not to then
+		return nil
+	end
+	for _, d in sessions.devices:get() do
+		if d.id == to then
+			return d
+		end
+	end
+	return nil
+end
+
+function M.move(bot: Bot, device: sessions.Device)
+	if M.moving:peek()[bot.id] then
+		return
+	end
+	local p = M.host.move { id = bot.id, device = device.id }
+	if not p then
+		return
+	end
+	set_moving(bot.id, device.id)
+	p:after(function()
+		set_moving(bot.id, nil)
+		toast.show { title = locale.s("bots.move.moved", { name = bot.name, device = device.name }), tone = "success" }
+	end, function(err: any)
+		set_moving(bot.id, nil)
+		toast.show { title = locale.s("bots.move.failed", { name = bot.name }), body = sessions.work_words(err), tone = "danger" }
+	end)
 end
 
 function M.delete(id: string): any

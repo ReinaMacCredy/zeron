@@ -363,6 +363,7 @@ local function Session(id: Id?): Node
 								return if s and s.id == id then s else nil
 							end),
 							chat_of = shared.chat_of,
+							open_work = shared.open_work,
 							threads = shared.threads_for(which, which, function(): any
 								return store.session:get()
 							end),

@@ -485,14 +485,14 @@
       "drop_to_pin": "Drop here to pin",
       "drop_sessions": "Drop sessions here",
       "archived": "Archived",
-      "section_options": "Section options",
+      "section_options": "Group options",
       "rename": "Rename",
       "archive_all": "Archive all",
       "delete": "Delete",
-      "section_name": "Section name",
+      "section_name": "Group name",
       "project_actions": "Project actions",
       "show_more": "Show {n} more",
-      "new_section": "New section",
+      "new_section": "New group",
       "settings": "Settings",
       "view": {
         "by_project": "By project",
@@ -512,7 +512,7 @@
         "sort": "Sort",
         "show": "Show",
         "compact": "Compact",
-        "create_section": "Create Section",
+        "create_section": "Create Group",
         "keep_active": "Active when collapsed",
         "devices_first": "Devices first",
         "projects_first": "Projects first",
@@ -535,6 +535,8 @@
       "new_project": "New project",
       "pin_chat": "Pin chat",
       "unpin_chat": "Unpin chat",
+      "pin_group": "Pin group",
+      "unpin_group": "Unpin group",
       "settle_thread": "Settle thread",
       "unsettle_thread": "Un-settle thread",
       "settle_word": "Settle",
@@ -563,9 +565,9 @@
         "tasks": "{n, plural, one {# task} other {# tasks}}"
       },
       "new_chat_on": "New chat on {device}",
-      "edit_section": "Edit section",
-      "section_hint": "Group sessions however you like",
-      "create_section": "Create section"
+      "edit_section": "Edit group",
+      "section_hint": "Keep related chats together, from any project",
+      "create_section": "Create group"
     },
     "git": {
       "pull_request": "Pull request",
@@ -694,7 +696,9 @@
       "device": {
         "label": "Device",
         "search": "Search devices…",
-        "you": "You"
+        "you": "You",
+        "signed_in": "Signed in: {agents}",
+        "signed_out": "Signed out: {agents}"
       },
       "context_used": "Context used",
       "dismiss": "Dismiss",
@@ -900,6 +904,10 @@
         "risk": "Risk: {risk}"
       }
     },
+    "agent_log": {
+      "working": "Working",
+      "events": "{n, plural, one {# event} other {# events}}"
+    },
     "message_rail": {
       "attached_image": "Attached image",
       "attached_file": "Attached file",
@@ -935,6 +943,10 @@
         "needs_approval": "Needs approval",
         "asks": "Has a question",
         "failed": "Failed",
+        "working": "Working",
+        "finished": "Finished",
+        "view_diff": "View diff",
+        "not_back": "Its work didn't come back: {why}",
         "untitled": "Subagent"
       },
       "forked_from": "Forked from {title}",
@@ -1289,7 +1301,6 @@
       "add_named_account": "Add {name} account",
       "add_api_key": "Add API key",
       "key_offline": "Zeron's engine isn't answering — try again in a moment.",
-      "key_remote": "API keys are added on the computer that runs {name}.",
       "key_failed": "The key couldn't be added — try again.",
       "key_title": "Add API key",
       "key_provider": "Provider",
@@ -1945,6 +1956,13 @@
         "description": "Otherwise it stays open on its home.",
         "terms": "right panel tabs close empty side"
       },
+      "sync_tabs": {
+        "label": "Sync tabs across devices",
+        "description": "The tabs open here stay the same in Zeron on your other computers that have this on.",
+        "signed_out": "Sign in to sync your tabs with your other computers.",
+        "failed": "Couldn't sync your tabs",
+        "terms": "tab bar tabs sync synced same mac pc windows linux computers devices desktop remote"
+      },
       "privacy": "Privacy",
       "hide_emails": {
         "label": "Hide email addresses",
@@ -1960,7 +1978,7 @@
         "label": "What Zeron sends on its own",
         "description": "Requests Zeron and its agents make without you asking. Each stays on until you turn it off.",
         "count": "{on} of {total} on",
-        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send crash crashes error errors report reports",
+        "terms": "telemetry analytics tracking usage update check models prices background network requests privacy opt out send",
         "usage_checks": {
           "label": "Check agent usage automatically",
           "description": "Asks each signed-in agent's provider for your plan usage at start, every 5 minutes and after turns, with the logins your agents keep on this computer. Off: only when you open the account picker."
@@ -1976,11 +1994,13 @@
         "agent_telemetry": {
           "label": "Let agents send their own telemetry",
           "description": "Off: every agent Zeron starts gets DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and DO_NOT_TRACK, and Codex has its analytics turned off. Claude Code and Codex honor these; another agent may still send its own. Applies as each agent starts."
-        },
-        "error_reports": {
-          "label": "Send crash and error reports",
-          "description": "When Zeron, its engine or the phone app crashes or hits an error, sends Zeron's server a report: what went wrong, where in the code, versions and recent screens, plus macOS's crash logs for this Zeron. Signed in, a report is linked to your Zeron account. Off: nothing is kept to send later, and reports waiting to go are deleted."
         }
+      },
+      "error_reporting": {
+        "label": "Send crash and error reports",
+        "description": "Automatically send scrubbed crash and error reports to Zeron to help fix bugs. Applies to this app and its engine, including when signed out.",
+        "env": "Disabled by ZERON_DISABLE_ERROR_REPORTING.",
+        "terms": "crash error reports telemetry diagnostics privacy bug logging"
       },
       "links_in": {
         "external": "Your default browser.",
@@ -2026,11 +2046,6 @@
         "on": "Chats keep working, and other devices can reach them.",
         "off": "When you quit, Zeron stops once its chats are done.",
         "terms": "background quit close engine agents running stop memory battery"
-      },
-      "async_delegation": {
-        "label": "Delegate in the background",
-        "description": "Agents hand work to subagents on any provider or device, end their turn, and are woken with the results. Off, they wait for each one. Applies to each chat's next turn.",
-        "terms": "subagents, orchestration, waiting, async"
       },
       "description": "Language, switching, privacy, worktrees and commits."
     },
@@ -2760,6 +2775,8 @@
       "couldnt_switch": "Couldn't switch accounts",
       "cloud": "Cloud",
       "cloud_key_kept": "Kept in Zeron's vault for Cloud, never on this computer. Every Cloud machine uses it from its next turn, wherever no sign-in is in use.",
+      "that_device": "that device",
+      "remote_key_kept": "Stored on {device} in {agent}'s settings. It goes there over your devices' link and stays only on that computer.",
       "zeron_mcp_only": {
         "label": "Only Zeron's MCP servers",
         "description": "Hide {name}'s own MCP servers and connectors, so it uses the ones in Settings → MCP without duplicates or extra tokens.",
@@ -2801,7 +2818,38 @@
       "remove_confirm": "Remove device",
       "couldnt_remove": "Couldn't remove it",
       "online_now": "It's online now. Quit Zeron on it, then try again.",
-      "offline_title": "Can't show your devices"
+      "offline_title": "Can't show your devices",
+      "others": "Other devices",
+      "accepts": "accepts work",
+      "refuses": "does not accept work",
+      "projects_n": "{n, plural, one {# project} other {# projects}}",
+      "running": "{n, plural, one {# chat running} other {# chats running}}",
+      "open": "Open {name}",
+      "toolchains": "Toolchains",
+      "agents": "Agents",
+      "none_found": "None found",
+      "agent_signed_out": "{name} (signed out)",
+      "accept": "Accept work from your other devices",
+      "accept_body": "Chats and Bots on your other devices can run here.",
+      "accept_elsewhere": "Chats and Bots on your other devices can run here. Change it on {device}.",
+      "couldnt_switch": "Couldn't change it",
+      "projects_here": "Projects on this device",
+      "lives_here": "lives here",
+      "forget": "Forget",
+      "forget_one": "Forget {project}",
+      "forget_ask": "Delete {project} from {device}? Its clone and build cache go; the project stays on your other devices.",
+      "couldnt_forget": "Couldn't forget {project}",
+      "no_projects": "No projects yet. One is cloned here the first time a chat runs it.",
+      "unread_offline": "{device} is offline. The rest shows once it's back.",
+      "unread": "The rest can't be read from {device} now.",
+      "accept_one": {
+        "label": "Accept work from your other devices",
+        "terms": "work delegate run here receive jobs bots chats switch off"
+      },
+      "projects_one": {
+        "label": "Projects on this device",
+        "terms": "projects clones cloned forget disk space build cache toolchains agents"
+      }
     },
     "projects": {
       "title": "Projects",
@@ -4337,8 +4385,8 @@
         "couldnt_ask": "Couldn't look for other devices"
       },
       "menu": {
-        "sections": "Sections",
-        "new_section": "New section",
+        "sections": "Groups",
+        "new_section": "New group",
         "path": "Path",
         "no_folder": "It has no folder yet",
         "zeron_link": "Zeron conversation link",
@@ -4357,7 +4405,8 @@
         "remove": "Remove…",
         "edit_project": "Edit project…",
         "settle": "Settle",
-        "unsettle": "Unsettle"
+        "unsettle": "Unsettle",
+        "bring_back": "Bring work back"
       },
       "project": {
         "rename_title": "Rename project",
@@ -4445,6 +4494,11 @@
         "pin_cap": "You can pin up to 200 sessions",
         "clear_filter": "Clear the project filter to rename this session",
         "archive_failed": "{n, plural, one {Could not archive # session. Try again.} other {Could not archive # sessions. Try again.}}"
+      },
+      "work_back": {
+        "done": "{branch} is in {project}, not merged.",
+        "unchanged": "Nothing new came back from {device}.",
+        "failed": "Couldn't bring the work back"
       }
     },
     "boundary": {
@@ -4741,6 +4795,11 @@
       "help": "Help",
       "help_shortcuts": "Keyboard shortcuts",
       "help_star": "Star Zeron on GitHub",
+      "customize": "Customize",
+      "customize_background": "Background",
+      "customize_none": "No background picture",
+      "customize_colors": "Colors",
+      "customize_more": "All appearance settings",
       "usage": {
         "loading": "Loading usage…",
         "none": "No plan usage reported",
@@ -4769,6 +4828,8 @@
       "close_idle": "Close idle tabs",
       "pin": "Pin tab",
       "unpin": "Unpin tab",
+      "unpin_short": "Unpin",
+      "drag_to_unpin": "or drag down",
       "new_session": "New session",
       "takeover": {
         "count": "{n, plural, one {# managed thread} other {# managed threads}}",
@@ -4954,11 +5015,34 @@
       "commit": "Commit, push & PR",
       "changes": "Changes",
       "threads": "Threads",
-      "threads_running": "Threads · {n} running",
       "opened_by": "Opened by",
       "previous": "Previous agents",
       "side_chats": "Side chats",
-      "show_more": "Show {n} more"
+      "show_more": "Show {n} more",
+      "view": "View",
+      "activity": "Activity",
+      "no_threads": "No threads yet",
+      "running": "{n} running"
+    },
+    "activity": {
+      "asks": "asks",
+      "you_chose": "You chose {answer}",
+      "needs_approval": "needs approval",
+      "agent": "Agent",
+      "thread": "thread",
+      "got_back": "got back from {title}",
+      "wrote": "wrote",
+      "edited": "edited",
+      "ran_tests": "ran the tests",
+      "passed": "passed",
+      "failed": "failed",
+      "sent": "sent a subagent",
+      "started": "started a thread",
+      "child_asking": "is waiting on you",
+      "child_working": "is working",
+      "child_failed": "failed",
+      "child_stopped": "stopped",
+      "child_done": "finished"
     },
     "goal": {
       "title": "Goal",
@@ -5174,7 +5258,12 @@
       },
       "device": {
         "offline": "Offline",
-        "offline_seen": "Offline · last seen {ago}"
+        "offline_seen": "Offline · last seen {ago}",
+        "has": "has {project}",
+        "clones": "clones {project} first",
+        "off": "not accepting work",
+        "old": "update Zeron there",
+        "foot": "Your branch and unsaved changes go with the chat."
       },
       "project": {
         "missing": "Missing project",
@@ -5184,7 +5273,9 @@
       "branch": {
         "default": "Default",
         "current": "Current",
-        "worktree": "Worktree"
+        "worktree": "Worktree",
+        "from_here": "This device",
+        "on_device": "On {device}"
       },
       "branches_empty": {
         "no_matches": "No matches",
@@ -5201,6 +5292,11 @@
       "blocked": {
         "project_gone": "That project is no longer there. Pick another, or none.",
         "cloud_needs_project": "Cloud chats work in a project. Pick one Cloud can open."
+      },
+      "send": {
+        "goes": "{branch} and its unsaved changes go to {device}. The work comes back as a branch.",
+        "clones": "{device} clones {project} on this first run, then keeps it. The work comes back as a branch.",
+        "sending": "Sending {branch} to {device}…"
       }
     },
     "composer": {
@@ -6925,7 +7021,14 @@
       "archive": "Archive",
       "unarchive": "Unarchive",
       "delete": "Delete",
-      "delete_confirm": "Delete this Bot? Its chats stay."
+      "delete_confirm": "Delete this Bot? Its chats stay.",
+      "move": "Move to device"
+    },
+    "move": {
+      "moving": "Moving to {device}…",
+      "moved": "{name} now lives on {device}. Its memory and schedules moved there.",
+      "failed": "Couldn't move {name}",
+      "kept_on": "Memory and schedules are kept on {device}"
     },
     "panel": {
       "empty": "No Bots yet. Create one to get started."
@@ -7071,7 +7174,8 @@
       "days": "Days",
       "days_hint": "With none picked it runs every day.",
       "need_prompt": "Write what the bot should do.",
-      "need_time": "Write the time as HH:MM."
+      "need_time": "Write the time as HH:MM.",
+      "runs_on": "These run on {device}, not on this computer."
     },
     "days": {
       "mon": "Mon",

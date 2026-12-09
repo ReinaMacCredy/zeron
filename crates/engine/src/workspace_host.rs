@@ -133,6 +133,7 @@ struct WorkspaceHostInner {
     task_steps_tx: watch::Sender<Vec<TaskStep>>,
     bots_tx: watch::Sender<Vec<zeron_proto::Bot>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
+    desktop_tabs_tx: watch::Sender<serde_json::Value>,
     room: Mutex<Option<Arc<RegistryClient>>>,
     registry_synced_tx: watch::Sender<bool>,
     changed_tx: watch::Sender<u64>,
@@ -326,6 +327,9 @@ impl WorkspaceHost {
                 .map(|preferences| preferences.pinned_session_ids)
                 .unwrap_or_default(),
         });
+        let (desktop_tabs_tx, _) = watch::channel(
+            serde_json::json!({ "synced": false, "layout": doc.desktop_tabs() }),
+        );
         let (changed_tx, changed_rx) = watch::channel(0u64);
         let edge_less = config.edge.is_none();
 
@@ -342,6 +346,7 @@ impl WorkspaceHost {
                 task_steps_tx,
                 bots_tx,
                 sidebar_preferences_tx,
+                desktop_tabs_tx,
                 room: Mutex::new(None),
                 registry_synced_tx: watch::Sender::new(edge_less),
                 changed_tx,
@@ -683,6 +688,37 @@ impl WorkspaceHost {
             self.inner.persist(true)?;
         }
         Ok(())
+    }
+
+    pub fn group_opened(&self, opener: &Chat, opened: &str) -> Result<(), EngineError> {
+        if !opener.is_top_level()
+            || opener.child_kind.is_some()
+            || opener.sidechat_source_chat_id.is_some()
+        {
+            return Ok(());
+        }
+        let synced = self.sync_status().is_some_and(|status| status.synced);
+        let fresh = uuid::Uuid::new_v4().to_string();
+        self.mutate(|doc| {
+            if self.edge_expected() && !synced && doc.sidebar_preferences().is_none() {
+                return Ok(());
+            }
+            Ok(doc.group_opened(
+                &opener.id,
+                opened,
+                opener.title.as_deref().unwrap_or_default(),
+                &fresh,
+            )?)
+        })
+    }
+
+    pub fn set_desktop_tabs(&self, layout: serde_json::Value) -> Result<(), EngineError> {
+        self.mutate(|doc| doc.set_desktop_tabs(layout))?;
+        Ok(())
+    }
+
+    pub fn watch_desktop_tabs(&self) -> watch::Receiver<serde_json::Value> {
+        self.inner.desktop_tabs_tx.subscribe()
     }
 
     pub fn watch_chats(&self) -> watch::Receiver<Vec<Chat>> {
@@ -1294,6 +1330,9 @@ impl WorkspaceHost {
             moved: None,
         };
         self.mutate(|doc| doc.upsert_chat(&chat))?;
+        if let Err(err) = self.group_opened(&source, new_chat_id) {
+            tracing::warn!("fork: grouping {new_chat_id} with {source_chat_id}: {err}");
+        }
         Ok(chat)
     }
 
@@ -2014,6 +2053,7 @@ impl WorkspaceHostInner {
             Err(error) => tracing::warn!(%error, "sidebar pin cleanup failed"),
         }
         self.publish_sidebar_preferences(&doc, registry_synced);
+        self.publish_desktop_tabs(&doc, registry_synced);
         drop(doc);
         let mut failed = false;
         match chats {
@@ -2081,6 +2121,19 @@ impl WorkspaceHostInner {
         }
         // A failed read retries every list on the next publish.
         *published = (!failed).then_some(now);
+    }
+
+    fn publish_desktop_tabs(&self, doc: &RegistryDoc, synced: bool) {
+        let layout = doc.desktop_tabs();
+        self.desktop_tabs_tx.send_if_modified(|current| {
+            let synced = synced || current["synced"].as_bool().unwrap_or(false);
+            let next = serde_json::json!({ "synced": synced, "layout": layout });
+            if *current == next {
+                return false;
+            }
+            *current = next;
+            true
+        });
     }
 
     fn publish_sidebar_preferences(&self, doc: &RegistryDoc, synced: bool) {

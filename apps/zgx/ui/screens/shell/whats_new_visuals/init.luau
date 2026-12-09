@@ -8,6 +8,7 @@ export type Visual = { period: number, rest: number, build: (clock: K.Clock) -> 
 local answer_pill = require("@app/screens/shell/whats_new_visuals/answer_pill")
 local text_annotation = require("@app/screens/shell/whats_new_visuals/text_annotation")
 local bot_chats = require("@app/screens/shell/whats_new_visuals/bot_chats")
+local device_send = require("@app/screens/shell/whats_new_visuals/device_send")
 
 local VISUALS: { [string]: Visual } = {
 	["answer-pill"] = answer_pill.card,
@@ -43,6 +44,18 @@ local VISUALS: { [string]: Visual } = {
 	["goal-card"] = require("@app/screens/shell/whats_new_visuals/goal_card"),
 	["jump-needs-you"] = require("@app/screens/shell/whats_new_visuals/jump_needs_you"),
 	["agent-message"] = require("@app/screens/shell/whats_new_visuals/agent_message"),
+	["device-send"] = device_send.card,
+	["device-send-hero"] = device_send.hero,
+	["device-child"] = require("@app/screens/shell/whats_new_visuals/device_child"),
+	["device-page"] = require("@app/screens/shell/whats_new_visuals/device_page"),
+	["bot-move"] = require("@app/screens/shell/whats_new_visuals/bot_move"),
+	["custom-interface"] = require("@app/screens/shell/whats_new_visuals/custom_interface"),
+	["tab-sync"] = require("@app/screens/shell/whats_new_visuals/tab_sync"),
+	["rail-customize"] = require("@app/screens/shell/whats_new_visuals/rail_customize"),
+	["sidebar-groups"] = require("@app/screens/shell/whats_new_visuals/sidebar_groups"),
+	["phone-shell"] = require("@app/screens/shell/whats_new_visuals/phone_shell"),
+	["agent-activity"] = require("@app/screens/shell/whats_new_visuals/agent_activity"),
+	["pinned-keys"] = require("@app/screens/shell/whats_new_visuals/pinned_keys"),
 }
 
 function M.has(id: string?): boolean

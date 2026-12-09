@@ -440,6 +440,7 @@ local function Composer(): Node
 				for _, m in store.catalog:peek().models do
 					if m.value == patch.model then
 						patch.harness = m.harness
+						break
 					end
 				end
 			end
@@ -506,6 +507,7 @@ local function Composer(): Node
 		checkout = checkout,
 		branch = branch,
 		active = new_chat,
+		sends = true,
 	}
 	local warm = Warm.bind {
 		session = function(): string?
@@ -544,6 +546,7 @@ local function Composer(): Node
 			for _, m in store.catalog:get().models do
 				if m.value == req.model then
 					(req :: any).harness = m.harness
+					break
 				end
 			end
 			if (req :: any).harness == nil then
@@ -571,6 +574,7 @@ local function Composer(): Node
 	-- (fresh for each question); its queue and todos. (The same as
 	-- a split pane's composer shows them: screens/chat/asks.)
 	local own_notice = ui.state("chat_own_notice", nil :: any)
+	local sending_work = ui.state("chat_sending_work", nil :: string?)
 	local saving_row = ui.state("chat_queue_saving", nil :: string?)
 	-- The lane of the transcript at its foot (screens/chat/shared's
 	-- `at_foot`), while that's the chat `id`'s: in a split, the focused
@@ -717,6 +721,10 @@ local function Composer(): Node
 		end
 	end)
 	local notice = ui.computed(function(): any
+		local pending = sending_work:get()
+		if pending and new_chat() then
+			return { text = pending, spinner = true }
+		end
 		local mine = own_notice:get()
 		local refused = shared.refused:get()
 		if refused and not mine then
@@ -750,12 +758,13 @@ local function Composer(): Node
 		-- The connection: this device's, then the chat's host.
 		local now = sessions.now:get()
 		local host_unreachable, host = LinkNotice.host_of(now, s)
+		local intent = Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0
 		return LinkNotice.of {
 			connection = sessions.connection:get(),
-			cloud = machine.cloud_link(Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0),
+			cloud = machine.cloud_link(intent),
 			host_unreachable = host_unreachable,
 			host = host,
-			intent = Draft.has_text(shared.text) or #shared.cargo:get() > 0 or #queue:get() > 0,
+			intent = intent,
 		}
 	end)
 
@@ -1124,6 +1133,48 @@ local function Composer(): Node
 			own_notice:set { tone = "danger", text = too_large, dismissable = true }
 			return false
 		end
+		local first = if session_id:peek() then nil else where.plan()
+		if first and first.send then
+			local to = first.send :: Where.Send
+			if sending_work:peek() then
+				return false
+			end
+			local harness: string? = nil
+			for _, m in store.catalog:peek().models do
+				if m.value == model:peek() then
+					harness = m.harness
+				end
+			end
+			local chat_id = store.new_id()
+			own_notice:set(nil)
+			sending_work:set(ui.t("chat.where.send.sending", { branch = to.branch or to.project, device = to.name }):get())
+			sessions.send_work({ device = to.device, cwd = first.cwd :: string, chat = chat_id, harness = harness }):after(function(got: any)
+				sending_work:set(nil)
+				if not new_chat() then
+					sessions.fetch_work(chat_id, true):after(function() end, function() end)
+					return
+				end
+				local sent = table.clone(sessions.sent:peek())
+				sent[chat_id] = { key = chat_id, device = to.name }
+				sessions.sent:set(sent)
+				where.land { project = got.project, device = to.device, branch = got.branch or to.branch, cwd = got.path, worktree = false, chat = chat_id }
+				send(shared.text:peek(), opts)
+				where.land(nil)
+			end, function(e: any)
+				sending_work:set(nil)
+				local why = if type(e) == "table" then e.message else e
+				if not new_chat() then
+					ds.toast.show { title = if type(why) == "string" and why ~= "" and why ~= "offline" then why else ui.t("chat.composer.didnt_start"):get(), tone = "danger" }
+				elseif why == "offline" then
+					own_notice:set { tone = "warning", key = "chat.composer.engine_not_connected", dismissable = true }
+				elseif type(why) == "string" and why ~= "" then
+					own_notice:set { tone = "danger", text = why, dismissable = true }
+				else
+					own_notice:set { tone = "danger", key = "chat.composer.didnt_start", dismissable = true }
+				end
+			end)
+			return false
+		end
 		local typed, carried = shared.take()
 		local parts = Outgoing.parts(if resume then "" else typed, text, carried, Pages.open(session_id:peek(), store.messages:peek(), carried))
 		local words, text_out, attachments = parts.words, parts.text, parts.attachments
@@ -1149,6 +1200,7 @@ local function Composer(): Node
 						req.model = m.value
 						req.effort = effort:peek()
 						req.harness = m.harness
+						break
 					end
 				end
 			end
@@ -1252,6 +1304,7 @@ local function Composer(): Node
 		for _, m in store.catalog:peek().models do
 			if m.value == req.model then
 				req.harness = m.harness
+				break
 			end
 		end
 		local plan = where.plan()
@@ -1315,12 +1368,12 @@ local function Composer(): Node
 		req.project = plan.project
 		req.device = plan.device
 		req.branch = plan.branch
-		local warmed = warm.take()
+		local warmed = if plan.chat then nil else warm.take()
 		sessions
 			.create({
-				id = warmed,
+				id = plan.chat or warmed,
 				project = plan.project,
-				device = if plan.project then nil else plan.device,
+				device = if plan.project and not plan.chat then nil else plan.device,
 				branch = plan.branch,
 				cwd = if plan.worktree then nil else plan.cwd,
 				cloud = plan.cloud,
@@ -1356,6 +1409,9 @@ local function Composer(): Node
 				-- (Never made: the agent started for it goes.)
 				if warmed then
 					store.unwarm(warmed)
+				end
+				if plan.chat then
+					sessions.fetch_work(plan.chat, true):after(function() end, function() end)
 				end
 				local why = if plan.cloud and type(e) == "table" and type(e.message) == "string" and string.find(e.message, " ", 1, true)
 					then e.message
@@ -1404,42 +1460,55 @@ local function Composer(): Node
 			for _, ref in list or {} do
 				if ref.current then
 					live_branch:set { key = key, name = ref.name }
+					break
 				end
 			end
 		end, function() end)
 	end)
 	local accounts = shared.model_accounts(run_device)
-	local function branch_fixed(): ds.ComposerFixed?
+	local branch_fixed_state = ui.computed(function(): ds.ComposerFixed?
 		local s = open()
 		if not s then
 			return nil
 		end
 		local path: string?, project: string? = nil, nil
-		for _, p in sessions.projects:get() do
-			if p.id == s.project then
-				path, project = p.path, p.name
+		if s.project then
+			for _, p in sessions.projects:get() do
+				if p.id == s.project then
+					path, project = p.path, p.name
+					break
+				end
 			end
 		end
 		local lb = live_branch:get()
 		local name = if lb.key:sub(1, #s.id + 1) == `{s.id}|` then lb.name else (s :: any).branch
+		local dev = (s :: any).device
 		local on: string? = nil
-		for _, d in sessions.devices:get() do
-			if d.id == (s :: any).device then
-				on = d.name
+		if dev then
+			for _, d in sessions.devices:get() do
+				if d.id == dev then
+					on = d.name
+					break
+				end
 			end
 		end
-		local machine = if cloud.on_device((s :: any).device) then cloud.session_for(s.id, (s :: any).device) else nil
+		local is_cloud = cloud.on_device(dev)
+		local machine = if is_cloud then cloud.session_for(s.id, dev) else nil
+		local look = if project and s.project then route.look(s.project) else nil
 		return {
 			device = on,
 			name = name,
-			cloud = cloud.on_device((s :: any).device),
+			cloud = is_cloud,
 			reach = if machine then machine.reach else nil,
 			worktree = path ~= nil and s.cwd ~= nil and s.cwd ~= path,
 			project = project,
-			hue = if project and s.project then (route.look(s.project) or { hue = route.hue(s.project) }).hue else nil,
-			src = if project and s.project then (route.look(s.project) or {}).src else nil,
-			emoji = if project and s.project then (route.look(s.project) or {}).emoji else nil,
+			hue = if project and s.project then (if look then look.hue else route.hue(s.project)) else nil,
+			src = if look then look.src else nil,
+			emoji = if look then look.emoji else nil,
 		}
+	end)
+	local function branch_fixed(): ds.ComposerFixed?
+		return branch_fixed_state:get()
 	end
 	local function add_project()
 		local add: any = require("@app/screens/shell/boundary").load("@app/screens/shell/add_project")
@@ -2010,6 +2079,15 @@ local function Composer(): Node
 			},
 			device = device,
 			devices = where.devices,
+			devices_foot = where.devices_foot,
+			device_profile = where.profile,
+			where_note = where.note,
+			checkout_when = function(): boolean
+				return not where.sending_here()
+			end,
+			send_held = function(): boolean
+				return sending_work:get() ~= nil and new_chat()
+			end,
 			checkout = checkout,
 			branch = branch,
 			branches = where.branches,
@@ -2133,6 +2211,7 @@ local function Composer(): Node
 						for _, w in outbox:peek() or {} do
 							if w.id == sent then
 								message = w.message
+								break
 							end
 						end
 						store.remove_held(chat, sent, message):after(function() end, function()

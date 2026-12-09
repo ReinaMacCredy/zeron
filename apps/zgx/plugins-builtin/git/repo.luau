@@ -470,14 +470,15 @@ return function(zeron: any)
 		end
 
 		m.commits = {} :: { [string]: any }
-		function m.commit_changes(sha: string, done: (c: any) -> (), failed: (p: Problem) -> ())
-			local known = m.commits[sha]
+		function m.commit_changes(sha: string, done: (c: any) -> (), failed: (p: Problem) -> (), base: string?)
+			local key = if base then `{base}..{sha}` else sha
+			local known = m.commits[key]
 			if known then
 				done(known)
 				return
 			end
-			m.call("changes", { scope = "commit", sha = sha }, 60):after(function(c: any)
-				m.commits[sha] = c
+			m.call("changes", { scope = "commit", sha = sha, base = base }, 60):after(function(c: any)
+				m.commits[key] = c
 				done(c)
 			end, function(err: any)
 				failed(M.problem(err))

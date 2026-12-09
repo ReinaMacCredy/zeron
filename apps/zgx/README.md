@@ -38,7 +38,10 @@ cargo run --release -- gallery            # the workbench: every component and d
 
 The first build fetches zgx from GitHub (pinned in `Cargo.toml` / `Cargo.lock`)
 and takes a few minutes. After that, edits to `ui/` hot-reload in the running
-window without rebuilding. Pages worth a look, in the gallery's sidebar:
+window without rebuilding. To try a `ui/` change in your installed Zeron, with
+your own chats and agents, choose View → Use Custom Interface… there and pick
+this checkout; View → Use Built-in Interface goes back. Pages worth a look, in
+the gallery's sidebar:
 
 - **Shell → App shell:** the sidebar (grouped, sorted, your own sections,
   drag and drop, a virtualized list), its rail, the title bar, the composer

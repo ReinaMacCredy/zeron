@@ -18,6 +18,8 @@ The project chip in the composer bar (tooltip **Where the agent works**) names t
 
 For a git project, chips below the composer pick the checkout and branch. Choose **Current checkout** to work in place, or **New worktree** to have Zeron cut a fresh worktree and branch for this chat.
 
+With a project of this device chosen, picking another of your devices sends your branch and unsaved changes there with the chat, and the work comes back as a branch. See [Devices](zeron://docs/devices).
+
 To choose the agent and model, see [Models and effort](zeron://docs/models-and-effort).
 
 ## Needs you, Running and Recent

@@ -112,6 +112,7 @@ struct Section {
     name: String,
     sessions: Vec<String>,
     collapsed: bool,
+    pinned: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -607,6 +608,7 @@ struct Layout {
     opened: HashMap<String, Vec<String>>,
     continued: HashMap<String, String>,
     left: HashSet<String>,
+    grouped: HashSet<String>,
     /// The lists as given.
     chats: Value,
     children: Value,
@@ -622,6 +624,7 @@ impl Layout {
         known: &HashSet<&str>,
         now: i64,
         icons: u64,
+        grouped: HashSet<String>,
     ) -> Layout {
         #[cfg(test)]
         BUILT_WHOLE.with(|n| n.set(n.get() + 1));
@@ -641,6 +644,7 @@ impl Layout {
             opened: HashMap::new(),
             continued: HashMap::new(),
             left: HashSet::new(),
+            grouped,
             chats: Value::Nil,
             children: Value::Nil,
             archived: Value::Nil,
@@ -697,7 +701,7 @@ impl Layout {
             let Some(id) = c["id"].as_str() else { continue };
             match place_of(c) {
                 // (A side chat whose parent isn't listed stands at the top too.)
-                Place::Top | Place::Child(_) if !openers.hides(c) => {
+                Place::Top | Place::Child(_) if !openers.hides(c) || layout.stands_in_group(c, id) => {
                     let (side_chats, working) = counts(&layout, id);
                     let value = top_row(rows, c, id, known, live(id), at, side_chats, working, created_by(c), layout.fan(id), layout.left.contains(id));
                     layout.top_at.insert(id.to_owned(), layout.top.len());
@@ -718,6 +722,10 @@ impl Layout {
         layout.chats = Value::List(layout.top.clone().into());
         layout.archived = Value::List(layout.gone.clone().into());
         layout
+    }
+
+    fn stands_in_group(&self, c: &Json, id: &str) -> bool {
+        self.grouped.contains(id) && c["childKind"].is_null() && !c["delegation"].is_object() && c["sidechatSourceChatId"].is_null()
     }
 
     /// The tiles of `id`'s side chats that run or ask, for its fan.
@@ -1095,6 +1103,107 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("sessions.cancel_move", move |args| {
         let a = a.clone();
         async move { a.cancel_move(args).await }
+    });
+    host.async_action("sessions.send_work", move |args| {
+        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
+        let mut params = json!({ "toDeviceId": field("device"), "land": "job", "cwd": field("cwd"), "forChatId": field("chat") });
+        if let Some(harness) = field("harness") {
+            params["harness"] = Json::from(harness);
+        }
+        async move {
+            let sent = engine::get().call("SendWork", params).await.map_err(|error| work_words(&error))?;
+            let word = |key: &str| sent[key].as_str().map_or(Value::Nil, Value::from);
+            if sent["path"].as_str().is_none_or(str::is_empty) {
+                return Err("There is no code in this folder to send.".to_string());
+            }
+            Ok(Value::record([("path", word("path")), ("project", word("spaceId")), ("branch", word("branch")), ("device", word("device"))]))
+        }
+    });
+    host.async_action("sessions.fetch_work", move |args| {
+        let params = json!({ "key": args.field("key").map(text).unwrap_or_default(), "release": args.field("release").is_some_and(Value::truthy) });
+        async move {
+            let back = engine::get().call("FetchWork", params).await.map_err(|error| work_words(&error))?;
+            let word = |key: &str| back[key].as_str().map_or(Value::Nil, Value::from);
+            Ok(Value::record([("branch", word("branch")), ("unchanged", Value::Bool(back["unchanged"] == true))]))
+        }
+    });
+    host.async_action("sessions.sent_work", move |_| async move {
+        let reply = engine::get().call("SentWork", json!({})).await?;
+        let sent = reply["sent"].as_array().into_iter().flatten().map(|s| {
+            let word = |v: &Json| v.as_str().map_or(Value::Nil, Value::from);
+            Value::record([("key", word(&s["key"])), ("device", word(&s["device"])), ("back", word(&s["back"]["branch"]))])
+        });
+        Ok(Value::List(sent.collect::<Vec<_>>().into()))
+    });
+    host.async_action("sessions.delegated_work", move |args| {
+        let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        async move {
+            let tasks = engine::get().call("ListDelegatedTasks", params).await?;
+            let back = tasks.as_array().into_iter().flatten().map(|t| {
+                let word = |v: &Json| v.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+                let w = &t["work"];
+                Value::record([
+                    ("chat", word(&t["childChatId"])),
+                    ("settled", Value::Bool(matches!(t["status"].as_str(), Some("completed" | "failed" | "cancelled")))),
+                    ("branch", word(&w["branch"])),
+                    ("commit", word(&w["commit"])),
+                    ("base", word(&w["base"])),
+                    ("error", word(&w["error"])),
+                ])
+            });
+            Ok(Value::List(back.collect::<Vec<_>>().into()))
+        }
+    });
+    host.async_action("sessions.device_profile", move |args| {
+        let params = json!({ "targetDeviceId": args.field("device").map(text).unwrap_or_default() });
+        async move {
+            let p = engine::get().call("DeviceProfile", params).await?;
+            let agents = |signed: bool| {
+                let named = p["agents"].as_array().into_iter().flatten().filter(|a| a["installed"] == true && (a["signedIn"] == true) == signed);
+                Value::List(named.filter_map(|a| a["name"].as_str().map(Value::from)).collect::<Vec<_>>().into())
+            };
+            let tools = p["toolchains"].as_array().into_iter().flatten().filter_map(|t| {
+                let name = t["name"].as_str()?;
+                let version = t["version"].as_str().filter(|v| !v.is_empty());
+                Some(Value::from(version.map_or_else(|| name.to_owned(), |v| format!("{name} {v}")).as_str()))
+            });
+            let projects = p["projects"].as_array().into_iter().flatten().filter_map(|s| {
+                let word = |key: &str| s[key].as_str().map_or(Value::Nil, Value::from);
+                s["spaceId"].as_str()?;
+                Some(Value::record([
+                    ("id", word("spaceId")),
+                    ("name", word("name")),
+                    ("path", word("path")),
+                    ("kept", Value::Bool(s["kept"] == true)),
+                    ("bytes", s["bytes"].as_f64().map_or(Value::Nil, Value::Num)),
+                    ("running", Value::Num(s["running"].as_f64().unwrap_or(0.0))),
+                ]))
+            });
+            Ok(Value::record([
+                ("os", p["os"].as_str().map_or(Value::Nil, Value::from)),
+                ("toolchains", Value::List(tools.collect::<Vec<_>>().into())),
+                ("agents", agents(true)),
+                ("signed_out", agents(false)),
+                ("accepts", p["acceptsWork"].as_bool().map_or(Value::Nil, Value::Bool)),
+                ("projects", Value::List(projects.collect::<Vec<_>>().into())),
+            ]))
+        }
+    });
+    host.async_action("sessions.set_accept_work", move |args| {
+        let params = json!({ "accept": args.field("accept").is_some_and(Value::truthy) });
+        { let allowed = crate::plugins::preview::refuse("sessions.set_accept_work"); async move {
+            allowed?;
+            engine::get().call("SetAcceptWork", params).await.map_err(|error| work_words(&error))?;
+            Ok(Value::Nil)
+        } }
+    });
+    host.async_action("sessions.forget_project", move |args| {
+        let params = json!({ "spaceId": args.field("project").map(text).unwrap_or_default() });
+        { let allowed = crate::plugins::preview::refuse("sessions.forget_project"); async move {
+            allowed?;
+            let gone = engine::get().call("ForgetProject", params).await.map_err(|error| work_words(&error))?;
+            Ok(Value::Bool(gone["removedFolder"] == true))
+        } }
     });
     let a = s.clone();
     host.async_action("sessions.fork_from", move |args| {
@@ -1581,6 +1690,13 @@ impl Sessions {
                 if let Some(version) = d["version"].as_str().filter(|v| !v.is_empty()) {
                     fields.push(("version", Value::from(version)));
                 }
+                let supports = |c: &str| d["capabilities"].as_array().is_some_and(|all| all.iter().any(|x| x.as_str() == Some(c)));
+                if supports(zeron_proto::capabilities::DEVICE_WORK_V1) {
+                    fields.push(("work", Value::Bool(true)));
+                }
+                if supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1) {
+                    fields.push(("work_off", Value::Bool(true)));
+                }
                 Some(Value::record(fields))
             })
             .collect();
@@ -1661,6 +1777,7 @@ impl Sessions {
                     ("name", Value::from(s.name.as_str())),
                     ("sessions", ids(&s.sessions)),
                     ("collapsed", Value::Bool(s.collapsed)),
+                    ("pinned", Value::Bool(s.pinned)),
                 ])
             })
             .collect();
@@ -1702,15 +1819,17 @@ impl Sessions {
         let mut layout = self.layout.borrow_mut();
         let dirty = std::mem::take(&mut *self.dirty_rows.borrow_mut());
         let icons = crate::agents::icons_generation();
+        let grouped: HashSet<String> = self.expected.borrow().sections.iter().flat_map(|s| s.sessions.iter().cloned()).collect();
         let current = layout.as_ref().filter(|l| {
             l.built_at <= now
                 && l.icons == icons
                 && l.spaces.len() == known.len()
                 && known.iter().all(|s| l.spaces.contains(*s))
                 && index.covers(all)
+                && l.grouped == grouped
         });
         let Some(since) = current.map(|l| l.built_at) else {
-            let built = Layout::build(all, &mut rows, &live, at, known, now, icons);
+            let built = Layout::build(all, &mut rows, &live, at, known, now, icons, grouped);
             let lists = built.values();
             *layout = Some(built);
             return lists;
@@ -1836,7 +1955,10 @@ impl Sessions {
                 }
             }
             None => {
-                self.mutate(params.clone()).await?;
+                let reply = engine::get().call("Mutate", params.clone()).await.map_err(|error| fail(&error))?;
+                if let Some(device) = reply["deviceId"].as_str().filter(|d| !d.is_empty()) {
+                    params["deviceId"] = Json::from(device);
+                }
             }
         }
         // Known to the chat's sender at once (a side chat's first message
@@ -1875,6 +1997,9 @@ impl Sessions {
             }
         })?;
         let cwd = made["cwd"].as_str().unwrap_or_default();
+        if let Some(device) = made["deviceId"].as_str().filter(|d| !d.is_empty()) {
+            crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
+        }
         Ok(Value::record([("id", Value::from(id.as_str())), ("cwd", Value::from(cwd))]))
     }
 
@@ -2055,6 +2180,16 @@ fn fail(error: &str) -> Outcome {
         "offline" => "offline",
         _ => "failed",
     }
+}
+
+pub(crate) fn work_words(error: &str) -> String {
+    let mut words = error.trim();
+    for prefix in ["forwarded:", "failed:"] {
+        while let Some(rest) = words.strip_prefix(prefix) {
+            words = rest.trim();
+        }
+    }
+    if matches!(words, "offline" | "closed") { "offline".into() } else { words.to_string() }
 }
 
 pub(crate) fn cloud_words(error: &str) -> String {
@@ -2502,6 +2637,7 @@ fn places_of_json(value: &Json) -> Places {
                     name: s["name"].as_str().unwrap_or_default().into(),
                     sessions: ids(&s["session_ids"]),
                     collapsed: s["collapsed"].as_bool().unwrap_or(false),
+                    pinned: s["pinned"].as_bool().unwrap_or(false),
                 })
             })
             .collect(),
@@ -2522,6 +2658,7 @@ fn places_of_value(value: &Value) -> Places {
                 name: s.field("name").map(text).unwrap_or_default(),
                 sessions: ids(s.field("sessions")),
                 collapsed: s.field("collapsed").is_some_and(Value::truthy),
+                pinned: s.field("pinned").is_some_and(Value::truthy),
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
@@ -2593,12 +2730,14 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
                 change["before"] = Json::from(before.as_str());
             }
             out.push(section(change));
+            let was_pinned = sim.pinned.contains(id);
             sim.pinned.retain(|p| p != id);
             for o in &mut sim.sections {
                 o.sessions.retain(|v| v != id);
             }
             if let Some(o) = sim.sections.iter_mut().find(|o| o.id == s.id) {
                 put(&mut o.sessions, id, after.as_deref(), before.as_deref());
+                o.pinned |= was_pinned;
             }
         }
     }
@@ -2609,6 +2748,14 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
                 out.push(section(json!({ "action": "assign", "sessionId": id, "sectionId": null })));
                 o.sessions.retain(|v| *v != id);
             }
+        }
+    }
+    for s in &to.sections {
+        if let Some(o) = sim.sections.iter_mut().find(|o| o.id == s.id)
+            && o.pinned != s.pinned
+        {
+            out.push(section(json!({ "action": "pin", "id": s.id, "pinned": s.pinned })));
+            o.pinned = s.pinned;
         }
     }
     let pinned: HashSet<&str> = to.pinned.iter().map(String::as_str).collect();
@@ -2887,6 +3034,7 @@ mod tests {
                     name: name.to_string(),
                     sessions: ids.iter().map(|s| s.to_string()).collect(),
                     collapsed: false,
+                    pinned: false,
                 })
                 .collect(),
         }
@@ -2916,7 +3064,9 @@ mod tests {
     fn sections_are_made_filled_renamed_and_emptied() {
         let from = places(&["a"], &[]);
         let to = places(&[], &[("s1", "Later", &["a"])]);
-        let out = changes(&from, &to);
+        let mut pinned = to.clone();
+        pinned.sections[0].pinned = true;
+        let out = changes(&from, &pinned);
         assert_eq!(
             out,
             vec![
@@ -2930,6 +3080,9 @@ mod tests {
         assert_eq!(out, vec![section(json!({ "action": "assign", "sessionId": "a", "sectionId": null }))]);
         let out = changes(&to, &places(&[], &[]));
         assert_eq!(out, vec![section(json!({ "action": "delete", "id": "s1" }))]);
+        let mut pinned = to.clone();
+        pinned.sections[0].pinned = true;
+        assert_eq!(changes(&pinned, &to), vec![section(json!({ "action": "pin", "id": "s1", "pinned": false }))]);
     }
 
     #[test]

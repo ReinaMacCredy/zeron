@@ -34,6 +34,7 @@ pub struct Notice {
 }
 
 const USE_DEFAULT: Action = Action { label: "Use default interface", command: super::USE_ZERON_TEMPLATE };
+const USE_BUILT_IN: Action = Action { label: "Use built-in interface", command: super::USE_BUILT_IN_INTERFACE };
 
 impl Notice {
     pub fn switched(name: &str, to_default: bool, by_chat: bool, in_preview: bool) -> Self {
@@ -70,19 +71,54 @@ impl Notice {
         Notice { title, body, tone: Tone::Warning, action: None, stays: true }
     }
 
-    pub fn safe_at_launch(reason: preview::SafeReason) -> Self {
+    pub fn custom_failed(error: &str) -> Self {
+        Notice {
+            title: "Your interface hit an error".into(),
+            body: format!("{error}. Fix it and save, or go back to Zeron's own."),
+            tone: Tone::Warning,
+            action: Some(USE_BUILT_IN),
+            stays: true,
+        }
+    }
+
+    pub fn interface_replaced(dir: &std::path::Path) -> Self {
+        Notice {
+            title: "Back to Zeron's own interface".into(),
+            body: format!("{} was made again since you chose it. Choose it again with Use Custom Interface… to run it.", dir.display()),
+            tone: Tone::Neutral,
+            action: None,
+            stays: true,
+        }
+    }
+
+    pub fn safe_at_launch(reason: preview::SafeReason, put_away_custom: bool) -> Self {
+        let again = if cfg!(target_os = "macos") { "View → Use Custom Interface…" } else { "Use Custom Interface… in the command palette" };
         let (body, tone, stays) = match reason {
+            preview::SafeReason::Held if put_away_custom => (
+                format!(
+                    "You held {} as Zeron opened, so your custom interface was put away. Choose it again with {again}.",
+                    if cfg!(target_os = "macos") { "⌥" } else { "Alt" }
+                ),
+                Tone::Neutral,
+                false,
+            ),
+            preview::SafeReason::Crashed if put_away_custom => (
+                format!("Your custom interface closed Zeron twice as it opened, so it was put away. Choose it again with {again} once it's fixed."),
+                Tone::Warning,
+                true,
+            ),
             preview::SafeReason::Held => (
                 if cfg!(target_os = "macos") {
                     "You held ⌥ as Zeron opened. Pick a template in Settings → Templates to use it again."
                 } else {
                     "You held Alt as Zeron opened. Pick a template in Settings → Templates to use it again."
-                },
+                }
+                .to_string(),
                 Tone::Neutral,
                 false,
             ),
             preview::SafeReason::Crashed => (
-                "Your template closed Zeron twice as it opened. Pick it again in Settings → Templates once it's fixed.",
+                "Your template closed Zeron twice as it opened. Pick it again in Settings → Templates once it's fixed.".to_string(),
                 Tone::Warning,
                 true,
             ),
@@ -355,7 +391,7 @@ fn toasts(runtime: &zgx::reactive::Runtime, locale: zgx::reactive::Signal<zgx_sc
     let notices = runtime.signal(Vec::<Shown>::new());
     NOTICES.with(|n| *n.borrow_mut() = Some(notices.clone()));
     if let Some(reason) = preview::take_safe_at_launch() {
-        notice(Notice::safe_at_launch(reason));
+        notice(Notice::safe_at_launch(reason, super::interface::put_away_at_launch_taken()));
     }
     let themes = zgx::theme::Themes::of(runtime);
     let shown = runtime.signal(true);
@@ -696,7 +732,7 @@ mod tests {
         assert_eq!(Notice::key("key_added", None, "").body, "Added to your account on another device. If it wasn't you, revoke it in Settings → Account.");
         assert_eq!(Notice::key("other", None, "The engine's words.").body, "The engine's words.");
 
-        notice(Notice::safe_at_launch(preview::SafeReason::Crashed));
+        notice(Notice::safe_at_launch(preview::SafeReason::Crashed, false));
         app.frames(6);
         let texts = app.texts().join("|");
         assert!(texts.contains("Opened with the default interface") && !texts.contains("Switched to Ledger"), "{texts}");

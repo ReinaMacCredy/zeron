@@ -190,12 +190,60 @@ store.host.create = function(args: any): any
 	return done({ id = id })
 end
 
+local function refused(why: string): any
+	return {
+		after = function(_self: any, _ok: any, bad: ((any) -> ())?)
+			if bad then
+				bad({ message = why })
+			end
+		end,
+	}
+end
+
+local away: string? = nil
+local refuse_move: string? = nil
+local held_move: (() -> ())? = nil
+local hold_move = false
+store.host.move = function(args: any): any
+	note(`move:{args.id}:{args.device}`)
+	if refuse_move then
+		local why = refuse_move
+		refuse_move = nil
+		return refused(why)
+	end
+	local function land(ok: ((any) -> ())?)
+		for _, b in bots do
+			if b.id == args.id then
+				b.home = args.device
+			end
+		end
+		publish()
+		if ok then
+			ok(args.device)
+		end
+	end
+	return {
+		after = function(_self: any, ok: ((any) -> ())?)
+			if hold_move then
+				held_move = function()
+					land(ok)
+				end
+			else
+				land(ok)
+			end
+		end,
+	}
+end
+
 local schedules: { any } = {
 	{ id = "q1", kind = "cron", prompt = "Sweep new PRs\nand list the risky ones", time = "09:00", days = {}, enabled = true },
 	{ id = "q2", kind = "cron", prompt = "Weekly digest", time = "09:00", days = { "mon", "fri" }, enabled = false },
 	{ id = "q3", kind = "interval", prompt = "Check CI", everyMinutes = 30, enabled = true },
 }
 store.host.schedule = function(args: any): any
+	if away then
+		return refused(away)
+	end
 	if args.action ~= "list" then
 		note(`schedule:{args.botId}:{args.action}:{tostring(args.id or args.prompt)}`)
 	end
@@ -220,6 +268,9 @@ end
 
 local memory: { [string]: string } = { ["MEMORY.md"] = "# Memory\n\n- Reina reads replies in English.", ["people.md"] = "Reina owns the fork." }
 store.host.memory = function(args: any): any
+	if away then
+		return refused(away)
+	end
 	if args.action == "list" then
 		return done({ notes = { "MEMORY.md", "people.md" } })
 	elseif args.action == "read" then
@@ -251,6 +302,56 @@ end
 
 ui.command { id = "fixture.bots_refuse_create", title = "Fixture: the next create fails", menu = "Fixture", run = function()
 	refuse = "The engine is busy"
+end }
+
+ui.command { id = "fixture.bots_devices", title = "Fixture: computers a Bot can and can't move to", menu = "Fixture", run = function()
+	local now = table.clone(sessions.now:peek()) :: any
+	now.devices = {
+		{ id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true, version = "0.3.25", work = true },
+		{ id = "box", name = "devbox", platform = "linux", here = false, online = true, version = "0.3.25", work = true },
+		{ id = "lab", name = "Lab Mac", platform = "macos", here = false, online = true, version = "0.3.25", work = true, work_off = true },
+		{ id = "studio", name = "Mac Studio", platform = "macos", here = false, online = true, version = "0.3.10" },
+		{ id = "mini", name = "Mac mini", platform = "macos", here = false, online = false, seen = os.time() - 7200, version = "0.3.25", work = true },
+		{ id = "pad", name = "iPad", platform = "ios", here = false, online = true, version = "0.3.25", work = true },
+		{ id = "cloud-s1", name = "Cloud session", platform = "cloud", here = false, online = true, cloud = true },
+	}
+	sessions.now:set(now)
+end }
+
+ui.command { id = "fixture.bots_alone", title = "Fixture: this computer and a phone only", menu = "Fixture", run = function()
+	local now = table.clone(sessions.now:peek()) :: any
+	now.devices = {
+		{ id = "mac", name = "MacBook Pro", platform = "macos", here = true, online = true, work = true },
+		{ id = "pad", name = "iPad", platform = "ios", here = false, online = true, work = true },
+	}
+	sessions.now:set(now)
+end }
+
+ui.command { id = "fixture.bots_refuse_move", title = "Fixture: the next move is refused", menu = "Fixture", run = function()
+	refuse_move = "This Bot is already moving."
+end }
+
+ui.command { id = "fixture.bots_hold_move", title = "Fixture: moves wait until finished", menu = "Fixture", run = function()
+	hold_move = true
+end }
+
+ui.command { id = "fixture.bots_finish_move", title = "Fixture: the waiting move lands", menu = "Fixture", run = function()
+	hold_move = false
+	local land = held_move
+	held_move = nil
+	if land then
+		land()
+	end
+end }
+
+ui.command { id = "fixture.bots_home_away", title = "Fixture: the Bot's home can't be reached", menu = "Fixture", run = function()
+	away = "This Bot's memory and schedules are kept on devbox, which is offline."
+	for _, b in bots do
+		if b.id == "k2" then
+			b.home = "box"
+		end
+	end
+	publish()
 end }
 
 ui.command { id = "fixture.bots_none", title = "Fixture: no Bots", menu = "Fixture", run = function()

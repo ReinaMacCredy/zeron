@@ -124,12 +124,14 @@ struct SetAcceptWorkParams {
 }
 
 // Its own task: the git and relay futures here are too deep for the dispatcher's stack.
-pub(super) async fn fresh<T: Send + 'static>(
+pub(super) fn fresh<T: Send + 'static>(
     work: impl Future<Output = Result<T, RpcError>> + Send + 'static,
-) -> Result<T, RpcError> {
-    tokio::spawn(work)
-        .await
-        .map_err(|err| RpcError::Failed(err.to_string()))?
+) -> impl Future<Output = Result<T, RpcError>> + Send + 'static {
+    let task = tokio::spawn(work);
+    async move {
+        task.await
+            .map_err(|err| RpcError::Failed(err.to_string()))?
+    }
 }
 
 static LANDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -143,6 +145,43 @@ pub(super) fn keep_key(device_id: &str, checkout: &str) -> String {
 }
 
 impl EngineRpc {
+    // One future for all of these, built outside the dispatcher: a future per match arm there overflowed a test thread's stack in Windows debug builds.
+    #[inline(never)]
+    pub(super) fn deep(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> futures::future::BoxFuture<'static, Result<RpcReply, RpcError>> {
+        let peer = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Peer { .. });
+        Box::pin(fresh(self.clone().deep_call(
+            method.to_owned(),
+            params,
+            peer,
+        )))
+    }
+
+    async fn deep_call(
+        self,
+        method: String,
+        params: serde_json::Value,
+        peer: bool,
+    ) -> Result<RpcReply, RpcError> {
+        match method.as_str() {
+            methods::ADOPT_MOVED_CHAT => self.adopt_moved_chat(params).await,
+            methods::WORK_OFFER => self.work_offer(params).await,
+            methods::RECEIVE_WORK => self.receive_work(params).await,
+            methods::PACK_WORK => self.pack_work(params).await,
+            methods::RELEASE_WORK => self.release_work(params).await,
+            methods::SEND_WORK => self.send_work(params).await,
+            methods::FETCH_WORK => self.fetch_work(params).await,
+            methods::DEVICE_PROFILE => self.device_profile().await,
+            methods::FORGET_PROJECT => self.forget_project(params).await,
+            methods::MOVE_BOT => self.move_bot(params, peer).await,
+            methods::ADOPT_BOT_FILES => self.adopt_bot_files(params).await,
+            _ => Err(RpcError::UnknownMethod(method)),
+        }
+    }
+
     fn data_dir(&self) -> &Path {
         self.repos.data_dir()
     }
@@ -948,16 +987,18 @@ impl EngineRpc {
             .set_work_back(std::sync::Arc::new(move |child: String| {
                 let rpc = rpc.clone();
                 Box::pin(async move {
-                    if !work::ledger(rpc.data_dir()).sent.contains_key(&child) {
-                        return None;
-                    }
+                    let sent_at = work::ledger(rpc.data_dir())
+                        .sent
+                        .get(&child)?
+                        .snapshot
+                        .clone();
                     let fetch = fresh(async move { rpc.fetch_work_back(&child, false).await });
                     let error = match tokio::time::timeout(SETTLE_FETCH, fetch).await {
                         Ok(Ok(Some(back))) => {
                             return Some(zeron_proto::TaskWork {
                                 branch: Some(back.branch),
                                 commit: Some(back.commit),
-                                base: Some(back.base),
+                                base: Some(sent_at),
                                 error: None,
                             });
                         }

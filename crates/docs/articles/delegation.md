@@ -24,6 +24,27 @@ Zeron gives agents the same rules for when a child is worth it, by the shape of 
 
 When children do the same job side by side, the agent starts each with `create_chat` and `worktree: true`. Zeron makes a new git worktree of the folder's repository for that child, on its own `zeron/<name>` branch off the folder's last commit, and the child works there. Changes you have not committed and files git does not track, such as installed dependencies or a `.env`, are not in it. The agent is told each child's folder and branch, so it can run a check there and merge the branch it keeps. Zeron does not remove these worktrees or their branches: delete the ones you no longer need. A worktree is made only for a child on this device, in a folder that is a git repository with a commit.
 
+## A child on another device
+
+With more than one device in your workspace, an agent can start a child on another of them: it passes `device` to `create_chat`, or to `create_thread` for a chat of its own standing. `list_devices` tells it what each device has: its system, the toolchains installed there with their versions, which agents are installed and signed in, the projects it keeps, and whether it takes work at all.
+
+The code goes along. Before the child exists, Zeron sends this chat's folder to that device: its branch, the commits you have not pushed, your uncommitted changes and the new files git does not ignore. A device that never had the project clones it first, from the repository's remotes or, when none answers, from this device, and keeps it as one of its projects under Zeron's own folder. The child starts in the project's main folder there when that folder is clean and no chat is using it, so its build output is already warm, and in a new worktree otherwise.
+
+If the device has stopped accepting work, does not have the agent installed, or the agent is not signed in there, the call is refused with that reason and no chat is made.
+
+When the child settles, its work comes back to this device as a branch named `zeron/<device>/<branch>`, and the message that wakes the agent names it. The branch is not merged and not checked out, and this chat's folder is not touched: the agent reads it with git and merges what it wants. For a chat it opened with `create_thread`, the agent calls `fetch_work` to bring the work back; calling it again moves the same branch forward. If the device cannot be reached when the child settles, the wake says the work could not be brought back, and `fetch_work` tries again.
+
+The folder on the other device stays as the child left it until the child's chat is archived, so a later message to the child carries on in the same place. Archiving the chat brings its work back once more, removes its worktree, or puts a borrowed main folder back on the branch it was on.
+
+No code travels when the agent names a `project` or a folder on that device, or when the device runs an older Zeron or is a Cloud machine: the child then works on that device's own copy, as before, and the result says so.
+
+## Run a command on another device
+
+`run_on_device` runs one command on another of your devices without moving the chat: a Windows build from a chat on a Mac, or a long test run on a faster machine. Zeron first syncs this chat's folder to a copy it keeps on that device, uncommitted changes included, then runs the command there and returns its output and exit code. The copy stays between calls, so files git ignores, such as build output, survive and the next build is incremental.
+
+A command runs for up to 10 minutes; a longer one is started in the background and read later. Files the command changed stay in the copy, and the agent can ask for them back as a branch. The tool works only in a chat at **Full access**.
+
+
 ## Forward your message
 
 When your message is itself the task, the agent can forward it instead of writing its own version: `create_chat` with `forward: true`. The child gets your last message in this chat word for word, with the files you attached. In the child's transcript it shows as your own bubble under **Forwarded by** and the name of the chat that forwarded it; a click on the name opens that chat. Anything the agent adds shows as a note between that line and your bubble, so you can tell its words from yours.
@@ -48,7 +69,7 @@ If you stop the parent, or archive it, its running children stop too, on every d
 
 ## Delegated task chips
 
-When an agent delegates, the transcript shows a row for each child with its title, agent and device, and how it stands now: running, waiting, completed, failed or stopped. Click it to open the child. Chats from before this keep their chips, with the child's agent, title, model and status, and **Open subagent** on their finished rows.
+When an agent delegates, the transcript shows a row for each child with its title, agent and device, and how it stands now: running, waiting, completed, failed or stopped. Click it to open the child. A child on another device shows that device as a chip, with **Working**, **Finished** or **Failed** beside it. Once its work came back, the row also shows the branch as a chip and **View diff**, which opens what the child changed in the Git panel. If the work could not be brought back, the row reads **Its work didn't come back:** and the reason. Chats from before this keep their chips, with the child's agent, title, model and status, and **Open subagent** on their finished rows.
 
 Messages a delegated thread sends back while it works are grouped: consecutive messages from one thread are one card in the parent's transcript, with the thread's title, its model, a live dot or its outcome, and the newest message's first two lines. Click the card's header to read every message in order, or its title to open the thread.
 

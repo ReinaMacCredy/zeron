@@ -5,7 +5,7 @@
 //!   chat's sandbox and access mode are capped at the creating chat's,
 //!   silently (Zeron's MCP tool says so in its reply). Cloud children too.
 //! - Of `Mutate`, only what its tools do: create, rename, archive and settle
-//!   chats, its tasks, and its own chat's config, never with more access or
+//!   chats, make a sidebar group and put chats in or out of one, its tasks, and its own chat's config, never with more access or
 //!   tools than that chat has. Never deleting a chat.
 //! - Terminals and the computer are for a chat in full access only: reaching
 //!   either would step around the supervision the person chose for the chat.
@@ -122,6 +122,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
             "renameChat" => "set_thread_title",
             "setChatArchived" => "set_thread_archived",
             "setChatSettled" => "set_thread_settled",
+            "changeSidebarPin" => "set_thread_group",
             "createTask" | "assignTask" | "deleteTask" | "updateTask" => "tasks",
             "planSteps" | "updateTaskStep" => "plan",
             _ => return None,
@@ -361,6 +362,12 @@ impl EngineRpc {
                 }
                 "renameChat" | "setChatArchived" | "setChatSettled" | "markChatSeen" | "createTask" | "assignTask"
                 | "deleteTask" | "updateTask" => Ok(params),
+                "changeSidebarPin"
+                    if params["change"]["action"] == "section"
+                        && matches!(params["change"]["change"]["action"].as_str(), Some("create" | "assign")) =>
+                {
+                    Ok(params)
+                }
                 "planSteps" | "updateTaskStep" => {
                     if let Some(calling) = &calling {
                         params["fromChatId"] = json!(calling.id);
@@ -873,6 +880,8 @@ mod tests {
         for op in [
             json!({"op":"setChatConfig", "chatId":"other", "config":{"harness":"codex"}}),
             json!({"op":"deleteChat", "chatId":"careful"}),
+            json!({"op":"changeSidebarPin", "change":{"action":"section", "change":{"action":"delete", "id":"s1"}}}),
+            json!({"op":"changeSidebarPin", "change":{"action":"pin", "sessionId":"careful"}}),
         ] {
             let refused = with_caller(agent("careful"), rpc.handle(methods::MUTATE, op.clone())).await;
             assert!(refused.is_err(), "{op}");
@@ -1189,6 +1198,9 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        let group = json!({"op":"changeSidebarPin", "change":{"action":"section", "change":{"action":"assign", "sessionId":"mine", "sectionId":"s1"}}});
+        let passed = with_caller(agent("mine"), async { rpc.agent_gate(methods::MUTATE, group.clone()) }).await;
+        assert_eq!(passed.unwrap(), group);
         core.sessions.shutdown().await;
     }
 }

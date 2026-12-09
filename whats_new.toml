@@ -2,6 +2,117 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.27"
+date = "Dec 9"
+hero_visual = "device-send-hero"
+
+[[entry.features]]
+id = "device-send"
+title = "Start a chat on another of your devices with your branch and unsaved changes"
+description = "In a new chat with a git project of this device chosen, open the project chip and pick another device under Work in. Each device says what it needs: it has the project, clones it first, or is not accepting work, and resting on one shows its system, toolchains and signed-in agents. A line under the composer says your branch and unsaved changes go there. When you send, Zeron sends the folder first, then starts the chat on that device in it. To get the result, right-click the chat in the sidebar and choose Bring work back: its work arrives as a branch named zeron/<device>/<branch>, not merged."
+details = "The composer reads Sending while the code travels and keeps your message; a first-run clone can take a few minutes. A device that lacks the agent, is signed out of it, or stopped accepting work refuses before any chat is made, and says why. Files git ignores stay behind. In the branch list, the first row is this device's branch; the rows under On and the device's name are that device's own branches and send nothing. An offline device cannot be picked. Bringing the work back again moves the same branch forward, and archiving the chat brings it back once more and gives the folder on the other device back. Both devices need this version."
+visual = "device-send"
+
+[[entry.features]]
+id = "device-agents"
+title = "Agents and Bots run work on your other devices and bring it back as a branch"
+description = "Tell an agent or a Bot to do a job on another device, such as a Windows build from a chat on a Mac. It starts a child there with this chat's code, uncommitted changes included, and when the child finishes, its work is in this chat's repository as a branch. The child's row in the transcript shows the device as a chip, Working or Finished, then the branch and View diff, which opens what the child changed."
+details = "The agent passes device to create_chat or create_thread, and list_devices tells it which device has which toolchains and signed-in agents. run_on_device runs one command on another device in a copy of this chat's folder that Zeron keeps there, so build output stays between runs; it needs Full access. fetch_work brings back the work of a chat it opened there. Nothing is merged and this chat's folder is not touched. The child's folder on the other device stays until its chat is archived. A device running an older Zeron, or a Cloud machine, works on its own copy as before."
+visual = "device-child"
+
+[[entry.features]]
+id = "device-page"
+title = "See what each device has, and choose whether it takes work"
+description = "Settings > Devices & updates > Devices now opens a page for each device: its toolchains with versions, the agents installed and signed in there, and the projects it keeps. Accept work from your other devices is on by default; turn it off on a device and it refuses chats, Bots and commands sent from your other devices. A project Zeron cloned there for sent work shows its size and Forget, which deletes the clone after asking."
+details = "The switch and Forget work only on the device itself; another device's page shows the switch for reading. A row in the list says accepts work or does not accept work, the number of projects, and how many chats are running there. A device that is offline shows what is known and says the rest cannot be read."
+visual = "device-page"
+
+[[entry.features]]
+id = "bot-home"
+title = "A Bot keeps one memory across your devices, and you can move it"
+description = "A Bot now has a home device that keeps its memory and schedules and runs its schedules. Its chats on your other devices read and write the same memory. To move it, open the Bot's … menu and choose Move to device: its notes and schedules go to that computer, which then runs the schedules."
+details = "A Bot's page says Memory and schedules are kept on the device when that is not this computer, and the cards say so when that device cannot be reached. Moving one of a Bot's chats with Continue on another device takes the Bot's home along. A Bot made before this version lives on the device that already holds its notes. The device the Bot left keeps a copy of the files, set aside. A device that is offline, not accepting work, or on an older Zeron cannot take a Bot."
+visual = "bot-move"
+
+[[entry.features]]
+id = "custom-interface"
+title = "Run your own copy of Zeron's interface in this window"
+description = "Choose View > Use Custom Interface… (on Windows and Linux, Use Custom Interface… in the command palette) and pick a folder with Zeron's interface in it: a checkout of Zeron, its apps/zgx folder, or apps/zgx/ui. After you confirm, the window runs that folder in place of its own, keeps your chats and agents as they are, and shows every change you save to it at once. View lists the folder, and Use Built-in Interface goes back."
+details = "The folder can do anything Zeron's own interface can, so Zeron asks before it runs one. Permission windows, built-in plugins and Zeron's templates always come from Zeron's own copy. When the folder's interface hits an error, a notice offers Use built-in interface. Holding Option as Zeron opens (Alt on Windows and Linux), pressing Command-Option-Shift-Home (Ctrl+Alt+Shift+Home), Use Zeron v3, and a folder that closes Zeron twice as it opens all put the folder away, so you choose it again to use it. A folder deleted and made again at the same path also has to be chosen again."
+visual = "custom-interface"
+
+[[entry.features]]
+id = "tab-sync"
+title = "Keep the same tabs in Zeron on each of your computers"
+description = "Turn on Sync tabs across devices in Settings > General, on each computer where you want it. The tabs open in Zeron, pinned tabs and splits included, then stay the same on your other computers that have the switch on: open, close, pin or move a tab on one and the others follow."
+details = "You need to be signed in to Zeron; signed out, the row says so. A computer leaves out the tabs of chats it cannot show, and a tab whose chat has not reached it yet comes back once the chat arrives. New chat tabs stay on the computer they were opened on. The first time you turn it on, this computer keeps its own tabs after the ones your other computers already share. The switch is off by default."
+visual = "tab-sync"
+
+[[entry.features]]
+id = "rail-customize"
+title = "Change the background and colors from the rail"
+description = "Click Customize, the pen button above your avatar at the foot of the rail. A panel opens beside it with your background picture: Choose Image or Replace, Shuffle when you have a wallpaper folder, and Remove. Under Colors, pick System, Light or Dark and an accent. All appearance settings opens the rest in Settings > Appearance."
+details = "With a picture set, the panel also has its Effect, the Chat background switch and, while that is on, its Opacity. Every change applies at once and is the same setting as in Settings > Appearance."
+visual = "rail-customize"
+
+[[entry.features]]
+id = "sidebar-groups"
+title = "Keep related chats together in sidebar groups, and pin a whole group"
+description = "Open Sidebar view options and click Create Group, name it, then drag chats onto its header. A group keeps its chats together whatever project or device each belongs to, under a header with a tree icon and a count, and sits by its most recently active chat. Choose Pin group in the group's … menu, or pin any chat in it, to move the whole group into Pinned."
+details = "A chat an agent opens with create_thread, or a fork, joins the group of the chat it came from; when that chat has no group, both go into a new group named after it. Subagents and side chats never join groups. Dragging a chat out of its group into Pinned pins it on its own. In the Activity view a group sits where its newest chat would be and moves to Working while one of its chats works. Edit group renames it, Archive all archives its chats, and Delete gives them back to the list. Agents can put chats in a group by name with set_thread. Groups show on iPhone and Android too, with Pin group."
+visual = "sidebar-groups"
+
+[[entry.features]]
+id = "phone-shell"
+title = "A new layout for the iPhone and Android apps"
+description = "The phone app opens on Home, where you start a new session. Your sessions are in a drawer: tap the button at the top left, or swipe right on a page or in a session. The tab bar holds Home, Bot and More as icons, with the composer above it. In a session, one notice line and an Activity pill sit above the composer, and the attach button opens one card with your recent photos and videos and the camera."
+details = "The model control opens a card with effort, Fast and access; the context ring opens a Context card; and project, branch and device are in a Run in sheet. More is a grid of pages, and holding its Tasks tile pins Tasks to the tab bar. The Bot tab shows one Bot's latest chat as a conversation that goes on. A video up to 24 MB is attached as the file it is. While a message with large files uploads, Sending to host counts the percentage, and its close button discards a message that has not reached the computer running the chat."
+visual = "phone-shell"
+
+[[entry.features]]
+id = "agent-activity"
+title = "See what a chat and its agents did, in the Workspace card"
+description = "Open the Workspace card, the first of the three buttons at the top right of a chat, and switch Threads to Activity. The card widens and lists what happened under each of your prompts: the files an agent wrote or edited, the tests it ran and whether they passed or failed, the threads and subagents it started, each on a lane of its own that joins back when it reports, and the question it is waiting on with its choices."
+details = "Activity shows milestones, not every tool call. A question you answered stays in the list with what was asked and what you chose. The head counts the events, or reads Working while an agent runs. Where the chat has no room for the wider card, Activity keeps the card's width and shows a narrower list. It works in ordinary chats and in chats that lead a plan, and the switch remembers your choice."
+visual = "agent-activity"
+
+[[entry.features]]
+id = "pinned-keys"
+title = "Pinned tabs become small keys you can pull down to unpin"
+description = "A pinned tab now shows as a key: the agent's mark over the first word of the chat's title, past a short rule after New tab, with a short bar under the one you are on. Rest the pointer on a key for a card with the chat's full title, its state and Unpin tab. Drag a key down just past the tab bar: it turns red and reads Unpin, and letting go there unpins it."
+details = "Dragged on into the chat, a pinned key still opens it as a split, as any tab does. Right-click a key for Unpin tab as before. The key's mark gives way to the chat's state while it has one, such as the working ring."
+visual = "pinned-keys"
+
+[[entry.features]]
+id = "upstream-0-3-27"
+title = "From upstream Zeron 0.3.26 and 0.3.27: redesigned tool rows, Antigravity steering, and API keys on your other devices"
+description = "A command's row opens to the command and its whole output in one scrolling box, with a copy button and, when the command failed, its exit code. Output of the zeron command line and Zeron's MCP tools shows in the transcript. Antigravity takes a message while it works and signs in with the macOS Keychain. Provider API keys reach your other devices, and Cloud keys have names you can change. Files in a new chat's first message go to the device that runs the chat. Delegation always runs in the background, so its setting is gone. Settings > General > Privacy has a Send crash and error reports switch. A streamed inline code chip stays in one piece, and a Claude subscription no longer disappears at startup. On Windows, skills linked into ~/.claude/skills load, and paths in the interface and plugins are fixed. The desktop interface has fewer runtime errors."
+
+[[entry.improvements]]
+text = "Status marks: a finished chat shows a tick, a working one the loading ring, one waiting on you a ? and a failed one an x, where dots were before: in the sidebar, tabs, rail, Home cards, the chat card, mentions and the Terminals pill. On a project tile the mark is a badge in its status color."
+
+[[entry.improvements]]
+text = "The Memory dialog has a Search notes field that matches the notes' titles, file names and text, and a title no longer pops up a tooltip as the list scrolls."
+
+[[entry.improvements]]
+text = "Copy on select, in Settings > General > Chat and off by default, copies text you select with the pointer as you let go."
+
+[[entry.improvements]]
+text = "In a chat on a Windows device, a drive path in a reply, such as C:\\shop\\README.md or C:/shop/README.md, shows as a file of the chat, as a path does on a Mac."
+
+[[entry.improvements]]
+text = "A command's output in a tool row no longer folds behind Show all N lines: the whole output loads by itself and scrolls in its box."
+
+[[entry.improvements]]
+text = "Send crash and error reports is its own row under Privacy in Settings > General, and What Zeron sends on its own has four switches."
+
+[[entry.improvements]]
+text = "Fixed: a Claude Code chat that loaded a skill could freeze behind an error banner and close Zeron. Such chats open again."
+
+[[entry.improvements]]
+text = "Stop and messages sent while Claude Code works now reach a Claude Code Mode chat whose script waits between steps, and a chat whose turn ended while its background subagents still run no longer shows Working or a Stop that does nothing."
+
+[[entry]]
 version = "0.3.25"
 date = "Dec 7"
 hero = "instructions-dialog.jpg"

@@ -138,6 +138,10 @@ pub enum SidebarSectionChange {
         id: String,
         collapsed: bool,
     },
+    Pin {
+        id: String,
+        pinned: bool,
+    },
     Delete {
         id: String,
     },
@@ -167,7 +171,9 @@ impl SidebarPinChange {
         match self {
             Self::Pin { session_id, .. } => {
                 for section in sections {
-                    section.session_ids.retain(|id| id != session_id);
+                    if section.session_ids.contains(session_id) {
+                        section.pinned = true;
+                    }
                 }
             }
             Self::Section { change } => change.project(sections),
@@ -186,6 +192,7 @@ impl SidebarSectionChange {
                         name: name.clone(),
                         session_ids: vec![],
                         collapsed: false,
+                        pinned: false,
                     });
                 }
             }
@@ -197,6 +204,11 @@ impl SidebarSectionChange {
             Self::Collapse { id, collapsed } => {
                 if let Some(s) = sections.iter_mut().find(|s| &s.id == id) {
                     s.collapsed = *collapsed;
+                }
+            }
+            Self::Pin { id, pinned } => {
+                if let Some(s) = sections.iter_mut().find(|s| &s.id == id) {
+                    s.pinned = *pinned;
                 }
             }
             Self::Delete { id } => sections.retain(|s| &s.id != id),
@@ -281,6 +293,7 @@ mod tests {
             name: "S".into(),
             session_ids: vec!["a".into(), "b".into(), "c".into()],
             collapsed: true,
+            pinned: false,
         }];
         SidebarSectionChange::Assign {
             session_id: "c".into(),
@@ -317,6 +330,7 @@ mod tests {
             name: id.into(),
             session_ids: vec![],
             collapsed: false,
+            pinned: false,
         };
         let mut sections = vec![section("a"), section("b"), section("c")];
         let order = |sections: &[crate::SidebarSection]| {

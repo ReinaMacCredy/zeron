@@ -495,7 +495,7 @@ fn compose(t: &Path, id: &str) -> PathBuf {
 fn zeron_v2_is_installed_as_zeron_s_and_runs_one_page() {
     let root = scratch("v2");
     let t = root.join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let listed = live::installed(&t);
     let ids: Vec<&str> = listed.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(&ids[..2], [live::BUILTIN, "zeron-v2"]);
@@ -1139,7 +1139,7 @@ fn toggle_cost(app: &mut TestApp) -> (u64, f64, f64) {
 fn panel_toggle_over_visuals_measured() {
     let root = scratch("toggle-v2");
     let t = root.join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let v2 = compose(&t, "zeron-v2").join("shell_fixture.luau");
     for (label, fixture) in [("v3", ui().join("shell_fixture.luau")), ("v2", v2)] {
         for (chat, visuals) in [("a1", false), ("a1", true)] {
@@ -1313,7 +1313,7 @@ fn costs_of_v2_inset_and_v3_measured() {
     let t = root.join("templates");
     let from = std::env::var("COSTS_UI").map(PathBuf::from).unwrap_or_else(|_| ui());
     let only = std::env::var("COSTS_ONLY").ok();
-    live::sync_zeron(&from, &t).unwrap();
+    live::sync_zeron(&from, &from, &t).unwrap();
     let pkg = std::env::var("INSET_PKG").expect("INSET_PKG: the decoded Inset package");
     for (rel, path) in live::files(Path::new(&pkg), |rel| rel.ends_with(".luau") && rel != "screens/shell/init.luau") {
         let to = t.join("inset").join(&rel);
@@ -1511,7 +1511,7 @@ fn a_chat_at_rest_runs_no_script() {
 #[test]
 fn v2_s_dragged_sidebar_edge_builds_no_list() {
     let t = scratch("v2-drag").join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let calls = drag_script_of(&compose(&t, "zeron-v2").join("shell_fixture.luau"), 1);
     assert!(calls <= 170, "{calls} script calls a frame");
 }
@@ -1611,7 +1611,7 @@ fn depth_of(app: &mut TestApp, id: &str) -> usize {
 #[test]
 fn the_page_stands_about_as_deep_as_v2_s() {
     let t = scratch("depth").join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let mut v2 = mount_at(&compose(&t, "zeron-v2").join("shell_fixture.luau"), &scratch("depth-v2"));
     let mut v3 = mount(&scratch("depth-v3"));
     let (two, three) = (depth_of(&mut v2, "#shell-page"), depth_of(&mut v3, "#shell-page"));
@@ -1621,7 +1621,7 @@ fn the_page_stands_about_as_deep_as_v2_s() {
 #[test]
 fn v2_s_title_bar_island_shows_over_art_with_the_sidebar_closed() {
     let t = scratch("island").join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let mut v2 = mount_at(&compose(&t, "zeron-v2").join("shell_fixture.luau"), &scratch("island-v2"));
     let mut v3 = mount(&scratch("island-v3"));
     for app in [&mut v2, &mut v3] {
@@ -1640,7 +1640,7 @@ fn v2_s_title_bar_island_shows_over_art_with_the_sidebar_closed() {
 fn zeron_v2_closed_sidebar_has_no_sliver_on_new_chat() {
     let root = scratch("v2-sliver");
     let t = root.join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let live_dir = compose(&t, live::BUILTIN);
     let storage = root.join("state");
     let mut app = mount_at(&live_dir.join("shell_fixture.luau"), &storage);
@@ -1748,7 +1748,7 @@ fn live_reflow_measured() {
     let t = root.join("templates");
     let from = std::env::var("COSTS_UI").map(PathBuf::from).unwrap_or_else(|_| ui());
     let only = std::env::var("REFLOW_ONLY").ok();
-    live::sync_zeron(&from, &t).unwrap();
+    live::sync_zeron(&from, &from, &t).unwrap();
     for (label, id) in [("v2", "zeron-v2"), ("v3", live::BUILTIN)] {
         if only.as_deref().is_some_and(|o| o != label) {
             continue;
@@ -1797,7 +1797,7 @@ fn live_reflow_traced() {
     let case = std::env::var("REFLOW_CASE").unwrap_or_else(|_| "panes6".into());
     let fixture = if std::env::var_os("REFLOW_V2").is_some() {
         let t = scratch("trace-v2").join("templates");
-        live::sync_zeron(&ui(), &t).unwrap();
+        live::sync_zeron(&ui(), &ui(), &t).unwrap();
         compose(&t, "zeron-v2").join("shell_fixture.luau")
     } else {
         ui().join("shell_fixture.luau")

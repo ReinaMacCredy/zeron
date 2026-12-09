@@ -60,6 +60,7 @@ pub(crate) fn tool(id: &str, call: ToolCall, is_error: bool, output: Option<&str
         chats: Vec::new(),
         privacy_suppressed: false,
         execution_key: None,
+        called_at_ms: None,
     }
 }
 

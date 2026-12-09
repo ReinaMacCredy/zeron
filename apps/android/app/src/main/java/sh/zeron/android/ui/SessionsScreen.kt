@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -217,7 +218,7 @@ private fun liveCounts(ws: WorkspaceSnapshot): Pair<Int, Int> {
     return rows.count { it.indicator == ChatIndicator.WORKING || it.indicator == ChatIndicator.WAITING } to rows.count { it.indicator == ChatIndicator.AWAITING_INPUT }
 }
 
-class ListEntry(val row: SessionRow, val depth: Int = 0, val children: Int = 0, val open: Boolean = false)
+class ListEntry(val row: SessionRow, val depth: Int = 0, val children: Int = 0, val open: Boolean = false, val railed: Boolean = false)
 
 private fun withChildren(rows: List<SessionRow>, nested: Map<String, List<SessionRow>>, closed: Set<String>): List<ListEntry> {
     val seen = HashSet<String>()
@@ -430,14 +431,18 @@ fun SessionsScreen(
                         }
                         front.sections.forEachIndexed { at, section ->
                             if (hidden(section.sessions)) return@forEachIndexed
+                            val pinnedGroup = section.sessions.firstOrNull()?.pinned == true
                             group(
-                                section.id, section.name, entries(section.sessions), actions,
+                                section.id, section.name, entries(section.sessions).map { ListEntry(it.row, it.depth, it.children, it.open, railed = true) }, actions,
                                 Fold(section.collapsed) { model.setSectionCollapsed(section.id, !section.collapsed) },
                                 menu = listOfNotNull(
+                                    section.sessions.firstOrNull()?.let { first ->
+                                        MenuAction(if (pinnedGroup) "Unpin group" else "Pin group", ZIcons.Pin) { model.setPinned(first.id, !pinnedGroup) }
+                                    },
                                     if (at > 0) MenuAction("Move up", ZIcons.ArrowUp) { moveSection(model, front.sections.map { it.id }, section.id, -1) } else null,
                                     if (at < front.sections.lastIndex) MenuAction("Move down", ZIcons.ArrowDown) { moveSection(model, front.sections.map { it.id }, section.id, 1) } else null,
-                                    MenuAction("Rename section…", ZIcons.Rename) { renameSection = section },
-                                    MenuAction("Delete section", ZIcons.Delete, destructive = true) { model.deleteSection(section.id) },
+                                    MenuAction("Rename group…", ZIcons.Rename) { renameSection = section },
+                                    MenuAction("Delete group", ZIcons.Delete, destructive = true) { model.deleteSection(section.id) },
                                 ),
                             )
                         }
@@ -533,13 +538,13 @@ fun SessionsScreen(
     }
 
     newSection?.let { chatId ->
-        TextPromptDialog("New section", "", "Create", ZIcons.Folder, onDismiss = { newSection = null }) { name ->
+        TextPromptDialog("New group", "", "Create", ZIcons.Folder, onDismiss = { newSection = null }) { name ->
             val id = model.createSection(name)
             if (id != null && chatId.isNotEmpty()) model.move(chatId, id)
         }
     }
     renameSection?.let { section ->
-        TextPromptDialog("Rename section", section.name, "Rename", ZIcons.Rename, onDismiss = { renameSection = null }) { name ->
+        TextPromptDialog("Rename group", section.name, "Rename", ZIcons.Rename, onDismiss = { renameSection = null }) { name ->
             model.renameSection(section.id, name)
         }
     }
@@ -623,7 +628,7 @@ private fun OptionsMenu(
         }
         Spacer(Modifier.size(MenuDefaults.GroupSpacing))
         DropdownMenuGroup(shapes = MenuDefaults.groupShape(2, 3)) {
-            Choice("New section…", ZIcons.Folder, false, 0, 3, onClick = onNewSection)
+            Choice("New group…", ZIcons.Folder, false, 0, 3, onClick = onNewSection)
             Choice("Collapse all", ZIcons.Collapse, false, 1, 3, onClick = onCollapseAll)
             Choice("Archived", ZIcons.Archive, false, 2, 3, onClick = onArchived)
         }
@@ -706,10 +711,17 @@ private fun LazyListScope.group(
     }
     if (collapsed) return
     itemsIndexed(rows, key = { _, e -> "$id/${e.row.id}" }) { i, entry ->
+        val railColor = MaterialTheme.colorScheme.outlineVariant
         Box(
             Modifier
                 .animateItem()
-                .padding(start = 16.dp + 20.dp * entry.depth, end = 16.dp)
+                .then(
+                    if (entry.railed) Modifier.drawBehind {
+                        val x = (16.dp + 10.dp).toPx()
+                        drawLine(railColor, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, size.height), strokeWidth = 1.dp.toPx())
+                    } else Modifier,
+                )
+                .padding(start = 16.dp + 20.dp * (entry.depth + if (entry.railed) 1 else 0), end = 16.dp)
                 .padding(bottom = ListItemDefaults.SegmentedGap),
         ) {
             SwipeableSessionRow(entry, i, rows.size, actions)
@@ -847,7 +859,7 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions, en
             listOfNotNull(
                 MenuAction(if (row.pinned) "Unpin" else "Pin", ZIcons.Pin) { model.setPinned(row.id, !row.pinned) },
                 if (actions.inbox) MenuAction(if (row.settled) "Unsettle" else "Settle", if (row.settled) ZIcons.Unarchive else ZIcons.Check) { setSettled(model, row.id, !row.settled) } else null,
-                MenuAction("Move to section…", ZIcons.Folder) { moving = true },
+                MenuAction("Move to group…", ZIcons.Folder) { moving = true },
                 MenuAction("Rename…", ZIcons.Rename) { renaming = true },
                 MenuAction("Archive", ZIcons.Archive) { actions.archive(row) },
                 MenuAction("Delete", ZIcons.Delete, destructive = true) { deleting = true },
@@ -857,11 +869,11 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions, en
             moving,
             { moving = false },
             listOf(
-                MenuSection("Move to section", actions.sections.map { (id, name) ->
+                MenuSection("Move to group", actions.sections.map { (id, name) ->
                     MenuChoice(name, row.sectionId == id, leading = { ZIcon(ZIcons.Folder, null, Modifier.size(20.dp)) }) { model.move(row.id, id) }
                 } + listOf(
-                    MenuChoice("No section", row.sectionId == null, leading = { ZIcon(ZIcons.Home, null, Modifier.size(20.dp)) }) { model.move(row.id, null) },
-                    MenuChoice("New section…", false, leading = { ZIcon(ZIcons.Plus, null, Modifier.size(20.dp)) }) { actions.newSection(row.id) },
+                    MenuChoice("No group", row.sectionId == null, leading = { ZIcon(ZIcons.Home, null, Modifier.size(20.dp)) }) { model.move(row.id, null) },
+                    MenuChoice("New group…", false, leading = { ZIcon(ZIcons.Plus, null, Modifier.size(20.dp)) }) { actions.newSection(row.id) },
                 )),
             ),
         )

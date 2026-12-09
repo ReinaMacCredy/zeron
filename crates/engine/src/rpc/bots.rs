@@ -108,15 +108,23 @@ impl EngineRpc {
                     home.name
                 )));
             }
-            let (rpc, to) = (self.clone(), home.id);
             let asked = json!({ "method": method, "params": params });
-            return super::work::fresh(async move {
-                rpc.forward(&to, methods::BOT_FILES_AT, asked).await
-            })
-            .await
-            .map_err(|err| away(&home.name, err));
+            return self
+                .ask_home(home.id, asked)
+                .await
+                .map_err(|err| away(&home.name, err));
         }
         self.answer_bot_files(method.to_owned(), params).await
+    }
+
+    // Not async: the relay's future is built here, not inside the caller's.
+    fn ask_home(
+        &self,
+        home: String,
+        asked: Value,
+    ) -> impl Future<Output = Result<RpcReply, RpcError>> + Send + 'static {
+        let rpc = self.clone();
+        super::work::fresh(async move { rpc.forward(&home, methods::BOT_FILES_AT, asked).await })
     }
 
     async fn answer_bot_files(&self, method: String, params: Value) -> Result<RpcReply, RpcError> {

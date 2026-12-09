@@ -580,19 +580,20 @@ return function(zeron: any, Repo: any, words: any)
 	local CommitDetail = ui.component(function(props: { model: any, c: any, narrow: boolean, on_back: (() -> ())?, open_sha: (sha: string) -> () }): Node
 		local model, c = props.model, props.c
 		model.commit_info(c.sha)
-		local answer = ui.state(`git.commit.{c.sha}`, nil :: any)
-		local failed = ui.state(`git.commit.{c.sha}.failed`, nil :: any)
+		local id = if c.base then `{c.base}..{c.sha}` else c.sha
+		local answer = ui.state(`git.commit.{id}`, nil :: any)
+		local failed = ui.state(`git.commit.{id}.failed`, nil :: any)
 		if not answer:peek() then
 			model.commit_changes(c.sha, function(a: any)
 				answer:set(a)
 			end, function(p: any)
 				failed:set(p)
-			end)
+			end, c.base)
 		end
-		local filter = ui.state(`git.commit.{c.sha}.filter`, "")
-		local open = ui.state(`git.commit.{c.sha}.open`, {} :: { [string]: boolean })
-		local folded = ui.state(`git.commit.{c.sha}.folded`, {} :: { [string]: boolean })
-		local whole = ui.state(`git.commit.{c.sha}.whole`, false)
+		local filter = ui.state(`git.commit.{id}.filter`, "")
+		local open = ui.state(`git.commit.{id}.open`, {} :: { [string]: boolean })
+		local folded = ui.state(`git.commit.{id}.folded`, {} :: { [string]: boolean })
+		local whole = ui.state(`git.commit.{id}.whole`, false)
 		local function info(): any
 			local i = model.infos:get()[c.sha]
 			return if type(i) == "table" then i else nil
@@ -620,6 +621,29 @@ return function(zeron: any, Repo: any, words: any)
 				end,
 				ui.text { string.sub(p, 1, 7), font = "$font.mono", text_size = "$font.size.xs", color = "$text.secondary" },
 			})
+		end
+		local function by(w: any): Node
+			return ui.row {
+				w_full = true,
+				gap = "$space.2",
+				items = "center",
+				flex_wrap = true,
+				face(w, 20),
+				ui.text { w.author, shrink = 0, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
+				ui.text { when_whole(w.at), shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
+				ui.show(function(): boolean
+					local i = info()
+					return i ~= nil and i.committer ~= "" and i.committer ~= w.author
+				end, ui.text {
+					function(): string
+						local i = info()
+						return if i then zeron.s("history.committed_by", { name = i.committer }) else ""
+					end,
+					shrink = 0,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				}),
+			}
 		end
 		local refs_clip, refs_room = ui.ref(), ui.ref()
 		local head = ui.column {
@@ -685,27 +709,11 @@ return function(zeron: any, Repo: any, words: any)
 					end,
 				}),
 			}),
-			ui.row {
-				w_full = true,
-				gap = "$space.2",
-				items = "center",
-				flex_wrap = true,
-				face(c, 20),
-				ui.text { c.author, shrink = 0, text_size = "$font.size.sm", weight = "$font.weight.medium", color = "$text.primary" },
-				ui.text { when_whole(c.at), shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
-				ui.show(function(): boolean
-					local i = info()
-					return i ~= nil and i.committer ~= "" and i.committer ~= c.author
-				end, ui.text {
-					function(): string
-						local i = info()
-						return if i then zeron.s("history.committed_by", { name = i.committer }) else ""
-					end,
-					shrink = 0,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-				}),
-			},
+			if c.author then by(c) else ui.presence(function(): string
+				return if info() then "known" else ""
+			end, function(key: string): Node
+				return if key == "" then ui.div {} else by(info())
+			end, { w_full = true }),
 			ui.row {
 				id = "git-commit-facts",
 				w_full = true,

@@ -94,7 +94,6 @@ local invitations = {
 }
 local engine: { [string]: any } = {
 	GetCommitCredit = { enabled = false, cloud = false },
-	GetAsyncDelegation = { enabled = false, chosen = false },
 	GetWorktreeSettings = {
 		settings = { useCustomDirectory = false },
 		defaultDirectory = "~/.zeron/worktrees",
@@ -199,6 +198,7 @@ local function tool_off(_: string): any
 	end
 	return off
 end
+local error_reporting = { enabled = true, envDisabled = false }
 
 local function find(list: { any }, id: string): number?
 	for i, item in list do
@@ -370,9 +370,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			if m == "SetZeronMcpOnly" or m == "SetCodeMode" or m == "SetNativeSubagents" then
 				log(`settings.engine:{m}:{arg.params.harness}:{arg.params.targetDeviceId or ""}`)
 			end
-			if m == "SetAsyncDelegation" then
-				engine[get] = { enabled = arg.params.enabled, chosen = true }
-			elseif m == "SetCommitCredit" then
+			if m == "SetCommitCredit" then
 				engine[get] = { enabled = arg.params.enabled, cloud = false }
 			elseif m == "SetWorktreeSettings" then
 				local w = table.clone(engine[get])
@@ -528,6 +526,23 @@ local answers: { [string]: (arg: any) -> any } = {
 			keep_awake = arg.on == true
 		end
 		return r
+	end,
+	["errors.get"] = function()
+		return settled({
+			enabled = error_reporting.enabled and not error_reporting.envDisabled,
+			envDisabled = error_reporting.envDisabled,
+		})
+	end,
+	["errors.set"] = function(on: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		error_reporting.enabled = on == true
+		return settled({
+			enabled = error_reporting.enabled and not error_reporting.envDisabled,
+			envDisabled = error_reporting.envDisabled,
+		})
 	end,
 	["agents.update"] = function()
 		return settled(nil)
@@ -729,8 +744,8 @@ local function set_login(id: string, login: string, account: any?)
 	now.list = list
 	agents.now:set(now)
 end
-agent_stub.add_key = function(id: string, provider: string, _key: string, _name: string?): any
-	log(`agents.add_key:{id}:{provider}`)
+agent_stub.add_key = function(id: string, provider: string, _key: string, name: string?): any
+	log(if name then `agents.add_key:{id}:{provider}:{name}` else `agents.add_key:{id}:{provider}`)
 	local p = {}
 	function p.after(_self: any, ok: ((any) -> ())?, _bad: ((any) -> ())?)
 		if ok then
@@ -760,6 +775,82 @@ sessions_stub.rename_device = function(id: string, name: string): any
 	log(`sessions.rename_device:{id}:{name}`)
 	return change(nil)
 end
+local PROFILES: { [string]: any } = {
+	mac = { os = "macos", toolchains = { "rustc 1.92.0", "node 24.1.0", "xcode 27.0" }, agents = { "Claude Code", "Codex" }, signed_out = { "Gemini CLI" } },
+	box = { os = "linux", toolchains = { "rustc 1.92.0", "docker 28.1" }, agents = { "Claude Code" }, signed_out = {} },
+}
+local forgotten: { [string]: boolean } = {}
+local accepts: { [string]: boolean } = {}
+local forget_word = ui.state("settings_stub_forget_word", "")
+sessions_stub.device_profile = function(id: string): any
+	log(`sessions.device_profile:{id}`)
+	local base = PROFILES[id]
+	if not base then
+		return settled(nil, "outdated")
+	end
+	local now = sessions_stub.now:peek()
+	local d: any = nil
+	for _, one in now.devices do
+		if one.id == id then
+			d = one
+		end
+	end
+	local projects = {}
+	for _, p in now.projects do
+		if p.device == id and not forgotten[p.id] then
+			local kept = string.find(p.path, "/.zeron/projects/", 1, true) ~= nil
+			local running = 0
+			for _, c in now.chats do
+				if c.project == p.id and c.status == "working" then
+					running += 1
+				end
+			end
+			table.insert(projects, { id = p.id, name = p.name, path = p.path, kept = kept, bytes = if kept then 2254857830 else nil, running = running })
+		end
+	end
+	local p = table.clone(base)
+	p.accepts = if accepts[id] ~= nil then accepts[id] else (d ~= nil and d.work == true and d.work_off ~= true)
+	p.projects = projects
+	return settled(p)
+end
+sessions_stub.set_accept_work = function(accept: boolean): any
+	log(`sessions.set_accept_work:{accept}`)
+	local r = change(nil)
+	if r.error then
+		return r
+	end
+	local now = sessions_stub.now:peek()
+	accepts[now.here] = accept
+	local devices = {}
+	for _, d in now.devices do
+		local one = table.clone(d)
+		if one.id == now.here then
+			one.work_off = if accept then nil else true
+		end
+		table.insert(devices, one)
+	end
+	local next = table.clone(now)
+	next.devices = devices
+	sessions_stub.now:set(next)
+	return r
+end
+sessions_stub.forget_project = function(id: string): any
+	log(`sessions.forget_project:{id}`)
+	local word = forget_word:peek()
+	if word ~= "" then
+		forget_word:set("")
+		return settled(nil, word)
+	end
+	forgotten[id] = true
+	return settled(true)
+end
+ui.command {
+	id = "settings_stub.forget_busy",
+	title = "The next Forget is refused: a chat works there",
+	run = function()
+		forget_word:set("A chat is working in that project. Stop it or wait, then forget the project.")
+	end,
+}
 
 local auths = auth :: any
 auths.sign_out = function(done: (() -> ())?)
@@ -858,6 +949,13 @@ ui.command {
 	title = "Refuse the next change",
 	run = function()
 		refuse:set(true)
+	end,
+}
+ui.command {
+	id = "settings_stub.error_reporting_env_disabled",
+	title = "Error reporting disabled by env",
+	run = function()
+		error_reporting.envDisabled = true
 	end,
 }
 ui.command {
