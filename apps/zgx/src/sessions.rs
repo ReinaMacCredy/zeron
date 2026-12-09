@@ -2197,7 +2197,7 @@ pub(crate) fn work_words(error: &str) -> String {
             words = rest.trim();
         }
     }
-    if matches!(words, "offline" | "closed") {
+    if matches!(words, "offline" | "closed") || words.contains("device is offline") {
         return "offline".into();
     }
     if words == "connection closed" || words.starts_with("transport:") || words.starts_with("no reply from device") {
