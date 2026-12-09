@@ -57,7 +57,20 @@ test("an edit opens to its whole diff, fetched as it opens", function()
 	expect(fetched(app)).to_be(1)
 end)
 
-test("while the work is the reply's live tail, an edit opens by itself to its diff, and folds when it settles", function()
+-- The height of the first diff's own scroller.
+local function diff_h(app: any): number
+	local seen = false
+	for line in app:tree():gmatch("[^\n]+") do
+		if line:find('"Diff of ', 1, true) then
+			seen = true
+		elseif seen and line:match("^%s*@%d+ scroll ") then
+			return tonumber(line:match(" %-?%d+,%-?%d+ %d+x(%d+)")) or -1
+		end
+	end
+	return -1
+end
+
+test("while the work is the reply's live tail, an edit opens by itself to its diff, and stays open when it settles", function()
 	local app = work()
 	expect(app:has('.tool-diff >> ~"new_call();"')).to_be(false)
 	app:set_state("test_tool_live", true)
@@ -65,10 +78,22 @@ test("while the work is the reply's live tail, an edit opens by itself to its di
 	expect(app:has('.tool-diff >> ~"new_call();"')).to_be(true)
 	expect(app:has('.tool-diff >> ~"after"')).to_be(true)
 	-- (A long diff, at most 240 points of it, scrolling.)
-	expect(detail_h(app, "Edited app.rs")).to_be(240)
+	expect(diff_h(app)).to_be(240)
 	expect(app:has('.tool-output >> ~"The first line."')).to_be(false)
 	app:set_state("test_tool_live", false)
 	app:frames(30)
+	-- (Settled, it stays as it was until the reader closes it.)
+	expect(app:has('.tool-diff >> ~"new_call();"')).to_be(true)
+	expect(diff_h(app)).to_be(240)
+	-- (Open goes to its first change, a line number to its own line.)
+	app:click('role:button "Open at line 2"[1]')
+	expect(app:state("test_tool_opened")).to_be("src/app.rs@2")
+	-- (The file then shows the edit's changes: ds/edit_marks, read by ds/file_viewer.)
+	local marks = app:state("edit_marks")
+	expect(type(marks) == "table" and marks["src/app.rs"] ~= nil and #marks["src/app.rs"].stops).to_be(1)
+	app:click('.tool-diff >> role:button "Open at line 5"')
+	expect(app:state("test_tool_opened")).to_be("src/app.rs@5")
+	open_row(app, "Edited app.rs")
 	expect(app:has('.tool-diff >> ~"new_call();"')).to_be(false)
 	open_row(app, "Edited app.rs")
 	expect(app:has('.tool-diff >> ~"new_call();"')).to_be(true)

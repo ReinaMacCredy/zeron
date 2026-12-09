@@ -13,6 +13,7 @@ local Mentions = require("@self/chat_mentions")
 local FileIcon = require("@self/file_icons")
 local Tooltip = require("@self/tooltip")
 local motion = require("@self/motion")
+local EditMarks = require("@self/edit_marks")
 
 -- (`cloud`, `git`: a Cloud machine's own setup steps, the machine and its
 -- checkout.)
@@ -70,7 +71,7 @@ export type Props = {
 	body: (() -> Node)?,
 	open_subagent: ((sub: any) -> ())?,
 	-- A tool's file (Tool `path`): what opens it, a click on its name, and whether it opens (only then is its name clickable).
-	open_file: ((path: string) -> ())?,
+	open_file: ((path: string, at: At?) -> ())?,
 	file_opens: ((path: string) -> boolean)?,
 	-- Where a tool's pictures are read from (ds/transcript's
 	-- `shown_pictures`: files on the chat's host). Without it, none show.
@@ -87,6 +88,9 @@ export type Props = {
 	thought: Writing?,
 	window: Window?,
 }
+
+-- Where in the file it opens: a line, through `end_line` when a range.
+export type At = { line: number, end_line: number? }
 
 export type Window = { key: string, view: Ref, offset: State<number>, at_end: State<boolean>?, row: Ref? }
 
@@ -254,7 +258,7 @@ local function base_name(path: string): string
 end
 
 -- gpui's file badge: the file's own icon on its well, then its name.
-local function file_badge(now: () -> Tool, opens: boolean, open_file: ((path: string) -> ())?): Node
+local function file_badge(now: () -> Tool, opens: boolean, open_file: ((path: string, at: At?) -> ())?, at: (() -> At?)?, with_dir: boolean?): Node
 	local function name(): string
 		return base_name(now().path or "")
 	end
@@ -275,7 +279,7 @@ local function file_badge(now: () -> Tool, opens: boolean, open_file: ((path: st
 			then function()
 				local path = now().path
 				if path then
-					open_file(path)
+					open_file(path, if at then at() else nil)
 				end
 			end
 			else nil,
@@ -289,9 +293,28 @@ local function file_badge(now: () -> Tool, opens: boolean, open_file: ((path: st
 			bg = "$zeron.tool_badge.well",
 			FileIcon { name = name, size = 14 },
 		},
-		FadeText { name, literal = true, shrink = 1, text_size = "$font.size.sm", color = function(): string
-			return if now().failed then "$danger" else "$text.primary"
-		end },
+		ui.row {
+			min_w = 0,
+			shrink = 1,
+			items = "center",
+			if with_dir
+				then ui.text {
+					function(): string
+						local dir = string.match(now().path or "", "([^/\\]+)[/\\]+[^/\\]+[/\\]*$")
+						return if dir then dir .. "/" else ""
+					end,
+					literal = true,
+					shrink = 1e12,
+					truncate = true,
+					min_w = 0,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				}
+				else nil,
+			FadeText { name, literal = true, shrink = 1, text_size = "$font.size.sm", color = function(): string
+				return if now().failed then "$danger" else "$text.primary"
+			end },
+		},
 	}
 end
 
@@ -313,13 +336,13 @@ local function tool_pictures(now: () -> Tool, shown: ReplyPicture.Pictures): Nod
 end
 
 -- A row's call and what it did, as it opens (`row`): `now`, its tool;
--- `live_change`, an edit being written (its detail held to LIVE_CHANGE_H,
--- scrolling); `pictures`, where its result's pictures are read from
+-- `held`, an edit that opened by itself (its diff held to LIVE_CHANGE_H,
+-- scrolling); `open_line`, what a diff's line number opens; `pictures`, where its result's pictures are read from
 -- (without it, they don't show).
-local Opened = ui.component(function(props: { now: () -> Tool, live_change: (() -> boolean)?, pictures: ReplyPicture.Pictures? }): Node
+local Opened = ui.component(function(props: { now: () -> Tool, held: (() -> boolean)?, open_line: ((line: number) -> ())?, pictures: ReplyPicture.Pictures? }): Node
 	local now = props.now
 	local pictures = props.pictures
-	local live_change = props.live_change
+	local held = props.held ~= nil and props.held()
 	local detail = ui.ref()
 	return ui.column {
 		w_full = true,
@@ -347,10 +370,18 @@ local Opened = ui.component(function(props: { now: () -> Tool, live_change: (() 
 				return ui.scroll {
 					w_full = true,
 					h = function(): number
-						local whole = detail.height or 0
-						return if live_change and live_change() then math.min(whole, LIVE_CHANGE_H) else whole
+						return detail.height or 0
 					end,
-					ui.column { ref = detail, w_full = true, ToolDetail.ToolDetail { tool = now :: any, embedded = true } },
+					ui.column {
+						ref = detail,
+						w_full = true,
+						ToolDetail.ToolDetail {
+							tool = now :: any,
+							embedded = true,
+							open_line = props.open_line,
+							max_h = if held then LIVE_CHANGE_H else nil,
+						},
+					},
 				}
 			end
 		),
@@ -412,6 +443,9 @@ local function branch_of(h: number, on: boolean): any
 end
 
 local CALLS_OPEN = ui.state("activity_calls_open", {} :: { [string]: boolean })
+-- Edits that opened by themselves as they were written: they stay open
+-- once the work moves on, until the reader closes them.
+local KEPT_OPEN = ui.state("activity_kept_open", {} :: { [string]: boolean })
 local GROUPS_CHOSEN = ui.state("activity_groups_chosen", {} :: { [string]: boolean })
 local THOUGHTS_OPEN = ui.persist("activity_thoughts_open", false)
 local anon_gen = 0
@@ -718,7 +752,7 @@ local function row(
 	group: string?,
 	resized: ((size: { w: number, h: number }) -> ())?,
 	settled: boolean?,
-	open_file: ((path: string) -> ())?,
+	open_file: ((path: string, at: At?) -> ())?,
 	pictures: ReplyPicture.Pictures?,
 	file_opens: ((path: string) -> boolean)?,
 	live: (() -> boolean)?,
@@ -745,10 +779,39 @@ local function row(
 	local function chosen(): boolean?
 		return CALLS_OPEN:get()[id]
 	end
-	-- An edit being written shows its lines as they come (gpui's live diff), until the reader chooses.
+	-- An edit being written shows its lines as they come (gpui's live diff),
+	-- and stays open after, until the reader chooses.
 	local function live_change(): boolean
 		local n = now()
 		return chosen() == nil and live ~= nil and live() and CHANGES[n.kind] == true and (n.diff ~= nil or (n.stats ~= nil and #n.stats > 0))
+	end
+	local function held(): boolean
+		return chosen() == nil and (live_change() or KEPT_OPEN:get()[id] == true)
+	end
+	if CHANGES[t.kind] then
+		ui.effect(function()
+			if live_change() and KEPT_OPEN:peek()[id] ~= true then
+				KEPT_OPEN:set_key(id, true)
+			end
+		end)
+	end
+	-- Where its file opens: at its first change, and a diff's line at that
+	-- line; the file then shows the edit's changes to step through.
+	local function first_at(): At?
+		local line, last = ToolDetail.first_change(now() :: any)
+		return if line then { line = line, end_line = last } else nil
+	end
+	local change_open: ((path: string, at: At?) -> ())? = if open_file and CHANGES[t.kind]
+		then function(path: string, at: At?)
+			EditMarks.set(path, ToolDetail.marks(now() :: any))
+			open_file(path, at)
+		end
+		else open_file
+	local function open_line(line: number)
+		local path = now().path
+		if path and change_open then
+			change_open(path, { line = line })
+		end
 	end
 	local function has_expandable(): boolean
 		return has_call() or has_detail() or has_pictures()
@@ -761,7 +824,7 @@ local function row(
 		if c ~= nil then
 			return c
 		end
-		return live_change()
+		return held()
 	end
 	local function lane(): any
 		return if open_subagent then (now() :: any).subagent else nil
@@ -841,6 +904,158 @@ local function row(
 			),
 		}
 	end
+	local function added_count(): Node?
+		return if COUNTS[t.kind] or t.added ~= nil
+			then ui.show(
+			function(): boolean
+				return now().added ~= nil
+			end,
+			function(): Node
+				return ui.text {
+					function(): string
+						return `+{now().added or 0}`
+					end,
+					shrink = 0,
+					tabular = true,
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$success",
+				}
+			end
+		)
+			else nil
+	end
+	local function removed_count(): Node?
+		return if COUNTS[t.kind] or t.removed ~= nil
+			then ui.show(
+			function(): boolean
+				local r = now().removed
+				return r ~= nil and r > 0
+			end,
+			function(): Node
+				return ui.text {
+					function(): string
+						return `−{now().removed or 0}`
+					end,
+					shrink = 0,
+					tabular = true,
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = "$danger",
+				}
+			end
+		)
+			else nil
+	end
+	local function expanded_change_header(): Node
+		local function open_label(): string
+			local at = first_at()
+			return if at then locale.s("ds.tool_detail.open_at_line", { n = at.line }) else locale.s("ds.tool_detail.open_file")
+		end
+		return ui.row {
+			w_full = true,
+			min_w = 0,
+			h = ROW - 2,
+			pr = "$space.1",
+			gap = ui.raw(2, "tight icon pair"),
+			items = "center",
+			bg = "$surface.base",
+			ui.button {
+				grow = 1,
+				min_w = 0,
+				h = ROW - 2,
+				pl = "$zeron.space.snug",
+				pr = "$space.1",
+				gap = "$space.2",
+				items = "center",
+				overflow = "hidden",
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				selectable = false,
+				label = label,
+				expanded = true,
+				cursor = "pointer",
+				on_click = toggle,
+				glyph_node(),
+				ui.row {
+					grow = 1,
+					min_w = 0,
+					gap = "$space.1",
+					items = "center",
+					ui.text {
+						verb,
+						literal = true,
+						shrink = 0,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+					ui.show(function(): boolean
+						return now().path ~= nil
+					end, function(): Node
+						return file_badge(now, name_opens, change_open, first_at, true)
+					end, function(): Node
+						return target_line(now)
+					end),
+					added_count(),
+					removed_count(),
+				},
+			},
+			if name_opens
+				then ui.button {
+					label = open_label,
+					tooltip = Tooltip { open_label },
+					w = 22,
+					h = 22,
+					p = 0,
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					rounded = "$radius.sm",
+					bg = "#00000000",
+					color = "$text.tertiary",
+					hover = { bg = "$hover", color = "$text.primary" },
+					active = { bg = "$pressed" },
+					focus = control.ring,
+					cursor = "pointer",
+					selectable = false,
+					on_click = function()
+						local path = now().path
+						if path and change_open then
+							change_open(path, first_at())
+						end
+					end,
+					Icon { name = "arrow-up-right", size = 12 },
+				}
+				else nil,
+			ToolDetail.CopyButton {
+				text = function(): string
+					return ToolDetail.diff_text(now() :: any)
+				end,
+				compact = true,
+			},
+			ui.button {
+				label = locale.t("common.close"),
+				w = 22,
+				h = 22,
+				p = 0,
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				rounded = "$radius.sm",
+				bg = "#00000000",
+				color = "$text.tertiary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				selectable = false,
+				on_click = toggle,
+				Icon { name = "alt-arrow-down", size = 12 },
+			},
+		}
+	end
 	local function standard_header(): Node
 		return ui.button {
 			w_full = true,
@@ -884,7 +1099,7 @@ local function row(
 						return now().path ~= nil and BADGED[now().kind] == true
 					end,
 					function(): Node
-						return file_badge(now, name_opens, open_file)
+						return file_badge(now, name_opens, change_open, if CHANGES[t.kind] then first_at else nil)
 					end,
 					if t.target and not name_opens and t.kind ~= "skill"
 						then function(): Node
@@ -927,45 +1142,8 @@ local function row(
 							)
 						end
 				),
-				if COUNTS[t.kind] or t.added ~= nil
-					then ui.show(
-					function(): boolean
-						return now().added ~= nil
-					end,
-					function(): Node
-						return ui.text {
-							function(): string
-								return `+{now().added or 0}`
-							end,
-							shrink = 0,
-							tabular = true,
-							font = "$font.mono",
-							text_size = "$font.size.xs",
-							color = "$success",
-						}
-					end
-				)
-					else nil,
-				if COUNTS[t.kind] or t.removed ~= nil
-					then ui.show(
-					function(): boolean
-						local r = now().removed
-						return r ~= nil and r > 0
-					end,
-					function(): Node
-						return ui.text {
-							function(): string
-								return `−{now().removed or 0}`
-							end,
-							shrink = 0,
-							tabular = true,
-							font = "$font.mono",
-							text_size = "$font.size.xs",
-							color = "$danger",
-						}
-					end
-				)
-					else nil,
+				added_count(),
+				removed_count(),
 			},
 			ui.show(
 				function(): boolean
@@ -1141,9 +1319,10 @@ local function row(
 				end,
 				if t.kind == "exec"
 					then ui.show(showing, expanded_exec_header, standard_header)
+					elseif CHANGES[t.kind] then ui.show(showing, expanded_change_header, standard_header)
 					else standard_header(),
 				ui.show(showing, function(): Node
-					return Opened { now = now, live_change = live_change, pictures = pictures }
+					return Opened { now = now, held = held, open_line = if name_opens then open_line else nil, pictures = pictures }
 				end),
 			},
 		},
