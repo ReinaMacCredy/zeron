@@ -12227,6 +12227,7 @@ async fn drive_run(
                     entry_id = new_id();
                     segment_started = now_ms();
                     clock.start(false, std::time::Instant::now());
+                    run_computer.begin_turn(&current_user_id, last_turn_computer);
                     if let Some(turn_state) = lock(&inner.runs)
                         .get(&chat_id)
                         .filter(|h| h.run_id == run_id)
