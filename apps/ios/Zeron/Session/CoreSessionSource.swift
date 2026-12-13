@@ -888,7 +888,7 @@ final class CoreSessionSource: SessionSource {
     }
 
     func threadMentions(_ query: String) -> [ThreadMention] {
-        client.threadMentions(deviceId: hostDevice, spaceId: app?.row(chatId)?.project?.id, exclude: chatId, query: query)
+        app?.threadMentions(deviceId: hostDevice, spaceId: app?.row(chatId)?.project?.id, exclude: chatId, query: query) ?? []
     }
 
     @MainActor

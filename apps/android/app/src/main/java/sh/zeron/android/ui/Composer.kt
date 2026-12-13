@@ -367,7 +367,7 @@ fun Composer(
         sh.zeron.android.ui.composer.ComposerSuggestions(
             draft,
             files = { q -> client.searchFiles(deviceId, c.chatId, null, q) },
-            threads = { q -> client.threadMentions(deviceId, row?.project?.id, c.chatId, q) },
+            threads = { q -> model.threadMentions(deviceId, row?.project?.id, c.chatId, q) },
             catalog = { skill ->
                 ComposerExtras.invocationCatalog(client, deviceId, harness, c.chatId, null, skill).also { if (!skill) slashCatalog = it }
             },

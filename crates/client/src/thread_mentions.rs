@@ -102,10 +102,10 @@ mod tests {
             "[Model picker catalog sync](zeron-chat:chat-picker)"
         );
         assert_eq!(picker[0].status.as_deref(), Some("Input"));
-        assert!(
-            client
-                .thread_mentions("dev-other", None, None, "catalog")
-                .is_empty()
+        assert_eq!(
+            client.thread_mentions("dev-other", None, None, "catalog"),
+            picker,
+            "another device's threads list too"
         );
     }
 }

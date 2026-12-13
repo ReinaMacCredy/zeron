@@ -126,9 +126,8 @@ pub fn chat_mention_title(chat: &crate::Chat) -> String {
     crate::view::single_line(chat.title.as_deref().unwrap_or("New session"))
 }
 
-/// Where the prompt will run and read from: the device `read_thread`
-/// resolves ids on, the project whose threads list first, and the chat
-/// being composed for (which can't mention itself).
+/// Where the prompt will run: its device and project, whose threads list
+/// first, and the chat being composed for (which can't mention itself).
 pub struct MentionScope<'a> {
     pub device_id: &'a str,
     pub space_id: Option<&'a str>,
@@ -136,9 +135,10 @@ pub struct MentionScope<'a> {
 }
 
 /// Threads whose title contains the query (case-insensitive) or whose id
-/// starts with it, on the scope's device, minus the composed-for chat and
-/// drafts (nothing to read). The scope's own project lists first, then the
-/// rest, each in sidebar (recency) order. An empty query lists the first few.
+/// starts with it, on any device, minus the composed-for chat and drafts
+/// (nothing to read). The scope's own project lists first, then the rest of
+/// its device, then other devices, each in sidebar (recency) order. An empty
+/// query lists the first few.
 pub fn thread_matches<'a>(
     chats: impl Iterator<Item = &'a crate::Chat>,
     query: &str,
@@ -146,21 +146,24 @@ pub fn thread_matches<'a>(
     is_draft: impl Fn(&str) -> bool,
 ) -> Vec<(&'a crate::Chat, String)> {
     let query = query.trim().to_lowercase();
-    let mut matches: Vec<(bool, String, &crate::Chat)> = chats
-        .filter(|chat| {
-            chat.device_id == scope.device_id
-                && Some(chat.id.as_str()) != scope.exclude
-                && !is_draft(&chat.id)
-        })
+    let mut matches: Vec<((bool, bool), String, &crate::Chat)> = chats
+        .filter(|chat| Some(chat.id.as_str()) != scope.exclude && !is_draft(&chat.id))
         .filter_map(|chat| {
             let title = chat_mention_title(chat);
             (query.is_empty()
                 || title.to_lowercase().contains(&query)
                 || chat.id.to_lowercase().starts_with(&query))
-            .then(|| (chat.space_id.as_deref() != scope.space_id, title, chat))
+            .then(|| {
+                let other_project = chat.space_id.as_deref() != scope.space_id;
+                (
+                    (other_project, chat.device_id != scope.device_id),
+                    title,
+                    chat,
+                )
+            })
         })
         .collect();
-    matches.sort_by_key(|(other_project, _, _)| *other_project);
+    matches.sort_by_key(|(rank, _, _)| *rank);
     matches
         .into_iter()
         .take(THREAD_MENTION_LIMIT)

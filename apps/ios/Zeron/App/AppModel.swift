@@ -953,8 +953,14 @@ final class AppModel {
         return (try? await client.searchFiles(deviceId: deviceId, chatId: nil, spaceId: spaceId, query: query)) ?? []
     }
 
-    func threadMentions(deviceId: String, spaceId: String, query: String) -> [ThreadMention] {
-        client?.threadMentions(deviceId: deviceId, spaceId: spaceId, exclude: nil, query: query) ?? []
+    /// A thread on another device names it beside its project.
+    func threadMentions(deviceId: String, spaceId: String?, exclude: String? = nil, query: String) -> [ThreadMention] {
+        (client?.threadMentions(deviceId: deviceId, spaceId: spaceId, exclude: exclude, query: query) ?? []).map { t in
+            guard let r = row(t.chatId), r.deviceId != deviceId else { return t }
+            var t = t
+            t.project += " · " + (r.deviceName ?? deviceName(r.deviceId))
+            return t
+        }
     }
 
     func refs(projectId: String) async -> [String] {

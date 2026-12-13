@@ -353,7 +353,7 @@ fun NewSessionScreen(
                     val c = client
                     if (c == null || project == null) emptyList() else c.searchFiles(project.deviceId, null, project.id, q)
                 },
-                threads = { q -> project?.let { p -> client?.threadMentions(p.deviceId, p.id, null, q) }.orEmpty() },
+                threads = { q -> project?.let { p -> model.threadMentions(p.deviceId, p.id, null, q) }.orEmpty() },
                 catalog = { skill ->
                     client?.takeIf { deviceId.isNotEmpty() }?.let { sh.zeron.android.core.ComposerExtras.invocationCatalog(it, deviceId, draft.harness, null, project?.id, skill) }
                 },
