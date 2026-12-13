@@ -204,6 +204,10 @@ pub mod methods {
     pub const GET_THREAD_SUMMARY: &str = "GetThreadSummary";
     pub const SEARCH_THREADS: &str = "SearchThreads";
     pub const READ_SUBAGENT_TRANSCRIPT: &str = "ReadSubagentTranscript";
+    /// `{chatId, timeoutMs}` → `{caughtUp}`: opens the chat's copy on this
+    /// device, starts its sync and waits up to `timeoutMs` (at most 30 s) for
+    /// it to hold all the relay has. A chat hosted here is caught up at once.
+    pub const CATCH_UP_CHAT: &str = "CatchUpChat";
     /// `{chatIds}` (at most 256) → `{<chatId>: SessionStats}` for the chats
     /// whose document has recorded stats. Opens each existing chat's
     /// document locally, but no sync room; unknown ids are skipped.
@@ -808,6 +812,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
         methods::ASK_USER
             | methods::BIND_RUN
             | methods::CANCEL_COMPUTER_ACTION
+            | methods::CATCH_UP_CHAT
             | methods::CLOSE_TAKEOVER_TABS
             | methods::COMPUTER_ACTION
             | methods::CREATE_THREAD

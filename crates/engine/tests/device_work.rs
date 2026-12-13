@@ -767,9 +767,28 @@ async fn an_agents_child_on_another_device_works_on_its_code_and_the_wake_names_
         (row.device_id.as_str(), row.cwd.as_deref()),
         ("dev-b", landed.to_str())
     );
+    // A delegated task on b, with its record, like a child on this device.
+    assert_eq!(row.delegated_by(), Some("parent"));
+    assert_eq!(row.child_kind, Some(zeron_proto::ChildKind::Subagent));
     wait_for(
         || b.runs.lock().unwrap().len() == 1,
         "the child to run on b",
+    )
+    .await;
+    let listed = tools.call("list_threads", &json!({ "parentId": "self" })).await.unwrap();
+    assert_eq!(listed["threads"][0]["delegatedByChatId"], "parent", "{listed}");
+    let child_tools = zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(b.core.rpc_service()), &child)
+        .with_delegation(zeron_mcp::Delegation::Child);
+    let reported = child_tools
+        .call("report_progress", &json!({ "note": "half the parser builds" }))
+        .await
+        .expect("the child on b reports");
+    assert!(reported.to_string().contains("Kept"), "{reported}");
+    wait_for(
+        || {
+            a.core.workspace.chat(&child).ok().flatten().and_then(|c| c.delegation).and_then(|d| d.progress).is_some()
+        },
+        "its report to reach a",
     )
     .await;
     assert_eq!(b.runs.lock().unwrap()[0].0, landed.to_string_lossy());
@@ -805,9 +824,19 @@ async fn an_agents_child_on_another_device_works_on_its_code_and_the_wake_names_
         before,
         "work coming back changes nothing here"
     );
+    wait_for(
+        || {
+            a.core.workspace.chat(&child).ok().flatten().and_then(|c| c.delegation).is_some_and(|d| {
+                d.status == zeron_proto::DelegationStatus::Completed
+            })
+        },
+        "b to settle the child's record",
+    )
+    .await;
     let status = tools.call("task_status", &json!({})).await.unwrap();
     let work = &status["tasks"][0]["work"];
     assert_eq!(work["branch"], branch, "{status}");
+    assert!(status["tasks"][0]["workState"].is_string(), "{status}");
     assert_eq!(
         git(
             &here,
@@ -1063,6 +1092,165 @@ async fn a_bot_moves_to_another_device_with_its_memory_and_schedules() {
     assert!(bot_folders(&a.core).contains(&"stayer".to_string()));
     assert_eq!(bot_folders(&b.core), ["keeper"]);
 
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_devices_thread_is_read_and_searched_through_its_host() {
+    let Devices { a, b, _registry, _tmp, .. } = a_project_only_one_device_has().await;
+    b.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createChat", "chatId": "far", "deviceId": "dev-b", "title": "Relay plan" }),
+        )
+        .await
+        .expect("a chat on b");
+    let entry = |id: &str, text: &str| zeron_doc::SessionMessageEntry {
+        id: id.into(),
+        role: zeron_doc::MessageRole::Assistant,
+        parts: vec![zeron_doc::MessagePart::Text { id: format!("t-{id}"), text: text.into() }],
+        created_at: 1,
+        device_id: "dev-b".into(),
+        status: None,
+        continuation_of: None,
+        from_chat_id: None,
+        fork_import: false,
+        answers_request_id: None,
+        duration_ms: None,
+    };
+    let far = b.core.doc_host.open("far").unwrap();
+    for n in 1..=5 {
+        far.doc().push_message(&entry(&format!("m{n}"), &format!("quic step {n}"))).unwrap();
+    }
+    b.core
+        .doc_host
+        .open("far--sub--t1")
+        .unwrap()
+        .doc()
+        .push_message(&entry("s1", "subagent notes"))
+        .unwrap();
+    wait_for(
+        || a.core.workspace.chat("far").ok().flatten().is_some(),
+        "a to see b's chat",
+    )
+    .await;
+
+    let mut page = a
+        .client
+        .subscribe(
+            methods::WATCH_DOC_MESSAGES,
+            json!({ "chatId": "far", "targetDeviceId": "dev-b", "window": { "limit": 2 } }),
+        )
+        .await
+        .expect("a window of b's transcript");
+    let first = page.recv().await.expect("its first frame");
+    drop(page);
+    let ids: Vec<&str> = first["reset"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["m4", "m5"]);
+    assert_eq!(first["window"]["start"], 3);
+
+    let found = a
+        .client
+        .call(
+            methods::SEARCH_THREADS,
+            json!({ "chatIds": ["far"], "terms": ["quic step 4"], "limit": 1, "hits": 3, "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("b searches its own chat");
+    assert_eq!(found["threads"][0]["chatId"], "far");
+    assert_eq!(found["threads"][0]["hits"][0]["entryId"], "m4");
+
+    let sub = a
+        .client
+        .call(
+            methods::READ_SUBAGENT_TRANSCRIPT,
+            json!({ "chatId": "far", "subagent": "t1", "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("b reads its subagent's transcript");
+    assert_eq!(sub["entries"][0]["id"], "s1");
+    // This device never had the subagent's transcript.
+    assert!(a
+        .client
+        .call(methods::READ_SUBAGENT_TRANSCRIPT, json!({ "chatId": "far", "subagent": "t1" }))
+        .await
+        .is_err());
+}
+
+/// The PC as sender: a chat on b delegates to a through the stdio tool
+/// server a Windows agent reaches Zeron by (`zeron mcp`, one JSON-RPC
+/// request a line), and the work comes back to b.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chat_on_the_other_device_delegates_back_through_the_stdio_tool_server() {
+    let Devices { a, b, _registry, _tmp, .. } = a_project_only_one_device_has().await;
+    let there = _tmp.path().canonicalize().unwrap().join("there");
+    std::fs::create_dir_all(&there).unwrap();
+    git(&there, &["init", "-q", "-b", "main"]);
+    std::fs::write(there.join("game.rs"), "fn play() {}\n").unwrap();
+    git(&there, &["add", "-A"]);
+    git(&there, &["commit", "-q", "-m", "base"]);
+    b.core
+        .workspace
+        .create_space("space-b", "dev-b", there.to_str().unwrap(), None, true)
+        .unwrap();
+    let (release, held) = tokio::sync::oneshot::channel();
+    *b.gate.lock().unwrap() = Some(held);
+    b.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createChat", "chatId": "pc-parent", "deviceId": "dev-b", "spaceId": "space-b", "cwd": there,
+                "config": { "harness": "mock", "sandbox": "workspace-write", "access": "full-access" } }),
+        )
+        .await
+        .expect("the parent chat on b");
+    b.client
+        .call(methods::QUEUE_COMMAND, run_command("pc-parent", "hold", there.to_str().unwrap()))
+        .await
+        .expect("its turn");
+    wait_for(|| b.runs.lock().unwrap().len() == 1, "the parent on b to work").await;
+    b.core
+        .sessions
+        .delegations()
+        .set_timing(zeron_engine::delegation::Timing {
+            reply_remote: Duration::from_millis(300),
+            ..Default::default()
+        });
+    let client = || zeron_rpc::memory_client(b.core.rpc_service());
+    let tools = zeron_mcp::Tools::new(Arc::new(zeron_mcp::Zeron::with_client(
+        client(),
+        zeron_mcp::Origin::default(),
+    )))
+    .with_thread_tools(Arc::new(
+        zeron_mcp::ThreadTools::new(client(), "pc-parent").with_delegation(zeron_mcp::Delegation::Parent),
+    ));
+    let (child_ends, child_held) = tokio::sync::oneshot::channel();
+    *a.gate.lock().unwrap() = Some(child_held);
+    let reply = zeron_mcp::handle_request(
+        &tools,
+        json!(7),
+        "tools/call",
+        json!({ "name": "create_chat", "arguments": { "prompt": "build it on the Mac", "device": "dev-a", "harness": "mock" } }),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let started: serde_json::Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let child = started["chatId"].as_str().unwrap().to_string();
+    let row = b.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!((row.device_id.as_str(), row.delegated_by()), ("dev-a", Some("pc-parent")));
+    wait_for(|| a.runs.lock().unwrap().len() == 1, "the child to run on a").await;
+    let landed = PathBuf::from(a.runs.lock().unwrap()[0].0.clone());
+    assert_eq!(std::fs::read_to_string(landed.join("game.rs")).unwrap(), "fn play() {}\n");
+    std::fs::write(landed.join("made.rs"), "fn made() {}\n").unwrap();
+    child_ends.send(()).unwrap();
+    release.send(()).unwrap();
+    wait_for(|| b.runs.lock().unwrap().len() == 2, "the wake to start the parent on b").await;
+    let wake = b.runs.lock().unwrap()[1].1.clone();
+    let branches = back_branches(&there);
+    assert_eq!(branches.len(), 1, "{branches:?}");
+    assert!(wake.contains(&format!("work back as branch `{}`", branches[0])), "{wake}");
+    assert_eq!(git(&there, &["show", &format!("{}:made.rs", branches[0])]), "fn made() {}");
     a.core.shutdown().await;
     b.core.shutdown().await;
 }

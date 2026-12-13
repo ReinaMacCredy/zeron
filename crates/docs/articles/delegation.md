@@ -36,6 +36,8 @@ When the child settles, its work comes back to this device as a branch named `ze
 
 The folder on the other device stays as the child left it until the child's chat is archived, so a later message to the child carries on in the same place. Archiving the chat brings its work back once more, removes its worktree, or puts a borrowed main folder back on the branch it was on.
 
+A child on another device is a delegated task like one on this device, in either direction (a chat on a Windows PC delegates to a Mac the same way): `task_status` shows how its work stands, `list_threads` names the chat that delegated it, and its `report_progress` notes reach the agent's `task_status`, though they wake nobody across devices.
+
 No code travels when the agent names a `project` or a folder on that device, or when the device runs an older Zeron or is a Cloud machine: the child then works on that device's own copy, as before, and the result says so.
 
 ## Run a command on another device

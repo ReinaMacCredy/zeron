@@ -55,7 +55,7 @@ mod visual;
 mod zeron;
 
 pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
-pub use jsonrpc::{cli_instructions, serve_stdio};
+pub use jsonrpc::{cli_instructions, handle_request, serve_stdio};
 pub use pool::{
     ExternalMcpPool, PoolFuture, PooledCallResult, PooledServerInfo, PooledToolSchema,
     PooledToolSummary,
@@ -411,7 +411,7 @@ fn thread_tool_list() -> Value {
     json!([
         {
             "name": "list_threads",
-            "description": "List the chats in this device's sidebar, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, `group` (the sidebar group it sits in, null for none; set_thread's `group` changes it), and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". Archived threads only with `includeArchived`. To find a thread by what was said in it, use search_threads.",
+            "description": "List the chats of the person's workspace, on this device and their others, every project included, newest first by updatedAt (default 50, max 200; pass `nextCursor` as `cursor`; a thread updated meanwhile moves ahead of it). Each row has its live `status` (a snapshot: neither idle nor an assistant last entry means its task is done), `spaceId` (project, null for none), the role and first 120 characters of its newest entry, `pendingInput` while awaiting_input, `createdByChatId`, `delegatedByChatId` and `delegationStatus` for delegated children, `settled`, `group` (the sidebar group it sits in, null for none; set_thread's `group` changes it), and `background`: what still runs there besides the turn (`subagents` and their models, background `commands`, `compacting`), null when nothing does. `tab` says whether the thread has a tab in the app's tab bar, pinned or being looked at (null while the app has not said). While a chat holds a takeover, `takeover` is \"managed\", \"person\" (the person is working in it) or \"holder\". `deviceId` and `device` name the device that hosts each one; `device` (an id or name, see list_devices) lists that device's alone. Archived threads only with `includeArchived`. To find a thread by what was said in it, use search_threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -419,6 +419,7 @@ fn thread_tool_list() -> Value {
                     "status": { "type": "string", "enum": ["idle", "working", "awaiting_input", "errored"] },
                     "parentId": { "type": "string", "description": "Threads that thread opened or delegated; \"self\" for this chat." },
                     "spaceId": { "type": "string", "description": "A project id from list_projects." },
+                    "device": { "type": "string", "description": "Only the chats that device hosts (id or name)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     "cursor": { "type": "string" }
                 },
@@ -427,7 +428,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "read_thread",
-            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones; `around` set to an entry id (a search_threads hit's `entryId`) reads the `limit` entries centred on it instead. `subagent` (a search_threads hit's `subagent`) reads that subagent's own transcript in the thread, with the same paging. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands, and only threads on this device. `pendingInput` is the question it is blocked on, or null.",
+            "description": "Read a thread's transcript tail: the newest `limit` entries (default 30, max 200) and a `before` cursor for older ones; `around` set to an entry id (a search_threads hit's `entryId`) reads the `limit` entries centred on it instead. `subagent` (a search_threads hit's `subagent`) reads that subagent's own transcript in the thread, with the same paging. Thinking only with `includeReasoning`; one line per tool call unless `includeTools` is false. An entry's `text` is its markdown exactly as written, links and paths intact. `includeToolDetail` adds each entry's `tools`: every call's input as the transcript keeps it (file contents, edits and MCP arguments are dropped), whether it failed, and its kept output (a one-line summary, or a command's last 10 lines); `toolOutput` set to a command's tool id returns that command's whole output instead, redacted, one piece at a time: pass `nextOffset` back as `offset` until `done`; only commands. A thread on another of the person's devices is read from this device's synced copy, or from that device while the copy catches up; it fails, naming the device, when that device is offline. `pendingInput` is the question it is blocked on, or null.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -448,7 +449,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "search_threads",
-            "description": "Find threads on this device by what was said in them: every thread whose title or transcript prose (the person's and the assistant's text, not thinking or tool calls) contains any of `terms`, each a word or phrase matched as written, ignoring case and accents (`tim lai` finds `tìm lại`). There is no meaning-based matching, so pass several spellings, synonyms and names the conversation would have used. Threads matching the most terms come first, then those with the most matching messages, then the most recently updated (default 10, max 50); `matchedThreads` counts them all. Each has `matched` (the terms found), `hitCount` and up to 3 `hits`, each with `entryId`, `role`, `createdAt` and a `snippet`: read around one with read_thread's `around`. `includeSubagents` also searches what each thread's subagents wrote; such a hit carries `subagent`, to pass to read_thread with its `entryId`. Archived threads are searched too unless `includeArchived` is false; this chat is not. `threadId` searches that one thread alone, this chat allowed, and `limit` then bounds its hits.",
+            "description": "Find threads on any of the person's devices by what was said in them: every thread whose title or transcript prose (the person's and the assistant's text, not thinking or tool calls) contains any of `terms`, each a word or phrase matched as written, ignoring case and accents (`tim lai` finds `tìm lại`). There is no meaning-based matching, so pass several spellings, synonyms and names the conversation would have used. Threads matching the most terms come first, then those with the most matching messages, then the most recently updated (default 10, max 50); `matchedThreads` counts them all. Each has `matched` (the terms found), `hitCount` and up to 3 `hits`, each with `entryId`, `role`, `createdAt` and a `snippet`: read around one with read_thread's `around`. `includeSubagents` also searches what each thread's subagents wrote; such a hit carries `subagent`, to pass to read_thread with its `entryId`. Archived threads are searched too unless `includeArchived` is false; this chat is not. `threadId` searches that one thread alone, this chat allowed, and `limit` then bounds its hits. Each device searches the threads it hosts; an offline one's are searched in this device's copies, which may lag, and named in `offlineDevices`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -488,7 +489,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "send_message_to_thread",
-            "description": "Send a message to another thread on this device; one that is not your child needs `peer: true`. An idle thread starts a turn with it; a working one reads it at its next step, or at turn end if it takes no mid-turn input. `wait` blocks until the turn that read it ends (`timeoutSeconds` default 600, max 1800) and adds `turn`: `status`, `timedOut`, the assistant `replies` after the message, and `pendingInput`.",
+            "description": "Send a message to another thread, on this device or another of the person's (that device must be online and accepting work; Zeron waits up to 20 s for it to take the message and returns its refusal, or a `note` when it has not taken it yet); one that is not your child needs `peer: true`. An idle thread starts a turn with it; a working one reads it at its next step, or at turn end if it takes no mid-turn input. `wait` blocks until the turn that read it ends (`timeoutSeconds` default 600, max 1800) and adds `turn`: `status`, `timedOut`, the assistant `replies` after the message, and `pendingInput`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -504,7 +505,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "wait_threads",
-            "description": "Wait until a listed thread stops working or an inbox message arrives (mode any, the default; no ids waits for a message), until every listed thread stops (all), or for a message even while peers are idle (message; it does not tie a reply to a send). Stopped means idle, awaiting_input or errored, not success. A returned message also reaches you as your next user message: act on it once. Timeout default 600 s, max 1800.",
+            "description": "Wait until a listed thread stops working or an inbox message arrives (mode any, the default; no ids waits for a message), until every listed thread stops (all), or for a message even while peers are idle (message; it does not tie a reply to a send). Stopped means idle, awaiting_input or errored, not success. Threads on the person's other devices count too, by the status their device reports. A returned message also reaches you as your next user message: act on it once. Timeout default 600 s, max 1800.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -517,7 +518,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "watch_threads",
-            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. `add` and `remove` take thread ids; returns the watched threads.",
+            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question reaches this device. `add` and `remove` take thread ids; returns the watched threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -529,7 +530,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "set_thread",
-            "description": "Change threads on this device, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`), `group` (puts `threadId` or `threadIds` in the sidebar group of that name, made if there is none (one that is not your child needs `peer: true`), so related chats from any project sit together; `\"\"` takes them out; a thread is in one group at most, and joining one unpins it; list_threads gives each thread's `group`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
+            "description": "Change threads on any of the person's devices, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`), `group` (puts `threadId` or `threadIds` in the sidebar group of that name, made if there is none (one that is not your child needs `peer: true`), so related chats from any project sit together; `\"\"` takes them out; a thread is in one group at most, and joining one unpins it; list_threads gives each thread's `group`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -557,7 +558,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "interrupt_thread",
-            "description": "Stop another thread's running turn, as its stop button does; one that is not your child needs `peer: true`.",
+            "description": "Stop another thread's running turn, as its stop button does; one that is not your child needs `peer: true`. A thread on another of the person's devices that is not your child needs that device online; your child's stop waits for its device.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "threadId": thread_id, "peer": peer },
@@ -567,7 +568,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "respond_to_input",
-            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`; one that is not your child needs `peer: true`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged.",
+            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`; one that is not your child needs `peer: true`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged, and it covers a thread on this device only. A thread on another device that is not your child needs that device online.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1491,30 +1492,109 @@ impl ThreadTools {
         Ok((caller, peers))
     }
 
-    /// `thread_id` as one of the caller's peers, or a scope error.
+    /// The caller's row plus every chat of the person's workspace, on this
+    /// device and on their others: what the thread tools reach.
+    async fn workspace_threads(&self) -> Result<(Chat, Vec<Chat>), String> {
+        let chats: Vec<Chat> = self.snapshot(methods::WATCH_CHATS, json!({})).await?;
+        let caller = chats
+            .iter()
+            .find(|chat| chat.id == self.chat_id)
+            .cloned()
+            .ok_or_else(|| format!("this chat ({}) is not in the registry", self.chat_id))?;
+        let threads = chats
+            .into_iter()
+            .filter(|chat| !zeron_proto::is_supervisor_chat(&chat.id))
+            .collect();
+        Ok((caller, threads))
+    }
+
+    /// `thread_id` anywhere in the workspace, or a scope error.
     async fn peer(&self, thread_id: &str) -> Result<Chat, String> {
         self.peer_where(thread_id).await.map(|(chat, _)| chat)
     }
 
+    /// The thread and whether another device hosts it.
     async fn peer_where(&self, thread_id: &str) -> Result<(Chat, bool), String> {
-        let (caller, peers) = self.peers().await?;
-        let chat = peers
+        let (caller, threads) = self.workspace_threads().await?;
+        let chat = threads
             .into_iter()
             .find(|chat| chat.id == thread_id)
-            .ok_or_else(|| format!("no thread {thread_id} on this device"))?;
+            .ok_or_else(|| format!("no thread {thread_id} in this workspace"))?;
         let remote = chat.device_id != caller.device_id;
         Ok((chat, remote))
     }
 
+    /// Another device's thread is reached through that device: refuse,
+    /// naming it, while it is offline.
+    async fn reach_host(&self, chat: &Chat) -> Result<(), String> {
+        let devices: Vec<zeron_proto::Device> =
+            self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+        let device = devices.iter().find(|d| d.id == chat.device_id);
+        let online = device.is_some_and(|d| {
+            d.last_seen_at
+                .is_some_and(|at| Utc::now() - at <= chrono::Duration::seconds(DEVICE_ONLINE_SECS))
+        });
+        if online {
+            return Ok(());
+        }
+        let name = device.map_or(chat.device_id.as_str(), |d| d.name.as_str());
+        Err(format!(
+            "thread {} runs on {name}, which is offline: Zeron there must be running and signed in to reach it",
+            chat.id
+        ))
+    }
+
+    /// A thread's transcript, and whether older entries exist beyond it.
+    /// Another device's thread is read from this device's copy once it has
+    /// caught up with the relay, else from its host: its newest `tail`
+    /// entries, or `REMOTE_WINDOW` of them to page within.
+    async fn thread_entries(
+        &self,
+        chat: &Chat,
+        remote: bool,
+        tail: Option<usize>,
+    ) -> Result<(Vec<Value>, bool), String> {
+        if !remote {
+            return Ok((self.entries_of(&chat.id).await?, false));
+        }
+        let caught_up = self
+            .call_engine(
+                methods::CATCH_UP_CHAT,
+                json!({ "chatId": chat.id, "timeoutMs": CATCH_UP_MS }),
+            )
+            .await?["caughtUp"]
+            == true;
+        if caught_up {
+            return Ok((self.entries_of(&chat.id).await?, false));
+        }
+        self.reach_host(chat).await?;
+        let page: Value = self
+            .snapshot(
+                methods::WATCH_DOC_MESSAGES,
+                json!({
+                    "chatId": chat.id,
+                    "targetDeviceId": chat.device_id,
+                    "window": { "limit": tail.unwrap_or(REMOTE_WINDOW) },
+                }),
+            )
+            .await?;
+        let older = page["window"]["start"].as_u64().is_some_and(|start| start > 0);
+        Ok((page["reset"].as_array().cloned().unwrap_or_default(), older))
+    }
+
     /// A peer this chat may read or change: a Zeron system chat only takes messages.
     async fn open_peer(&self, thread_id: &str) -> Result<Chat, String> {
-        let chat = self.peer(thread_id).await?;
+        self.open_peer_where(thread_id).await.map(|(chat, _)| chat)
+    }
+
+    async fn open_peer_where(&self, thread_id: &str) -> Result<(Chat, bool), String> {
+        let (chat, remote) = self.peer_where(thread_id).await?;
         if chat.is_system() && chat.id != self.chat_id {
             return Err(format!(
                 "thread {thread_id} is a Zeron system chat: only the person reads, stops or changes it; send it a message instead"
             ));
         }
-        Ok(chat)
+        Ok((chat, remote))
     }
 
     fn thread_id<'a>(args: &'a Value) -> Result<&'a str, String> {
@@ -1573,7 +1653,18 @@ impl ThreadTools {
             id => id,
         });
         let space = optional("spaceId")?;
-        let (_, mut peers) = self.peers().await?;
+        let device = optional("device")?;
+        let (_, mut peers) = self.workspace_threads().await?;
+        let devices: Vec<zeron_proto::Device> =
+            self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+        if let Some(key) = device {
+            let id = devices
+                .iter()
+                .find(|d| d.id == key || d.name.eq_ignore_ascii_case(key))
+                .map(|d| d.id.clone())
+                .ok_or_else(|| format!("no device {key}; list_devices names them"))?;
+            peers.retain(|chat| chat.device_id == id);
+        }
         peers.sort_by(|a, b| list_key(a).cmp(&list_key(b)));
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let now = Utc::now();
@@ -1621,6 +1712,11 @@ impl ThreadTools {
                 .iter()
                 .find(|s| s.session_ids.contains(&chat.id))
                 .map(|s| &s.name));
+            row["deviceId"] = json!(chat.device_id);
+            row["device"] = json!(devices
+                .iter()
+                .find(|d| d.id == chat.device_id)
+                .map(|d| &d.name));
             threads.push(row);
         }
         Ok(json!({ "threads": threads, "nextCursor": next_cursor }))
@@ -1679,8 +1775,18 @@ impl ThreadTools {
 
     pub async fn read_thread(&self, args: &Value) -> Result<Value, String> {
         let thread_id = Self::thread_id(args)?;
-        self.open_peer(thread_id).await?;
+        let (chat, remote) = self.open_peer_where(thread_id).await?;
+        // A command's output and a subagent's transcript stay on the host.
+        let host = |mut params: Value| {
+            if remote {
+                params["targetDeviceId"] = json!(chat.device_id);
+            }
+            params
+        };
         let subagent = args["subagent"].as_str();
+        if remote && (subagent.is_some() || args["toolOutput"].is_string()) {
+            self.reach_host(&chat).await?;
+        }
         if let Some(tool_id) = args["toolOutput"].as_str() {
             let doc = match subagent {
                 Some(subagent) => format!("{thread_id}--sub--{subagent}"),
@@ -1689,7 +1795,7 @@ impl ThreadTools {
             let mut chunk = self
                 .call_engine(
                     methods::READ_TOOL_OUTPUT,
-                    json!({ "chatId": doc, "toolId": tool_id, "offset": args["offset"].as_u64().unwrap_or(0) }),
+                    host(json!({ "chatId": doc, "toolId": tool_id, "offset": args["offset"].as_u64().unwrap_or(0) })),
                 )
                 .await?;
             chunk["threadId"] = json!(thread_id);
@@ -1701,23 +1807,34 @@ impl ThreadTools {
             .map(|n| n as usize)
             .unwrap_or(DEFAULT_TAIL)
             .clamp(1, MAX_TAIL);
-        let entries = match subagent {
-            Some(subagent) => self
-                .call_engine(
+        let paging = args["around"].is_string() || args["before"].is_string();
+        let (entries, older) = match subagent {
+            Some(subagent) => (
+                self.call_engine(
                     methods::READ_SUBAGENT_TRANSCRIPT,
-                    json!({ "chatId": thread_id, "subagent": subagent }),
+                    host(json!({ "chatId": thread_id, "subagent": subagent })),
                 )
                 .await?["entries"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
-            None => self.entries_of(thread_id).await?,
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+                false,
+            ),
+            None => {
+                self.thread_entries(&chat, remote, (!paging).then_some(limit))
+                    .await?
+            }
         };
         let at = |id: &str| {
             entries
                 .iter()
                 .position(|entry| entry["id"] == id)
-                .ok_or_else(|| format!("no entry {id} in thread {thread_id}"))
+                .ok_or_else(|| match older {
+                    true => format!(
+                        "entry {id} is older than the newest {REMOTE_WINDOW} entries of thread {thread_id} its device sent: read it again once this device's copy has caught up"
+                    ),
+                    false => format!("no entry {id} in thread {thread_id}"),
+                })
         };
         let (start, end) = match (args["around"].as_str(), args["before"].as_str()) {
             (Some(_), Some(_)) => return Err("pass around or before, not both".into()),
@@ -1742,7 +1859,10 @@ impl ThreadTools {
                 .iter()
                 .map(|entry| render_entry(entry, reasoning, tools, detail))
                 .collect::<Vec<_>>(),
-            "before": (start > 0).then(|| entries[start]["id"].clone()),
+            "before": match start > 0 || older {
+                true => entries.get(start).map(|entry| entry["id"].clone()),
+                false => None,
+            },
             "pendingInput": pending_input(&entries, None),
         });
         if let Some(subagent) = subagent {
@@ -1781,37 +1901,85 @@ impl ThreadTools {
         };
         let include_archived = args["includeArchived"].as_bool().unwrap_or(true);
         let space = args["spaceId"].as_str();
+        let (caller, all) = self.workspace_threads().await?;
         let mut threads = match args["threadId"].as_str() {
             Some(thread_id) => vec![self.open_peer(thread_id).await?],
-            None => {
-                let (_, mut peers) = self.peers().await?;
-                peers.retain(|chat| {
+            None => all
+                .into_iter()
+                .filter(|chat| {
                     chat.id != self.chat_id
                         && !chat.is_system()
                         && (include_archived || !chat.archived)
                         && space.is_none_or(|space| chat.space_id.as_deref() == Some(space))
-                });
-                peers
-            }
+                })
+                .collect(),
         };
         threads.sort_by(|a, b| list_key(a).cmp(&list_key(b)));
         let one = args["threadId"].is_string();
-        let found = self
-            .call_engine(
-                methods::SEARCH_THREADS,
-                json!({
-                    "chatIds": threads.iter().map(|chat| &chat.id).collect::<Vec<_>>(),
-                    "terms": terms,
-                    "limit": if one { 1 } else { limit },
-                    "hits": if one { limit } else { SEARCH_HITS },
-                    "subagents": args["includeSubagents"].as_bool().unwrap_or(false),
-                }),
+        // Each device searches the threads it hosts; an offline one's are
+        // searched in this device's copies, which may lag.
+        let mut hosts: Vec<&str> = Vec::new();
+        for chat in &threads {
+            if !hosts.contains(&chat.device_id.as_str()) {
+                hosts.push(&chat.device_id);
+            }
+        }
+        let (mut found, mut matched_threads, mut searched, mut unreached) =
+            (Vec::new(), 0, 0, Vec::new());
+        for device in hosts {
+            let ids: Vec<&String> = threads
+                .iter()
+                .filter(|chat| chat.device_id == device)
+                .map(|chat| &chat.id)
+                .collect();
+            let mut params = json!({
+                "chatIds": ids,
+                "terms": terms,
+                "limit": if one { 1 } else { limit },
+                "hits": if one { limit } else { SEARCH_HITS },
+                "subagents": args["includeSubagents"].as_bool().unwrap_or(false),
+            });
+            if device != caller.device_id {
+                let reached = match threads.iter().find(|chat| chat.device_id == device) {
+                    Some(chat) => self.reach_host(chat).await.is_ok(),
+                    None => false,
+                };
+                if reached {
+                    params["targetDeviceId"] = json!(device);
+                } else {
+                    unreached.push(device.to_owned());
+                }
+            }
+            let part = match self.call_engine(methods::SEARCH_THREADS, params.clone()).await {
+                Ok(part) => part,
+                Err(_) if params["targetDeviceId"].is_string() => {
+                    unreached.push(device.to_owned());
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("targetDeviceId");
+                    }
+                    self.call_engine(methods::SEARCH_THREADS, params).await?
+                }
+                Err(error) => return Err(error),
+            };
+            matched_threads += part["matchedThreads"].as_u64().unwrap_or(0);
+            searched += part["searched"].as_u64().unwrap_or(0);
+            found.extend(part["threads"].as_array().cloned().unwrap_or_default());
+        }
+        let order = |found: &Value| {
+            let at = threads
+                .iter()
+                .position(|chat| found["chatId"] == chat.id.as_str())
+                .unwrap_or(usize::MAX);
+            (
+                std::cmp::Reverse(found["matched"].as_array().map_or(0, Vec::len)),
+                std::cmp::Reverse(found["hitCount"].as_u64().unwrap_or(0)),
+                at,
             )
-            .await?;
-        let rows: Vec<Value> = found["threads"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        };
+        found.sort_by_key(order);
+        found.truncate(if one { 1 } else { limit });
+        let rows: Vec<Value> = found
+            .iter()
             .filter_map(|found| {
                 let chat = threads
                     .iter()
@@ -1840,6 +2008,7 @@ impl ThreadTools {
                     "id": chat.id,
                     "title": chat.title,
                     "spaceId": chat.space_id,
+                    "deviceId": chat.device_id,
                     "archived": chat.archived,
                     "updatedAt": stamp(updated_at(chat)),
                     "matched": found["matched"],
@@ -1848,11 +2017,15 @@ impl ThreadTools {
                 }))
             })
             .collect();
-        Ok(json!({
+        let mut out = json!({
             "threads": rows,
-            "matchedThreads": found["matchedThreads"],
-            "searched": found["searched"],
-        }))
+            "matchedThreads": matched_threads,
+            "searched": searched,
+        });
+        if !unreached.is_empty() {
+            out["offlineDevices"] = json!(unreached);
+        }
+        Ok(out)
     }
 
     async fn projects(&self, caller: &Chat) -> Result<Vec<Space>, String> {
@@ -1993,8 +2166,11 @@ impl ThreadTools {
         }
         let (chat, remote) = self.peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
+        let mut taken = true;
         let message_id = if remote {
-            json!(self.send_to_remote_child(&chat, text).await?)
+            let (id, took) = self.send_to_remote(&chat, text).await?;
+            taken = took;
+            json!(id)
         } else {
             self.call_engine(
                 methods::SEND_THREAD_MESSAGE,
@@ -2004,6 +2180,12 @@ impl ThreadTools {
                 .take()
         };
         let mut sent = json!({ "threadId": thread_id, "messageId": message_id });
+        if !taken {
+            sent["note"] = json!(format!(
+                "Its device has not picked the message up within {} s: it waits in the thread's synced transcript and runs when that device takes it, or the device's refusal shows in the thread.",
+                HOST_TAKE_WAIT.as_secs()
+            ));
+        }
         if args["wait"].as_bool() == Some(true) {
             let message_id = message_id.as_str().ok_or("engine returned no id")?;
             sent["turn"] = self
@@ -2704,6 +2886,7 @@ impl ThreadTools {
         args: &Value,
         config: &zeron_proto::ChatConfig,
         child_kind: Option<&str>,
+        delegation: Option<Value>,
     ) -> Result<RemoteRow, String> {
         let named = ["project", "cwd"]
             .into_iter()
@@ -2761,6 +2944,9 @@ impl ThreadTools {
         if let Some(kind) = child_kind {
             create["childKind"] = json!(kind);
         }
+        if let Some(delegation) = delegation {
+            create["delegation"] = delegation;
+        }
         if let Some(space_id) = &space_id {
             create["spaceId"] = json!(space_id);
         }
@@ -2816,8 +3002,19 @@ impl ThreadTools {
             return Err("a plan step runs on this device: drop device, or stepId".into());
         }
         let config = self.remote_config(caller, args, target).await?;
+        let message_id = uuid::Uuid::new_v4().to_string();
+        // The child's device settles this record; task_status, report_progress
+        // and list_threads read it here.
+        let delegation = json!({
+            "delegatedByChatId": self.chat_id,
+            "depth": caller.delegation.as_ref().map_or(1, |d| d.depth + 1),
+            "anchor": message_id,
+            "wake": completion_wake,
+            "status": "running",
+            "startedAt": stamp(Utc::now()),
+        });
         let row = self
-            .remote_row(caller, device, args, &config, Some("subagent"))
+            .remote_row(caller, device, args, &config, Some("subagent"), Some(delegation))
             .await?;
         let chat_id = row.chat_id.clone();
         let started: Result<RemoteStart, String> = async {
@@ -2840,7 +3037,6 @@ impl ThreadTools {
                 Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
                 None => prompt.to_string(),
             };
-            let message_id = uuid::Uuid::new_v4().to_string();
             let task = self
                 .call_engine(
                     methods::REGISTER_DELEGATED_TASK,
@@ -2904,7 +3100,7 @@ impl ThreadTools {
         prompt: &str,
     ) -> Result<Value, String> {
         let config = self.remote_config(caller, args, args).await?;
-        let row = self.remote_row(caller, device, args, &config, None).await?;
+        let row = self.remote_row(caller, device, args, &config, None, None).await?;
         let started: Result<(), String> = async {
             if let Some(title) = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                 self.call_engine(
@@ -2953,7 +3149,25 @@ impl ThreadTools {
         Ok(thread)
     }
 
-    async fn send_to_remote_child(&self, chat: &Chat, text: &str) -> Result<String, String> {
+    /// A message to another device's thread goes into its synced transcript
+    /// as a run or steer, which its host picks up; a child's also becomes a
+    /// task that wakes this chat when it ends.
+    /// Returns the message id and whether that device took it.
+    async fn send_to_remote(&self, chat: &Chat, text: &str) -> Result<(String, bool), String> {
+        let child = chat.is_child_of(&self.chat_id);
+        if !child {
+            self.reach_host(chat).await?;
+            let devices: Vec<zeron_proto::Device> =
+                self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+            if let Some(device) = devices.iter().find(|d| {
+                d.id == chat.device_id && d.supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1)
+            }) {
+                return Err(format!(
+                    "{} is not accepting work from the person's other devices (Settings > Devices there), so thread {} gets no message",
+                    device.name, chat.id
+                ));
+            }
+        }
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let message_id = uuid::Uuid::new_v4().to_string();
         let command = match status_of(&sessions, &chat.id, Utc::now()) {
@@ -2979,31 +3193,86 @@ impl ThreadTools {
                 json!({ "kind": "run", "request": run_request(config, text, cwd), "messageId": message_id })
             }
         };
-        let task = self
-            .call_engine(
-                methods::REGISTER_DELEGATED_TASK,
-                json!({
-                    "chatId": self.chat_id,
-                    "childChatId": chat.id,
-                    "messageId": message_id,
-                    "mode": "async",
-                    "completionWake": "always",
-                    "title": chat.title,
-                }),
-            )
-            .await?;
-        let task_id = task["taskId"].as_str().ok_or("engine returned no taskId")?;
+        let task_id = match child {
+            true => Some(
+                self.call_engine(
+                    methods::REGISTER_DELEGATED_TASK,
+                    json!({
+                        "chatId": self.chat_id,
+                        "childChatId": chat.id,
+                        "messageId": message_id,
+                        "mode": "async",
+                        "completionWake": "always",
+                        "title": chat.title,
+                    }),
+                )
+                .await?["taskId"]
+                    .as_str()
+                    .ok_or("engine returned no taskId")?
+                    .to_owned(),
+            ),
+            false => None,
+        };
         let sent = self
             .call_engine(
                 methods::QUEUE_COMMAND,
                 json!({ "chatId": chat.id, "command": command }),
             )
             .await;
-        if let Err(error) = sent {
-            let _ = self.update_task(task_id, "discard", None).await;
-            return Err(error);
+        let command_id = match sent {
+            Ok(queued) => queued["commandId"].as_str().unwrap_or_default().to_owned(),
+            Err(error) => {
+                if let Some(task_id) = task_id {
+                    let _ = self.update_task(&task_id, "discard", None).await;
+                }
+                return Err(error);
+            }
+        };
+        if !child && !self.host_took(chat, &command_id, &message_id).await? {
+            return Ok((message_id, false));
         }
-        Ok(message_id)
+        Ok((message_id, true))
+    }
+
+    /// Waits a while for another device to take a message it was sent: the
+    /// message lands in its transcript, or the device's refusal comes back.
+    async fn host_took(&self, chat: &Chat, command_id: &str, message_id: &str) -> Result<bool, String> {
+        let mut frames = self
+            .client
+            .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": chat.id }))
+            .await
+            .map_err(|e| format!("WatchDocMessages: {e}"))?;
+        let deadline = tokio::time::Instant::now() + HOST_TAKE_WAIT;
+        loop {
+            let frame = tokio::select! {
+                frame = frames.recv() => frame,
+                _ = tokio::time::sleep_until(deadline) => return Ok(false),
+            };
+            let Some(frame) = frame else {
+                return Ok(false);
+            };
+            if let Some(refusal) = frame["commandRejections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| r["commandId"] == command_id)
+            {
+                return Err(format!(
+                    "the device running thread {} refused the message: {}",
+                    chat.id,
+                    refusal["reason"].as_str().unwrap_or("no reason given")
+                ));
+            }
+            let landed = frame["reset"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(frame["upsert"].as_array().into_iter().flatten().map(|u| &u["entry"]))
+                .any(|entry| entry["id"] == message_id);
+            if landed {
+                return Ok(true);
+            }
+        }
     }
 
     async fn finish_remote(
@@ -3367,8 +3636,12 @@ impl ThreadTools {
         if thread_id == self.chat_id {
             return Err("a thread cannot interrupt itself".into());
         }
-        let chat = self.open_peer(thread_id).await?;
+        let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
+        // A child's stop waits in its synced transcript for its device, as before.
+        if remote && !chat.is_child_of(&self.chat_id) {
+            self.reach_host(&chat).await?;
+        }
         let queued = self
             .call_engine(
                 methods::QUEUE_COMMAND,
@@ -3393,10 +3666,16 @@ impl ThreadTools {
             Some(other) => return Err(format!("scope is once or run, not {other}")),
         };
         let (caller, _) = self.peers().await?;
-        let chat = self.open_peer(thread_id).await?;
+        let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
+        if remote && for_run {
+            return Err("scope run covers a thread on this device; answer once instead".into());
+        }
+        if remote && !chat.is_child_of(&self.chat_id) {
+            self.reach_host(&chat).await?;
+        }
         let request_id = args["requestId"].as_str();
-        let entries = self.entries_of(thread_id).await?;
+        let (entries, _) = self.thread_entries(&chat, remote, None).await?;
         let pending = pending_input(&entries, request_id).ok_or_else(|| match request_id {
             Some(id) => format!("thread {thread_id} has no pending request {id}"),
             None => format!("thread {thread_id} has no pending question"),
@@ -3476,12 +3755,12 @@ impl ThreadTools {
         if add.iter().any(|id| *id == self.chat_id) {
             return Err("a thread cannot watch itself".into());
         }
-        let (_, peers) = self.peers().await?;
+        let (_, threads) = self.workspace_threads().await?;
         if let Some(id) = add
             .iter()
-            .find(|id| !peers.iter().any(|chat| chat.id == **id))
+            .find(|id| !threads.iter().any(|chat| chat.id == **id))
         {
-            return Err(format!("no thread {id} on this device"));
+            return Err(format!("no thread {id} in this workspace"));
         }
         self.call_engine(
             methods::SET_THREAD_WATCHES,
@@ -3794,7 +4073,11 @@ impl ThreadTools {
 
     async fn ask_for_thread(&self, secret: &str, origin: &Value) -> Result<Value, String> {
         let thread_id = Self::thread_id(origin)?;
-        self.open_peer(thread_id).await?;
+        if self.open_peer_where(thread_id).await?.1 {
+            return Err(format!(
+                "thread {thread_id} runs on another device: forThread covers a thread on this device; answer it with respond_to_input"
+            ));
+        }
         let request_id = match origin["requestId"].as_str() {
             Some(id) => json!(id),
             None => pending_input(&self.entries_of(thread_id).await?, None)
@@ -4130,8 +4413,10 @@ impl ThreadTools {
                     .as_str()
                     .filter(|id| !id.is_empty())
                     .unwrap_or(&self.chat_id);
-                if thread_id != self.chat_id {
-                    self.peer(thread_id).await?;
+                if thread_id != self.chat_id && self.peer_where(thread_id).await?.1 {
+                    return Err(format!(
+                        "thread {thread_id} runs on another device: a task goes to a thread on this device"
+                    ));
                 }
                 let send = args["send"].as_bool().unwrap_or(thread_id != self.chat_id);
                 self.call_engine(
@@ -4930,10 +5215,10 @@ impl ThreadTools {
         if mode == "all" && ids.is_empty() {
             return Err("all mode requires threadIds".into());
         }
-        let (_, peers) = self.peers().await?;
+        let (_, threads) = self.workspace_threads().await?;
         for id in &ids {
-            if !peers.iter().any(|chat| chat.id == *id) {
-                return Err(format!("no thread {id} on this device"));
+            if !threads.iter().any(|chat| chat.id == *id) {
+                return Err(format!("no thread {id} in this workspace"));
             }
         }
         let deadline = tokio::time::Instant::now() + wait_timeout(args);
@@ -5102,6 +5387,13 @@ const WAIT_HANDED_ON: &str =
 
 const WORK_BACK_NOTE: &str = "That branch is in this chat's repository, not merged and not checked out: read it with git diff or git log, then merge or cherry-pick what you want.";
 const DEVICE_ONLINE_SECS: i64 = 70;
+/// How long a message to another device's thread waits to be taken there.
+const HOST_TAKE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+/// How long a read waits for this device's copy of another device's thread.
+const CATCH_UP_MS: u64 = 15_000;
+/// The newest entries a read takes from another device when its copy here
+/// has not caught up: `before` and `around` page within them.
+const REMOTE_WINDOW: usize = 2 * MAX_TAIL;
 
 struct RemoteStart {
     result: Value,
@@ -6089,6 +6381,9 @@ mod tests {
         disabled: Vec<&'static str>,
         tasks: Vec<Value>,
         task_steps: Vec<Value>,
+        stale: bool,
+        far_online: bool,
+        far_refuses_work: bool,
     }
 
     fn timed(snapshots: Vec<Value>) -> RpcReply {
@@ -6206,7 +6501,26 @@ mod tests {
                         "lastText": text.as_deref().map(preview),
                     })))
                 }
+                methods::CATCH_UP_CHAT => {
+                    self.calls
+                        .lock()
+                        .unwrap()
+                        .push((method.to_string(), params.clone()));
+                    Ok(RpcReply::Value(json!({ "caughtUp": !self.stale })))
+                }
                 methods::WATCH_DOC_MESSAGES => {
+                    if params["targetDeviceId"].is_string() {
+                        self.calls
+                            .lock()
+                            .unwrap()
+                            .push((method.to_string(), params.clone()));
+                        let limit = params["window"]["limit"].as_u64().unwrap_or(0) as usize;
+                        let start = self.entries.len().saturating_sub(limit);
+                        return Ok(timed(vec![json!({
+                            "reset": self.entries[start..],
+                            "window": { "total": self.entries.len(), "start": start },
+                        })]));
+                    }
                     self.reads.lock().unwrap().push("FULL_TRANSCRIPT".into());
                     Ok(timed(
                         std::iter::once(json!({ "reset": self.entries }))
@@ -6253,7 +6567,9 @@ mod tests {
                 methods::WATCH_DEVICES => Ok(RpcReply::Stream(
                     futures::stream::iter(vec![json!([
                         { "id": "dev-a", "name": "Laptop", "platform": "macos", "lastSeenAt": null },
-                        { "id": "dev-b", "name": "Studio", "platform": "macos", "lastSeenAt": null, "capabilities": ["device-work-v1"] }
+                        { "id": "dev-b", "name": "Studio", "platform": "macos",
+                          "lastSeenAt": self.far_online.then(|| stamp(Utc::now())),
+                          "capabilities": if self.far_refuses_work { json!(["device-work-v1", "device-work-off-v1"]) } else { json!(["device-work-v1"]) } }
                     ])])
                     .boxed(),
                 )),
@@ -6636,6 +6952,9 @@ mod tests {
                 json!({ "id": "s5", "ownerChatId": "a", "title": "Deploy", "chatId": "c", "turn": { "ended": "stopped" } }),
                 json!({ "id": "s6", "ownerChatId": "a", "title": "Launch", "chatId": "c", "turn": { "ended": "failed", "turn": "m4" } }),
             ],
+            stale: false,
+            far_online: false,
+            far_refuses_work: false,
         }
     }
 
@@ -6749,7 +7068,7 @@ mod tests {
         for args in [
             json!({"mode": "bad"}),
             json!({"mode": "all"}),
-            json!({"threadIds": ["far"]}),
+            json!({"threadIds": ["gone"]}),
             json!({"threadIds": [1]}),
             json!({"threadIds": "b"}),
         ] {
@@ -6776,7 +7095,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_threads_scopes_to_the_callers_device_and_checks_staleness() {
+    async fn list_threads_covers_every_device_and_checks_staleness() {
         let mut fake = fixture();
         for chat in &mut fake.chats {
             match chat["id"].as_str() {
@@ -6804,7 +7123,18 @@ mod tests {
             .iter()
             .map(|row| &row["takeover"])
             .collect();
-        assert_eq!(roles, [&json!("holder"), &json!("managed"), &json!("person"), &Value::Null, &Value::Null]);
+        assert_eq!(roles, [&json!("holder"), &json!("managed"), &json!("person"), &Value::Null, &Value::Null, &Value::Null]);
+        let devices: Vec<(&Value, &Value)> = out["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (&row["id"], &row["device"]))
+            .filter(|(id, _)| *id == "far" || *id == "a")
+            .collect();
+        assert_eq!(devices, [(&json!("a"), &json!("Laptop")), (&json!("far"), &json!("Studio"))]);
+        let only = rig(fixture()).tools.list_threads(&json!({ "device": "studio" })).await.unwrap();
+        assert_eq!(only["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(only["threads"][0]["id"], "far");
         assert_eq!(
             out["threads"][1]["tab"],
             json!({ "open": true, "pinned": false, "viewing": true })
@@ -6841,9 +7171,9 @@ mod tests {
                 )
             })
             .collect();
-        // c is another project on the same device, so it is in the sidebar;
-        // far is another device, d is archived; e's Working row is 2 minutes
-        // old, so it reads idle rather than eternally working.
+        // c is another project and far another device, both listed; d is
+        // archived; e's Working row is 2 minutes old, so it reads idle rather
+        // than eternally working.
         assert_eq!(
             rows,
             [
@@ -6851,6 +7181,7 @@ mod tests {
                 ("b".into(), "working".into(), false),
                 ("c".into(), "idle".into(), false),
                 ("e".into(), "idle".into(), false),
+                ("far".into(), "idle".into(), false),
                 ("new-1".into(), "working".into(), false),
             ]
         );
@@ -6878,7 +7209,7 @@ mod tests {
             .iter()
             .map(|row| row["settled"].as_bool().unwrap())
             .collect();
-        assert_eq!(settled, [true, false, true, false, false]);
+        assert_eq!(settled, [true, false, true, false, false, false]);
     }
 
     #[tokio::test]
@@ -6928,6 +7259,7 @@ mod tests {
                 ("c", false),
                 ("d", true),
                 ("e", false),
+                ("far", false),
                 ("new-1", false)
             ]
         );
@@ -6956,7 +7288,7 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(ids, ["e", "c", "new-1", "a", "b"]);
+        assert_eq!(ids, ["e", "c", "new-1", "a", "b", "far"]);
     }
 
     #[tokio::test]
@@ -7194,14 +7526,70 @@ mod tests {
             rig.tools.read_thread(&json!({})).await.unwrap_err(),
             "threadId is required"
         );
-        // Another device's chat is out of scope even though it exists.
         assert_eq!(
             rig.tools
-                .read_thread(&json!({ "threadId": "far" }))
+                .read_thread(&json!({ "threadId": "gone" }))
                 .await
                 .unwrap_err(),
-            "no thread far on this device"
+            "no thread gone in this workspace"
         );
+    }
+
+    #[tokio::test]
+    async fn read_thread_reads_another_devices_thread_from_its_synced_copy_or_its_host() {
+        // Caught up: this device's copy answers, and nothing goes to the host.
+        let rig = rig(fixture());
+        let page = rig
+            .tools
+            .read_thread(&json!({ "threadId": "far", "limit": 2 }))
+            .await
+            .unwrap();
+        assert_eq!(page["threadId"], "far");
+        assert_eq!(page["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            logged(&rig.calls, methods::CATCH_UP_CHAT),
+            vec![json!({ "chatId": "far", "timeoutMs": CATCH_UP_MS })]
+        );
+        assert!(logged(&rig.calls, methods::WATCH_DOC_MESSAGES).is_empty());
+
+        // Behind and its host offline: a clear error naming the device.
+        let mut fake = fixture();
+        fake.stale = true;
+        let err = rig_err(fake, json!({ "threadId": "far" })).await;
+        assert_eq!(
+            err,
+            "thread far runs on Studio, which is offline: Zeron there must be running and signed in to reach it"
+        );
+
+        // Behind with its host online: the newest entries come from the host.
+        let mut fake = fixture();
+        fake.stale = true;
+        fake.far_online = true;
+        let host = super::tests::rig(fake);
+        let page = host
+            .tools
+            .read_thread(&json!({ "threadId": "far", "limit": 3 }))
+            .await
+            .unwrap();
+        assert_eq!(page["entries"].as_array().unwrap().len(), 3);
+        // Only the page asked for crosses the relay, and older entries still show.
+        assert_eq!(page["before"], "m3");
+        assert_eq!(
+            logged(&host.calls, methods::WATCH_DOC_MESSAGES),
+            vec![json!({ "chatId": "far", "targetDeviceId": "dev-b", "window": { "limit": 3 } })]
+        );
+        let older = host
+            .tools
+            .read_thread(&json!({ "threadId": "far", "limit": 2, "before": "m3" }))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = older["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["m1", "m2"]);
+        assert!(older["before"].is_null());
+    }
+
+    async fn rig_err(fake: Fake, args: Value) -> String {
+        rig(fake).tools.read_thread(&args).await.unwrap_err()
     }
 
     #[tokio::test]
@@ -7250,8 +7638,56 @@ mod tests {
                 .send_message_to_thread(&json!({ "threadId": "far", "text": "hi" }))
                 .await
                 .unwrap_err(),
-            "no thread far on this device"
+            "thread far runs on Studio, which is offline: Zeron there must be running and signed in to reach it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_message_to_another_devices_peer_goes_into_its_synced_transcript_without_a_task() {
+        let mut fake = fixture();
+        fake.far_online = true;
+        fake.session_snapshots[0].push(session("far", "working", 0));
+        let rig = rig(fake);
+        let sent = rig
+            .tools
+            .send_message_to_thread(&json!({ "threadId": "far", "text": "status?" }))
+            .await
+            .unwrap();
+        let commands = logged(&rig.calls, methods::QUEUE_COMMAND);
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["chatId"], "far");
+        assert_eq!(commands[0]["command"]["kind"], "steer");
+        assert_eq!(commands[0]["command"]["prompt"], "status?");
+        assert_eq!(commands[0]["command"]["messageId"], sent["messageId"]);
+        assert!(logged(&rig.calls, methods::REGISTER_DELEGATED_TASK).is_empty());
+        assert!(logged(&rig.calls, methods::SEND_THREAD_MESSAGE).is_empty());
+        // Not taken in time: said so, never silently dropped.
+        assert!(sent["note"].as_str().unwrap().starts_with("Its device has not picked the message up"));
+
+        // Its device refuses the command: the refusal comes back to the sender.
+        let mut fake = fixture();
+        fake.far_online = true;
+        fake.session_snapshots[0].push(session("far", "working", 0));
+        fake.doc_frames = vec![json!({ "upsert": [], "count": 5, "commandRejections": [{ "commandId": "cmd-1", "reason": "the turn already ended" }] })];
+        let err = super::tests::rig(fake)
+            .tools
+            .send_message_to_thread(&json!({ "threadId": "far", "text": "status?" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the device running thread far refused the message: the turn already ended");
+
+        // Its device turned accepting work off: nothing is sent.
+        let mut fake = fixture();
+        fake.far_online = true;
+        fake.far_refuses_work = true;
+        let refusing = super::tests::rig(fake);
+        let err = refusing
+            .tools
+            .send_message_to_thread(&json!({ "threadId": "far", "text": "status?" }))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("Studio is not accepting work"), "{err}");
+        assert!(logged(&refusing.calls, methods::QUEUE_COMMAND).is_empty());
     }
 
     #[tokio::test]
@@ -7288,10 +7724,10 @@ mod tests {
         );
         assert_eq!(
             rig.tools
-                .set_thread_archived(&json!({ "threadId": "far", "archived": true }))
+                .set_thread_archived(&json!({ "threadId": "gone", "archived": true }))
                 .await
                 .unwrap_err(),
-            "no thread far on this device"
+            "no thread gone in this workspace"
         );
 
         let out = rig
@@ -7321,12 +7757,21 @@ mod tests {
         // One out-of-scope id fails the whole batch before any mutation.
         assert_eq!(
             rig.tools
-                .set_thread_archived(&json!({ "threadIds": ["b", "far"], "archived": true }))
+                .set_thread_archived(&json!({ "threadIds": ["b", "gone"], "archived": true }))
                 .await
                 .unwrap_err(),
-            "no thread far on this device"
+            "no thread gone in this workspace"
         );
         assert_eq!(rig.calls.calls.lock().unwrap().len(), 5);
+        // Another device's thread is a registry row like any other.
+        rig.tools
+            .set_thread_archived(&json!({ "threadId": "far", "archived": true }))
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.calls.calls.lock().unwrap()[5].1,
+            json!({ "op": "setChatArchived", "chatId": "far", "archived": true })
+        );
         assert_eq!(
             rig.tools
                 .set_thread_archived(&json!({ "threadIds": [], "archived": true }))
@@ -7370,12 +7815,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rig.calls.calls.lock().unwrap().len(), 3);
+        rig.tools
+            .set_thread_settled(&json!({ "threadId": "far", "settled": true }))
+            .await
+            .unwrap();
         assert_eq!(
-            rig.tools
-                .set_thread_settled(&json!({ "threadId": "far", "settled": true }))
-                .await
-                .unwrap_err(),
-            "no thread far on this device"
+            rig.calls.calls.lock().unwrap()[3].1,
+            json!({ "op": "setChatSettled", "chatId": "far", "settled": true })
         );
     }
 
@@ -9992,9 +10438,19 @@ mod tests {
                 .interrupt_thread(&json!({ "threadId": "far" }))
                 .await
                 .unwrap_err(),
-            "no thread far on this device"
+            "thread far runs on Studio, which is offline: Zeron there must be running and signed in to reach it"
         );
         assert_eq!(queued_commands(&rig.calls).len(), 1);
+        // A child's stop waits in its synced transcript for its device, offline or not.
+        let mut fake = fixture();
+        fake.chats[5]["createdByChatId"] = json!("a");
+        let child = super::tests::rig(fake);
+        child
+            .tools
+            .interrupt_thread(&json!({ "threadId": "far" }))
+            .await
+            .unwrap();
+        assert_eq!(queued_commands(&child.calls).len(), 1);
         let parent = ThreadTools::new(memory_client(rig.calls.clone()), "a")
             .with_run_secret(None)
             .with_delegation(Delegation::Parent);
@@ -10092,7 +10548,7 @@ mod tests {
         for refusal in refusals {
             assert_eq!(
                 refusal.unwrap_err(),
-                "no thread supervisor-1 on this device"
+                "no thread supervisor-1 in this workspace"
             );
         }
         assert!(queued_commands(&rig.calls).is_empty());
@@ -10185,26 +10641,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_threads_covers_this_devices_other_threads_newest_first() {
+    async fn search_threads_covers_every_devices_threads_newest_first() {
         let rig = rig(fixture());
         let found = rig
             .tools
             .search_threads(&json!({ "terms": [" Line 2 "] }))
             .await
             .unwrap();
+        let hit = |id: &str, device: &str| {
+            json!({
+                "id": id, "title": format!("Thread {id}"), "spaceId": "s1", "deviceId": device,
+                "archived": false, "updatedAt": "2026-09-18T10:00:00Z", "matched": ["Line 2"],
+                "hitCount": 4,
+                "hits": [{
+                    "entryId": "m2", "role": "assistant", "subagent": "toolu_1",
+                    "createdAt": "1970-01-01T00:00:00Z", "snippet": "line 2"
+                }],
+            })
+        };
+        // Studio is offline: its thread is searched in this device's copy, and the reply says so.
         assert_eq!(
             found,
             json!({
-                "threads": [{
-                    "id": "b", "title": "Thread b", "spaceId": "s1", "archived": false,
-                    "updatedAt": "2026-09-18T10:00:00Z", "matched": ["Line 2"], "hitCount": 4,
-                    "hits": [{
-                        "entryId": "m2", "role": "assistant", "subagent": "toolu_1",
-                        "createdAt": "1970-01-01T00:00:00Z", "snippet": "line 2"
-                    }],
-                }],
-                "matchedThreads": 2,
-                "searched": 5,
+                "threads": [hit("b", "dev-a"), hit("far", "dev-b")],
+                "matchedThreads": 4,
+                "searched": 6,
+                "offlineDevices": ["dev-b"],
             })
         );
         rig.tools
@@ -10219,9 +10681,25 @@ mod tests {
             logged(&rig.calls, methods::SEARCH_THREADS),
             vec![
                 json!({ "chatIds": ["b", "c", "d", "e", "new-1"], "terms": ["Line 2"], "limit": 10, "hits": 3, "subagents": false }),
+                json!({ "chatIds": ["far"], "terms": ["Line 2"], "limit": 10, "hits": 3, "subagents": false }),
                 json!({ "chatIds": ["b", "e", "new-1"], "terms": ["x"], "limit": 10, "hits": 3, "subagents": true }),
+                json!({ "chatIds": ["far"], "terms": ["x"], "limit": 10, "hits": 3, "subagents": true }),
                 json!({ "chatIds": ["a"], "terms": ["x"], "limit": 1, "hits": 7, "subagents": false }),
             ]
+        );
+        // Online, Studio searches the threads it hosts itself.
+        let mut fake = fixture();
+        fake.far_online = true;
+        let online = super::tests::rig(fake);
+        let found = online
+            .tools
+            .search_threads(&json!({ "terms": ["x"], "threadId": "far" }))
+            .await
+            .unwrap();
+        assert!(found.get("offlineDevices").is_none());
+        assert_eq!(
+            logged(&online.calls, methods::SEARCH_THREADS),
+            vec![json!({ "chatIds": ["far"], "terms": ["x"], "limit": 1, "hits": 10, "subagents": false, "targetDeviceId": "dev-b" })]
         );
         for (args, expected) in [
             (
@@ -10229,8 +10707,8 @@ mod tests {
                 "terms must be 1 to 16 words or phrases of at most 200 characters",
             ),
             (
-                json!({ "terms": ["x"], "threadId": "far" }),
-                "no thread far on this device",
+                json!({ "terms": ["x"], "threadId": "gone" }),
+                "no thread gone in this workspace",
             ),
             (
                 json!({ "terms": ["x"], "limit": 51 }),
@@ -10242,7 +10720,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn watch_threads_hands_the_engine_peers_on_this_device_only() {
+    async fn watch_threads_hands_the_engine_threads_of_the_workspace() {
         let rig = rig(fixture());
         let out = rig
             .tools
@@ -10256,7 +10734,7 @@ mod tests {
         );
         for (args, expected) in [
             (json!({ "add": ["a"] }), "a thread cannot watch itself"),
-            (json!({ "add": ["far"] }), "no thread far on this device"),
+            (json!({ "add": ["gone"] }), "no thread gone in this workspace"),
             (json!({ "add": "b" }), "add must be an array"),
             (
                 json!({ "remove": [""] }),
@@ -10287,7 +10765,19 @@ mod tests {
         );
         assert_eq!(
             refused(fixture(), json!({ "threadId": "far", "answers": answers })).await,
-            "no thread far on this device"
+            "thread far runs on Studio, which is offline: Zeron there must be running and signed in to reach it"
+        );
+        let mut online = fixture();
+        online.far_online = true;
+        assert_eq!(
+            refused(online, json!({ "threadId": "far", "answers": answers, "scope": "run" })).await,
+            "scope run covers a thread on this device; answer once instead"
+        );
+        let mut online = fixture();
+        online.far_online = true;
+        assert_eq!(
+            refused(online, json!({ "threadId": "far", "answers": answers })).await,
+            "thread far has no pending question"
         );
 
         let pending = |kind: Option<Value>| {

@@ -2479,6 +2479,39 @@ impl DocHost {
         }
     }
 
+    /// Another device's chat is not run here: its copy's transcript says
+    /// whether the question is still open.
+    fn awaits_input(&self, sessions: &SessionsEngine, chat_id: &str, request_id: &str) -> bool {
+        if self.is_host(chat_id) {
+            return sessions.awaits_input(chat_id, request_id);
+        }
+        self.open(chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries_shared().ok())
+            .is_some_and(|entries| {
+                entries.iter().flat_map(|e| e.parts.iter()).any(|part| {
+                    matches!(
+                        part,
+                        MessagePart::Input { request_id: id, resolved: false, .. } if id == request_id
+                    )
+                })
+            })
+    }
+
+    pub fn peek_thread_summary(&self, chat_id: &str) -> Result<serde_json::Value, EngineError> {
+        let live = lock(&self.inner.handles).get(chat_id).cloned();
+        let summary = match live {
+            Some(handle) => handle.doc().thread_summary(),
+            None => match self.inner.store.peek_doc(chat_id)? {
+                Some(doc) => zeron_doc::SessionDoc::from_doc(doc).thread_summary(),
+                None => {
+                    return Ok(serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
+                }
+            },
+        };
+        summary.map_err(|e| EngineError::Other(e.to_string()))
+    }
+
     pub fn transcript_entries(&self, doc_id: &str) -> Option<Vec<zeron_doc::SessionMessageEntry>> {
         let live = lock(&self.inner.handles).get(doc_id).cloned();
         let entries = match live {
@@ -6564,7 +6597,7 @@ impl DocHost {
         };
         self.resolve_attachment_refs(&mut prompt, &mut attachments);
         if let (Some(from), Some(request_id)) = (&item.from_chat_id, &item.input_request)
-            && !sessions.awaits_input(from, request_id)
+            && !self.awaits_input(&sessions, from, request_id)
         {
             return Ok(());
         }
@@ -7645,6 +7678,32 @@ impl DocHost {
 
     pub(crate) fn is_host(&self, chat_id: &str) -> bool {
         self.workspace().is_none_or(|ws| ws.is_host(chat_id))
+    }
+
+    /// Whether this device's copy of the chat holds all the relay has, once
+    /// opened and synced for at most `within`.
+    pub async fn caught_up_within(
+        &self,
+        chat_id: &str,
+        within: std::time::Duration,
+    ) -> Result<bool, EngineError> {
+        let (host, id) = (self.clone(), chat_id.to_owned());
+        let handle = tokio::task::spawn_blocking(move || host.open(&id))
+            .await
+            .map_err(|e| EngineError::Other(e.to_string()))??;
+        if self.inner.config.edge.is_none() || self.is_host(chat_id) {
+            return Ok(true);
+        }
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            if lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up()) {
+                return Ok(true);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
     }
 
     pub(crate) fn harness_for(&self, chat_id: &str) -> HarnessId {

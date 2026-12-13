@@ -1295,6 +1295,35 @@ async fn summary_rpc_reads_a_bounded_preview_without_a_transcript_watch() {
     assert_eq!(summary["lastRole"], "user");
     assert_eq!(summary["lastText"], format!("{}…", "界".repeat(120)));
     assert!(summary.to_string().len() < 500);
+
+    // Another device's chat with no copy here: an empty summary, and no
+    // copy is made or synced for the list.
+    rig.core
+        .workspace
+        .create_chat("far", None, Some("other-device"), None, None)
+        .unwrap();
+    let far = client
+        .call(
+            zeron_rpc::methods::GET_THREAD_SUMMARY,
+            serde_json::json!({"chatId": "far"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(far, serde_json::json!({"entryCount": 0, "lastRole": null, "lastText": null}));
+    assert!(!rig.core.doc_host.sync_statuses().iter().any(|(id, _)| id == "far"));
+    // A read waits for its copy to catch up; a chat hosted here already has.
+    let caught = client
+        .call(
+            zeron_rpc::methods::CATCH_UP_CHAT,
+            serde_json::json!({"chatId": "lead", "timeoutMs": 50}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(caught, serde_json::json!({"caughtUp": true}));
+    assert!(client
+        .call(zeron_rpc::methods::CATCH_UP_CHAT, serde_json::json!({"chatId": "nobody"}))
+        .await
+        .is_err());
 }
 
 #[tokio::test]

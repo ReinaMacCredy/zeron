@@ -1226,6 +1226,10 @@ enum MutateParams {
         cloud: bool,
         #[serde(default)]
         cloud_reach: Option<zeron_proto::CloudReach>,
+        /// A child an agent delegated to on another device: its task record,
+        /// which that device settles and this one reads.
+        #[serde(default)]
+        delegation: Option<zeron_proto::Delegation>,
     },
     #[serde(rename_all = "camelCase")]
     CreateSpace {
@@ -3656,14 +3660,30 @@ impl EngineRpc {
                 child_kind,
                 cloud: _,
                 cloud_reach: _,
+                delegation,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
                 // A voice orchestrator is hidden, so the chats it creates are
                 // the user's top-level sessions rather than its side chats.
                 let created_by_chat_id = created_by_chat_id
                     .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent));
-                self.workspace
-                    .create_child_chat(
+                match delegation {
+                    Some(delegation) => {
+                        if created_by_chat_id.as_deref() != Some(delegation.delegated_by_chat_id.as_str()) {
+                            return Err(RpcError::BadParams(
+                                "a delegated chat is created by the chat that delegated it".into(),
+                            ));
+                        }
+                        self.workspace.create_subagent_chat(
+                            &chat_id,
+                            space_id.as_deref(),
+                            device_id.as_deref(),
+                            config,
+                            cwd,
+                            delegation,
+                        )
+                    }
+                    None => self.workspace.create_child_chat(
                         &chat_id,
                         space_id.as_deref(),
                         device_id.as_deref(),
@@ -3671,8 +3691,9 @@ impl EngineRpc {
                         cwd,
                         created_by_chat_id.as_deref(),
                         child_kind,
-                    )
-                    .map_err(failed)?;
+                    ),
+                }
+                .map_err(failed)?;
                 if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
                     self.workspace
                         .set_chat_branch(&chat_id, branch)
@@ -4390,6 +4411,8 @@ fn forwardable(method: &str) -> bool {
             | methods::QUEUE_COMMAND
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
+            | methods::READ_SUBAGENT_TRANSCRIPT
+            | methods::SEARCH_THREADS
             | methods::WATCH_QUEUE
             | methods::QUEUE_MESSAGE
             | methods::UPDATE_QUEUED_MESSAGE
@@ -6084,6 +6107,12 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
                 let summary = tokio::task::spawn_blocking(move || {
+                    // A list of another device's chats must not open and sync each one.
+                    if !host.is_host(&p.chat_id) {
+                        return host
+                            .peek_thread_summary(&p.chat_id)
+                            .map_err(|e| RpcError::Failed(e.to_string()));
+                    }
                     let handle = host
                         .open(&p.chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -6114,6 +6143,20 @@ impl EngineRpc {
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&found)
+            }
+            methods::CATCH_UP_CHAT => {
+                let p: ChatParams = parse_params(params.clone())?;
+                if !matches!(self.workspace.chat(&p.chat_id), Ok(Some(_))) {
+                    return Err(RpcError::BadParams("no such chat".into()));
+                }
+                let within = params["timeoutMs"].as_u64().unwrap_or(15_000).min(30_000);
+                let caught_up = Box::pin(
+                    self.doc_host
+                        .caught_up_within(&p.chat_id, Duration::from_millis(within)),
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "caughtUp": caught_up }))
             }
             methods::READ_SUBAGENT_TRANSCRIPT => {
                 let p: SubagentTranscriptParams = parse_params(params)?;

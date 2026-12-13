@@ -1,4 +1,4 @@
-Besides running child agents of its own, an agent can work with your other chats on this device: find and read them, start new ones, message them, wait for them or watch them, stop a turn, answer their questions, and rename, archive, settle or group them. These are ordinary chats you can open from the sidebar, or, for a chat an agent started, from beside the chat that started it. For child agents that belong to one chat, see [Delegation and subagents](zeron://docs/delegation).
+Besides running child agents of its own, an agent can work with your other chats, on this device and your others in the same synced workspace: find and read them, start new ones, message them, wait for them or watch them, stop a turn, answer their questions, and rename, archive, settle or group them. These are ordinary chats you can open from the sidebar, or, for a chat an agent started, from beside the chat that started it. For child agents that belong to one chat, see [Delegation and subagents](zeron://docs/delegation).
 
 Ask in your own words:
 
@@ -8,15 +8,15 @@ Ask in your own words:
 - "Ask the review chat whether it found anything, and wait for its answer."
 - "Archive the chats in this project that are finished."
 
-The agent does this through the tools in the **Threads** group of [Settings > Context & tools > Tools](zeron://settings/tools). They reach only chats on the same device as the agent's own chat, in any project.
+The agent does this through the tools in the **Threads** group of [Settings > Context & tools > Tools](zeron://settings/tools). They reach the chats on every device of your synced workspace, in any project. A chat on another device is read from this device's synced copy of it, or from that device while the copy catches up; what the agent sends there (a message, a stop, an answer) goes into that chat's synced transcript, and that device runs it. When that device is offline, the agent is told so, with the device's name, and nothing is sent.
 
 ## Find and read chats
 
-`list_threads` lists the chats on this device, newest first, with each one's project, live status (idle, working, waiting for input, or errored) and the start of its newest message. A chat that waits on a question carries that question. Archived chats are left out unless the agent asks for them. The agent can narrow the list to one project, one status, or the chats a given chat started or delegated.
+`list_threads` lists the chats on all your devices, newest first, with each one's project, the device it runs on, live status (idle, working, waiting for input, or errored) and the start of its newest message. A chat that waits on a question carries that question. Archived chats are left out unless the agent asks for them. The agent can narrow the list to one device, one project, one status, or the chats a given chat started or delegated.
 
-`search_threads` finds chats by what was said in them. The agent gives it words or phrases, and it returns the chats whose title or messages (yours and the agent's replies, not its thinking or tool calls) contain any of them, each with a few matching passages. The chats matching the most words come first, then those with the most matching messages, then the newest. It looks for the words as written, ignoring case and accents (`tim lai` finds `tìm lại`), not for their meaning, so the agent passes several spellings and names the conversation would have used. When asked to, it also searches what each chat's subagents wrote. Archived chats are searched too; the chat the agent is in is not, unless it names it. The line it leaves in the chat reads **Searched threads** with the words it looked for. It follows the `read_thread` switch: with that off, it is off too.
+`search_threads` finds chats by what was said in them. The agent gives it words or phrases, and it returns the chats whose title or messages (yours and the agent's replies, not its thinking or tool calls) contain any of them, each with a few matching passages. The chats matching the most words come first, then those with the most matching messages, then the newest. It looks for the words as written, ignoring case and accents (`tim lai` finds `tìm lại`), not for their meaning, so the agent passes several spellings and names the conversation would have used. When asked to, it also searches what each chat's subagents wrote. Archived chats are searched too; the chat the agent is in is not, unless it names it. Each device searches the chats it runs; while one is offline, its chats are searched in this device's copies, which may miss its latest messages, and the result names that device. The line it leaves in the chat reads **Searched threads** with the words it looked for. It follows the `read_thread` switch: with that off, it is off too.
 
-`read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. Given a passage from `search_threads`, it reads the messages around that passage instead, in a subagent's own transcript when the passage came from one. It leaves out the agent's thinking unless asked, and shows each tool call as one line. With `includeToolDetail` it also returns each tool call as the chat kept it: the input (file contents, edits and MCP arguments left out), whether it failed, and its kept output, a one-line summary or a command's last 10 lines. With `toolOutput` set to a command's id it reads that command's whole output instead, with secrets redacted, a piece at a time; this works for commands in chats on this device. Both are part of `read_thread`, so they follow its switch.
+`read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. Given a passage from `search_threads`, it reads the messages around that passage instead, in a subagent's own transcript when the passage came from one. It leaves out the agent's thinking unless asked, and shows each tool call as one line. With `includeToolDetail` it also returns each tool call as the chat kept it: the input (file contents, edits and MCP arguments left out), whether it failed, and its kept output, a one-line summary or a command's last 10 lines. With `toolOutput` set to a command's id it reads that command's whole output instead, with secrets redacted, a piece at a time; for a chat on another device, that device must be online. Both are part of `read_thread`, so they follow its switch.
 
 ## Start a new chat
 
@@ -27,6 +27,8 @@ In the chat that started it, a line reads **Started thread** with the new chat's
 ## Message another chat
 
 `send_message_to_thread` sends a message to another chat. An idle chat starts a turn with it. A working chat gets it inside its current turn, at its next step, when its agent takes messages mid-turn; otherwise when the turn ends. An agent never messages its own chat.
+
+A message to a chat on another device waits up to 20 seconds for that device to take it. If the device refuses it, the agent gets the reason; if it has not taken it yet, the agent is told the message waits in the chat. A device whose **Accept work from your other devices** switch is off gets no message.
 
 With `wait`, the agent waits for the turn that read its message to end, up to 10 minutes by default and 30 at most, and gets the replies written after it, and the question the chat is waiting on, if any.
 
@@ -82,7 +84,8 @@ Two places hand an agent a chat to read rather than a copy of it, and the agent 
 
 ## Limits
 
-- An agent reaches only chats on the same device as its own.
+- A chat on another device is reached only while that device is online, except that `list_threads` and `search_threads` still show what this device has of it. `watch_threads` wakes for such a chat once its question reaches this device. Answering with `scope` run, and `takeover`, cover chats on this device only.
+- There is no tool that deletes a chat; `set_thread` archives one.
 - The chats an agent started that are still working count, with its delegated tasks, against **Delegated tasks per chat**; see [Delegation and subagents](zeron://docs/delegation).
 - A chat can watch up to 50 other chats.
 

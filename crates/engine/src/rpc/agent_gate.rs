@@ -343,6 +343,14 @@ impl EngineRpc {
         match method {
             methods::MUTATE => match params["op"].as_str().unwrap_or_default() {
                 "createChat" => {
+                    if !params["delegation"].is_null()
+                        && calling.as_ref().is_none_or(|c| {
+                            params["delegation"]["delegatedByChatId"] != c.id.as_str()
+                                || params["createdByChatId"] != c.id.as_str()
+                        })
+                    {
+                        return Err(refused("An agent records only its own chat as the one that delegated a task"));
+                    }
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
