@@ -28,6 +28,8 @@ In the chat that started it, a line reads **Started thread** with the new chat's
 
 `send_message_to_thread` sends a message to another chat. An idle chat starts a turn with it. A working chat gets it inside its current turn, at its next step, when its agent takes messages mid-turn; otherwise when the turn ends. An agent never messages its own chat.
 
+A message to a chat on another device waits up to 20 seconds for that device to take it. If the device refuses it, the agent gets the reason; if it has not taken it yet, the agent is told the message waits in the chat. A device whose **Accept work from your other devices** switch is off gets no message.
+
 With `wait`, the agent waits for the turn that read its message to end, up to 10 minutes by default and 30 at most, and gets the replies written after it, and the question the chat is waiting on, if any.
 
 `wait_threads` waits until one or all of a list of chats stop working, or until a message from another chat arrives, with the same time limits. A chat that stopped working has not necessarily finished its task: it may be waiting for input or have failed.

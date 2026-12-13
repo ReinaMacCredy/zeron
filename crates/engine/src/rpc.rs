@@ -1226,6 +1226,10 @@ enum MutateParams {
         cloud: bool,
         #[serde(default)]
         cloud_reach: Option<zeron_proto::CloudReach>,
+        /// A child an agent delegated to on another device: its task record,
+        /// which that device settles and this one reads.
+        #[serde(default)]
+        delegation: Option<zeron_proto::Delegation>,
     },
     #[serde(rename_all = "camelCase")]
     CreateSpace {
@@ -3656,14 +3660,30 @@ impl EngineRpc {
                 child_kind,
                 cloud: _,
                 cloud_reach: _,
+                delegation,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
                 // A voice orchestrator is hidden, so the chats it creates are
                 // the user's top-level sessions rather than its side chats.
                 let created_by_chat_id = created_by_chat_id
                     .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent));
-                self.workspace
-                    .create_child_chat(
+                match delegation {
+                    Some(delegation) => {
+                        if created_by_chat_id.as_deref() != Some(delegation.delegated_by_chat_id.as_str()) {
+                            return Err(RpcError::BadParams(
+                                "a delegated chat is created by the chat that delegated it".into(),
+                            ));
+                        }
+                        self.workspace.create_subagent_chat(
+                            &chat_id,
+                            space_id.as_deref(),
+                            device_id.as_deref(),
+                            config,
+                            cwd,
+                            delegation,
+                        )
+                    }
+                    None => self.workspace.create_child_chat(
                         &chat_id,
                         space_id.as_deref(),
                         device_id.as_deref(),
@@ -3671,8 +3691,9 @@ impl EngineRpc {
                         cwd,
                         created_by_chat_id.as_deref(),
                         child_kind,
-                    )
-                    .map_err(failed)?;
+                    ),
+                }
+                .map_err(failed)?;
                 if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
                     self.workspace
                         .set_chat_branch(&chat_id, branch)

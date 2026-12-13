@@ -55,7 +55,7 @@ mod visual;
 mod zeron;
 
 pub use http::{ExternalMcpProxy, ExternalProxyRequest, ExternalProxyResponse};
-pub use jsonrpc::{cli_instructions, serve_stdio};
+pub use jsonrpc::{cli_instructions, handle_request, serve_stdio};
 pub use pool::{
     ExternalMcpPool, PoolFuture, PooledCallResult, PooledServerInfo, PooledToolSchema,
     PooledToolSummary,
@@ -489,7 +489,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "send_message_to_thread",
-            "description": "Send a message to another thread, on this device or another of the person's (that device must be online); one that is not your child needs `peer: true`. An idle thread starts a turn with it; a working one reads it at its next step, or at turn end if it takes no mid-turn input. `wait` blocks until the turn that read it ends (`timeoutSeconds` default 600, max 1800) and adds `turn`: `status`, `timedOut`, the assistant `replies` after the message, and `pendingInput`.",
+            "description": "Send a message to another thread, on this device or another of the person's (that device must be online and accepting work; Zeron waits up to 20 s for it to take the message and returns its refusal, or a `note` when it has not taken it yet); one that is not your child needs `peer: true`. An idle thread starts a turn with it; a working one reads it at its next step, or at turn end if it takes no mid-turn input. `wait` blocks until the turn that read it ends (`timeoutSeconds` default 600, max 1800) and adds `turn`: `status`, `timedOut`, the assistant `replies` after the message, and `pendingInput`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2886,6 +2886,7 @@ impl ThreadTools {
         args: &Value,
         config: &zeron_proto::ChatConfig,
         child_kind: Option<&str>,
+        delegation: Option<Value>,
     ) -> Result<RemoteRow, String> {
         let named = ["project", "cwd"]
             .into_iter()
@@ -2943,6 +2944,9 @@ impl ThreadTools {
         if let Some(kind) = child_kind {
             create["childKind"] = json!(kind);
         }
+        if let Some(delegation) = delegation {
+            create["delegation"] = delegation;
+        }
         if let Some(space_id) = &space_id {
             create["spaceId"] = json!(space_id);
         }
@@ -2998,8 +3002,19 @@ impl ThreadTools {
             return Err("a plan step runs on this device: drop device, or stepId".into());
         }
         let config = self.remote_config(caller, args, target).await?;
+        let message_id = uuid::Uuid::new_v4().to_string();
+        // The child's device settles this record; task_status, report_progress
+        // and list_threads read it here.
+        let delegation = json!({
+            "delegatedByChatId": self.chat_id,
+            "depth": caller.delegation.as_ref().map_or(1, |d| d.depth + 1),
+            "anchor": message_id,
+            "wake": completion_wake,
+            "status": "running",
+            "startedAt": stamp(Utc::now()),
+        });
         let row = self
-            .remote_row(caller, device, args, &config, Some("subagent"))
+            .remote_row(caller, device, args, &config, Some("subagent"), Some(delegation))
             .await?;
         let chat_id = row.chat_id.clone();
         let started: Result<RemoteStart, String> = async {
@@ -3022,7 +3037,6 @@ impl ThreadTools {
                 Some(role) => format!("Act as the {role} sub-agent for this task.\n\n{prompt}"),
                 None => prompt.to_string(),
             };
-            let message_id = uuid::Uuid::new_v4().to_string();
             let task = self
                 .call_engine(
                     methods::REGISTER_DELEGATED_TASK,
@@ -3086,7 +3100,7 @@ impl ThreadTools {
         prompt: &str,
     ) -> Result<Value, String> {
         let config = self.remote_config(caller, args, args).await?;
-        let row = self.remote_row(caller, device, args, &config, None).await?;
+        let row = self.remote_row(caller, device, args, &config, None, None).await?;
         let started: Result<(), String> = async {
             if let Some(title) = args["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                 self.call_engine(
