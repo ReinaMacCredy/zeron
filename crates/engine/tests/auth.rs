@@ -201,6 +201,10 @@ async fn handle(mut stream: tokio::net::TcpStream, state: Arc<StubState>) {
                 respond(&mut stream, &format!("{status} Unavailable"), "{}").await;
                 return;
             }
+            if refresh_token == "invalid" {
+                respond(&mut stream, "401 Unauthorized", r#"{"code":"invalid_grant"}"#).await;
+                return;
+            }
             if refresh_token == "dead" {
                 respond(&mut stream, "401 Unauthorized", r#"{"error":"revoked"}"#).await;
                 return;
@@ -499,26 +503,33 @@ async fn short_lived_tokens_refresh_on_demand() {
 #[tokio::test]
 async fn revoked_refresh_token_signs_out() {
     let edge = StubEdge::start().await;
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(
-        dir.path().join("session.json"),
-        r#"{"refreshToken":"dead","user":{"id":"user_1","email":"w@example.com"},"orgId":"org_1"}"#,
-    )
-    .expect("seed session");
-    let auth = Auth::new(workos_config(&edge.url(), dir.path()));
-    assert!(
-        auth.state().is_signed_in(),
-        "boots from the persisted session"
-    );
-    assert!(auth.loaded_workos_session());
+    for token in ["dead", "invalid"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("session.json"),
+            serde_json::json!({
+                "refreshToken": token,
+                "user": {"id": "user_1", "email": "w@example.com"},
+                "orgId": "org_1"
+            })
+            .to_string(),
+        )
+        .expect("seed session");
+        let auth = Auth::new(workos_config(&edge.url(), dir.path()));
+        assert!(
+            auth.state().is_signed_in(),
+            "boots from the persisted session"
+        );
+        assert!(auth.loaded_workos_session());
 
-    assert_eq!(auth.access_token().await, Err(TokenError::SignedOut));
-    assert_eq!(auth.state(), AuthState::SignedOut);
-    assert!(
-        auth.loaded_workos_session(),
-        "revocation must not rewrite the captured startup fact"
-    );
-    assert!(!dir.path().join("session.json").exists());
+        assert_eq!(auth.access_token().await, Err(TokenError::SignedOut));
+        assert_eq!(auth.state(), AuthState::SignedOut);
+        assert!(
+            auth.loaded_workos_session(),
+            "revocation must not rewrite the captured startup fact"
+        );
+        assert!(!dir.path().join("session.json").exists());
+    }
 }
 
 #[tokio::test]
@@ -644,7 +655,7 @@ async fn temporary_token_errors_reach_http_and_websocket_consumers() {
 
 #[tokio::test]
 async fn transient_http_statuses_do_not_revoke_the_session() {
-    for status in [408, 429, 503] {
+    for status in [401, 408, 429, 503] {
         let edge = StubEdge::start().await;
         edge.state.refresh_status.store(status, Ordering::SeqCst);
         let dir = tempfile::tempdir().unwrap();

@@ -64,6 +64,7 @@ const failed = async (res: Response): Promise<never> => {
     const body = (await res.json()) as { message?: string; error_description?: string; error?: string; code?: unknown };
     message = body.message ?? body.error_description ?? body.error ?? message;
     if (typeof body.code === "string") code = body.code;
+    else if (typeof body.error === "string") code = body.error;
   } catch {
   }
   throw new WorkOsAuthFailed(message, res.status, code);

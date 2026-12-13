@@ -1099,8 +1099,18 @@ impl Auth {
             }
         };
         let status = res.status().as_u16();
-        if (400..500).contains(&status) && !matches!(status, 408 | 429) && organization_id.is_none()
-        {
+        if status == 401 && organization_id.is_none() {
+            // Older edges also returned 401 for provider outages.
+            let rejection = res.json::<serde_json::Value>().await.unwrap_or_default();
+            let reason = rejection["code"]
+                .as_str()
+                .or_else(|| rejection["error"].as_str());
+            if !matches!(
+                reason,
+                Some("invalid_grant" | "invalid_refresh_token" | "revoked")
+            ) {
+                return Err(EngineError::Other("refresh failed (401)".into()));
+            }
             let mut sign_in = lock(&self.inner.sign_in);
             if sign_in.generation != generation
                 || lock(&self.inner.stored)
@@ -1111,7 +1121,7 @@ impl Auth {
             }
             tracing::warn!(
                 status,
-                "auth: refresh rejected — session revoked; signing out"
+                "auth: refresh token rejected; signing out"
             );
             self.clear_session(&mut sign_in);
             return Ok(None);

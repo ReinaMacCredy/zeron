@@ -108,13 +108,13 @@ export const handleAuthRoute = async (
     try {
       return json(await refresh(env, apiKey, body.refreshToken, body.organizationId));
     } catch (e) {
-      console.warn(
-        "auth/refresh failed",
-        request.headers.get("cf-connecting-ip") ?? "unknown-ip",
-        `token:${body.refreshToken.slice(0, 6)}…len${body.refreshToken.length}`,
-        e instanceof WorkOsAuthFailed ? e.message : String(e)
-      );
-      return authFailed(e);
+      const status = e instanceof WorkOsAuthFailed ? e.status : undefined;
+      console.warn("auth/refresh failed", status);
+      if (status === 429) return json({ error: "refresh throttled" }, 429);
+      if (e instanceof WorkOsAuthFailed && (status === 400 || status === 401)) {
+        return json({ error: e.message, code: e.code }, 401);
+      }
+      return json({ error: "refresh unavailable" }, 503);
     }
   }
 
