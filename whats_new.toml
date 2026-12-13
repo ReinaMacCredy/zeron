@@ -2,6 +2,28 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.31"
+date = "Dec 13"
+hero = "whats-new-0-3-31.jpg"
+
+[[entry.features]]
+id = "upstream-0-3-31"
+title = "From upstream Zeron 0.3.29 to 0.3.31: pick chats one by one, steadier waiting chats and smoother scrolling"
+description = "In the sidebar, Cmd-click (Ctrl-click on Windows and Linux) picks chats one at a time, and Shift-click with it held adds a run to what is picked. A chat waiting on its background agents stays Working instead of dropping to idle and back. Scrolling a long chat is smoother, a chat opens without a flash, and markdown tables lose their extra blank space. Codex models that offer it can run at a Persistent reasoning level."
+
+[[entry.improvements]]
+text = "An edit's diff in a chat stays open after it is written, with one gutter and a bar by each changed line. Open at line N opens the file at the change and marks the edit's lines there, and an older edit opens where its lines are now."
+
+[[entry.improvements]]
+text = "On iPhone, tapping an option on an agent's page puts it in the composer as a pick, as on the desktop."
+
+[[entry.improvements]]
+text = "A sign-in refresh that fails without a clear answer, or while the sign-in provider is down, no longer signs you out. Zeron signs you out only when the session was really revoked."
+
+[[entry.improvements]]
+text = "On Windows, the Devin provider card picks up a browser sign-in and drops a failure that no longer applies."
+
+[[entry]]
 version = "0.3.28"
 date = "Dec 9"
 hero = "whats-new-0-3-28.jpg"

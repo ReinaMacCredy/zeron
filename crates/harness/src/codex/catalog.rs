@@ -16,6 +16,7 @@ pub(crate) const REASONING_LEVELS: &[ReasoningLevel] = &[
     ReasoningLevel::XHigh,
     ReasoningLevel::Max,
     ReasoningLevel::Ultra,
+    ReasoningLevel::Persistent,
 ];
 
 pub(crate) fn to_effort(reasoning: Option<ReasoningLevel>) -> Option<&'static str> {
@@ -26,6 +27,7 @@ pub(crate) fn to_effort(reasoning: Option<ReasoningLevel>) -> Option<&'static st
         ReasoningLevel::XHigh | ReasoningLevel::Ultracode | ReasoningLevel::Ultrathink => "xhigh",
         ReasoningLevel::Max => "max",
         ReasoningLevel::Ultra => "ultra",
+        ReasoningLevel::Persistent => "persistent",
     })
 }
 
@@ -107,6 +109,10 @@ mod tests {
         assert_eq!(to_effort(Some(ReasoningLevel::Ultrathink)), Some("xhigh"));
         assert_eq!(to_effort(Some(ReasoningLevel::Max)), Some("max"));
         assert_eq!(to_effort(Some(ReasoningLevel::Ultra)), Some("ultra"));
+        assert_eq!(
+            to_effort(Some(ReasoningLevel::Persistent)),
+            Some("persistent")
+        );
     }
 
     #[test]

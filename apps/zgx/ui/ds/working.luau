@@ -45,8 +45,11 @@ local ROTATE = 7
 
 return ui.component(function(props: Props): Node
 	local now = ui.use_state(ui.now() / 1000)
+	local shown = true
 	ui.every(1000, function()
-		now:set(ui.now() / 1000)
+		if shown then
+			now:set(ui.now() / 1000)
+		end
 	end)
 	local seed = props.seed or 0
 	local function since(): number
@@ -79,6 +82,13 @@ return ui.component(function(props: Props): Node
 		items = "center",
 		selectable = false,
 		label = locale.t("ds.working.label"),
+		on_visible = function(visible: boolean)
+			local was = shown
+			shown = visible
+			if visible and not was then
+				now:set(ui.now() / 1000)
+			end
+		end,
 		status.StatusIcon { kind = "working", size = 16 },
 		RollText {
 			function(): string
@@ -93,6 +103,10 @@ return ui.component(function(props: Props): Node
 				local word = WORDS[(seed + seconds() // ROTATE) % #WORDS + 1]
 				return locale.s("ds.working.word", { word = locale.s(word) })
 			end,
+			rolls = function(): boolean
+				return shown
+			end,
+			glide = false,
 			text_size = "$font.size.sm",
 			color = function(): string
 				return if said() == "queued" then "$warning" else "$text.secondary"
