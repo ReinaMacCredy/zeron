@@ -191,6 +191,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
 
     func hiddenRows(_ id: String) -> Int { 0 }
 
+    /// The rows a header counts and reads its live dot from.
+    func headerRows(_ id: String, shown: [SessionRowVM]) -> [SessionRowVM] { shown }
+
     func showMore(_ id: String) {}
 
     func reload(animated: Bool) {
@@ -217,12 +220,13 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 headers[s.id] = header
                 items.append(.header(s.id))
                 if collapsible {
+                    let counted = headerRows(s.id, shown: s.sessions)
                     let state = SectionHeaderCell.State(
                         id: s.id,
                         title: header,
-                        count: s.sessions.count + Int(attention?.count ?? 0) + hiddenRows(s.id),
+                        count: counted.count + Int(attention?.count ?? 0) + hiddenRows(s.id),
                         collapsed: isCollapsed(s.id),
-                        live: s.sessions.contains { $0.status == .working } ? .spinner : s.sessions.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil
+                        live: counted.contains { $0.status == .working } ? .spinner : counted.contains { $0.status == .awaiting } ? .dot(StatusTone.input) : nil
                     )
                     if let old = headerStates[s.id], old != state { changed.append(.header(s.id)) }
                     headerStates[s.id] = state
@@ -325,7 +329,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             lead.childCount = children.count
             lead.childrenOpen = !closedLeads.contains(row.id)
             guard lead.childrenOpen else { return [lead] }
-            return [lead] + children.map { var c = $0; c.depth = 1; return c }
+            return [lead] + children.map { var c = $0; c.depth = 1; c.railed = row.railed; return c }
         }
     }
 
@@ -697,13 +701,15 @@ class SessionsViewController: SessionListController {
     }
 
     override func buildSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
-        guard let device else { return allSections() }
-        let nested = app.frontPage.nested
+        guard device != nil else { return allSections() }
         return allSections().map { section in
-            (section.id, section.header, section.folders, section.sessions.filter { row in
-                row.deviceId == device || (row.depth == 0 && nested[row.id]?.contains { $0.deviceId == device } == true)
-            })
+            (section.id, section.header, section.folders, section.sessions.filter(onDevice))
         }
+    }
+
+    private func onDevice(_ row: SessionRowVM) -> Bool {
+        guard let device else { return true }
+        return row.deviceId == device || (row.depth == 0 && app.frontPage.nested[row.id]?.contains { $0.deviceId == device } == true)
     }
 
     private func allSections() -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
@@ -769,12 +775,22 @@ class SessionsViewController: SessionListController {
             out.append(("pinned", "Pinned", [], pinned.map { ActivityList.decorate($0, now: now) }))
         }
         var rows = app.frontPage.sessions + app.frontPage.groups.flatMap(\.sessions)
+        var groupOf: [String: String] = [:]
+        rows = rows.filter(onDevice)
         for f in app.frontPage.folders where f.id != "pinned" {
-            rows += app.sessions(inFolder: f.id)
+            let members = app.sessions(inFolder: f.id).filter(onDevice)
+            if members.isEmpty { continue }
+            if members.first?.pinned == true {
+                out.append((f.id, f.name, [], withChildren(members.map { ActivityList.decorate($0, now: now) })))
+                continue
+            }
+            rows += members
+            for m in members { groupOf[m.id] = f.id }
         }
-        let page = ActivityList.page(rows, workingShelf: app.activityWorkingShelf, now: now)
-        out.append((ActivityList.Section.list, "Activity", [], page.list))
-        if !page.working.isEmpty { out.append((ActivityList.Section.working, "Working", [], page.working)) }
+        let page = ActivityList.page(rows, groupOf: groupOf, workingShelf: app.activityWorkingShelf, now: now)
+        runRows = [ActivityList.Section.list: page.list, ActivityList.Section.working: page.working]
+        out += grouped(ActivityList.Section.list, "Activity", page.list, groupOf: groupOf)
+        if !page.working.isEmpty { out += grouped(ActivityList.Section.working, "Working", page.working, groupOf: groupOf) }
         if !page.asleep.isEmpty { out.append((ActivityList.Section.asleep, "Asleep", [], page.asleep)) }
         if !app.archived.isEmpty {
             archivedTotal = app.archived.count
@@ -785,6 +801,28 @@ class SessionsViewController: SessionListController {
 
     private var archivedShown = 10
     private var archivedTotal = 0
+    private var runRows: [String: [SessionRowVM]] = [:]
+
+    override func headerRows(_ id: String, shown: [SessionRowVM]) -> [SessionRowVM] {
+        app.activityOn ? runRows[id] ?? shown : shown
+    }
+
+    /// A shelf whose groups sit inline, each where its newest chat would:
+    /// the shelf's header rides on its first run of loose rows.
+    private func grouped(_ key: String, _ title: String, _ rows: [SessionRowVM], groupOf: [String: String]) -> [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] {
+        guard !isCollapsed(key) else { return [(key, title, [], rows)] }
+        var out: [(id: String, header: String?, folders: [FolderRowVM], sessions: [SessionRowVM])] = []
+        for run in ActivityList.runs(rows, groupOf: groupOf) {
+            switch run {
+            case let .loose(list):
+                out.append((out.isEmpty ? key : "\(key):\(out.count)", out.isEmpty ? title : nil, [], list))
+            case let .group(id, members):
+                let name = app.frontPage.folders.first { $0.id == id }?.name ?? ""
+                out.append((id, name, [], withChildren(members)))
+            }
+        }
+        return out
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()

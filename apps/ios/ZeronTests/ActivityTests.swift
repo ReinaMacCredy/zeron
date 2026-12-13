@@ -66,6 +66,35 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(SessionCell.corner(row("a", .working, waiting: true))?.word, "Working")
     }
 
+    func testGroupsMoveTogetherAndSitAtTheirNewest() {
+        let groupOf = ["g1": "a", "g2": "a", "h1": "b", "h2": "b", "h3": "b", "k1": "c", "k2": "c"]
+        let rows = [
+            row("loose-new", last: 900),
+            row("g1", last: 800),
+            row("loose", last: 500),
+            row("g2", last: 100),
+            row("h1", .working, last: 700),
+            row("h2", last: 50),
+            row("h3", sleepUntil: Date(timeIntervalSince1970: 50_000)),
+            row("k1", .working, last: 600),
+            row("k2", .awaiting, last: 40),
+        ]
+        let page = ActivityList.page(rows, groupOf: groupOf, workingShelf: true, now: Date(timeIntervalSince1970: 10_000))
+        XCTAssertEqual(page.working.map(\.id), ["h1", "h2"], "a group with a working chat goes to Working whole")
+        XCTAssertEqual(page.asleep.map(\.id), ["h3"], "asleep stays per chat")
+        XCTAssertEqual(page.list.map(\.id), ["loose-new", "g1", "k1", "loose", "g2", "k2"], "a chat that needs you keeps its group on the list")
+        func shape(_ runs: [ActivityList.Run]) -> [String] {
+            runs.map {
+                switch $0 {
+                case let .loose(r): "-" + r.map(\.id).joined(separator: ",")
+                case let .group(g, r): g + ":" + r.map(\.id).joined(separator: ",")
+                }
+            }
+        }
+        XCTAssertEqual(shape(ActivityList.runs(page.list, groupOf: groupOf)), ["-loose-new", "a:g1,g2", "c:k1,k2", "-loose"])
+        XCTAssertEqual(shape(ActivityList.runs(page.working, groupOf: groupOf)), ["-", "b:h1,h2"])
+    }
+
     func testDuplicatesListOnce() {
         let page = ActivityList.page([row("a"), row("a")], workingShelf: true, now: Date())
         XCTAssertEqual(page.list.map(\.id), ["a"])
