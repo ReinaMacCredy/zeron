@@ -23,6 +23,18 @@ text = "A sign-in refresh that fails without a clear answer, or while the sign-i
 [[entry.improvements]]
 text = "On Windows, the Devin provider card picks up a browser sign-in and drops a failure that no longer applies."
 
+[[entry.improvements]]
+text = "Agents reach chats on your other devices in the same workspace, not only this one: they list, search, read, message and wait on them, answer their questions, and delegate work there with a task record. A message to another device follows its Accept work switch and says why when it is refused."
+
+[[entry.improvements]]
+text = "On iPhone and Android, the @ menu lists chats from all your devices, naming the device beside the project."
+
+[[entry.improvements]]
+text = "On iPhone, sidebar groups appear in the Activity view as on the desktop, inline with their count, live dot and fold."
+
+[[entry.improvements]]
+text = "On Windows, a character typed through UniKey or AutoHotkey now moves focus to the composer, as typing does on the Mac."
+
 [[entry]]
 version = "0.3.28"
 date = "Dec 9"
