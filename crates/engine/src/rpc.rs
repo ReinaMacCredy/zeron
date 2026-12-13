@@ -4390,6 +4390,8 @@ fn forwardable(method: &str) -> bool {
             | methods::QUEUE_COMMAND
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
+            | methods::READ_SUBAGENT_TRANSCRIPT
+            | methods::SEARCH_THREADS
             | methods::WATCH_QUEUE
             | methods::QUEUE_MESSAGE
             | methods::UPDATE_QUEUED_MESSAGE
@@ -6084,6 +6086,12 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 let host = self.doc_host.clone();
                 let summary = tokio::task::spawn_blocking(move || {
+                    // A list of another device's chats must not open and sync each one.
+                    if !host.is_host(&p.chat_id) {
+                        return host
+                            .peek_thread_summary(&p.chat_id)
+                            .map_err(|e| RpcError::Failed(e.to_string()));
+                    }
                     let handle = host
                         .open(&p.chat_id)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
@@ -6114,6 +6122,20 @@ impl EngineRpc {
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&found)
+            }
+            methods::CATCH_UP_CHAT => {
+                let p: ChatParams = parse_params(params.clone())?;
+                if !matches!(self.workspace.chat(&p.chat_id), Ok(Some(_))) {
+                    return Err(RpcError::BadParams("no such chat".into()));
+                }
+                let within = params["timeoutMs"].as_u64().unwrap_or(15_000).min(30_000);
+                let caught_up = Box::pin(
+                    self.doc_host
+                        .caught_up_within(&p.chat_id, Duration::from_millis(within)),
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "caughtUp": caught_up }))
             }
             methods::READ_SUBAGENT_TRANSCRIPT => {
                 let p: SubagentTranscriptParams = parse_params(params)?;

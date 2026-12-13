@@ -2235,6 +2235,74 @@ impl DocHost {
         Ok(())
     }
 
+    /// A thread's host wakes only the watchers beside it: a watcher here of
+    /// another device's thread hears of its question from this device's
+    /// copy. `noted` holds the (watcher, request) pairs already woken; true
+    /// means a question the copy has not caught up with yet.
+    pub(crate) fn offer_remote_watch_wakes(
+        &self,
+        sessions: &[zeron_proto::Session],
+        chats: &[Chat],
+        noted: &Arc<Mutex<HashSet<(String, String)>>>,
+    ) -> bool {
+        let Some(watches) = self.thread_watches() else {
+            return false;
+        };
+        let here = self.device_id().to_owned();
+        let mut retry = false;
+        for asker in chats.iter().filter(|c| c.device_id != here && !c.archived) {
+            let asking = sessions.iter().any(|s| {
+                s.chat_id == asker.id
+                    && s.device_id == asker.device_id
+                    && s.status == zeron_proto::SessionStatus::AwaitingInput
+            });
+            if !asking {
+                continue;
+            }
+            let watchers: Vec<String> = watches
+                .watchers_of(&asker.id)
+                .into_iter()
+                .filter(|w| chats.iter().any(|c| c.id == *w && c.device_id == here && !c.archived))
+                .collect();
+            if watchers.is_empty() {
+                continue;
+            }
+            let pending = self.open(&asker.id).ok().and_then(|handle| {
+                let entries = handle.doc().read_entries_shared().ok()?;
+                entries.iter().rev().flat_map(|e| e.parts.iter().rev()).find_map(|part| match part {
+                    MessagePart::Input { request_id, questions, resolved: false, .. } => {
+                        Some((request_id.clone(), questions.clone()))
+                    }
+                    _ => None,
+                })
+            });
+            let Some((request_id, questions)) = pending else {
+                retry = true;
+                continue;
+            };
+            for watcher in watchers {
+                let key = (watcher.clone(), request_id.clone());
+                if !lock(noted).insert(key.clone()) {
+                    continue;
+                }
+                let text = input_wake_text(asker, false, &request_id, &questions);
+                let (host, noted, from) = (self.clone(), noted.clone(), asker.id.clone());
+                self.spawn_worker(async move {
+                    if let Err(err) = host
+                        .queue_wake_note(&watcher, Some(&from), Some(&key.1), text)
+                        .await
+                    {
+                        lock(&noted).remove(&key);
+                        tracing::warn!(
+                            chat = %watcher, %from, error = %err, "remote watch wake failed"
+                        );
+                    }
+                });
+            }
+        }
+        retry
+    }
+
     pub(crate) fn offer_input_wakes(
         &self,
         chat_id: &str,
@@ -2504,11 +2572,14 @@ impl DocHost {
         let live = |id: &str| {
             chats
                 .iter()
-                .any(|chat| chat.id == id && !chat.archived && chat.device_id == device)
+                .any(|chat| chat.id == id && !chat.archived)
         };
+        if !chats.iter().any(|chat| chat.id == watcher && chat.device_id == device) {
+            return Err(EngineError::Other(format!("no such chat: {watcher}")));
+        }
         if let Some(id) = add.iter().find(|id| *id == watcher || !live(id)) {
             return Err(EngineError::Other(format!(
-                "cannot watch {id}: it must be another live thread on this device"
+                "cannot watch {id}: it must be another live thread in this workspace"
             )));
         }
         watches.change(watcher, add, remove, live)

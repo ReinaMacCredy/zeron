@@ -6,7 +6,7 @@ The tools come in seven groups, the same ones you see in Settings > Context & to
 
 | Group | What the agent can do |
 | --- | --- |
-| **Threads** | List, read, and rename your chats, start a new chat, message another chat, wait for or watch chats, stop a chat's turn, archive or settle chats, and answer another chat's pending question. |
+| **Threads** | List, read, and rename your chats on any of your devices, start a new chat, message another chat, wait for or watch chats, stop a chat's turn, archive or settle chats, and answer another chat's pending question. |
 | **Questions, terminal, actions and tasks** | Ask you questions and wait for the answers, use this chat's terminals in the terminal panel, manage the project's Actions menu, write and assign tasks on your Tasks list, change this chat's auto-compact window, compact its own context, ask to continue the chat on another device, and read these Docs and the release notes to answer how Zeron works. |
 | **Delegation** | Run child agents on any installed provider and model, check on or cancel them, write a plan and run its steps, start a code review, report what it did about review findings, and manage agent profiles when you ask. |
 | **Pages and visuals** | Show live HTML pages and native charts, tables, and mockups inline in the thread. |
@@ -19,9 +19,9 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 
 | Group | Tool | What it does |
 | --- | --- | --- |
-| **Threads** | `list_threads`, `read_thread` | List the chats in the sidebar with their live status, and read a chat's transcript. |
+| **Threads** | `list_threads`, `read_thread` | List the chats of all your devices with their live status, and read a chat's transcript. |
 | | `search_threads` | Find chats, old and archived ones included, by words in their title or transcript. It follows `read_thread`: with that off, it is off too. |
-| | `create_thread`, `send_message_to_thread` | Start a new chat with a first message, and message another chat on this device. |
+| | `create_thread`, `send_message_to_thread` | Start a new chat with a first message, and message another chat, on this device or another of yours. |
 | | `wait_threads`, `watch_threads` | Wait until chats stop working, or be woken when they ask a question or need an approval. |
 | | `set_thread` (switches `set_thread_title`, `set_thread_archived`, `set_thread_settled`, `set_thread_group`) | Rename, archive, settle or group chats. |
 | | `interrupt_thread`, `respond_to_input` | Stop another chat's turn, and answer the question it is waiting on. |

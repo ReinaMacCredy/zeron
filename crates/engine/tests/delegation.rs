@@ -759,6 +759,69 @@ async fn archiving_the_parent_stops_its_children() {
     rig.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_watched_thread_on_another_device_that_asks_wakes_its_watcher_here_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), false);
+    rig.core
+        .workspace
+        .create_chat("far", None, Some("other-device"), Some(config(HarnessId::Codex)), None)
+        .unwrap();
+    rig.rpc(methods::SET_THREAD_WATCHES, json!({ "chatId": "parent", "add": ["far"] }))
+        .await
+        .unwrap();
+    let woken = |rig: &Rig| {
+        let doc = rig.core.doc_host.open("parent").unwrap();
+        let queued = doc.doc().read_queue().unwrap().into_iter().map(|q| q.text);
+        let said = rig.entries("parent").into_iter().filter_map(|e| match e.parts.first() {
+            Some(MessagePart::Text { text, .. }) => Some(text.clone()),
+            _ => None,
+        });
+        queued.chain(said).filter(|t| t.contains("Watched thread far (")).count()
+    };
+    // Its row says it waits before its question reaches this device's copy.
+    rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::AwaitingInput));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(woken(&rig), 0);
+    rig.core
+        .doc_host
+        .open("far")
+        .unwrap()
+        .doc()
+        .push_message(&SessionMessageEntry {
+            id: "a-ask".into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Input {
+                id: "ask".into(),
+                request_id: "req-far".into(),
+                questions: vec![serde_json::from_value::<UserInputQuestion>(json!({
+                    "id": "q-plan", "header": "Plan", "question": "Which plan?", "options": ["A", "B"]
+                }))
+                .unwrap()],
+                resolved: false,
+                answers: None,
+                asked_at_ms: None,
+                answered_at_ms: None,
+            }],
+            created_at: 1,
+            device_id: "other-device".into(),
+            status: None,
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        })
+        .unwrap();
+    rig.until("the watcher here is woken", |r| woken(r) > 0).await;
+    let once = woken(&rig);
+    rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::AwaitingInput));
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(woken(&rig), once, "one wake per question");
+    assert!(rig.stage.prompts.lock().unwrap().iter().any(|p| p.starts_with("Watched thread far (")));
+    rig.core.shutdown().await;
+}
+
 fn remote_row(chat: &str, completed: Option<&str>, status: SessionStatus) -> Session {
     let now = chrono::Utc::now();
     Session {

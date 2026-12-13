@@ -80,6 +80,7 @@ struct Store {
     waking: Mutex<HashSet<String>>,
     backoff: Mutex<HashMap<String, (u32, tokio::time::Instant)>>,
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
+    watch_woken: Arc<Mutex<HashSet<(String, String)>>>,
     work_back: std::sync::OnceLock<WorkBack>,
 }
 
@@ -118,6 +119,7 @@ impl Delegations {
                 waking: Mutex::default(),
                 backoff: Mutex::default(),
                 asked: Mutex::default(),
+                watch_woken: Arc::default(),
                 work_back: std::sync::OnceLock::new(),
             }),
         }
@@ -480,8 +482,8 @@ impl Supervisor {
             known = parents;
             let tick = async {
                 match (known.is_empty(), next) {
-                    (true, _) => std::future::pending().await,
-                    (false, next) => {
+                    (true, None) => std::future::pending().await,
+                    (_, next) => {
                         tokio::time::sleep(next.unwrap_or(self.tasks.timing().tick).min(self.tasks.timing().tick)).await
                     }
                 }
@@ -604,6 +606,12 @@ impl Supervisor {
             if let Some(due) = self.wake(&parent) {
                 next = Some(next.map_or(due, |n| n.min(due)));
             }
+        }
+        if self
+            .doc_host
+            .offer_remote_watch_wakes(sessions, chats, &self.tasks.inner.watch_woken)
+        {
+            next = Some(next.map_or(QUESTION_RETRY, |n| n.min(QUESTION_RETRY)));
         }
         next
     }
