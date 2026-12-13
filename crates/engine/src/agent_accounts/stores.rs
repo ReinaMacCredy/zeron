@@ -21,28 +21,24 @@ pub(super) fn default_devin_credentials_file() -> PathBuf {
     if primary.exists() {
         return primary;
     }
-    let mut fallbacks = Vec::new();
-    if cfg!(target_os = "macos") {
-        fallbacks.push(
-            home_dir()
-                .join("Library")
-                .join("Application Support")
-                .join("devin")
-                .join("credentials.toml"),
-        );
-    }
     if cfg!(windows) {
-        fallbacks.push(
-            env_dir("APPDATA")
-                .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"))
-                .join("devin")
-                .join("credentials.toml"),
-        );
+        // The engine can start before the first login creates the roaming file.
+        return env_dir("APPDATA")
+            .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"))
+            .join("devin")
+            .join("credentials.toml");
     }
-    fallbacks
-        .into_iter()
-        .find(|file| file.exists())
-        .unwrap_or(primary)
+    if cfg!(target_os = "macos") {
+        let file = home_dir()
+            .join("Library")
+            .join("Application Support")
+            .join("devin")
+            .join("credentials.toml");
+        if file.exists() {
+            return file;
+        }
+    }
+    primary
 }
 
 pub(super) fn default_opencode_auth_file() -> PathBuf {
@@ -1178,6 +1174,7 @@ impl AgentAccounts {
             method: Some("devin-browser".into()),
             env: vec![
                 ("XDG_DATA_HOME".into(), data.clone().into()),
+                ("APPDATA".into(), data.clone().into()),
                 ("XDG_CONFIG_HOME".into(), config.into()),
                 ("XDG_CACHE_HOME".into(), cache.into()),
                 ("ZERON_LOGIN_URL_FILE".into(), url_file.clone().into()),
@@ -1191,6 +1188,14 @@ impl AgentAccounts {
         let this = self.clone();
         let task_state = state.clone();
         let task_home = home.clone();
+        // Windows known-folder APIs can bypass the child's APPDATA override.
+        // Never use the live store for a cloud credential capture.
+        let check_live = cfg!(windows) && capture.is_none();
+        let previous = if check_live {
+            self.detect_devin().map(|d| d.account_key)
+        } else {
+            None
+        };
         let handle = tokio::spawn(async move {
             let watch_state = task_state.clone();
             let logs = data.join("devin");
@@ -1225,6 +1230,14 @@ impl AgentAccounts {
                     .ok()
                     .and_then(|text| parse_devin_toml(&text))
                     .filter(|credentials| devin_api_key(credentials).is_some())
+                    .or_else(|| {
+                        if !check_live {
+                            return None;
+                        }
+                        this.detect_devin()
+                            .filter(|live| previous.as_ref() != Some(&live.account_key))
+                            .and_then(|live| live.credentials)
+                    })
                     .ok_or_else(|| {
                         "Devin reported a successful sign-in, but saved no credentials.".to_string()
                     })
