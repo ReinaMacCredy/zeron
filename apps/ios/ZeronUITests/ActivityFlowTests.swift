@@ -81,7 +81,9 @@ final class ActivityFlowTests: XCTestCase {
             XCTAssertTrue(header.waitForExistence(timeout: 5), shelf)
             XCTAssertEqual(header.value as? String, "Collapsed", "\(shelf) starts folded")
         }
-        let woke = row(app, "chat-ios-scroll", down: false)
+        open(app, shelf: "activity.working")
+        XCTAssertTrue(section(app, "section-mobile").waitForExistence(timeout: 5), "a group with a working chat sits on Working")
+        let woke = row(app, "chat-ios-scroll")
         XCTAssertTrue(woke.label.contains("Woke"), woke.label)
         menu(app)
         XCTAssertFalse(app.buttons["Group by Project"].isEnabled)

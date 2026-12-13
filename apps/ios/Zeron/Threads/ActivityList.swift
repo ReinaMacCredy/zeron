@@ -59,13 +59,26 @@ enum ActivityList {
         var asleep: [SessionRowVM] = []
     }
 
-    static func page(_ rows: [SessionRowVM], workingShelf: Bool, now: Date) -> Page {
+    /// `groupOf` maps a chat to its sidebar group: a group goes to Working
+    /// with a member at work there unless one needs you, as on the desktop;
+    /// Asleep stays per chat.
+    static func page(_ rows: [SessionRowVM], groupOf: [String: String] = [:], workingShelf: Bool, now: Date) -> Page {
         var page = Page()
         var keyed: [(rank: TimeInterval, vm: SessionRowVM, shelf: Shelf?)] = []
         var seen = Set<String>()
+        var working = Set<String>()
+        var needy = Set<String>()
         for vm in rows where seen.insert(vm.id).inserted {
             let shelf = shelf(vm, workingShelf: workingShelf)
+            if let g = groupOf[vm.id] {
+                if shelf == .working { working.insert(g) }
+                if vm.status == .awaiting || vm.status == .errored { needy.insert(g) }
+            }
             keyed.append((rank(vm, shelf: shelf), decorate(vm, now: now), shelf))
+        }
+        for i in keyed.indices {
+            guard let g = groupOf[keyed[i].vm.id], keyed[i].shelf != .asleep else { continue }
+            keyed[i].shelf = working.contains(g) && !needy.contains(g) ? .working : nil
         }
         keyed.sort { $0.rank != $1.rank ? $0.rank > $1.rank : $0.vm.id < $1.vm.id }
         for k in keyed {
@@ -76,6 +89,32 @@ enum ActivityList {
             }
         }
         return page
+    }
+
+    enum Run: Equatable {
+        case loose([SessionRowVM])
+        case group(String, [SessionRowVM])
+    }
+
+    /// A shelf's rows with each group gathered where its newest member
+    /// stands; a list always opens with a loose run, empty or not, to carry
+    /// the shelf's header.
+    static func runs(_ rows: [SessionRowVM], groupOf: [String: String]) -> [Run] {
+        var out: [Run] = []
+        var loose: [SessionRowVM] = []
+        var done = Set<String>()
+        for vm in rows {
+            guard let g = groupOf[vm.id] else {
+                loose.append(vm)
+                continue
+            }
+            guard done.insert(g).inserted else { continue }
+            if !loose.isEmpty || out.isEmpty { out.append(.loose(loose)) }
+            loose = []
+            out.append(.group(g, rows.filter { groupOf[$0.id] == g }))
+        }
+        if !loose.isEmpty || out.isEmpty { out.append(.loose(loose)) }
+        return out
     }
 
     static func wakesIn(_ until: Date, now: Date) -> String {
