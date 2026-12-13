@@ -288,6 +288,7 @@ impl EngineRpc {
                 | methods::NOTE_HANDED
                 | methods::LIST_DELEGATED_TASKS
                 | methods::REPORT_PROGRESS
+                | methods::SET_THREAD_WATCHES
         ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));
@@ -491,13 +492,18 @@ impl EngineRpc {
                                 .flatten()
                                 .any(|l| l.as_str().is_some_and(|l| l.trim().eq_ignore_ascii_case("yes")))
                         });
-                        let consent = command["requestId"].as_str().is_some_and(|request| {
-                            self.doc_host
-                                .pending_questions(&target_id, request)
-                                .unwrap_or_default()
-                                .iter()
-                                .any(|q| q.kind.is_some())
-                        });
+                        // The guards below read the question, so one this device's copy
+                        // doesn't hold yet (another device's thread) is refused, not waved through.
+                        let questions = command["requestId"]
+                            .as_str()
+                            .and_then(|request| self.doc_host.pending_questions(&target_id, request))
+                            .filter(|questions| !questions.is_empty());
+                        let Some(questions) = questions else {
+                            return Err(refused(
+                                "That question isn't in this device's copy of the thread yet: try again once it has synced",
+                            ));
+                        };
+                        let consent = questions.iter().any(|q| q.kind.is_some());
                         if consent {
                             return Err(refused(
                                 "That is a computer-use or browser consent card: only the person can answer it, in Zeron",
@@ -514,14 +520,10 @@ impl EngineRpc {
                                 ));
                             }
                             let undoable = !approves
-                                || command["requestId"].as_str().is_some_and(|request| {
-                                    self.doc_host
-                                        .pending_questions(&target_id, request)
-                                        .unwrap_or_default()
-                                        .iter()
-                                        .filter(|q| q.approval)
-                                        .all(|q| !crate::takeover::irreversible(&q.question))
-                                });
+                                || questions
+                                    .iter()
+                                    .filter(|q| q.approval)
+                                    .all(|q| !crate::takeover::irreversible(&q.question));
                             if !undoable {
                                 return Err(refused(
                                     "That approval pushes, merges, deletes or sends something out, which cannot be undone: it is the person's to give. Put it to them with ask_user and forThread (threadId, requestId); their answer goes to the thread itself",
@@ -1094,10 +1096,40 @@ mod tests {
         chat(&core, "careful", "Careful", "workspace-write", "supervised").await;
         chat(&core, "bold", "Bold", "workspace-write", "full-access").await;
         let rpc = core.rpc_service();
+        let input = |request: &str, question: zeron_proto::UserInputQuestion| zeron_doc::SessionMessageEntry {
+            id: format!("ask-{request}"),
+            role: zeron_doc::MessageRole::Assistant,
+            parts: vec![zeron_doc::MessagePart::Input {
+                id: format!("in-{request}"),
+                request_id: request.into(),
+                questions: vec![question],
+                resolved: false,
+                answers: None,
+                asked_at_ms: None,
+                answered_at_ms: None,
+            }],
+            created_at: 1,
+            device_id: "d".into(),
+            status: None,
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        };
+        let plain: zeron_proto::UserInputQuestion =
+            serde_json::from_value(json!({"id":"q", "header":"Go", "question":"Run the tests?", "options":["Yes", "No"]})).unwrap();
+        core.doc_host.open("child").unwrap().doc().push_message(&input("r", plain)).unwrap();
         let answer = |label: &str| {
             json!({"chatId":"child", "command":{"kind":"respondInput", "requestId":"r",
                 "answers":[{"questionId":"q", "labels":[label]}]}})
         };
+        let unknown = json!({"chatId":"child", "command":{"kind":"respondInput", "requestId":"not-synced",
+            "answers":[{"questionId":"q", "labels":["No"]}]}});
+        let refused = with_caller(agent("bold"), async { rpc.agent_gate(methods::QUEUE_COMMAND, unknown) })
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("copy of the thread"), "{refused}");
         let refused = with_caller(agent("careful"), async { rpc.agent_gate(methods::QUEUE_COMMAND, answer("Yes")) }).await;
         assert!(refused.is_err());
         with_caller(agent("careful"), async { rpc.agent_gate(methods::QUEUE_COMMAND, answer("No")) })

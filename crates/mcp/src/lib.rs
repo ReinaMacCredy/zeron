@@ -3152,7 +3152,8 @@ impl ThreadTools {
     /// A message to another device's thread goes into its synced transcript
     /// as a run or steer, which its host picks up; a child's also becomes a
     /// task that wakes this chat when it ends.
-    /// Returns the message id and whether that device took it.
+    /// Returns the message id and whether that device took it; its refusal is
+    /// the error, and a child's task then goes.
     async fn send_to_remote(&self, chat: &Chat, text: &str) -> Result<(String, bool), String> {
         let child = chat.is_child_of(&self.chat_id);
         if !child {
@@ -3228,15 +3229,24 @@ impl ThreadTools {
                 return Err(error);
             }
         };
-        if !child && !self.host_took(chat, &command_id, &message_id).await? {
-            return Ok((message_id, false));
+        match self.host_took(chat, &command_id, &message_id).await? {
+            Taken::Yes => Ok((message_id, true)),
+            Taken::NotYet => Ok((message_id, false)),
+            Taken::Refused(reason) => {
+                if let Some(task_id) = task_id {
+                    let _ = self.update_task(&task_id, "discard", None).await;
+                }
+                Err(format!(
+                    "the device running thread {} refused the message: {reason}",
+                    chat.id
+                ))
+            }
         }
-        Ok((message_id, true))
     }
 
     /// Waits a while for another device to take a message it was sent: the
     /// message lands in its transcript, or the device's refusal comes back.
-    async fn host_took(&self, chat: &Chat, command_id: &str, message_id: &str) -> Result<bool, String> {
+    async fn host_took(&self, chat: &Chat, command_id: &str, message_id: &str) -> Result<Taken, String> {
         let mut frames = self
             .client
             .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": chat.id }))
@@ -3246,10 +3256,10 @@ impl ThreadTools {
         loop {
             let frame = tokio::select! {
                 frame = frames.recv() => frame,
-                _ = tokio::time::sleep_until(deadline) => return Ok(false),
+                _ = tokio::time::sleep_until(deadline) => return Ok(Taken::NotYet),
             };
             let Some(frame) = frame else {
-                return Ok(false);
+                return Ok(Taken::NotYet);
             };
             if let Some(refusal) = frame["commandRejections"]
                 .as_array()
@@ -3257,10 +3267,8 @@ impl ThreadTools {
                 .flatten()
                 .find(|r| r["commandId"] == command_id)
             {
-                return Err(format!(
-                    "the device running thread {} refused the message: {}",
-                    chat.id,
-                    refusal["reason"].as_str().unwrap_or("no reason given")
+                return Ok(Taken::Refused(
+                    refusal["reason"].as_str().unwrap_or("no reason given").to_owned(),
                 ));
             }
             let landed = frame["reset"]
@@ -3270,7 +3278,7 @@ impl ThreadTools {
                 .chain(frame["upsert"].as_array().into_iter().flatten().map(|u| &u["entry"]))
                 .any(|entry| entry["id"] == message_id);
             if landed {
-                return Ok(true);
+                return Ok(Taken::Yes);
             }
         }
     }
@@ -5389,6 +5397,13 @@ const WORK_BACK_NOTE: &str = "That branch is in this chat's repository, not merg
 const DEVICE_ONLINE_SECS: i64 = 70;
 /// How long a message to another device's thread waits to be taken there.
 const HOST_TAKE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
+
+/// What became of a message sent to another device's thread within HOST_TAKE_WAIT.
+enum Taken {
+    Yes,
+    NotYet,
+    Refused(String),
+}
 /// How long a read waits for this device's copy of another device's thread.
 const CATCH_UP_MS: u64 = 15_000;
 /// The newest entries a read takes from another device when its copy here
