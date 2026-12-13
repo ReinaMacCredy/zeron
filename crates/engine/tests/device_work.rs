@@ -1066,3 +1066,85 @@ async fn a_bot_moves_to_another_device_with_its_memory_and_schedules() {
     a.core.shutdown().await;
     b.core.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_devices_thread_is_read_and_searched_through_its_host() {
+    let Devices { a, b, _registry, _tmp, .. } = a_project_only_one_device_has().await;
+    b.client
+        .call(
+            methods::MUTATE,
+            json!({ "op": "createChat", "chatId": "far", "deviceId": "dev-b", "title": "Relay plan" }),
+        )
+        .await
+        .expect("a chat on b");
+    let entry = |id: &str, text: &str| zeron_doc::SessionMessageEntry {
+        id: id.into(),
+        role: zeron_doc::MessageRole::Assistant,
+        parts: vec![zeron_doc::MessagePart::Text { id: format!("t-{id}"), text: text.into() }],
+        created_at: 1,
+        device_id: "dev-b".into(),
+        status: None,
+        continuation_of: None,
+        from_chat_id: None,
+        fork_import: false,
+        answers_request_id: None,
+        duration_ms: None,
+    };
+    let far = b.core.doc_host.open("far").unwrap();
+    for n in 1..=5 {
+        far.doc().push_message(&entry(&format!("m{n}"), &format!("quic step {n}"))).unwrap();
+    }
+    b.core
+        .doc_host
+        .open("far--sub--t1")
+        .unwrap()
+        .doc()
+        .push_message(&entry("s1", "subagent notes"))
+        .unwrap();
+    wait_for(
+        || a.core.workspace.chat("far").ok().flatten().is_some(),
+        "a to see b's chat",
+    )
+    .await;
+
+    let mut page = a
+        .client
+        .subscribe(
+            methods::WATCH_DOC_MESSAGES,
+            json!({ "chatId": "far", "targetDeviceId": "dev-b", "window": { "limit": 2 } }),
+        )
+        .await
+        .expect("a window of b's transcript");
+    let first = page.recv().await.expect("its first frame");
+    drop(page);
+    let ids: Vec<&str> = first["reset"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["m4", "m5"]);
+    assert_eq!(first["window"]["start"], 3);
+
+    let found = a
+        .client
+        .call(
+            methods::SEARCH_THREADS,
+            json!({ "chatIds": ["far"], "terms": ["quic step 4"], "limit": 1, "hits": 3, "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("b searches its own chat");
+    assert_eq!(found["threads"][0]["chatId"], "far");
+    assert_eq!(found["threads"][0]["hits"][0]["entryId"], "m4");
+
+    let sub = a
+        .client
+        .call(
+            methods::READ_SUBAGENT_TRANSCRIPT,
+            json!({ "chatId": "far", "subagent": "t1", "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("b reads its subagent's transcript");
+    assert_eq!(sub["entries"][0]["id"], "s1");
+    // This device never had the subagent's transcript.
+    assert!(a
+        .client
+        .call(methods::READ_SUBAGENT_TRANSCRIPT, json!({ "chatId": "far", "subagent": "t1" }))
+        .await
+        .is_err());
+}

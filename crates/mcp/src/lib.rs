@@ -505,7 +505,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "wait_threads",
-            "description": "Wait until a listed thread stops working or an inbox message arrives (mode any, the default; no ids waits for a message), until every listed thread stops (all), or for a message even while peers are idle (message; it does not tie a reply to a send). Stopped means idle, awaiting_input or errored, not success. A returned message also reaches you as your next user message: act on it once. Timeout default 600 s, max 1800.",
+            "description": "Wait until a listed thread stops working or an inbox message arrives (mode any, the default; no ids waits for a message), until every listed thread stops (all), or for a message even while peers are idle (message; it does not tie a reply to a send). Stopped means idle, awaiting_input or errored, not success. Threads on the person's other devices count too, by the status their device reports. A returned message also reaches you as your next user message: act on it once. Timeout default 600 s, max 1800.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -518,7 +518,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "watch_threads",
-            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. `add` and `remove` take thread ids; returns the watched threads.",
+            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question reaches this device. `add` and `remove` take thread ids; returns the watched threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -558,7 +558,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "interrupt_thread",
-            "description": "Stop another thread's running turn, as its stop button does; one that is not your child needs `peer: true`.",
+            "description": "Stop another thread's running turn, as its stop button does; one that is not your child needs `peer: true`. A thread on another of the person's devices that is not your child needs that device online; your child's stop waits for its device.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "threadId": thread_id, "peer": peer },
@@ -568,7 +568,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "respond_to_input",
-            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`; one that is not your child needs `peer: true`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged.",
+            "description": "Answer the question or permission request another thread is blocked on (its `pendingInput`; one that is not your child needs `peer: true`); `requestId` defaults to the current one. Each answer is a question id with the chosen option labels, or free text for an open question. A tool approval (`approval: true`) needs this chat at Full access, or a takeover of that thread for an action that can be undone; computer-use consent is the person's and is refused. `scope: \"run\"` answers Yes and lets that thread's run do the same kind of action (command, file change or tool, never a plan) without asking until it ends; its chat config is unchanged, and it covers a thread on this device only. A thread on another device that is not your child needs that device online.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1544,11 +1544,18 @@ impl ThreadTools {
         ))
     }
 
-    /// A thread's transcript. Another device's thread is read from this
-    /// device's copy once it has caught up with the relay, else from its host.
-    async fn thread_entries(&self, chat: &Chat, remote: bool) -> Result<Vec<Value>, String> {
+    /// A thread's transcript, and whether older entries exist beyond it.
+    /// Another device's thread is read from this device's copy once it has
+    /// caught up with the relay, else from its host: its newest `tail`
+    /// entries, or `REMOTE_WINDOW` of them to page within.
+    async fn thread_entries(
+        &self,
+        chat: &Chat,
+        remote: bool,
+        tail: Option<usize>,
+    ) -> Result<(Vec<Value>, bool), String> {
         if !remote {
-            return self.entries_of(&chat.id).await;
+            return Ok((self.entries_of(&chat.id).await?, false));
         }
         let caught_up = self
             .call_engine(
@@ -1558,7 +1565,7 @@ impl ThreadTools {
             .await?["caughtUp"]
             == true;
         if caught_up {
-            return self.entries_of(&chat.id).await;
+            return Ok((self.entries_of(&chat.id).await?, false));
         }
         self.reach_host(chat).await?;
         let page: Value = self
@@ -1567,11 +1574,12 @@ impl ThreadTools {
                 json!({
                     "chatId": chat.id,
                     "targetDeviceId": chat.device_id,
-                    "window": { "limit": REMOTE_WINDOW },
+                    "window": { "limit": tail.unwrap_or(REMOTE_WINDOW) },
                 }),
             )
             .await?;
-        Ok(page["reset"].as_array().cloned().unwrap_or_default())
+        let older = page["window"]["start"].as_u64().is_some_and(|start| start > 0);
+        Ok((page["reset"].as_array().cloned().unwrap_or_default(), older))
     }
 
     /// A peer this chat may read or change: a Zeron system chat only takes messages.
@@ -1799,23 +1807,34 @@ impl ThreadTools {
             .map(|n| n as usize)
             .unwrap_or(DEFAULT_TAIL)
             .clamp(1, MAX_TAIL);
-        let entries = match subagent {
-            Some(subagent) => self
-                .call_engine(
+        let paging = args["around"].is_string() || args["before"].is_string();
+        let (entries, older) = match subagent {
+            Some(subagent) => (
+                self.call_engine(
                     methods::READ_SUBAGENT_TRANSCRIPT,
                     host(json!({ "chatId": thread_id, "subagent": subagent })),
                 )
                 .await?["entries"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
-            None => self.thread_entries(&chat, remote).await?,
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+                false,
+            ),
+            None => {
+                self.thread_entries(&chat, remote, (!paging).then_some(limit))
+                    .await?
+            }
         };
         let at = |id: &str| {
             entries
                 .iter()
                 .position(|entry| entry["id"] == id)
-                .ok_or_else(|| format!("no entry {id} in thread {thread_id}"))
+                .ok_or_else(|| match older {
+                    true => format!(
+                        "entry {id} is older than the newest {REMOTE_WINDOW} entries of thread {thread_id} its device sent: read it again once this device's copy has caught up"
+                    ),
+                    false => format!("no entry {id} in thread {thread_id}"),
+                })
         };
         let (start, end) = match (args["around"].as_str(), args["before"].as_str()) {
             (Some(_), Some(_)) => return Err("pass around or before, not both".into()),
@@ -1840,7 +1859,10 @@ impl ThreadTools {
                 .iter()
                 .map(|entry| render_entry(entry, reasoning, tools, detail))
                 .collect::<Vec<_>>(),
-            "before": (start > 0).then(|| entries[start]["id"].clone()),
+            "before": match start > 0 || older {
+                true => entries.get(start).map(|entry| entry["id"].clone()),
+                false => None,
+            },
             "pendingInput": pending_input(&entries, None),
         });
         if let Some(subagent) = subagent {
@@ -1928,7 +1950,17 @@ impl ThreadTools {
                     unreached.push(device.to_owned());
                 }
             }
-            let part = self.call_engine(methods::SEARCH_THREADS, params).await?;
+            let part = match self.call_engine(methods::SEARCH_THREADS, params.clone()).await {
+                Ok(part) => part,
+                Err(_) if params["targetDeviceId"].is_string() => {
+                    unreached.push(device.to_owned());
+                    if let Some(fields) = params.as_object_mut() {
+                        fields.remove("targetDeviceId");
+                    }
+                    self.call_engine(methods::SEARCH_THREADS, params).await?
+                }
+                Err(error) => return Err(error),
+            };
             matched_threads += part["matchedThreads"].as_u64().unwrap_or(0);
             searched += part["searched"].as_u64().unwrap_or(0);
             found.extend(part["threads"].as_array().cloned().unwrap_or_default());
@@ -3525,7 +3557,8 @@ impl ThreadTools {
         }
         let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
-        if remote {
+        // A child's stop waits in its synced transcript for its device, as before.
+        if remote && !chat.is_child_of(&self.chat_id) {
             self.reach_host(&chat).await?;
         }
         let queued = self
@@ -3554,14 +3587,14 @@ impl ThreadTools {
         let (caller, _) = self.peers().await?;
         let (chat, remote) = self.open_peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
-        if remote {
-            if for_run {
-                return Err("scope run covers a thread on this device; answer once instead".into());
-            }
+        if remote && for_run {
+            return Err("scope run covers a thread on this device; answer once instead".into());
+        }
+        if remote && !chat.is_child_of(&self.chat_id) {
             self.reach_host(&chat).await?;
         }
         let request_id = args["requestId"].as_str();
-        let entries = self.thread_entries(&chat, remote).await?;
+        let (entries, _) = self.thread_entries(&chat, remote, None).await?;
         let pending = pending_input(&entries, request_id).ok_or_else(|| match request_id {
             Some(id) => format!("thread {thread_id} has no pending request {id}"),
             None => format!("thread {thread_id} has no pending question"),
@@ -3959,7 +3992,11 @@ impl ThreadTools {
 
     async fn ask_for_thread(&self, secret: &str, origin: &Value) -> Result<Value, String> {
         let thread_id = Self::thread_id(origin)?;
-        self.open_peer(thread_id).await?;
+        if self.open_peer_where(thread_id).await?.1 {
+            return Err(format!(
+                "thread {thread_id} runs on another device: forThread covers a thread on this device; answer it with respond_to_input"
+            ));
+        }
         let request_id = match origin["requestId"].as_str() {
             Some(id) => json!(id),
             None => pending_input(&self.entries_of(thread_id).await?, None)
@@ -6393,6 +6430,12 @@ mod tests {
                             .lock()
                             .unwrap()
                             .push((method.to_string(), params.clone()));
+                        let limit = params["window"]["limit"].as_u64().unwrap_or(0) as usize;
+                        let start = self.entries.len().saturating_sub(limit);
+                        return Ok(timed(vec![json!({
+                            "reset": self.entries[start..],
+                            "window": { "total": self.entries.len(), "start": start },
+                        })]));
                     }
                     self.reads.lock().unwrap().push("FULL_TRANSCRIPT".into());
                     Ok(timed(
@@ -7443,10 +7486,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(page["entries"].as_array().unwrap().len(), 3);
+        // Only the page asked for crosses the relay, and older entries still show.
+        assert_eq!(page["before"], "m3");
         assert_eq!(
             logged(&host.calls, methods::WATCH_DOC_MESSAGES),
-            vec![json!({ "chatId": "far", "targetDeviceId": "dev-b", "window": { "limit": REMOTE_WINDOW } })]
+            vec![json!({ "chatId": "far", "targetDeviceId": "dev-b", "window": { "limit": 3 } })]
         );
+        let older = host
+            .tools
+            .read_thread(&json!({ "threadId": "far", "limit": 2, "before": "m3" }))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = older["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["m1", "m2"]);
+        assert!(older["before"].is_null());
     }
 
     async fn rig_err(fake: Fake, args: Value) -> String {
@@ -10275,6 +10328,16 @@ mod tests {
             "thread far runs on Studio, which is offline: Zeron there must be running and signed in to reach it"
         );
         assert_eq!(queued_commands(&rig.calls).len(), 1);
+        // A child's stop waits in its synced transcript for its device, offline or not.
+        let mut fake = fixture();
+        fake.chats[5]["createdByChatId"] = json!("a");
+        let child = super::tests::rig(fake);
+        child
+            .tools
+            .interrupt_thread(&json!({ "threadId": "far" }))
+            .await
+            .unwrap();
+        assert_eq!(queued_commands(&child.calls).len(), 1);
         let parent = ThreadTools::new(memory_client(rig.calls.clone()), "a")
             .with_run_secret(None)
             .with_delegation(Delegation::Parent);
