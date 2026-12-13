@@ -822,6 +822,38 @@ async fn a_watched_thread_on_another_device_that_asks_wakes_its_watcher_here_onc
     rig.core.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn access_raised_from_another_device_reaches_the_running_turn_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), false);
+    let supervised = ChatConfig { access: AccessMode::Supervised, ..config(HarnessId::Codex) };
+    rig.core
+        .workspace
+        .create_chat("a", None, Some(&rig.core.device_id), Some(supervised.clone()), None)
+        .unwrap();
+    rig.core
+        .doc_host
+        .queue_command(
+            "a",
+            SessionCommandPayload::Run {
+                request: RunRequest { access: AccessMode::Supervised, ..run_request(HarnessId::Codex, "hold a") },
+                message_id: "m-a".into(),
+            },
+        )
+        .unwrap();
+    rig.until("a works", |r| r.status_of("a") == Some(SessionStatus::Working)).await;
+    let access = |r: &Rig| r.core.sessions.last_request("a").map(|request| request.access);
+    assert_eq!(access(&rig), Some(AccessMode::Supervised));
+    // The registry row changes as a sync from the other device would change it.
+    rig.core
+        .workspace
+        .set_chat_config("a", &ChatConfig { access: AccessMode::FullAccess, ..supervised })
+        .unwrap();
+    rig.until("the running turn has full access", |r| access(r) == Some(AccessMode::FullAccess)).await;
+    rig.stage.open("a");
+    rig.core.shutdown().await;
+}
+
 fn remote_row(chat: &str, completed: Option<&str>, status: SessionStatus) -> Session {
     let now = chrono::Utc::now();
     Session {

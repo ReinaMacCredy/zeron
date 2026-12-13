@@ -81,6 +81,7 @@ struct Store {
     backoff: Mutex<HashMap<String, (u32, tokio::time::Instant)>>,
     asked: Mutex<HashMap<String, tokio::time::Instant>>,
     watch_woken: Arc<Mutex<HashSet<(String, String)>>>,
+    seen_access: Mutex<HashMap<String, zeron_proto::AccessMode>>,
     work_back: std::sync::OnceLock<WorkBack>,
 }
 
@@ -120,6 +121,7 @@ impl Delegations {
                 backoff: Mutex::default(),
                 asked: Mutex::default(),
                 watch_woken: Arc::default(),
+                seen_access: Mutex::default(),
                 work_back: std::sync::OnceLock::new(),
             }),
         }
@@ -607,6 +609,7 @@ impl Supervisor {
                 next = Some(next.map_or(due, |n| n.min(due)));
             }
         }
+        self.follow_access(chats);
         if self
             .doc_host
             .offer_remote_watch_wakes(sessions, chats, &self.tasks.inner.watch_woken)
@@ -614,6 +617,21 @@ impl Supervisor {
             next = Some(next.map_or(QUESTION_RETRY, |n| n.min(QUESTION_RETRY)));
         }
         next
+    }
+
+    /// Access raised from another device arrives as a synced config: the
+    /// raise reaches the run here, as it does when made on this device.
+    fn follow_access(&self, chats: &[Chat]) {
+        let here = self.doc_host.device_id();
+        let mut seen = lock(&self.tasks.inner.seen_access);
+        for chat in chats.iter().filter(|chat| chat.device_id == here) {
+            let Some(access) = chat.config.as_ref().map(|config| config.access) else {
+                continue;
+            };
+            if seen.insert(chat.id.clone(), access).is_some_and(|before| access > before) {
+                self.sessions.raise_run_access(&chat.id, access);
+            }
+        }
     }
 
     fn stop(&self, parent: &str, current_turn: Option<&str>) {
