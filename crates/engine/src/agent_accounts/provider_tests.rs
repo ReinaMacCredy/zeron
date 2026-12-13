@@ -728,8 +728,10 @@ while read -r line; do
       case "$XDG_DATA_HOME" in *".login-"*) ;; *) exit 6 ;; esac
       printf 'Opening https://app.devin.ai/auth/cli/continue?redirect_uri=http%%3A%%2F%%2F127.0.0.1%%3A45678%%2Fcallback&state=s\n' >&2
       sleep 1
-      mkdir -p "$XDG_DATA_HOME/devin"
-      printf 'windsurf_api_key = "fresh-devin-key-9999"\n' > "$XDG_DATA_HOME/devin/credentials.toml"
+      APPDATA="${APPDATA:-$XDG_DATA_HOME/../roaming}"
+      case "$APPDATA" in *".login-"*) ;; *) exit 7 ;; esac
+      mkdir -p "$APPDATA/devin"
+      printf 'windsurf_api_key = "fresh-devin-key-9999"\n' > "$APPDATA/devin/credentials.toml"
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
     *'"id":'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;

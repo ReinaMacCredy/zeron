@@ -30,6 +30,7 @@ enum Look {
 struct Login {
     generation: u64,
     failed: bool,
+    active_before: Option<String>,
     waiting: bool,
     code: bool,
     login_id: Option<String>,
@@ -961,6 +962,22 @@ impl Agents {
         }
     }
 
+    fn active_devin(&self) -> Option<String> {
+        let accounts = self.accounts.borrow();
+        let active = accounts.get("devin")?.iter().find(|a| a["active"] == true)?;
+        active["id"].as_str().map(String::from)
+    }
+
+    fn reconcile_devin(&self) {
+        if let Some(login) = self.logins.borrow_mut().get_mut("devin")
+            && login.failed
+            && let Some(active) = self.active_devin()
+            && login.active_before.as_ref() != Some(&active)
+        {
+            login.failed = false;
+        }
+    }
+
     fn apply_accounts_snapshot(&self, key: String, snapshot: &Json) {
         let Some(accounts) = snapshot["accounts"].as_array() else { return };
         let mut by: BTreeMap<String, Vec<Json>> = BTreeMap::new();
@@ -970,6 +987,7 @@ impl Agents {
             }
         }
         *self.accounts.borrow_mut() = by;
+        self.reconcile_devin();
         self.publish();
         self.keep_device(key, snapshot);
     }
@@ -1397,6 +1415,9 @@ impl Agents {
             login.failed = failed;
             login.code = false;
         }
+        if failed && id == "devin" {
+            self.reconcile_devin();
+        }
         self.publish();
     }
 
@@ -1439,6 +1460,9 @@ impl Agents {
             let login = logins.entry(id.clone()).or_default();
             login.generation += 1;
             login.waiting = true;
+            if id == "devin" {
+                login.active_before = self.active_devin();
+            }
             login.failed = false;
             login.code = false;
             login.note = None;
@@ -1551,7 +1575,16 @@ impl Agents {
                     if id.starts_with("acp.") {
                         self.note(&id, generation, poll["message"].as_str());
                     }
+                    if id == "devin" {
+                        self.load_accounts(false, true).await;
+                        if self.login_generation(&id) != generation {
+                            return Err("cancelled");
+                        }
+                    }
                     self.settle(&id, generation, true);
+                    if id == "devin" && self.logins.borrow().get(&id).is_some_and(|login| !login.failed) {
+                        return Ok(Value::Nil);
+                    }
                     return Err("failed");
                 }
                 _ => {
@@ -2618,6 +2651,21 @@ mod tests {
             "This sign-in attempt expired — start again."
         ));
         assert!(!is_retryable_paste_error("Sign-in cancelled."));
+    }
+
+    #[test]
+    fn devin_failure_clears_only_on_a_new_active_account() {
+        let agents = Agents::new();
+        let snapshot = json!({"accounts": [{"harness": "devin", "id": "first", "active": true}]});
+        agents.logins.borrow_mut().insert("devin".into(), Login { failed: true, ..Default::default() });
+        agents.apply_accounts_snapshot(String::new(), &snapshot);
+        assert!(!agents.logins.borrow()["devin"].failed);
+        agents.settle("devin", 0, true);
+        assert!(!agents.logins.borrow()["devin"].failed);
+        agents.logins.borrow_mut().get_mut("devin").unwrap().active_before = agents.active_devin();
+        agents.settle("devin", 0, true);
+        agents.apply_accounts_snapshot(String::new(), &snapshot);
+        assert!(agents.logins.borrow()["devin"].failed);
     }
 
     #[test]
