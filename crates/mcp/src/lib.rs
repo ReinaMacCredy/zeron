@@ -2166,8 +2166,11 @@ impl ThreadTools {
         }
         let (chat, remote) = self.peer_where(thread_id).await?;
         self.ensure_within_reach(&chat, args).await?;
+        let mut taken = true;
         let message_id = if remote {
-            json!(self.send_to_remote(&chat, text).await?)
+            let (id, took) = self.send_to_remote(&chat, text).await?;
+            taken = took;
+            json!(id)
         } else {
             self.call_engine(
                 methods::SEND_THREAD_MESSAGE,
@@ -2177,6 +2180,12 @@ impl ThreadTools {
                 .take()
         };
         let mut sent = json!({ "threadId": thread_id, "messageId": message_id });
+        if !taken {
+            sent["note"] = json!(format!(
+                "Its device has not picked the message up within {} s: it waits in the thread's synced transcript and runs when that device takes it, or the device's refusal shows in the thread.",
+                HOST_TAKE_WAIT.as_secs()
+            ));
+        }
         if args["wait"].as_bool() == Some(true) {
             let message_id = message_id.as_str().ok_or("engine returned no id")?;
             sent["turn"] = self
@@ -3129,10 +3138,21 @@ impl ThreadTools {
     /// A message to another device's thread goes into its synced transcript
     /// as a run or steer, which its host picks up; a child's also becomes a
     /// task that wakes this chat when it ends.
-    async fn send_to_remote(&self, chat: &Chat, text: &str) -> Result<String, String> {
+    /// Returns the message id and whether that device took it.
+    async fn send_to_remote(&self, chat: &Chat, text: &str) -> Result<(String, bool), String> {
         let child = chat.is_child_of(&self.chat_id);
         if !child {
             self.reach_host(chat).await?;
+            let devices: Vec<zeron_proto::Device> =
+                self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+            if let Some(device) = devices.iter().find(|d| {
+                d.id == chat.device_id && d.supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1)
+            }) {
+                return Err(format!(
+                    "{} is not accepting work from the person's other devices (Settings > Devices there), so thread {} gets no message",
+                    device.name, chat.id
+                ));
+            }
         }
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         let message_id = uuid::Uuid::new_v4().to_string();
@@ -3185,13 +3205,60 @@ impl ThreadTools {
                 json!({ "chatId": chat.id, "command": command }),
             )
             .await;
-        if let Err(error) = sent {
-            if let Some(task_id) = task_id {
-                let _ = self.update_task(&task_id, "discard", None).await;
+        let command_id = match sent {
+            Ok(queued) => queued["commandId"].as_str().unwrap_or_default().to_owned(),
+            Err(error) => {
+                if let Some(task_id) = task_id {
+                    let _ = self.update_task(&task_id, "discard", None).await;
+                }
+                return Err(error);
             }
-            return Err(error);
+        };
+        if !child && !self.host_took(chat, &command_id, &message_id).await? {
+            return Ok((message_id, false));
         }
-        Ok(message_id)
+        Ok((message_id, true))
+    }
+
+    /// Waits a while for another device to take a message it was sent: the
+    /// message lands in its transcript, or the device's refusal comes back.
+    async fn host_took(&self, chat: &Chat, command_id: &str, message_id: &str) -> Result<bool, String> {
+        let mut frames = self
+            .client
+            .subscribe(methods::WATCH_DOC_MESSAGES, json!({ "chatId": chat.id }))
+            .await
+            .map_err(|e| format!("WatchDocMessages: {e}"))?;
+        let deadline = tokio::time::Instant::now() + HOST_TAKE_WAIT;
+        loop {
+            let frame = tokio::select! {
+                frame = frames.recv() => frame,
+                _ = tokio::time::sleep_until(deadline) => return Ok(false),
+            };
+            let Some(frame) = frame else {
+                return Ok(false);
+            };
+            if let Some(refusal) = frame["commandRejections"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|r| r["commandId"] == command_id)
+            {
+                return Err(format!(
+                    "the device running thread {} refused the message: {}",
+                    chat.id,
+                    refusal["reason"].as_str().unwrap_or("no reason given")
+                ));
+            }
+            let landed = frame["reset"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(frame["upsert"].as_array().into_iter().flatten().map(|u| &u["entry"]))
+                .any(|entry| entry["id"] == message_id);
+            if landed {
+                return Ok(true);
+            }
+        }
     }
 
     async fn finish_remote(
@@ -5306,6 +5373,8 @@ const WAIT_HANDED_ON: &str =
 
 const WORK_BACK_NOTE: &str = "That branch is in this chat's repository, not merged and not checked out: read it with git diff or git log, then merge or cherry-pick what you want.";
 const DEVICE_ONLINE_SECS: i64 = 70;
+/// How long a message to another device's thread waits to be taken there.
+const HOST_TAKE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 /// How long a read waits for this device's copy of another device's thread.
 const CATCH_UP_MS: u64 = 15_000;
 /// The newest entries a read takes from another device when its copy here
@@ -6300,6 +6369,7 @@ mod tests {
         task_steps: Vec<Value>,
         stale: bool,
         far_online: bool,
+        far_refuses_work: bool,
     }
 
     fn timed(snapshots: Vec<Value>) -> RpcReply {
@@ -6484,7 +6554,8 @@ mod tests {
                     futures::stream::iter(vec![json!([
                         { "id": "dev-a", "name": "Laptop", "platform": "macos", "lastSeenAt": null },
                         { "id": "dev-b", "name": "Studio", "platform": "macos",
-                          "lastSeenAt": self.far_online.then(|| stamp(Utc::now())), "capabilities": ["device-work-v1"] }
+                          "lastSeenAt": self.far_online.then(|| stamp(Utc::now())),
+                          "capabilities": if self.far_refuses_work { json!(["device-work-v1", "device-work-off-v1"]) } else { json!(["device-work-v1"]) } }
                     ])])
                     .boxed(),
                 )),
@@ -6869,6 +6940,7 @@ mod tests {
             ],
             stale: false,
             far_online: false,
+            far_refuses_work: false,
         }
     }
 
@@ -7575,6 +7647,33 @@ mod tests {
         assert_eq!(commands[0]["command"]["messageId"], sent["messageId"]);
         assert!(logged(&rig.calls, methods::REGISTER_DELEGATED_TASK).is_empty());
         assert!(logged(&rig.calls, methods::SEND_THREAD_MESSAGE).is_empty());
+        // Not taken in time: said so, never silently dropped.
+        assert!(sent["note"].as_str().unwrap().starts_with("Its device has not picked the message up"));
+
+        // Its device refuses the command: the refusal comes back to the sender.
+        let mut fake = fixture();
+        fake.far_online = true;
+        fake.session_snapshots[0].push(session("far", "working", 0));
+        fake.doc_frames = vec![json!({ "upsert": [], "count": 5, "commandRejections": [{ "commandId": "cmd-1", "reason": "the turn already ended" }] })];
+        let err = super::tests::rig(fake)
+            .tools
+            .send_message_to_thread(&json!({ "threadId": "far", "text": "status?" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "the device running thread far refused the message: the turn already ended");
+
+        // Its device turned accepting work off: nothing is sent.
+        let mut fake = fixture();
+        fake.far_online = true;
+        fake.far_refuses_work = true;
+        let refusing = super::tests::rig(fake);
+        let err = refusing
+            .tools
+            .send_message_to_thread(&json!({ "threadId": "far", "text": "status?" }))
+            .await
+            .unwrap_err();
+        assert!(err.starts_with("Studio is not accepting work"), "{err}");
+        assert!(logged(&refusing.calls, methods::QUEUE_COMMAND).is_empty());
     }
 
     #[tokio::test]
