@@ -481,6 +481,7 @@ pub enum ReasoningLevel {
     XHigh,
     Max,
     Ultra,
+    Persistent,
     Ultracode,
     Ultrathink,
 }
@@ -495,6 +496,7 @@ impl ReasoningLevel {
             ReasoningLevel::XHigh => "X-High",
             ReasoningLevel::Max => "Max",
             ReasoningLevel::Ultra => "Ultra",
+            ReasoningLevel::Persistent => "Persistent",
             ReasoningLevel::Ultracode => "Ultracode",
             ReasoningLevel::Ultrathink => "Ultrathink",
         }

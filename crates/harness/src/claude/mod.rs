@@ -1880,6 +1880,8 @@ async fn run_session(session: Session) {
             child.shutdown(kill_grace).await;
             shells = background::BackgroundShells::default();
             turn.set_background_processes(Vec::new());
+            turn.set_background_agents(Vec::new());
+            turn.set_wake_pending(None);
             let mut fresh = launched.clone();
             fresh.resume = None;
             match launcher.launch(&fresh) {
@@ -2100,7 +2102,10 @@ async fn run_session(session: Session) {
                         match system.subtype.as_str() {
                             "background_tasks_changed" => {
                                 turn.set_background(system.tasks.as_ref().map_or(0, Vec::len));
-                                turn.set_background_agents(background::agents(system.tasks.as_deref()));
+                                turn.set_background_agents(shells.awaited_agents());
+                            }
+                            "task_started" if system.owned_by_subagent => {
+                                turn.set_background_agents(shells.awaited_agents());
                             }
                             "init" => {
                                 if !turn_open {
@@ -2183,6 +2188,9 @@ async fn run_session(session: Session) {
                             "late result of a stopped turn dropped"
                         );
                         continue;
+                    }
+                    if let Frame::Result(res) = &frame {
+                        turn.set_wake_pending(res.queued_turn_count.map(|n| n > 0));
                     }
                     let agents = norm.agents_known();
                     let events = norm.normalize(frame, interrupted || stopping.is_some());
