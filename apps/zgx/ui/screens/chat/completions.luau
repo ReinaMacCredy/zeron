@@ -90,6 +90,12 @@ function M.bind(b: Bind): { [string]: any }
 				names[p.id] = p.name
 			end
 		end
+		local device_names: { [string]: string } = {}
+		for _, d in now.devices or {} do
+			if type(d) == "table" and type(d.id) == "string" and type(d.name) == "string" and d.name ~= "" then
+				device_names[d.id] = d.name
+			end
+		end
 		-- (Those at work first, then the latest moved.)
 		local listed = {}
 		for _, c in now.chats or {} do
@@ -124,6 +130,9 @@ function M.bind(b: Bind): { [string]: any }
 					-- (Where it is: its project; its agent's mark, as its tab and
 					-- the live pill draw it. None known: the side chat's glyph.)
 					detail = if c.project then names[c.project] else nil,
+					device = if now.here ~= nil and c.device ~= now.here
+						then device_names[c.device] or locale.s("shell.sidebar.unknown_device")
+						else nil,
 					agent = if c.mark or c.agent or c.harness
 						then { mark = c.mark or c.agent, icon = c.agent_icon, harness = c.harness }
 						else nil,
