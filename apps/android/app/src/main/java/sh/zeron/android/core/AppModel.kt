@@ -45,6 +45,7 @@ import uniffi.zeron_core.BusyPolicy
 import uniffi.zeron_core.SessionRow
 import uniffi.zeron_core.SessionTarget
 import uniffi.zeron_core.StreamSpeed
+import uniffi.zeron_core.ThreadMention
 import uniffi.zeron_core.TranscriptScale
 import uniffi.zeron_core.WorkspaceSnapshot
 import uniffi.zeron_core.WorktreeSpec
@@ -556,6 +557,13 @@ class AppModel(private val app: Application) {
 
     fun deviceName(deviceId: String): String =
         _workspace.value?.devices?.firstOrNull { it.id == deviceId }?.name ?: "its computer"
+
+    /** A thread on another device names it beside its project. */
+    fun threadMentions(deviceId: String, spaceId: String?, exclude: String?, query: String): List<ThreadMention> =
+        _client.value?.threadMentions(deviceId, spaceId, exclude, query).orEmpty().map { t ->
+            val r = row(t.chatId)
+            if (r == null || r.deviceId == deviceId) t else t.copy(project = "${t.project} · ${r.deviceName ?: deviceName(r.deviceId)}")
+        }
 
     val cloud = CloudStore(scope, { _client.value }, { refreshWorkspace() })
 
