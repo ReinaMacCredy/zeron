@@ -439,13 +439,13 @@ impl Actor {
         let mut wake = crate::wake::subscribe();
         let mut online = crate::wake::subscribe_online();
         loop {
-            if *self.shutdown.borrow() {
+            if *self.shutdown.borrow() || self.shutdown.has_changed().is_err() {
                 return;
             }
             if crate::wake::is_resting() {
                 tokio::select! {
                     _ = crate::wake::until_awake() => {}
-                    _ = self.shutdown.changed() => {}
+                    _ = self.shutdown.changed() => return,
                 }
                 continue;
             }
@@ -553,13 +553,7 @@ impl Actor {
             _ = tokio::time::sleep(wait) => Waited::Elapsed,
             _ = wake.recv() => Waited::Woke,
             _ = online.recv() => Waited::Woke,
-            _ = self.shutdown.changed() => {
-                if *self.shutdown.borrow() {
-                    Waited::Shutdown
-                } else {
-                    Waited::Elapsed
-                }
-            }
+            _ = self.shutdown.changed() => Waited::Shutdown,
         };
         self.stats.retry_at_ms.store(0, Relaxed);
         waited
@@ -714,11 +708,7 @@ impl Actor {
                     tracing::warn!("registry: probe unanswered past deadline; redialing");
                     return SessionEnd::Reconnect;
                 }
-                _ = self.shutdown.changed() => {
-                    if *self.shutdown.borrow() {
-                        return SessionEnd::Stop;
-                    }
-                }
+                _ = self.shutdown.changed() => return SessionEnd::Stop,
             }
         }
     }

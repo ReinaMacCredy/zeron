@@ -1107,3 +1107,41 @@ async fn a_rename_waits_across_the_handover_for_a_create_the_room_may_yet_take()
     assert_eq!(server.pushes("dev-a"), 2);
     client.shutdown().await;
 }
+
+#[tokio::test]
+async fn cancelled_registry_start_stops_signed_out_retries() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct SignedOut(AtomicUsize);
+    impl zeron_sync::UrlProvider for SignedOut {
+        fn url(&self) -> futures::future::BoxFuture<'static, Result<String, zeron_sync::SyncError>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(zeron_sync::SyncError::Auth("signed out".into())) })
+        }
+    }
+
+    let provider = Arc::new(SignedOut::default());
+    let before_cancel = {
+        let start = RegistryClient::connect_via_transport(
+            provider.clone(),
+            new_doc("dev-a"),
+            "dev-a",
+            zeron_sync::RegistryTuning::default(),
+            Arc::new(RefusingTransport {
+                named: false,
+                deployed: Arc::default(),
+                acked: Arc::default(),
+            }),
+        );
+        tokio::pin!(start);
+        assert!(futures::poll!(start).is_pending());
+        wait_until(|| provider.0.load(Ordering::SeqCst) > 0).await;
+        provider.0.load(Ordering::SeqCst)
+    };
+    wait_until(|| {
+        Arc::strong_count(&provider) == 1 || provider.0.load(Ordering::SeqCst) > before_cancel
+    })
+    .await;
+    assert_eq!(provider.0.load(Ordering::SeqCst), before_cancel);
+}
