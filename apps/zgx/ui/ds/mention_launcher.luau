@@ -399,6 +399,24 @@ function M.Panel(props: Props): Node
 				color = "$text.tertiary",
 			})
 		end
+		if type(item.device) == "string" and item.device ~= "" then
+			table.insert(meta, ui.row {
+				shrink = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				items = "center",
+				ui.div { shrink = 0, color = "$text.tertiary", opacity = 0.7, Icon { name = "monitor", size = 12 } },
+				ui.text {
+					item.device,
+					literal = true,
+					shrink = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				},
+			})
+		end
 		if item.side then
 			table.insert(meta, ui.row {
 				w = "$zeron.menu.launcher.time",
@@ -460,7 +478,7 @@ function M.Panel(props: Props): Node
 							gap = "$space.2",
 							items = "baseline",
 							ui.row { grow = 1, min_w = 0, title(item.label or "", query(), item.section ~= "chats") },
-							if (type(item.detail) == "string" and item.detail ~= "") or item.side then ui.row(meta) else nil,
+							if #meta > 0 then ui.row(meta) else nil,
 						},
 					},
 				},
