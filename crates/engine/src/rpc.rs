@@ -4553,6 +4553,8 @@ fn forwardable(method: &str) -> bool {
             | methods::READ_ATTACHMENT_CHUNK
             | methods::READ_CHAT_IMAGE_CHUNK
             | methods::READ_TOOL_OUTPUT
+            // A tool's diff is read from its host's run journal.
+            | methods::FETCH_TOOL_BLOB
             | methods::UPDATE_STATUS
             | methods::APPLY_UPDATE
             | methods::WATCH_HARNESS_UPDATES

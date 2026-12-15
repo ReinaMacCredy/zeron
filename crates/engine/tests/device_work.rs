@@ -1176,6 +1176,48 @@ async fn another_devices_thread_is_read_and_searched_through_its_host() {
         .call(methods::READ_SUBAGENT_TRANSCRIPT, json!({ "chatId": "far", "subagent": "t1" }))
         .await
         .is_err());
+
+    // An edit's diff is kept only in its host's run journal.
+    let journal = zeron_engine::RunJournal::open(
+        _tmp.path()
+            .canonicalize()
+            .unwrap()
+            .join("data-b/orgs/dev-org/dev-user/journals"),
+    )
+    .unwrap();
+    let diff = zeron_proto::ToolDiff {
+        path: "parser.rs".into(),
+        old_text: None,
+        new_text: "fn parse() { lex() }\n".into(),
+        start_line: None,
+        truncated: false,
+        total_additions: None,
+        total_deletions: None,
+    };
+    journal
+        .append(
+            "far",
+            &AgentEvent::ToolResult {
+                id: "t9".into(),
+                is_error: false,
+                output: None,
+                diff: Some(diff),
+                exit_code: None,
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+            },
+        )
+        .unwrap();
+    journal.flush("far");
+    let blob = a
+        .client
+        .call(
+            methods::FETCH_TOOL_BLOB,
+            json!({ "blobRef": "far/t9.diff", "targetDeviceId": "dev-b" }),
+        )
+        .await
+        .expect("b reads the edit's diff from its journal");
+    assert!(blob["text"].as_str().unwrap().contains("lex()"), "{blob}");
 }
 
 /// The PC as sender: a chat on b delegates to a through the stdio tool

@@ -254,6 +254,13 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 		return nil
 	end
 	local path = if string.find(p2, "%", 1, true) then (decode(p2) or p2) else p2
+	-- (`file:///C:/…`: a file of a Windows device, by its URL.)
+	if file_url and string.match(path, "^/%a:/") then
+		if not windows then
+			return nil
+		end
+		path = string.sub(path, 2)
+	end
 	if path == "" or not clean(path) then
 		return nil
 	end
