@@ -2222,7 +2222,7 @@ pub(crate) struct CodeModeLog {
 
 impl CodeModeLog {
     fn started(&mut self, id: &str, message: &str) -> Option<AgentEvent> {
-        if !id.starts_with("toolu_cc_") {
+        if self.root.is_none() || !id.starts_with("toolu_cc_") {
             return None;
         }
         self.waiting.insert(id.to_owned(), message.to_owned());
@@ -2234,6 +2234,16 @@ impl CodeModeLog {
                 label: None,
             },
         })
+    }
+
+    /// A resumed session's earlier scripts are settled: read only what follows.
+    pub(crate) fn skip_to_end(&mut self, session_id: &str) {
+        self.path = self.root.as_deref().and_then(|root| session_path(root, session_id));
+        self.read = self
+            .path
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |meta| meta.len());
     }
 
     fn waits_on(&self, id: &str) -> bool {
@@ -2293,6 +2303,10 @@ impl CodeModeLog {
         };
         self.read += end as u64 + 1;
         for line in fresh[..end].split(|b| *b == b'\n') {
+            let wanted = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+            if !wanted(b"\"host-row\"") && !wanted(b"\"REPL\"") {
+                continue;
+            }
             let Ok(record) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };

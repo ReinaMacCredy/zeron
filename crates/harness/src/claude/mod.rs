@@ -1289,7 +1289,12 @@ impl ClaudeHarness {
             }
             None => Normalizer::new(),
         };
-        normalizer.code_mode.root = Some(config_root(&launcher.env(&request)));
+        if launcher.code_mode(&request) {
+            normalizer.code_mode.root = Some(config_root(&launcher.env(&request)));
+            if let Some(session_id) = &request.resume {
+                normalizer.code_mode.skip_to_end(session_id);
+            }
+        }
         let Runtime {
             child,
             stdout_lines,
