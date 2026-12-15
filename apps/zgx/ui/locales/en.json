@@ -1926,6 +1926,25 @@
       "open_beside": "Open beside",
       "open_panel": "Open in panel",
       "card": "{kind} {title}"
+    },
+    "mcp_view": {
+      "summary": "Summary",
+      "json": "JSON",
+      "input": "Input",
+      "output": "Output",
+      "harness": "Harness",
+      "model": "Model",
+      "quota": "Quota",
+      "effort": "Effort",
+      "more": "+{n} more",
+      "none": "none",
+      "used": "{n}%",
+      "inherits": "Inherits",
+      "access": "Access",
+      "limits": "Limits",
+      "limits_value": "{children, plural, one {# running child} other {# running children}} · depth {depth}",
+      "show_all": "Show all",
+      "show_less": "Show less"
     }
   },
   "settings": {
