@@ -1955,16 +1955,21 @@ local function Composer(): Node
 					if not from and where.blocked:peek() then
 						return false
 					end
-					local landed = from
+					local landed, failed = from, false
 					local function didnt(err: any)
+						failed = true
 						own_notice:set { tone = "danger", text = ui.t("chat.compare.not_started", { why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) }):get(), dismissable = true }
-						-- (Back in the draft it came from, Compare still picked: a second Send asks the same agents.)
-						if session_id:peek() == landed and shared.text:peek() == "" then
-							shared.restore(text, {})
+						-- (Back in the draft it came from, Compare still picked: a second Send asks the same agents. Refused at once, the draft is still there.)
+						local now = shared.text:peek()
+						if session_id:peek() == landed and (now == "" or now == text) then
+							if now == "" then
+								shared.restore(text, {})
+							end
 							compare:set(true)
 							compare_agents:set(agents)
 						end
 					end
+					compare:set(false)
 					local function start(owner: string)
 						sessions.start_compare({ owner = owner, text = text, agents = agents, request = store.new_id() }):after(function(started: any)
 							local missed = if type(started) == "table" then started.errors else nil
@@ -2005,8 +2010,7 @@ local function Composer(): Node
 								end
 							end, didnt)
 					end
-					compare:set(false)
-					return true
+					return not failed
 				end,
 			},
 			prediction = function(): string?

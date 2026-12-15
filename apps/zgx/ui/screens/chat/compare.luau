@@ -35,7 +35,7 @@ local function state_of(delegation: string?): CompareCard.State
 	return "failed"
 end
 
-M.Card = ui.component(function(props: { id: string, ctx: Context }): Node
+M.Card = ui.component(function(props: { compare: string, ctx: Context }): Node
 	local ctx = props.ctx
 	local note = ui.use_state(nil :: string?)
 	local answers = ui.use_state({} :: { [string]: string })
@@ -43,7 +43,7 @@ M.Card = ui.component(function(props: { id: string, ctx: Context }): Node
 	local function rows(): { any }
 		local out: { any } = {}
 		for _, c in ctx.threads.children() do
-			if c.compare and c.compare.id == props.id then
+			if c.compare and c.compare.id == props.compare then
 				table.insert(out, c)
 			end
 		end
@@ -92,7 +92,7 @@ M.Card = ui.component(function(props: { id: string, ctx: Context }): Node
 		return nil
 	end
 	return CompareCard.Card {
-		id = props.id,
+		compare = props.compare,
 		columns = columns,
 		open_chat = open_chat,
 		split = function(): boolean

@@ -376,7 +376,7 @@ local function Session(id: Id?): Node
 							end,
 							compare_card = function(compare: string): Node
 								return Compare.Card {
-									id = compare,
+									compare = compare,
 									ctx = {
 										owner = which,
 										threads = shared.threads_for(which, which, function(): any

@@ -2545,12 +2545,20 @@ end
 sessions_stub.rename = function(id: string, title: string)
 	note(`rename:{id}:{title}`)
 end
+local compare_refused = ui.state("test_compare_refused", false)
 sessions_stub.start_compare = function(req: any): any
 	local names: { string } = {}
 	for _, a in req.agents do
 		table.insert(names, `{a.harness}/{a.model}`)
 	end
 	note(`start_compare:{req.owner}:{req.text}:{table.concat(names, ",")}`)
+	if compare_refused:peek() then
+		return {
+			after = function(_self: any, _ok: any, err: (any) -> ())
+				err({ message = "offline" })
+			end,
+		}
+	end
 	return settled({ compare = "c9", errors = {} })
 end
 sessions_stub.keep_compare = function(chat: string, without_merge: boolean?): any

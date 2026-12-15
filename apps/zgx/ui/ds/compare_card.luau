@@ -3,7 +3,7 @@
 -- answer, what it changed, Open and Keep). Kept, the card folds to one line
 -- over the kept answer.
 --
---   CompareCard.Card { id = compare, columns = fn, open_chat = fn, split = fn, on_open = … }
+--   CompareCard.Card { compare = id, columns = fn, open_chat = fn, split = fn, on_open = … }
 
 local Button = require("@self/button")
 local Icon = require("@self/icon")
@@ -32,7 +32,7 @@ export type Column = {
 	merged: { string }?,
 }
 export type Props = {
-	id: string,
+	compare: string,
 	columns: () -> { Column },
 	-- The child shown in the right pane, while it is open.
 	open_chat: () -> string?,
@@ -46,7 +46,7 @@ export type Props = {
 	on_retry: (chat: string) -> (),
 }
 
-local COLUMN_MIN, GAP, LINE, LINES = 165, 8, 18, 3
+local COLUMN_MIN, LINE, LINES = 165, 18, 3
 local PANEL_EASE = "cubicBezier(.22,1,.36,1)"
 ui.theme.tokens { ["zeron.compare.open"] = "mix({border}, {accent}, 0.55)" }
 
@@ -155,6 +155,10 @@ local function column(now: () -> Column, props: Props): Node
 					end,
 					literal = true,
 					wrap = true,
+					lines = LINES,
+					truncate = true,
+					w_full = true,
+					min_w = 0,
 					line_height = LINE,
 					color = if state == "done" then "$text.primary" else "$text.tertiary",
 				}
@@ -229,7 +233,7 @@ local function head(props: Props): Node
 		w_full = true,
 		items = "center",
 		gap = ui.raw(7, "the mockup's head"),
-		px = 2,
+		px = ui.raw(2, "the mockup's head"),
 		pb = ui.raw(8, "the mockup's head"),
 		min_w = 0,
 		text_size = "$font.size.sm",
@@ -367,7 +371,7 @@ function M.Card(props: Props): Node
 	end)
 	return ui.column {
 		class = "compare-card",
-		id = `compare-card-{props.id}`,
+		id = `compare-card-{props.compare}`,
 		w_full = true,
 		min_w = 0,
 		layout_duration = if motion.reduced_now() then 0 else 260,
@@ -391,7 +395,7 @@ function M.Card(props: Props): Node
 				ui.row {
 					w_full = true,
 					flex_wrap = true,
-					gap = GAP,
+					gap = "$space.2",
 					items = "stretch",
 					ui.each(columns, function(_c: Column, i: number): Node
 						return column(function(): Column
