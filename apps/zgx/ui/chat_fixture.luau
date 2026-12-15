@@ -2551,7 +2551,7 @@ sessions_stub.start_compare = function(req: any): any
 		table.insert(names, `{a.harness}/{a.model}`)
 	end
 	note(`start_compare:{req.owner}:{req.text}:{table.concat(names, ",")}`)
-	return settled("c9")
+	return settled({ compare = "c9", errors = {} })
 end
 sessions_stub.keep_compare = function(chat: string, without_merge: boolean?): any
 	note(`keep_compare:{chat}{if without_merge then "|without_merge" else ""}`)

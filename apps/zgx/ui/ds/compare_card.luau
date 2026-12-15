@@ -265,6 +265,22 @@ local function head(props: Props): Node
 	}
 end
 
+local function note_line(props: Props): Node
+	return ui.show(function(): boolean
+		return props.note ~= nil and props.note() ~= nil
+	end, ui.text {
+		function(): string
+			return if props.note then props.note() or "" else ""
+		end,
+		class = "compare-note",
+		literal = true,
+		wrap = true,
+		pt = "$space.2",
+		text_size = "$font.size.xs",
+		color = "$zeron.status.failed",
+	})
+end
+
 local function kept_line(c: Column, props: Props): Node
 	local others = #props.columns() - 1
 	local parts = { locale.s("ds.compare_card.kept", { name = c.name }) }
@@ -313,6 +329,7 @@ local function kept_line(c: Column, props: Props): Node
 				props.on_undo(c.chat)
 			end),
 		},
+		note_line(props),
 		ui.row {
 			items = "center",
 			gap = ui.raw(6, "the mockup's caption"),
@@ -386,19 +403,7 @@ function M.Card(props: Props): Node
 						end,
 					}),
 				},
-				ui.show(function(): boolean
-					return props.note ~= nil and props.note() ~= nil
-				end, ui.text {
-					function(): string
-						return if props.note then props.note() or "" else ""
-					end,
-					class = "compare-note",
-					literal = true,
-					wrap = true,
-					pt = "$space.2",
-					text_size = "$font.size.xs",
-					color = "$zeron.status.failed",
-				}),
+				note_line(props),
 			}
 		end, {
 			w_full = true,

@@ -5822,7 +5822,9 @@
       "conflict": "无法合并：{files} 有冲突",
       "not_merged": "无法合并：{why}",
       "merge_stays": "已撤销。合并保留：文件夹在合并后有了变化。",
-      "not_started": "对比没有开始：{why}"
+      "not_started": "对比没有开始：{why}",
+      "no_files": "对比只发送文字：请先移除附加的文件。",
+      "some_not_started": "{n, plural, other {# 个代理}}没有开始：{why}"
     }
   },
   "sidecar": {

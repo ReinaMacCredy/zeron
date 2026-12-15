@@ -1542,8 +1542,9 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		local c = props.compare
-		if c and c.shown() and c.value:peek() then
-			if #c.agents:peek() >= 2 and not has_cargo() and string.find(text, "%S") and c.send(text, c.agents:peek()) then
+		if c and c.value:peek() then
+			local ready = c.shown() and not (running and running:peek()) and #c.agents:peek() >= 2 and not has_cargo()
+			if ready and string.find(text, "%S") and c.send(text, c.agents:peek()) then
 				value:set("")
 			end
 			return
@@ -1581,8 +1582,9 @@ return ui.component(function(props: Props): Node
 			menus_below = props.menus_below,
 		}
 		else nil
+	-- Picked where it isn't offered (a new chat sent to the Cloud), Compare stays on and holds Send rather than sending as One.
 	local function compare_on(): boolean
-		return compare ~= nil and compare.shown() and compare.value:get()
+		return compare ~= nil and compare.value:get()
 	end
 	local function options_room(): number
 		return if (mission_on() or compare_on()) and not asking() then OPTIONS else 0
@@ -2383,7 +2385,7 @@ return ui.component(function(props: Props): Node
 					or access_blocked()
 					or (props.send_held ~= nil and props.send_held())
 					or not (has_text() or has_cargo() or dictating())
-					or (compare ~= nil and compare_on() and (#compare.agents:get() < 2 or has_cargo()))
+					or (compare ~= nil and compare_on() and (not compare.shown() or (running ~= nil and running:get()) or #compare.agents:get() < 2 or has_cargo()))
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,

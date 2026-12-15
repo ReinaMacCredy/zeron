@@ -5822,7 +5822,9 @@
       "conflict": "Couldn't merge: conflicts in {files}",
       "not_merged": "Couldn't merge: {why}",
       "merge_stays": "Undone. The merge stays: the folder changed after it.",
-      "not_started": "Compare didn't start: {why}"
+      "not_started": "Compare didn't start: {why}",
+      "no_files": "Compare sends words only: take the attached files off first.",
+      "some_not_started": "{n, plural, one {# agent} other {# agents}} didn't start: {why}"
     }
   },
   "sidecar": {

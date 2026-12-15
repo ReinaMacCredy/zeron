@@ -933,14 +933,17 @@ local function Composer(): Node
 		local here = sessions.now:get().here
 		if new_chat() then
 			local p = where.plan()
-			return Bots.home:get() == nil and p.cloud == nil and p.send == nil and (p.device == nil or p.device == here)
+			-- (A new chat in a worktree of its own gets it on its first send, which a Compare never makes.)
+			return Bots.home:get() == nil and p.cloud == nil and p.send == nil and not p.worktree and (p.device == nil or p.device == here)
 		end
 		local s = open()
 		return s ~= nil and Bots.of_chat(s.id) == nil and s.device == here
 	end
 	ui.effect(function()
 		session_id:get()
+		editing:get()
 		compare:set(false)
+		compare_agents:set({})
 	end)
 	local parked = ui.shared("chat.composer.edits", {} :: { [string]: any })
 	local edits = Asks.queue_edits {
@@ -1994,21 +1997,38 @@ local function Composer(): Node
 				agents = compare_agents,
 				worktrees = project_git,
 				send = function(text: string, agents: { any }): boolean
+					if #shared.cargo:peek() > 0 then
+						own_notice:set { tone = "danger", key = "chat.compare.no_files", dismissable = true }
+						return false
+					end
+					local from = session_id:peek()
+					if not from and where.blocked:peek() then
+						return false
+					end
+					local landed = from
 					local function didnt(err: any)
 						own_notice:set { tone = "danger", text = ui.t("chat.compare.not_started", { why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) }):get(), dismissable = true }
-						if shared.text:peek() == "" then
+						-- (Back in the draft it came from, Compare still picked: a second Send asks the same agents.)
+						if session_id:peek() == landed and shared.text:peek() == "" then
 							shared.restore(text, {})
+							compare:set(true)
+							compare_agents:set(agents)
 						end
 					end
 					local function start(owner: string)
-						sessions.start_compare({ owner = owner, text = text, agents = agents, request = store.new_id() }):after(function() end, didnt)
+						sessions.start_compare({ owner = owner, text = text, agents = agents, request = store.new_id() }):after(function(started: any)
+							local missed = if type(started) == "table" then started.errors else nil
+							if missed and #missed > 0 then
+								own_notice:set { tone = "warning", text = ui.t("chat.compare.some_not_started", { n = #missed, why = tostring(missed[1]) }):get(), dismissable = true }
+							end
+						end, didnt)
 					end
-					local owner = session_id:peek()
-					if owner then
-						start(owner)
+					if from then
+						start(from)
 					else
 						-- (A new chat is made first, with no message: StartCompare writes the prompt into it.)
 						local plan = where.plan()
+						local config = { model = model:peek(), effort = effort:peek(), access = access:peek() }
 						sessions
 							.create({ project = plan.project, device = if plan.project then nil else plan.device, branch = plan.branch, cwd = if plan.worktree then nil else plan.cwd })
 							:after(function(made: any)
@@ -2016,13 +2036,14 @@ local function Composer(): Node
 									didnt(made)
 									return
 								end
+								landed = made
 								store.open(made)
 								route.open_session(made, true)
 								-- (No first message sets its config or names it, as a send would: the composer's picks and the prompt's first line do.)
 								local first = string.match(text, "[^\n]*%S[^\n]*") or text
 								local cut = utf8.offset(first, 81)
 								sessions.rename(made, if cut then string.sub(first, 1, cut - 1) .. "…" else first)
-								local asked, configured = pcall(ui.call, "chat.configure", { id = made, model = model:peek(), effort = effort:peek(), access = access:peek() })
+								local asked, configured = pcall(ui.call, "chat.configure", { id = made, model = config.model, effort = config.effort, access = config.access })
 								if asked and configured then
 									configured:after(function()
 										start(made)
@@ -2237,8 +2258,9 @@ local function Composer(): Node
 			drop_overlay = false,
 			on_send = send,
 			draft_moves = {
+				-- (Not in Compare: a move sends as one agent.)
 				shown = function(): boolean
-					return session_id:get() ~= nil and editing:get() == nil
+					return session_id:get() ~= nil and editing:get() == nil and not compare:get()
 				end,
 				move = function()
 					move_draft(false)

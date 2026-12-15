@@ -109,7 +109,9 @@ M.Card = ui.component(function(props: { id: string, ctx: Context }): Node
 					if type(text) == "string" then
 						answers:set_key({ chat }, text)
 					end
-				end, function() end)
+				end, function()
+					asked[chat] = nil
+				end)
 			end
 			return answers:get()[chat]
 		end,

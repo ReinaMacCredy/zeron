@@ -1162,7 +1162,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let params = json!({ "ownerChatId": field("owner"), "text": field("text"), "agents": agents, "clientRequestId": field("request") });
         async move {
             let back = engine::get().call(zeron_proto::compare::methods::START_COMPARE, params).await?;
-            Ok(back["compareId"].as_str().map_or(Value::Nil, Value::from))
+            let children = back["children"].as_array().into_iter().flatten();
+            let errors = children.filter_map(|c| c["error"].as_str().map(Value::from));
+            Ok(Value::record([
+                ("compare", back["compareId"].as_str().map_or(Value::Nil, Value::from)),
+                ("errors", Value::List(errors.collect::<Vec<_>>().into())),
+            ]))
         }
     });
     host.async_action("sessions.keep_compare", move |args| {
