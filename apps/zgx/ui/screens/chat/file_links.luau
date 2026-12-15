@@ -254,6 +254,15 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 		return nil
 	end
 	local path = if string.find(p2, "%", 1, true) then (decode(p2) or p2) else p2
+	-- (`file:///C:/…`: a file of a Windows device, by its URL; by its whole
+	-- path while the chat's folder isn't known yet.)
+	local drive_url = file_url and string.match(path, "^/%a:/") ~= nil
+	if drive_url then
+		if root and root ~= "" and not windows then
+			return nil
+		end
+		path = string.sub(path, 2)
+	end
 	if path == "" or not clean(path) then
 		return nil
 	end
@@ -262,7 +271,7 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 		path = string.gsub(home, "/+$", "") .. string.sub(path, 2)
 	end
 	local end_line = if line1 then end1 else end2
-	if string.sub(path, 1, 1) == "/" or (windows and drive(path)) then
+	if string.sub(path, 1, 1) == "/" or ((windows or drive_url) and drive(path)) then
 		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not string.find(file_name(path), ".", 1, true)) then
 			return nil
 		end

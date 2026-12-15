@@ -50,7 +50,11 @@ pub fn install(host: &ScriptHost) {
         if blob.is_empty() {
             return Err("no ref".into());
         }
-        let reply = engine::get().call("FetchToolBlob", json!({ "blobRef": blob })).await?;
+        let mut params = json!({ "blobRef": blob });
+        if let Some(device) = blob.split_once('/').and_then(|(doc, _)| crate::chat::host_of(doc)) {
+            params["targetDeviceId"] = Json::String(device);
+        }
+        let reply = engine::get().call("FetchToolBlob", params).await?;
         let text = reply["text"].as_str().unwrap_or_default();
         blob_value(&blob, text).ok_or_else(|| "Nothing to show".to_string())
     });

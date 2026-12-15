@@ -3667,6 +3667,31 @@ ui.command {
 		}
 	end,
 }
+-- A chat on a Windows device: its tools name files by drive paths, in its folder and out of it.
+ui.command {
+	id = "kinds_windows",
+	title = "A chat on a Windows device",
+	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "C:\\Users\\reina\\atlas"
+		store.session:set(s)
+		store.messages:push {
+			id = "kw1",
+			role = "assistant",
+			text = "Done.",
+			model = "Opus",
+			at = "Sep 8, 1:52 PM",
+			copy = "Done.",
+			blocks = {
+				{ id = "g", kind = "tools", summary = "Edited a file · Windows", tools = {
+					{ id = "kw-e", kind = "edit", verb = "Edited", target = "lib.rs", path = "C:\\Users\\reina\\atlas\\src\\lib.rs" },
+					{ id = "kw-r", kind = "read", verb = "Read", target = "notes.md", path = "C:\\Users\\reina\\Desktop\\notes.md", output = "a note" },
+				} },
+				{ id = "t", kind = "text", text = "Done." },
+			},
+		}
+	end,
+}
 -- The secret card on a host without `chat.answer_secret`, or one whose chat is gone (no answer comes back).
 ui.command {
 	id = "kinds_old_host",
