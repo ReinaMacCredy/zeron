@@ -107,6 +107,20 @@ do
 		note(`sign_in_to:{id}:{provider}`)
 	end
 end
+-- (Another device's home, as its engine lists it, a frame later; what's asked noted.)
+do
+	local stub_projects = require("@account/projects") :: any
+	stub_projects.folders = function(device: string, path: string?): any
+		note(`folders:{device}:{path or ""}`)
+		return {
+			after = function(_: any, done: (any) -> ())
+				ui.after(0, function()
+					done({ path = "/home/builder", entries = {} })
+				end)
+			end,
+		}
+	end
+end
 local function set_goal(id: string, goal: any)
 	local now = table.clone(sessions.now:peek() :: any)
 	local chats = table.clone(now.chats)
@@ -3500,7 +3514,7 @@ ui.command {
 		}
 		local reply = "The fix is in [the parser](src/parse.rs#L12) and [the host](/work/atlas/src/main.rs:40). "
 			.. "Not [this one](/etc/hosts.conf), nor [the docs](https://example.com/a.rs). "
-			.. "PR: **https://github.com/zeronsh/example/pull/1**. The [demo page](out/demo.html) and [the old one](/tmp/site/index.html).\n\nSee Cargo.toml\n\nversion 1.2"
+			.. "PR: **https://github.com/zeronsh/example/pull/1**. The [demo page](out/demo.html) and [the old one](/tmp/site/index.html), [the notes](~/notes.md).\n\nSee Cargo.toml\n\nversion 1.2"
 		store.messages:push {
 			id = "la1",
 			role = "assistant",
@@ -3696,6 +3710,7 @@ ui.command {
 				{ id = "g", kind = "tools", summary = "Edited a file · Windows", tools = {
 					{ id = "kw-e", kind = "edit", verb = "Edited", target = "lib.rs", path = "C:\\Users\\reina\\atlas\\src\\lib.rs" },
 					{ id = "kw-r", kind = "read", verb = "Read", target = "notes.md", path = "C:\\Users\\reina\\Desktop\\notes.md", output = "a note" },
+					{ id = "kw-m", kind = "read", verb = "Read", target = "main.py", path = "tools\\main.py", output = "print()" },
 				} },
 				{ id = "t", kind = "text", text = "Done." },
 			},

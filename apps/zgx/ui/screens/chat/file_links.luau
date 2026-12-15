@@ -210,10 +210,43 @@ function M.chip(target: string, root: string?, home: string?): boolean
 	return r ~= nil and not r.outside
 end
 
--- (Only a session on this Mac: another machine's home is not known here.)
+-- A session's device's home: this Mac's from the app; another's asked of
+-- its own engine (`projects.folders` with no path) once a chat on it wants
+-- one, again a while after it didn't answer. A drive's with `/`, as its
+-- paths are read.
+local homes: any = nil
+local asked: { [string]: number } = {}
+local ASK_AGAIN_MS = 30000
+
+local function slashed(home: string?): string?
+	if not home or home == "" then
+		return nil
+	end
+	return if drive(home) then (string.gsub(home, "\\", "/")) else home
+end
+
 function M.home(s: { device: string? }?): string?
+	if not s then
+		return nil
+	end
 	local now = (require :: any)("@account/sessions").now:peek()
-	return if s and (s.device == nil or s.device == now.here) and now.home ~= "" then now.home else nil
+	if s.device == nil or s.device == now.here then
+		return slashed(now.home)
+	end
+	local device = s.device :: string
+	homes = homes or ui.state("homes", {} :: { [string]: string })
+	local home = homes:get()[device]
+	if not home and ui.now() - (asked[device] or -ASK_AGAIN_MS) >= ASK_AGAIN_MS then
+		asked[device] = ui.now()
+		local projects = (require :: any)("@account/projects")
+		projects.folders(device, nil):after(function(listing: any)
+			local path = if type(listing) == "table" and type(listing.path) == "string" then slashed(listing.path) else nil
+			if path then
+				homes:set_key(device, path)
+			end
+		end, function() end)
+	end
+	return home
 end
 
 function M.resolve(target: string, root: string?, home: string?): Resolved?
@@ -267,11 +300,12 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 		return nil
 	end
 	local line, column = line1 or line2, column1 or column2
-	if home and not file_url and string.sub(path, 1, 2) == "~/" then
-		path = string.gsub(home, "/+$", "") .. string.sub(path, 2)
+	local homed = home ~= nil and not file_url and string.sub(path, 1, 2) == "~/"
+	if homed then
+		path = string.gsub(home :: string, "/+$", "") .. string.sub(path, 2)
 	end
 	local end_line = if line1 then end1 else end2
-	if string.sub(path, 1, 1) == "/" or ((windows or drive_url) and drive(path)) then
+	if string.sub(path, 1, 1) == "/" or ((windows or drive_url or homed) and drive(path)) then
 		if #path == 1 or string.sub(path, 1, 2) == "//" or string.sub(path, -1) == "/" or (not file_url and not string.find(file_name(path), ".", 1, true)) then
 			return nil
 		end
