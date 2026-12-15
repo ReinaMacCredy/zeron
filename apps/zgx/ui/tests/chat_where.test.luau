@@ -293,6 +293,7 @@ test("another device that takes the work keeps the project; its first branch is 
 	app:click('role:option "pc/experiment"')
 	settle(app)
 	expect(app:has("#composer-where-note")).to_be(false)
+	pick_in(app, "Checkout", "Worktree An isolated")
 	send(app, "Try the experiment")
 	local calls = app:state("calls")
 	expect(calls).never.to_contain("send_work:")

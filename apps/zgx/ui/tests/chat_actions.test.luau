@@ -29,9 +29,10 @@ test("a new chat is made in the project, sent its first message, and opened", fu
 	settle(app)
 	local calls = app:state("calls")
 	expect(calls).to_contain("create:atlas:")
-	expect(calls).to_contain("send:new1:Start the release")
-	expect(calls).to_contain("open:new1")
-	expect(calls:find("open:new1", 1, true) < calls:find("send:new1", 1, true)).to_be(true)
+	local made = calls:match("made_id:([^,]+)")
+	expect(calls).to_contain(`send:{made}:Start the release`)
+	expect(calls).to_contain(`open:{made}`)
+	expect(calls:find(`open:{made}`, 1, true) < calls:find(`send:{made}`, 1, true)).to_be(true)
 	expect(app:wait('~"Start the release"', { timeout_ms = 2000 })).to_be(true)
 end)
 

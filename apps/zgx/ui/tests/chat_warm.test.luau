@@ -169,6 +169,7 @@ test("a new chat in a worktree made as it's sent starts nothing early", function
 	local app = fresh()
 	app:command("go_new_by_hand")
 	settle(app)
+	pick(app, "Checkout", "Worktree An isolated")
 	app:type(BOX, "Branch off")
 	settle(app)
 	expect(calls(app)).never.to_contain("warm:new")

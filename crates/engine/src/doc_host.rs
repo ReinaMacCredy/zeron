@@ -9009,6 +9009,15 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        // A repository without a commit has nothing to check out: a worktree of it would be empty.
+        if repos
+            .head_sha(std::path::Path::new(&spec.repo_path))
+            .await
+            .is_ok_and(|sha| sha.is_none())
+        {
+            tracing::info!(chat = %chat_id, repo = %spec.repo_path, "worktree spec: repository has no commit, running in the checkout");
+            return Ok((spec.repo_path.clone(), None));
+        }
         let worktree = repos
             .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
             .await?;
