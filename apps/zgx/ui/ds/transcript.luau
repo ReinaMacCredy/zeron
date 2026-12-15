@@ -1878,13 +1878,15 @@ local function Transcript(props: Props): Node
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
 	-- (A tool's file as a link's target, read by the same resolver: absolute as `file://`, a Windows
-	-- host's drive path as `file:///C:/`, relative as a mention.)
+	-- host's drive path as `file:///C:/`, relative as a mention. Off a Unix path, `\` is a
+	-- Windows host's separator: `C:\x\y.rs`, `src\y.rs`.)
 	local function file_target(path: string): string
-		local drive = string.match(path, "^%a:[\\/]") ~= nil
-		local encoded = string.gsub(if drive then (string.gsub(path, "\\", "/")) else path, "[^%w%-%._~/]", function(c: string): string
+		local unix = string.sub(path, 1, 1) == "/"
+		local slashed = if unix then path else (string.gsub(path, "\\", "/"))
+		local encoded = string.gsub(slashed, "[^%w%-%._~/]", function(c: string): string
 			return string.format("%%%02X", string.byte(c))
 		end)
-		return if string.sub(path, 1, 1) == "/" then "file://" .. encoded elseif drive then "file:///" .. encoded else "zeron-file:" .. encoded
+		return if unix then "file://" .. encoded elseif string.match(slashed, "^%a:/") then "file:///" .. encoded else "zeron-file:" .. encoded
 	end
 	local open_link, file_link = props.open_link, props.file_link
 	local tool_open = if open_link and file_link

@@ -410,9 +410,11 @@ test("kinds: a Windows device's tool files open by its drive paths, in its folde
 	app:frames(30)
 	app:click('.tool-file-badge >> "lib.rs"')
 	app:click('.tool-file-badge >> "notes.md"')
+	app:click('.tool-file-badge >> "main.py"')
 	app:frames(5)
 	expect(app:state("calls")).to_contain("open_file:s2:src/lib.rs")
 	expect(app:state("calls")).to_contain("open_file:s2:C:/Users/reina/Desktop/notes.md")
+	expect(app:state("calls")).to_contain("open_file:s2:tools/main.py")
 end)
 
 test("kinds: a file named with no `.` is a link that opens, inside the folder or outside it", function()
