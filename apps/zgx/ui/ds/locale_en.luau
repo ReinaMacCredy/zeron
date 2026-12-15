@@ -1657,6 +1657,7 @@ return {
 	["ds.compare_card.from"] = "From {name} · {model}",
 	["ds.compare_card.from_agent"] = "From {name}",
 	["ds.compare_card.stopped"] = "Stopped",
+	["ds.compare_card.none_done"] = "No answer to keep",
 	["common.loading"] = "Loading…",
 	["common.something_went_wrong"] = "Something went wrong.",
 	["common.open"] = "Open",

@@ -1148,7 +1148,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 .iter()
                 .map(|a| {
                     let word = |key: &str| a.field(key).map(text).filter(|s| !s.is_empty());
-                    json!({ "harness": word("harness"), "model": word("model"), "reasoning": word("reasoning") })
+                    let harness = word("harness");
+                    // (The catalog's model is "<harness>/<model>", as a send splits it; the engine takes the harness's own id.)
+                    let model = word("model").map(|m| match (m.split_once('/'), harness.as_deref()) {
+                        (Some((h, own)), Some(of)) if h == of => own.to_owned(),
+                        _ => m,
+                    });
+                    json!({ "harness": harness, "model": model, "reasoning": word("reasoning") })
                 })
                 .collect(),
             _ => Vec::new(),

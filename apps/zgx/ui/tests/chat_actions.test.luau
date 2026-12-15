@@ -1185,6 +1185,7 @@ test("Compare from the new chat page makes the chat first, with no message, and 
 	settle(app)
 	local calls = app:state("calls")
 	expect(calls).to_contain("made_id:new1")
+	expect(calls).to_contain("rename:new1:Try three layouts")
 	expect(calls).to_contain("start_compare:new1:Try three layouts:")
 	expect(calls).never.to_contain("send:new1")
 	expect(app:error()).to_be(nil)

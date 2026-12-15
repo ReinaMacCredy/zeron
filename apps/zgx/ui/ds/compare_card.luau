@@ -249,7 +249,15 @@ local function head(props: Props): Node
 		ui.text {
 			function(): string
 				local n = working()
-				return if n > 0 then locale.s("ds.compare_card.working_n", { n = n }) else locale.s("ds.compare_card.keep_one")
+				if n > 0 then
+					return locale.s("ds.compare_card.working_n", { n = n })
+				end
+				for _, c in props.columns() do
+					if c.state == "done" then
+						return locale.s("ds.compare_card.keep_one")
+					end
+				end
+				return locale.s("ds.compare_card.none_done")
 			end,
 			shrink = 0,
 			color = "$text.tertiary",

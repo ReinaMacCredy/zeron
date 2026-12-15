@@ -1985,7 +1985,8 @@
       "not_kept": "{n} not kept",
       "from": "From {name} · {model}",
       "from_agent": "From {name}",
-      "stopped": "Stopped"
+      "stopped": "Stopped",
+      "none_done": "No answer to keep"
     }
   },
   "settings": {

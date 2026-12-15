@@ -2542,6 +2542,9 @@ end
 sessions_stub.work_progress = function(_chat: string): any
 	return settled(if held_work then { sent = 1572864, total = 4194304 } else nil)
 end
+sessions_stub.rename = function(id: string, title: string)
+	note(`rename:{id}:{title}`)
+end
 sessions_stub.start_compare = function(req: any): any
 	local names: { string } = {}
 	for _, a in req.agents do

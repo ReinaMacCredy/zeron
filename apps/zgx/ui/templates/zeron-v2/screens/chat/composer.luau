@@ -1946,6 +1946,9 @@ local function Composer(): Node
 				send = function(text: string, agents: { any }): boolean
 					local function didnt(err: any)
 						own_notice:set { tone = "danger", text = ui.t("chat.compare.not_started", { why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) }):get(), dismissable = true }
+						if shared.text:peek() == "" then
+							shared.restore(text, {})
+						end
 					end
 					local function start(owner: string)
 						sessions.start_compare({ owner = owner, text = text, agents = agents, request = store.new_id() }):after(function() end, didnt)
@@ -1965,7 +1968,20 @@ local function Composer(): Node
 								end
 								store.open(made)
 								route.open_session(made, true)
-								start(made)
+								-- (No first message sets its config or names it, as a send would: the composer's picks and the prompt's first line do.)
+								local first = string.match(text, "[^\n]*%S[^\n]*") or text
+								local cut = utf8.offset(first, 81)
+								sessions.rename(made, if cut then string.sub(first, 1, cut - 1) .. "…" else first)
+								local asked, configured = pcall(ui.call, "chat.configure", { id = made, model = model:peek(), effort = effort:peek(), access = access:peek() })
+								if asked and configured then
+									configured:after(function()
+										start(made)
+									end, function()
+										start(made)
+									end)
+								else
+									start(made)
+								end
 							end, didnt)
 					end
 					compare:set(false)

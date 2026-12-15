@@ -1543,7 +1543,7 @@ return ui.component(function(props: Props): Node
 		end
 		local c = props.compare
 		if c and c.shown() and c.value:peek() then
-			if #c.agents:peek() >= 2 and string.find(text, "%S") and c.send(text, c.agents:peek()) then
+			if #c.agents:peek() >= 2 and not has_cargo() and string.find(text, "%S") and c.send(text, c.agents:peek()) then
 				value:set("")
 			end
 			return
@@ -2383,7 +2383,7 @@ return ui.component(function(props: Props): Node
 					or access_blocked()
 					or (props.send_held ~= nil and props.send_held())
 					or not (has_text() or has_cargo() or dictating())
-					or (compare ~= nil and compare_on() and #compare.agents:get() < 2)
+					or (compare ~= nil and compare_on() and (#compare.agents:get() < 2 or has_cargo()))
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,

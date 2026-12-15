@@ -1985,7 +1985,8 @@
       "not_kept": "{n} 个未保留",
       "from": "来自 {name} · {model}",
       "from_agent": "来自 {name}",
-      "stopped": "已停止"
+      "stopped": "已停止",
+      "none_done": "没有可保留的回答"
     }
   },
   "settings": {
