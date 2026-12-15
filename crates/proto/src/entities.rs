@@ -636,6 +636,8 @@ pub struct Delegation {
     pub progress: Option<DelegationProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_facts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare: Option<crate::compare::CompareRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3775,6 +3777,7 @@ mod tests {
             findings_announced: Default::default(),
             progress: None,
             pane_facts: None,
+            compare: None,
             route: None,
         });
         chat
