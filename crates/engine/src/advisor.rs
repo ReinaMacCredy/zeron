@@ -21,8 +21,8 @@ const TRANSCRIPT_BUDGET: usize = 480_000;
 /// Codex keeps about this much of a command's output in its own context.
 const TOOL_OUTPUT_CAP: usize = 16_000;
 
-/// Each tool call's own input, output and diff as the run journal keeps them, by part id.
-pub(crate) type JournaledTools = HashMap<String, (ToolCall, Option<String>, Option<ToolDiff>)>;
+/// Each tool call's output and diff as the run journal keeps them, by part id.
+pub(crate) type JournaledTools = HashMap<String, (Option<String>, Option<ToolDiff>)>;
 
 /// What Claude Code tells its agent about its own advisor, word for word but
 /// for the parameter line.
@@ -55,10 +55,18 @@ pub(crate) struct Advice {
 pub(crate) fn transcript(entries: &[Arc<SessionMessageEntry>], journal: &JournaledTools) -> String {
     let blocks: Vec<String> = entries
         .iter()
-        .map(|entry| clip_middle(&render(entry, journal), TRANSCRIPT_BUDGET / 4))
-        .filter(|block| !block.is_empty())
+        .flat_map(|entry| render(entry, journal))
+        .map(|block| clip_middle(&block, TRANSCRIPT_BUDGET / 4))
         .collect();
     fit(blocks, TRANSCRIPT_BUDGET)
+}
+
+/// Tools whose inputs and outputs Zeron keeps out of every transcript: what
+/// was typed on the computer or in a terminal, and a delegated prompt.
+fn withheld(call: &ToolCall) -> bool {
+    zeron_proto::delegation::is_delegating_command(call)
+        || matches!(call, ToolCall::Mcp { server, tool, .. }
+            if server == "zeron" && zeron_proto::delegation::is_withheld_cli_tool_name(tool))
 }
 
 /// Secrets out, the way a command's kept output is redacted.
@@ -71,10 +79,16 @@ fn redacted(call: &ToolCall, text: &str) -> Option<String> {
     }
 }
 
-fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> String {
-    let mut out = String::new();
+/// An entry's parts, one block each, the first under the entry's role.
+fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> Vec<String> {
+    let mut blocks = Vec::new();
     for part in &entry.parts {
         let line = match part {
+            MessagePart::Tool {
+                call,
+                resolved: false,
+                ..
+            } if call.is_advisor() => "[advisor call: the one you are answering now]".into(),
             MessagePart::Text { text, .. } if !text.trim().is_empty() => text.trim().to_owned(),
             MessagePart::Reasoning { text, .. } if !text.trim().is_empty() => {
                 format!("[thinking] {}", text.trim())
@@ -103,13 +117,15 @@ fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> String {
                 output_bytes,
                 exit_code,
                 subagent_tail,
+                privacy_suppressed,
                 ..
             } => {
-                let (call, output, diff) = match journal.get(id) {
-                    Some((call, kept, diff)) => {
-                        (call, kept.as_ref().or(output.as_ref()), diff.as_ref())
-                    }
-                    None => (call, output.as_ref(), None),
+                let journaled = journal
+                    .get(id)
+                    .filter(|_| !*privacy_suppressed && !withheld(call));
+                let (output, diff) = match journaled {
+                    Some((kept, diff)) => (kept.as_ref().or(output.as_ref()), diff.as_ref()),
+                    None => (output.as_ref(), None),
                 };
                 let mut tool = format!(
                     "[tool call] {}",
@@ -156,23 +172,20 @@ fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> String {
             }
             _ => continue,
         };
-        if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-        out.push_str(&line);
+        blocks.push(line);
     }
-    if out.is_empty() {
-        return out;
+    if let Some(first) = blocks.first_mut() {
+        let role = match entry.role {
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::System => "system",
+        };
+        *first = format!("### {role}\n{first}");
     }
-    let role = match entry.role {
-        MessageRole::User => "user",
-        MessageRole::Assistant => "assistant",
-        MessageRole::System => "system",
-    };
-    format!("### {role}\n{out}")
+    blocks
 }
 
-/// The first entry (the task) and as much of the end as fits.
+/// The first part (the task) and as many of the newest parts as fit.
 fn fit(blocks: Vec<String>, budget: usize) -> String {
     let total: usize = blocks.iter().map(|b| b.len() + 2).sum();
     if total <= budget || blocks.len() < 2 {
@@ -191,7 +204,7 @@ fn fit(blocks: Vec<String>, budget: usize) -> String {
     let omitted = blocks.len() - 1 - tail.len();
     let mut out = blocks[0].clone();
     out.push_str(&format!(
-        "\n\n[{omitted} entries left out here to fit the advisor's context]"
+        "\n\n[{omitted} parts left out here to fit the advisor's context]"
     ));
     for block in tail {
         out.push_str("\n\n");
@@ -320,4 +333,77 @@ pub(crate) async fn consult(
         harness: harness_id,
         model: reply.model.or(model),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(role: &str, parts: serde_json::Value) -> Arc<SessionMessageEntry> {
+        Arc::new(
+            serde_json::from_value(serde_json::json!({
+                "id": format!("e-{role}"), "role": role, "parts": parts, "createdAt": 0, "deviceId": "d"
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_advisor_reads_kept_tools_but_never_withheld_ones_and_cuts_by_part() {
+        let typed =
+            serde_json::json!({ "kind": "mcp", "server": "zeron", "tool": "computer_type_text" });
+        let entries = vec![
+            entry(
+                "user",
+                serde_json::json!([{ "kind": "text", "id": "t", "text": "fix calc.py" }]),
+            ),
+            entry(
+                "assistant",
+                serde_json::json!([
+                    { "kind": "tool", "id": "read", "call": { "kind": "readFile", "path": "calc.py" }, "resolved": true },
+                    { "kind": "tool", "id": "typed", "call": typed, "resolved": true },
+                    { "kind": "text", "id": "big0", "text": "x".repeat(TRANSCRIPT_BUDGET / 4) },
+                    { "kind": "text", "id": "big1", "text": "x".repeat(TRANSCRIPT_BUDGET / 4) },
+                    { "kind": "text", "id": "big2", "text": "x".repeat(TRANSCRIPT_BUDGET / 4) },
+                    { "kind": "text", "id": "big3", "text": "x".repeat(TRANSCRIPT_BUDGET / 4) },
+                    { "kind": "text", "id": "late", "text": "the newest words" },
+                    { "kind": "tool", "id": "ask", "call": { "kind": "mcp", "server": "zeron", "tool": "advisor" }, "resolved": false }
+                ]),
+            ),
+        ];
+        let journal = JournaledTools::from([
+            (
+                "read".to_owned(),
+                (Some("def add(a, b): return a - b".to_owned()), None),
+            ),
+            ("typed".to_owned(), (Some("hunter2".to_owned()), None)),
+        ]);
+        let small = transcript(&entries[..1], &journal);
+        assert!(small.starts_with("### user\nfix calc.py"));
+        let whole = transcript(&entries, &journal);
+        assert!(whole.starts_with("### user\nfix calc.py"), "the task stays");
+        assert!(whole.contains("the newest words"), "the newest part stays");
+        assert!(whole.contains("parts left out"), "{}", &whole[..200]);
+        assert!(whole.len() <= TRANSCRIPT_BUDGET + 200, "{}", whole.len());
+        assert!(whole.contains("[advisor call: the one you are answering now]"));
+        assert!(!whole.contains("hunter2"), "what was typed stays out");
+        let without_big = transcript(
+            &[
+                entries[0].clone(),
+                entry(
+                    "assistant",
+                    serde_json::json!([
+                        { "kind": "tool", "id": "read", "call": { "kind": "readFile", "path": "calc.py" }, "resolved": true },
+                        { "kind": "tool", "id": "typed", "call": typed, "resolved": true }
+                    ]),
+                ),
+            ],
+            &journal,
+        );
+        assert!(
+            without_big.contains("return a - b"),
+            "a read's content reaches the advisor"
+        );
+        assert!(!without_big.contains("hunter2"));
+    }
 }

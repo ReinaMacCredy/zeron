@@ -106,6 +106,11 @@ fn strip_part(chat_id: &str, part: &mut MessagePart) -> Option<SidecarPayload> {
         preview_paths.clear();
         return None;
     }
+    // Its answer was capped and redacted at the fold, and the chip shows it whole.
+    if zeron_proto::delegation::is_zeron_advisor(call) {
+        *call = sanitize_tool_call(call);
+        return None;
+    }
     let orig_exec_command = match call {
         zeron_proto::ToolCall::Exec { command } => Some(command.clone()),
         _ => None,

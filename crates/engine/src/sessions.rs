@@ -2889,7 +2889,7 @@ impl SessionsEngine {
     /// in the parent's journal (a subagent doc id names its parent, see
     /// [`subagent_doc_id`]), so the scan looks through the tag. `None` when
     /// this device never ran the chat (a remote peer's journal).
-    /// Every top-level tool call's own input and output in the run journal, by part id.
+    /// Every top-level tool call's output and diff in the run journal, by part id.
     pub(crate) fn journaled_tools(&self, chat_id: &str) -> crate::advisor::JournaledTools {
         let events = match self.inner.journal.replay(chat_id, 0) {
             Ok(events) => events,
@@ -2901,14 +2901,8 @@ impl SessionsEngine {
         let mut tools = crate::advisor::JournaledTools::new();
         for (_, event) in events {
             match event {
-                AgentEvent::ToolCall { id, call } => {
-                    tools.insert(id, (call, None, None));
-                }
                 AgentEvent::ToolResult { id, output, diff, .. } => {
-                    if let Some(tool) = tools.get_mut(&id) {
-                        tool.1 = output;
-                        tool.2 = diff;
-                    }
+                    tools.insert(id, (output, diff));
                 }
                 _ => {}
             }
