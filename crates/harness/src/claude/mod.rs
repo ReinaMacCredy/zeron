@@ -443,7 +443,7 @@ fn approval_question(
         return None;
     }
     let field = |key: &str| input.get(key).and_then(Value::as_str);
-    Some(if tool == "Bash" {
+    Some(if normalize::is_shell_tool(tool) {
         approval::command("Claude", field("command").unwrap_or_default())
     } else if edit {
         let paths: Vec<&str> = field("file_path")

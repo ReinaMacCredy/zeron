@@ -166,9 +166,14 @@ fn opt_str_field(input: &Value, key: &str) -> Option<String> {
     input.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
+/// Claude Code's shell tools: `PowerShell` is its `Bash` on Windows.
+pub(crate) fn is_shell_tool(name: &str) -> bool {
+    matches!(name, "Bash" | "PowerShell")
+}
+
 pub(crate) fn decode_tool_use(name: &str, input: &Value) -> ToolCall {
     match name {
-        "Bash" => ToolCall::Exec {
+        name if is_shell_tool(name) => ToolCall::Exec {
             command: str_field(input, "command"),
         },
         "Read" => ToolCall::ReadFile {
@@ -392,7 +397,7 @@ fn empty_tool_result(id: impl Into<String>, is_error: bool) -> AgentEvent {
 
 fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<String, bool>) {
     for b in f.message.blocks() {
-        if b.kind == "tool_use" && b.name == "Bash" {
+        if b.kind == "tool_use" && is_shell_tool(&b.name) {
             let background = b
                 .input
                 .get("run_in_background")
