@@ -1,4 +1,5 @@
 local Button = require("@self/button")
+local DeviceMark = require("@self/device_mark")
 local Icon = require("@self/icon")
 local FadeText = require("@self/fade_text")
 local Mark = require("@self/mark")
@@ -19,7 +20,10 @@ export type Row = {
 	detail: string?,
 	wordless: boolean?,
 	chat: string?,
-	device: { name: string, icon: string }?,
+	device: DeviceMark.Look?,
+	-- Running since (Unix seconds); done, how long it took (seconds).
+	since: number?,
+	took: number?,
 	branch: string?,
 	diff: boolean?,
 }
@@ -48,18 +52,45 @@ local WORDS: { [string]: { key: string, ink: string } } = {
 	stopped = { key = "ds.transcript.delegated.stopped", ink = "$text.tertiary" },
 }
 
-local AWAY: { [string]: { kind: string, key: string, ink: string } } = {
-	working = { kind = "working", key = "ds.transcript.delegated.working", ink = "$text.secondary" },
-	waiting = { kind = "working", key = "ds.transcript.delegated.working", ink = "$text.secondary" },
-	connecting = { kind = "working", key = "ds.transcript.delegated.working", ink = "$text.secondary" },
-	done = { kind = "done", key = "ds.transcript.delegated.finished", ink = "$text.secondary" },
-	failed = { kind = "failed", key = WORDS.failed.key, ink = WORDS.failed.ink },
-	input = { kind = "input", key = WORDS.input.key, ink = WORDS.input.ink },
-	approval = { kind = "approval", key = WORDS.approval.key, ink = WORDS.approval.ink },
-}
-local function away(r: Row): { kind: string, key: string, ink: string }?
-	return if r.device then AWAY[r.state] else nil
+local function running(r: Row): boolean
+	return r.state == "working" or r.state == "waiting" or r.state == "connecting"
 end
+-- At work on a device that stopped answering.
+local function lost(r: Row): boolean
+	return running(r) and r.device ~= nil and r.device.offline == true
+end
+
+-- A clock's face: 2:14, 1:02:14.
+local function clock(seconds: number): string
+	local t = math.max(0, math.floor(seconds))
+	local h, m, s = t // 3600, t // 60 % 60, t % 60
+	return if h > 0 then string.format("%d:%02d:%02d", h, m, s) else string.format("%d:%02d", m, s)
+end
+local function took(seconds: number): string
+	local t = math.max(0, math.floor(seconds))
+	if t < 60 then
+		return locale.s("time.short.seconds", { n = t })
+	elseif t < 3600 then
+		return locale.s("time.short.minutes", { n = t // 60 })
+	end
+	return locale.s("time.short.hours_minutes", { h = t // 3600, m = t // 60 % 60 })
+end
+
+local Running = ui.component(function(props: { since: () -> number? }): Node
+	local now = ui.use_state(os.time())
+	ui.every(1000, function()
+		now:set(os.time())
+	end)
+	return ui.text {
+		function(): string
+			local since = props.since()
+			return if since then clock(now:get() - since) else ""
+		end,
+		tabular = true,
+		text_size = "$font.size.sm",
+		color = "$text.secondary",
+	}
+end)
 
 local function chip(class: string, icon: () -> string, words: () -> string, grows: boolean): Node
 	return ui.row {
@@ -80,11 +111,10 @@ local function chip(class: string, icon: () -> string, words: () -> string, grow
 end
 
 local function marked(r: Row): string
-	if away(r) then
-		return `by:{r.agent or ""}`
-	end
 	local s = r.state
-	if s == "working" or s == "waiting" or s == "connecting" then
+	if lost(r) then
+		return "lost"
+	elseif running(r) then
 		return "working"
 	elseif s == "input" or s == "approval" or s == "failed" then
 		return s
@@ -106,6 +136,8 @@ local function mark(now: () -> Row): Node
 			local inside: Node
 			if kind == "stopped" then
 				inside = ui.div { color = "$text.tertiary", Icon { name = "close-circle", size = GLYPH } }
+			elseif kind == "lost" then
+				inside = DeviceMark.Lost { size = GLYPH }
 			elseif string.sub(kind, 1, 3) == "by:" then
 				local name = string.sub(kind, 4)
 				inside = ui.div {
@@ -157,45 +189,64 @@ local function row(now: () -> Row, below: () -> boolean, on_open: ((chat: string
 			function(): boolean
 				return now().device ~= nil
 			end,
-			chip("delegation-device", function(): string
-				local d = now().device
-				return if d then d.icon else "monitor"
-			end, function(): string
-				local d = now().device
-				return if d then d.name else ""
-			end, false)
-		),
-		ui.show(
-			function(): boolean
-				return away(now()) ~= nil
-			end,
 			ui.row {
-				class = "delegation-state",
-				shrink = 0,
-				gap = "$space.1",
-				items = "center",
-				ui.presence(function(): string
-					local a = away(now())
-					return if a then a.kind else ""
-				end, function(kind: string): Node
-					return if kind == "" then ui.div {} else status.StatusDot { kind = kind :: any, size = 10 }
-				end),
-				ui.text {
-					function(): string
-						local a = away(now())
-						return if a then locale.s(a.key) else ""
-					end,
-					text_size = "$font.size.sm",
-					color = function(): string
-						local a = away(now())
-						return if a then a.ink else "$text.tertiary"
+				class = "delegation-device",
+				shrink = 1,
+				min_w = 0,
+				DeviceMark.Tag {
+					look = function(): DeviceMark.Look?
+						local d = now().device
+						-- (Offline shows where its work stands, not here.)
+						return if d then { name = d.name, icon = d.icon, ink = d.ink } else nil
 					end,
 				},
 			}
 		),
 		ui.show(
 			function(): boolean
-				return WORDS[now().state] ~= nil and not now().wordless and away(now()) == nil
+				local r = now()
+				return lost(r) or (running(r) and r.since ~= nil) or r.state == "done"
+			end,
+			ui.row {
+				class = "delegation-state",
+				shrink = 0,
+				gap = "$space.1",
+				items = "center",
+				ui.switch(function(): string
+					local r = now()
+					return if lost(r) then "lost" elseif running(r) then "running" else "done"
+				end, {
+					lost = ui.text { locale.t("ds.device.lost"), text_size = "$font.size.sm", color = "$text.tertiary" },
+					running = Running {
+						since = function(): number?
+							return now().since
+						end,
+					},
+					done = ui.row {
+						gap = "$space.1",
+						items = "center",
+						ui.show(
+							function(): boolean
+								return now().took ~= nil
+							end,
+							ui.text {
+								function(): string
+									local t = now().took
+									return if t then took(t) else ""
+								end,
+								tabular = true,
+								text_size = "$font.size.sm",
+								color = "$text.secondary",
+							}
+						),
+						status.Mark { mark = "tick", ink = "$zeron.status.done", size = 13 },
+					},
+				}),
+			}
+		),
+		ui.show(
+			function(): boolean
+				return WORDS[now().state] ~= nil and not now().wordless
 			end,
 			ui.text {
 				function(): string

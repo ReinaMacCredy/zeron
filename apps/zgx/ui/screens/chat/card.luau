@@ -93,15 +93,6 @@ local function git_on(c: sessions.Chat?): boolean
 	return false
 end
 
-local function device_icon(d: sessions.Device?): string
-	if d and d.platform == "cloud" then
-		return "cloud"
-	elseif d and d.platform == "linux" and not d.here then
-		return "remote-server"
-	end
-	return "laptop"
-end
-
 local function panel(): any
 	return (boundary.load("@app/screens/panel"))
 end
@@ -109,6 +100,8 @@ end
 type RowProps = {
 	id: string,
 	icon: string | () -> string,
+	-- Its glyph's ink (another device's hue), where not the label's.
+	ink: (() -> string?)?,
 	label: () -> string,
 	trail: Node?,
 	menu: boolean?,
@@ -142,7 +135,10 @@ local function row(props: RowProps): Node
 		end,
 		ui.row {
 			shrink = 0,
-			color = if props.muted then "$text.secondary" else "$text.primary",
+			color = function(): string
+				local ink = if props.ink then props.ink() else nil
+				return ink or (if props.muted then "$text.secondary" else "$text.primary")
+			end,
 			ui.presence(function(): string
 				local icon = props.icon
 				return if type(icon) == "function" then icon() else icon
@@ -654,11 +650,21 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 			id = "chat-card-device",
 			icon = function(): string
 				local c = chat()
-				return device_icon(if c then device_of(c.device) else nil)
+				local d = if c then device_of(c.device) else nil
+				return if d then sessions.device_icon(d.platform) else "laptop"
+			end,
+			ink = function(): string?
+				local c = chat()
+				local look = if c then sessions.device_look(c.device) else nil
+				return if look then look.ink else nil
 			end,
 			label = function(): string
 				local c = chat()
 				local d = if c then device_of(c.device) else nil
+				local look = if c then sessions.device_look(c.device) else nil
+				if look and look.offline then
+					return `{look.name} {locale.s("ds.device.offline")}`
+				end
 				return if d then d.name else locale.s("sidecar.local")
 			end,
 			trail = ui.show(

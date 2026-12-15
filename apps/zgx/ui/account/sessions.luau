@@ -360,7 +360,42 @@ function M.away(c: { [string]: any }): Device?
 end
 
 function M.device_icon(platform: string): any
-	return if platform == "linux" then "remote-server" elseif platform == "ios" or platform == "android" then "smartphone" else "laptop"
+	if platform == "windows" or platform == "linux" then
+		return "monitor"
+	elseif platform == "cloud" then
+		return "cloud"
+	elseif platform == "ios" or platform == "android" then
+		return "smartphone"
+	end
+	return "laptop"
+end
+
+-- A device's hue, the same on every device that lists it: from its id, so a
+-- device joining doesn't recolour the rest. A Cloud machine's is violet.
+local HUES = { "pink", "teal", "fuchsia" }
+function M.device_ink(d: Device): string
+	if d.cloud or d.platform == "cloud" then
+		return "$zeron.device.violet"
+	end
+	local h = 0
+	for i = 1, #d.id do
+		h = (h * 31 + string.byte(d.id, i)) % 2147483647
+	end
+	return `$zeron.device.{HUES[h % #HUES + 1]}`
+end
+
+-- How a device shows beside what runs there (ds/device_mark's Look): nil for
+-- this device, which is never marked, or one not known.
+function M.device_look(id: string?): { name: string, icon: string, ink: string, offline: boolean }?
+	for _, d in M.now:get().devices or {} do
+		if d.id == id then
+			if d.here or not d.name or d.name == "" then
+				return nil
+			end
+			return { name = d.name, icon = M.device_icon(d.platform), ink = M.device_ink(d), offline = d.online == false and not d.cloud }
+		end
+	end
+	return nil
 end
 
 function M.ran_on(c: { [string]: any }): string?

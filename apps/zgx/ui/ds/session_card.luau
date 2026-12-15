@@ -18,6 +18,7 @@
 local Glass = require("@self/glass")
 local Icon = require("@self/icon")
 local AgentMark = require("@self/agent_mark")
+local DeviceMark = require("@self/device_mark")
 local status = require("@self/status")
 local locale = require("@self/locale")
 
@@ -26,6 +27,9 @@ export type Props = {
 	time: (number | string)? | () -> (number | string)?,
 	device: string? | () -> string?,
 	here: boolean? | () -> boolean?,
+	-- Its device's look (ds/device_mark's, this device's too); none, a laptop
+	-- or a server as `here` says.
+	look: (DeviceMark.Look? | () -> DeviceMark.Look?)?,
 	project: string? | () -> string?,
 	waiting: string? | () -> string?,
 	branch: string? | () -> string?,
@@ -102,8 +106,10 @@ return function(props: Props): Node
 			end, line(function(): Icon.Name
 				return if read(props.here) then "laptop" else "remote-server"
 			end, function(): string
-				return read(props.device) or ""
-			end)),
+				local l: DeviceMark.Look? = read(props.look :: any)
+				local name: string = read(props.device :: any) or ""
+				return if l and l.offline then `{name} {locale.s("ds.device.offline")}` else name
+			end, nil, if props.look then DeviceMark.Glyph { look = props.look } else nil)),
 			ui.show(function(): boolean
 				return read(props.branch) ~= nil
 			end, line("git-branch", function(): string

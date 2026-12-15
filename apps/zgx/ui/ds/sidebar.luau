@@ -19,6 +19,7 @@ local motion = require("@self/motion")
 local seam = require("@self/seam")
 local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
+local DeviceMark = require("@self/device_mark")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
 local Dialog = require("@self/dialog").Dialog
@@ -136,6 +137,9 @@ export type Props = {
 	-- This device's name: first among the devices, a laptop (the rest are
 	-- remote).
 	here: Live<string?>?,
+	-- A device's look by its name (ds/device_mark's): another's marks its
+	-- chats' tiles and its group's header; this one's, its header only.
+	device_look: ((name: string) -> DeviceMark.Look?)?,
 	collapsed: State<boolean>,
 	limit: (() -> number)?,
 	direct: (() -> boolean)?,
@@ -364,6 +368,8 @@ type Group = {
 	device: string?,
 	project_name: string?,
 	shows_tile: (() -> boolean)?,
+	-- What follows its name, quieter (a device's "· offline").
+	aside: (() -> string)?,
 	children: { Group }?,
 	empty: boolean?,
 	unused: boolean?,
@@ -1334,6 +1340,14 @@ return ui.component(function(props: Props): Node
 			return not is_selected() and st ~= "done" and st ~= "input" and st ~= "approval" and st ~= "plan" and st ~= "failed"
 		end
 		local p = project_of(s.id)
+		-- (Another device's look; none grouped by device, its header says it.)
+		local function away(): DeviceMark.Look?
+			local c = cur()
+			if not props.device_look or not c.device or c.device == index:get().here or SessionRow.groups_by(by_at(), "device") then
+				return nil
+			end
+			return props.device_look(c.device)
+		end
 		local function tile_shows(): boolean
 			return p ~= nil and details.project_icon:get() and not SessionRow.groups_by(by_at(), "project")
 		end
@@ -1362,7 +1376,14 @@ return ui.component(function(props: Props): Node
 				return Tile { label = project.name, hue = hue, src = src, emoji = emoji, size = size, project = project.id }
 			end)
 			local where = if s.device then `{project.name} · {s.device}` else project.name
-			return ui.div { shrink = 0, y = OPTICAL, tooltip = where, tile }
+			return ui.div {
+				shrink = 0,
+				y = OPTICAL,
+				relative = true,
+				tooltip = where,
+				tile,
+				DeviceMark.Badge { look = away },
+			}
 		end
 		local function editing(): boolean
 			return not in_flyout and session_renaming:get() == s.id
@@ -1781,8 +1802,8 @@ return ui.component(function(props: Props): Node
 						end, text_size = "$font.size.sm", color = "$text.tertiary", tabular = true },
 					}),
 					ui.show(function(): boolean
-						return cur().remote == true
-					end, ui.div { color = "$text.tertiary", opacity = 0.7, Icon { name = "monitor", size = 14 } }),
+						return not tile_shows() and away() ~= nil
+					end, DeviceMark.Glyph { look = away, size = 14 }),
 					ui.show(details.harness, SessionRow.stack(cur, 14, 0.6)),
 				},
 			}
@@ -2317,6 +2338,7 @@ return ui.component(function(props: Props): Node
 		hovered: State<boolean>?,
 		provide: { [string]: any }?,
 		close: boolean?,
+		aside: (() -> string)?,
 	}
 	local function chevron(open: () -> boolean): Node
 		return ui.div {
@@ -2368,6 +2390,8 @@ return ui.component(function(props: Props): Node
 						color = "$text.secondary",
 					},
 				},
+				-- (Short of room, the aside gives way before the name.)
+				if d.aside then FadeText { d.aside, shrink = 8, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 				ui.div { grow = 1, min_w = 8 },
 				if d.count
 					then ui.text {
@@ -2665,6 +2689,9 @@ return ui.component(function(props: Props): Node
 						on = if raw then ordered(raw, placed) else {}
 					end
 					local in_project = outer ~= nil and outer.project ~= nil and d ~= UNKNOWN
+					local function device_look(): DeviceMark.Look?
+						return if props.device_look and d ~= UNKNOWN then props.device_look(d) else nil
+					end
 					table.insert(groups, {
 						key = `{prefix}device:{d}`,
 						name = d,
@@ -2674,7 +2701,18 @@ return ui.component(function(props: Props): Node
 						project_name = if in_project then (outer :: Group).name :: string else nil,
 						sessions = on,
 						tile = function(hidden: () -> boolean, live: Sessions?): Node
-							return group_tile(QUIET, Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }, live or on, hidden)
+							local inside = if props.device_look and d ~= UNKNOWN
+								then DeviceMark.Glyph { look = device_look }
+								else Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }
+							return group_tile(QUIET, inside, live or on, hidden)
+						end,
+						aside = function(): string
+							-- (Under a project, room is short: only what's wrong is said.)
+							if d == ix.here then
+								return if in_project then "" else locale.s("ds.device.this_device")
+							end
+							local l = device_look()
+							return if l and l.offline then locale.s("ds.device.offline") else ""
 						end,
 					})
 				end
@@ -4212,6 +4250,7 @@ return ui.component(function(props: Props): Node
 			hovered = hovered,
 			provide = if g.project then { project = g.project } else nil,
 			close = close,
+			aside = g.aside,
 			lead = g.tile(hidden, sessions),
 			lead_shows = g.shows_tile,
 			count = function(): number
