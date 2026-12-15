@@ -1,7 +1,8 @@
 use serde_json::json;
+use zeron_proto::device_paths::{drive_path, expand_home};
 use zeron_proto::{
-    WorkspaceDirectoryPage, WorkspaceEntryKind, WorkspaceFileText, WorkspaceImageChunk,
-    WorkspaceReadOnlyReason,
+    FolderListing, WorkspaceDirectoryPage, WorkspaceEntryKind, WorkspaceFileText,
+    WorkspaceImageChunk, WorkspaceReadOnlyReason,
 };
 use zeron_rpc::methods;
 
@@ -21,6 +22,19 @@ pub struct ChatFolder {
 fn picture(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| PICTURES.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+// (A drive's folder whatever its case: `c:/users/…` is `C:\Users\…`.)
+fn within<'a>(path: &'a str, root: &str) -> Option<&'a str> {
+    let head = path.get(..root.len())?;
+    let same = if drive_path(root) {
+        head.eq_ignore_ascii_case(root)
+    } else {
+        head == root
+    };
+    path[root.len()..]
+        .strip_prefix('/')
+        .filter(|rest| same && !rest.is_empty() && !root.is_empty())
 }
 
 impl Client {
@@ -89,23 +103,44 @@ impl Client {
         .await
     }
 
+    /// A chat's file and folder as its host reads them: a Windows host's with
+    /// `/` (its agents write `\`), and `~/…` under that host's home, which its
+    /// folder listing names.
+    async fn host_place(&self, device: &str, cwd: &str, path: &str) -> Result<(String, String)> {
+        let windows = drive_path(cwd);
+        let slashed = |s: &str| {
+            if windows {
+                s.replace('\\', "/")
+            } else {
+                s.to_owned()
+            }
+        };
+        let mut path = slashed(path);
+        if path.starts_with("~/") {
+            let home: FolderListing = self
+                .host_call(device, methods::LIST_FOLDERS, json!({}))
+                .await?;
+            if let Some(whole) = expand_home(&path, &home.path) {
+                path = slashed(&whole);
+            }
+        }
+        Ok((slashed(cwd), path))
+    }
+
     pub async fn chat_file_size(&self, chat_id: &str, path: &str) -> Result<u64> {
-        let (device, _) = self.chat_place(chat_id)?;
-        let file = self.chat_file_text(&device, chat_id, path).await?;
+        let (device, cwd) = self.chat_place(chat_id)?;
+        let (_, path) = self.host_place(&device, &cwd, path).await?;
+        let file = self.chat_file_text(&device, chat_id, &path).await?;
         if file.read_only_reason == Some(WorkspaceReadOnlyReason::NotRegularFile) {
-            return Err(ClientError::NotFound(path.to_owned()));
+            return Err(ClientError::NotFound(path));
         }
         Ok(file.size)
     }
 
     pub async fn read_chat_file(&self, chat_id: &str, path: &str) -> Result<Vec<u8>> {
         let (device, cwd) = self.chat_place(chat_id)?;
-        let root = cwd.trim_end_matches('/');
-        let path = path
-            .strip_prefix(root)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .filter(|rest| !rest.is_empty() && !root.is_empty())
-            .unwrap_or(path);
+        let (cwd, file) = self.host_place(&device, &cwd, path).await?;
+        let path = within(&file, cwd.trim_end_matches('/')).unwrap_or(&file);
         if !picture(path) {
             let file = self.chat_file_text(&device, chat_id, path).await?;
             return file
@@ -113,7 +148,7 @@ impl Client {
                 .map(String::into_bytes)
                 .ok_or_else(|| ClientError::Unsupported("a preview of this kind of file".into()));
         }
-        if !path.starts_with('/') {
+        if !path.starts_with('/') && !drive_path(path) {
             let whole = format!("{}/{path}", cwd.trim_end_matches('/'));
             return Ok(self
                 .read_attachment(&device, &whole)

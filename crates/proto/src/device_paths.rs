@@ -3,6 +3,16 @@ fn drive_root(path: &str) -> bool {
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
 }
 
+/// `C:\…` or `C:/…`: a path on a Windows device, its agents' way or as its
+/// reads take it.
+pub fn drive_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
 fn unc_root_len(path: &str, prefix: usize) -> Option<usize> {
     let server_end = prefix + path.get(prefix..)?.find('\\')?;
     if server_end == prefix {
