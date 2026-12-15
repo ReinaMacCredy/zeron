@@ -5878,10 +5878,14 @@ impl SessionsEngine {
                     .cache_harness_session(&chat_id, &session_id, &cwd, owner);
             }
             let entries = handle.doc().read_entries().unwrap_or_default();
+            // (A Compare's prompt is answered in its children's chats, never by this chat's agent.)
+            let compare_prompt =
+                |e: &SessionMessageEntry| zeron_proto::compare::compare_of_entry(&e.id).is_some();
             let prompt = entries
                 .iter()
                 .rev()
                 .find(|e| e.role == MessageRole::User)
+                .filter(|e| !compare_prompt(e))
                 .and_then(|e| {
                     e.parts.iter().find_map(|p| match p {
                         MessagePart::Text { text, .. } => {
@@ -5973,7 +5977,10 @@ impl SessionsEngine {
             }
             let stamped = handle.mark_abandoned_streams(&note)?.len();
             if stamped == 0 && pickup != Pickup::Resume && !stopped && !(crashed && tail.finished) {
-                if let Some(last) = entries.last().filter(|e| e.role == MessageRole::User) {
+                if let Some(last) = entries
+                    .last()
+                    .filter(|e| e.role == MessageRole::User && !compare_prompt(e))
+                {
                     handle.note_turn_failure(&last.id, &note)?;
                 }
             }
