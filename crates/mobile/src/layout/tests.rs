@@ -2467,9 +2467,22 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     assert_eq!(r("/work/atlas/x/y.png#L4-L9"), Some(("x/y.png".into(), false)));
     assert_eq!(r("zeron-file:docs/My%20Plan.md"), Some(("docs/My Plan.md".into(), false)));
     assert_eq!(r("/etc/hosts.conf"), Some(("/etc/hosts.conf".into(), true)));
-    for none in ["~/notes.md", "https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co"] {
+    assert_eq!(r("~/notes.md"), Some(("~/notes.md".into(), true)), "under the chat's device's home, which the read asks for");
+    for none in ["https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co", "file:///C:/work/a.rs"] {
         assert_eq!(r(none), None, "{none}");
     }
+    let w = |target: &str| files::resolve(target, r"C:\Users\reina\atlas").map(|p| (p.path, p.outside));
+    assert_eq!(w(r"C:\Users\reina\atlas\src\lib.rs:12"), Some(("src/lib.rs".into(), false)));
+    assert_eq!(w("c:/users/reina/atlas/README.md"), Some(("README.md".into(), false)));
+    assert_eq!(w(r"C:\Users\reina\Desktop\notes.md"), Some(("C:/Users/reina/Desktop/notes.md".into(), true)));
+    assert_eq!(w("file:///C%3A/Users/reina/atlas/src/a.rs#L3"), Some(("src/a.rs".into(), false)));
+    assert_eq!(w(r"tools\main.py"), Some(("tools/main.py".into(), false)));
+    assert_eq!(w(r"C:\Users\reina\..\secret.md"), None);
+    assert_eq!(
+        files::resolve("file:///C:/Users/reina/atlas/a.rs", "").map(|p| (p.path, p.outside)),
+        Some(("C:/Users/reina/atlas/a.rs".into(), true)),
+        "a Windows file by its URL before the chat's folder is known"
+    );
 }
 
 #[test]
