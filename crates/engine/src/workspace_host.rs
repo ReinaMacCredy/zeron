@@ -799,7 +799,18 @@ impl WorkspaceHost {
     }
 
     pub fn claim_chat(&self, chat_id: &str, cwd: Option<&str>) -> Result<(), EngineError> {
-        if self.read(|doc| doc.chat(chat_id))?.is_some() {
+        if let Some(chat) = self.read(|doc| doc.chat(chat_id))? {
+            // Another device can make a chat here with a folder but no
+            // project, as only this one can read its folders.
+            if chat.space_id.is_none()
+                && let Some(cwd) = cwd.filter(|cwd| {
+                    !projectless::is_projectless_cwd(Some(cwd))
+                        && std::path::Path::new(cwd).is_dir()
+                })
+            {
+                let space_id = self.space_for_path(cwd)?;
+                self.mutate(|doc| doc.set_chat_space(chat_id, &space_id))?;
+            }
             return Ok(());
         }
         if self.chat_deleted(chat_id) {
@@ -3105,6 +3116,27 @@ mod tests {
         chat.created_by_chat_id = None;
         host.mutate(|doc| doc.upsert_chat(&chat)).unwrap();
         assert!(!host.parent_unknown("claimed"));
+
+        let folder = dir.path().join("far").to_string_lossy().to_string();
+        std::fs::create_dir_all(&folder).unwrap();
+        host.create_chat(
+            "from-afar",
+            None,
+            Some("test-device"),
+            None,
+            Some(folder.clone()),
+        )
+        .unwrap();
+        host.claim_chat("from-afar", Some(&folder)).unwrap();
+        let space = host.chat("from-afar").unwrap().unwrap().space_id;
+        assert_eq!(
+            host.space(&space.expect("the folder's project"))
+                .unwrap()
+                .unwrap()
+                .path,
+            folder,
+            "a chat another device made here with a folder runs in that folder's project"
+        );
     }
 
     #[tokio::test]

@@ -2916,19 +2916,24 @@ impl ThreadTools {
                 device.name
             ));
         }
-        let wanted = !named && args["code"] != false && caller.work_path().is_some();
+        let from_here = !named && caller.work_path().is_some();
+        let wanted = from_here && args["code"] != false;
         let travels = wanted && able;
         let mut send = json!({
             "toDeviceId": device.id,
             "land": if travels { "job" } else { "check" },
             "harness": config.harness,
         });
-        if travels {
+        // Without its code, a check names that device's own copy of this
+        // chat's project.
+        if from_here {
             send["chatId"] = json!(self.chat_id);
+        }
+        if travels {
             send["forChatId"] = json!(chat_id);
         }
         let landed = self.work_call(methods::SEND_WORK, send).await?;
-        let sent = landed["path"].as_str().is_some();
+        let sent = travels && landed["path"].as_str().is_some();
         let space_id = landed["spaceId"]
             .as_str()
             .map(str::to_string)
@@ -5433,10 +5438,10 @@ impl RemoteRow {
                 self.device
             ));
         }
+        result["cwd"] = json!(self.run_cwd);
         if !self.sent {
             return;
         }
-        result["cwd"] = json!(self.run_cwd);
         result["branch"] = json!(self.branch);
         result["code"] = json!(format!(
             "It works on this chat's folder as it is now, uncommitted changes included, landed on {}. {back}",
@@ -6606,6 +6611,9 @@ mod tests {
                         methods::REGISTER_DELEGATED_TASK => json!({ "taskId": "rt-1" }),
                         methods::SEND_WORK if params["land"] == "job" => json!({
                             "path": "/Users/r/landed", "spaceId": "s9", "branch": "feature", "device": "Studio",
+                        }),
+                        methods::SEND_WORK if params["chatId"].is_string() => json!({
+                            "path": "/Users/r/own", "spaceId": "s4", "device": "Studio",
                         }),
                         methods::SEND_WORK => json!({ "device": "Studio" }),
                         _ => json!({ "ok": true }),
@@ -9190,6 +9198,34 @@ mod tests {
                 &json!("feature"),
                 &json!("Studio")
             )
+        );
+
+        let own_copy = rig
+            .tools
+            .create_chat(
+                &json!({ "prompt": "read it", "device": "Studio", "code": false }),
+                0,
+            )
+            .await
+            .unwrap();
+        let asked = &logged(&rig.calls, methods::SEND_WORK)[2];
+        assert_eq!(
+            (&asked["land"], &asked["chatId"], &asked["forChatId"]),
+            (&json!("check"), &json!("a"), &Value::Null),
+            "no code goes: the device names its own copy"
+        );
+        let created = &logged(&rig.calls, methods::MUTATE)
+            .into_iter()
+            .filter(|call| call["op"] == "createChat")
+            .nth(2)
+            .unwrap();
+        assert_eq!(
+            (&created["cwd"], &created["spaceId"]),
+            (&json!("/Users/r/own"), &json!("s4"))
+        );
+        assert_eq!(
+            (&own_copy["cwd"], &own_copy["branch"]),
+            (&json!("/Users/r/own"), &Value::Null)
         );
 
         let rows = logged(&rig.calls, methods::MUTATE).len();
