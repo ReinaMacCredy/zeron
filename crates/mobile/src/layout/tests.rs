@@ -189,6 +189,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
         diff_stats: None,
         subagent_ref: None,
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -868,6 +869,7 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         diff_stats: None,
         subagent_ref: Some("sub-1".into()),
         called_at_ms: None,
+        script: None,
         subagent_status: Some(status),
         subagent_tail: None,
         html_render: None,
@@ -989,6 +991,7 @@ fn computer_part(id: &str, tool: &str, input: Option<serde_json::Value>, is_erro
         diff_stats: None,
         subagent_ref: None,
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: None,
@@ -2234,6 +2237,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         diff_stats: None,
         subagent_ref: None,
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
@@ -2317,6 +2321,7 @@ fn mentions_chip_card_and_fold_once_the_reply_settles() {
         diff_stats: None,
         subagent_ref: Some(child.into()),
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -2512,6 +2517,7 @@ fn truncated_tool_diff_shows_truncation_notice() {
         privacy_suppressed: false,
         execution_key: None,
         called_at_ms: None,
+        script: None,
     };
     let mut w = worker(390.0);
     w.input = TranscriptInput {

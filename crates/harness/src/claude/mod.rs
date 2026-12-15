@@ -1271,7 +1271,7 @@ impl ClaudeHarness {
         // told. A transcript not found here is still resumed: the CLI may
         // keep it elsewhere, and says so when it does not.
         let mut notice = None;
-        let normalizer = match request.resume.clone() {
+        let mut normalizer = match request.resume.clone() {
             Some(session_id) => {
                 let (normalizer, transcript) =
                     Normalizer::for_resume(&config_root(&launcher.env(&request)), &session_id)
@@ -1289,6 +1289,7 @@ impl ClaudeHarness {
             }
             None => Normalizer::new(),
         };
+        normalizer.code_mode.root = Some(config_root(&launcher.env(&request)));
         let Runtime {
             child,
             stdout_lines,

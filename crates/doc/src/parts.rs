@@ -449,6 +449,8 @@ pub enum MessagePart {
         execution_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         called_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<zeron_proto::ToolScript>,
     },
     #[serde(rename_all = "camelCase")]
     Input {
@@ -703,6 +705,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     privacy_suppressed: false,
                     execution_key: None,
                     called_at_ms: None,
+                    script: None,
                 });
             }
         }
@@ -738,6 +741,15 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 .find(|p| matches!(p, MessagePart::Tool { id: pid, .. } if pid == id))
             {
                 *slot = Some(review.clone());
+            }
+        }
+        AgentEvent::ToolScript { id, script } => {
+            if let Some(MessagePart::Tool { script: slot, .. }) = out
+                .iter_mut()
+                .rev()
+                .find(|p| matches!(p, MessagePart::Tool { id: pid, .. } if pid == id))
+            {
+                *slot = Some(script.clone());
             }
         }
         AgentEvent::ToolResult {
@@ -2311,6 +2323,7 @@ mod tests {
                 privacy_suppressed: false,
                 execution_key: None,
                 called_at_ms: None,
+                script: None,
             },
         ];
         let chunks = split_parts(&parts);

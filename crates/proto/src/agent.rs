@@ -1537,6 +1537,19 @@ pub enum ToolReviewStatus {
     TimedOut,
 }
 
+/// A Code Mode inner call's script. Scripts sent together share
+/// `message`; `run` (the script's own tool_use id) and `label` (its
+/// description) come once the session log names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolScript {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolReview {
@@ -1793,6 +1806,12 @@ pub enum AgentEvent {
     ToolReviewed {
         id: String,
         review: ToolReview,
+    },
+    /// A Code Mode script's inner call: the script it ran in.
+    #[serde(rename_all = "camelCase")]
+    ToolScript {
+        id: String,
+        script: ToolScript,
     },
     #[serde(rename_all = "camelCase")]
     ContextUsage {

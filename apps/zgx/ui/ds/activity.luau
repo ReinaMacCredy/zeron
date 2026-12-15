@@ -17,7 +17,7 @@ local EditMarks = require("@self/edit_marks")
 
 -- (`cloud`, `git`: a Cloud machine's own setup steps, the machine and its
 -- checkout.)
-export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "delegate" | "thread" | "thought" | "mcp" | "skill" | "wait" | "advisor" | "cloud" | "git"
+export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "delegate" | "thread" | "thought" | "mcp" | "skill" | "wait" | "advisor" | "cloud" | "git" | "script"
 -- One tool: what kind, what it did ("Read", "transcript.rs"), and for an
 -- edit the lines it added and removed; `failed` tints its glyph.
 export type Tool = {
@@ -57,6 +57,10 @@ export type Tool = {
 	stats: { ToolDetail.Stat }?,
 	diff: ToolDetail.Diff?,
 	pictures: { { path: string, name: string? } }?,
+	-- A Code Mode script: its calls (rows one level in), their counts, and how many failed.
+	tools: { Tool }?,
+	counts: string?,
+	failures: number?,
 }
 
 export type Writing = { words: (id: string) -> string?, seeded: () -> boolean }
@@ -112,6 +116,7 @@ local GLYPH: { [Kind]: Icon.Name } = {
 	advisor = "chat-round-line",
 	cloud = "cloud",
 	git = "git-branch",
+	script = "file-code",
 }
 
 -- A skill's name, in the sidecar branch's violet (gpui's `branch_ink`).
@@ -720,6 +725,163 @@ local function review_glyph(now: () -> Tool, size: number): Node
 	}
 end
 
+-- A Code Mode script (Code Mode A): its description and counts, and once
+-- open its calls one level in, each the row it would be on its own.
+local function script_row(
+	now: () -> Tool,
+	below: () -> boolean,
+	running: () -> boolean,
+	resized: ((size: { w: number, h: number }) -> ())?,
+	child: (now: () -> Tool, below: () -> boolean, running: () -> boolean) -> Node
+): Node
+	local id = key_of(now())
+	local function showing(): boolean
+		return CALLS_OPEN:get()[id] == true
+	end
+	local function toggle()
+		CALLS_OPEN:set_key(id, not showing())
+	end
+	local kids = ui.computed(function(): { Tool }
+		return now().tools or {}
+	end)
+	local function label(): string
+		return now().target or ""
+	end
+	local header = ui.button {
+		class = "tool-script",
+		w_full = true,
+		min_w = 0,
+		h = ROW - 2,
+		pl = "$zeron.space.snug",
+		pr = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		overflow = "hidden",
+		bg = "#00000000",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		selectable = false,
+		label = label,
+		expanded = showing,
+		cursor = "pointer",
+		on_click = toggle,
+		ui.div {
+			w = GLYPH_SIZE,
+			h = GLYPH_SIZE,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			color = "$text.secondary",
+			ui.show(running, function(): Node
+				return status.StatusIcon { kind = "working", size = GLYPH_SIZE }
+			end, function(): Node
+				return Icon { name = GLYPH.script, size = GLYPH_SIZE }
+			end),
+		},
+		ui.row {
+			grow = 1,
+			min_w = 0,
+			gap = "$space.2",
+			items = "center",
+			FadeText {
+				label,
+				literal = true,
+				shrink = 1,
+				text_size = "$font.size.sm",
+				color = "$text.primary",
+			},
+			ui.text {
+				function(): string
+					return now().counts or ""
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+			ui.show(function(): boolean
+				return (now().failures or 0) > 0
+			end, function(): Node
+				return ui.text {
+					function(): string
+						return locale.s("ds.activity.failed", { n = tostring(now().failures) })
+					end,
+					literal = true,
+					shrink = 0,
+					text_size = "$font.size.xs",
+					color = "$danger",
+				}
+			end),
+		},
+		ui.div {
+			w = 14,
+			h = 14,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			color = function(): string
+				return if showing() then "$text.secondary" else "$text.tertiary"
+			end,
+			Icon {
+				name = function()
+					return if showing() then "alt-arrow-down" else "alt-arrow-right"
+				end,
+				size = 12,
+			},
+		},
+	}
+	return ui.column {
+		w_full = true,
+		relative = true,
+		on_resize = resized,
+		ui.canvas {
+			absolute = true,
+			left = 0,
+			top = 0,
+			bottom = 0,
+			w = BRANCH_END + 1,
+			pointer_events = "none",
+			draw = function(c, _, h)
+				c:fill(branch_of(h, below()), "$zeron.tree")
+			end,
+		},
+		ui.column {
+			w_full = true,
+			pl = ui.raw(BRANCH_END, "past the tree's branch"),
+			header,
+			ui.show(showing, function(): Node
+				return ui.column {
+					w_full = true,
+					pl = ui.raw(GLYPH_LEFT + GLYPH_SIZE / 2 - BRANCH_END - TRUNK, "its calls' trunk under the script's glyph"),
+					ui.each(kids, function(k: Tool): Node
+						local cur = ui.computed(function(): Tool
+							for _, x in kids:get() do
+								if x.id == k.id then
+									return x
+								end
+							end
+							return k
+						end)
+						return child(function(): Tool
+							return cur:get()
+						end, function(): boolean
+							local list = kids:get()
+							return #list > 0 and list[#list].id ~= k.id
+						end, function(): boolean
+							return running() and cur:get().live == true
+						end)
+					end, {
+						key = function(k: Tool): string
+							return key_of(k)
+						end,
+					}),
+				}
+			end),
+		},
+	}
+end
+
 local function row(
 	now: () -> Tool,
 	below: () -> boolean,
@@ -738,6 +900,11 @@ local function row(
 	local t = now()
 	if t.kind == "thought" then
 		return thought_row(now, below, writing, group, resized)
+	end
+	if t.kind == "script" then
+		return script_row(now, below, running, resized, function(kid: () -> Tool, kid_below: () -> boolean, kid_running: () -> boolean): Node
+			return row(kid, kid_below, kid_running, open_subagent, writing, group, nil, settled, open_file, pictures, file_opens, live, plan)
+		end)
 	end
 	local function tint(): string
 		return if now().failed then "$danger" else "$text.secondary"

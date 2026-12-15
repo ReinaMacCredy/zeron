@@ -8843,11 +8843,23 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         }
         let first = group[0]["id"].as_str().unwrap_or_default();
         let live = streaming && group_last == last_ix;
-        let tools: Vec<Value> = group
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| tool_live(p, live && i + 1 == group.len()))
-            .collect();
+        let mut tools: Vec<Value> = Vec::new();
+        let mut at = 0;
+        while at < group.len() {
+            let end = at + script_len(&group[at..]);
+            let last = end == group.len();
+            if end == at + 1 && script_of(group[at]).is_none() {
+                tools.extend(tool_live(group[at], live && last));
+            } else {
+                let kids: Vec<Value> = group[at..end]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| tool_live(p, live && last && at + i + 1 == end))
+                    .collect();
+                tools.push(script_row(&group[at..end], kids, live && last));
+            }
+            at = end;
+        }
         out.push(Value::record([
             ("id", Value::from(format!("g:{first}").as_str())),
             ("kind", Value::from("tools")),
@@ -9516,6 +9528,63 @@ fn genus(part: &Json) -> Genus {
     } else {
         Genus::Other
     }
+}
+
+/// A Code Mode inner call's script: the message it streamed under, and the
+/// script's own id once the session log named it.
+fn script_of(part: &Json) -> Option<(&str, Option<&str>)> {
+    let script = &part["script"];
+    Some((script["message"].as_str()?, script["run"].as_str()))
+}
+
+/// How many parts from the first run in its script (1 for a part in none).
+/// Scripts sent together share a message: a named script ends where
+/// another named one starts.
+fn script_len(parts: &[&Json]) -> usize {
+    let Some((message, mut run)) = parts.first().and_then(|p| script_of(p)) else {
+        return 1;
+    };
+    1 + parts[1..]
+        .iter()
+        .take_while(|p| match script_of(p) {
+            Some((m, r)) if m == message && (r.is_none() || run.is_none() || r == run) => {
+                run = run.or(r);
+                true
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// One Code Mode script (Code Mode A): its description, its calls' counts,
+/// and its calls as rows one level in.
+fn script_row(parts: &[&Json], tools: Vec<Value>, live: bool) -> Value {
+    let first = parts[0]["id"].as_str().unwrap_or_default();
+    let label = parts
+        .iter()
+        .find_map(|p| p["script"]["label"].as_str().filter(|l| !l.trim().is_empty()))
+        .unwrap_or("Script");
+    let commands = parts.iter().filter(|p| p["call"]["kind"] == "exec").count();
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let counts: Vec<String> = [
+        (commands, plural(commands, "command", "commands")),
+        (parts.len() - commands, plural(parts.len() - commands, "tool", "tools")),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(_, text)| text)
+    .collect();
+    let failures = parts.iter().filter(|p| p["isError"].as_bool() == Some(true)).count();
+    Value::record([
+        ("id", Value::from(format!("s:{first}").as_str())),
+        ("kind", Value::from("script")),
+        ("verb", Value::from("")),
+        ("target", Value::from(label.trim())),
+        ("counts", Value::from(counts.join(" · ").as_str())),
+        ("failures", Value::Num(failures as f64)),
+        ("live", Value::Bool(live)),
+        ("tools", Value::List(tools.into())),
+    ])
 }
 
 fn group_summary(group: &[&Json]) -> String {
@@ -14096,6 +14165,27 @@ mod tests {
         assert_eq!(text_of(&blocks[2], "summary"), "Ran 2 commands · read 1 file");
         assert!(!blocks[2].field("live").is_some_and(Value::truthy));
         assert!(blocks[4].field("live").is_some_and(Value::truthy));
+        // Code Mode: two scripts sent in one message split where the second is named.
+        let scripted = |id: &str, run: Option<&str>, label: Option<&str>, failed: bool| {
+            let mut part = exec(id);
+            part["script"] = json!({ "message": "m1", "run": run, "label": label });
+            part["isError"] = json!(failed);
+            part
+        };
+        let blocks_of_entry = |entry: &Json| -> Vec<Value> { super::blocks(entry).list().to_vec() };
+        let entry = json!({ "id": "b", "role": "assistant", "status": "complete", "parts": [
+            scripted("c1", Some("r1"), Some("Check the shop"), false), scripted("c2", None, None, false),
+            scripted("c3", Some("r2"), None, true), exec("x6"),
+        ] });
+        let scripts = blocks_of_entry(&entry);
+        let rows = scripts[0].field("tools").map(Value::list).unwrap_or_default();
+        let shape: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{}:{}:{}", text_of(r, "kind"), text_of(r, "target"), r.field("tools").map_or(0, |t| t.list().len())))
+            .collect();
+        assert_eq!(shape, ["script:Check the shop:2", "script:Script:1", "exec:ls:0"]);
+        assert_eq!(text_of(&rows[0], "counts"), "2 commands");
+        assert!(matches!(rows[1].field("failures"), Some(Value::Num(n)) if *n == 1.0));
     }
 
     fn text_of(v: &Value, key: &str) -> String {

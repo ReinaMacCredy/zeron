@@ -158,6 +158,8 @@ struct DocPartJson {
     execution_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     called_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    script: Option<serde_json::Value>,
 }
 
 fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
@@ -251,6 +253,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             privacy_suppressed,
             execution_key,
             called_at_ms,
+            script,
         } => DocPartJson {
             id: id.clone(),
             kind: "tool".into(),
@@ -287,6 +290,7 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             privacy_suppressed: privacy_suppressed.then_some(true),
             execution_key: execution_key.clone(),
             called_at_ms: *called_at_ms,
+            script: script.as_ref().map(serde_json::to_value).transpose()?,
             ..Default::default()
         },
         MessagePart::Input {
@@ -393,6 +397,7 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
                 privacy_suppressed: p.privacy_suppressed.unwrap_or(false),
                 execution_key: p.execution_key,
                 called_at_ms: p.called_at_ms,
+                script: p.script.and_then(|value| serde_json::from_value(value).ok()),
             },
             None => MessagePart::Text {
                 id: p.id,
@@ -2044,6 +2049,9 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     if let Some(at) = doc_part.called_at_ms {
         map.insert("calledAtMs", at)?;
     }
+    if let Some(script) = &doc_part.script {
+        map.insert("script", loro_value_from_json(script))?;
+    }
     Ok(())
 }
 
@@ -2233,6 +2241,9 @@ fn salvage_part(part: &serde_json::Value, entry_id: &str, ix: usize) -> Option<M
                 .and_then(|x| x.as_str())
                 .map(str::to_owned),
             called_at_ms: obj.get("calledAtMs").and_then(|x| x.as_i64()),
+            script: obj
+                .get("script")
+                .and_then(|value| serde_json::from_value(value.clone()).ok()),
         });
     }
     if let Some(message) = obj.get("message").and_then(|x| x.as_str()) {
@@ -2711,6 +2722,9 @@ fn update_part_fields(map: &LoroMap, part: &MessagePart) -> Result<(), DocError>
     }
     if let Some(at) = doc_part.called_at_ms {
         map.insert("calledAtMs", at)?;
+    }
+    if let Some(script) = &doc_part.script {
+        map.insert("script", loro_value_from_json(script))?;
     }
     if let Some(text) = &doc_part.text {
         if let Some(loro::ValueOrContainer::Container(loro::Container::Text(t))) = map.get("text") {
@@ -3562,6 +3576,7 @@ mod tests {
             privacy_suppressed: false,
             execution_key: None,
             called_at_ms: None,
+            script: None,
         };
         let doc = SessionDoc::init("c1").unwrap();
         let mut w = SegmentWriter::begin(&doc, "e1", "dev", 1).unwrap();
@@ -3632,6 +3647,7 @@ mod tests {
             privacy_suppressed: false,
             execution_key: None,
             called_at_ms: None,
+            script: None,
         };
         w.sync(std::slice::from_ref(&part)).unwrap();
         if let MessagePart::Tool {
@@ -3691,6 +3707,7 @@ mod tests {
             privacy_suppressed: false,
             execution_key: None,
             called_at_ms: None,
+            script: None,
         };
         let parts = vec![
             tool(
@@ -4344,6 +4361,7 @@ mod tests {
                 privacy_suppressed: false,
                 execution_key: None,
                 called_at_ms: None,
+                script: None,
             }],
             created_at: 1,
             device_id: "dev-a".into(),

@@ -129,6 +129,8 @@ Inside a group, each chip names one call. Click a chip to see exactly what ran a
 
 A tool from a connected server (an MCP tool) opens to what it was called with and what it gave back, loaded from the device that ran it: JSON shows as a tree whose levels open and fold, text as formatted text, and Zeron's own **orchestrator_capabilities** as a **Summary** table of agents, models, quota and effort, with a **JSON** tab beside it. Neither is synced to your other devices; while the device that ran it is offline, the row shows only the tool's name.
 
+When Claude Code runs a script (Code Mode), the script is one row in the group: what the script does, as the agent described it, then how many commands and tools it ran and how many failed. It shows **Script** until Claude Code has written the description down, usually by the time the first call ends. Click it to see each of its calls one level in, each opening as it would on its own. A script that ran no tool shows no row.
+
 | On a chip | What it does |
 | --- | --- |
 | A file name | Opens the file in the right pane: the **Changes** tab on its **Working tree** diff, scrolled to the file, when the file has uncommitted changes, otherwise the file itself. |
