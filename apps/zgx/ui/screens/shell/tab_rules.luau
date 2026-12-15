@@ -51,7 +51,8 @@ ui.effect(function()
 		-- (Gone quiet, not finished: its return is no new run.)
 		if c.stale and before ~= nil then
 			is[c.id] = before
-		elseif before ~= nil and status ~= before then
+		-- (A Compare's chats open from its card, not each as a tab of its own.)
+		elseif before ~= nil and status ~= before and (c :: any).compare == nil then
 			local new_run = status == "working" and before ~= "working" and not asking(before)
 			if new_run or (asking(status) and not asking(before)) then
 				table.insert(opened, c.id)

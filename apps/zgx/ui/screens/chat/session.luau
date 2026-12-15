@@ -20,6 +20,7 @@ local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local Pages = require("@app/screens/chat/pages")
 local MessageRail = require("@ds/message_rail")
+local Compare = require("@app/screens/chat/compare")
 local Branch = require("@app/screens/chat/branch")
 local Nudge = require("@app/screens/instructions/nudge")
 
@@ -372,6 +373,23 @@ local function Session(id: Id?): Node
 								if s then
 									lanes.open(s, { kind = "side_chat", id = chat, title = title })
 								end
+							end,
+							compare_card = function(compare: string): Node
+								return Compare.Card {
+									id = compare,
+									ctx = {
+										owner = which,
+										threads = shared.threads_for(which, which, function(): any
+											return store.session:get()
+										end),
+										open = function(chat: string, title: string)
+											local s = which()
+											if s then
+												lanes.open(s, { kind = "side_chat", id = chat, title = title })
+											end
+										end,
+									},
+								}
 							end,
 							-- An unfinished turn whose host is gone says so, not
 							-- its working word (screens/chat/turn_state).

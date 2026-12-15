@@ -171,6 +171,8 @@ export type Props = {
 	open_link: ((target: string) -> ())?,
 	chat_of: ((id: string) -> Listed?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
+	-- Compare's card under the person's message that asked (its id `compare-<compare>`).
+	compare_card: ((compare: string) -> Node)?,
 	open_work: ((chat: string) -> ())?,
 	-- Those links' context menus where they aren't the web's (ds/markdown's
 	-- `link_menu`).
@@ -3328,7 +3330,8 @@ local function Transcript(props: Props): Node
 				end)
 			end
 		end
-		if m.role ~= "user" then
+		-- (A Compare's prompt went to its agents: nothing to edit or send again here.)
+		if m.role ~= "user" or string.sub(m.id, 1, 8) == "compare-" then
 			return nil
 		end
 		return function(): Node?
@@ -3911,6 +3914,9 @@ local function Transcript(props: Props): Node
 							end else nil,
 						},
 						if m.relay and props.relay_caption then props.relay_caption(m, state) else nil,
+						if props.compare_card and string.sub(m.id, 1, 8) == "compare-"
+							then ui.div { w_full = true, pt = "$space.3", props.compare_card(string.sub(m.id, 9)) }
+							else nil,
 						strip(m, state, hovered, branch_actions(m, state)),
 						waiting_line(state, props.on_retry, props.working, compaction_wait, wait_since_of, props.turn_state),
 					})

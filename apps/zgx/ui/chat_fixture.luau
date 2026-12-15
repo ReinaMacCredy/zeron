@@ -247,6 +247,64 @@ do
 			sessions.now:set(now)
 		end,
 	}
+	-- s2 asked three agents one prompt (Compare): two answered, one of them
+	-- changing a file, and one failed.
+	ui.command {
+		id = "compare",
+		title = "s2 compared three agents on one prompt",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local function child(id: string, order: number, harness: string, name: string, mark: string, model: string, status: string, summary: string?, files: number?): any
+				return {
+					id = id,
+					parent = "s2",
+					title = "Review these three hero designs",
+					device = "mac",
+					updated = 20,
+					created = 10,
+					harness = harness,
+					harness_name = name,
+					mark = mark,
+					model = model,
+					delegation = status,
+					delegated_by = "s2",
+					delegated_at = 1000,
+					delegated_end = if status == "running" then nil else 1000 + 48 + order * 36,
+					compare = { id = "c1", order = order, files = files, kept = false, merged = {}, summary = summary },
+				}
+			end
+			children.s2 = {
+				child("q1", 0, "claude-code", "Claude Code", "claude", "Opus 5.5", "completed", "Two of the three heroes share one layout, so the set reads as one idea. Three new directions: a split hero, product-in-use, and price-first.", 0),
+				child("q2", 1, "codex", "Codex", "openai", "GPT 6.1 Terra", "completed", "Hero 1 wins on clarity; Hero 2 hides the button at 1280×800. I wrote four directions to hero-directions.md, each with a sketch.", 1),
+				child("q3", 2, "grok", "Grok", "grok", "Grok 5", "failed", "signed out of Grok", nil),
+			}
+			now.children = children
+			sessions.now:set(now)
+			store.messages:set({ { id = "compare-c1", role = "user", text = "Review these three hero designs for the launch page." } })
+		end,
+	}
+	ui.command {
+		id = "compare_kept",
+		title = "s2's compare kept Codex's answer, merging a file",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local rows = table.clone(children.s2 or {})
+			for i, c in rows do
+				if c.id == "q2" then
+					local kept = table.clone(c)
+					kept.compare = table.clone(c.compare)
+					kept.compare.kept = true
+					kept.compare.merged = { "hero-directions.md" }
+					rows[i] = kept
+				end
+			end
+			children.s2 = rows
+			now.children = children
+			sessions.now:set(now)
+		end,
+	}
 	-- s2 delegated to two children on other providers, one on another device,
 	-- which asks to run a command (as the host says it); answers are noted
 	-- (`respond_child:<chat>:<request>:<decision>`).
@@ -2483,6 +2541,29 @@ sessions_stub.send_work = function(req: any): any
 end
 sessions_stub.work_progress = function(_chat: string): any
 	return settled(if held_work then { sent = 1572864, total = 4194304 } else nil)
+end
+sessions_stub.start_compare = function(req: any): any
+	local names: { string } = {}
+	for _, a in req.agents do
+		table.insert(names, `{a.harness}/{a.model}`)
+	end
+	note(`start_compare:{req.owner}:{req.text}:{table.concat(names, ",")}`)
+	return settled("c9")
+end
+sessions_stub.keep_compare = function(chat: string, without_merge: boolean?): any
+	note(`keep_compare:{chat}{if without_merge then "|without_merge" else ""}`)
+	return settled({ status = "kept", merged = false, files = {} })
+end
+sessions_stub.undo_keep = function(chat: string): any
+	note(`undo_keep:{chat}`)
+	return settled({ reset = false, merge_stays = false })
+end
+sessions_stub.retry_compare = function(chat: string): any
+	note(`retry_compare:{chat}`)
+	return settled(nil)
+end
+sessions_stub.compare_answer = function(_owner: string, chat: string): any
+	return settled(`The whole answer of {chat}.`)
 end
 sessions_stub.fetch_work = function(key: string, release: boolean?): any
 	note(`fetch_work:{key}{if release then "|release" else ""}`)

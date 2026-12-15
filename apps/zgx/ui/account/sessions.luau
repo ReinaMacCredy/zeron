@@ -202,6 +202,26 @@ function M.work_progress(chat: string): any
 	return ui.call("sessions.work_progress", { chat = chat })
 end
 
+function M.start_compare(req: { owner: string, text: string, agents: { { harness: string, model: string } }, request: string }): any
+	return ui.call("sessions.start_compare", req)
+end
+
+function M.keep_compare(chat: string, without_merge: boolean?): any
+	return ui.call("sessions.keep_compare", { chat = chat, without_merge = without_merge })
+end
+
+function M.undo_keep(chat: string): any
+	return ui.call("sessions.undo_keep", { chat = chat })
+end
+
+function M.retry_compare(chat: string): any
+	return ui.call("sessions.retry_compare", { chat = chat })
+end
+
+function M.compare_answer(owner: string, chat: string): any
+	return ui.call("sessions.compare_answer", { owner = owner, chat = chat })
+end
+
 function M.fetch_work(key: string, release: boolean?): any
 	return ui.call("sessions.fetch_work", { key = key, release = release })
 end

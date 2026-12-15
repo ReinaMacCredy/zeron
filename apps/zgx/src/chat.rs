@@ -4578,9 +4578,11 @@ impl View {
             }
             fold_continuations(&mut list, &open.id);
             let open = &*open;
+            // (A Compare's prompt is answered in its children's chats, never here.)
             if let Some(last) = open.entries.last()
                 && open.cut.is_none()
                 && last["role"].as_str() == Some("user")
+                && !last["id"].as_str().is_some_and(|id| zeron_proto::compare::compare_of_entry(id).is_some())
                 && let Some(Value::Map(_)) = list.last()
             {
                 let sent = last["createdAt"].as_f64().unwrap_or(0.) / 1000.;

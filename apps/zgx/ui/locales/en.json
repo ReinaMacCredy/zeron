@@ -1963,6 +1963,29 @@
       "open_beside": "Open beside",
       "open_panel": "Open in panel",
       "card": "{kind} {title}"
+    },
+    "compare_card": {
+      "title": "Compare",
+      "each": "· {n, plural, one {# agent} other {# agents}}, each in its own chat",
+      "working_n": "{n} working",
+      "keep_one": "Done · keep one",
+      "working": "Working",
+      "done": "Done",
+      "done_in": "Done · {took}",
+      "failed": "Failed",
+      "failed_why": "Failed: {why}",
+      "no_answer": "No answer.",
+      "files": "{n, plural, one {+# file} other {+# files}}",
+      "open": "Open",
+      "keep": "Keep",
+      "retry": "Retry",
+      "undo": "Undo",
+      "kept": "Kept {name}'s answer",
+      "merged": "merged {files}",
+      "not_kept": "{n} not kept",
+      "from": "From {name} · {model}",
+      "from_agent": "From {name}",
+      "stopped": "Stopped"
     }
   },
   "settings": {
@@ -5790,6 +5813,15 @@
       "here": "this chat",
       "idle": "idle",
       "exit": "exit {code}"
+    },
+    "compare": {
+      "kept": "Kept {name}'s answer. The other chats stay in the sidebar group.",
+      "dirty": "This folder has uncommitted changes, so nothing was merged or kept.",
+      "keep_without_merging": "Keep without merging",
+      "conflict": "Couldn't merge: conflicts in {files}",
+      "not_merged": "Couldn't merge: {why}",
+      "merge_stays": "Undone. The merge stays: the folder changed after it.",
+      "not_started": "Compare didn't start: {why}"
     }
   },
   "sidecar": {

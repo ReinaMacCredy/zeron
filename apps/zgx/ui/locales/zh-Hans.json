@@ -1963,6 +1963,29 @@
       "open_beside": "在旁边打开",
       "open_panel": "在面板中打开",
       "card": "{kind} {title}"
+    },
+    "compare_card": {
+      "title": "对比",
+      "each": "· {n, plural, other {# 个智能体}}，各自在独立的对话中",
+      "working_n": "{n} 个进行中",
+      "keep_one": "已完成 · 保留一个",
+      "working": "进行中",
+      "done": "已完成",
+      "done_in": "已完成 · {took}",
+      "failed": "失败",
+      "failed_why": "失败：{why}",
+      "no_answer": "没有回答。",
+      "files": "{n, plural, other {+# 个文件}}",
+      "open": "打开",
+      "keep": "保留",
+      "retry": "重试",
+      "undo": "撤销",
+      "kept": "已保留 {name} 的回答",
+      "merged": "已合并 {files}",
+      "not_kept": "{n} 个未保留",
+      "from": "来自 {name} · {model}",
+      "from_agent": "来自 {name}",
+      "stopped": "已停止"
     }
   },
   "settings": {
@@ -5790,6 +5813,15 @@
       "here": "this chat",
       "idle": "idle",
       "exit": "exit {code}"
+    },
+    "compare": {
+      "kept": "已保留 {name} 的回答。其他对话仍在侧边栏分组中。",
+      "dirty": "此文件夹有未提交的更改，因此没有合并，也没有保留。",
+      "keep_without_merging": "保留但不合并",
+      "conflict": "无法合并：{files} 有冲突",
+      "not_merged": "无法合并：{why}",
+      "merge_stays": "已撤销。合并保留：文件夹在合并后有了变化。",
+      "not_started": "对比没有开始：{why}"
     }
   },
   "sidecar": {

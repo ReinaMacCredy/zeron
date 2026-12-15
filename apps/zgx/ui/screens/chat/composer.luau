@@ -850,8 +850,9 @@ local function Composer(): Node
 	end
 	local function project_git(): boolean
 		local s = open()
+		local id = if s then s.project elseif new_chat() then where.plan().project else nil
 		for _, p in sessions.now:get().projects do
-			if p.id == (if s then s.project else nil) then
+			if p.id == id then
 				return p.git == true
 			end
 		end
@@ -924,10 +925,18 @@ local function Composer(): Node
 	-- A queued message being edited in the composer: which, and the draft
 	-- it set aside (put back when the edit ends).
 	local editing = ui.state("chat_editing", nil :: { item: string, chat: string?, aside: string, aside_cargo: { any }? }?)
-	-- Compare asks agents on this device, from a chat that is open here.
+	-- Compare asks agents on this device, from a chat that is open here or one the new page starts here.
 	local function compare_offered(): boolean
+		if editing:get() ~= nil then
+			return false
+		end
+		local here = sessions.now:get().here
+		if new_chat() then
+			local p = where.plan()
+			return Bots.home:get() == nil and p.cloud == nil and p.send == nil and (p.device == nil or p.device == here)
+		end
 		local s = open()
-		return s ~= nil and editing:get() == nil and Bots.of_chat(s.id) == nil and s.device == sessions.now:get().here
+		return s ~= nil and Bots.of_chat(s.id) == nil and s.device == here
 	end
 	ui.effect(function()
 		session_id:get()
@@ -1984,8 +1993,33 @@ local function Composer(): Node
 				shown = compare_offered,
 				agents = compare_agents,
 				worktrees = project_git,
-				send = function(_text: string, _agents: { any }): boolean
-					return false
+				send = function(text: string, agents: { any }): boolean
+					local function didnt(err: any)
+						own_notice:set { tone = "danger", text = ui.t("chat.compare.not_started", { why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) }):get(), dismissable = true }
+					end
+					local function start(owner: string)
+						sessions.start_compare({ owner = owner, text = text, agents = agents, request = store.new_id() }):after(function() end, didnt)
+					end
+					local owner = session_id:peek()
+					if owner then
+						start(owner)
+					else
+						-- (A new chat is made first, with no message: StartCompare writes the prompt into it.)
+						local plan = where.plan()
+						sessions
+							.create({ project = plan.project, device = if plan.project then nil else plan.device, branch = plan.branch, cwd = if plan.worktree then nil else plan.cwd })
+							:after(function(made: any)
+								if type(made) ~= "string" then
+									didnt(made)
+									return
+								end
+								store.open(made)
+								route.open_session(made, true)
+								start(made)
+							end, didnt)
+					end
+					compare:set(false)
+					return true
 				end,
 			},
 			prediction = function(): string?
