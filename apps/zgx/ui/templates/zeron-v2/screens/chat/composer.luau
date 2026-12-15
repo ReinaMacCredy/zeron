@@ -1894,6 +1894,10 @@ local function Composer(): Node
 				return store.offers_auto(model:get())
 			end,
 			plan = plan,
+			plan_shown = function(): boolean
+				local row = harness_row()
+				return row == nil or row.supports_plan ~= false
+			end,
 			mission = {
 				value = mission,
 				defaults = function(): any

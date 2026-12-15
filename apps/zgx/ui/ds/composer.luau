@@ -40,7 +40,6 @@ local FadeText = require("@self/fade_text")
 local Tile = require("@self/tile")
 local Dropdown = require("@self/dropdown")
 local ModelPicker = require("@self/model_picker")
-local Switch = require("@self/switch")
 local Menu = require("@self/menu")
 local IconButton = require("@self/icon_button").IconButton
 local status = require("@self/status")
@@ -128,7 +127,11 @@ export type Props = {
 	access: State<string?>?,
 	access_auto: (() -> boolean)?,
 	plan: State<boolean>?,
+	-- Whether the chat's agent has plan mode; by default, yes.
+	plan_shown: (() -> boolean)?,
 	mission: { value: State<any>, shown: () -> boolean, planned: () -> boolean, defaults: (() -> any)? }?,
+	-- Compare: one prompt to several agents, each answering in a chat of its own.
+	compare: { value: State<boolean>, shown: () -> boolean }?,
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
 	model: State<string?>,
@@ -369,7 +372,10 @@ local SIZES = { { value = "small", n = 5, ink = "$zeron.tone.success.ink" }, { v
 local SIZE_KEYS = "alt+tab"
 local OPTIONS, OPTION_H, SEND_LABEL_PAD = 32, 24, 7
 local MISSION_EASE = "cubicBezier(.2,.8,.2,1)"
-ui.theme.tokens { ["zeron.composer.mission.key"] = "mix({border}, {accent}, 0.5)" }
+ui.theme.tokens { ["zeron.composer.mode.token"] = "alpha({accent}, 0.14)" }
+type Mode = "one" | "plan" | "compare" | "mission"
+local MODE_ICONS: { [string]: Icon.Name } = { one = "arrow-up", plan = "map-arrow-right", compare = "users-group-rounded", mission = "target" }
+local MODE_KEYS = "shift+tab"
 -- A pill narrower than this is short of room: the trays' rows fold their
 -- thumbnails and actions.
 local NARROW = 480
@@ -409,40 +415,6 @@ local function ACCESS(auto: boolean, chosen: string?): { Dropdown.Item }
 		description = "ds.composer.access.full_hint",
 	}))
 	return items
-end
-
--- Plan mode's row at the access panel's foot: an item's shape, its icon on
--- its title's line, its switch (centred) where the check would be. The row
--- (or the switch) flips it.
-local function plan_row(plan: State<boolean>, choose: (on: boolean) -> ()): Node
-	local row: ContainerProps = {
-		on_click = function()
-			choose(not plan:peek())
-		end,
-		Menu.glyph("map-arrow-right"),
-		ui.column {
-			grow = 1,
-			min_w = 0,
-			gap = "$zeron.space.hair",
-			ui.text {
-				locale.t("ds.composer.plan.mode"),
-				text_size = "$font.size.md",
-				line_height = "$font.line.md",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-			},
-			ui.text {
-				locale.t("ds.composer.plan.hint"),
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$text.tertiary",
-				wrap = true,
-			},
-		},
-		ui.div { self = "center", Switch { value = plan, label = locale.t("ds.composer.plan.mode") :: any, on_change = choose } },
-	}
-	Menu.look(row, true)
-	return ui.row(row)
 end
 
 type Choice = Dropdown.Item
@@ -1585,32 +1557,65 @@ return ui.component(function(props: Props): Node
 	local mission_lit = ui.computed(function(): number
 		return if mission_on() then 1 else 0
 	end)
-	local function mission_offered(): boolean
-		return mission ~= nil and mission.shown() and not asking() and not dictating()
-	end
 	local function options_room(): number
 		return if mission_on() and not asking() then OPTIONS else 0
 	end
-	local function choose(mode: "plan" | "mission", on: boolean)
+	local compare = props.compare
+	local function compare_on(): boolean
+		return compare ~= nil and compare.shown() and compare.value:get()
+	end
+	local function plan_offered(): boolean
+		return props.plan ~= nil and (props.plan_shown == nil or props.plan_shown())
+	end
+	local function mode_now(): Mode
+		if mission_on() then
+			return "mission"
+		elseif compare_on() then
+			return "compare"
+		elseif plan_offered() and (props.plan :: State<boolean>):get() then
+			return "plan"
+		end
+		return "one"
+	end
+	local function modes(): { Mode }
+		local out: { Mode } = { "one" }
+		if plan_offered() then
+			table.insert(out, "plan" :: Mode)
+		end
+		if compare and compare.shown() then
+			table.insert(out, "compare" :: Mode)
+		end
+		if mission and mission.shown() then
+			table.insert(out, "mission" :: Mode)
+		end
+		return out
+	end
+	local function set_mode(m: Mode)
 		ui.batch(function()
-			if mode == "plan" and props.plan and props.plan:peek() ~= on then
-				props.plan:set(on)
-			elseif mode == "mission" and mission and (type(mission.value:peek()) == "table") ~= on then
-				mission.value:set(if on then table.clone(if mission.defaults then mission.defaults() else MISSION) else false)
+			if props.plan and props.plan:peek() ~= (m == "plan") then
+				props.plan:set(m == "plan")
 			end
-			if on and mode == "plan" and mission and mission.value:peek() ~= false then
-				mission.value:set(false)
-			elseif on and mode == "mission" and props.plan and props.plan:peek() then
-				props.plan:set(false)
+			if compare and compare.value:peek() ~= (m == "compare") then
+				compare.value:set(m == "compare")
+			end
+			if mission and (type(mission.value:peek()) == "table") ~= (m == "mission") then
+				mission.value:set(if m == "mission" then table.clone(if mission.defaults then mission.defaults() else MISSION) else false)
 			end
 		end)
 	end
+	local function step_mode(): boolean
+		local all = modes()
+		if #all < 2 or asking() or dictating() then
+			return false
+		end
+		set_mode(all[(table.find(all, mode_now()) or 1) % #all + 1])
+		return true
+	end
+	local mode_lit = ui.computed(function(): number
+		return if mode_now() ~= "one" then 1 else 0
+	end)
 	local function fade(ms: number, ease: string): TweenOptions
 		return { duration = if motion.reduced_now() then motion.FADE else ms, ease = ease }
-	end
-	-- (Mission's label stands 9 over the pill's top edge: what keeps 6 clear of that edge stands 4 further up while it shows.)
-	local function risen(): any
-		return ui.tween(mission_lit, { from = 0, to = -4, duration = fade(220, MISSION_EASE).duration, ease = MISSION_EASE })
 	end
 
 	-- Mentions over the pill, its full width (Zeron's).
@@ -1877,6 +1882,52 @@ return ui.component(function(props: Props): Node
 			FadeText { label, grow = 1, text_size = "$font.size.md", color = "$text.primary" },
 		}, i, attach_lit, els))
 	end
+	local function mode_item(i: number, m: Mode, els: { any }): Node
+		return ui.menu_item(Menu.lights(
+			Menu.look({
+				id = `composer-mode-{m}`,
+				label = locale.t(`ds.composer.mode.{m}`),
+				checked = function(): boolean
+					return mode_now() == m
+				end,
+				on_click = function()
+					set_mode(m)
+					ui.after(0, function()
+						local el = field:peek()
+						if el then
+							el:focus()
+						end
+					end)
+				end,
+				Menu.glyph(MODE_ICONS[m]),
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$zeron.space.hair",
+					FadeText { locale.t(`ds.composer.mode.{m}`), text_size = "$font.size.md", color = "$text.primary" },
+					ui.text {
+						locale.t(`ds.composer.mode.{m}_hint`),
+						text_size = "$font.size.xs",
+						line_height = "$font.line.xs",
+						color = "$text.tertiary",
+						wrap = true,
+					},
+				},
+				ui.div {
+					self = "center",
+					shrink = 0,
+					color = "$accent",
+					opacity = function(): number
+						return if mode_now() == m then 1 else 0
+					end,
+					Icon { name = "check", size = 14 },
+				},
+			}, true),
+			i,
+			attach_lit,
+			els
+		))
+	end
 	local attach = ui.show(dictating, Button {
 		tone = "secondary",
 		shape = "pill",
@@ -1896,7 +1947,7 @@ return ui.component(function(props: Props): Node
 			disabled = disabled,
 			on_click = function()
 				attach_extra = if props.attach_items then props.attach_items() else {}
-				if #attach_extra == 0 then
+				if #attach_extra == 0 and #modes() < 2 then
 					if props.on_attach then
 						props.on_attach()
 					end
@@ -1904,15 +1955,42 @@ return ui.component(function(props: Props): Node
 				end
 				attach_open:set(true)
 			end,
-			Icon { name = "plus", size = 18 },
+			ui.div {
+				rotate = ui.tween(ui.computed(function(): number
+					return if attach_open:get() then 1 else 0
+				end), { from = 0, to = 45, duration = fade(180, MISSION_EASE).duration, ease = MISSION_EASE }),
+				Icon { name = "plus", size = 18 },
+			},
 		},
 		placement = { side = side(), align = "start", offset = 8 },
-		w = 220,
+		w = if props.plan or props.compare or props.mission then 280 else 220,
 		build = function(): Node
 			local els: { any } = {}
 			local rows: { Node } = { attach_item(1, locale.t("ds.composer.attach_files"), "paperclip", props.on_attach, els) }
 			for i, it in attach_extra do
 				table.insert(rows, attach_item(i + 1, it.label, it.icon, it.on_click, els))
+			end
+			local all = modes()
+			if #all > 1 then
+				table.insert(rows, Menu.Rule {})
+				table.insert(
+					rows,
+					ui.row {
+						w_full = true,
+						px = "$space.2",
+						pt = "$space.1",
+						items = "center",
+						justify = "between",
+						aria_hidden = true,
+						ui.text { locale.t("ds.composer.mode.heading"), text_size = "$font.size.xs", weight = "$font.weight.medium", color = "$text.tertiary" },
+						Kbd { keys = MODE_KEYS, look = "plain", tone = "quiet" },
+					}
+				)
+				local n = 1 + #attach_extra
+				for _, m in all do
+					n += 1
+					table.insert(rows, mode_item(n, m, els))
+				end
 			end
 			return ui.column { w_full = true, p = "$space.1", gap = "$zeron.list.gap", rows }
 		end,
@@ -2186,16 +2264,10 @@ return ui.component(function(props: Props): Node
 
 	local access: Node? = nil
 	if props.access then
-		local plan = props.plan
 		access = Dropdown {
 			fold = function()
 				return access_fold:get()
 			end,
-			accent = if plan
-				then function()
-					return plan:get()
-				end
-				else nil,
 			value = props.access,
 			items = function(): { Dropdown.Item }
 				local chosen = props.access and props.access:get()
@@ -2218,16 +2290,6 @@ return ui.component(function(props: Props): Node
 			label = locale.t("ds.composer.access.label") :: any,
 			search = false,
 			width = 300,
-			detail = if plan
-				then function()
-					return if plan:get() then locale.s("ds.composer.plan.short") else ""
-				end
-				else nil,
-			extra = if plan
-				then plan_row(plan, function(on: boolean)
-					choose("plan", on)
-				end)
-				else nil,
 			placement = { side = "bottom", align = "start", offset = 6 },
 		}
 	end
@@ -2558,70 +2620,43 @@ return ui.component(function(props: Props): Node
 		}
 	end
 
-	local MISSION_KEYS = "shift+tab"
-	local function mission_chip(folded: boolean): Node
-		return ui.button {
-			id = "composer-mission",
-			role = "checkbox",
-			checked = mission_on,
-			focus_on_press = false,
-			label = locale.t("ds.composer.mission.mission"),
-			tooltip = locale.s("ds.composer.mission.tip", { keys = ui.shortcut_text(MISSION_KEYS) }),
+	local mode_token = ui.row {
+		id = "composer-mode-token",
+		h = 22,
+		shrink = 0,
+		items = "center",
+		gap = ui.raw(4, "the mockup's token"),
+		pl = ui.raw(7, "the mockup's token"),
+		pr = ui.raw(3, "the mockup's token"),
+		rounded = ui.raw(6, "the mockup's token"),
+		bg = "$zeron.composer.mode.token",
+		color = "$accent",
+		text_size = "$font.size.sm",
+		weight = "$font.weight.medium",
+		ui.text {
+			function(): string
+				return locale.s(`ds.composer.mode.{mode_now()}`)
+			end,
 			shrink = 0,
-			h = 24,
-			w = if folded then 24 else nil,
-			px = if folded then 0 else ui.raw(7, "the mockup's key chip"),
-			py = 0,
-			gap = ui.raw(5, "the mockup's key chip"),
+		},
+		ui.button {
+			id = "composer-mode-off",
+			label = locale.t("ds.composer.mode.off"),
+			focus_on_press = false,
+			w = 16,
+			h = 16,
 			items = "center",
 			justify = "center",
-			rounded = "$zeron.corner.7",
-			border = 1,
-			border_color = ui.tween(mission_lit, {
-				from = if folded then "#00000000" else "$border",
-				to = "$zeron.composer.mission.key",
-				duration = fade(200, MISSION_EASE).duration,
-				ease = MISSION_EASE,
-			}),
+			rounded = ui.raw(4, "the mockup's token"),
 			bg = "#00000000",
-			color = function(): string
-				return if mission_on() then "$text.primary" else "$text.secondary"
-			end,
-			hover = { bg = "$hover", color = "$text.primary" },
-			text_size = "$font.size.xs",
-			weight = "$font.weight.regular",
-			on_click = function()
-				choose("mission", not mission_on())
-			end,
-			if folded then Icon { name = "target", size = 12 } else Kbd { keys = MISSION_KEYS, look = "plain", tone = "quiet" },
-			if folded then nil else ui.text { locale.t("ds.composer.mission.mission"), shrink = 0 },
-		}
-	end
-	-- (On the thread's own colour, so it masks the pill's edge and the ring behind it.)
-	local function mission_label(): Node
-		return ui.button {
-			id = "composer-mission-off",
-			label = locale.t("ds.composer.mission.off"),
-			focus_on_press = false,
-			h = 18,
-			px = ui.raw(7, "the mockup's label"),
-			py = 0,
-			gap = ui.raw(4, "the mockup's label"),
-			items = "center",
-			rounded = ui.raw(10, "the mockup's label"),
-			bg = "$zeron.window",
 			color = "$accent",
-			hover = { bg = "$zeron.window", color = "$accent" },
-			text_size = "$font.size.xs",
-			weight = "$font.weight.semibold",
+			hover = { bg = "$zeron.composer.mode.token" },
 			on_click = function()
-				choose("mission", false)
+				set_mode("one")
 			end,
-			Icon { name = "target", size = 11 },
-			ui.text { locale.t("ds.composer.mission.mission"), shrink = 0 },
-			ui.text { "×", literal = true, shrink = 0, opacity = 0.6, weight = "$font.weight.regular", ml = ui.raw(2, "the mockup's label") },
-		}
-	end
+			Icon { name = "close", size = 12 },
+		},
+	}
 	local function option(id: string, icon: Icon.Name, key: string, word: () -> string, flip: () -> ()): Node
 		return Button {
 			id = id,
@@ -3505,8 +3540,7 @@ return ui.component(function(props: Props): Node
 						step_size(if e.shift then -1 else 1)
 						return true
 					end
-					if e.key == "Tab" and e.shift and not e.cmd and not e.alt and not e.ctrl and mission_offered() then
-						choose("mission", not mission_on())
+					if e.key == "Tab" and e.shift and not e.cmd and not e.alt and not e.ctrl and step_mode() then
 						return true
 					end
 					if (e.key == "Tab" or e.key == "ArrowRight") and not e.shift and not e.cmd and not e.alt and not e.ctrl and accept_prediction() then
@@ -3588,6 +3622,9 @@ return ui.component(function(props: Props): Node
 			ui.show(function()
 				return not asking()
 			end, attach),
+			ui.show(function(): boolean
+				return mode_now() ~= "one" and not asking()
+			end, mode_token),
 		},
 		if mission
 			then ui.div {
@@ -3624,9 +3661,6 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",
-				if mission then ui.show(mission_offered, ui.show(function(): boolean
-					return narrow() or mission_on()
-				end, mission_chip(true), mission_chip(false))) else nil,
 				if spoken then spoken.mic() else ui.show(function(): boolean
 					return dictating() or (props.on_dictate ~= nil and voice_on:get() ~= false)
 				end, mic),
@@ -4298,7 +4332,6 @@ return ui.component(function(props: Props): Node
 			end,
 			mx = ui.raw(8, "gpui's caption"),
 			mb = ui.raw(6, "gpui's caption"),
-			y = risen(),
 			wrap = true,
 			text_size = ui.raw(11, "gpui's caption"),
 			line_height = 14,
@@ -4370,9 +4403,9 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			}),
-			if mission
+			if props.plan or compare or mission
 				then ui.div {
-					id = "composer-mission-ring",
+					id = "composer-mode-ring",
 					absolute = true,
 					left = 0,
 					right = 0,
@@ -4384,23 +4417,11 @@ return ui.component(function(props: Props): Node
 					border_color = "$accent",
 					shadow = "$zeron.composer.mission.ring",
 					bg = "$zeron.composer.mission.wash",
-					opacity = ui.tween(mission_lit, fade(220, MISSION_EASE)),
+					opacity = ui.tween(mode_lit, fade(220, MISSION_EASE)),
 				}
 				else nil,
 			trays,
 			ui.popover(m.popover(surface)),
-			if mission
-				then ui.presence(function(): string?
-					return if mission_on() then "on" else nil
-				end, mission_label, {
-					absolute = true,
-					left = ui.raw(26, "the mockup's label"),
-					top = -9,
-					h = 18,
-					enter = motion.transition({ opacity = { 0, 1 }, y = { 3, 0 }, duration = 200, ease = MISSION_EASE }),
-					exit = motion.transition({ opacity = 0, y = 3, duration = 120, ease = motion.EASE_OUT }),
-				})
-				else nil,
 		},
 		footer,
 		if props.where_note
@@ -4459,11 +4480,10 @@ return ui.component(function(props: Props): Node
 		w_full = true,
 		gap = 0,
 		relative = true,
-		if props.pills then ui.div { w_full = true, h = 0, shrink = 0, opacity = dimmed, y = risen(), pill_row() } else nil,
+		if props.pills then ui.div { w_full = true, h = 0, shrink = 0, opacity = dimmed, pill_row() } else nil,
 		if props.panel then ui.div { w_full = true, h = 0, shrink = 0, relative = true, props.panel } else nil,
 		ui.column {
 			w_full = true,
-			y = risen(),
 			props.lead,
 			if props.notice
 				then notice_line(ui.computed(function(): Notice?
@@ -4493,7 +4513,6 @@ return ui.component(function(props: Props): Node
 				right = 0,
 				justify = "center",
 				top = ui.raw(-(deck.PILL_H + deck.PILL_GAP), "the pill's height and its gap over everything above the composer"),
-				y = risen(),
 				h = deck.PILL_H,
 				pointer_events = "none",
 				opacity = dimmed,

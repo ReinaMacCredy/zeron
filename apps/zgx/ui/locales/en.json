@@ -681,9 +681,6 @@
         "auto_hint": "A model approves safe actions; asks you about the rest."
       },
       "plan": {
-        "mode": "Plan mode",
-        "hint": "Explore and propose a plan before changing anything.",
-        "short": "Plan",
         "start": "Start plan",
         "tip": "Plan: the agent writes a plan and changes nothing (⇧Tab)",
         "tip_asks": "Plan first: the agent plans and waits for your OK (⇧Tab)"
@@ -816,8 +813,6 @@
         "approve_label": "Approve: {value}",
         "approve_before": "before it runs",
         "approve_not_needed": "not needed",
-        "tip": "Mission ({keys})",
-        "off": "Turn Mission off",
         "size": "Size",
         "size_label": "Size: {value}",
         "size_small": "Small",
@@ -830,7 +825,19 @@
       },
       "question_above": "1 question waiting above",
       "request_changes": "Request changes",
-      "changes_need_words": "Type what to change, then press Request changes."
+      "changes_need_words": "Type what to change, then press Request changes.",
+      "mode": {
+        "heading": "Mode",
+        "one": "One",
+        "one_hint": "One agent, as now",
+        "plan": "Plan",
+        "plan_hint": "Plans first, changes nothing until you OK it",
+        "compare": "Compare",
+        "compare_hint": "Several agents answer; you keep one",
+        "mission": "Mission",
+        "mission_hint": "A lead plans and runs steps on threads",
+        "off": "Back to One"
+      }
     },
     "markdown": {
       "fit_content": "Fit content",
