@@ -73,7 +73,7 @@ use crate::{
     shutdown_child,
 };
 use child::Child;
-use normalize::{map_update_with_kinds, parse_commands, preferred_allow_option};
+use normalize::{ToolCalls, map_update_with_kinds, parse_commands, preferred_allow_option};
 use subagent::SubagentTracker;
 use subagent_devin::DevinTracker;
 
@@ -5235,7 +5235,7 @@ enum SubagentObserver {
     Devin(DevinTracker),
     Grok {
         tracker: SubagentTracker,
-        tool_kinds: std::collections::HashMap<String, String>,
+        tool_calls: ToolCalls,
     },
 }
 
@@ -5270,10 +5270,10 @@ fn session_update_events(
             SubagentObserver::Devin(tracker) => tracker.map(update),
             SubagentObserver::Grok {
                 tracker,
-                tool_kinds,
+                tool_calls,
             } => {
                 tracker.observe(update);
-                map_update_with_kinds(update, tool_kinds)
+                map_update_with_kinds(update, tool_calls)
             }
         },
         "_x.ai/session_notification" => {
@@ -7060,7 +7060,7 @@ async fn run_session(session: Session) {
                 event_tx.clone(),
                 sessions_root,
             ),
-            tool_kinds: std::collections::HashMap::new(),
+            tool_calls: ToolCalls::default(),
         }
     };
 
