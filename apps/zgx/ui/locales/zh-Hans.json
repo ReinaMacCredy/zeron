@@ -2028,6 +2028,11 @@
       },
       "git": "Git",
       "git_description": "在此电脑上。",
+      "new_chat_checkout": {
+        "label": "新聊天的工作位置",
+        "terms": "worktree local checkout default new chat branch isolated 工作树 本地 默认 新聊天 分支",
+        "description": "每个聊天仍可在输入框中单独选择。"
+      },
       "worktrees": {
         "label": "自定工作树位置",
         "terms": "文件夹 目录 路径 检出 分支 folder directory path checkout branches",

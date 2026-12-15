@@ -2027,6 +2027,11 @@
       },
       "git": "Git",
       "git_description": "On this computer.",
+      "new_chat_checkout": {
+        "label": "New chats start in",
+        "terms": "worktree local checkout default new chat branch isolated",
+        "description": "Each chat can still pick its own in the composer."
+      },
       "worktrees": {
         "label": "Custom worktree location",
         "terms": "folder directory path checkout branches",

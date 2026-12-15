@@ -134,6 +134,25 @@ test("the new page's settings, draft and what it carries survive a relaunch", fu
 	expect(#(app:state("chat.composer.cargo") or {})).to_be(cargo)
 end)
 
+test("a new chat starts where Settings says, never where the new page last was", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	app:set_state("screens/chat/composer.luau::chat_new_defaults", { model = "opus", access = "full", plan = false, checkout = "worktree" })
+	go(app, "go_new")
+	expect(app:state("chat_checkout")).to_be("local")
+	app:set_state("chat_checkout", "worktree")
+	settle(app)
+	go(app, "go_s1")
+	go(app, "go_new")
+	expect(app:state("chat_checkout")).to_be("local")
+	app:set_state("screens/settings/prefs.luau::settings_new_chat_checkout", "worktree")
+	settle(app)
+	expect(app:state("chat_checkout")).to_be("worktree")
+	go(app, "go_s1")
+	go(app, "go_new")
+	expect(app:state("chat_checkout")).to_be("worktree")
+end)
+
 local function saved_text(app: any): string?
 	local saved = app:state("chat_new_draft")
 	return if type(saved) == "table" then saved.text else nil
