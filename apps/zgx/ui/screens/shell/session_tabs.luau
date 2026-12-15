@@ -1247,7 +1247,6 @@ local function tile_face(id: string, unpins: () -> boolean, torn: (() -> boolean
 		items = "center",
 		justify = "center",
 		gap = ui.raw(2, "a key's mark over its word"),
-		pb = ui.raw(3, "room for the key's bar"),
 		ui.div {
 			relative = true,
 			w = PIN_W,
