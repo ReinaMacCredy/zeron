@@ -34,6 +34,20 @@
     "clock_12": "{h}:{mm} {half, select, am {AM} other {PM}}"
   },
   "ds": {
+    "device": {
+      "on": "On {name}",
+      "on_offline": "On {name}, offline",
+      "offline": "· offline",
+      "this_device": "· this device",
+      "lost": "Lost connection",
+      "home": "~ home folder",
+      "place_device": "Device",
+      "place_folder": "Folder",
+      "place_branch": "Branch",
+      "no_git": "Not using git",
+      "message": "Message {name}…",
+      "message_offline": "{name} is offline. Your message sends when it's back."
+    },
     "status": {
       "working": "Working",
       "connecting": "Connecting",

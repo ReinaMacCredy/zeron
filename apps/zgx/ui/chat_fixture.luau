@@ -2503,7 +2503,7 @@ sessions_stub.ask_work = function(parent: string): any
 	note(`ask_work:{parent}`)
 	return settled(table.remove(work_answers, 1) or {})
 end
-for _, look in { "working", "settled", "lost", "failed" } do
+for _, look in { "working", "settled", "lost", "failed", "offline" } do
 	ui.command {
 		id = `delegated_away_{look}`,
 		title = `s2's child on Build box: {look}`,
@@ -2514,8 +2514,9 @@ for _, look in { "working", "settled", "lost", "failed" } do
 			for _, c in children.s2 or {} do
 				local kid = table.clone(c)
 				if kid.id == "k1" then
-					kid.status = if look == "working" then "working" elseif look == "failed" then "failed" else nil
-					kid.delegation = if look == "working" then "running" elseif look == "failed" then "failed" else "completed"
+					local runs = look == "working" or look == "offline"
+					kid.status = if runs then "working" elseif look == "failed" then "failed" else nil
+					kid.delegation = if runs then "running" elseif look == "failed" then "failed" else "completed"
 				end
 				table.insert(kids, kid)
 			end
@@ -2531,6 +2532,15 @@ for _, look in { "working", "settled", "lost", "failed" } do
 			end
 			children.s2 = kids
 			now.children = children
+			if look == "offline" then
+				now.devices = table.clone(now.devices)
+				for i, d in now.devices do
+					if d.id == "box" then
+						now.devices[i] = table.clone(d)
+						now.devices[i].online = false
+					end
+				end
+			end
 			sessions.now:set(now)
 			ui.shared("chat.asks", {} :: { [string]: string }):set({})
 		end,

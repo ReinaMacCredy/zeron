@@ -215,6 +215,21 @@ local function devices(): ({ [string]: string }, string?)
 	return names, here
 end
 
+-- A device's look by its name (ds/device_mark's): this device's is its glyph,
+-- quiet, for its group's header and a chat's card.
+local function device_look(name: string): { name: string, icon: string, ink: string, offline: boolean? }?
+	local here_id = sessions.here:get()
+	for _, d in sessions.devices:get() do
+		if d.name == name then
+			if d.here or d.id == here_id then
+				return { name = d.name, icon = sessions.device_icon(d.platform), ink = "$text.secondary" }
+			end
+			return sessions.device_look(d.id) :: any
+		end
+	end
+	return nil
+end
+
 local function device_named(name: string, project: string?): string?
 	local now = sessions.now:peek()
 	local own: string? = nil
@@ -947,6 +962,7 @@ local M = {}
 
 -- The view options, kept across launches (how it's grouped, sorted, …).
 M.options = shared
+M.device_look = device_look
 local sidebar_view = ui.shared("sidebar.view", {} :: { [string]: any })
 ui.effect(function()
 	local v = shared.organize:get()
@@ -1951,6 +1967,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			local _, here = devices()
 			return here
 		end :: any,
+		device_look = device_look,
 		top = props.top,
 		card = card,
 		card_x = rail.W + 5,

@@ -34,6 +34,20 @@
     "clock_12": "{half, select, am {上午} other {下午}}{h}:{mm}"
   },
   "ds": {
+    "device": {
+      "on": "在 {name} 上",
+      "on_offline": "在 {name} 上，离线",
+      "offline": "· 离线",
+      "this_device": "· 本机",
+      "lost": "连接已断开",
+      "home": "~ 主目录",
+      "place_device": "设备",
+      "place_folder": "文件夹",
+      "place_branch": "分支",
+      "no_git": "未使用 git",
+      "message": "给 {name} 发消息…",
+      "message_offline": "{name} 处于离线状态。它重新上线后，消息会发出。"
+    },
     "status": {
       "working": "运行中",
       "connecting": "连接中",

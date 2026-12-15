@@ -992,6 +992,18 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.box_offline",
+	title = "Fixture: devbox offline",
+	run = function()
+		for _, d in model.devices do
+			if d.id == "box" then
+				d.online = false
+			end
+		end
+		publish()
+	end,
+}
+ui.command {
 	id = "fixture.work_devices",
 	title = "Fixture: devices that take work, with projects Zeron cloned",
 	run = function()

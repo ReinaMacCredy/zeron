@@ -1471,11 +1471,11 @@ local function Composer(): Node
 		if not s then
 			return nil
 		end
-		local path: string?, project: string? = nil, nil
+		local path: string?, project: string?, git = nil, nil, false
 		if s.project then
 			for _, p in sessions.projects:get() do
 				if p.id == s.project then
-					path, project = p.path, p.name
+					path, project, git = p.path, p.name, p.git == true
 					break
 				end
 			end
@@ -1497,6 +1497,9 @@ local function Composer(): Node
 		local look = if project and s.project then route.look(s.project) else nil
 		return {
 			device = on,
+			device_look = sessions.device_look(dev) :: any,
+			path = (s :: any).work_path or s.cwd or path,
+			git = git,
 			name = name,
 			cloud = is_cloud,
 			reach = if machine then machine.reach else nil,
@@ -1859,7 +1862,14 @@ local function Composer(): Node
 				if new_chat() and project:get() == Where.NO_PROJECT then
 					return ui.t("chat.composer.no_project_placeholder"):get()
 				end
-				return (if new_chat() then nil else Moved.note(open())) or ui.t("chat.composer.placeholder"):get()
+				if new_chat() then
+					return ui.t("chat.composer.placeholder"):get()
+				end
+				local s: any = open()
+				local far = if s then sessions.device_look(s.device) else nil
+				return Moved.note(s)
+					or (if far then ui.t(if far.offline then "ds.device.message_offline" else "ds.device.message", { name = far.name }):get() else nil)
+					or ui.t("chat.composer.placeholder"):get()
 			end) :: any,
 			expanded = shown_new,
 			snap = snap,
