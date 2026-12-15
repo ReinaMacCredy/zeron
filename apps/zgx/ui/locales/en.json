@@ -1944,7 +1944,8 @@
       "limits": "Limits",
       "limits_value": "{children, plural, one {# running child} other {# running children}} · depth {depth}",
       "show_all": "Show all",
-      "show_less": "Show less"
+      "show_less": "Show less",
+      "more_items": "Show {n} more ({rest} left)"
     }
   },
   "settings": {

@@ -1617,6 +1617,7 @@ return {
 	["ds.mcp_view.limits_value"] = "{children, plural, one {# running child} other {# running children}} · depth {depth}",
 	["ds.mcp_view.show_all"] = "Show all",
 	["ds.mcp_view.show_less"] = "Show less",
+	["ds.mcp_view.more_items"] = "Show {n} more ({rest} left)",
 	["common.loading"] = "Loading…",
 	["common.something_went_wrong"] = "Something went wrong.",
 	["common.open"] = "Open",

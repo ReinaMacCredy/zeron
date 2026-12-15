@@ -18,6 +18,7 @@ local INDENT = 16
 local CHEVRON = 12
 local OPEN_DEPTH = 2
 local STRING_CHARS = 120
+local PAGE = 50
 local KEY_MIN_W = 88
 
 export type Json =
@@ -83,19 +84,31 @@ local function read(s: string): Json
 			local close = if obj then "}" else "]"
 			local keys: { string } = {}
 			local vals: { Json } = {}
+			local at: { [string]: number } = {}
 			i += 1
 			skip()
 			if string.sub(s, i, i) == close then
 				i += 1
 			else
 				while true do
+					local key: string? = nil
 					if obj then
 						skip()
-						table.insert(keys, str())
+						key = str()
 						skip()
 						i += 1
 					end
-					table.insert(vals, value())
+					local v = value()
+					local seen = if key then at[key] else nil
+					if seen then
+						vals[seen] = v
+					else
+						table.insert(vals, v)
+						if key then
+							table.insert(keys, key)
+							at[key] = #vals
+						end
+					end
 					skip()
 					local d = string.sub(s, i, i)
 					i += 1
@@ -300,7 +313,7 @@ local Leaf = ui.component(function(props: { item: Item }): Node
 		if v.t == "num" then
 			text, color = v.v, "$zeron.syntax.number"
 		elseif v.t == "bool" then
-			text, color = tostring(v.v), "$zeron.syntax.constant"
+			text, color = tostring(v.v), "$zeron.syntax.keyword"
 		elseif v.t == "null" then
 			text, color = "null", "$zeron.syntax.comment"
 		else
@@ -323,21 +336,62 @@ end)
 
 local Branch: (props: { item: Item, opened: Opened }) -> Node
 
-local function rows(items: { Item }, opened: Opened): Node
+-- Past a page, rows come a page at a time: ui.each builds every row it is given.
+local Rows = ui.component(function(props: { items: { Item }, opened: Opened }): Node
+	local items, opened = props.items, props.opened
+	local limit = ui.use_state(PAGE)
 	return ui.column {
 		w_full = true,
-		ui.each(items, function(item: Item): Node
-			local v = item.value
-			if (v.t == "obj" or v.t == "arr") and #(v :: any).vals > 0 then
-				return Branch { item = item, opened = opened }
+		ui.presence(function(): number
+			return math.min(limit:get(), #items)
+		end, function(n: number): Node
+			return ui.column {
+				w_full = true,
+				ui.each(if n < #items then table.move(items, 1, n, 1, {}) else items, function(item: Item): Node
+					local v = item.value
+					if (v.t == "obj" or v.t == "arr") and #(v :: any).vals > 0 then
+						return Branch { item = item, opened = opened }
+					end
+					return Leaf { item = item }
+				end, {
+					key = function(item: Item): string
+						return item.path
+					end,
+				}),
+			}
+		end),
+		ui.show(function(): boolean
+			return #items > limit:get()
+		end, function(): Node
+			local function label(): string
+				local rest = #items - limit:get()
+				return locale.s("ds.mcp_view.more_items", { n = math.min(PAGE, rest), rest = rest })
 			end
-			return Leaf { item = item }
-		end, {
-			key = function(item: Item): string
-				return item.path
-			end,
-		}),
+			return ui.button {
+				label = label,
+				class = "mcp-tree-rest",
+				h = ROW,
+				px = "$zeron.space.tight",
+				items = "center",
+				self = "start",
+				rounded = "$radius.sm",
+				bg = "#00000000",
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				focus = control.ring,
+				cursor = "pointer",
+				selectable = false,
+				on_click = function()
+					limit:set(limit:peek() + PAGE)
+				end,
+				ui.text { label, text_size = "$font.size.xs", weight = "$font.weight.medium" },
+			}
+		end),
 	}
+end)
+
+local function rows(items: { Item }, opened: Opened): Node
+	return Rows { items = items, opened = opened }
 end
 
 Branch = ui.component(function(props: { item: Item, opened: Opened }): Node
@@ -345,7 +399,7 @@ Branch = ui.component(function(props: { item: Item, opened: Opened }): Node
 	local open = ui.computed(function(): boolean
 		local set = opened:get()[item.path]
 		if set == nil then
-			return item.depth <= OPEN_DEPTH
+			return item.depth <= OPEN_DEPTH and #(item.value :: any).vals <= PAGE
 		end
 		return set
 	end)

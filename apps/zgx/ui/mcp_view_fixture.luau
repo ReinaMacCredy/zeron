@@ -31,6 +31,12 @@ local PROSE = "#### Ship the shop · Checkout\n- Cart (3 items) · Total 10.50\n
 
 local CODE = "fn main() {\n    let total = cart.items().map(|i| i.price).sum::<u32>();\n    println!(\"{total}\");\n}\n"
 
+local ROWS: { string } = {}
+for i = 1, 200 do
+	table.insert(ROWS, '{"id": ' .. i .. "}")
+end
+local BIG = "[" .. table.concat(ROWS, ", ") .. "]"
+
 local TRIMMED = '{"rows": [{"id": 1, "name": "alpha"}, {"id": 2, "name": "beta"}, {"id": 3, "na'
 
 local SAMPLES = {
@@ -44,6 +50,7 @@ local SAMPLES = {
 	},
 	{ id = "prose", server = "yab-browser", tool = "open", text = PROSE, input = { url = "https://example.com/shop/checkout", newTab = true } },
 	{ id = "code", server = "files", tool = "read", text = CODE, input = { path = "src/main.rs" } },
+	{ id = "big", server = "db", tool = "list", text = BIG },
 	{ id = "trimmed", server = "db", tool = "query", text = TRIMMED, trimmed = true, input = { sql = "select id, name from rows" } },
 	{ id = "empty", server = "github", tool = "create_issue", text = "", input = { repo = "acme/shop", title = "Cart total rounds down" } },
 }

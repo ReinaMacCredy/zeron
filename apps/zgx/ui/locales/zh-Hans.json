@@ -1945,7 +1945,8 @@
       "limits": "上限",
       "limits_value": "{children} 个运行中的子任务 · 深度 {depth}",
       "show_all": "显示全部",
-      "show_less": "显示更少"
+      "show_less": "显示更少",
+      "more_items": "再显示 {n} 个（剩余 {rest} 个）"
     }
   },
   "settings": {
