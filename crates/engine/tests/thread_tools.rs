@@ -4408,6 +4408,34 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
         .expect("watch");
     assert_eq!(watching, vec!["watched".to_string()]);
 
+    rig.core
+        .doc_host
+        .queue_thread_message("watched", Some("lead"), "carry on")
+        .await
+        .unwrap();
+    let ended = || prompts_with(&rig, "Watched threads ended");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
+    while ended().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for the finish wake"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let ended = ended();
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert!(
+        ended[0].starts_with("Watched threads ended: 1 of the 1 you watch.\n- watched (\""),
+        "{}",
+        ended[0]
+    );
+    assert!(
+        ended[0].contains("): finished; idle now. Last reply: \"noted"),
+        "{}",
+        ended[0]
+    );
+    wait_for(|| idle(&rig.core, "lead"), "the watcher's turn").await;
+
     queue_run(
         &rig.core,
         "unwatched",

@@ -635,6 +635,10 @@ impl Supervisor {
             }
         }
         self.follow_access(chats);
+        if let Some(at) = self.doc_host.offer_finish_wakes(sessions, chats) {
+            let delay = (at - now).to_std().unwrap_or_default();
+            next = Some(next.map_or(delay, |n| n.min(delay)));
+        }
         if self
             .doc_host
             .offer_remote_watch_wakes(sessions, chats, &self.tasks.inner.watch_woken)
