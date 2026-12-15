@@ -74,6 +74,77 @@ fn opened(steps: usize) -> (TestApp, u64, usize, u64, Held) {
     (app, calls, nodes, converted, held)
 }
 
+// Prompts and replies, each reply editing a file and running the tests among
+// reads: a long chat as the window folds it, and what Activity reads of it.
+fn long_chat(turns: usize) -> Vec<Json> {
+    let at = 1_794_000_000_000_i64;
+    let mut entries = Vec::with_capacity(turns * 2);
+    for n in 0..turns {
+        let t = at + n as i64 * 10_000;
+        entries.push(json!({ "id": format!("u{n}"), "role": "user", "parts": [{ "id": "p", "kind": "text", "text": format!("Step {n}") }], "createdAt": t }));
+        let mut parts = vec![json!({ "id": "r", "kind": "text", "text": format!("Step {n}: I read the parts and fixed one.") })];
+        for k in 0..12 {
+            parts.push(json!({ "id": format!("k{k}"), "kind": "tool", "resolved": true, "output": "fn part() {}\n".repeat(20), "call": { "kind": "readFile", "path": format!("/repo/src/part{k}.rs") } }));
+        }
+        parts.push(json!({ "id": "e", "kind": "tool", "resolved": true, "calledAtMs": t + 500, "call": { "kind": "editFile", "path": format!("/repo/src/part{n}.rs") }, "diffStats": [{ "path": format!("/repo/src/part{n}.rs"), "additions": 2, "deletions": 1 }] }));
+        parts.push(json!({ "id": "x", "kind": "tool", "resolved": true, "exitCode": 0, "calledAtMs": t + 900, "call": { "kind": "exec", "command": "cargo test -p parts" } }));
+        entries.push(json!({ "id": format!("a{n}"), "role": "assistant", "status": "complete", "parts": parts, "createdAt": t + 1000, "durationMs": 900 }));
+    }
+    entries
+}
+
+#[test]
+fn activity_on_a_long_chat_reads_none_of_its_transcript() {
+    let entries = long_chat(400);
+    let (rows, facts, _held) = crate::chat::rows_as_opened(&entries, Some("Opus"));
+    let fixture = ui().join("memory_fixture.luau");
+    let mut app = TestApp::with_spare_time(move |runtime| {
+        let host = ScriptHost::new(runtime, fixture);
+        crate::chat::reply_functions(&host);
+        host
+    });
+    app.ui.scene.borrow_mut().resize(1400., 900.);
+    app.frames(30);
+    assert!(app.host.run_command("fixture.host_rows"));
+    app.click("#shell-sidebar >> role:button \"Tidy the tests\"");
+    app.frames(20);
+    app.click("#chat-toggle-card");
+    app.frames(60);
+    app.host.set_state("chat.session", Value::record([("id", Value::from("a3")), ("state", Value::from("working")), ("harness", Value::from("claude-code"))])).unwrap();
+    let messages = app.host.shared("chat.messages", Value::Nil);
+    let activity = app.host.shared("chat.activity", Value::Nil);
+    messages.set(Value::List(rows.clone().into()));
+    activity.set(Value::List(facts.clone().into()));
+    app.frames(30);
+    let converted = zgx_script::values_converted();
+    app.click("#chat-card-view-activity");
+    app.frames(60);
+    assert!(app.tree().contains("ran the tests"), "the log lists the latest turns");
+    // A reply streaming in, seen from Activity and then from Threads.
+    let mut last = entries.last().unwrap().clone();
+    last["status"] = json!("streaming");
+    for i in 0..10 {
+        if i == 5 {
+            app.click("#chat-card-view-threads");
+            app.frames(30);
+        }
+        last["parts"].as_array_mut().unwrap().push(json!({ "id": format!("s{i}"), "kind": "text", "text": "more" }));
+        let (row, _aside) = crate::chat::built_as_shown(&last, Some("Opus"));
+        let row = row.unwrap();
+        let (mut now_rows, mut now_facts) = (rows.clone(), facts.clone());
+        now_facts.pop();
+        now_facts.extend(crate::chat::activity_of_row(&row));
+        *now_rows.last_mut().unwrap() = row;
+        messages.set(Value::List(now_rows.into()));
+        activity.set(Value::List(now_facts.into()));
+        app.spend_spare_time();
+        app.frames(3);
+    }
+    assert_eq!(app.error(), None);
+    let converted = zgx_script::values_converted() - converted;
+    assert!(converted < 20_000, "Activity and ten streamed changes handed the scripts {converted} values");
+}
+
 #[test]
 fn a_long_threads_open_costs_what_its_end_costs() {
     let (mut long, calls, nodes, converted, _held) = opened(1000);
