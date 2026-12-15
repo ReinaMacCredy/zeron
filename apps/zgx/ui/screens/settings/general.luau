@@ -48,6 +48,7 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
 	{ key = "sends", title = ui.t("settings.general.sends.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.sends.terms") },
 	{ key = "error_reporting", title = ui.t("settings.general.error_reporting.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.error_reporting.terms") },
+	{ key = "new_chat_checkout", title = ui.t("settings.general.new_chat_checkout.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.new_chat_checkout.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
 	{ key = "commit_credit", title = ui.t("settings.general.commit_credit.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.commit_credit.terms") },
 })
@@ -481,6 +482,11 @@ function M.view(): Node
 			title = ui.t("settings.general.git"),
 			description = ui.t("settings.general.git_description"),
 			ds.Settings.Group {
+				row("new_chat_checkout", {
+					label = ui.t("settings.general.new_chat_checkout.label"),
+					description = ui.t("settings.general.new_chat_checkout.description"),
+					control = ds.Select { value = prefs.new_chat_checkout, name = ui.t("settings.general.new_chat_checkout.label"), w = 160, options = prefs.NEW_CHAT_CHECKOUT },
+				}),
 				ui.column { w_full = true, row("worktrees", {
 					label = ui.t("settings.general.worktrees.label"),
 					truncate = true,

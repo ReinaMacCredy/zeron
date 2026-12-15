@@ -6,6 +6,8 @@ local M = {}
 
 M.send_with = ui.persist("settings_send_with", "enter")
 M.follow_up = ui.persist("settings_follow_up", "queue")
+-- Settings → Git: where a new chat runs, "local" or "worktree" (a pick in the composer is that chat's alone).
+M.new_chat_checkout = ui.persist("settings_new_chat_checkout", "local")
 -- Settings → Voice: dictation on (the shipping app's `dictation_enabled`, off
 -- by default), and the microphone it hears ("system" for the system's).
 M.dictation = ui.persist("settings_dictation", false)
@@ -148,6 +150,12 @@ function M.FOLLOW_UP(): { { value: string, label: string } }
 	return {
 		{ value = "queue", label = ui.t("settings.prefs.follow_up.queue"):get() },
 		{ value = "steer", label = ui.t("settings.prefs.follow_up.steer"):get() },
+	}
+end
+function M.NEW_CHAT_CHECKOUT(): { { value: string, label: string } }
+	return {
+		{ value = "local", label = ui.t("ds.composer.checkout.local"):get() },
+		{ value = "worktree", label = ui.t("ds.composer.checkout.worktree"):get() },
 	}
 end
 function M.OPEN_LINKS(): { { value: string, label: string } }

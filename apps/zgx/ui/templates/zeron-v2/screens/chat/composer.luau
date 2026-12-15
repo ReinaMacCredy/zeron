@@ -112,7 +112,6 @@ local defaults = ui.persist("chat_new_defaults", {
 	access = "full" :: string?,
 	plan = false,
 	mission = false :: any,
-	checkout = "local" :: string?,
 	device = nil :: string?,
 	project = nil :: string?,
 	branch = nil :: string?,
@@ -130,7 +129,7 @@ local FIELDS = { "model", "effort", "fast", "options", "access", "plan", "missio
 local DIALOG_OUT = 350
 local STARTING_AFTER = 400
 -- Where a new chat is made, kept with them.
-local WHERE = { "checkout", "device", "project", "branch" }
+local WHERE = { "device", "project", "branch" }
 -- Whether two choices are the same: the options' picks (tables) by their
 -- entries, none and an empty table alike; the rest by value.
 -- An agent's default model: the row its catalog marks, else its first
@@ -221,6 +220,13 @@ local function Composer(): Node
 	local mission = ui.state("chat_mission", false :: any)
 	local device = ui.state("chat_device", nil :: string?)
 	local checkout = ui.state("chat_checkout", "local" :: string?)
+	-- (Settings → Git's pick for a new chat, again on the new page as it changes.)
+	ui.effect(function()
+		local want = prefs.new_chat_checkout:get()
+		if session_id:peek() == nil then
+			checkout:set(want)
+		end
+	end)
 	local branch = ui.state("chat_branch", nil :: string?)
 	local project = ui.state("chat_project", nil :: string?)
 	-- A new chat's agent profile (its id, sent with its first message).
@@ -304,7 +310,7 @@ local function Composer(): Node
 							locals[k]:set(v)
 						end
 					end
-					checkout:set(d.checkout)
+					checkout:set(prefs.new_chat_checkout:peek())
 					branch:set(d.branch)
 					device:set(route.take_device() or d.device)
 					local asked = route.take_project()
@@ -1471,11 +1477,11 @@ local function Composer(): Node
 		if not s then
 			return nil
 		end
-		local path: string?, project: string? = nil, nil
+		local path: string?, project: string?, git = nil, nil, false
 		if s.project then
 			for _, p in sessions.projects:get() do
 				if p.id == s.project then
-					path, project = p.path, p.name
+					path, project, git = p.path, p.name, p.git == true
 					break
 				end
 			end
@@ -1497,6 +1503,9 @@ local function Composer(): Node
 		local look = if project and s.project then route.look(s.project) else nil
 		return {
 			device = on,
+			device_look = sessions.device_look(dev) :: any,
+			path = (s :: any).work_path or s.cwd or path,
+			git = git,
 			name = name,
 			cloud = is_cloud,
 			reach = if machine then machine.reach else nil,
@@ -1859,7 +1868,14 @@ local function Composer(): Node
 				if new_chat() and project:get() == Where.NO_PROJECT then
 					return ui.t("chat.composer.no_project_placeholder"):get()
 				end
-				return (if new_chat() then nil else Moved.note(open())) or ui.t("chat.composer.placeholder"):get()
+				if new_chat() then
+					return ui.t("chat.composer.placeholder"):get()
+				end
+				local s: any = open()
+				local far = if s then sessions.device_look(s.device) else nil
+				return Moved.note(s)
+					or (if far then ui.t(if far.offline then "ds.device.message_offline" else "ds.device.message", { name = far.name }):get() else nil)
+					or ui.t("chat.composer.placeholder"):get()
 			end) :: any,
 			expanded = shown_new,
 			snap = snap,

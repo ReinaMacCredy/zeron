@@ -1537,7 +1537,7 @@ function M.mention_chat(id: string, key: string?)
 end
 
 local chat_asks = ui.shared("chat.asks", {} :: { [string]: string })
-function M.chat_of(id: string): { title: string, mark: string?, status: string?, detail: string?, device: { name: string, icon: string }?, agent_name: string?, work: sessions.Work? }?
+function M.chat_of(id: string): { title: string, mark: string?, status: string?, detail: string?, device: { name: string, icon: string, ink: string, offline: boolean }?, since: number?, took: number?, agent_name: string?, work: sessions.Work? }?
 	local found = sessions.find(sessions.now:get(), id)
 	if not found then
 		return nil
@@ -1555,7 +1555,9 @@ function M.chat_of(id: string): { title: string, mark: string?, status: string?,
 		mark = found.agent,
 		status = status,
 		detail = sessions.ran_on(found),
-		device = if away then { name = away.name, icon = sessions.device_icon(away.platform) } else nil,
+		device = if away then sessions.device_look(away.id) else nil,
+		since = found.since,
+		took = if found.delegated_at and found.delegated_end then found.delegated_end - found.delegated_at else nil,
 		agent_name = found.harness_name,
 		work = if away then sessions.work:get()[id] else nil,
 	}

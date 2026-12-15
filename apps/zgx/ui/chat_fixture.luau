@@ -2503,7 +2503,7 @@ sessions_stub.ask_work = function(parent: string): any
 	note(`ask_work:{parent}`)
 	return settled(table.remove(work_answers, 1) or {})
 end
-for _, look in { "working", "settled", "lost", "failed" } do
+for _, look in { "working", "settled", "lost", "failed", "offline" } do
 	ui.command {
 		id = `delegated_away_{look}`,
 		title = `s2's child on Build box: {look}`,
@@ -2514,8 +2514,9 @@ for _, look in { "working", "settled", "lost", "failed" } do
 			for _, c in children.s2 or {} do
 				local kid = table.clone(c)
 				if kid.id == "k1" then
-					kid.status = if look == "working" then "working" elseif look == "failed" then "failed" else nil
-					kid.delegation = if look == "working" then "running" elseif look == "failed" then "failed" else "completed"
+					local runs = look == "working" or look == "offline"
+					kid.status = if runs then "working" elseif look == "failed" then "failed" else nil
+					kid.delegation = if runs then "running" elseif look == "failed" then "failed" else "completed"
 				end
 				table.insert(kids, kid)
 			end
@@ -2531,6 +2532,15 @@ for _, look in { "working", "settled", "lost", "failed" } do
 			end
 			children.s2 = kids
 			now.children = children
+			if look == "offline" then
+				now.devices = table.clone(now.devices)
+				for i, d in now.devices do
+					if d.id == "box" then
+						now.devices[i] = table.clone(d)
+						now.devices[i].online = false
+					end
+				end
+			end
 			sessions.now:set(now)
 			ui.shared("chat.asks", {} :: { [string]: string }):set({})
 		end,
@@ -3663,6 +3673,31 @@ ui.command {
 					{ id = "ko-s", kind = "skill", verb = "Used", target = "review", path = "/home/me/.claude/skills/review/SKILL.md" },
 				} },
 				{ id = "t", kind = "text", text = text },
+			},
+		}
+	end,
+}
+-- A chat on a Windows device: its tools name files by drive paths, in its folder and out of it.
+ui.command {
+	id = "kinds_windows",
+	title = "A chat on a Windows device",
+	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "C:\\Users\\reina\\atlas"
+		store.session:set(s)
+		store.messages:push {
+			id = "kw1",
+			role = "assistant",
+			text = "Done.",
+			model = "Opus",
+			at = "Sep 8, 1:52 PM",
+			copy = "Done.",
+			blocks = {
+				{ id = "g", kind = "tools", summary = "Edited a file · Windows", tools = {
+					{ id = "kw-e", kind = "edit", verb = "Edited", target = "lib.rs", path = "C:\\Users\\reina\\atlas\\src\\lib.rs" },
+					{ id = "kw-r", kind = "read", verb = "Read", target = "notes.md", path = "C:\\Users\\reina\\Desktop\\notes.md", output = "a note" },
+				} },
+				{ id = "t", kind = "text", text = "Done." },
 			},
 		}
 	end,

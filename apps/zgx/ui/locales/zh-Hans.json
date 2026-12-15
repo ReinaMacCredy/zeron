@@ -34,6 +34,20 @@
     "clock_12": "{half, select, am {上午} other {下午}}{h}:{mm}"
   },
   "ds": {
+    "device": {
+      "on": "在 {name} 上",
+      "on_offline": "在 {name} 上，离线",
+      "offline": "· 离线",
+      "this_device": "· 本机",
+      "lost": "连接已断开",
+      "home": "~ 主目录",
+      "place_device": "设备",
+      "place_folder": "文件夹",
+      "place_branch": "分支",
+      "no_git": "未使用 git",
+      "message": "给 {name} 发消息…",
+      "message_offline": "{name} 处于离线状态。它重新上线后，消息会发出。"
+    },
     "status": {
       "working": "运行中",
       "connecting": "连接中",
@@ -1340,6 +1354,12 @@
       "back_tip": "返回  ⌫",
       "search": "搜索",
       "placeholder": "搜索会话、命令和设置…",
+      "placeholder_in": {
+        "sessions": "搜索会话…",
+        "commands": "搜索命令…",
+        "files": "搜索文件…",
+        "settings": "搜索设置…"
+      },
       "next_scope": "下一个范围",
       "show_all_n": "显示全部 {n} 个{what}",
       "archived": "已归档",
@@ -2028,6 +2048,11 @@
       },
       "git": "Git",
       "git_description": "在此电脑上。",
+      "new_chat_checkout": {
+        "label": "新聊天的工作位置",
+        "terms": "worktree local checkout default new chat branch isolated 工作树 本地 默认 新聊天 分支",
+        "description": "每个聊天仍可在输入框中单独选择。"
+      },
       "worktrees": {
         "label": "自定工作树位置",
         "terms": "文件夹 目录 路径 检出 分支 folder directory path checkout branches",

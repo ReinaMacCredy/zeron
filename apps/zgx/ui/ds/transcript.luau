@@ -534,7 +534,9 @@ type Listed = {
 	mark: Mark.Name?,
 	status: string?,
 	detail: string?,
-	device: { name: string, icon: string }?,
+	device: { name: string, icon: string, ink: string, offline: boolean? }?,
+	since: number?,
+	took: number?,
 	agent_name: string?,
 	work: { branch: string?, commit: string?, error: string? }?,
 }
@@ -596,6 +598,8 @@ local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat, 
 				detail = detail,
 				chat = if live then t.chat else nil,
 				device = device,
+				since = live and live.since,
+				took = live and live.took,
 				branch = if work and not work.error then work.branch else nil,
 				diff = work ~= nil and work.commit ~= nil and not work.error,
 			})
@@ -1873,12 +1877,14 @@ local function Transcript(props: Props): Node
 	local at_end = ui.state(`transcript_at_end{kept}`, true)
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
-	-- (A tool's file as a link's target, read by the same resolver: absolute as `file://`, relative as a mention.)
+	-- (A tool's file as a link's target, read by the same resolver: absolute as `file://`, a Windows
+	-- host's drive path as `file:///C:/`, relative as a mention.)
 	local function file_target(path: string): string
-		local encoded = string.gsub(path, "[^%w%-%._~/]", function(c: string): string
+		local drive = string.match(path, "^%a:[\\/]") ~= nil
+		local encoded = string.gsub(if drive then (string.gsub(path, "\\", "/")) else path, "[^%w%-%._~/]", function(c: string): string
 			return string.format("%%%02X", string.byte(c))
 		end)
-		return if string.sub(path, 1, 1) == "/" then "file://" .. encoded else "zeron-file:" .. encoded
+		return if string.sub(path, 1, 1) == "/" then "file://" .. encoded elseif drive then "file:///" .. encoded else "zeron-file:" .. encoded
 	end
 	local open_link, file_link = props.open_link, props.file_link
 	local tool_open = if open_link and file_link

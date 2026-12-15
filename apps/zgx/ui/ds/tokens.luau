@@ -231,6 +231,14 @@ function M.setup()
 					sky = "{palette.sky.500}",
 				},
 			},
+			-- A device's own hue (ds/device_mark), on its glyph alone; a Cloud machine's
+			-- violet. None is a status hue but plan's violet, which no glyph wears.
+			device = {
+				pink = "{palette.pink.500}",
+				teal = "{palette.teal.500}",
+				fuchsia = "{palette.fuchsia.500}",
+				violet = "{palette.violet.500}",
+			},
 			prose = {
 				size = 15,
 				line = 24,

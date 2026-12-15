@@ -34,6 +34,20 @@
     "clock_12": "{h}:{mm} {half, select, am {AM} other {PM}}"
   },
   "ds": {
+    "device": {
+      "on": "On {name}",
+      "on_offline": "On {name}, offline",
+      "offline": "· offline",
+      "this_device": "· this device",
+      "lost": "Lost connection",
+      "home": "~ home folder",
+      "place_device": "Device",
+      "place_folder": "Folder",
+      "place_branch": "Branch",
+      "no_git": "Not using git",
+      "message": "Message {name}…",
+      "message_offline": "{name} is offline. Your message sends when it's back."
+    },
     "status": {
       "working": "Working",
       "connecting": "Connecting",
@@ -1339,6 +1353,12 @@
       "back_tip": "Back  ⌫",
       "search": "Search",
       "placeholder": "Search sessions, commands and settings…",
+      "placeholder_in": {
+        "sessions": "Search sessions…",
+        "commands": "Search commands…",
+        "files": "Search files…",
+        "settings": "Search settings…"
+      },
       "next_scope": "Next scope",
       "show_all_n": "Show all {n} {what}",
       "archived": "Archived",
@@ -2027,6 +2047,11 @@
       },
       "git": "Git",
       "git_description": "On this computer.",
+      "new_chat_checkout": {
+        "label": "New chats start in",
+        "terms": "worktree local checkout default new chat branch isolated",
+        "description": "Each chat can still pick its own in the composer."
+      },
       "worktrees": {
         "label": "Custom worktree location",
         "terms": "folder directory path checkout branches",

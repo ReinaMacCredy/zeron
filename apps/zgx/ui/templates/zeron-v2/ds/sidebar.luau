@@ -18,6 +18,7 @@ local ContextMenu = require("@self/context_menu")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
 local SessionRow = require("@self/session_row")
+local DeviceMark = require("@self/device_mark")
 local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
 
@@ -66,6 +67,9 @@ export type Props = {
 	details: Details?,
 	places: State<Places>?,
 	here: Live<string?>?,
+	-- A device's look by its name (ds/device_mark's): another's marks its
+	-- chats' tiles and its group's header; this one's, its header only.
+	device_look: ((name: string) -> DeviceMark.Look?)?,
 	collapsed: State<boolean>,
 	limit: (() -> number)?,
 	direct: (() -> boolean)?,
@@ -251,6 +255,8 @@ type Group = {
 	device: string?,
 	project_name: string?,
 	shows_tile: (() -> boolean)?,
+	-- What follows its name, quieter (a device's "· offline").
+	aside: (() -> string)?,
 	children: { Group }?,
 	empty: boolean?,
 	unused: boolean?,
@@ -825,9 +831,19 @@ return ui.component(function(props: Props): Node
 	local function hinting(): boolean
 		return props.jump_hints ~= nil and props.jump_hints() and not railed()
 	end
+	-- (Another device's look, while its badge on the chat's tile says it: the
+	-- device then leaves its detail.)
+	local function badge_look(s: Session, by: Organize): DeviceMark.Look?
+		if not props.device_look or not s.device or s.device == index:get().here or not details.project_icon:get() then
+			return nil
+		elseif SessionRow.groups_by(by, "project") or SessionRow.groups_by(by, "device") or not project_of(s.id) then
+			return nil
+		end
+		return props.device_look(s.device)
+	end
 	local function detail(s: Session, by: Organize): string
 		local p = project_of(s.id)
-		return SessionRow.detail(if p then p.name else nil, s.device, s.branch, by, details.location:get(), details.branch:get())
+		return SessionRow.detail(if p then p.name else nil, if badge_look(s, by) then nil else s.device, s.branch, by, details.location:get(), details.branch:get())
 	end
 	local function session_h(s: Session, by: Organize): number
 		if compact:get() or detail(s, by) == "" then
@@ -1265,17 +1281,27 @@ return ui.component(function(props: Props): Node
 			ui.show(function(): boolean
 				return tiled() ~= nil
 			end, function(): Node
-				return ui.presence(tiled, function(_: string): Node
-					local p = project_of(s.id)
-					if not p then
-						return ui.div {}
-					end
-					if p.icon then
-						return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
-					end
-					local hue, src, emoji = look(p)
-					return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
-				end, { shrink = 0, y = OPTICAL })
+				return ui.div {
+					relative = true,
+					shrink = 0,
+					y = OPTICAL,
+					ui.presence(tiled, function(_: string): Node
+						local p = project_of(s.id)
+						if not p then
+							return ui.div {}
+						end
+						if p.icon then
+							return Tile { inside = Icon { name = p.icon, size = 10 }, size = 16 }
+						end
+						local hue, src, emoji = look(p)
+						return Tile { label = p.name, hue = hue, src = src, emoji = emoji, size = 16, project = p.id }
+					end, { shrink = 0 }),
+					DeviceMark.Badge {
+						look = function(): DeviceMark.Look?
+							return badge_look(cur(), by_here:get())
+						end,
+					},
+				}
 			end),
 			title,
 		}
@@ -1767,6 +1793,9 @@ return ui.component(function(props: Props): Node
 						on = if raw then ordered(raw, placed) else {}
 					end
 					local in_project = outer ~= nil and outer.project ~= nil and d ~= UNKNOWN
+					local function device_look(): DeviceMark.Look?
+						return if props.device_look and d ~= UNKNOWN then props.device_look(d) else nil
+					end
 					table.insert(groups, {
 						key = `{prefix}device:{d}`,
 						name = d,
@@ -1776,7 +1805,18 @@ return ui.component(function(props: Props): Node
 						project_name = if in_project then (outer :: Group).name :: string else nil,
 						sessions = on,
 						tile = function(hidden: () -> boolean, live: Sessions?): Node
-							return group_tile(QUIET, Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }, live or on, hidden)
+							local inside = if props.device_look and d ~= UNKNOWN
+								then DeviceMark.Glyph { look = device_look }
+								else Icon { name = if d == ix.here then "laptop" else "remote-server", size = 12 }
+							return group_tile(QUIET, inside, live or on, hidden)
+						end,
+						aside = function(): string
+							-- (Under a project, room is short: only what's wrong is said.)
+							if d == ix.here then
+								return if in_project then "" else locale.s("ds.device.this_device")
+							end
+							local l = device_look()
+							return if l and l.offline then locale.s("ds.device.offline") else ""
 						end,
 					})
 				end
@@ -3206,7 +3246,8 @@ return ui.component(function(props: Props): Node
 					then function(): boolean
 						return hovered:get()
 					end
-					else nil
+					else nil,
+				g.aside
 			),
 			on_click = function()
 				fold.set(fold.group(g.key), not open:peek())
@@ -3477,7 +3518,7 @@ return ui.component(function(props: Props): Node
 					local sess = it.s :: Session
 					local stored = ix.archived[sess.id]
 					local proj = ix.project_of[sess.id] or (if stored and stored.project then ix.by_project[stored.project] else nil)
-					local det = SessionRow.detail(if proj then proj.name else nil, sess.device, sess.branch, it.by :: Organize, show_loc, show_br)
+					local det = SessionRow.detail(if proj then proj.name else nil, if badge_look(sess, it.by :: Organize) then nil else sess.device, sess.branch, it.by :: Organize, show_loc, show_br)
 					out[i] = (if det == "" then SLOT else TALL) + gap_after
 				elseif it.kind == "gap" then
 					out[i] = 0

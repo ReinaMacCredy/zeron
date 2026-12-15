@@ -826,10 +826,13 @@ impl EngineRpc {
         Ok((space_id, (!haves.is_empty()).then_some(haves)))
     }
 
+    /// Asks the device whether it takes work, and with a source, which of
+    /// its projects is that one's own copy there.
     async fn check_device(
         &self,
         device_id: &str,
         harness: Option<HarnessId>,
+        source: Option<&Source>,
     ) -> Result<RpcReply, RpcError> {
         let device = self
             .workspace
@@ -838,17 +841,32 @@ impl EngineRpc {
             .into_iter()
             .find(|device| device.id == device_id)
             .ok_or_else(|| failed("That device isn't one of yours."))?;
-        if device.supports(DEVICE_WORK_V1) {
-            Box::pin(self.offer_work(device_id, None, false, harness)).await?;
+        let own = if device.supports(DEVICE_WORK_V1) {
+            let (_, space_id, path, _) =
+                Box::pin(self.offer_work(device_id, source, false, harness)).await?;
+            space_id.zip(path)
+        } else {
+            source
+                .filter(|source| !source.repository_id.starts_with("local:"))
+                .and_then(|source| {
+                    let spaces = self.workspace.read_spaces().unwrap_or_default();
+                    spaces.into_iter().find(|space| {
+                        space.device_id == device_id
+                            && space.repository_id.as_deref() == Some(source.repository_id.as_str())
+                    })
+                })
+                .map(|space| (space.id, space.path))
+        };
+        let mut reply = serde_json::json!({ "device": device.name });
+        if let Some((space_id, path)) = own {
+            reply["spaceId"] = serde_json::json!(space_id);
+            reply["path"] = serde_json::json!(path);
         }
-        RpcReply::value(&serde_json::json!({ "device": device.name }))
+        RpcReply::value(&reply)
     }
 
     pub(super) async fn send_work(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         let p: SendWorkParams = parse_params(params)?;
-        if p.land == Land::Check {
-            return Box::pin(self.check_device(&p.to_device_id, p.harness)).await;
-        }
         let chat = match &p.chat_id {
             Some(id) => self.workspace.chat(id).map_err(failed)?,
             None => None,
@@ -872,8 +890,17 @@ impl EngineRpc {
             .is_ok(),
             None => false,
         };
+        if p.land == Land::Check {
+            let source = match &cwd {
+                Some(cwd) if repository => {
+                    Some(work::describe(&self.repos, cwd).await.map_err(failed)?)
+                }
+                _ => None,
+            };
+            return Box::pin(self.check_device(&p.to_device_id, p.harness, source.as_ref())).await;
+        }
         if p.land == Land::Job && !repository {
-            return Box::pin(self.check_device(&p.to_device_id, p.harness)).await;
+            return Box::pin(self.check_device(&p.to_device_id, p.harness, None)).await;
         }
         let cwd = cwd.ok_or_else(|| failed("There is no folder on this device to send."))?;
         let device = self.work_device(&p.to_device_id)?;

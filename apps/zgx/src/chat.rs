@@ -10145,10 +10145,12 @@ fn is_redacted_placeholder(command: &str) -> bool {
     trimmed == "zeron [redacted]" || trimmed.ends_with(" [redacted]")
 }
 
+// (A Windows host's path too: `Path` splits only on `/` here.)
 fn base(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .and_then(|n| n.to_str())
+    path.trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
         .unwrap_or(path)
         .to_owned()
 }

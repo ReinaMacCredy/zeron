@@ -210,6 +210,7 @@
 			// on charcoal all but vanishes).
 			// A visual's chart colours after the accent (ds/visual_ink): brighter on dark glass.
 			"visual": { "series": { "teal": "{palette.teal.400}", "amber": "{palette.amber.400}", "rose": "{palette.rose.400}", "violet": "{palette.violet.400}", "lime": "{palette.lime.400}", "sky": "{palette.sky.400}" } },
+			"device": { "pink": "{palette.pink.400}", "teal": "{palette.teal.400}", "fuchsia": "{palette.fuchsia.400}", "violet": "{palette.violet.400}" },
 			"tone": {
 				"info": { "ink": "{palette.blue.300}", "wash": "alpha({palette.blue.400}, 0.14)", "edge": "alpha({palette.blue.400}, 0.3)" },
 				"success": { "ink": "{palette.emerald.300}", "wash": "alpha({palette.emerald.400}, 0.14)", "edge": "alpha({palette.emerald.400}, 0.3)" },

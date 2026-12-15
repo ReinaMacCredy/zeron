@@ -253,6 +253,7 @@
 			// faint.
 			// A visual's chart colours after the accent (ds/visual_ink): deeper on paper.
 			"visual": { "series": { "teal": "{palette.teal.600}", "amber": "{palette.amber.600}", "rose": "{palette.rose.600}", "violet": "{palette.violet.600}", "lime": "{palette.lime.600}", "sky": "{palette.sky.600}" } },
+			"device": { "pink": "{palette.pink.600}", "teal": "{palette.teal.600}", "fuchsia": "{palette.fuchsia.600}", "violet": "{palette.violet.600}" },
 			"tone": {
 				"info": { "ink": "{palette.blue.700}", "wash": "alpha({palette.blue.500}, 0.1)", "edge": "alpha({palette.blue.600}, 0.26)" },
 				"success": { "ink": "{palette.emerald.700}", "wash": "alpha({palette.emerald.500}, 0.1)", "edge": "alpha({palette.emerald.600}, 0.26)" },
