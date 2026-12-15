@@ -601,13 +601,32 @@ fn typed_call_with_kind(update: &Value, remembered_kind: Option<&str>) -> ToolCa
 
 #[cfg(test)]
 pub(crate) fn map_update(update: &Value) -> Vec<AgentEvent> {
-    map_update_with_kinds(update, &mut std::collections::HashMap::new())
+    map_update_with_kinds(update, &mut ToolCalls::default())
 }
 
-pub(crate) fn map_update_with_kinds(
-    update: &Value,
-    tool_kinds: &mut std::collections::HashMap<String, String>,
-) -> Vec<AgentEvent> {
+/// What a call's earlier updates said, for the ones after it: its kind, and
+/// its diff (Devin sends the diff with the call and settles it with a bare
+/// status).
+#[derive(Default)]
+pub(crate) struct ToolCalls {
+    kinds: std::collections::HashMap<String, String>,
+    diffs: std::collections::HashMap<String, ToolDiff>,
+}
+
+impl ToolCalls {
+    fn note_kind(&mut self, id: &str, update: &Value) {
+        if !id.is_empty()
+            && let Some(tool_kind) = update
+                .get("kind")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            self.kinds.insert(id.to_owned(), tool_kind.to_owned());
+        }
+    }
+}
+
+pub(crate) fn map_update_with_kinds(update: &Value, calls: &mut ToolCalls) -> Vec<AgentEvent> {
     let kind = update
         .get("sessionUpdate")
         .and_then(Value::as_str)
@@ -622,52 +641,33 @@ pub(crate) fn map_update_with_kinds(
         "user_message_chunk" => Vec::new(),
         "tool_call" => {
             let id = str_field(update, "toolCallId");
-            if !id.is_empty()
-                && let Some(tool_kind) = update
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            {
-                tool_kinds.insert(id.clone(), tool_kind.to_owned());
-            }
+            calls.note_kind(&id, update);
             let mut events = vec![AgentEvent::ToolCall {
                 id: id.clone(),
                 call: typed_call(update),
             }];
-            if let Some(resolved) = resolved_result(update, id.clone()) {
-                tool_kinds.remove(&id);
-                events.push(resolved);
-            }
+            events.extend(resolved_result(update, id, tool_diff(update), calls));
             events
         }
         "tool_call_update" => {
             let id = str_field(update, "toolCallId");
-            if !id.is_empty()
-                && let Some(tool_kind) = update
-                    .get("kind")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            {
-                tool_kinds.insert(id.clone(), tool_kind.to_owned());
-            }
+            calls.note_kind(&id, update);
             let remembered_kind = (!id.is_empty())
-                .then(|| tool_kinds.get(&id).map(String::as_str))
+                .then(|| calls.kinds.get(&id).map(String::as_str))
                 .flatten();
+            let diff = tool_diff(update);
             let mut events = Vec::new();
             if update.get("kind").is_some()
                 || update.get("title").is_some()
                 || update.get("rawInput").is_some()
-                || tool_diff(update).is_some()
+                || diff.is_some()
             {
                 events.push(AgentEvent::ToolCall {
                     id: id.clone(),
                     call: typed_call_with_kind(update, remembered_kind),
                 });
             }
-            if let Some(resolved) = resolved_result(update, id.clone()) {
-                tool_kinds.remove(&id);
-                events.push(resolved);
-            }
+            events.extend(resolved_result(update, id, diff, calls));
             events
         }
         "plan" => {
@@ -721,25 +721,35 @@ pub(crate) fn map_update_with_kinds(
     }
 }
 
-fn resolved_result(update: &Value, id: String) -> Option<AgentEvent> {
-    let status = update.get("status").and_then(Value::as_str)?;
-    let is_error = match status {
-        "completed" => false,
-        "failed"
-        | "error"
-        | "errored"
-        | "cancelled"
-        | "canceled"
-        | "rejected"
-        | "stopped"
-        | "interrupted" => true,
-        _ => return None,
+/// The call's result when `update` settles it, with its diff (one an earlier
+/// update sent, when this one has none and it succeeded); otherwise `None`,
+/// and the update's diff is kept for that result.
+fn resolved_result(
+    update: &Value,
+    id: String,
+    diff: Option<ToolDiff>,
+    calls: &mut ToolCalls,
+) -> Option<AgentEvent> {
+    let is_error = match update.get("status").and_then(Value::as_str) {
+        Some("completed") => false,
+        Some(
+            "failed" | "error" | "errored" | "cancelled" | "canceled" | "rejected" | "stopped"
+            | "interrupted",
+        ) => true,
+        _ => {
+            if let Some(diff) = diff.filter(|_| !id.is_empty()) {
+                calls.diffs.insert(id, diff);
+            }
+            return None;
+        }
     };
+    calls.kinds.remove(&id);
+    let earlier = calls.diffs.remove(&id).filter(|_| !is_error);
     Some(AgentEvent::ToolResult {
         id,
         is_error,
         output: tool_output(update),
-        diff: tool_diff(update),
+        diff: diff.or(earlier),
         preview_paths: Vec::new(),
         image_payloads: Vec::new(),
         exit_code: None,
@@ -905,8 +915,9 @@ mod tests {
             "kind": "edit",
             "content": [{ "type": "diff", "path": "/w/new.rs", "newText": "x" }],
         });
+        let mut calls = ToolCalls::default();
         assert_eq!(
-            map_update(&update),
+            map_update_with_kinds(&update, &mut calls),
             vec![AgentEvent::ToolCall {
                 id: "t3".into(),
                 call: ToolCall::WriteFile {
@@ -915,6 +926,18 @@ mod tests {
                 },
             }]
         );
+        // (Devin's settle is a bare status: the call's diff carries over.)
+        let settled = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t3",
+            "status": "completed",
+        });
+        let events = map_update_with_kinds(&settled, &mut calls);
+        assert!(
+            matches!(&events[..], [AgentEvent::ToolResult { diff: Some(d), is_error: false, .. }] if d.path == "/w/new.rs" && d.new_text == "x"),
+            "{events:?}"
+        );
+        assert!(calls.diffs.is_empty() && calls.kinds.is_empty());
     }
 
     #[test]
@@ -1213,7 +1236,7 @@ mod tests {
 
     #[test]
     fn partial_tool_call_update_without_kind_preserves_remembered_tool_kind() {
-        let mut kinds = std::collections::HashMap::new();
+        let mut kinds = ToolCalls::default();
         let opened = json!({
             "sessionUpdate": "tool_call",
             "toolCallId": "call-exec-1",
@@ -1261,7 +1284,7 @@ mod tests {
                 exit_code: None,
             }]
         );
-        assert!(kinds.is_empty(), "completed tool should be evicted from kind cache");
+        assert!(kinds.kinds.is_empty(), "completed tool should be evicted from kind cache");
     }
 
     #[test]

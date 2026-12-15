@@ -443,7 +443,7 @@ fn approval_question(
         return None;
     }
     let field = |key: &str| input.get(key).and_then(Value::as_str);
-    Some(if tool == "Bash" {
+    Some(if normalize::is_shell_tool(tool) {
         approval::command("Claude", field("command").unwrap_or_default())
     } else if edit {
         let paths: Vec<&str> = field("file_path")
@@ -1271,7 +1271,7 @@ impl ClaudeHarness {
         // told. A transcript not found here is still resumed: the CLI may
         // keep it elsewhere, and says so when it does not.
         let mut notice = None;
-        let normalizer = match request.resume.clone() {
+        let mut normalizer = match request.resume.clone() {
             Some(session_id) => {
                 let (normalizer, transcript) =
                     Normalizer::for_resume(&config_root(&launcher.env(&request)), &session_id)
@@ -1289,6 +1289,12 @@ impl ClaudeHarness {
             }
             None => Normalizer::new(),
         };
+        if launcher.code_mode(&request) {
+            normalizer.code_mode.root = Some(config_root(&launcher.env(&request)));
+            if let Some(session_id) = &request.resume {
+                normalizer.code_mode.skip_to_end(session_id);
+            }
+        }
         let Runtime {
             child,
             stdout_lines,

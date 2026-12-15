@@ -2602,7 +2602,9 @@ impl SessionsEngine {
         let execution_key = match selected {
             None => return Err(crate::tool_output::ToolOutputError::NotAvailable),
             Some((_, _, true, _)) => return Err(crate::tool_output::ToolOutputError::NotACommand),
-            Some((call, _, false, _)) if !matches!(call, zeron_proto::ToolCall::Exec { .. }) => {
+            Some((call, _, false, _))
+                if !matches!(call, zeron_proto::ToolCall::Exec { .. } | zeron_proto::ToolCall::Mcp { .. }) =>
+            {
                 return Err(crate::tool_output::ToolOutputError::NotACommand);
             }
             Some((_, false, false, _)) => {
@@ -11114,6 +11116,7 @@ fn render_parts_with_policy(
                 privacy_suppressed,
                 execution_key,
                 called_at_ms,
+                script,
             } => {
                 let suppress = *privacy_suppressed;
                 let sanitized = sanitize_tool_call(call);
@@ -11159,6 +11162,12 @@ fn render_parts_with_policy(
                     privacy_suppressed: suppress,
                     execution_key: execution_key.clone(),
                     called_at_ms: *called_at_ms,
+                    script: script.as_ref().map(|s| zeron_proto::ToolScript {
+                        label: s.label.as_deref().map(|label| {
+                            cap_review_text(&zeron_proto::redact::redact_command_output(label), 200)
+                        }),
+                        ..s.clone()
+                    }),
                 }
             }
             other => other.clone(),
@@ -18763,6 +18772,7 @@ mod tests {
                 privacy_suppressed: false,
                 execution_key: None,
                 called_at_ms: None,
+                script: None,
             }],
             created_at: 1,
             device_id: "dev".into(),
@@ -18843,6 +18853,7 @@ mod tests {
                 privacy_suppressed: false,
                 execution_key: Some(key.into()),
                 called_at_ms: None,
+                script: None,
             }],
             created_at: 1,
             device_id: "dev".into(),
@@ -19003,6 +19014,7 @@ mod tests {
                 privacy_suppressed: true,
                 execution_key: None,
                 called_at_ms: None,
+                script: None,
             }],
             created_at: 1,
             device_id: "dev".into(),
@@ -19349,6 +19361,7 @@ mod tests {
                 privacy_suppressed: false,
                 execution_key: Some("ek-1".into()),
                 called_at_ms: None,
+                script: None,
             }],
             created_at: 1,
             device_id: "dev".into(),

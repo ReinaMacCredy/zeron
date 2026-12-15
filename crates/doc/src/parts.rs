@@ -449,6 +449,8 @@ pub enum MessagePart {
         execution_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         called_at_ms: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<zeron_proto::ToolScript>,
     },
     #[serde(rename_all = "camelCase")]
     Input {
@@ -703,6 +705,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     privacy_suppressed: false,
                     execution_key: None,
                     called_at_ms: None,
+                    script: None,
                 });
             }
         }
@@ -738,6 +741,15 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 .find(|p| matches!(p, MessagePart::Tool { id: pid, .. } if pid == id))
             {
                 *slot = Some(review.clone());
+            }
+        }
+        AgentEvent::ToolScript { id, script } => {
+            if let Some(MessagePart::Tool { script: slot, .. }) = out
+                .iter_mut()
+                .rev()
+                .find(|p| matches!(p, MessagePart::Tool { id: pid, .. } if pid == id))
+            {
+                *slot = Some(script.clone());
             }
         }
         AgentEvent::ToolResult {
@@ -2311,6 +2323,7 @@ mod tests {
                 privacy_suppressed: false,
                 execution_key: None,
                 called_at_ms: None,
+                script: None,
             },
         ];
         let chunks = split_parts(&parts);
@@ -2619,20 +2632,40 @@ mod tests {
                 diff: None,
                 exit_code: Some(0),
             },
+            AgentEvent::ToolCall {
+                id: "m".into(),
+                call: ToolCall::Mcp {
+                    server: "demo".into(),
+                    tool: "shop_status".into(),
+                    input: Some(serde_json::json!({ "store": "north" })),
+                },
+            },
+            AgentEvent::ToolResult {
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+                id: "m".into(),
+                is_error: false,
+                output: Some(r#"{"marker":"QA-SENTINEL-7731"}"#.into()),
+                diff: None,
+                exit_code: None,
+            },
         ] {
             fold_event_into_parts(&mut parts, &event);
         }
-        assert!(matches!(
-            &parts[0],
-            MessagePart::Tool {
-                output: None,
-                output_bytes: None,
-                exit_code: None,
-                output_truncated: false,
-                resolved: true,
-                ..
-            }
-        ));
+        for part in &parts {
+            assert!(matches!(
+                part,
+                MessagePart::Tool {
+                    output: None,
+                    output_bytes: None,
+                    exit_code: None,
+                    output_truncated: false,
+                    resolved: true,
+                    ..
+                }
+            ));
+        }
+        assert!(!serde_json::to_string(&parts).unwrap().contains("QA-SENTINEL"), "an MCP result stays out of the doc");
     }
 
     #[test]

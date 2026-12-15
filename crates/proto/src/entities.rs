@@ -1716,6 +1716,9 @@ pub struct ToolOutputChunk {
     pub trimmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// An MCP call's input, redacted as its output is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Value>,
 }
 
 impl Session {

@@ -1964,6 +1964,26 @@
       "open_panel": "在面板中打开",
       "card": "{kind} {title}"
     },
+    "mcp_view": {
+      "summary": "摘要",
+      "json": "JSON",
+      "input": "输入",
+      "output": "输出",
+      "harness": "提供方",
+      "model": "模型",
+      "quota": "配额",
+      "effort": "推理强度",
+      "more": "另 {n} 个",
+      "none": "无",
+      "used": "{n}%",
+      "inherits": "继承",
+      "access": "权限",
+      "limits": "上限",
+      "limits_value": "{children} 个运行中的子任务 · 深度 {depth}",
+      "show_all": "显示全部",
+      "show_less": "显示更少",
+      "more_items": "再显示 {n} 个（剩余 {rest} 个）"
+    },
     "compare_card": {
       "title": "对比",
       "each": "· {n, plural, other {# 个智能体}}，各自在独立的对话中",

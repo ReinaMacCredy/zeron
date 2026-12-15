@@ -74,6 +74,7 @@ use crate::engine::{
     rpc::{Rpc, Watch},
 };
 
+mod activity;
 mod code_links;
 mod pills;
 mod review;
@@ -315,6 +316,7 @@ struct Built {
     subagents: Option<Rc<[Value]>>,
     folded: usize,
     aside: Option<Rc<Aside>>,
+    activity: Option<Value>,
 }
 
 struct Aside {
@@ -491,6 +493,35 @@ pub(crate) fn reply_functions(host: &ScriptHost) {
 }
 
 #[cfg(test)]
+pub(crate) fn rows_as_opened(entries: &[Json], model: Option<&str>) -> (Vec<Value>, Vec<Value>, Vec<Rc<dyn std::any::Any>>) {
+    let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into), cwd: None });
+    let whole_from = entries.len().saturating_sub(WHOLE_TAIL);
+    let activity_from = entries.len().saturating_sub(activity::ENTRIES);
+    let mut held: Vec<Rc<dyn std::any::Any>> = Vec::new();
+    let mut facts = Vec::new();
+    let rows = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(at, entry)| {
+            let built = built_for(entry, &context, at < whole_from && !kept_whole(entry));
+            if let Some(aside) = built.aside {
+                held.push(aside);
+            }
+            if at >= activity_from && built.row.is_some() {
+                facts.extend(built.activity);
+            }
+            built.row
+        })
+        .collect();
+    (rows, facts, held)
+}
+
+#[cfg(test)]
+pub(crate) fn activity_of_row(row: &Value) -> Option<Value> {
+    activity::of_row(row)
+}
+
+#[cfg(test)]
 pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value>, Option<Rc<dyn std::any::Any>>) {
     let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into), cwd: None });
     let built = built_for(entry, &context, false);
@@ -501,6 +532,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
     let RowContext { doc, device, model, .. } = &**context;
     let row = built_entry(entry, doc, device.as_deref(), model.as_deref());
     let subagents = row.as_ref().and_then(subagents_in);
+    let activity = row.as_ref().and_then(activity::of_row);
     let (row, aside) = match row {
         Some(row) if !fold => {
             let (row, aside) = set_aside(row);
@@ -526,7 +558,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
         },
         row => row,
     };
-    Built { row, subagents, folded, aside }
+    Built { row, subagents, folded, aside, activity }
 }
 
 struct Folding {
@@ -540,6 +572,8 @@ struct FoldedOff {
     subagents: Vec<SubagentOff>,
     sum: u64,
     todo: Option<Json>,
+    /// `activity::of_row`'s, as JSON: a value can't cross threads.
+    activity: Option<String>,
 }
 
 struct SubagentOff {
@@ -591,23 +625,29 @@ fn names_subagent(entry: &Json) -> bool {
     entry["parts"].as_array().into_iter().flatten().any(|part| part["subagentRef"].as_str().is_some_and(|name| !name.is_empty()))
 }
 
-fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>) -> FoldedOff {
+fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>, activity: bool) -> FoldedOff {
     let plain = plainly_has_row(entry) && !names_subagent(entry);
     let row = (!plain).then(|| built_entry(entry, doc, device, model)).flatten();
     let subagents = row.as_ref().and_then(subagents_in).map_or(Vec::new(), |found| found.iter().filter_map(SubagentOff::of).collect());
+    let activity = (activity && entry["role"].as_str() == Some("assistant"))
+        .then(|| row.clone().or_else(|| built_entry(entry, doc, device, model)))
+        .flatten()
+        .and_then(|row| activity::of_row(&row))
+        .map(|facts| facts.to_json());
     let bytes = (plain || row.is_some()).then(|| serde_json::to_vec(entry).ok()).flatten().map(|bytes| compressed(&bytes));
-    FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned() }
+    FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned(), activity }
 }
 
 const FOLDED_AT_ONCE: usize = 64;
 
-fn folding(entries: Vec<(usize, String, Json)>, context: &RowContext) -> Folding {
+/// `entries` folded off this thread, Activity's read of each from `activity_from` on.
+fn folding(entries: Vec<(usize, String, Json)>, context: &RowContext, activity_from: usize) -> Folding {
     let (sender, results) = std::sync::mpsc::channel();
     let (doc, device, model) = (context.doc.clone(), context.device.clone(), context.model.clone());
     let spawned = std::thread::Builder::new().name("zeron-fold".into()).spawn(move || {
         let mut batch = Vec::with_capacity(FOLDED_AT_ONCE);
         for (at, id, entry) in entries {
-            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref()));
+            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref(), at >= activity_from));
             if batch.len() == FOLDED_AT_ONCE {
                 if sender.send(std::mem::take(&mut batch)).is_err() {
                     return;
@@ -734,6 +774,8 @@ struct View {
     session: Shared,
     messages: Shared,
     subagents: Shared,
+    /// The window's chat's Activity (`activity::of_row`), its latest entries'.
+    activity: Option<Shared>,
     draft: Shared,
     stats: Shared,
     /// The live tok/s: on its own, so a rate moving repaints those digits and no reader of the session.
@@ -1078,6 +1120,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
         subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
+        activity: Some(host.shared("chat.activity", Value::List(Rc::from([])))),
         draft: host.shared("chat.draft", draft_value("", "")),
         stats: host.shared("chat.stats", Value::Nil),
         token_rate: host.shared("chat.token_rate", Value::Nil),
@@ -1448,6 +1491,7 @@ fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
         session: host.shared(&format!("chat.lane.{slot}.session"), Value::Nil),
         messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Rc::from([]))),
         subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Rc::from([]))),
+        activity: None,
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
         stats: host.shared(&format!("chat.lane.{slot}.stats"), Value::Nil),
         token_rate: host.shared(&format!("chat.lane.{slot}.token_rate"), Value::Nil),
@@ -3968,6 +4012,9 @@ impl View {
         } else {
             self.messages.set(Value::List(Rc::from([])));
             self.subagents.set(Value::List(Rc::from([])));
+            if let Some(activity) = &self.activity {
+                activity.set(Value::List(Rc::from([])));
+            }
         }
         self.draft.set(draft_value("", ""));
         self.subscribe();
@@ -3997,6 +4044,9 @@ impl View {
         *self.open.borrow_mut() = Some(Open { id: id.clone(), ..Open::default() });
         self.messages.set(Value::List(Rc::from([])));
         self.subagents.set(Value::List(Rc::from([])));
+        if let Some(activity) = &self.activity {
+            activity.set(Value::List(Rc::from([])));
+        }
         self.draft.set(draft_value("", ""));
         self.publish_session();
         self.publish_stats();
@@ -4458,7 +4508,7 @@ impl View {
                 .filter_map(|(at, e)| Some((at, e.id.to_string(), e.json.take()?)))
                 .collect();
             if !off.is_empty() {
-                open.folding = Some(folding(off, &context));
+                open.folding = Some(folding(off, &context, entries.len().saturating_sub(activity::ENTRIES)));
             }
         }
         while let Some(folding) = &open.folding {
@@ -4507,6 +4557,7 @@ impl View {
     fn publish_messages(&self) {
         let chats = CHATS.with(Rc::clone);
         let subagents;
+        let activity;
         let list = {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
@@ -4522,6 +4573,8 @@ impl View {
                 *cut = None;
             }
             let mut list: Vec<Value> = Vec::with_capacity(entries.len());
+            let activity_from = entries.len().saturating_sub(activity::ENTRIES);
+            let mut facts: Vec<Value> = Vec::new();
             let mut seen = Subagents::default();
             let mut seam = None;
             // The latest prompt and when it was sent (seconds).
@@ -4534,6 +4587,9 @@ impl View {
                 if e.id.is_empty() {
                     if let Some(row) = e.json.as_ref().and_then(|json| message(json, context.model.as_deref())) {
                         seen.row(&row);
+                        if at >= activity_from {
+                            facts.extend(activity::of_row(&row));
+                        }
                         list.push(row);
                     }
                     continue;
@@ -4562,6 +4618,9 @@ impl View {
                     seen.row(row);
                 }
                 relay_to = e.json.as_ref().and_then(relay_agent);
+                if at >= activity_from && row.row.is_some() {
+                    facts.extend(row.activity.clone());
+                }
                 list.extend(row.row.map(|row| from_its_send(shown_as(row, aliases), &e.id, prompt.as_ref())));
                 seen.add(row.subagents.as_deref());
                 if e.fork_import {
@@ -4620,6 +4679,7 @@ impl View {
                 // (A queue row on its way already shows in the queue; failed, it shows here with its retry.)
                 for row in pending.iter().filter(|p| !(p.row && p.waiting == "sending")).map(|p| shown_as(p.value(), &open.shown_as)) {
                     seen.row(&row);
+                    facts.extend(activity::of_row(&row));
                     list.push(row);
                 }
             }
@@ -4627,9 +4687,13 @@ impl View {
             review::place(&open.id, &mut list);
             chats.apply_pending_switches(&open.id, &mut list);
             subagents = seen.rows();
+            activity = facts;
             list
         };
         self.subagents.set(Value::List(subagents.into()));
+        if let Some(shared) = &self.activity {
+            shared.set(Value::List(activity.into()));
+        }
         self.messages.set(Value::List(list.into()));
         self.publish_draft();
         self.after_model_moved();
@@ -7197,8 +7261,9 @@ const LIVE_ROWS_MOST: usize = 16;
 
 fn plain_part(p: &Json) -> bool {
     match p["kind"].as_str() {
+        // (A Code Mode call folds into its script's row, which the patch doesn't make.)
         Some("tool") => {
-            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true)
+            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object()
         }
         Some("reasoning") => !p["text"].as_str().unwrap_or_default().trim().is_empty(),
         _ => false,
@@ -7409,7 +7474,7 @@ fn latest_todo<'a>(newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a J
 }
 
 fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
-    let FoldedOff { at, id, bytes, subagents, sum, todo } = folded;
+    let FoldedOff { at, id, bytes, subagents, sum, todo, activity } = folded;
     let Open { entries, built, older_todo, .. } = open;
     let found = entries.get(at).filter(|e| *e.id == *id).map(|_| at).or_else(|| entries.iter().position(|e| *e.id == *id));
     let Some(place) = found else { return };
@@ -7426,7 +7491,8 @@ fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
     let folded = bytes.as_ref().map_or(0, |bytes| bytes.len());
     let row = bytes.map(|bytes| Value::folded(entry.id.clone(), FoldedEntry { bytes, context: context.clone() }));
     let subagents = (!subagents.is_empty()).then(|| subagents.iter().map(SubagentOff::value).collect());
-    built.insert(entry.id.clone(), Built { row, subagents, folded, aside: None });
+    let activity = activity.and_then(|json| Value::from_json(&json));
+    built.insert(entry.id.clone(), Built { row, subagents, folded, aside: None, activity });
 }
 
 fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) {
@@ -7701,7 +7767,7 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
     let visual = |p: &Json| device.is_some() && (p["kind"].as_str() == Some("visual") || p["htmlRender"].is_object());
     let cut = |p: &Json| p["kind"].as_str() == Some("tool") && p["outputTruncated"].as_bool() == Some(true);
     let counted = |p: &Json| crate::tool_details::diff_counted_only(p);
-    if !parts.iter().any(|p| visual(p) || cut(p) || counted(p)) {
+    if !parts.iter().any(|p| visual(p) || cut(p) || counted(p) || fetches_mcp_result(p)) {
         return None;
     }
     let mut entry = entry.clone();
@@ -7711,11 +7777,19 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
         {
             part["device"] = Json::String(device.to_owned());
         }
-        if cut(part) || counted(part) {
+        if cut(part) || counted(part) || fetches_mcp_result(part) {
             part["chat"] = Json::String(doc.to_owned());
         }
     }
     Some(entry)
+}
+
+/// A finished MCP call, whose result its host's journal keeps.
+pub(crate) fn fetches_mcp_result(part: &Json) -> bool {
+    part["kind"].as_str() == Some("tool")
+        && part["call"]["kind"].as_str() == Some("mcp")
+        && part["resolved"].as_bool() == Some(true)
+        && part["privacySuppressed"].as_bool() != Some(true)
 }
 
 pub(crate) fn host_of(doc: &str) -> Option<String> {
@@ -8837,11 +8911,23 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         }
         let first = group[0]["id"].as_str().unwrap_or_default();
         let live = streaming && group_last == last_ix;
-        let tools: Vec<Value> = group
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| tool_live(p, live && i + 1 == group.len()))
-            .collect();
+        let mut tools: Vec<Value> = Vec::new();
+        let mut at = 0;
+        while at < group.len() {
+            let end = at + script_len(&group[at..]);
+            let last = end == group.len();
+            if end == at + 1 && script_of(group[at]).is_none() {
+                tools.extend(tool_live(group[at], live && last));
+            } else {
+                let kids: Vec<Value> = group[at..end]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| tool_live(p, live && last && at + i + 1 == end))
+                    .collect();
+                tools.push(script_row(&group[at..end], kids, live && last));
+            }
+            at = end;
+        }
         out.push(Value::record([
             ("id", Value::from(format!("g:{first}").as_str())),
             ("kind", Value::from("tools")),
@@ -9512,6 +9598,63 @@ fn genus(part: &Json) -> Genus {
     }
 }
 
+/// A Code Mode inner call's script: the message it streamed under, and the
+/// script's own id once the session log named it.
+fn script_of(part: &Json) -> Option<(&str, Option<&str>)> {
+    let script = &part["script"];
+    Some((script["message"].as_str()?, script["run"].as_str()))
+}
+
+/// How many parts from the first run in its script (1 for a part in none).
+/// Scripts sent together share a message: a named script ends where
+/// another named one starts.
+fn script_len(parts: &[&Json]) -> usize {
+    let Some((message, mut run)) = parts.first().and_then(|p| script_of(p)) else {
+        return 1;
+    };
+    1 + parts[1..]
+        .iter()
+        .take_while(|p| match script_of(p) {
+            Some((m, r)) if m == message && (r.is_none() || run.is_none() || r == run) => {
+                run = run.or(r);
+                true
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// One Code Mode script (Code Mode A): its description, its calls' counts,
+/// and its calls as rows one level in.
+fn script_row(parts: &[&Json], tools: Vec<Value>, live: bool) -> Value {
+    let first = parts[0]["id"].as_str().unwrap_or_default();
+    let label = parts
+        .iter()
+        .find_map(|p| p["script"]["label"].as_str().filter(|l| !l.trim().is_empty()))
+        .unwrap_or("Script");
+    let commands = parts.iter().filter(|p| p["call"]["kind"] == "exec").count();
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let counts: Vec<String> = [
+        (commands, plural(commands, "command", "commands")),
+        (parts.len() - commands, plural(parts.len() - commands, "tool", "tools")),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(_, text)| text)
+    .collect();
+    let failures = parts.iter().filter(|p| p["isError"].as_bool() == Some(true)).count();
+    Value::record([
+        ("id", Value::from(format!("s:{first}").as_str())),
+        ("kind", Value::from("script")),
+        ("verb", Value::from("")),
+        ("target", Value::from(label.trim())),
+        ("counts", Value::from(counts.join(" · ").as_str())),
+        ("failures", Value::Num(failures as f64)),
+        ("live", Value::Bool(live)),
+        ("tools", Value::List(tools.into())),
+    ])
+}
+
 fn group_summary(group: &[&Json]) -> String {
     let mut tally = GroupTally::default();
     for p in group {
@@ -9879,7 +10022,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
             let parsed_once: std::cell::OnceCell<Option<zeron_proto::ToolCall>> = std::cell::OnceCell::new();
             let parsed = || parsed_once.get_or_init(|| serde_json::from_value(call.clone()).ok()).as_ref();
             match call["kind"].as_str().unwrap_or_default() {
-                "exec" => ("exec", "Ran".into(), s("command")),
+                "exec" => ("exec", "Ran".into(), s("command").map(|c| short_command(&c))),
                 "readFile" => ("read", "Read".into(), s("path").map(|p| base(&p))),
                 "writeFile" => ("write", "Wrote".into(), s("path").map(|p| base(&p))),
                 "editFile" => ("edit", "Edited".into(), s("path").map(|p| base(&p))),
@@ -9944,7 +10087,8 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     if let Some(target) = &target {
         fields.push(("target", Value::from(target.as_str())));
     }
-    if let Some(call) = call_text(part).filter(|c| Some(c) != target.as_ref() || c.chars().count() > 56) {
+    // (A command's box always opens on its whole line: its label is cut short.)
+    if let Some(call) = call_text(part).filter(|c| kind == "exec" || Some(c) != target.as_ref() || c.chars().count() > 56) {
         fields.push(("call", Value::from(call.as_str())));
         if kind == "exec"
             && let Some(raw) = part["call"]["command"]
@@ -10140,6 +10284,69 @@ fn call_text(part: &Json) -> Option<String> {
         lines.push(format!("… {more} more lines"));
     }
     Some(lines.join("\n"))
+}
+
+/// A command's row label: no leading `cd <dir> &&`, and an absolute path
+/// shown by its name. Three segments or more, so a sed `'/re/d'` stays.
+fn short_command(command: &str) -> String {
+    let text = command.trim();
+    let rest = strip_cd(text).unwrap_or(text);
+    let mut out = String::with_capacity(rest.len());
+    let mut last = 0;
+    for (start, end) in shell_words(rest) {
+        if let Some(name) = path_name(&rest[start..end]) {
+            out.push_str(&rest[last..start]);
+            out.push_str(name);
+            last = end;
+        }
+    }
+    out.push_str(&rest[last..]);
+    if out.trim().is_empty() { text.to_owned() } else { out }
+}
+
+fn strip_cd(text: &str) -> Option<&str> {
+    let after = text.strip_prefix("cd").filter(|a| a.starts_with(char::is_whitespace))?;
+    let (_, end) = *shell_words(after).first()?;
+    let rest = after[end..].trim_start().strip_prefix("&&")?.trim_start();
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// Where a shell line's words are: split at blanks and operators outside quotes.
+fn shell_words(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let (mut start, mut quote) = (None, None);
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c.is_whitespace() || ";|&()<>".contains(c) => {
+                if let Some(s) = start.take() {
+                    spans.push((s, i));
+                }
+            }
+            None => {
+                start.get_or_insert(i);
+                if c == '\'' || c == '"' {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    if let Some(s) = start {
+        spans.push((s, text.len()));
+    }
+    spans
+}
+
+fn path_name(word: &str) -> Option<&str> {
+    let quoted = ['\'', '"'].iter().find_map(|q| word.strip_prefix(*q)?.strip_suffix(*q));
+    let path = quoted.unwrap_or(word);
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@~".contains(c) || (quoted.is_some() && c == ' ');
+    if !(path.starts_with('/') || path.starts_with("~/")) || !path.chars().all(plain) {
+        return None;
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    (segments.len() >= 3).then(|| segments[segments.len() - 1])
 }
 
 fn is_redacted_placeholder(command: &str) -> bool {
@@ -11483,11 +11690,14 @@ mod tests {
                 { "id": "t", "kind": "text", "text": "Some words" },
                 { "id": "k", "kind": "tool", "subagentRef": "doc--sub--1", "subagentStatus": "done",
                   "call": { "kind": "mcp", "tool": "Agent: look", "server": "s" } },
+                { "id": "w", "kind": "tool", "resolved": true, "call": { "kind": "editFile", "path": "/repo/src/lib.rs" },
+                  "diffStats": [{ "path": "/repo/src/lib.rs", "additions": 3, "deletions": 1 }] },
+                { "id": "x", "kind": "tool", "resolved": true, "exitCode": 1, "call": { "kind": "exec", "command": "cargo test" } },
             ],
         });
         let context = Rc::new(super::RowContext { doc: "chat".into(), device: None, model: Some("Opus".into()), cwd: None });
         let here = super::built_for(&entry, &context, true);
-        let folding = super::folding(vec![(0, "e1".into(), entry.clone())], &context);
+        let folding = super::folding(vec![(0, "e1".into(), entry.clone())], &context, 0);
         let folded = folding.results.recv().unwrap().pop().unwrap();
         let mut open = super::Open { entries: vec![super::Entry::new(entry.clone())], ..super::Open::default() };
         open.entries[0].json = None;
@@ -11495,6 +11705,11 @@ mod tests {
         let there = open.built.get("e1").expect("kept");
         assert_eq!(there.row.as_ref().unwrap().to_json(), here.row.as_ref().unwrap().to_json());
         assert_eq!(there.subagents.as_ref().map(|s| s[0].to_json()), here.subagents.as_ref().map(|s| s[0].to_json()));
+        let activity = there.activity.as_ref().expect("Activity's read of it").to_json();
+        assert_eq!(Some(&activity), here.activity.as_ref().map(Value::to_json).as_ref());
+        for kind in ["\"edit\"", "\"test\"", "\"agent\""] {
+            assert!(activity.contains(kind), "{kind} in {activity}");
+        }
         assert_eq!(open.entries[0].sum, super::sum_of(&entry));
     }
 
@@ -13821,7 +14036,19 @@ mod tests {
         assert_eq!(str_of(&ran, "call").as_deref(), Some(script));
         let short = tool(&part(json!({ "kind": "exec", "command": "cargo test" }))).expect("a tool");
         assert_eq!(str_of(&short, "target").as_deref(), Some("cargo test"));
-        assert_eq!(str_of(&short, "call"), None);
+        assert_eq!(str_of(&short, "call").as_deref(), Some("cargo test"), "a command's box opens on its line");
+        for (command, label) in [
+            ("cd '/Users/me/Code/shop/apps/zgx' && '/Users/me/Code/shop/target/debug/zgx' test ui", "zgx test ui"),
+            ("cd /w && ls -d /Users/me/Code/x/", "ls -d x"),
+            ("sed -n '/foo/d' f && cat /tmp/x.txt", "sed -n '/foo/d' f && cat /tmp/x.txt"),
+            ("cargo run -- --out=/a/b/c FOO=/a/b/c", "cargo run -- --out=/a/b/c FOO=/a/b/c"),
+            ("cd /w", "cd /w"),
+            ("'/a/b/my tool' git origin/main", "my tool git origin/main"),
+        ] {
+            let row = tool(&part(json!({ "kind": "exec", "command": command }))).expect("a tool");
+            assert_eq!(str_of(&row, "target").as_deref(), Some(label), "{command}");
+            assert_eq!(str_of(&row, "copy_command").as_deref(), Some(command));
+        }
         let search = tool(&part(json!({ "kind": "search", "pattern": "fn a\\(\n", "path": "src" }))).expect("a tool");
         assert_eq!(str_of(&search, "target").as_deref(), Some("fn a\\("));
         assert_eq!(str_of(&search, "call").as_deref(), Some("fn a\\(\n in src"));
@@ -14017,6 +14244,27 @@ mod tests {
         assert_eq!(text_of(&blocks[2], "summary"), "Ran 2 commands · read 1 file");
         assert!(!blocks[2].field("live").is_some_and(Value::truthy));
         assert!(blocks[4].field("live").is_some_and(Value::truthy));
+        // Code Mode: two scripts sent in one message split where the second is named.
+        let scripted = |id: &str, run: Option<&str>, label: Option<&str>, failed: bool| {
+            let mut part = exec(id);
+            part["script"] = json!({ "message": "m1", "run": run, "label": label });
+            part["isError"] = json!(failed);
+            part
+        };
+        let blocks_of_entry = |entry: &Json| -> Vec<Value> { super::blocks(entry).list().to_vec() };
+        let entry = json!({ "id": "b", "role": "assistant", "status": "complete", "parts": [
+            scripted("c1", Some("r1"), Some("Check the shop"), false), scripted("c2", None, None, false),
+            scripted("c3", Some("r2"), None, true), exec("x6"),
+        ] });
+        let scripts = blocks_of_entry(&entry);
+        let rows = scripts[0].field("tools").map(Value::list).unwrap_or_default();
+        let shape: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{}:{}:{}", text_of(r, "kind"), text_of(r, "target"), r.field("tools").map_or(0, |t| t.list().len())))
+            .collect();
+        assert_eq!(shape, ["script:Check the shop:2", "script:Script:1", "exec:ls:0"]);
+        assert_eq!(text_of(&rows[0], "counts"), "2 commands");
+        assert!(matches!(rows[1].field("failures"), Some(Value::Num(n)) if *n == 1.0));
     }
 
     fn text_of(v: &Value, key: &str) -> String {
@@ -14492,6 +14740,7 @@ mod tests {
                     session: host.shared(&format!("t.{slot}.session"), Value::Nil),
                     messages: host.shared(&format!("t.{slot}.messages"), Value::Nil),
                     subagents: host.shared(&format!("t.{slot}.subagents"), Value::Nil),
+                    activity: None,
                     draft: host.shared(&format!("t.{slot}.draft"), Value::Nil),
                     stats: host.shared(&format!("t.{slot}.stats"), Value::Nil),
                     token_rate: host.shared(&format!("t.{slot}.rate"), Value::Nil),
@@ -14598,6 +14847,7 @@ mod tests {
                 session: host.shared("t.session", Value::Nil),
                 messages: host.shared("t.messages", Value::Nil),
                 subagents: host.shared("t.subagents", Value::Nil),
+                activity: None,
                 draft: host.shared("t.draft", Value::Nil),
                 stats: host.shared("t.stats", Value::Nil),
                 token_rate: host.shared("t.rate", Value::Nil),
@@ -14728,6 +14978,7 @@ mod tests {
                 session: app.host.shared("t.session", Value::Nil),
                 messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
                 subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+                activity: None,
                 draft: app.host.shared("t.draft", draft_value("", "")),
                 rpc: RefCell::default(),
                 open: RefCell::new(Some(open)),
@@ -14784,6 +15035,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "fork".into(), entries, heard: true, ..Open::default() })),
@@ -14840,6 +15092,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(None),
@@ -15016,6 +15269,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
@@ -15060,6 +15314,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -15145,6 +15400,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -15191,6 +15447,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             stats: app.host.shared("t.stats", Value::Nil),
             token_rate: app.host.shared("t.token_rate", Value::Nil),
@@ -15245,6 +15502,7 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+            activity: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),

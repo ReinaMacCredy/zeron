@@ -39,6 +39,8 @@ export type Item = {
 	-- Lanes this row opens (fork) and lanes that end in it (merge).
 	fork: { number }?,
 	merge: { number }?,
+	-- Its own lane ends here, with no merge: a later row may take the lane.
+	ends: boolean?,
 }
 export type Props = {
 	items: any,
@@ -137,7 +139,7 @@ local function layout(items: { Item }, heights: { [string]: number }): ({ Wire }
 			for _, f in it.fork or {} do
 				forks[f] = { id = it.id, y = cy, lane = lane }
 			end
-			last[lane] = { id = it.id, y = cy }
+			last[lane] = if it.ends then nil else { id = it.id, y = cy }
 			table.insert(dots, { id = it.id, lane = lane, y = cy, head = false, failed = it.failed == true, running = it.running == true })
 		end
 		y += h

@@ -31,10 +31,23 @@ local store = require("@app/screens/chat/store")
 local lanes = require("@app/screens/chat/lanes")
 local split_lanes = ui.state("split_lanes", {} :: { [string]: string })
 local fixture_chats = ui.shared("fixture.chats", {} :: { [string]: any })
--- (Its subagents as the host says them: this fixture has no host.)
+-- (Its subagents as the host says them: this fixture has no host. A Rust
+-- test giving it a host's rows turns this off, as reading them whole opens
+-- every folded one.)
 do
 	local said = ui.shared("chat.subagents", {} :: { any })
+	local host_rows = ui.state("fixture_host_rows", false)
+	ui.command {
+		id = "fixture.host_rows",
+		title = "The rows are a host's: their subagents aren't read here",
+		run = function()
+			host_rows:set(true)
+		end,
+	}
 	ui.effect(function()
+		if host_rows:get() then
+			return
+		end
 		said:set(require("@app/screens/chat/lanes").subagents_of(store.messages:get()))
 	end)
 end
