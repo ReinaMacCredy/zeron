@@ -202,6 +202,7 @@ local OUTLINES = {
 	"zeron.composer.edge", "zeron.composer.chip.edge", "zeron.composer.tray.edge",
 	"zeron.prose.code.edge", "zeron.field.edge", "zeron.field.edge_hover",
 	"zeron.tone.neutral.edge", "zeron.settings.edge", "zeron.option.edge",
+	"zeron.switcher.edge", "zeron.switcher.plate_edge", "zeron.tasks.panel_edge",
 }
 -- The lines between areas, each with the base edge it is drawn in: held at
 -- that edge's colour while the outlines go, cleared too at "none".
@@ -210,6 +211,8 @@ local DIVIDERS = {
 	["zeron.divider.subtle"] = "border.subtle",
 	["zeron.divider.strong"] = "border.strong",
 	["zeron.settings.rule"] = "border.subtle",
+	-- (/config's own hairline: no base edge under it, so its own colour.)
+	["zeron.config.hairline"] = "zeron.config.hairline",
 }
 -- What no level takes: a checkbox's box, a quote's rail, a faint fill.
 local KEPT = { "zeron.check.edge", "zeron.prose.quote_rail", "zeron.faint" }
@@ -233,6 +236,12 @@ local function border_theme(before: { [string]: any }?): { [string]: any }?
 	end
 	for _, token in LIFTED do
 		out[token] = "$surface.raised"
+	end
+	-- The composer reads by its edge alone: without it, a prompt bubble's fill.
+	out["zeron.composer.tint"] = "{zeron.secondary.bg}"
+	local solid = ui.theme.get("zeron.composer.solid")
+	if type(solid) == "string" then
+		out["zeron.composer.solid"] = "over(" .. solid .. ", {zeron.secondary.bg})"
 	end
 	return out
 end
