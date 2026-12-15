@@ -226,7 +226,7 @@ function M.Code(props: { code: string, id: string? }): Node
 		items = "center",
 		justify = "center",
 		shrink = 0,
-		rounded = raw(5, "the mock's code chip"),
+		rounded = "$zeron.corner.5",
 		bg = "$surface.raised",
 		border = 0.5,
 		border_color = "$border",

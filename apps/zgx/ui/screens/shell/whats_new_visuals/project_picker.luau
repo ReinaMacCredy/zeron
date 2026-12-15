@@ -49,7 +49,7 @@ local function build(clock: K.Clock): Node
 		w = 92,
 		p = K.sp(6),
 		border_sides = { 0, 1, 0, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		header("Pinned"),
 		rail_row("shop"),
 		ui.show(function(): boolean
@@ -111,7 +111,7 @@ local function build(clock: K.Clock): Node
 		items = "center",
 		gap = K.raw(5),
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		K.glyph("lucide-folder-plus", 10, "$text.secondary"),
 		ui.div { grow = 1, min_w = 0, K.text(10, "$text.secondary", "New folder") },
 		ui.row {

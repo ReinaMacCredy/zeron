@@ -252,7 +252,7 @@ local function kbd(label: string): Node
 	return ui.div {
 		shrink = 0,
 		px = g(4),
-		rounded = g(4),
+		rounded = "$zeron.corner.4",
 		border = 1,
 		border_color = "$border",
 		font = "$font.mono",
@@ -271,7 +271,7 @@ local function highlight(text: string, q: string, style: { [string]: any }): Nod
 			t[k] = v
 		end
 		if found then
-			return ui.div { rounded = g(2), bg = "$zeron.config.found", ui.text(t) }
+			return ui.div { rounded = "$zeron.corner.2", bg = "$zeron.config.found", ui.text(t) }
 		end
 		return ui.text(t)
 	end
@@ -383,7 +383,7 @@ local function line(r: any, on: boolean, q: string, on_click: () -> (), on_value
 		px = g(8),
 		py = g(5),
 		items = "center",
-		rounded = g(7),
+		rounded = "$zeron.corner.7",
 		text_size = g(12.5),
 		bg = if on then "$zeron.config.selected" else nil,
 		hover = if on then nil else { bg = "$hover" },
@@ -418,7 +418,7 @@ local function line(r: any, on: boolean, q: string, on_click: () -> (), on_value
 			then ui.div {
 				shrink = 0,
 				px = g(6),
-				rounded = g(4),
+				rounded = "$zeron.corner.4",
 				text_size = g(10),
 				bg = if r.chip then "$zeron.config.chip" else "$zeron.config.ink",
 				color = if r.chip then "$accent" else "$text.secondary",
@@ -435,7 +435,7 @@ local function options_list(r: any, current: string, hot: number, on_pick: (i: n
 		mt = g(2),
 		mb = g(6),
 		p = g(4),
-		rounded = g(8),
+		rounded = "$zeron.corner.8",
 		border = 1,
 		border_color = "$border",
 		bg = "$zeron.config.well",
@@ -450,7 +450,7 @@ local function options_list(r: any, current: string, hot: number, on_pick: (i: n
 			px = g(8),
 			py = g(4),
 			items = "center",
-			rounded = g(6),
+			rounded = "$zeron.corner.6",
 			cursor = "pointer",
 			font = "$font.mono",
 			text_size = g(12),
@@ -876,7 +876,7 @@ function M.Panel(props: Props): Node
 			mb = g(4),
 			items = "center",
 			justify = "center",
-			rounded = g(6),
+			rounded = "$zeron.corner.6",
 			bg = "#00000000",
 			hover = { bg = "$hover" },
 			color = "$text.secondary",
@@ -1009,7 +1009,7 @@ function M.Panel(props: Props): Node
 									h = g(26),
 									px = g(8),
 									items = "center",
-									rounded = g(6),
+									rounded = "$zeron.corner.6",
 									border = 1,
 									border_color = "$accent",
 									ui.input {
@@ -1037,7 +1037,7 @@ function M.Panel(props: Props): Node
 									h = g(26),
 									px = g(10),
 									py = 0,
-									rounded = g(7),
+									rounded = "$zeron.corner.7",
 									border = 1,
 									border_color = "$border",
 									bg = "#00000000",
@@ -1067,7 +1067,7 @@ function M.Panel(props: Props): Node
 				px = g(10),
 				gap = g(8),
 				items = "center",
-				rounded = g(8),
+				rounded = "$zeron.corner.8",
 				border = 1,
 				border_color = function(): string
 					return if in_search:get() then "$accent" else "$border"
@@ -1129,7 +1129,7 @@ function M.Panel(props: Props): Node
 				if chip
 					then ui.div {
 						px = g(6),
-						rounded = g(4),
+						rounded = "$zeron.corner.4",
 						font = "$font.sans",
 						text_size = g(10),
 						bg = "$zeron.config.chip",
@@ -1186,7 +1186,7 @@ function M.Panel(props: Props): Node
 			for _, week in s.weeks or {} do
 				local cells: { any } = { gap = g(3) }
 				for _, level in week do
-					table.insert(cells, ui.div { w = g(11), h = g(11), rounded = g(2), bg = HEAT[(level or 0) + 1] or HEAT[1] })
+					table.insert(cells, ui.div { w = g(11), h = g(11), rounded = "$zeron.corner.2", bg = HEAT[(level or 0) + 1] or HEAT[1] })
 				end
 				table.insert(weeks, ui.column(cells))
 			end
@@ -1209,7 +1209,7 @@ function M.Panel(props: Props): Node
 						min_w = 0,
 						px = g(10),
 						py = g(8),
-						rounded = g(8),
+						rounded = "$zeron.corner.8",
 						border = 1,
 						border_color = "$border",
 						ui.text { t[1], text_size = g(13.5), color = "$text.primary", wrap = false },
@@ -1319,7 +1319,7 @@ function M.Panel(props: Props): Node
 		h = function(): number
 			return props.height()
 		end,
-		rounded = g(14),
+		rounded = "$zeron.corner.14",
 		border = 1,
 		border_color = "$border.strong",
 		bg = function(): string

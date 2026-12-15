@@ -648,7 +648,7 @@ return function(props: Props): Node
 			hidden = function(): boolean
 				return not shown:get() or expanded()
 			end,
-			focus = { outline = 0, bg = "$border.strong" },
+			focus = { outline = 0, bg = "$zeron.faint" },
 			on_key = function(e): boolean
 				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then
 					return false

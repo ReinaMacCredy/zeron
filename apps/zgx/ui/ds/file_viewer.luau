@@ -1396,7 +1396,7 @@ local function component(props: Props): Node
 		gap = "$space.2",
 		items = "center",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		title(),
 		ui.row {
 			hook = if props.hooks then props.hooks.actions else nil,
@@ -1450,7 +1450,7 @@ local function component(props: Props): Node
 			ui.show(has_file, ui.row {
 				gap = "$zeron.space.hair",
 				items = "center",
-				ui.div { w = 1, h = 16, mx = "$space.1", bg = "$border" },
+				ui.div { w = 1, h = 16, mx = "$space.1", bg = "$zeron.divider.line" },
 				ui.show(function(): boolean
 					return contents_copyable() and kind() ~= "image"
 				end, action("ds.file_viewer.copy_contents", contents_glyph, copy_contents, "ctrl+meta+c")),
@@ -1891,7 +1891,7 @@ local function component(props: Props): Node
 		gap = "$space.3",
 		items = "center",
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		ui.text {
 			function(): string
 				local d = doc()

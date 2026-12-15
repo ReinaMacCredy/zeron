@@ -131,7 +131,7 @@ local Card = ui.component(function(props: { bot: store.Bot, i: number, rises: bo
 					h = ui.raw(132, "the mockup's tile"),
 					items = "center",
 					justify = "center",
-					rounded = ui.raw(14, "the mockup's tile"),
+					rounded = "$zeron.corner.14",
 					border = 1,
 					border_color = "$border.subtle",
 					bg = function(): string
@@ -370,7 +370,7 @@ local function Graph(which: string): Node
 		w_full = true,
 		h_full = true,
 		mb = "$space.3",
-		rounded = ui.raw(14, "the mockup's canvas"),
+		rounded = "$zeron.corner.14",
 		border = 1,
 		border_color = "$border.subtle",
 		bg = "$hover",

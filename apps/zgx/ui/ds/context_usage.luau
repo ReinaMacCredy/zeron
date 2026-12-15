@@ -113,7 +113,7 @@ function M.Ring(props: { fraction: () -> number, ink: ((f: number) -> string)?, 
 		shrink = 0,
 		draw = function(c, w, h)
 			local f = props.fraction()
-			c:stroke(ui.path():arc(w / 2, h / 2, radius, 0, 360), "$border.strong", stroke)
+			c:stroke(ui.path():arc(w / 2, h / 2, radius, 0, 360), "$zeron.faint", stroke)
 			if f > 0 then
 				c:stroke(ui.path():arc(w / 2, h / 2, radius, -90, 360 * f), ink(f), stroke, { cap = "round" })
 			end

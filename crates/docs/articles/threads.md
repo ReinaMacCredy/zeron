@@ -48,7 +48,7 @@ In the transcript, the message is not one of your bubbles. It starts with a row 
 
 ## Watch chats and answer their questions
 
-`watch_threads` has Zeron wake the agent whenever one of the chats it lists stops on a question or a tool approval, even after the agent's turn has ended. The wake names the chat and quotes the questions. A chat can watch up to 50 others. A chat's delegated tasks, the steps of its plan included, wake it this way without being listed.
+`watch_threads` has Zeron wake the agent whenever one of the chats it lists stops on a question or a tool approval, or ends its work, even after the agent's turn has ended. A question wakes it at once, naming the chat and quoting the questions. A chat has ended its work when its turn is over and nothing it started still runs: no subagents, no background commands, no delegated chats of its own. Chats that end within 30 seconds of each other come in one wake, which says for each whether it finished, stopped or failed and quotes its last reply. A turn you drove yourself, by writing to that chat in the last 10 minutes, wakes no one. The watch stays until the agent removes it, so a chat that runs again wakes it again when it ends. A chat can watch up to 50 others. A chat's delegated tasks, the steps of its plan included, wake it this way without being listed.
 
 `respond_to_input` answers the question or permission request another chat is stopped on. It grants a tool approval only when the answering chat runs at **Full access**; otherwise the agent asks you or leaves it to you. Computer use consent is always yours to give, and an agent never answers its own chat's question. You see the same question in the asking chat, and if you answer first, the agent finds nothing left to answer. See [When an agent asks](zeron://docs/agent-questions).
 
@@ -84,7 +84,7 @@ Two places hand an agent a chat to read rather than a copy of it, and the agent 
 
 ## Limits
 
-- A chat on another device is reached only while that device is online, except that `list_threads` and `search_threads` still show what this device has of it. `watch_threads` wakes for such a chat once its question reaches this device. Answering with `scope` run, and `takeover`, cover chats on this device only.
+- A chat on another device is reached only while that device is online, except that `list_threads` and `search_threads` still show what this device has of it. `watch_threads` wakes for such a chat once its question or its status reaches this device. Answering with `scope` run, and `takeover`, cover chats on this device only.
 - There is no tool that deletes a chat; `set_thread` archives one.
 - The chats an agent started that are still working count, with its delegated tasks, against **Delegated tasks per chat**; see [Delegation and subagents](zeron://docs/delegation).
 - A chat can watch up to 50 other chats.

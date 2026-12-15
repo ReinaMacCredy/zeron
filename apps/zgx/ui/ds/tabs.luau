@@ -185,7 +185,7 @@ return ui.component(function(props: Props): Node
 	return ui.column {
 		relative = true,
 		w_full = true,
-		ui.div { absolute = true, left = 0, right = 0, bottom = 0, h = 1, bg = "$border.subtle", pointer_events = "none" },
+		ui.div { absolute = true, left = 0, right = 0, bottom = 0, h = 1, bg = "$zeron.divider.subtle", pointer_events = "none" },
 		line,
 	}
 end)

@@ -81,7 +81,7 @@ local function visual(clock: K.Clock, hero: boolean): Node
 		rounded = K.raw(13),
 		opacity = pill_in,
 		segment("Add to chat", pad),
-		ui.div { w = 1, h_full = true, bg = "$border" },
+		ui.div { w = 1, h_full = true, bg = "$zeron.divider.line" },
 		segment("Ask in side chat", pad),
 	}
 	local editor = float {

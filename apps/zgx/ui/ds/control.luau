@@ -11,6 +11,8 @@ M.ICON = { sm = 14, md = 16, lg = 18 } :: { [Size]: number }
 
 local PILL = 9999
 
+local look = require("@self/look")
+
 local function points(v: any): number
 	if type(v) == "number" then
 		return v
@@ -32,13 +34,15 @@ function M.nest(outer: any, ...: any): number
 end
 
 function M.contain(props: { [any]: any }, box: { radius: any, inset: any, border: number? }): { [any]: any }
-	local inner = M.nest(box.radius, box.border or 0, box.inset)
 	props.rounded = box.radius
 	props.p = box.inset
-	props.theme = {
-		radius = { sm = inner, md = inner, lg = inner, xl = inner },
-		zeron = { icon_button = { radius = inner } },
-	}
+	props.theme = function(): any
+		local inner = if look.square:get() and box.radius ~= "$radius.full" then 0 else M.nest(box.radius, box.border or 0, box.inset)
+		return {
+			radius = { sm = inner, md = inner, lg = inner, xl = inner },
+			zeron = { icon_button = { radius = inner } },
+		}
+	end
 	return props
 end
 

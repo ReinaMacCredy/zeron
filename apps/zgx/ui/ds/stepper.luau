@@ -2,6 +2,7 @@ local Icon = require("@self/icon")
 local control = require("@self/control")
 local field = require("@self/field")
 local locale = require("@self/locale")
+local look = require("@self/look")
 local EditorMenu = require("@self/editor_menu")
 
 export type Props = {
@@ -57,7 +58,9 @@ return ui.component(function(props: Props): Node
 			py = 0,
 			shrink = 0,
 			justify = "center",
-			rounded = ui.raw(control.nest(control.RADIUS[size], (control.H[size] - box) / 2), "concentric with the field: its corner less the room round the button"),
+			rounded = look.corner(function(): any
+				return ui.raw(control.nest(control.RADIUS[size], (control.H[size] - box) / 2), "concentric with the field: its corner less the room round the button")
+			end),
 			bg = "#00000000",
 			color = "$text.secondary",
 			cursor = "pointer",

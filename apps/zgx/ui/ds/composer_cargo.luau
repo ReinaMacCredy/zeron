@@ -24,6 +24,7 @@ local FileIcon = require("@self/file_icons")
 local FadeText = require("@self/fade_text")
 local Menu = require("@self/menu")
 local control = require("@self/control")
+local look = require("@self/look")
 local locale = require("@self/locale")
 local motion = require("@self/motion")
 
@@ -79,8 +80,8 @@ export type Props = {
 	source: ((item: Item) -> { [string]: any }?)?,
 }
 
-local IMAGE_TILE, IMAGE_RADIUS, FILE_TILE, FILE_RADIUS = 120, 12, 56, 8
-local TILE_ROUND = ui.raw(IMAGE_RADIUS, "Zeron's strip tile")
+local IMAGE_TILE, FILE_TILE, FILE_RADIUS = 120, 56, 8
+local TILE_ROUND = "$zeron.corner.12"
 local MENU_GAP = "$zeron.space.hair"
 local PAD_TOP = 12
 local SHOT_W, SHOT_H = 208, 128
@@ -271,7 +272,7 @@ local function pick_card(a: any): Node?
 				px = "$space.3",
 				py = "$space.2",
 				border_sides = { 1, 0, 0, 0 },
-				border_color = "$border.subtle",
+				border_color = "$zeron.divider.subtle",
 				table.unpack(code),
 			}
 			else nil,
@@ -309,7 +310,7 @@ local function comment_card(c: any): Node?
 				px = "$space.3",
 				py = "$space.2",
 				border_sides = { 1, 0, 0, 0 },
-				border_color = "$border.subtle",
+				border_color = "$zeron.divider.subtle",
 				table.unpack(code),
 			}
 			else nil,
@@ -502,7 +503,7 @@ local function pill_chip(item: Item, props: Props): Node
 			pr = "$space.2",
 			gap = "$zeron.space.tight",
 			items = "center",
-			rounded = ui.raw(5, "Zeron's chip"),
+			rounded = "$zeron.corner.5",
 			bg = "$zeron.composer.chip.bg",
 			tooltip = tip,
 			tooltip_delay = 420,
@@ -519,7 +520,7 @@ local function pill_chip(item: Item, props: Props): Node
 				shrink = 0,
 				items = "center",
 				justify = "center",
-				rounded = ui.raw(4, "Zeron's chip well"),
+				rounded = "$zeron.corner.4",
 				bg = "$hover",
 				FileIcon { name = item.name, size = 14 },
 			},
@@ -583,7 +584,7 @@ local function appshot_tile(item: Item, props: Props): Node
 			top = 4,
 			w = SHOT_W - 8,
 			h = SHOT_H - 8,
-			rounded = ui.raw(6, "Zeron's Appshot picture"),
+			rounded = "$zeron.corner.6",
 			fit = "contain",
 		},
 		ui.column {
@@ -594,8 +595,8 @@ local function appshot_tile(item: Item, props: Props): Node
 			h = 68,
 			justify = "end",
 			pointer_events = "none",
-			rounded_bl = ui.raw(11, "inside the tile's edge"),
-			rounded_br = ui.raw(11, "inside the tile's edge"),
+			rounded_bl = "$zeron.corner.11",
+			rounded_br = "$zeron.corner.11",
 			gradient = { stops = { "#00000000", "#0000008c", "#000000e6" } },
 			ui.row {
 				w_full = true,
@@ -605,14 +606,14 @@ local function appshot_tile(item: Item, props: Props): Node
 				gap = "$space.2",
 				items = "center",
 				if item.icon
-					then ui.image { src = item.icon, w = 20, h = 20, shrink = 0, rounded = ui.raw(5, "Zeron's Appshot source"), fit = "contain", aria_hidden = true }
+					then ui.image { src = item.icon, w = 20, h = 20, shrink = 0, rounded = "$zeron.corner.5", fit = "contain", aria_hidden = true }
 					else ui.div {
 						w = 20,
 						h = 20,
 						shrink = 0,
 						items = "center",
 						justify = "center",
-						rounded = ui.raw(5, "Zeron's Appshot source"),
+						rounded = "$zeron.corner.5",
 						bg = ui.raw("#ffffff26", "on the scrim, in both themes"),
 						color = ui.raw("#ffffffd9", "on the scrim, in both themes"),
 						Icon { name = "monitor", size = 12 },
@@ -757,7 +758,7 @@ local function comments_badge(comments: State<{ Item }>, props: Props): Node
 								shrink = 0,
 								justify = "center",
 								items = "center",
-								rounded = ui.raw(4, "Zeron's staged comment row"),
+								rounded = "$zeron.corner.4",
 								bg = "#00000000",
 								color = "$text.secondary",
 								cursor = "pointer",
@@ -822,7 +823,7 @@ local function note_action(label: Label, icon: string, act: () -> ()): Node
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = ui.raw(4, "Zeron's annotation card action"),
+		rounded = "$zeron.corner.4",
 		bg = "#00000000",
 		color = "$text.tertiary",
 		cursor = "pointer",
@@ -953,7 +954,7 @@ local function quotes_chip(list: State<{ Item }>, notes: boolean, props: Props):
 			pl = ui.raw(10, "Zeron's annotation chip"),
 			pr = "$space.1",
 			items = "center",
-			rounded = ui.raw(12, "Zeron's annotation chip"),
+			rounded = "$zeron.corner.12",
 			border = 1,
 			border_color = "$border",
 			color = "$text.primary",
@@ -1171,7 +1172,9 @@ local function row_chip(item: Item, row: State<Item>, props: Props): Node
 					h = 24,
 					px = "$space.2",
 					shrink = 0,
-					rounded = ui.raw(control.nest("$zeron.composer.chip.radius", "$space.2"), "concentric with the chip: its corner less the button's inset"),
+					rounded = look.corner(function(): any
+						return ui.raw(control.nest("$zeron.composer.chip.radius", "$space.2"), "concentric with the chip")
+					end),
 					bg = "#00000000",
 					color = "$text.primary",
 					text_size = "$font.size.sm",

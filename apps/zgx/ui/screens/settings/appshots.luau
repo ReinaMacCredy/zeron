@@ -323,7 +323,7 @@ local function guide(pane: string): Node
 			pt = "$space.3",
 			border = 1,
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			ui.show(function(): boolean
 				return not granted(pane)
 			end, status_ds.Spinner { size = 12 }),

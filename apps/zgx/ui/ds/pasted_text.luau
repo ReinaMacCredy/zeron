@@ -238,7 +238,7 @@ function M.Host(): Node
 			end,
 			p = 0,
 			gap = 0,
-			rounded = ui.raw(12, "Zeron's popover card"),
+			rounded = "$zeron.corner.12",
 			build = function(): Node
 				return ui.column {
 					id = "pasted-text",
@@ -255,7 +255,7 @@ function M.Host(): Node
 						items = "center",
 						selectable = false,
 						border_sides = { 0, 0, 1, 0 },
-						border_color = "$border",
+						border_color = "$zeron.divider.line",
 						ui.text {
 							function(): string
 								local now = OPEN:get()
@@ -274,7 +274,7 @@ function M.Host(): Node
 							shrink = 0,
 							justify = "center",
 							items = "center",
-							rounded = ui.raw(6, "Zeron's viewer close"),
+							rounded = "$zeron.corner.6",
 							bg = "#00000000",
 							color = "$text.secondary",
 							cursor = "pointer",

@@ -299,7 +299,7 @@ local function placeholder(words: any, h: any): Node
 		h = h,
 		items = "center",
 		justify = "center",
-		rounded = raw(10, "Zeron's page placeholder"),
+		rounded = "$zeron.corner.10",
 		bg = ui.raw(alpha(hex("text.primary"), 0.035), "Zeron's ink(0.035)"),
 		ui.text { words, text_size = "$font.size.sm", color = "$text.secondary", align = "center" },
 	}
@@ -322,7 +322,7 @@ local function closed_tag(key: string): Node
 		px = raw(6, "the picks' code chip"),
 		items = "center",
 		shrink = 0,
-		rounded = raw(5, "the picks' code chip"),
+		rounded = "$zeron.corner.5",
 		bg = "$surface.raised",
 		border = 0.5,
 		border_color = "$border",
@@ -472,7 +472,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 			local s = size()
 			return math.max(240, (if s then s.height else 700) - 46 - 96)
 		end,
-		rounded = raw(14, "Zeron's sheet"),
+		rounded = "$zeron.corner.14",
 		build = function(): Node
 			view:set("live")
 			if not live and not e.sheet_loaded and e.html then
@@ -490,7 +490,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 					gap = "$space.2",
 					items = "center",
 					border_sides = { 0, 0, 1, 0 },
-					border_color = "$border",
+					border_color = "$zeron.divider.line",
 					ui.text { props.title, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.md", color = "$text.primary" },
 					ui.show(function(): boolean
 						return props.on_mention ~= nil and picked:get() ~= ""
@@ -536,7 +536,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 								end,
 								h = 24,
 								px = raw(10, "Zeron's segment"),
-								rounded = raw(7, "Zeron's segment"),
+								rounded = "$zeron.corner.7",
 								bg = function(): any
 									return if view:get() == "live" then "$hover" else "#00000000"
 								end,
@@ -557,7 +557,7 @@ local function Sheet(props: any, open: State<boolean>, e: any, live: any): Node
 								end,
 								h = 24,
 								px = raw(10, "Zeron's segment"),
-								rounded = raw(7, "Zeron's segment"),
+								rounded = "$zeron.corner.7",
 								bg = function(): any
 									return if view:get() == "source" then "$hover" else "#00000000"
 								end,
@@ -956,7 +956,7 @@ local function Live(props: any): Node
 					gap = "$space.2",
 					items = "center",
 					justify = "center",
-					rounded = raw(10, "Zeron's page placeholder"),
+					rounded = "$zeron.corner.10",
 					bg = ui.raw(alpha(hex("text.primary"), 0.035), "Zeron's ink(0.035)"),
 					ui.text { locale.t("ds.html_card.not_responding", { server = live.server }), text_size = "$font.size.sm", color = "$text.secondary" },
 					ui.button {

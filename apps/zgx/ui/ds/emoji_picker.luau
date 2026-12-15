@@ -524,7 +524,7 @@ return ui.component(function(props: Props): Node
 			return not string.find(query:get(), "%S")
 		end, ui.row { w_full = true, justify = "between", items = "center", table.unpack(tabs) }),
 		grid,
-		ui.div { w_full = true, h = 1, bg = "$border" },
+		ui.div { w_full = true, h = 1, bg = "$zeron.divider.line" },
 		foot,
 	}
 end)

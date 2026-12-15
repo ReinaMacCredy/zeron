@@ -122,7 +122,7 @@ local function Card(props: Props, ref: any): Node
 				if on() then
 					return "$zeron.primary.bg", CLEAR, "check:$zeron.primary.text"
 				end
-				return CLEAR, "$border.strong", ""
+				return CLEAR, "$zeron.faint", ""
 			end,
 			body = ui.column { grow = 1, min_w = 0, table.unpack(words) },
 		})
@@ -150,7 +150,7 @@ local function Card(props: Props, ref: any): Node
 		min_w = 0,
 		border = 1,
 		border_color = "$border",
-		rounded = ui.raw(12, "the visual's frame, as the design's"),
+		rounded = "$zeron.corner.12",
 		pt = ui.raw(11, "the visual's frame, as the design's"),
 		px = ui.raw(14, "the visual's frame, as the design's"),
 		pb = ui.raw(12, "the visual's frame, as the design's"),

@@ -41,7 +41,7 @@ local function build(clock: K.Clock): Node
 	local function saved(): boolean
 		return clock.t() >= SAVED_AT
 	end
-	local tabs: { [any]: any } = { relative = true, shrink = 0, h = 20, gap = K.sp(10), items = "center", border_sides = { 0, 0, 1, 0 }, border_color = "$border" }
+	local tabs: { [any]: any } = { relative = true, shrink = 0, h = 20, gap = K.sp(10), items = "center", border_sides = { 0, 0, 1, 0 }, border_color = "$zeron.divider.line" }
 	table.insert(tabs, K.text(9.5, "$text.tertiary", "Settings"))
 	for _, name in TABS do
 		table.insert(tabs, K.text(9.5, "$text.secondary", name))

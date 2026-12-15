@@ -518,7 +518,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "watch_threads",
-            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question reaches this device. `add` and `remove` take thread ids; returns the watched threads.",
+            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval (at once; the wake names the thread, its requestId and the questions) or ends its work (finished, stopped or failed: its turn over and no subagents, background commands or delegated children of its own still running; ends within 30 s fold into one wake that quotes each thread's last reply). A turn the person drove in that thread (they wrote to it in the last 10 minutes) wakes nothing. A watch lasts until removed, so each later end wakes it again. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question or status reaches this device; end your turn rather than poll list_threads or wait_threads. `add` and `remove` take thread ids; returns the watched threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2916,19 +2916,24 @@ impl ThreadTools {
                 device.name
             ));
         }
-        let wanted = !named && args["code"] != false && caller.work_path().is_some();
+        let from_here = !named && caller.work_path().is_some();
+        let wanted = from_here && args["code"] != false;
         let travels = wanted && able;
         let mut send = json!({
             "toDeviceId": device.id,
             "land": if travels { "job" } else { "check" },
             "harness": config.harness,
         });
-        if travels {
+        // Without its code, a check names that device's own copy of this
+        // chat's project.
+        if from_here {
             send["chatId"] = json!(self.chat_id);
+        }
+        if travels {
             send["forChatId"] = json!(chat_id);
         }
         let landed = self.work_call(methods::SEND_WORK, send).await?;
-        let sent = landed["path"].as_str().is_some();
+        let sent = travels && landed["path"].as_str().is_some();
         let space_id = landed["spaceId"]
             .as_str()
             .map(str::to_string)
@@ -5433,10 +5438,10 @@ impl RemoteRow {
                 self.device
             ));
         }
+        result["cwd"] = json!(self.run_cwd);
         if !self.sent {
             return;
         }
-        result["cwd"] = json!(self.run_cwd);
         result["branch"] = json!(self.branch);
         result["code"] = json!(format!(
             "It works on this chat's folder as it is now, uncommitted changes included, landed on {}. {back}",
@@ -6606,6 +6611,9 @@ mod tests {
                         methods::REGISTER_DELEGATED_TASK => json!({ "taskId": "rt-1" }),
                         methods::SEND_WORK if params["land"] == "job" => json!({
                             "path": "/Users/r/landed", "spaceId": "s9", "branch": "feature", "device": "Studio",
+                        }),
+                        methods::SEND_WORK if params["chatId"].is_string() => json!({
+                            "path": "/Users/r/own", "spaceId": "s4", "device": "Studio",
                         }),
                         methods::SEND_WORK => json!({ "device": "Studio" }),
                         _ => json!({ "ok": true }),
@@ -9190,6 +9198,34 @@ mod tests {
                 &json!("feature"),
                 &json!("Studio")
             )
+        );
+
+        let own_copy = rig
+            .tools
+            .create_chat(
+                &json!({ "prompt": "read it", "device": "Studio", "code": false }),
+                0,
+            )
+            .await
+            .unwrap();
+        let asked = &logged(&rig.calls, methods::SEND_WORK)[2];
+        assert_eq!(
+            (&asked["land"], &asked["chatId"], &asked["forChatId"]),
+            (&json!("check"), &json!("a"), &Value::Null),
+            "no code goes: the device names its own copy"
+        );
+        let created = &logged(&rig.calls, methods::MUTATE)
+            .into_iter()
+            .filter(|call| call["op"] == "createChat")
+            .nth(2)
+            .unwrap();
+        assert_eq!(
+            (&created["cwd"], &created["spaceId"]),
+            (&json!("/Users/r/own"), &json!("s4"))
+        );
+        assert_eq!(
+            (&own_copy["cwd"], &own_copy["branch"]),
+            (&json!("/Users/r/own"), &Value::Null)
         );
 
         let rows = logged(&rig.calls, methods::MUTATE).len();

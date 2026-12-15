@@ -396,7 +396,16 @@ end
 
 local CHIP_PADDING = { 2, 7, 2 }
 local CHIP_PADDING_TIGHT = { 2, 7, 3 }
-local CHIP_RADIUS = ui.raw(5, "Zeron's inline chip corner (chip.rs)")
+-- (Spans take a number, not a token: read as the span is made.)
+local CHIP_RADIUS = look.corner(function(): number
+	return 5
+end)
+local CHIP_WELL_RADIUS = look.corner(function(): number
+	return 3
+end)
+local CODE_RADIUS = look.corner(function(): number
+	return 4.5
+end)
 local function chip_padding(span: { [any]: any }): { number }
 	return if span.text_size ~= nil then CHIP_PADDING_TIGHT else CHIP_PADDING
 end
@@ -404,7 +413,7 @@ local function chip_icon(icon: { [string]: any }): { [string]: any }
 	icon.size = 13
 	icon.gap = 2
 	icon.bg = "$zeron.chip.well"
-	icon.radius = 3
+	icon.radius = CHIP_WELL_RADIUS()
 	icon.pad = 2
 	return icon
 end
@@ -430,7 +439,7 @@ local function mention_chip(span: { [any]: any }, target: string, name: string, 
 	span.bg = "$zeron.chip.bg"
 	span[1] = if mention then Mentions.label(mention) else name
 	span.padding = chip_padding(span)
-	span.radius = CHIP_RADIUS
+	span.radius = CHIP_RADIUS()
 	if mention then
 		span.weight = nil
 		span.label = mention.title
@@ -512,7 +521,7 @@ local function attachment_chip(span: { [any]: any }, name: string, item: { kind:
 	span.bg = "$zeron.chip.bg"
 	span[1] = name
 	span.padding = chip_padding(span)
-	span.radius = CHIP_RADIUS
+	span.radius = CHIP_RADIUS()
 	local glyph = if item.kind == "chat" then "side-chat" elseif item.kind == "image" then "gallery" else item.icon
 	span.icon = if item.thumb then { src = item.thumb, size = 16, gap = 3 }
 		elseif glyph then chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = "$zeron.chip.glyph" }
@@ -531,7 +540,7 @@ local function invocation_chip(span: { [any]: any }, name: string)
 	span.bg = "$zeron.chip.bg"
 	span[1] = name
 	span.padding = chip_padding(span)
-	span.radius = CHIP_RADIUS
+	span.radius = CHIP_RADIUS()
 	span.icon = chip_icon { src = `assets/icons/ui/{glyph}.svg`, tint = "$zeron.chip.glyph" }
 end
 
@@ -803,7 +812,7 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			span.bg = "$zeron.prose.code_wash"
 			span.color = accented_ink(span.color)
 			span.padding = { 4, 1 }
-			span.radius = ui.raw(4.5, "Zeron's inline code corner")
+			span.radius = CODE_RADIUS()
 			span.text_size = inline
 		end
 		local pending = r.a == PENDING_LINK
@@ -1127,7 +1136,7 @@ local TableBlock = ui.component(function(props: { b: any, ctx: Ctx?, veil_id: st
 			pr = if c == count then "$space.4" else "$space.3",
 			py = "$space.2",
 			border_sides = { 0, 0, if last_row then 0 else 1, 0 },
-			border_color = if head then "$border" else "$border.subtle",
+			border_color = if head then "$zeron.divider.line" else "$zeron.divider.subtle",
 			runs(content, text, ctx, cell_id),
 		}
 	end
@@ -1334,6 +1343,11 @@ local function run_text(lang: string?, text: string): string?
 	return if #lines > 0 then table.concat(lines, "\n") else nil
 end
 
+-- The code block's controls: concentric with it, its corner less its edge and their inset.
+local CONTROL_CORNER = look.corner(function(): any
+	return ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block")
+end)
+
 -- A code block: a strip with its language, Run (a shell's, in the chat's
 -- terminal) and Copy over its lines, one quiet panel.
 -- (`class` and `provide`: what plugins place it by, and read where they
@@ -1391,7 +1405,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 					icon = "eye",
 					size = "sm",
 					tooltip = locale.s("ds.markdown.render_markdown"),
-					rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block, as Copy"),
+					rounded = CONTROL_CORNER,
 				}
 				else nil,
 			ui.show(function(): boolean
@@ -1402,7 +1416,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 				icon = "wrap-text",
 				size = "sm",
 				tooltip = locale.s("ds.markdown.fit_content"),
-				rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block, as Copy"),
+				rounded = CONTROL_CORNER,
 			}),
 			if python
 				then PythonRun.Controls(python, props.text, props.live)
@@ -1415,7 +1429,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 					px = "$space.2",
 					gap = "$space.1",
 					items = "center",
-					rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block, as Copy"),
+					rounded = CONTROL_CORNER,
 					bg = "#00000000",
 					color = "$text.tertiary",
 					text_size = "$font.size.xs",
@@ -1438,7 +1452,7 @@ local CodeBlock = ui.component(function(props: { lang: string, text: string, cla
 				px = "$space.2",
 				gap = "$space.1",
 				items = "center",
-				rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block: its corner less its edge and inset"),
+				rounded = CONTROL_CORNER,
 				bg = "#00000000",
 				color = "$text.tertiary",
 				text_size = "$font.size.xs",
@@ -2068,7 +2082,7 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 						shrink = 0,
 						items = "center",
 						justify = "center",
-						rounded = ui.raw(4, "gpui's file icon well"),
+						rounded = "$zeron.corner.4",
 						bg = "$hover",
 						aria_hidden = true,
 						FileIcon { name = name, size = 14 },
@@ -2218,7 +2232,7 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 			ui.column { grow = 1, min_w = 0, gap = "$space.3", blocks(b.b, "$text.secondary", no_cards(ctx), if veil_id then `{veil_id}.q` else nil) },
 		}
 	elseif b.t == "hr" then
-		return ui.div { w_full = true, h = 1, my = "$space.2", bg = "$border" }
+		return ui.div { w_full = true, h = 1, my = "$space.2", bg = "$zeron.divider.line" }
 	elseif b.t == "table" then
 		return TableBlock { b = b, ctx = ctx, veil_id = veil_id }
 	elseif (b.t == "img" or b.t == "pics") and ctx and ctx.pictures then

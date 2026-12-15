@@ -20,7 +20,7 @@ local INK: { [string]: string } = {
 	skills = "$success",
 	messages = "$danger",
 	other = "$text.secondary",
-	buffer = "$border.strong",
+	buffer = "$zeron.faint",
 }
 
 local function s(key: string, args: { [string]: any }?): string
@@ -40,7 +40,7 @@ local function legend_item(p: any): Node
 			w = 8,
 			h = 8,
 			shrink = 0,
-			rounded = ui.raw(2, "gpui's /context card"),
+			rounded = "$zeron.corner.2",
 			bg = ink or "#00000000",
 			border = if ink then nil else 1,
 			border_color = if ink then nil else "$border.subtle",
@@ -77,7 +77,7 @@ return function(props: { report: () -> any, on_compact: (() -> ())?, on_settings
 		role = "group",
 		label = s("title"),
 		w_full = true,
-		rounded = ui.raw(12, "gpui's /context card"),
+		rounded = "$zeron.corner.12",
 		border = 1,
 		border_color = "$border.subtle",
 		bg = "$surface.raised",
@@ -101,7 +101,7 @@ return function(props: { report: () -> any, on_compact: (() -> ())?, on_settings
 			ui.text { s("caption", { n = string.format("%.0f", r.scale) }), mt = ui.raw(4, "gpui's /context card"), text_size = "$font.size.xs", color = "$text.tertiary" },
 			ui.row(legend),
 			if r.tip
-				then ui.text { r.tip, literal = true, wrap = true, mt = ui.raw(10, "gpui's /context card"), px = ui.raw(10, "gpui's /context card"), py = ui.raw(8, "gpui's /context card"), rounded = ui.raw(8, "gpui's /context card"), bg = "$hover", text_size = "$font.size.sm", color = "$text.secondary" }
+				then ui.text { r.tip, literal = true, wrap = true, mt = ui.raw(10, "gpui's /context card"), px = ui.raw(10, "gpui's /context card"), py = ui.raw(8, "gpui's /context card"), rounded = "$zeron.corner.8", bg = "$hover", text_size = "$font.size.sm", color = "$text.secondary" }
 				else nil,
 			if r.note then ui.text { r.note, literal = true, wrap = true, mt = ui.raw(8, "gpui's /context card"), text_size = "$font.size.xs", color = "$warning" } else nil,
 		},
@@ -111,7 +111,7 @@ return function(props: { report: () -> any, on_compact: (() -> ())?, on_settings
 			py = ui.raw(8, "gpui's /context card"),
 			gap = ui.raw(6, "gpui's /context card"),
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			Button { s("compact_now"), class = "claude-context-compact", tone = "primary", size = "sm", on_click = props.on_compact },
 			Button { s("settings"), class = "claude-context-settings", tone = "ghost", size = "sm", on_click = props.on_settings },
 		},

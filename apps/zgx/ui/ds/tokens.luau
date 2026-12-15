@@ -63,6 +63,18 @@ function M.setup()
 			tree = "alpha({text.primary}, 0.12)",
 			title = "alpha({text.primary}, 0.85)",
 			edge = "{border.subtle}",
+			-- A line between areas (a split, a bar's foot, a table's rows):
+			-- the edges' colours, its own so "Borders" can keep it alone.
+			divider = { line = "{border}", subtle = "{border.subtle}", strong = "{border.strong}" },
+			-- A fill in an edge's colour that is no edge (a switch's track, a
+			-- sketch's lines, a split's handle as it lights): every level keeps it.
+			faint = "{border.strong}",
+			-- What a box drawn by its outline fills with (a step up once
+			-- "Borders" takes the outline away).
+			outlined = "{surface.base}",
+			-- A corner in points where no radius step fits; "Square corners"
+			-- takes each to none.
+			corner = { ["1"] = 1, ["2"] = 2, ["3"] = 3, ["4"] = 4, ["5"] = 5, ["6"] = 6, ["7"] = 7, ["8"] = 8, ["9"] = 9, ["10"] = 10, ["11"] = 11, ["12"] = 12, ["13"] = 13, ["14"] = 14, ["15"] = 15, ["16"] = 16, ["17"] = 17, ["18"] = 18, ["19"] = 19, ["20"] = 20, ["21"] = 21, ["22"] = 22, ["23"] = 23, ["24"] = 24 },
 			highlight = "0 0 0 0 #00000000",
 			lift = "{shadow.sm}",
 			well = { edge = "{border.subtle}", inset = "0 0 0 0 #00000000" },
@@ -218,6 +230,14 @@ function M.setup()
 					lime = "{palette.lime.500}",
 					sky = "{palette.sky.500}",
 				},
+			},
+			-- A device's own hue (ds/device_mark), on its glyph alone; a Cloud machine's
+			-- violet. None is a status hue but plan's violet, which no glyph wears.
+			device = {
+				pink = "{palette.pink.500}",
+				teal = "{palette.teal.500}",
+				fuchsia = "{palette.fuchsia.500}",
+				violet = "{palette.violet.500}",
 			},
 			prose = {
 				size = 15,

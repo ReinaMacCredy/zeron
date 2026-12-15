@@ -113,7 +113,13 @@ local function draw_tiled(name: any, size: number): Node
 	return ui.column {
 		w = size,
 		h = size,
-		rounded = ui.raw(size * 0.25, "a mark tile's radius scales with it"),
+		-- (ds/look required here, not at the top: a test reads this module on
+		-- its own, where look's own requires don't resolve.)
+		rounded = function(): any
+			return require("@ds/look").corner(function(): any
+				return ui.raw(size * 0.25, "a mark tile's radius scales with it")
+			end)()
+		end,
 		items = "center",
 		justify = "center",
 		bg = "$zeron.mark.bg",

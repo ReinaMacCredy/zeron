@@ -115,7 +115,7 @@ local function build(clock: K.Clock): Node
 				h_full = true,
 				pr = K.sp(6),
 				border_sides = { 0, 1, 0, 0 },
-				border_color = "$border",
+				border_color = "$zeron.divider.line",
 				ui.text { "Saved by Claude", px = K.sp(6), text_size = K.raw(8.5), color = "$text.secondary", wrap = false },
 				ui.div(rows),
 			},

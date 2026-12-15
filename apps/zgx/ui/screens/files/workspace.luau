@@ -553,7 +553,7 @@ local function on_disk(w: Workspace): string?
 end
 
 local function absolute(w: Workspace, path: string): string?
-	if string.sub(path, 1, 1) == "/" then
+	if string.sub(path, 1, 1) == "/" or string.match(path, "^%a:/") then
 		return path
 	end
 	local root = on_disk(w)

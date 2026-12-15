@@ -42,7 +42,7 @@ local Instructions = ui.component(function(props: { bot: () -> store.Bot }): Nod
 			px = ui.raw(14, "the mockup's instructions card"),
 			pt = ui.raw(11, "the mockup's instructions card"),
 			pb = ui.raw(12, "the mockup's instructions card"),
-			rounded = ui.raw(12, "the mockup's instructions card"),
+			rounded = "$zeron.corner.12",
 			border = 1,
 			border_color = "$border.subtle",
 			ui.row {
@@ -104,7 +104,7 @@ local function ChatItem(c: sessions.Chat, i: number): Node
 		items = "center",
 		justify = "start",
 		border_sides = { if i > 1 then 1 else 0, 0, 0, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		bg = "#00000000",
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
@@ -271,7 +271,7 @@ local Home = ui.component(function(props: { bot: () -> store.Bot }): Node
 						end, ui.column {
 							id = "bot-home-chats",
 							w_full = true,
-							rounded = ui.raw(12, "the mockup's chat list"),
+							rounded = "$zeron.corner.12",
 							border = 1,
 							border_color = "$border.subtle",
 							overflow = "hidden",

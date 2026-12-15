@@ -222,7 +222,7 @@ local function preview_text(source: string, size: string, color: any, lines: num
 			span.font = look.code_family()
 			span.bg = "$zeron.prose.code_wash"
 			span.padding = { 2, 1 }
-			span.radius = ui.raw(3.5, "rail.rs preview's inline code corner")
+			span.radius = if look.square:get() then 0 else ui.raw(3.5, "rail.rs preview's inline code corner")
 		end
 		if r.a then
 			span.underline = true
@@ -571,7 +571,7 @@ local function MessageRail(props: Props): Node
 			gap = "$space.2",
 			items = "start",
 			pt = ui.raw(5, "the mockup's row inset"),
-			rounded = ui.raw(8, "the mockup's row corner"),
+			rounded = "$zeron.corner.8",
 			cursor = "pointer",
 			focus_on_press = false,
 			bg = function(): string

@@ -1,5 +1,6 @@
 local motion = require("@self/motion")
 local control = require("@self/control")
+local look = require("@self/look")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Tile = require("@self/tile")
@@ -184,6 +185,10 @@ local RISE = 180
 local GROW: TweenOptions = { duration = 140, ease = "out(3)" }
 local SLIDE_MS, SLIDE_EASE = 140, "outQuint"
 local HOVER_FADE = 150
+-- A scope change: the chosen chip's wash crossfades, and the placeholder blurs up and out as the next blurs in from below.
+local CHIP_FADE = 90
+local HINT_IN = { opacity = { 0, 1 }, y = { 6, 0 }, blur = { 6, 0 }, duration = 180, ease = "outQuint" }
+local HINT_OUT = { opacity = { 1, 0 }, y = { 0, -6 }, blur = { 0, 6 }, duration = 120, ease = "outQuad" }
 
 local function gap(): number
 	return (ui.theme.get("zeron.list.gap") :: number?) or 2
@@ -582,11 +587,12 @@ type Row = {
 local scope_chip = ui.variants {
 	variants = {
 		chosen = {
+			-- (Its wash is a layer of its own, which fades.)
 			[true] = {
-				bg = "$zeron.menu.selected",
+				bg = "#00000000",
 				color = "$text.primary",
-				hover = { bg = "$zeron.menu.selected" },
-				active = { bg = "$zeron.menu.selected" },
+				hover = { bg = "#00000000" },
+				active = { bg = "#00000000" },
 			},
 			[false] = {
 				bg = "#00000000",
@@ -1583,6 +1589,28 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			}
 		end),
 	}
+	-- What the field says empty: at the root, the scope chosen's own words (All's are the page's).
+	local function placeholder_text(): string
+		depth:get()
+		turn:get()
+		local s = scope:get()
+		if depth:peek() == 1 and scoped and s ~= "all" then
+			return locale.s(`ds.command_palette.placeholder_in.{s}`)
+		end
+		return control.text(page().placeholder) or locale.s("ds.command_palette.placeholder")
+	end
+	-- (An IME's marked text isn't in the query yet, but the field's own placeholder makes way for it.)
+	local field_ref = ui.ref()
+	local function blank(): boolean
+		if query:get() ~= "" then
+			return false
+		end
+		local el = field_ref:get()
+		local m = if el then el:text_metrics(1000) else nil
+		return m == nil or m.unwrapped_width == 0
+	end
+	local hint_in = if motion.reduced_now() then { opacity = { 0, 1 }, duration = motion.FADE } else HINT_IN
+	local hint_out = if motion.reduced_now() then { opacity = { 1, 0 }, duration = motion.FADE } else HINT_OUT
 	local search = ui.row {
 		h = SEARCH_H,
 		w_full = true,
@@ -1611,14 +1639,12 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 			relative = true,
 			ui.input(EditorMenu.on({
 				id = "palette-search",
+				ref = field_ref,
 				value = query,
 				label = locale.t("ds.command_palette.search"),
-				placeholder = function(): string
-					depth:get()
-					turn:get()
-					return control.text(page().placeholder) or locale.s("ds.command_palette.placeholder")
-				end,
-				placeholder_color = "$text.tertiary",
+				placeholder = placeholder_text,
+				-- (Drawn by palette-placeholder, which can blur.)
+				placeholder_color = "#00000000",
 				w_full = true,
 				h = 28,
 				px = 0,
@@ -1640,6 +1666,29 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 					end)
 				end,
 			})),
+			ui.show(
+				blank,
+				ui.presence(placeholder_text, function(text: string)
+					return ui.row {
+						aria_hidden = true,
+						pointer_events = "none",
+						w_full = true,
+						h_full = true,
+						items = "center",
+						ui.text { text, literal = true, truncate = true, text_size = "$font.size.lg", color = "$text.tertiary" },
+					}
+				end, {
+					id = "palette-placeholder",
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = 0,
+					bottom = 0,
+					pointer_events = "none",
+					enter = hint_in,
+					exit = hint_out,
+				})
+			),
 			ui.show(
 				function(): boolean
 					return ghost_now() ~= nil
@@ -1699,9 +1748,24 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
 				variants = scope_chip { chosen = chosen },
+				relative = true,
 				on_click = function()
 					scope:set(s.id)
 				end,
+				ui.presence(function(): string?
+					return if chosen() then "on" else nil
+				end, function()
+					return ui.div { w_full = true, h_full = true, rounded = "$radius.lg", bg = "$zeron.menu.selected", pointer_events = "none" }
+				end, {
+					absolute = true,
+					left = 0,
+					right = 0,
+					top = 0,
+					bottom = 0,
+					pointer_events = "none",
+					enter = motion.transition({ opacity = { 0, 1 }, duration = CHIP_FADE, ease = "outQuad" }),
+					exit = motion.transition({ opacity = { 1, 0 }, duration = CHIP_FADE, ease = "outQuad" }),
+				}),
 				ui.text { locale.t(s.label) },
 				ui.text {
 					function(): string
@@ -1813,7 +1877,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end, { grow = style.grow, shrink = style.shrink or 1, min_w = 0 })
 	end
 
-	local row_corner = control.nest("$radius.xl", 1, "$space.1")
+	local row_corner = look.corner(function(): any return ui.raw(control.nest("$radius.xl", 1, "$space.1"), "concentric with the palette") end)
 	local function row(r: Row): Node
 		if r.kind == "pad" then
 			return ui.div { w_full = true, h = r.h }
@@ -1980,7 +2044,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 								h = 17,
 								px = 5,
 								items = "center",
-								rounded = 5,
+								rounded = "$zeron.corner.5",
 								border = 1,
 								border_color = "$border.subtle",
 								ui.text { word, text_size = 11, color = "$text.tertiary" },

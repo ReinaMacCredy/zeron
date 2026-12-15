@@ -98,6 +98,7 @@ test("only file-shaped paths are links", function()
 			"//work/comet/a.rs",
 			"/usr/bin/ls",
 			"file://localhost/work/comet/a.rs",
+			"file:///C:/work/comet/a.rs",
 		}
 	do
 		expect(at(target)).to_be(nil)
@@ -117,6 +118,19 @@ test("in a chat on a Windows device, a drive's path is a file of it, in its fold
 	expect(on_windows("C:\\Users\\reina\\Desktop\\report.md")).to_be("C:/Users/reina/Desktop/report.md|-|outside")
 	expect(on_windows("C:\\Users\\reina\\..\\secret.md")).to_be(nil)
 	expect(on_windows("C:a.md")).to_be(nil)
+	-- (A tool's file, as the transcript links it.)
+	expect(on_windows("file:///C%3A/Users/reina/comet/src/Makefile#L3")).to_be("src/Makefile|3|in")
+	expect(on_windows("file:///C:/Users/reina/Desktop/report.md")).to_be("C:/Users/reina/Desktop/report.md|-|outside")
+	local unknown = links.resolve("file:///C%3A/Users/reina/comet/src/lib.rs", nil)
+	expect(if unknown then `{unknown.path}|{unknown.outside}` else nil).to_be("C:/Users/reina/comet/src/lib.rs|true")
+	-- (`~/` from the device's home, as its engine says it: before the chat's folder is known too.)
+	local function homed(target: string, root: string?): string?
+		local r = links.resolve(target, root, "C:/Users/reina")
+		return if r then `{r.path}|{if r.outside then "outside" else "in"}` else nil
+	end
+	expect(homed("~/comet/src/lib.rs", "C:\\Users\\reina\\comet")).to_be("src/lib.rs|in")
+	expect(homed("~\\Desktop\\report.md", "C:\\Users\\reina\\comet")).to_be("C:/Users/reina/Desktop/report.md|outside")
+	expect(homed("~/Desktop/report.md", nil)).to_be("C:/Users/reina/Desktop/report.md|outside")
 end)
 
 test("a reply's file links and a prompt's mention open in the session's panel", function()
@@ -146,5 +160,25 @@ test("a reply's file links and a prompt's mention open in the session's panel", 
 	app:frames(20)
 	local _, after = string.gsub(app:state("calls"), "open:s1", "")
 	expect(after).to_be(before + 1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("in a chat on another device, `~/` is under that device's home, which its engine says once, after the reply shows", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("session_on_box")
+	app:frames(10)
+	app:command("link_turn")
+	app:frames(30)
+	app:click('role:link "the notes"')
+	app:click('role:link "the parser"')
+	app:frames(5)
+	local calls = app:state("calls")
+	expect(calls).to_contain("open_file:s2:/home/builder/notes.md")
+	expect(calls).to_contain("open_file:s2:src/parse.rs")
+	local _, asked = string.gsub(calls, "folders:box:", "")
+	expect(asked).to_be(1)
 	expect(app:error()).to_be(nil)
 end)

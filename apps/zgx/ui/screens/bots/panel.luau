@@ -109,14 +109,14 @@ function M.menu(bot: store.Bot): { Menu.Entry }
 	return entries
 end
 
-local function fill(bg: string, shown: any, radius: number, ring: boolean?): Node
+local function fill(bg: string, shown: any, radius: string, ring: boolean?): Node
 	return ui.div {
 		absolute = true,
 		left = 0,
 		right = 0,
 		top = 0,
 		bottom = 0,
-		rounded = ui.raw(radius, "the mockup's row"),
+		rounded = radius,
 		bg = bg,
 		border = if ring then 1 else nil,
 		border_color = if ring then RING else nil,
@@ -208,7 +208,7 @@ local Tile = ui.component(function(props: { bot: store.Bot }): Node
 			gap = ui.raw(5, "the mockup's tile"),
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(11, "the mockup's tile"),
+			rounded = "$zeron.corner.11",
 			bg = "#00000000",
 			hover = { bg = "#00000000" },
 			active = { bg = "$pressed" },
@@ -219,8 +219,8 @@ local Tile = ui.component(function(props: { bot: store.Bot }): Node
 			on_click = function()
 				store.go(bot())
 			end,
-			fill("$zeron.selected.flat.bg", on, 11, true),
-			fill("$hover", wash, 11),
+			fill("$zeron.selected.flat.bg", on, "$zeron.corner.11", true),
+			fill("$hover", wash, "$zeron.corner.11"),
 			ui.div {
 				relative = true,
 				mark(bot, id, 34),
@@ -294,7 +294,7 @@ local Row = ui.component(function(props: { bot: store.Bot }): Node
 				gap = ui.raw(9, "the mockup's row"),
 				items = "center",
 				justify = "start",
-				rounded = ui.raw(9, "the mockup's row"),
+				rounded = "$zeron.corner.9",
 				bg = "#00000000",
 				hover = { bg = "#00000000" },
 				active = { bg = "$pressed" },
@@ -302,8 +302,8 @@ local Row = ui.component(function(props: { bot: store.Bot }): Node
 				on_click = function()
 					store.go(bot())
 				end,
-				fill("$zeron.selected.flat.bg", on, 9, true),
-				fill("$hover", wash, 9),
+				fill("$zeron.selected.flat.bg", on, "$zeron.corner.9", true),
+				fill("$hover", wash, "$zeron.corner.9"),
 				mark(bot, id, 28),
 				ui.column {
 					grow = 1,
@@ -334,7 +334,7 @@ local Row = ui.component(function(props: { bot: store.Bot }): Node
 							shrink = 0,
 							px = ui.raw(6, "the mockup's tag"),
 							py = ui.raw(1, "the mockup's tag"),
-							rounded = ui.raw(5, "the mockup's tag"),
+							rounded = "$zeron.corner.5",
 							bg = "$zeron.secondary.bg",
 							text_size = ui.raw(10, "the mockup's tag"),
 							weight = "$font.weight.medium",
@@ -444,7 +444,7 @@ function M.ChatRow(first: sessions.Chat, need: boolean?, chats: any?): Node
 		gap = "$space.2",
 		items = "center",
 		justify = "start",
-		rounded = ui.raw(7, "the mockup's chat row"),
+		rounded = "$zeron.corner.7",
 		bg = function(): string
 			local r = route.current:get()
 			return if not need and r.name == "session" and r.session == c.id then "$zeron.selected.flat.bg" else "#00000000"
@@ -538,7 +538,7 @@ local Section = ui.component(function(props: { id: string, title: any, chats: an
 			gap = ui.raw(6, "the mockup's section head"),
 			items = "center",
 			justify = "start",
-			rounded = ui.raw(7, "the mockup's section head"),
+			rounded = "$zeron.corner.7",
 			bg = "#00000000",
 			hover = { bg = "$hover" },
 			cursor = "pointer",
@@ -609,7 +609,7 @@ local function Sections(id: string): Node
 	return ui.column {
 		id = `bot-chats-{id}`,
 		w_full = true,
-		ui.div { w_full = true, h = 1, mt = "$space.2", mb = "$space.1", bg = "$border.subtle" },
+		ui.div { w_full = true, h = 1, mt = "$space.2", mb = "$space.1", bg = "$zeron.divider.subtle" },
 		ui.show(function(): boolean
 			return #needs:get() > 0
 		end, Section { id = "bot-needs", title = ui.t("bots.needs"), chats = needs, need = true }),

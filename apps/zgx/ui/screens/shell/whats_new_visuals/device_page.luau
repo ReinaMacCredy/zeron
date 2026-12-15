@@ -4,7 +4,7 @@ local OFF_AT, ON_AT, HOVER_AT = 1.6, 3.4, 4.8
 local WIDTH = 320
 
 local function rule(): Node
-	return ui.div { shrink = 0, w_full = true, h = 1, bg = "$border" }
+	return ui.div { shrink = 0, w_full = true, h = 1, bg = "$zeron.divider.line" }
 end
 
 local function line(label: string, value: string): Node

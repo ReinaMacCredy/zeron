@@ -128,7 +128,7 @@ local function build(clock: K.Clock): Node
 					h = 12,
 					ml = K.sp(4),
 					border_sides = { 0, 0, 1, 1 },
-					border_color = "$border.strong",
+					border_color = "$zeron.divider.strong",
 				},
 				ui.column { grow = 1, min_w = 0, gap = K.sp(2), row, result },
 			},

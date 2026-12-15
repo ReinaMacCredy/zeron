@@ -1,5 +1,6 @@
 local FileIcon = require("@self/file_icons")
 local Icon = require("@self/icon")
+local look = require("@self/look")
 
 local M = {}
 
@@ -90,7 +91,13 @@ local function ui_glyph_of(data: ChipData): string
 end
 
 local CHIP_PADDING = { 2, 7, 2.4 }
-local CHIP_RADIUS = 5
+-- (An atom's look takes a number, not a token: read as the look is made.)
+local CHIP_RADIUS = look.corner(function(): number
+	return 5
+end)
+local WELL_RADIUS = look.corner(function(): number
+	return 3
+end)
 
 function M.style_of(data: ChipData): { [string]: any }
 	local is_action = data.kind == "command" or data.kind == "skill"
@@ -103,7 +110,7 @@ function M.style_of(data: ChipData): { [string]: any }
 			size = 13,
 			gap = 2,
 			bg = "$zeron.chip.well",
-			radius = 3,
+			radius = WELL_RADIUS(),
 			pad = 2,
 		}
 	else
@@ -112,7 +119,7 @@ function M.style_of(data: ChipData): { [string]: any }
 			size = 13,
 			gap = 2,
 			bg = "$zeron.chip.well",
-			radius = 3,
+			radius = WELL_RADIUS(),
 			pad = 2,
 			tint = if is_action then "currentColor" else "$zeron.chip.glyph",
 		}
@@ -121,7 +128,7 @@ function M.style_of(data: ChipData): { [string]: any }
 		bg = "$zeron.chip.bg",
 		color = color,
 		padding = CHIP_PADDING,
-		radius = CHIP_RADIUS,
+		radius = CHIP_RADIUS(),
 		icon = icon,
 	}
 end
@@ -162,7 +169,7 @@ function M.chip_preview(data: ChipData?): Node
 		pr = ui.raw(7, "inline chip drag preview right inset"),
 		gap = ui.raw(2, "inline chip drag preview icon gap"),
 		items = "center",
-		rounded = ui.raw(5, "inline chip drag preview corner"),
+		rounded = "$zeron.corner.5",
 		bg = "$zeron.chip.bg",
 		border = 1,
 		border_color = "$zeron.composer.edge",
@@ -175,7 +182,7 @@ function M.chip_preview(data: ChipData?): Node
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(3, "inline chip drag preview icon well corner"),
+			rounded = "$zeron.corner.3",
 			bg = "$zeron.chip.well",
 			lead,
 		},

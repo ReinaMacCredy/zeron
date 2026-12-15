@@ -222,7 +222,7 @@ local Body = ui.component(function(props: { close: () -> () }): Node
 			gap = ui.raw(9, "the mockup's starter row"),
 			items = "center",
 			justify = "start",
-			rounded = ui.raw(8, "the mockup's starter row"),
+			rounded = "$zeron.corner.8",
 			border = 1,
 			border_color = function(): string
 				return if on() then "$border.subtle" else CLEAR
@@ -331,7 +331,7 @@ local Body = ui.component(function(props: { close: () -> () }): Node
 			p = 0,
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(12, "the mockup's shape cell"),
+			rounded = "$zeron.corner.12",
 			border = ui.raw(1.5, "the mockup's shape ring"),
 			border_color = function(): string
 				return if on() then "$text.tertiary" else CLEAR
@@ -535,7 +535,7 @@ local Body = ui.component(function(props: { close: () -> () }): Node
 			w = ui.raw(236, "the mockup's art pane"),
 			shrink = 0,
 			m = ui.raw(8, "the mockup's art pane"),
-			rounded = ui.raw(12, "the mockup's art pane"),
+			rounded = "$zeron.corner.12",
 			bg = "$zeron.secondary.bg",
 			overflow = "hidden",
 			steps(function(s: string): Node
@@ -609,7 +609,7 @@ M.Dialog = ui.component(function(): Node
 		h = ui.raw(398, "the mockup's dialog"),
 		p = 0,
 		gap = 0,
-		rounded = ui.raw(18, "the mockup's dialog"),
+		rounded = "$zeron.corner.18",
 		bg = CLEAR,
 		border = 0,
 		shadow = "$zeron.dialog.stage",
@@ -629,7 +629,7 @@ M.Dialog = ui.component(function(): Node
 				end,
 				Body { close = close },
 			}
-			box.rounded = ui.raw(18, "the mockup's dialog")
+			box.rounded = "$zeron.corner.18"
 			return ui.column(box)
 		end,
 	}

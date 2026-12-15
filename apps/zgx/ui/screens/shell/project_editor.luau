@@ -440,7 +440,9 @@ local function image_panel(): Node
 			w = VIEW,
 			h = VIEW,
 			overflow = "hidden",
-			rounded = ui.raw(corner(VIEW), "the tile's own corner, in proportion at the crop's size"),
+			rounded = ds.look.corner(function(): any
+				return ui.raw(corner(VIEW), "the preview's corner at its size")
+			end),
 			border = 1,
 			border_color = "$border",
 			placed_picture(VIEW),
@@ -473,7 +475,9 @@ local function image_panel(): Node
 				w = VIEW,
 				h = VIEW,
 				overflow = "hidden",
-				rounded = ui.raw(corner(VIEW), "the tile's own corner, in proportion at the crop's size"),
+				rounded = ds.look.corner(function(): any
+					return ui.raw(corner(VIEW), "the preview's corner at its size")
+				end),
 				ui.image {
 					src = function(): string
 						return look.file(image:get()) or ""

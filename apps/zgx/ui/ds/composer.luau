@@ -63,6 +63,7 @@ local PromptClip = require("@self/prompt_clip")
 local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local HoverCard = require("@self/hover_card")
+local DeviceMark = require("@self/device_mark")
 local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
 local motion = require("@self/motion")
@@ -107,6 +108,11 @@ export type Fixed = {
 	emoji: string?,
 	cloud: boolean?,
 	reach: string?,
+	-- On another device: how it shows there, its folder in full, and
+	-- whether that folder is under git.
+	device_look: DeviceMark.Look?,
+	path: string?,
+	git: boolean?,
 }
 export type AttachItem = { label: string, icon: Icon.Name?, on_click: () -> () }
 export type Props = {
@@ -963,10 +969,15 @@ end
 -- the branch. No project: the folder and "No project". The branch gives
 -- way first as room runs short, to a sliver, then the name, to
 -- PROJECT_MIN; folded, the glyph alone. Its ink is the chip's own (the
--- chevron a step quieter), so the chip's hover lifts all of it.
+-- chevron a step quieter), so the chip's hover lifts all of it. On another
+-- device (`look`) its mark leads instead, and with no git there is no
+-- branch to name.
 export type Place = {
 	-- The device it runs on, by name (nil: none to say).
 	device: (() -> string?)?,
+	look: (() -> DeviceMark.Look?)?,
+	git: (() -> boolean)?,
+	path: (() -> string?)?,
 	project: () -> Project?,
 	in_project: () -> boolean,
 	branch: () -> string,
@@ -986,8 +997,18 @@ local function place_line(p: Place): { Child }
 		return not p.folded()
 	end
 	local natural, branch_natural, device_natural = ui.ref(), ui.ref(), ui.ref()
+	local function look(): DeviceMark.Look?
+		return if p.look then p.look() else nil
+	end
 	local function device_name(): string
+		local l = look()
+		if l then
+			return l.name
+		end
 		return if p.device then p.device() or "" else ""
+	end
+	local function has_branch(): boolean
+		return p.in_project() and (p.git == nil or p.git())
 	end
 	local function has_device(): boolean
 		return device_name() ~= ""
@@ -1002,13 +1023,16 @@ local function place_line(p: Place): { Child }
 			if name_w and branch_w then
 				on_measures(
 					if has_project() or not p.in_project() then name_w else 0,
-					if p.in_project() then branch_w else 0,
+					if has_branch() then branch_w else 0,
 					if has_device() then (device_natural.width or 0) + PLACE_CHEVRON else 0
 				)
 			end
 		end)
 	end
 	local function lead(): string
+		if look() then
+			return "device"
+		end
 		return if p.in_project() then p.glyph() or "folder" else "folder"
 	end
 	return {
@@ -1045,9 +1069,17 @@ local function place_line(p: Place): { Child }
 			pointer_events = "none",
 			aria_hidden = true,
 		},
-		ui.presence(lead, function(kind: string): Node
-			return ui.div { class = `place-lead-{kind}`, Icon { name = kind :: Icon.Name, size = 12 } }
-		end, { shrink = 0, w = 12, h = 12, items = "center", justify = "center", id = "composer-place-lead" }),
+		ui.show(
+			function(): boolean
+				return look() == nil or not unfolded()
+			end,
+			ui.presence(lead, function(kind: string): Node
+				if kind == "device" then
+					return ui.div { class = "place-lead-device", DeviceMark.Glyph { look = look } }
+				end
+				return ui.div { class = `place-lead-{kind}`, Icon { name = kind :: Icon.Name, size = 12 } }
+			end, { shrink = 0, w = 12, h = 12, items = "center", justify = "center", id = "composer-place-lead" })
+		),
 		ui.show(function(): boolean
 			return unfolded() and has_device()
 		end, ui.row {
@@ -1057,15 +1089,21 @@ local function place_line(p: Place): { Child }
 			end :: any,
 			gap = "$space.1",
 			items = "center",
-			FadeText {
-				device_name,
-				roll = true,
-				id = "composer-place-device",
-				mb = LIFT,
-				max_w = DEVICE_MAX,
-				shrink = 1,
-				fade = 16,
-			},
+			ui.show(
+				function(): boolean
+					return look() ~= nil
+				end,
+				DeviceMark.Tag { look = look, shrink = 1 },
+				FadeText {
+					device_name,
+					roll = true,
+					id = "composer-place-device",
+					mb = LIFT,
+					max_w = DEVICE_MAX,
+					shrink = 1,
+					fade = 16,
+				}
+			),
 			ui.div {
 				shrink = 0,
 				color = "$text.disabled",
@@ -1088,7 +1126,7 @@ local function place_line(p: Place): { Child }
 			fade = 16,
 		}),
 		ui.show(function(): boolean
-			return unfolded() and p.in_project()
+			return unfolded() and has_branch()
 		end, ui.row {
 			shrink = 1000,
 			min_w = function(): number
@@ -1114,6 +1152,56 @@ local function place_line(p: Place): { Child }
 				fade = 16,
 			},
 		}),
+	}
+end
+
+-- The place line's card on another device: the device, the folder in
+-- full, the branch.
+local function place_card(p: Place): Node
+	local function look(): DeviceMark.Look?
+		return if p.look then p.look() else nil
+	end
+	local function git(): boolean
+		return p.git == nil or p.git()
+	end
+	local function row(mark: Node, key: string, value: () -> string, quiet: boolean?): Node
+		return ui.row {
+			gap = "$space.2",
+			items = "center",
+			py = 3,
+			mark,
+			ui.text { locale.t(key), w = 58, shrink = 0, text_size = "$font.size.sm", color = "$text.secondary" },
+			ui.text {
+				value,
+				literal = true,
+				shrink = 1,
+				min_w = 0,
+				truncate = true,
+				text_size = "$font.size.sm",
+				color = if quiet then "$text.secondary" else "$text.primary",
+			},
+		}
+	end
+	local function glyph(name: Icon.Name): Node
+		return ui.div { shrink = 0, color = "$text.secondary", Icon { name = name, size = 13 } }
+	end
+	return HoverCard.Card {
+		id = "composer-place-card",
+		w = 300,
+		p = "$space.2",
+		row(DeviceMark.Glyph { look = look, size = 13 }, "ds.device.place_device", function(): string
+			local l = look()
+			if not l then
+				return ""
+			end
+			return if l.offline then `{l.name} {locale.s("ds.device.offline")}` else l.name
+		end),
+		row(glyph("folder"), "ds.device.place_folder", function(): string
+			return if p.path then p.path() or "" else ""
+		end),
+		row(glyph("git-branch"), "ds.device.place_branch", function(): string
+			return if git() then p.branch() else locale.s("ds.device.no_git")
+		end, true),
 	}
 end
 
@@ -1178,7 +1266,7 @@ local function notice_line(notice: State<Notice?>, on_action: (() -> ())?, on_di
 			py = ui.raw(8, "gpui's failure chip"),
 			gap = ui.raw(6, "gpui's failure chip"),
 			w_full = true,
-			rounded = ui.raw(12, "gpui's failure chip"),
+			rounded = "$zeron.corner.12",
 			relative = true,
 			border = 1,
 			border_color = ink :: any,
@@ -1191,7 +1279,7 @@ local function notice_line(notice: State<Notice?>, on_action: (() -> ())?, on_di
 				right = 0,
 				top = 0,
 				bottom = 0,
-				rounded = ui.raw(12, "gpui's failure chip"),
+				rounded = "$zeron.corner.12",
 				pointer_events = "none",
 			}),
 			ui.div {
@@ -1200,7 +1288,7 @@ local function notice_line(notice: State<Notice?>, on_action: (() -> ())?, on_di
 				right = 0,
 				top = 0,
 				bottom = 0,
-				rounded = ui.raw(12, "gpui's failure chip"),
+				rounded = "$zeron.corner.12",
 				bg = ink :: any,
 				opacity = ui.raw(0.05, "Zeron's notice wash"),
 				pointer_events = "none",
@@ -2152,7 +2240,7 @@ return ui.component(function(props: Props): Node
 		icon = true,
 		label = locale.t("ds.composer.stop_dictating"),
 		on_click = on_dictate,
-		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$accent.text" },
+		ui.div { w = 10, h = 10, rounded = "$zeron.corner.3", bg = "$accent.text" },
 	}, Button {
 		tone = "ghost",
 		shape = "pill",
@@ -2246,7 +2334,7 @@ return ui.component(function(props: Props): Node
 		icon = true,
 		label = locale.t("ds.composer.stop"),
 		on_click = props.on_stop,
-		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$zeron.primary.text" },
+		ui.div { w = 10, h = 10, rounded = "$zeron.corner.3", bg = "$zeron.primary.text" },
 	}
 	local resume_button = Button {
 		id = "composer-resume-turn",
@@ -2372,7 +2460,7 @@ return ui.component(function(props: Props): Node
 				px = ui.raw(7, "a quiet button, as the design's"),
 				gap = "$space.1",
 				items = "center",
-				rounded = ui.raw(7, "a quiet button, as the design's"),
+				rounded = "$zeron.corner.7",
 				bg = "#00000000",
 				color = "$text.tertiary",
 				text_size = "$font.size.xs",
@@ -2487,7 +2575,7 @@ return ui.component(function(props: Props): Node
 			gap = ui.raw(5, "the mockup's key chip"),
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(7, "the mockup's key chip"),
+			rounded = "$zeron.corner.7",
 			border = 1,
 			border_color = ui.tween(mission_lit, {
 				from = if folded then "#00000000" else "$border",
@@ -3683,6 +3771,41 @@ return ui.component(function(props: Props): Node
 				return chosen_device_state:get()
 			end
 			local function chip(menu: Dropdown.Menu, label: Message | () -> string, place: Place): Node
+				local own = if props.place then props.place.line else place_line
+				local look = place.look
+				-- (On another device it reads the same everywhere: the screen's own line is for this one.)
+				-- (No card while its menu is open: they'd sit in one place.)
+				local function far(card: boolean): Node
+					return ui.row {
+						min_w = 0,
+						shrink = 1,
+						gap = "$zeron.space.tight",
+						items = "center",
+						tooltip = if card then place_card(place) else nil,
+						tooltip_placement = { side = "top", align = "start", offset = 8 },
+						table.unpack(place_line(place)),
+					}
+				end
+				local line: { Child } = if look
+					then {
+						ui.switch(function(): string
+							if look() == nil then
+								return "here"
+							end
+							return if menu.open:get() then "open" else "far"
+						end, {
+							far = function(): Node
+								return far(true)
+							end,
+							open = function(): Node
+								return far(false)
+							end,
+							here = function(): Node
+								return ui.div { display = "contents", table.unpack(own(place)) }
+							end,
+						} :: any),
+					}
+					else own(place)
 				return ui.button {
 					label = label :: any,
 					h = CHIP_H,
@@ -3700,7 +3823,7 @@ return ui.component(function(props: Props): Node
 					hover = { bg = "$hover", color = "$text.secondary" },
 					active = { bg = "$pressed", color = "$text.secondary" },
 					on_click = menu.toggle,
-					table.unpack((if props.place then props.place.line else place_line)(place)),
+					table.unpack(line),
 				}
 			end
 			local picker = Dropdown {
@@ -3758,12 +3881,26 @@ return ui.component(function(props: Props): Node
 								local f = fixed()
 								return if f then f.device else nil
 							end,
+							look = function(): DeviceMark.Look?
+								local f = fixed()
+								return if f then f.device_look else nil
+							end,
+							git = function(): boolean
+								local f = fixed()
+								return not (f and f.device_look and f.git == false)
+							end,
+							path = function(): string?
+								local f = fixed()
+								return if f then f.path else nil
+							end,
 							project = function(): Project?
 								local f = fixed()
 								if f and f.project then
 									return { value = f.project, label = f.project, hue = f.hue, src = f.src, emoji = f.emoji }
 								end
-								return nil
+								-- (No project there: its folder's name.)
+								local folder = if f and f.device_look and f.path then string.match(f.path, "([^/\\]+)[/\\]*$") else nil
+								return if folder then { value = folder, label = folder } else nil
 							end,
 							in_project = function(): boolean
 								return true
@@ -4090,8 +4227,8 @@ return ui.component(function(props: Props): Node
 				gap = ui.raw(5, "gpui's side chat tab"),
 				items = "center",
 				shrink = 0,
-				rounded_tl = ui.raw(10, "gpui's side chat tab"),
-				rounded_tr = ui.raw(10, "gpui's side chat tab"),
+				rounded_tl = "$zeron.corner.10",
+				rounded_tr = "$zeron.corner.10",
 				border = 1,
 				border_sides = { 1, 1, 0, 1 },
 				border_color = function(): string

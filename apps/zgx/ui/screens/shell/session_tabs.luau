@@ -33,7 +33,7 @@ local TAB_MAX, TAB_MIN, TAB_GAP = 176, 128, 4
 local PIN_W, PIN_MARK, PIN_LEAD = 40, 14, 12
 local KEY_W, KEY_BAR_W, RULE_H = 34, 20, 18
 local KEY_TEXT = ui.raw(9, "a pinned key's word")
-local TAB_RADIUS = ui.raw(10, "a tab's corner in the notch")
+local TAB_RADIUS = "$zeron.corner.10"
 local TITLE_SIZE = ui.raw(12, "Zeron's tab title, at any text size")
 local BAR, LIFT = 42, 30
 local DROP = (BAR - TAB_H) / 2
@@ -59,6 +59,7 @@ local rows = splits.tree.steady(function(): { [string]: any }
 			harness = c.harness,
 			agent_icon = (c :: any).agent_icon,
 			project = c.project,
+			device = c.device,
 			branch = c.branch,
 			tree = (c :: any).tree,
 			pr = (c :: any).pr,
@@ -70,7 +71,7 @@ local rows = splits.tree.steady(function(): { [string]: any }
 	for _, list in sessions.now:get().children or {} do
 		for _, c: any in list do
 			if Roster.is_thread(c) then
-				out[c.id] = { id = c.id, title = c.title, status = c.status, agent = c.agent, mark = c.mark, harness = c.harness, agent_icon = c.agent_icon, project = c.project, last_message = c.last_message }
+				out[c.id] = { id = c.id, title = c.title, status = c.status, agent = c.agent, mark = c.mark, harness = c.harness, agent_icon = c.agent_icon, project = c.project, device = c.device, last_message = c.last_message }
 			end
 		end
 	end
@@ -953,6 +954,30 @@ local function tree_badge(id: string): Node
 	end, { shrink = 0 })
 end
 
+-- A chat on another device: that device's glyph in its hue, after the title.
+local function device_badge(id: string): Node
+	return ui.presence(function(): string
+		local panes = splits.panes(id)
+		local c = if #panes == 1 then chat_of(panes[1]) else nil
+		local look = if c then sessions.device_look(c.device) else nil
+		return if look then `{c.device}|{look.offline}` else ""
+	end, function(key: string): Node
+		local look = if key ~= "" then sessions.device_look(string.match(key, "^(.*)|") :: string) else nil
+		if not look then
+			return ui.div {}
+		end
+		local tip = ds.Locale.s(if look.offline then "ds.device.on_offline" else "ds.device.on", { name = look.name })
+		return ui.div {
+			id = `session-tab-{id}-device`,
+			shrink = 0,
+			ml = ui.raw(6, "Zeron's tab's gaps"),
+			tooltip = tip,
+			label = tip,
+			ds.DeviceMark.Glyph { look = look },
+		}
+	end, { shrink = 0 })
+end
+
 local function new_chat_mark(): Node
 	return ui.presence(function(): string
 		local m = require("@app/screens/chat/store").new_chat_model(nil)
@@ -1091,6 +1116,7 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 				min_w = 0,
 				text_size = TITLE_SIZE,
 			},
+			device_badge(id),
 			tree_badge(id),
 		}),
 		settle_button(id, hovered),
@@ -1379,9 +1405,9 @@ local function lifted_card(id: string, at: State<Lift?>, t: State<number>): Node
 		end,
 		opacity = t,
 		overflow = "hidden",
-		rounded = function(): number
+		rounded = ds.look.corner(function(): any
 			return ui.raw(lerp(8, 10), "Zeron's lifted tab")
-		end,
+		end),
 		bg = "$surface.raised",
 		border = 1,
 		border_color = "$border.strong",
@@ -1684,16 +1710,16 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			border_sides = function(): { number }
 				return { 1, if joined(id, 1) then 0 else 1, 1, if joined(id, -1) then 0 else 1 }
 			end,
-			rounded_tl = function(): number
+			rounded_tl = function(): any
 				return if joined(id, -1) then 0 else TAB_RADIUS
 			end,
-			rounded_bl = function(): number
+			rounded_bl = function(): any
 				return if joined(id, -1) then 0 else TAB_RADIUS
 			end,
-			rounded_tr = function(): number
+			rounded_tr = function(): any
 				return if joined(id, 1) then 0 else TAB_RADIUS
 			end,
-			rounded_br = function(): number
+			rounded_br = function(): any
 				return if joined(id, 1) then 0 else TAB_RADIUS
 			end,
 		}),

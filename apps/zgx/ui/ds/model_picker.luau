@@ -16,6 +16,7 @@
 -- `ModelPicker { model = state, effort = state, options = state, harnesses = { … }, models = { … } }`
 
 local control = require("@self/control")
+local look = require("@self/look")
 local Dropdown = require("@self/dropdown")
 local Mark = require("@self/mark")
 local AgentMark = require("@self/agent_mark")
@@ -797,7 +798,9 @@ return ui.component(function(props: Props): Node
 	end
 
 	-- The corner of what sits against the panel's edge.
-	local corner = control.nest("$radius.lg", 1, "$space.1")
+	local corner = look.corner(function(): number
+		return control.nest("$radius.lg", 1, "$space.1")
+	end)
 	-- A tab's icon, any agent's.
 	local function agent_mark(h: Harness, size: number): Node
 		return AgentMark { label = h.label, seed = h.id, mark = if h.icon then nil else h.mark, icon = h.icon, size = size, bare = true }
@@ -1793,7 +1796,7 @@ return ui.component(function(props: Props): Node
 						relative = true,
 						rounded = "$radius.full",
 						bg = function()
-							return if long_on() then "$accent" else "$border.strong"
+							return if long_on() then "$accent" else "$zeron.faint"
 						end,
 						ui.div {
 							absolute = true,
@@ -2421,7 +2424,9 @@ return ui.component(function(props: Props): Node
 			-- inset by the list: the shown tab's bar meets the rule.)
 			ui.scroll_x {
 				-- Its tabs and buttons sit in the panel's corner: concentric with it.
-				theme = { zeron = { icon_button = { radius = corner } } },
+				theme = function(): any
+					return { zeron = { icon_button = { radius = corner() } } }
+				end,
 				grow = 1,
 				min_w = 0,
 				h = 36,
@@ -3113,7 +3118,10 @@ return ui.component(function(props: Props): Node
 		extra = ui.column {
 			w_full = true,
 			gap = "$zeron.list.gap",
-			theme = { radius = { md = corner, sm = control.nest(corner, "$zeron.space.hair") } },
+			theme = function(): any
+				local r = corner()
+				return { radius = { md = r, sm = control.nest(r, "$zeron.space.hair") } }
+			end,
 			table.unpack(tray),
 		},
 		extra_when = function(): boolean

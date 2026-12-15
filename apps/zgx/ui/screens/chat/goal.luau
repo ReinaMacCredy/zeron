@@ -117,7 +117,7 @@ M.Body = ui.component(function(props: { chat: () -> string?, on_cleared: (() -> 
 			px = ui.raw(8, WHY),
 			mr = ui.raw(-8, WHY),
 			shrink = 0,
-			rounded = ui.raw(6, WHY),
+			rounded = "$zeron.corner.6",
 			bg = "#00000000",
 			color = "$text.secondary",
 			hover = { color = "$text.primary", bg = "$hover" },
@@ -256,7 +256,7 @@ local Flash = ui.component(function(props: { chat: string }): Node
 		right = 0,
 		bottom = 0,
 		pointer_events = "none",
-		rounded = ui.raw(10, WHY),
+		rounded = "$zeron.corner.10",
 		border = ui.raw(1.5, WHY),
 		border_color = ASK,
 		opacity = function(): number

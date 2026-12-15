@@ -71,7 +71,7 @@ function M.InlineBlock(props: Props): Node
 	return ui.column {
 		w_full = true,
 		border_sides = { if props.joined then 0 else 1, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		on_resize = if reveal
 			then function(_size, el)
 				for _, wait in { 120, 360 } do

@@ -2815,7 +2815,7 @@ return ui.component(function(props: Props): Node
 		p = "$space.1",
 		gap = "$space.1",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		ui.row(bar_row {
 			ui.show(
 				function(): boolean
@@ -2918,7 +2918,7 @@ return ui.component(function(props: Props): Node
 		shrink = 0,
 		p = "$space.1",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		ui.text { locale.t("ds.code_editor.go_to_line_label"), ml = "$space.1", text_size = "$font.size.sm", color = "$text.secondary", shrink = 0, px = "$space.1" },
 		TextField {
 			input_ref = goto_input,
@@ -2970,7 +2970,7 @@ return ui.component(function(props: Props): Node
 		gap = "$zeron.space.hair",
 		items = "center",
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		status_item(function()
 			local c = caret:get()
 			local n = math.abs(c.focus - c.anchor)

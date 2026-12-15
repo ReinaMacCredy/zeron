@@ -3,8 +3,13 @@ local control = require("@self/control")
 local locale = require("@self/locale")
 local FadeText = require("@self/fade_text")
 local Tooltip = require("@self/tooltip")
+local appearance = require("@self/look")
 
 local M = {}
+
+local BLOCK_CORNER = appearance.corner(function(): any
+	return ui.raw(1.5, "a diff block's corner")
+end)
 
 export type Tone = "neutral" | "accent" | "info" | "success" | "warning" | "danger"
 export type Look = "soft" | "solid" | "outline"
@@ -381,7 +386,7 @@ function M.DiffStat(props: { added: number, removed: number, bar: boolean?, size
 			table.insert(blocks, ui.div {
 				w = 6,
 				h = 6,
-				rounded = ui.raw(1.5, "a 6-point block's corner"),
+				rounded = BLOCK_CORNER,
 				bg = if i <= adds then "$zeron.diff.added" elseif i <= adds + dels then "$zeron.diff.removed" else "$border.strong",
 			})
 		end

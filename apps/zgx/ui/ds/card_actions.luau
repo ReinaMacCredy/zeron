@@ -101,7 +101,7 @@ return function(props: Props): Node
 				w_full = vertical,
 				mx = if vertical then nil else "$zeron.space.hair",
 				my = if vertical then "$zeron.space.hair" else nil,
-				bg = "$border.subtle",
+				bg = "$zeron.divider.subtle",
 				shrink = 0,
 				aria_hidden = true,
 			})
@@ -113,7 +113,7 @@ return function(props: Props): Node
 		label = locale.t("ds.card_actions.group"),
 		w = props.w,
 		items = "center",
-		bg = "$surface.base",
+		bg = "$zeron.outlined",
 		border = 1,
 		border_color = "$border.subtle",
 		shrink = 0,

@@ -120,7 +120,9 @@ function M.Callout(props: Props): Node
 		if dismiss
 			then ui.div {
 				mt = ui.raw(-4, "as far from the top as from the end"),
-				theme = { zeron = { icon_button = { radius = control.nest("$radius.xl", 1, "$space.2") } } },
+				theme = function(): any
+					return { zeron = { icon_button = { radius = control.nest("$radius.xl", 1, "$space.2") } } }
+				end,
 				dismiss,
 			}
 			else nil,

@@ -10,6 +10,7 @@
 -- mounts show at rest.
 local svgs = require("@self/icon_svgs")
 local locale = require("@self/locale")
+local look = require("@self/look")
 local motion = require("@self/motion")
 
 local M = {}
@@ -38,6 +39,8 @@ export type Item = {
 	-- Lanes this row opens (fork) and lanes that end in it (merge).
 	fork: { number }?,
 	merge: { number }?,
+	-- Its own lane ends here, with no merge: a later row may take the lane.
+	ends: boolean?,
 }
 export type Props = {
 	items: any,
@@ -136,7 +139,7 @@ local function layout(items: { Item }, heights: { [string]: number }): ({ Wire }
 			for _, f in it.fork or {} do
 				forks[f] = { id = it.id, y = cy, lane = lane }
 			end
-			last[lane] = { id = it.id, y = cy }
+			last[lane] = if it.ends then nil else { id = it.id, y = cy }
 			table.insert(dots, { id = it.id, lane = lane, y = cy, head = false, failed = it.failed == true, running = it.running == true })
 		end
 		y += h
@@ -155,7 +158,7 @@ local function chip_span(chip: Chip, open: ((ref: string) -> ())?): any
 		color = "$text.primary",
 		text_size = ui.raw(12.5, WHY),
 		bg = "$hover",
-		radius = ui.raw(6, WHY),
+		radius = if look.square:get() then 0 else ui.raw(6, WHY),
 		padding = { 6.5, 3 },
 		icon = { code = (svgs :: any)[chip.icon] or svgs.document, size = 13, gap = 5, tint = "$text.secondary" },
 		on_click = if ref and open then function()
@@ -187,7 +190,7 @@ local function line_of(it: Item, props: Props): Node
 			weight = 500,
 			color = if it.badge.failed then "$zeron.tone.danger.ink" else "$zeron.tone.success.ink",
 			bg = if it.badge.failed then "$zeron.tone.danger.wash" else "$zeron.tone.success.wash",
-			radius = ui.raw(6, WHY),
+			radius = if look.square:get() then 0 else ui.raw(6, WHY),
 			padding = { 7, 2 },
 		})
 	end
@@ -225,7 +228,7 @@ local function body_of(it: Item, props: Props): Node
 			mb = ui.raw(2, WHY),
 			px = ui.raw(12, WHY),
 			py = ui.raw(8, WHY),
-			rounded = ui.raw(8, WHY),
+			rounded = "$zeron.corner.8",
 			bg = "$hover",
 			color = "$text.primary",
 			text_size = "$font.size.md",
@@ -240,7 +243,7 @@ local function body_of(it: Item, props: Props): Node
 			table.insert(buttons, ui.button {
 				h = ui.raw(26, WHY),
 				px = ui.raw(11, WHY),
-				rounded = ui.raw(7, WHY),
+				rounded = "$zeron.corner.7",
 				bg = if primary then "$zeron.primary.bg" else "$zeron.secondary.bg",
 				color = if primary then "$zeron.primary.text" else "$text.primary",
 				text_size = ui.raw(12.5, WHY),

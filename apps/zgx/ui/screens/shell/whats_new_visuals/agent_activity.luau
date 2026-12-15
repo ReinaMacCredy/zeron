@@ -284,7 +284,7 @@ local function build(clock: K.Clock): Node
 			return K.lerp(NARROW, WIDE, wide())
 		end,
 		head,
-		ui.div { shrink = 0, w_full = true, h = 1, bg = "$border" },
+		ui.div { shrink = 0, w_full = true, h = 1, bg = "$zeron.divider.line" },
 		ui.div {
 			relative = true,
 			shrink = 0,

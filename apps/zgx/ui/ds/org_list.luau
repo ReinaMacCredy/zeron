@@ -5,6 +5,7 @@ local Button = require("@self/button")
 local skeleton = require("@self/skeleton")
 local control = require("@self/control")
 local locale = require("@self/locale")
+local look = require("@self/look")
 
 local M = {}
 
@@ -20,7 +21,9 @@ local function mark(name: string): Node
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = ui.raw(MARK * 0.25, "a mark tile's radius scales with it"),
+		rounded = look.corner(function(): any
+			return ui.raw(MARK * 0.25, "a mark tile's radius scales with it")
+		end),
 		bg = "$zeron.secondary.bg",
 		ui.text { string.upper(string.sub(name, 1, 1)), text_size = "$font.size.md", weight = "$font.weight.medium", color = "$text.secondary" },
 	}
@@ -62,7 +65,9 @@ local function shape(props: { [any]: any }, wash: (() -> string)?, kids: { Node 
 			right = WASH_INSET,
 			top = WASH_INSET,
 			bottom = WASH_INSET,
-			rounded = ui.raw(control.nest("$radius.xl", 1, WASH_INSET), "the card's corner, its edge and the wash's inset in"),
+			rounded = look.corner(function(): any
+				return ui.raw(control.nest("$radius.xl", 1, WASH_INSET), "the card's corner, its edge and the wash's inset in")
+			end),
 			pointer_events = "none",
 			bg = wash,
 		})
