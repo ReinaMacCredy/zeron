@@ -681,9 +681,6 @@
         "auto_hint": "A model approves safe actions; asks you about the rest."
       },
       "plan": {
-        "mode": "Plan mode",
-        "hint": "Explore and propose a plan before changing anything.",
-        "short": "Plan",
         "start": "Start plan",
         "tip": "Plan: the agent writes a plan and changes nothing (⇧Tab)",
         "tip_asks": "Plan first: the agent plans and waits for your OK (⇧Tab)"
@@ -816,8 +813,6 @@
         "approve_label": "Approve: {value}",
         "approve_before": "before it runs",
         "approve_not_needed": "not needed",
-        "tip": "Mission ({keys})",
-        "off": "Turn Mission off",
         "size": "Size",
         "size_label": "Size: {value}",
         "size_small": "Small",
@@ -830,7 +825,29 @@
       },
       "question_above": "1 question waiting above",
       "request_changes": "Request changes",
-      "changes_need_words": "Type what to change, then press Request changes."
+      "changes_need_words": "Type what to change, then press Request changes.",
+      "mode": {
+        "heading": "Mode",
+        "one": "One",
+        "one_hint": "One agent, as now",
+        "plan": "Plan",
+        "plan_hint": "Plans first, changes nothing until you OK it",
+        "compare": "Compare",
+        "compare_hint": "Several agents answer; you keep one",
+        "mission": "Mission",
+        "mission_hint": "A lead plans and runs steps on threads",
+        "off": "Back to One"
+      },
+      "compare": {
+        "agents": "Agents",
+        "agents_label": "Agents: {names}",
+        "search": "Search models…",
+        "with": "Compare with",
+        "picked": "{n} picked",
+        "worktrees": "Each in its own worktree",
+        "folder": "Same folder, no git",
+        "count": "{n, plural, one {# agent} other {# agents}}"
+      }
     },
     "markdown": {
       "fit_content": "Fit content",
@@ -1966,6 +1983,30 @@
       "show_all": "Show all",
       "show_less": "Show less",
       "more_items": "Show {n} more ({rest} left)"
+    },
+    "compare_card": {
+      "title": "Compare",
+      "each": "· {n, plural, one {# agent} other {# agents}}, each in its own chat",
+      "working_n": "{n} working",
+      "keep_one": "Done · keep one",
+      "working": "Working",
+      "done": "Done",
+      "done_in": "Done · {took}",
+      "failed": "Failed",
+      "failed_why": "Failed: {why}",
+      "no_answer": "No answer.",
+      "files": "{n, plural, one {+# file} other {+# files}}",
+      "open": "Open",
+      "keep": "Keep",
+      "retry": "Retry",
+      "undo": "Undo",
+      "kept": "Kept {name}'s answer",
+      "merged": "merged {files}",
+      "not_kept": "{n} not kept",
+      "from": "From {name} · {model}",
+      "from_agent": "From {name}",
+      "stopped": "Stopped",
+      "none_done": "No answer to keep"
     }
   },
   "settings": {
@@ -5793,6 +5834,17 @@
       "here": "this chat",
       "idle": "idle",
       "exit": "exit {code}"
+    },
+    "compare": {
+      "kept": "Kept {name}'s answer. The other chats stay in the sidebar group.",
+      "dirty": "This folder has uncommitted changes, so nothing was merged or kept.",
+      "keep_without_merging": "Keep without merging",
+      "conflict": "Couldn't merge: conflicts in {files}",
+      "not_merged": "Couldn't merge: {why}",
+      "merge_stays": "Undone. The merge stays: the folder changed after it.",
+      "not_started": "Compare didn't start: {why}",
+      "no_files": "Compare sends words only: take the attached files off first.",
+      "some_not_started": "{n, plural, one {# agent} other {# agents}} didn't start: {why}"
     }
   },
   "sidecar": {

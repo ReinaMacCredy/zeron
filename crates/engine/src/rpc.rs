@@ -83,6 +83,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use zeron_doc::{MessagePart, SessionCommandPayload};
+use zeron_proto::compare::methods as compare;
 use zeron_proto::{
     AgentEvent, AgentProfileDraft, ChatConfig, CreateWorktreeOutcome, EngineInfo, HarnessId,
     HarnessUpdatePolicy, ProjectActionDraft, Space, ToolCall, WorkspaceScope,
@@ -4383,6 +4384,10 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_REVIEW_SETTINGS
             | methods::GET_SIDEBAR_SETTINGS
             | methods::START_REVIEW
+            | compare::START_COMPARE
+            | compare::KEEP_COMPARE
+            | compare::UNDO_KEEP
+            | compare::RETRY_COMPARE
             | methods::GET_TOOL_SETTINGS
             | methods::SET_TOOL_SETTINGS
             | methods::GET_COMMIT_CREDIT
@@ -5586,6 +5591,41 @@ impl EngineRpc {
             methods::START_REVIEW => {
                 let p: StartReviewParams = parse_params(params)?;
                 RpcReply::value(&Box::pin(self.start_review(p)).await?)
+            }
+            compare::START_COMPARE => {
+                let p: zeron_proto::compare::StartCompareParams = parse_params(params)?;
+                let started = Box::pin(
+                    self.doc_host
+                        .start_compare(p, self.registry.delegation_settings()),
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&started)
+            }
+            compare::KEEP_COMPARE => {
+                let p: zeron_proto::compare::KeepCompareParams = parse_params(params)?;
+                let kept = self
+                    .doc_host
+                    .keep_compare(p)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&kept)
+            }
+            compare::UNDO_KEEP => {
+                let p: zeron_proto::compare::CompareChildParams = parse_params(params)?;
+                let undone = self
+                    .doc_host
+                    .undo_compare_keep(&p.chat_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&undone)
+            }
+            compare::RETRY_COMPARE => {
+                let p: zeron_proto::compare::CompareChildParams = parse_params(params)?;
+                Box::pin(self.doc_host.retry_compare(&p.chat_id))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "chatId": p.chat_id }))
             }
             methods::SET_DELEGATION_SETTINGS => {
                 let p: crate::registry::DelegationSettings = parse_params(params)?;

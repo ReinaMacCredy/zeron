@@ -54,6 +54,8 @@ pub struct DelegateTaskParams {
     pub cwd: Option<String>,
     #[serde(default)]
     pub worktree: bool,
+    #[serde(skip)]
+    pub compare: Option<zeron_proto::compare::CompareRef>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1092,6 +1094,7 @@ impl DocHost {
             findings_announced: Default::default(),
             progress: None,
             pane_facts: None,
+            compare: params.compare.clone(),
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -1099,7 +1102,9 @@ impl DocHost {
             (Some(space_id), None) => (Some(space_id), None),
             (None, None) => (owner.space_id.as_deref(), owner.cwd.clone()),
         };
-        let review = key.is_some_and(|key| key.starts_with(crate::review::REQUEST_PREFIX));
+        // Started from the UI: no task holds the owner, whose agent did not ask for it.
+        let review = key.is_some_and(|key| key.starts_with(crate::review::REQUEST_PREFIX))
+            || params.compare.is_some();
         if review {
             workspace.create_delegated_chat(
                 &chat_id,
@@ -1441,28 +1446,8 @@ impl DocHost {
         let workspace = self.workspace_or_fail()?;
         workspace.rename_chat(chat_id, title)?;
         if params.worktree {
-            let needs = || {
-                failure(
-                    "invalid_request",
-                    "worktree: true needs a folder in a git repository with a commit",
-                )
-            };
-            let repos = self.inner.repos.get().ok_or_else(needs)?;
-            let folder = workspace
-                .chat(chat_id)?
-                .and_then(|chat| chat.cwd)
-                .ok_or_else(needs)?;
-            let base = repos
-                .head_sha(Path::new(&folder))
-                .await
-                .ok()
-                .flatten()
-                .ok_or_else(needs)?;
-            let repo = crate::workspace_host::linked_worktree_root(Path::new(&folder))
-                .unwrap_or(folder);
-            let worktree = repos.create_worktree(Path::new(&repo), &base).await?;
-            workspace.set_chat_cwd(chat_id, &worktree.path)?;
-            workspace.set_chat_branch(chat_id, &worktree.branch)?;
+            let base = params.compare.as_ref().and_then(|compare| compare.base.clone());
+            self.give_worktree(chat_id, base).await?;
         }
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
@@ -1492,6 +1477,42 @@ impl DocHost {
                 "its first turn failed to dispatch".into(),
             ));
         }
+        Ok(())
+    }
+
+    /// Moves a chat from its folder into a new worktree of that folder's
+    /// repository, at `base` or else the folder's HEAD.
+    pub(super) async fn give_worktree(
+        &self,
+        chat_id: &str,
+        base: Option<String>,
+    ) -> Result<(), EngineError> {
+        let workspace = self.workspace_or_fail()?;
+        let needs = || {
+            failure(
+                "invalid_request",
+                "worktree: true needs a folder in a git repository with a commit",
+            )
+        };
+        let repos = self.inner.repos.get().ok_or_else(needs)?;
+        let folder = workspace
+            .chat(chat_id)?
+            .and_then(|chat| chat.cwd)
+            .ok_or_else(needs)?;
+        let base = match base {
+            Some(base) => base,
+            None => repos
+                .head_sha(Path::new(&folder))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(needs)?,
+        };
+        let repo =
+            crate::workspace_host::linked_worktree_root(Path::new(&folder)).unwrap_or(folder);
+        let worktree = repos.create_worktree(Path::new(&repo), &base).await?;
+        workspace.set_chat_cwd(chat_id, &worktree.path)?;
+        workspace.set_chat_branch(chat_id, &worktree.branch)?;
         Ok(())
     }
 
@@ -1606,7 +1627,7 @@ impl DocHost {
         }
     }
 
-    fn result_of(&self, child: &Chat, delegation: &Delegation) -> String {
+    pub(super) fn result_of(&self, child: &Chat, delegation: &Delegation) -> String {
         result_from(self.child_entries(&child.id).as_deref(), delegation)
     }
 
@@ -3129,6 +3150,9 @@ impl DocHost {
         if settled && let Some(grants) = self.pane_grants() {
             grants.begin_task(&child.id);
         }
+        if settled {
+            self.count_compare_files(&child.id).await;
+        }
         if let Some(schedule) = sessions.resume_schedule() {
             schedule.clear(&child.id);
         }
@@ -3254,6 +3278,7 @@ mod tests {
             findings_handed: Default::default(),
             findings_announced: Default::default(),
             pane_facts: None,
+            compare: None,
             progress: None,
             route: None,
         }
