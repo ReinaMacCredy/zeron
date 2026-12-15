@@ -7699,7 +7699,7 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
     let visual = |p: &Json| device.is_some() && (p["kind"].as_str() == Some("visual") || p["htmlRender"].is_object());
     let cut = |p: &Json| p["kind"].as_str() == Some("tool") && p["outputTruncated"].as_bool() == Some(true);
     let counted = |p: &Json| crate::tool_details::diff_counted_only(p);
-    if !parts.iter().any(|p| visual(p) || cut(p) || counted(p)) {
+    if !parts.iter().any(|p| visual(p) || cut(p) || counted(p) || fetches_mcp_result(p)) {
         return None;
     }
     let mut entry = entry.clone();
@@ -7709,11 +7709,19 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
         {
             part["device"] = Json::String(device.to_owned());
         }
-        if cut(part) || counted(part) {
+        if cut(part) || counted(part) || fetches_mcp_result(part) {
             part["chat"] = Json::String(doc.to_owned());
         }
     }
     Some(entry)
+}
+
+/// A finished MCP call, whose result its host's journal keeps.
+pub(crate) fn fetches_mcp_result(part: &Json) -> bool {
+    part["kind"].as_str() == Some("tool")
+        && part["call"]["kind"].as_str() == Some("mcp")
+        && part["resolved"].as_bool() == Some(true)
+        && part["privacySuppressed"].as_bool() != Some(true)
 }
 
 pub(crate) fn host_of(doc: &str) -> Option<String> {

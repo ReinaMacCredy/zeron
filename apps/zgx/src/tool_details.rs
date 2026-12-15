@@ -65,6 +65,9 @@ fn whole_output_value(text: &str, last: &Json) -> Value {
     if let Some(code) = last["exitCode"].as_i64() {
         fields.push(("exit_code", Value::Num(code as f64)));
     }
+    if let Some(input) = last.get("input").filter(|i| !i.is_null()) {
+        fields.push(("input", crate::plugins::json_value(input)));
+    }
     Value::record(fields)
 }
 
@@ -288,6 +291,16 @@ pub fn tool_fields(part: &Json) -> Vec<(&'static str, Value)> {
     }
     if let Some(key) = text("executionKey") {
         fields.push(("execution_key", Value::from(key)));
+    }
+    // An MCP result stays on its host (never the doc): the row asks for it as it opens.
+    if let Some(doc) = text("chat").filter(|_| crate::chat::fetches_mcp_result(part)) {
+        let call = &part["call"];
+        fields.push(("mcp_result", Value::Bool(true)));
+        fields.push(("mcp_server", Value::from(call["server"].as_str().unwrap_or_default())));
+        fields.push(("mcp_tool", Value::from(call["tool"].as_str().unwrap_or_default())));
+        if part["outputTruncated"].as_bool() != Some(true) {
+            fields.push(("chat", Value::from(doc)));
+        }
     }
     if let Some(r) = text("diffRef") {
         fields.push(("diff_ref", Value::from(r)));

@@ -5,6 +5,7 @@ local Syntax = require("@self/syntax")
 local Git = require("@self/git")
 local control = require("@self/control")
 local EditMarks = require("@self/edit_marks")
+local McpView = require("@self/mcp_view").McpView
 
 local M = {}
 
@@ -20,6 +21,10 @@ export type Tool = {
 	call_raw: string?,
 	copy_command: string?,
 	prose: boolean?,
+	-- An MCP call whose result its host keeps: fetched as the row opens.
+	mcp_result: boolean?,
+	mcp_server: string?,
+	mcp_tool: string?,
 	output: string?,
 	exit_code: number?,
 	output_truncated: boolean?,
@@ -176,7 +181,7 @@ local function whole_key_parts(chat: string, id: string, execution_key: string?)
 end
 
 local function whole_key(t: Tool): string?
-	if t.output_truncated and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
+	if (t.output_truncated or t.mcp_result) and type(t.chat) == "string" and t.chat ~= "" and type(t.id) == "string" and t.id ~= "" then
 		return whole_key_parts(t.chat, t.id, t.execution_key)
 	end
 	return nil
@@ -1463,6 +1468,11 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 		local t = now()
 		local wk = whole_key(t)
 		local whole_blob = if wk then WHOLE_OUTPUTS:get()[wk] else nil
+		if t.mcp_result then
+			local v = if whole_blob and whole_blob.state == "ready" then whole_blob.value else nil
+			local has = type(v) == "table" and ((type(v.text) == "string" and v.text ~= "") or type(v.input) == "table")
+			return if has then { key = "mcp", value = v } else { key = "none" }
+		end
 		if whole_blob and whole_blob.state == "ready" then
 			return { key = "output" }
 		end
@@ -1545,6 +1555,10 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 		return output_affordance()
 	end
 	local function has_call_block(): boolean
+		-- (An MCP result shows its call's input itself.)
+		if now().mcp_result and output_shown:get().key == "mcp" then
+			return false
+		end
 		return call_needs_block(now(), embedded)
 	end
 	local function has_diff_section(): boolean
@@ -1654,6 +1668,29 @@ M.ToolDetail = ui.component(function(props: { tool: () -> Tool, embedded: boolea
 						}
 					end
 				)
+			elseif key == "mcp" then
+				local function value(): any
+					local s = output_shown:get()
+					return if s.key == "mcp" then s.value else {}
+				end
+				return McpView {
+					server = function(): string
+						return now().mcp_server or ""
+					end,
+					tool = function(): string
+						return now().mcp_tool or ""
+					end,
+					text = function(): string
+						local v = value()
+						return if type(v.text) == "string" then v.text else ""
+					end,
+					input = function(): any
+						return value().input
+					end,
+					trimmed = function(): boolean
+						return value().trimmed == true
+					end,
+				}
 			elseif key == "output" then
 				return output_view(function(): Source
 					local t = now()
@@ -1710,6 +1747,7 @@ function M.has(t: Tool): boolean
 		or has_output(t)
 		or type(t.diff) == "table"
 		or t.output_ref ~= nil
+		or t.mcp_result == true
 		or t.diff_ref ~= nil
 		or (type(t.stats) == "table" and #t.stats > 0)
 end

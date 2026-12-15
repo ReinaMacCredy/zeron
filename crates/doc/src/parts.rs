@@ -2619,20 +2619,40 @@ mod tests {
                 diff: None,
                 exit_code: Some(0),
             },
+            AgentEvent::ToolCall {
+                id: "m".into(),
+                call: ToolCall::Mcp {
+                    server: "demo".into(),
+                    tool: "shop_status".into(),
+                    input: Some(serde_json::json!({ "store": "north" })),
+                },
+            },
+            AgentEvent::ToolResult {
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+                id: "m".into(),
+                is_error: false,
+                output: Some(r#"{"marker":"QA-SENTINEL-7731"}"#.into()),
+                diff: None,
+                exit_code: None,
+            },
         ] {
             fold_event_into_parts(&mut parts, &event);
         }
-        assert!(matches!(
-            &parts[0],
-            MessagePart::Tool {
-                output: None,
-                output_bytes: None,
-                exit_code: None,
-                output_truncated: false,
-                resolved: true,
-                ..
-            }
-        ));
+        for part in &parts {
+            assert!(matches!(
+                part,
+                MessagePart::Tool {
+                    output: None,
+                    output_bytes: None,
+                    exit_code: None,
+                    output_truncated: false,
+                    resolved: true,
+                    ..
+                }
+            ));
+        }
+        assert!(!serde_json::to_string(&parts).unwrap().contains("QA-SENTINEL"), "an MCP result stays out of the doc");
     }
 
     #[test]

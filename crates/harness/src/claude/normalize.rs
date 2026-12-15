@@ -390,15 +390,27 @@ fn empty_tool_result(id: impl Into<String>, is_error: bool) -> AgentEvent {
     }
 }
 
-fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<String, bool>) {
+/// A call whose result keeps its output on its event.
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    Command { background: bool },
+    Mcp,
+}
+
+fn note_kept_calls(f: &MessageFrame, kept: &mut std::collections::HashMap<String, Kept>) {
     for b in f.message.blocks() {
-        if b.kind == "tool_use" && b.name == "Bash" {
+        if b.kind != "tool_use" {
+            continue;
+        }
+        if b.name == "Bash" {
             let background = b
                 .input
                 .get("run_in_background")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            commands.insert(b.id, background);
+            kept.insert(b.id, Kept::Command { background });
+        } else if b.name.starts_with("mcp__") {
+            kept.insert(b.id, Kept::Mcp);
         }
     }
 }
@@ -407,17 +419,19 @@ fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<Stri
 /// end of it, [`zeron_proto::command_output_cap`]) and exit code: Claude Code
 /// leads a failed command's text with `Exit code N`; one that succeeded says
 /// nothing, so it exited 0 — unless it went to the background, which says
-/// only that it started. Every other tool's output stays off the event,
-/// except `script`, a Zeron computer call's first line.
+/// only that it started. An MCP call's keeps its text's head
+/// ([`zeron_proto::mcp_output_cap`]) for the host's journal; the doc drops it.
+/// Every other tool's output stays off the event, except `script`, a Zeron
+/// computer call's first line.
 fn tool_result(
     b: &ContentBlock,
-    commands: &mut std::collections::HashMap<String, bool>,
+    kept: &mut std::collections::HashMap<String, Kept>,
     script: Option<String>,
     diff: Option<zeron_proto::ToolDiff>,
 ) -> AgentEvent {
     let is_error = b.is_error.unwrap_or(false);
-    let (output, exit_code) = match commands.remove(&b.tool_use_id) {
-        Some(background) => {
+    let (output, exit_code) = match kept.remove(&b.tool_use_id) {
+        Some(Kept::Command { background }) => {
             let text = result_text(&b.content);
             let (code, rest) = match text
                 .strip_prefix("Exit code ")
@@ -431,6 +445,7 @@ fn tool_result(
             let exit = code.or((!is_error && !background).then_some(0));
             (zeron_proto::command_output_cap(rest), exit)
         }
+        Some(Kept::Mcp) => (zeron_proto::mcp_output_cap(&result_text(&b.content)), None),
         None => (None, None),
     };
     AgentEvent::ToolResult {
@@ -801,7 +816,7 @@ pub(crate) struct Normalizer {
     /// can be labeled with the file the tool named. Removed when the result
     /// arrives.
     tool_paths: std::collections::HashMap<String, String>,
-    command_calls: std::collections::HashMap<String, bool>,
+    kept_calls: std::collections::HashMap<String, Kept>,
     typed_fork: Option<TypedFork>,
     fork_transcripts: bool,
     assistant_message_id: String,
@@ -846,7 +861,7 @@ impl Normalizer {
             pending_advisor: std::collections::HashMap::new(),
             pending_skill: std::collections::HashMap::new(),
             tool_paths: std::collections::HashMap::new(),
-            command_calls: std::collections::HashMap::new(),
+            kept_calls: std::collections::HashMap::new(),
             typed_fork: None,
             fork_transcripts: true,
             assistant_message_id: new_message_id(),
@@ -881,7 +896,7 @@ impl Normalizer {
         }
         let mut events: Vec<AgentEvent> = results
             .iter()
-            .map(|block| tool_result(block, &mut self.command_calls, None, None))
+            .map(|block| tool_result(block, &mut self.kept_calls, None, None))
             .collect();
         self.attach_result_images(frame, &results, &mut events);
         events
@@ -1249,7 +1264,7 @@ impl Normalizer {
             return Vec::new();
         };
         let events = if assistant {
-            note_commands(&f, &mut self.command_calls);
+            note_kept_calls(&f, &mut self.kept_calls);
             subagent_message(&mut self.tool_paths, &chip, &f)
         } else {
             self.tool_result_events(&f, false)
@@ -1618,7 +1633,7 @@ impl Normalizer {
             }
 
             Frame::Assistant(f) => {
-                note_commands(&f, &mut self.command_calls);
+                note_kept_calls(&f, &mut self.kept_calls);
                 if let Some(parent) = f.parent_tool_use_id.as_deref().map(|p| self.spawn_of(p)) {
                     let parent = &parent;
                     if self.fork_repeat(parent, f.uuid.as_deref()) {
@@ -1836,7 +1851,7 @@ impl Normalizer {
                     .iter()
                     .zip(scripts)
                     .map(|(b, script)| {
-                        tool_result(b, &mut self.command_calls, script, diff.clone())
+                        tool_result(b, &mut self.kept_calls, script, diff.clone())
                     })
                     .collect();
                 self.attach_result_images(&f, &results, &mut tool_results);

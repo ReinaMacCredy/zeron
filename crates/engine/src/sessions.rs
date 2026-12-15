@@ -2602,7 +2602,9 @@ impl SessionsEngine {
         let execution_key = match selected {
             None => return Err(crate::tool_output::ToolOutputError::NotAvailable),
             Some((_, _, true, _)) => return Err(crate::tool_output::ToolOutputError::NotACommand),
-            Some((call, _, false, _)) if !matches!(call, zeron_proto::ToolCall::Exec { .. }) => {
+            Some((call, _, false, _))
+                if !matches!(call, zeron_proto::ToolCall::Exec { .. } | zeron_proto::ToolCall::Mcp { .. }) =>
+            {
                 return Err(crate::tool_output::ToolOutputError::NotACommand);
             }
             Some((_, false, false, _)) => {
