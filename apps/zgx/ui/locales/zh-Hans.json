@@ -1340,6 +1340,12 @@
       "back_tip": "返回  ⌫",
       "search": "搜索",
       "placeholder": "搜索会话、命令和设置…",
+      "placeholder_in": {
+        "sessions": "搜索会话…",
+        "commands": "搜索命令…",
+        "files": "搜索文件…",
+        "settings": "搜索设置…"
+      },
       "next_scope": "下一个范围",
       "show_all_n": "显示全部 {n} 个{what}",
       "archived": "已归档",

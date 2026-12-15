@@ -1339,6 +1339,12 @@
       "back_tip": "Back  ⌫",
       "search": "Search",
       "placeholder": "Search sessions, commands and settings…",
+      "placeholder_in": {
+        "sessions": "Search sessions…",
+        "commands": "Search commands…",
+        "files": "Search files…",
+        "settings": "Search settings…"
+      },
       "next_scope": "Next scope",
       "show_all_n": "Show all {n} {what}",
       "archived": "Archived",
