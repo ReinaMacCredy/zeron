@@ -396,7 +396,13 @@ impl DocHost {
                     "the Compare's request is gone from its chat",
                 )
             })?;
-        if compare.base.is_some() && self.checkout_of(&child) == self.checkout_of(&owner) {
+        // (Never made, or gone since: the retry gets a worktree of its own again.)
+        let gone = child
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| !Path::new(cwd).is_dir());
+        if compare.base.is_some() && (gone || self.checkout_of(&child) == self.checkout_of(&owner))
+        {
             self.give_worktree(chat_id, compare.base.clone()).await?;
         }
         let anchor = self.queue_message(chat_id, &text, Vec::new())?;

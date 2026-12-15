@@ -105,7 +105,15 @@ async fn merge(
             return Ok(KeepOutcome::Failed { message: error });
         }
         let files = lines(&git(source, &["diff", "--name-only", "--diff-filter=U"]).await?);
-        git(source, &["merge", "--abort"]).await?;
+        if let Err(abort) = git(source, &["merge", "--abort"]).await {
+            return Ok(KeepOutcome::Failed {
+                message: format!(
+                    "the merge stopped on conflicts in {} and could not be undone ({abort}); run git merge --abort in {}",
+                    files.join(", "),
+                    source.display()
+                ),
+            });
+        }
         return Ok(KeepOutcome::Conflict { files });
     }
     let commit = git(source, &["rev-parse", "HEAD"]).await?;

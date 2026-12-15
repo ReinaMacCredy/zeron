@@ -133,6 +133,11 @@ M.Card = ui.component(function(props: { id: string, ctx: Context }): Node
 					note:set(ui.t("chat.compare.conflict", { files = table.concat(r.files or {}, ", ") }):get())
 				else
 					note:set(ui.t("chat.compare.not_merged", { why = r.message or "" }):get())
+					ds.toast.show {
+						title = ui.t("chat.compare.not_merged", { why = r.message or "" }):get(),
+						tone = "warning",
+						action = { label = ui.t("chat.compare.keep_without_merging"):get(), run = "compare.keep_without_merging", value = chat },
+					}
 				end
 			end, function(err: any)
 				note:set(words(err))
