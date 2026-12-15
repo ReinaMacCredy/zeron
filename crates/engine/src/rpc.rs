@@ -5561,27 +5561,9 @@ impl EngineRpc {
                     .borrow()
                     .entries
                     .clone();
-                let mut outputs = std::collections::HashMap::new();
-                for (tool_id, key) in crate::advisor::commands_cut_short(&entries) {
-                    let mut text = String::new();
-                    let mut offset = 0;
-                    while let Ok(chunk) = self
-                        .sessions
-                        .read_tool_output(&p.chat_id, &tool_id, key.as_deref(), offset)
-                        .await
-                    {
-                        text.push_str(&chunk.text);
-                        if chunk.done || chunk.next_offset == offset || text.len() > crate::advisor::COMMAND_OUTPUT_CAP * 16 {
-                            break;
-                        }
-                        offset = chunk.next_offset;
-                    }
-                    if !text.is_empty() {
-                        outputs.insert(tool_id, crate::advisor::clip_middle(&text, crate::advisor::COMMAND_OUTPUT_CAP));
-                    }
-                }
-                let transcript = crate::advisor::transcript(&entries, &outputs);
-                let advice = crate::advisor::consult(&self.registry, harness, &transcript, p.question.as_deref())
+                let transcript = crate::advisor::transcript(&entries, &self.sessions.journaled_tools(&p.chat_id));
+                let cwd = self.workspace.chat(&p.chat_id).ok().flatten().and_then(|chat| chat.cwd);
+                let advice = crate::advisor::consult(&self.registry, harness, cwd.as_deref(), &transcript, p.question.as_deref())
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&advice)

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use zeron_doc::{MessagePart, MessageRole, SessionMessageEntry};
-use zeron_proto::{HarnessId, Model, ReasoningLevel, ToolCall};
+use zeron_proto::{HarnessId, Model, ReasoningLevel, ToolCall, ToolDiff};
 
 use crate::EngineError;
 use crate::registry::HarnessRegistry;
@@ -19,7 +19,10 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// About 120k-160k tokens: room for the answer in a 200k window, the smallest the advisors have.
 const TRANSCRIPT_BUDGET: usize = 480_000;
 /// Codex keeps about this much of a command's output in its own context.
-pub(crate) const COMMAND_OUTPUT_CAP: usize = 16_000;
+const TOOL_OUTPUT_CAP: usize = 16_000;
+
+/// Each tool call's own input, output and diff as the run journal keeps them, by part id.
+pub(crate) type JournaledTools = HashMap<String, (ToolCall, Option<String>, Option<ToolDiff>)>;
 
 /// What Claude Code tells its agent about its own advisor, word for word but
 /// for the parameter line.
@@ -49,42 +52,26 @@ pub(crate) struct Advice {
     pub model: Option<String>,
 }
 
-/// The command parts whose whole output sits in the journal rather than the doc.
-pub(crate) fn commands_cut_short(
-    entries: &[Arc<SessionMessageEntry>],
-) -> Vec<(String, Option<String>)> {
-    entries
-        .iter()
-        .flat_map(|entry| &entry.parts)
-        .filter_map(|part| match part {
-            MessagePart::Tool {
-                id,
-                call: ToolCall::Exec { .. },
-                output_truncated,
-                output_ref,
-                execution_key,
-                ..
-            } if *output_truncated || output_ref.is_some() => {
-                Some((id.clone(), execution_key.clone()))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-pub(crate) fn transcript(
-    entries: &[Arc<SessionMessageEntry>],
-    outputs: &HashMap<String, String>,
-) -> String {
+pub(crate) fn transcript(entries: &[Arc<SessionMessageEntry>], journal: &JournaledTools) -> String {
     let blocks: Vec<String> = entries
         .iter()
-        .map(|entry| clip_middle(&render(entry, outputs), TRANSCRIPT_BUDGET / 4))
+        .map(|entry| clip_middle(&render(entry, journal), TRANSCRIPT_BUDGET / 4))
         .filter(|block| !block.is_empty())
         .collect();
     fit(blocks, TRANSCRIPT_BUDGET)
 }
 
-fn render(entry: &SessionMessageEntry, outputs: &HashMap<String, String>) -> String {
+/// Secrets out, the way a command's kept output is redacted.
+fn redacted(call: &ToolCall, text: &str) -> Option<String> {
+    match call {
+        ToolCall::Exec { command } => zeron_doc::redact_exec_output(command, text),
+        _ => {
+            Some(zeron_proto::redact::redact_command_output(text)).filter(|t| !t.trim().is_empty())
+        }
+    }
+}
+
+fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> String {
     let mut out = String::new();
     for part in &entry.parts {
         let line = match part {
@@ -118,24 +105,49 @@ fn render(entry: &SessionMessageEntry, outputs: &HashMap<String, String>) -> Str
                 subagent_tail,
                 ..
             } => {
+                let (call, output, diff) = match journal.get(id) {
+                    Some((call, kept, diff)) => {
+                        (call, kept.as_ref().or(output.as_ref()), diff.as_ref())
+                    }
+                    None => (call, output.as_ref(), None),
+                };
                 let mut tool = format!(
                     "[tool call] {}",
-                    serde_json::to_string(call).unwrap_or_default()
+                    zeron_proto::redact::redact_command_output(
+                        &serde_json::to_string(call).unwrap_or_default()
+                    )
                 );
                 let status = match (exit_code, is_error) {
                     (Some(code), _) => format!(", exit {code}"),
                     (None, true) => ", failed".into(),
                     (None, false) => String::new(),
                 };
-                match outputs.get(id).or(output.as_ref()).map(|o| o.trim()) {
-                    Some(text) if !text.is_empty() => {
+                match output.and_then(|o| redacted(call, o.trim())) {
+                    Some(text) => {
+                        let text = clip_middle(&text, TOOL_OUTPUT_CAP);
                         tool.push_str(&format!("\n[tool output{status}] {text}"));
                     }
                     _ if !resolved => tool.push_str("\n[still running]"),
+                    _ if diff.is_some() => {}
                     _ => tool.push_str(&match output_bytes {
                         Some(bytes) => format!("\n[tool output{status}: not kept, {bytes} bytes]"),
                         None => format!("\n[tool output{status}: not kept]"),
                     }),
+                }
+                if let Some(diff) = diff {
+                    let unified = similar::TextDiff::from_lines(
+                        diff.old_text.as_deref().unwrap_or_default(),
+                        diff.new_text.as_str(),
+                    )
+                    .unified_diff()
+                    .context_radius(3)
+                    .to_string();
+                    let unified = zeron_proto::redact::redact_command_output(&unified);
+                    tool.push_str(&format!(
+                        "\n[diff of {}] {}",
+                        diff.path,
+                        clip_middle(&unified, TOOL_OUTPUT_CAP)
+                    ));
                 }
                 if let Some(tail) = subagent_tail.as_deref().filter(|t| !t.trim().is_empty()) {
                     tool.push_str(&format!("\n[subagent's latest words] {}", tail.trim()));
@@ -202,7 +214,7 @@ pub(crate) fn clip_middle(text: &str, max: usize) -> String {
     )
 }
 
-fn prompt(transcript: &str, question: Option<&str>) -> String {
+fn prompt(transcript: &str, question: Option<&str>, cwd: Option<&str>) -> String {
     let asked = match question.map(str::trim).filter(|q| !q.is_empty()) {
         Some(question) => format!(
             "The agent's question (JSON string):\n{}",
@@ -210,8 +222,15 @@ fn prompt(transcript: &str, question: Option<&str>) -> String {
         ),
         None => "The agent asked no question: review the run.".into(),
     };
+    let folder = match cwd {
+        Some(cwd) => format!(
+            "The agent works in this folder (JSON string): {}",
+            serde_json::to_string(cwd).unwrap_or_default()
+        ),
+        None => "The agent's folder is not known.".into(),
+    };
     format!(
-        "{asked}\n\nThe chat's transcript, oldest first (JSON string):\n{}",
+        "{asked}\n\n{folder}\n\nThe chat's transcript, oldest first (JSON string):\n{}",
         serde_json::to_string(transcript).unwrap_or_default()
     )
 }
@@ -245,6 +264,7 @@ fn reasoning(models: &[Model], model: Option<&str>) -> Option<ReasoningLevel> {
 pub(crate) async fn consult(
     registry: &HarnessRegistry,
     caller: HarnessId,
+    cwd: Option<&str>,
     transcript: &str,
     question: Option<&str>,
 ) -> Result<Advice, EngineError> {
@@ -255,7 +275,7 @@ pub(crate) async fn consult(
         .or_else(|| {
             [HarnessId::ClaudeCode, caller]
                 .into_iter()
-                .find(|id| zeron_harness::supports_titles(*id) && enabled.contains(id))
+                .find(|id| zeron_harness::one_shot_by_default(*id) && enabled.contains(id))
         })
         .ok_or_else(|| {
             EngineError::Other(
@@ -286,7 +306,7 @@ pub(crate) async fn consult(
         OneShot {
             harness: harness_id,
             model: model.clone(),
-            prompt: prompt(transcript, question),
+            prompt: prompt(transcript, question, cwd),
             instructions: zeron_harness::ADVISOR_INSTRUCTIONS,
             reasoning: reasoning(&models, model.as_deref()),
             attempt_timeout: ATTEMPT_TIMEOUT,
