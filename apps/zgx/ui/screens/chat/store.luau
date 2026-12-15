@@ -7,6 +7,8 @@
 --   store.session:get()   the open session (Session below), nil for none
 --   store.messages:get()  its transcript, ds.Transcript's messages, oldest
 --                         first, each keyed by `id`
+--   store.activity:get()  what Activity reads of its latest rows
+--                         (src/chat/activity.rs), oldest first
 --   store.draft:get()     the reply being written ({ id, text }): it grows
 --                         here, a small state, not in the whole list
 --   store.catalog:get()   { state, harnesses, models } (ds.ModelPicker's)
@@ -110,6 +112,7 @@ export type Request = {
 
 M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
+M.activity = ui.shared("chat.activity", {} :: { any })
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.stats = ui.shared("chat.stats", nil :: any)
 M.token_rate = ui.shared("chat.token_rate", nil :: number?)

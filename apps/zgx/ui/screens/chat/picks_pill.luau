@@ -402,7 +402,12 @@ end
 
 function M.Pill(props: { open: any, chat: () -> string?, on_press: () -> (), on_click: () -> () }): Node
 	local waiting = ui.computed(function(): any
-		local e, left = Pages.waiting(props.chat(), store.messages:get())
+		local chat = props.chat()
+		-- (No page of its shown, it reads none of the transcript: read whole, a long one opens every folded row.)
+		if not chat or #(Pages.shown:get()[chat] or {}) == 0 then
+			return nil
+		end
+		local e, left = Pages.waiting(chat, store.messages:get())
 		return if e then { title = e.title, left = left } else nil
 	end)
 	ui.effect(function()
