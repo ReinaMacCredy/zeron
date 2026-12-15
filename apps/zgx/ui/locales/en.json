@@ -3852,7 +3852,18 @@
         "devices": "Same switch as agent access in Settings > Device hub"
       },
       "show_tools": "Show {group}'s tools",
-      "group_off": "The whole group is off. Your choices below are kept for when you turn it back on."
+      "group_off": "The whole group is off. Your choices below are kept for when you turn it back on.",
+      "advisor": {
+        "title": "Advisor",
+        "description": "A stronger model an agent can consult mid-task. It reads the chat's whole transcript and answers in one reply. Claude Code chats use Claude's own advisor instead.",
+        "terms": "advisor reviewer second opinion consult codex cursor stronger model",
+        "label": "Advisor for other agents",
+        "switch_description": "Off by default. When on, the chat's transcript is sent to the advisor's model, which may be another provider's.",
+        "model": "Advisor model",
+        "automatic": "Automatic",
+        "automatic_description": "Claude's strongest model when Claude Code is on this computer, else the chat's own agent's.",
+        "model_description": "Every chat that consults the advisor asks this model."
+      }
     },
     "features": {
       "usage": {

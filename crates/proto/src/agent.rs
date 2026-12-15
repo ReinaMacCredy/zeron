@@ -1251,9 +1251,11 @@ impl ToolCall {
     /// Claude's advisor consultation — a SERVER tool whose answer comes back
     /// encrypted, so the only client-visible facts are that it ran and for
     /// how long. Decoded as an Unknown named [`ADVISOR_TOOL_NAME`]; the chip
-    /// label, group summary and working trailer key on this.
+    /// label, group summary and working trailer key on this. Zeron's own
+    /// [`ADVISOR_TOOL`], which other harnesses call, counts too.
     pub fn is_advisor(&self) -> bool {
         matches!(self, ToolCall::Unknown { name, .. } if name == ADVISOR_TOOL_NAME)
+            || crate::delegation::is_zeron_advisor(self)
     }
 
     pub fn skill_name(&self) -> Option<&str> {
@@ -1283,6 +1285,26 @@ impl ToolCall {
 
 /// The name the claude driver decodes a `server_tool_use` advisor call into.
 pub const ADVISOR_TOOL_NAME: &str = "Advisor";
+
+/// Zeron's `advisor` tool, for harnesses without a native advisor.
+pub const ADVISOR_TOOL: &str = "advisor";
+
+/// [`ToolCall::is_advisor`] on a call's JSON, parsed only when it names the advisor.
+pub fn is_advisor_call(call: &serde_json::Value) -> bool {
+    let names = |key: &str| {
+        call[key]
+            .as_str()
+            .is_some_and(|s| s == ADVISOR_TOOL_NAME || s.contains(ADVISOR_TOOL))
+    };
+    let likely = match call["kind"].as_str() {
+        Some("unknown") => names("name"),
+        Some("mcp") => names("tool") || call["input"]["tool"] == ADVISOR_TOOL,
+        Some("exec") => names("command"),
+        _ => false,
+    };
+    likely
+        && serde_json::from_value::<ToolCall>(call.clone()).is_ok_and(|call| call.is_advisor())
+}
 
 /// Spawn-input keys that carry a child model, in precedence order. Drivers
 /// disagree on the spelling, so the lookup is by key set, not by harness —

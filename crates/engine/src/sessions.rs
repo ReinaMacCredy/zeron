@@ -1422,6 +1422,7 @@ impl Inner {
         self.registry.tool_settings_state(
             devices,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
         )
     }
 
@@ -1473,6 +1474,7 @@ impl Inner {
                 .filter(|_| !disabled.contains("create_chat")),
             live(ToolGroup::Pages).then_some(zeron_proto::html_render::GUIDANCE),
             live(ToolGroup::Devices).then_some(crate::device_hub::DEVICE_TOOL_INSTRUCTIONS),
+            (!disabled.contains(zeron_proto::ADVISOR_TOOL)).then_some(crate::advisor::GUIDANCE),
         ]
         .into_iter()
         .flatten()
@@ -1544,6 +1546,7 @@ impl Inner {
         let state = self.registry.tool_settings_state(
             false,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
         );
         let off = state.disabled.iter().map(String::as_str).collect();
         zeron_proto::tools::group_live(ToolGroup::Delegation, &off)

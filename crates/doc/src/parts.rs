@@ -821,6 +821,15 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                         }
                         _ => None,
                     };
+                    let advice = output
+                        .as_deref()
+                        .filter(|_| zeron_proto::delegation::is_zeron_advisor(call))
+                        .map(|text| {
+                            cap_utf8_bytes(
+                                &zeron_proto::redact::redact_command_output(text),
+                                ADVICE_MAX_BYTES,
+                            )
+                        });
                     *exit_slot = if matches!(call, ToolCall::Exec { .. }) && !suppress {
                         *exit_code
                     } else {
@@ -834,7 +843,7 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                             *output_lines = tail.truncated.then_some(tail.lines);
                         }
                         None => {
-                            *out_slot = None;
+                            *out_slot = advice;
                             *output_bytes = None;
                             *output_truncated = false;
                             *output_lines = None;
@@ -1019,6 +1028,17 @@ pub fn sidecar_payload(event: &AgentEvent) -> Option<SidecarPayload> {
 fn is_private_zeron_tool(tool: &str) -> bool {
     zeron_proto::delegation::is_withheld_cli_tool_name(tool)
         || zeron_proto::delegation::is_display_tool_name(tool)
+        || tool == zeron_proto::ADVISOR_TOOL
+}
+
+const ADVISOR_QUESTION_MAX_BYTES: usize = 2 * 1024;
+/// The advisor's answer is the one non-command output a chip shows whole (decided 2026-12-15).
+const ADVICE_MAX_BYTES: usize = 8 * 1024;
+
+/// The question an `advisor` call asked, over MCP, the compact bridge or the CLI.
+fn advisor_badge(call: &ToolCall) -> Option<serde_json::Value> {
+    let question = zeron_proto::delegation::advisor_question(call)?;
+    Some(serde_json::json!({ "question": cap_utf8_bytes(&question, ADVISOR_QUESTION_MAX_BYTES) }))
 }
 
 /// Render-only privacy policy — strip heavy/sensitive tool inputs before a call enters the doc.
@@ -1035,7 +1055,7 @@ fn is_private_zeron_tool(tool: &str) -> bool {
 pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
     if let Some((server, tool, _)) = zeron_proto::delegation::unwrap_compact_bridge(call) {
         let input = if server == "zeron" {
-            zeron_proto::delegation::badge(call)
+            zeron_proto::delegation::badge(call).or_else(|| advisor_badge(call))
         } else {
             None
         };
@@ -1054,7 +1074,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
             )) if is_private_zeron_tool(tool.as_str()) => ToolCall::Mcp {
                 server: "zeron".into(),
                 tool: cap_utf8_bytes(&tool, TOOL_CALL_FIELD_MAX_BYTES),
-                input: zeron_proto::delegation::badge(call),
+                input: zeron_proto::delegation::badge(call).or_else(|| advisor_badge(call)),
             },
             Some(zeron_proto::delegation::ZeronCliCommand::Embedded(invs))
                 if invs.iter().any(|inv| {
@@ -1136,6 +1156,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
             input: spawn_badge(call)
                 .or_else(|| computer_badge(call))
                 .or_else(|| zeron_badge(call))
+                .or_else(|| advisor_badge(call))
                 .or_else(|| zeron_proto::delegation::badge(call)),
         },
         ToolCall::Unknown { name, .. } => ToolCall::Unknown {
@@ -1145,6 +1166,7 @@ pub fn sanitize_tool_call(call: &ToolCall) -> ToolCall {
                 .or_else(|| skill_badge(call))
                 .or_else(|| plan_badge(call))
                 .or_else(|| zeron_badge(call))
+                .or_else(|| advisor_badge(call))
                 .or_else(|| zeron_proto::delegation::badge(call)),
         },
     }

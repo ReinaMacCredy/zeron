@@ -282,6 +282,7 @@ pub(crate) async fn generate(
             model: Some(choice.model.clone()),
             prompt: prompt(request.instruction.as_deref(), &staged),
             instructions: zeron_harness::COMMIT_MESSAGE_INSTRUCTIONS,
+            reasoning: Some(zeron_proto::ReasoningLevel::Minimal),
             attempt_timeout: ATTEMPT_TIMEOUT,
             retry_delays_ms: RETRY_DELAYS_MS,
         },
