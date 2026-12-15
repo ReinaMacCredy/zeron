@@ -43,7 +43,7 @@ local function build(clock: K.Clock): Node
 			K.clip(11.5, "$text.primary", "Keep this Mac awake while agents work"),
 			switch_on(),
 		},
-		ui.div { h = 1, bg = "$border" },
+		ui.div { h = 1, bg = "$zeron.divider.line" },
 		ui.row {
 			h = 22,
 			gap = K.raw(7),

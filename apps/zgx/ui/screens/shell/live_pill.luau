@@ -600,7 +600,7 @@ local function footer(): Node
 		items = "center",
 		border = 1,
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		text_size = "$font.size.xs",
 		ui.presence(function(): string
 			local shells = 0

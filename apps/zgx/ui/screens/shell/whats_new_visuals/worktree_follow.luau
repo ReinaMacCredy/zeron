@@ -86,7 +86,7 @@ local function build(clock: K.Clock): Node
 			h = 24,
 			px = K.sp(8),
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			ui.div { relative = true, w_full = true, h_full = true, checkout, moved },
 		},
 	}

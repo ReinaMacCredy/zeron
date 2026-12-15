@@ -2258,6 +2258,25 @@
         "system_on": "On while your computer's Reduce motion is on: moves land at once and fades stay short.",
         "description": "Moves land at once and fades stay short. On whenever your computer's Reduce motion is on."
       },
+      "edges": {
+        "label": "Borders",
+        "description": "Outlines round cards, menus and fields, and the lines between areas.",
+        "terms": "border borders outline outlines edge edges line lines divider separator stroke flat",
+        "full": {
+          "label": "All"
+        },
+        "lines": {
+          "label": "Lines only"
+        },
+        "none": {
+          "label": "None"
+        }
+      },
+      "square_corners": {
+        "label": "Square corners",
+        "description": "Cards, buttons and menus with sharp corners. Status dots, switches and pills stay round.",
+        "terms": "square corners corner radius rounded round sharp flat"
+      },
       "accented": {
         "label": "Accent color throughout",
         "terms": "accent colour color links dots highlights colorful tint",

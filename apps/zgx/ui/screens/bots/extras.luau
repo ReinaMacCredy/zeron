@@ -37,7 +37,7 @@ local function card(props: { [any]: any }): { [any]: any }
 	props.px = ui.raw(12, "the mockup's extra card")
 	props.py = ui.raw(12, "the mockup's extra card")
 	props.gap = "$space.2"
-	props.rounded = ui.raw(12, "the mockup's extra card")
+	props.rounded = "$zeron.corner.12"
 	props.border = 1
 	props.border_color = "$border.subtle"
 	return props

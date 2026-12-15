@@ -47,7 +47,7 @@ local function build(clock: K.Clock): Node
 				return OPEN_W * open()
 			end,
 			opacity = open,
-			ui.div { shrink = 0, w = 1, h = 10, mx = K.raw(3), bg = "$border.strong" },
+			ui.div { shrink = 0, w = 1, h = 10, mx = K.raw(3), bg = "$zeron.divider.strong" },
 			K.text(11, "$text.primary", "Checkout"),
 			K.text(11, "$text.secondary", "asks: Stripe or Paddle?"),
 		}),

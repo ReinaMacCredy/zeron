@@ -1183,7 +1183,7 @@ local function fold_row(data: any, surface: string): Node
 			text_size = "$font.size.sm",
 			color = FAINT,
 		},
-		ui.div { grow = 1, h = 1, bg = "$border.subtle" },
+		ui.div { grow = 1, h = 1, bg = "$zeron.divider.subtle" },
 		ui.show(function(): boolean
 			return data.failed() > 0
 		end, ui.text {
@@ -1481,7 +1481,7 @@ local function rail(data: any, railed: () -> boolean, up: State<string?>, expand
 			autofocus = false,
 			placement = { side = "left", align = "start", offset = 8 },
 			w = POPOVER_W,
-			rounded = ui.raw(12, "as Zeron's card"),
+			rounded = "$zeron.corner.12",
 			opacity = motion.tween(shown, POPOVER_FADE),
 			x = motion.tween(ui.computed(function(): number
 				return 10 * (1 - shown:get())

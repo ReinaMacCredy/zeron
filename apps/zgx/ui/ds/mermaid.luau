@@ -1,4 +1,5 @@
 local control = require("@self/control")
+local look = require("@self/look")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local Lightbox = require("@self/lightbox")
@@ -98,7 +99,7 @@ export type Props = {
 }
 
 local function strip_button(props: { [string]: any }): Node
-	props.rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block, as its Copy")
+	props.rounded = look.corner(function(): any return ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block, as its Copy") end)
 	props.size = "sm"
 	return IconButton(props :: any)
 end
@@ -233,7 +234,7 @@ M.Diagram = ui.component(function(props: Props): Node
 					px = "$space.2",
 					gap = "$space.1",
 					items = "center",
-					rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block: its corner less its edge and inset"),
+					rounded = look.corner(function(): any return ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block: its corner less its edge and inset") end),
 					bg = "#00000000",
 					color = "$text.tertiary",
 					text_size = "$font.size.xs",

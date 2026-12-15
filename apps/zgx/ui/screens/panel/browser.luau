@@ -1273,7 +1273,7 @@ Page = ui.component(function(props: Props): Node
 		px = "$space.2",
 		py = "$space.1",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		download_rows,
 	})
 
@@ -1287,7 +1287,7 @@ Page = ui.component(function(props: Props): Node
 		gap = "$space.1",
 		items = "center",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		ui.div { w = "$zeron.icon_button.sm", shrink = 0, items = "center", justify = "center", color = "$text.tertiary", Icon { name = "search", size = 14 } },
 		ds.TextField {
 			input_ref = find_input,

@@ -282,7 +282,7 @@ end
 
 -- A rule between groups, edge to edge (the groups inset themselves).
 function M.Rule(_props: { [any]: any }?): Node
-	return ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle", aria_hidden = true }
+	return ui.div { h = 1, w_full = true, shrink = 0, bg = "$zeron.divider.subtle", aria_hidden = true }
 end
 
 function M.Group(props: { heading: (string | Message)?, [any]: any }): Node

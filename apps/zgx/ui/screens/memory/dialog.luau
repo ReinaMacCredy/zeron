@@ -456,7 +456,7 @@ local function columns(id_now: () -> string, query: State<string>): Node
 			pr = BOX_PAD,
 			gap = "$space.2",
 			border_sides = { 0, 1, 0, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			SearchField {
 				value = query,
 				placeholder = locale.t("memory.search"),

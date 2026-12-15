@@ -48,7 +48,7 @@ return ui.component(function(props: Props): Node
 			count = math.max(count, #(s.values or {}))
 		end
 		local size = n("zeron.visual.text.xs.size", 12)
-		local faint, grid, axis = "$text.tertiary", "$border.subtle", "$border"
+		local faint, grid, axis = "$text.tertiary", "$zeron.divider.subtle", "$zeron.divider.line"
 		local left_labels = if horizontal then cats else (y.labels or {})
 		local left = 0
 		for _, label in left_labels do
@@ -189,7 +189,7 @@ return ui.component(function(props: Props): Node
 			base[i] = 0
 		end
 		if hover > 0 and hover <= count then
-			c:rect(cx(hover) - 0.5, top, 1, ph, "$border.strong")
+			c:rect(cx(hover) - 0.5, top, 1, ph, "$zeron.faint")
 		end
 		local stacked = d.stacked == true and kind == "area"
 		for si, s in series do

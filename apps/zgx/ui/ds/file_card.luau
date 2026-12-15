@@ -281,7 +281,7 @@ local Preview = ui.component(function(props: { row: RowProps, item: Item, file: 
 				class = "md-file-page",
 				w_full = true,
 				h = RENDER_MOST,
-				rounded = ui.raw(8, "the page's corner inside the preview"),
+				rounded = "$zeron.corner.8",
 				overflow = "hidden",
 				HtmlFile.View {
 					path = whole :: string,
@@ -357,7 +357,7 @@ local Preview = ui.component(function(props: { row: RowProps, item: Item, file: 
 				props.measured:set(size.h)
 			end
 		end,
-		ui.div { w_full = true, h = 1, bg = "$border" },
+		ui.div { w_full = true, h = 1, bg = "$zeron.divider.line" },
 		ui.column {
 			w_full = true,
 			min_w = 0,
@@ -751,7 +751,7 @@ M.Row = ui.component(function(props: RowProps): Node
 	local lines: { Node } = {}
 	for n, item in props.items do
 		if n > 1 then
-			table.insert(lines, ui.div { h = 1, bg = "$border", ml = ui.raw(38, "under the names, past the icons") })
+			table.insert(lines, ui.div { h = 1, bg = "$zeron.divider.line", ml = ui.raw(38, "under the names, past the icons") })
 		end
 		table.insert(lines, line(item))
 		table.insert(lines, panel(item))
@@ -766,7 +766,7 @@ M.Row = ui.component(function(props: RowProps): Node
 			w_full = true,
 			max_w = LIST_MOST,
 			min_w = 0,
-			rounded = ui.raw(12, "the mockup's file list corner"),
+			rounded = "$zeron.corner.12",
 			border = 1,
 			border_color = "$border",
 			overflow = "hidden",
@@ -808,7 +808,7 @@ M.Row = ui.component(function(props: RowProps): Node
 					}),
 				}
 				else nil,
-			if many then ui.div { w_full = true, h = 1, bg = "$border" } else nil,
+			if many then ui.div { w_full = true, h = 1, bg = "$zeron.divider.line" } else nil,
 			lines,
 		},
 	}

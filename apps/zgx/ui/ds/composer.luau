@@ -1178,7 +1178,7 @@ local function notice_line(notice: State<Notice?>, on_action: (() -> ())?, on_di
 			py = ui.raw(8, "gpui's failure chip"),
 			gap = ui.raw(6, "gpui's failure chip"),
 			w_full = true,
-			rounded = ui.raw(12, "gpui's failure chip"),
+			rounded = "$zeron.corner.12",
 			relative = true,
 			border = 1,
 			border_color = ink :: any,
@@ -1191,7 +1191,7 @@ local function notice_line(notice: State<Notice?>, on_action: (() -> ())?, on_di
 				right = 0,
 				top = 0,
 				bottom = 0,
-				rounded = ui.raw(12, "gpui's failure chip"),
+				rounded = "$zeron.corner.12",
 				pointer_events = "none",
 			}),
 			ui.div {
@@ -1200,7 +1200,7 @@ local function notice_line(notice: State<Notice?>, on_action: (() -> ())?, on_di
 				right = 0,
 				top = 0,
 				bottom = 0,
-				rounded = ui.raw(12, "gpui's failure chip"),
+				rounded = "$zeron.corner.12",
 				bg = ink :: any,
 				opacity = ui.raw(0.05, "Zeron's notice wash"),
 				pointer_events = "none",
@@ -2152,7 +2152,7 @@ return ui.component(function(props: Props): Node
 		icon = true,
 		label = locale.t("ds.composer.stop_dictating"),
 		on_click = on_dictate,
-		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$accent.text" },
+		ui.div { w = 10, h = 10, rounded = "$zeron.corner.3", bg = "$accent.text" },
 	}, Button {
 		tone = "ghost",
 		shape = "pill",
@@ -2246,7 +2246,7 @@ return ui.component(function(props: Props): Node
 		icon = true,
 		label = locale.t("ds.composer.stop"),
 		on_click = props.on_stop,
-		ui.div { w = 10, h = 10, rounded = ui.raw(3, "the stop glyph's corner"), bg = "$zeron.primary.text" },
+		ui.div { w = 10, h = 10, rounded = "$zeron.corner.3", bg = "$zeron.primary.text" },
 	}
 	local resume_button = Button {
 		id = "composer-resume-turn",
@@ -2372,7 +2372,7 @@ return ui.component(function(props: Props): Node
 				px = ui.raw(7, "a quiet button, as the design's"),
 				gap = "$space.1",
 				items = "center",
-				rounded = ui.raw(7, "a quiet button, as the design's"),
+				rounded = "$zeron.corner.7",
 				bg = "#00000000",
 				color = "$text.tertiary",
 				text_size = "$font.size.xs",
@@ -2487,7 +2487,7 @@ return ui.component(function(props: Props): Node
 			gap = ui.raw(5, "the mockup's key chip"),
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(7, "the mockup's key chip"),
+			rounded = "$zeron.corner.7",
 			border = 1,
 			border_color = ui.tween(mission_lit, {
 				from = if folded then "#00000000" else "$border",
@@ -4090,8 +4090,8 @@ return ui.component(function(props: Props): Node
 				gap = ui.raw(5, "gpui's side chat tab"),
 				items = "center",
 				shrink = 0,
-				rounded_tl = ui.raw(10, "gpui's side chat tab"),
-				rounded_tr = ui.raw(10, "gpui's side chat tab"),
+				rounded_tl = "$zeron.corner.10",
+				rounded_tr = "$zeron.corner.10",
 				border = 1,
 				border_sides = { 1, 1, 0, 1 },
 				border_color = function(): string

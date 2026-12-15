@@ -261,7 +261,7 @@ function M.use(key: string, opts: { current: () -> string?, history: () -> boole
 					wrap = true,
 					text_size = "$font.size.md",
 				},
-				ui.div { w_full = true, h = 1, mt = "$space.3", bg = "$border" },
+				ui.div { w_full = true, h = 1, mt = "$space.3", bg = "$zeron.divider.line" },
 				ui.column {
 					w_full = true,
 					mt = "$space.2",

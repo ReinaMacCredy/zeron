@@ -186,6 +186,91 @@ function M.accented_ink(own: any): () -> any
 	end
 end
 
+-- "Borders" (Settings → Appearance): every outline ("full"), only the
+-- lines between areas ("lines"), or neither ("none"); and "Square corners".
+-- Kept across launches on this device.
+M.edges = ui.persist("edges", "full")
+M.square = ui.persist("square_corners", false)
+
+local CLEAR = "#00000000"
+-- The outlines "lines" and "none" take away: the base edges and every
+-- component edge, by name, since the themes give some as literals.
+local OUTLINES = {
+	"border", "border.subtle", "border.strong",
+	"zeron.edge", "zeron.well.edge", "zeron.selected.ring", "zeron.mark.border", "zeron.card.edge",
+	"zeron.inset.edge", "zeron.inset.edge_hover", "zeron.inset.framed_edge", "zeron.inset.focus_edge",
+	"zeron.composer.edge", "zeron.composer.chip.edge", "zeron.composer.tray.edge",
+	"zeron.prose.code.edge", "zeron.field.edge", "zeron.field.edge_hover",
+	"zeron.tone.neutral.edge", "zeron.settings.edge", "zeron.option.edge",
+}
+-- The lines between areas, each with the base edge it is drawn in: held at
+-- that edge's colour while the outlines go, cleared too at "none".
+local DIVIDERS = {
+	["zeron.divider.line"] = "border",
+	["zeron.divider.subtle"] = "border.subtle",
+	["zeron.divider.strong"] = "border.strong",
+	["zeron.settings.rule"] = "border.subtle",
+}
+-- What no level takes: a checkbox's box, a quote's rail, a faint fill.
+local KEPT = { "zeron.check.edge", "zeron.prose.quote_rail", "zeron.faint" }
+-- What an outlined card fills with, a step up, once its outline is gone.
+local LIFTED = { "zeron.settings.card", "zeron.option.bg", "zeron.outlined" }
+
+local function border_theme(before: { [string]: any }?): { [string]: any }?
+	local level = M.edges:get()
+	if level ~= "lines" and level ~= "none" then
+		return nil
+	end
+	local out: { [string]: any } = {}
+	for _, token in KEPT do
+		out[token] = (before and before[token]) or ui.theme.get(token)
+	end
+	for token, base in DIVIDERS do
+		out[token] = if level == "none" then CLEAR else (before and before[base]) or ui.theme.get(token)
+	end
+	for _, token in OUTLINES do
+		out[token] = CLEAR
+	end
+	for _, token in LIFTED do
+		out[token] = "$surface.raised"
+	end
+	return out
+end
+
+-- Every corner the tokens give, to none; `radius.full` (dots, switches,
+-- avatars, pills) stays round. Some are numbers worked out once from
+-- others (ds/tokens' `control.nest`), so each is named.
+local CORNERS = {
+	"radius.sm", "radius.md", "radius.lg", "radius.xl",
+	"zeron.inset.radius", "zeron.inset.inner_radius", "zeron.icon_button.radius", "zeron.island.radius",
+	"zeron.menu.row_radius", "zeron.tag.remove_radius", "zeron.dialog.radius", "zeron.card.radius",
+	"zeron.composer.radius", "zeron.composer.chip.radius", "zeron.composer.option.radius", "zeron.composer.option.key_radius",
+	"zeron.composer.tray.radius", "zeron.composer.tray.row_radius", "zeron.composer.tray.thumb_radius",
+	"zeron.prose.bubble.radius", "zeron.prose.thumb.radius", "zeron.prose.picture.radius",
+}
+
+local function corner_theme(): { [string]: any }?
+	if not M.square:get() then
+		return nil
+	end
+	local out: { [string]: any } = {}
+	for _, token in CORNERS do
+		out[token] = 0
+	end
+	for n = 1, 24 do
+		out[`zeron.corner.{n}`] = 0
+	end
+	return out
+end
+
+-- A corner worked out from others (a nested card's, a size's): none while
+-- "Square corners" is on. A fixed one is a `$zeron.corner.<n>` token.
+function M.corner(compute: () -> any): () -> any
+	return function(): any
+		return if M.square:get() then 0 else compute()
+	end
+end
+
 -- What the main window wears over its theme (ds/palettes, worn by
 -- ds/tokens): the text size, the fonts chosen, an accent chosen over the
 -- theme's own, a picture's colour over that, the card's shape, and the accent
@@ -193,6 +278,14 @@ end
 function M.window_theme(): { [string]: any }?
 	local out: { [string]: any }? = nil
 	for _, part in { M.text_theme(), M.font_theme(), M.theme(), M.wallpaper_theme(), flush_theme(), M.accented_theme() } do
+		if part then
+			out = out or {}
+			for k, v in part do
+				(out :: any)[k] = v
+			end
+		end
+	end
+	for _, part in { border_theme(out), corner_theme() } do
 		if part then
 			out = out or {}
 			for k, v in part do

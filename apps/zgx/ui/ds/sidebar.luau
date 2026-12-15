@@ -23,6 +23,7 @@ local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
 local Dialog = require("@self/dialog").Dialog
 local TextField = require("@self/text_field")
+local window_look = require("@self/look")
 
 local split_grouped = ui.shared("split.grouped", {} :: { string })
 local split_dragging = ui.shared("split.dragging", false)
@@ -1650,7 +1651,7 @@ return ui.component(function(props: Props): Node
 					shrink = 0,
 					w = 12,
 					h = 10,
-					rounded = ui.raw(2.5, "Zeron's split glyph"),
+					rounded = window_look.corner(function(): any return ui.raw(2.5, "Zeron's split glyph") end),
 					border = 1,
 					border_color = tone,
 					justify = if side == "right" then "end" else "start",
@@ -2155,12 +2156,12 @@ return ui.component(function(props: Props): Node
 						end,
 						w = w,
 						h = h,
-						rounded = ui.raw(8, "Zeron's lifted row"),
+						rounded = "$zeron.corner.8",
 						shadow = "$shadow.md",
 						ui.row {
 							w_full = true,
 							h_full = true,
-							rounded = ui.raw(8, "Zeron's lifted row"),
+							rounded = "$zeron.corner.8",
 							bg = function(): string
 								return ui.raw(if dark() then "#ffffff0f" else "#0000000f", "Zeron's lifted row's wash .06")
 							end,
@@ -2177,7 +2178,7 @@ return ui.component(function(props: Props): Node
 						px = ui.raw(10, "Zeron's tab ghost"),
 						gap = "$space.2",
 						items = "center",
-						rounded = ui.raw(6, "Zeron's CONTROL_RADIUS"),
+						rounded = "$zeron.corner.6",
 						bg = "$surface.raised",
 						border = 1,
 						border_color = "$border.strong",
@@ -6179,7 +6180,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 					bottom = 0,
 					w = 1,
 					pointer_events = "none",
-					bg = "$border.strong",
+					bg = "$zeron.faint",
 					opacity = edge_lit,
 				},
 			if props.card then nil else edge_handle(0, 0, 0),
@@ -6263,7 +6264,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				w = gap,
 				rounded = "$radius.full",
 				pointer_events = "none",
-				bg = "$border.strong",
+				bg = "$zeron.faint",
 				opacity = edge_lit,
 			},
 			edge_handle(gap, card_top, 5),

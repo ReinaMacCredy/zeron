@@ -258,14 +258,14 @@ function M.Monogram(props: { name: () -> string, seed: string, size: number, lit
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = ui.raw(3, "Zeron's monogram's corner"),
+		rounded = "$zeron.corner.3",
 		ui.div {
 			absolute = true,
 			left = 0,
 			right = 0,
 			top = 0,
 			bottom = 0,
-			rounded = ui.raw(3, "Zeron's monogram's corner"),
+			rounded = "$zeron.corner.3",
 			bg = ui.raw(tone, "Zeron's monogram palette, apart from the theme"),
 			opacity = function(): number
 				return if lit() then 0.24 else 0.08

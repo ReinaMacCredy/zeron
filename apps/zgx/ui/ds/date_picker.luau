@@ -419,7 +419,7 @@ return ui.component(function(props: Props): Node
 				table.unpack(rows),
 			},
 		},
-		if with_time then ui.div { h = 1, w_full = true, shrink = 0, bg = "$border.subtle", aria_hidden = true } else nil,
+		if with_time then ui.div { h = 1, w_full = true, shrink = 0, bg = "$zeron.divider.subtle", aria_hidden = true } else nil,
 		if with_time
 			then ui.row {
 				w_full = true,

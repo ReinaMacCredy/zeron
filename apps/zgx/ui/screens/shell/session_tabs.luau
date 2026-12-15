@@ -33,7 +33,7 @@ local TAB_MAX, TAB_MIN, TAB_GAP = 176, 128, 4
 local PIN_W, PIN_MARK, PIN_LEAD = 40, 14, 12
 local KEY_W, KEY_BAR_W, RULE_H = 34, 20, 18
 local KEY_TEXT = ui.raw(9, "a pinned key's word")
-local TAB_RADIUS = ui.raw(10, "a tab's corner in the notch")
+local TAB_RADIUS = "$zeron.corner.10"
 local TITLE_SIZE = ui.raw(12, "Zeron's tab title, at any text size")
 local BAR, LIFT = 42, 30
 local DROP = (BAR - TAB_H) / 2
@@ -1379,9 +1379,9 @@ local function lifted_card(id: string, at: State<Lift?>, t: State<number>): Node
 		end,
 		opacity = t,
 		overflow = "hidden",
-		rounded = function(): number
+		rounded = ds.look.corner(function(): any
 			return ui.raw(lerp(8, 10), "Zeron's lifted tab")
-		end,
+		end),
 		bg = "$surface.raised",
 		border = 1,
 		border_color = "$border.strong",
@@ -1684,16 +1684,16 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			border_sides = function(): { number }
 				return { 1, if joined(id, 1) then 0 else 1, 1, if joined(id, -1) then 0 else 1 }
 			end,
-			rounded_tl = function(): number
+			rounded_tl = function(): any
 				return if joined(id, -1) then 0 else TAB_RADIUS
 			end,
-			rounded_bl = function(): number
+			rounded_bl = function(): any
 				return if joined(id, -1) then 0 else TAB_RADIUS
 			end,
-			rounded_tr = function(): number
+			rounded_tr = function(): any
 				return if joined(id, 1) then 0 else TAB_RADIUS
 			end,
-			rounded_br = function(): number
+			rounded_br = function(): any
 				return if joined(id, 1) then 0 else TAB_RADIUS
 			end,
 		}),

@@ -301,7 +301,7 @@ local function titled(title: string): Node
 			end
 		end
 		table.insert(runs, ui.span { part("before") })
-		table.insert(runs, ui.span { part("match"), bg = "$zeron.match.wash", color = "$zeron.match.ink", radius = ui.raw(2, "a match's tint hugs its letters, inside the line") })
+		table.insert(runs, ui.span { part("match"), bg = "$zeron.match.wash", color = "$zeron.match.ink", radius = if ds.look.square:get() then 0 else ui.raw(2, "a match's tint hugs its letters, inside the line") })
 		table.insert(runs, ui.span { part("after") })
 	end
 	local props: { [any]: any } = { text_size = "$font.size.md", line_height = "$font.line.md", wrap = true, min_w = 0 }

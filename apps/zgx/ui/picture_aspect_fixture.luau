@@ -17,7 +17,7 @@ local function bare(id: string, fallback: boolean): Node
 		id = id,
 		w = 56,
 		h = 40,
-		rounded = 8,
+		rounded = "$zeron.corner.8",
 		overflow = "hidden",
 		ui.image {
 			src = WIDE,

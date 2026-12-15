@@ -898,7 +898,7 @@ local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
 			p = ui.raw(8, "the mockup's row"),
 			gap = ui.raw(10, "the mockup's row"),
 			items = "start",
-			rounded = ui.raw(9, "the mockup's row"),
+			rounded = "$zeron.corner.9",
 			cursor = if opens then "pointer" else nil,
 			bg = function(): string
 				return if hovered:get() or menu_open:get() then "$hover" else "#00000000"
@@ -1344,7 +1344,7 @@ local function PlanBar(ctx: Ctx): Node
 			px = ui.raw(12, "the mockup's plan bar"),
 			py = ui.raw(10, "the mockup's plan bar"),
 			gap = ui.raw(6, "the mockup's plan bar"),
-			rounded = ui.raw(10, "the mockup's plan bar"),
+			rounded = "$zeron.corner.10",
 			border = 1,
 			border_color = "$border.subtle",
 			text_size = ui.raw(13, "the mockup's plan bar"),
@@ -1415,7 +1415,7 @@ local function List(ctx: Ctx): Node
 			items = "center",
 			border = 1,
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			ui.text {
 				function(): string
 					return locale.s("chat.threads.count", { n = #M.rows(chat) })
@@ -1500,7 +1500,7 @@ local HistoryRow = ui.component(function(props: { ctx: Ctx, now: () -> any }): N
 		p = ui.raw(6, "the mockup's history row"),
 		gap = ui.raw(8, "the mockup's history row"),
 		items = "start",
-		rounded = ui.raw(7, "the mockup's history row"),
+		rounded = "$zeron.corner.7",
 		bg = function(): string
 			return if hovered:get() and now().chat then "$hover" else "#00000000"
 		end,
@@ -1675,7 +1675,7 @@ local HistoryCard = ui.component(function(props: { ctx: Ctx, number: number }): 
 		w_full = true,
 		mt = ui.raw(8, "the mockup's history card"),
 		p = ui.raw(8, "the mockup's history card"),
-		rounded = ui.raw(9, "the mockup's history card"),
+		rounded = "$zeron.corner.9",
 		border = 1,
 		border_color = "$border.subtle",
 		ui.button {
@@ -1811,7 +1811,7 @@ local History = ui.component(function(props: { ctx: Ctx }): Node
 			items = "center",
 			border = 1,
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			ui.button {
 				id = "threads-history-back",
 				label = function(): string
@@ -1912,7 +1912,7 @@ local ThreadView = ui.component(function(props: { ctx: Ctx, thread: string }): N
 			items = "center",
 			border = 1,
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			ui.button {
 				id = "threads-back",
 				label = locale.t("chat.threads.back"),
@@ -1973,7 +1973,7 @@ local ThreadView = ui.component(function(props: { ctx: Ctx, thread: string }): N
 			gap = ui.raw(6, "the mockup's banner"),
 			items = "center",
 			shrink = 0,
-			rounded = ui.raw(8, "the mockup's banner"),
+			rounded = "$zeron.corner.8",
 			border = 1,
 			border_color = "$warning",
 			color = "$warning",
@@ -2362,7 +2362,7 @@ local StepRow = ui.component(function(props: { chat: string, key: string, number
 		px = ui.raw(6, "the mockup's editor row"),
 		py = ui.raw(6, "the mockup's editor row"),
 		gap = ui.raw(4, "the mockup's editor row"),
-		rounded = ui.raw(10, "the mockup's editor row"),
+		rounded = "$zeron.corner.10",
 		bg = function(): string
 			return if open() then "$hover" else "#00000000"
 		end,
@@ -2543,7 +2543,7 @@ local function Foot(chat: string): Node
 			items = "center",
 			border = 1,
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			text_size = ui.raw(12.5, "the mockup's editor foot"),
 		}
 		if which == "confirm" then
@@ -2664,7 +2664,7 @@ local Editor = ui.component(function(props: { chat: string }): Node
 			items = "center",
 			border = 1,
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			ui.button {
 				id = "threads-edit-back",
 				label = locale.t("chat.threads.back"),
@@ -2725,7 +2725,7 @@ local Editor = ui.component(function(props: { chat: string }): Node
 					px = ui.raw(12, "the mockup's add step"),
 					gap = ui.raw(6, "the mockup's add step"),
 					items = "center",
-					rounded = ui.raw(10, "the mockup's add step"),
+					rounded = "$zeron.corner.10",
 					border = 1,
 					border_color = "$border.subtle",
 					bg = "#00000000",

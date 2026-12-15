@@ -2259,6 +2259,25 @@
         "system_on": "电脑的“减弱动态效果”开启时启用：移动立即完成，淡入淡出时间缩短。",
         "description": "移动立即完成，淡入淡出时间缩短。电脑的“减弱动态效果”开启时始终启用。"
       },
+      "edges": {
+        "label": "边框",
+        "description": "卡片、菜单和输入框的轮廓，以及区域之间的分隔线。",
+        "terms": "边框 轮廓 描边 分隔线 线条 扁平 border outline divider",
+        "full": {
+          "label": "全部"
+        },
+        "lines": {
+          "label": "仅分隔线"
+        },
+        "none": {
+          "label": "无"
+        }
+      },
+      "square_corners": {
+        "label": "直角",
+        "description": "卡片、按钮和菜单使用直角。状态圆点、开关和胶囊保持圆形。",
+        "terms": "直角 圆角 边角 方角 square corners radius rounded"
+      },
       "accented": {
         "label": "全局强调色",
         "terms": "强调色 颜色 链接 圆点 高亮 accent color",

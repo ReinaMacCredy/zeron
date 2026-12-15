@@ -41,7 +41,7 @@ local function marker(on: () -> boolean): Node
 		rounded = "$radius.full",
 		border = 1,
 		border_color = function(): string
-			return if on() then "#00000000" else "$border.strong"
+			return if on() then "#00000000" else "$zeron.faint"
 		end,
 		bg = function(): any
 			return if on() then ink() else "#00000000"
@@ -65,7 +65,7 @@ local function option_row(chat: string, e: any, g: any, o: any, on: () -> boolea
 		py = raw(7, "the mockup's option row"),
 		gap = raw(9, "the mockup's option row"),
 		items = "start",
-		rounded = raw(8, "the mockup's option row"),
+		rounded = "$zeron.corner.8",
 		bg = function(): string
 			return if on() then "$zeron.secondary.bg" else "#00000000"
 		end,
@@ -93,7 +93,7 @@ local function option_row(chat: string, e: any, g: any, o: any, on: () -> boolea
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			rounded = raw(4, "the mockup's option code"),
+			rounded = "$zeron.corner.4",
 			bg = function(): any
 				return if on() then ink() else "$zeron.secondary.bg"
 			end,
@@ -131,7 +131,7 @@ local Group = ui.component(function(props: { chat: string, e: any, g: any, index
 			px = raw(6, "the mockup's folded group"),
 			gap = raw(9, "the mockup's folded group"),
 			items = "center",
-			rounded = raw(8, "the mockup's folded group"),
+			rounded = "$zeron.corner.8",
 			bg = "#00000000",
 			hover = { bg = "$hover" },
 			text_size = "$font.size.sm",
@@ -195,7 +195,7 @@ local Group = ui.component(function(props: { chat: string, e: any, g: any, index
 		w_full = true,
 		min_w = 0,
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		overflow = "hidden",
 		layout = "height",
 		layout_clip = true,
@@ -288,7 +288,7 @@ local Tray = ui.component(function(props: { chat: string, e: any, close: () -> (
 			h = raw(4, "the mockup's progress"),
 			rounded = raw(2, "the mockup's progress"),
 			bg = function(): any
-				return if picks:get().picks[g.code] then ink() else "$border.strong"
+				return if picks:get().picks[g.code] then ink() else "$zeron.faint"
 			end,
 		})
 	end
@@ -302,7 +302,7 @@ local Tray = ui.component(function(props: { chat: string, e: any, close: () -> (
 			px = raw(4, "the mockup's card header"),
 			pt = raw(4, "the mockup's card header"),
 			pb = raw(6, "the mockup's card header"),
-			rounded = raw(8, "the mockup's card header"),
+			rounded = "$zeron.corner.8",
 			bg = "#00000000",
 			on_hover = function(inside: boolean)
 				hover:set(inside)
@@ -321,7 +321,7 @@ local Tray = ui.component(function(props: { chat: string, e: any, close: () -> (
 				shrink = 0,
 				items = "center",
 				justify = "center",
-				rounded = raw(6, "the mockup's chevron"),
+				rounded = "$zeron.corner.6",
 				bg = function(): string
 					return if hover:get() then "$hover" else "#00000000"
 				end,
@@ -343,7 +343,7 @@ local Tray = ui.component(function(props: { chat: string, e: any, close: () -> (
 		pt = raw(7, "the mockup's footer"),
 		pb = raw(2, "the mockup's footer"),
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		ui.text { function(): string
 			return locale.s(if done() < #e.groups then "ds.html_picks.hint" else "ds.html_picks.hint_done")
 		end, id = "picks-card-hint", grow = 1, min_w = 0, text_size = "$font.size.xs", color = "$text.tertiary" },

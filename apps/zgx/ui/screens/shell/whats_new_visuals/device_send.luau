@@ -147,7 +147,7 @@ local function card(clock: K.Clock): Node
 			px = K.sp(6),
 			items = "center",
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			K.text(9.5, "$text.tertiary", "Your branch and unsaved changes go with the chat."),
 		},
 	}

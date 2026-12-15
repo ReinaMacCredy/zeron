@@ -454,7 +454,7 @@ local line_words = Rows.line_words
 
 local function line_row(hint: string?, now: () -> any, key: string?, find: Rows.Find?): Node
 	local function rule(): Node
-		return ui.div { grow = 1, min_w = 12, h = 1, bg = "$border.subtle", aria_hidden = true }
+		return ui.div { grow = 1, min_w = 12, h = 1, bg = "$zeron.divider.subtle", aria_hidden = true }
 	end
 	return ui.row {
 		class = "transcript-line",

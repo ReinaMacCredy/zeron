@@ -1673,7 +1673,7 @@ local function nav(): Node
 		shrink = 0,
 		overflow = "hidden",
 		border_sides = { 0, 1, 0, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		pointer_events = "none",
 		ui.column {
 			w = function()

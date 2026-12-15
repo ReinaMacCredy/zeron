@@ -21,7 +21,7 @@ local COMPOSER = 14
 
 local function miniature(on_dark: boolean, chosen_ink: () -> string): Node
 	local function line(w: string): Node
-		return ui.div { h = 4, w = w, shrink = 0, rounded = "$radius.full", bg = "$border.strong" }
+		return ui.div { h = 4, w = w, shrink = 0, rounded = "$radius.full", bg = "$zeron.faint" }
 	end
 	local function side_row(selected: boolean, w: string): Node
 		return ui.row {
@@ -128,7 +128,9 @@ local function scheme_card(scheme: State<string>, chosen_ink: () -> string, valu
 		ui.div {
 			w_full = true,
 			shrink = 0,
-			rounded = ui.raw(control.nest("$radius.xl", 1, INSET), "the card's corner, its edge and inset in"),
+			rounded = look.corner(function(): any
+				return ui.raw(control.nest("$radius.xl", 1, INSET), "concentric with the card")
+			end),
 			overflow = "hidden",
 			preview,
 		},

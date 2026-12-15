@@ -34,6 +34,7 @@ local FadeText = require("@self/fade_text")
 local status = require("@self/status")
 local material = require("@self/material")
 local control = require("@self/control")
+local look = require("@self/look")
 local cargo = require("@self/composer_cargo")
 local locale = require("@self/locale")
 local Lightbox = require("@self/lightbox")
@@ -349,8 +350,8 @@ local function tray(level: () -> number, head_node: Node, body: Node, open: () -
 			return ui.raw(step * level(), "a step in for each tray under the pill")
 		end,
 		mb = ui.raw(-tuck, "tucked under the next tray, or the pill"),
-		rounded_tl = ui.raw(radius, "the tray's corner, worked out from the pill's (geometry)"),
-		rounded_tr = ui.raw(radius, "the tray's corner, worked out from the pill's (geometry)"),
+		rounded_tl = look.corner(function(): any return ui.raw(radius, "the tray's corner, worked out from the pill's (geometry)") end),
+		rounded_tr = look.corner(function(): any return ui.raw(radius, "the tray's corner, worked out from the pill's (geometry)") end),
 		border = 1,
 		border_sides = { 1, 1, 0, 1 },
 		border_color = "$zeron.composer.tray.edge",
@@ -418,7 +419,7 @@ local function thumbs(now: () -> Queued, key: string, narrow: () -> boolean, pro
 		return ui.overlay {
 			w_full = true,
 			h_full = true,
-			rounded = ui.raw(5, "queue.rs thumbnail frame"),
+			rounded = "$zeron.corner.5",
 			overflow = "hidden",
 			border = 1,
 			border_color = "$zeron.composer.chip.edge",
@@ -441,7 +442,7 @@ local function thumbs(now: () -> Queued, key: string, narrow: () -> boolean, pro
 				shrink = 0,
 				items = "center",
 				justify = "center",
-				rounded = ui.raw(7, "queue.rs row control"),
+				rounded = "$zeron.corner.7",
 				bg = "$hover",
 				tooltip = e.tooltip,
 				label = locale.t("ds.composer_dock.rest_label", { tooltip = e.tooltip or "" }),
@@ -474,7 +475,7 @@ local function thumbs(now: () -> Queued, key: string, narrow: () -> boolean, pro
 			w = 40,
 			h = 28,
 			shrink = 0,
-			rounded = ui.raw(5, "queue.rs thumbnail frame"),
+			rounded = "$zeron.corner.5",
 			frame(ui.image {
 				src = function(): string
 					return shown(it.src :: string)
@@ -604,7 +605,7 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 		opts.size = "sm"
 		opts.w = 24
 		opts.h = 24
-		opts.rounded = ui.raw(7, "queue.rs row control")
+		opts.rounded = "$zeron.corner.7"
 		return IconButton(opts :: any)
 	end
 	local editing_side = ui.row {
@@ -658,7 +659,7 @@ local function queue_row(q: Queued, i: () -> number, last: () -> boolean, row: S
 			w = 72,
 			h = 24,
 			px = 0,
-			rounded = ui.raw(7, "queue.rs row control"),
+			rounded = "$zeron.corner.7",
 			label = words,
 			tooltip = Tooltip { hint },
 			tooltip_delay = 350,
@@ -885,7 +886,7 @@ local function fold_row(count: () -> number, later: boolean, shown: () -> boolea
 		gap = "$space.2",
 		items = "center",
 		cursor = "pointer",
-		rounded = ui.raw(6, "todo_panel.rs fold row"),
+		rounded = "$zeron.corner.6",
 		hover = { bg = "$hover" },
 		role = "button",
 		label = function()
@@ -1098,7 +1099,7 @@ function M.plan(props: Props, todos: State<{ Todo }>, live: () -> boolean): Plan
 			tone = "quiet",
 			w = 24,
 			h = 24,
-			rounded = ui.raw(5, "todo_panel.rs dismiss"),
+			rounded = "$zeron.corner.5",
 			on_click = function()
 				(props.on_dismiss_todos :: () -> ())()
 			end,

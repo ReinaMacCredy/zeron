@@ -9,6 +9,7 @@ local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
 local locale = require("@self/locale")
 local motion = require("@self/motion")
+local look = require("@self/look")
 
 -- What came with it: an image (shown as a thumbnail) or a file (a chip with
 -- its name and what it is).
@@ -99,7 +100,9 @@ local function thumb(a: Attachment, source: () -> (string, boolean), group: stri
 		group = group,
 		index = index,
 		items = images,
-		radius = ui.theme.get("zeron.prose.thumb.radius") :: number,
+		radius = look.corner(function(): number
+			return ui.theme.get("zeron.prose.thumb.radius") :: number
+		end)(),
 		label = locale.t("ds.user_message.open_named", { name = a.name }),
 		tooltip = a.name,
 		w = "$zeron.prose.thumb.w",
@@ -216,7 +219,7 @@ local function badge_row(d: any, notes: boolean): Node
 		w_full = true,
 		gap = "$space.2",
 		p = "$space.2",
-		rounded = ui.raw(6, "Zeron's badge card row"),
+		rounded = "$zeron.corner.6",
 		bg = "$hover",
 		ui.div { w = 2, shrink = 0, rounded = 1, bg = "$text.tertiary", self = "stretch" },
 		ui.column {
@@ -249,7 +252,7 @@ local function badge(a: any): Node
 		gap = ui.raw(6, "Zeron's message badge"),
 		items = "center",
 		shrink = 0,
-		rounded = ui.raw(8, "Zeron's message badge"),
+		rounded = "$zeron.corner.8",
 		bg = "$hover",
 		color = "$text.secondary",
 		label = label,

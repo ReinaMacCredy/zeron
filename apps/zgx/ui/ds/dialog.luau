@@ -434,7 +434,7 @@ M.Sheet = ui.component(function(props: SheetProps): Node
 						justify = "end",
 						items = "center",
 						border_sides = { 1, 0, 0, 0 },
-						border_color = "$border.subtle",
+						border_color = "$zeron.divider.subtle",
 						props.foot,
 					}
 					else nil,

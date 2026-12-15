@@ -300,7 +300,7 @@ local function usage_ring(): Node
 			draw = function(c, w, h)
 				local s = shown()
 				local f = if hot() then 1 elseif s then most_used(s.account) else 0
-				c:stroke(ui.path():arc(w / 2, h / 2, RING_RADIUS, 0, 360), "$border", RING_STROKE)
+				c:stroke(ui.path():arc(w / 2, h / 2, RING_RADIUS, 0, 360), "$zeron.faint", RING_STROKE)
 				if f > 0 then
 					local ink = if hot() then "$danger" else context_usage.usage_ink(f)
 					c:stroke(ui.path():arc(w / 2, h / 2, RING_RADIUS, -90, 360 * f), ink, RING_STROKE, { cap = "round" })

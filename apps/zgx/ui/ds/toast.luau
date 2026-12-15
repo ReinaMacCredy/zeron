@@ -257,7 +257,7 @@ local Card = ui.component(function(props: { toast: any }): Node
 		},
 		ui.div {
 			mt = ui.raw(-4, "as far from the top as from the end"),
-			theme = { zeron = { icon_button = { radius = control.nest("$radius.xl", 1, "$space.2") } } },
+			theme = function(): any return { zeron = { icon_button = { radius = control.nest("$radius.xl", 1, "$space.2") } } } end,
 			shrink = 0,
 			opacity = if t.duration == 0
 				then 1

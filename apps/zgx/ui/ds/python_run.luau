@@ -1,5 +1,6 @@
 local Icon = require("@self/icon")
 local control = require("@self/control")
+local look = require("@self/look")
 local status = require("@self/status")
 local locale = require("@self/locale")
 local Lightbox = require("@self/lightbox")
@@ -29,12 +30,16 @@ function M.runs(lang: string?): boolean
 	return LANGS[string.lower(lang or "")] == true
 end
 
+local CONTROL_CORNER = look.corner(function(): any
+	return ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block")
+end)
+
 local function ghost(props: { [any]: any }): Node
 	props.h = 24
 	props.px = "$space.2"
 	props.gap = "$space.1"
 	props.items = "center"
-	props.rounded = ui.raw(control.nest("$radius.xl", 1, 5), "concentric with the code block, as Copy")
+	props.rounded = CONTROL_CORNER
 	props.bg = "#00000000"
 	props.color = "$text.tertiary"
 	props.text_size = "$font.size.xs"

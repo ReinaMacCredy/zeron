@@ -592,7 +592,7 @@ local function deck(tabs: { Tab }, open: State<Tray?>, geometry: { [string]: num
 			h = 1,
 			w_full = true,
 			shrink = 0,
-			bg = "$border.subtle",
+			bg = "$zeron.divider.subtle",
 			aria_hidden = true,
 			opacity = ui.tween(ui.computed(function(): number
 				return if is_open() then 1 else 0

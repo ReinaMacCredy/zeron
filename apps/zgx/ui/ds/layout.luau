@@ -11,7 +11,7 @@ export type DividerProps = { vertical: boolean?, label: (string | Message)?, str
 
 function M.Divider(props: DividerProps?): Node
 	local p: DividerProps = props or {}
-	local ink = if p.strong then "$border" else "$border.subtle"
+	local ink = if p.strong then "$zeron.divider.line" else "$zeron.divider.subtle"
 	if p.vertical then
 		return ui.div { w = 1, h = 16, shrink = 0, self = "center", bg = ink, aria_hidden = true }
 	end

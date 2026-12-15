@@ -50,7 +50,7 @@ local function card(pane: string, side: string, layer: any, grow: any, lit: any,
 			local h = layer.height or 0
 			return ui.raw(lerp(math.clamp(h * 0.42, 160, 320), math.max(h - 36, 160), grow:get()), "gpui's split card")
 		end,
-		rounded = ui.raw(16, "gpui's split card"),
+		rounded = "$zeron.corner.16",
 		bg = function(): string
 			return ui.raw(if dark() then "#050505" else "#ffffff", "gpui's split card: Helium's black on dark, white on light")
 		end,
@@ -72,7 +72,7 @@ local function card(pane: string, side: string, layer: any, grow: any, lit: any,
 			right = 5,
 			top = 5,
 			bottom = 5,
-			rounded = ui.raw(12, "gpui's split card's rule"),
+			rounded = "$zeron.corner.12",
 			border = 1,
 			border_dash = { 2, 1 },
 			border_color = function(): string

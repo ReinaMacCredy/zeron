@@ -28,6 +28,7 @@ local TRACK_RADIUS = "$radius.md"
 
 local motion = require("@self/motion")
 local control = require("@self/control")
+local look = require("@self/look")
 
 local recipe = ui.variants {
 	base = {
@@ -157,7 +158,7 @@ return function(props: Props): Node
 				left = PAD,
 				top = PAD,
 				h = H - PAD * 2,
-				rounded = ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric"),
+				rounded = look.corner(function(): any return ui.raw(control.nest(TRACK_RADIUS, PAD), "the track's corner less the thumb's inset: concentric") end),
 				bg = props.thumb or "$zeron.segmented.thumb",
 				-- (Equal segments: the width changes only with the layout, which
 				-- it follows at once rather than springing to.)

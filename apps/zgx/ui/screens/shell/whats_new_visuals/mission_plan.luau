@@ -83,7 +83,7 @@ local function build(clock: K.Clock): Node
 				},
 			}),
 		},
-		ui.div { h = 1, mt = K.sp(4), mb = K.sp(4), bg = "$border" },
+		ui.div { h = 1, mt = K.sp(4), mb = K.sp(4), bg = "$zeron.divider.line" },
 		step(clock, 1),
 		step(clock, 2),
 		step(clock, 3),

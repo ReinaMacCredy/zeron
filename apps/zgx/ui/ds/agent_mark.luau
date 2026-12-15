@@ -2,6 +2,7 @@ local Mark = require("@self/mark")
 local Tile = require("@self/tile")
 local Look = require("@self/agent_look")
 local RegistryMark = require("@self/registry_mark")
+local appearance = require("@self/look")
 
 export type Props = {
 	label: string,
@@ -46,7 +47,9 @@ function M.Mark(props: Props): Node
 		w = size,
 		h = size,
 		shrink = 0,
-		rounded = ui.raw(size * 0.25, "a mark tile's radius scales with it"),
+		rounded = appearance.corner(function(): any
+			return ui.raw(size * 0.25, "a mark tile's radius scales with it")
+		end),
 		items = "center",
 		justify = "center",
 		bg = look.bg,

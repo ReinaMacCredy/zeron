@@ -1,5 +1,6 @@
 local motion = require("@self/motion")
 local control = require("@self/control")
+local look = require("@self/look")
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Tile = require("@self/tile")
@@ -1813,7 +1814,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 		end, { grow = style.grow, shrink = style.shrink or 1, min_w = 0 })
 	end
 
-	local row_corner = control.nest("$radius.xl", 1, "$space.1")
+	local row_corner = look.corner(function(): any return ui.raw(control.nest("$radius.xl", 1, "$space.1"), "concentric with the palette") end)
 	local function row(r: Row): Node
 		if r.kind == "pad" then
 			return ui.div { w_full = true, h = r.h }
@@ -1980,7 +1981,7 @@ local Body = ui.component(function(props: Props & { recent_state: State<{ string
 								h = 17,
 								px = 5,
 								items = "center",
-								rounded = 5,
+								rounded = "$zeron.corner.5",
 								border = 1,
 								border_color = "$border.subtle",
 								ui.text { word, text_size = 11, color = "$text.tertiary" },

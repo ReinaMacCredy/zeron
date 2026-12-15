@@ -464,7 +464,7 @@ local function divider(): Node
 	return ui.div {
 		w_full = true,
 		h = 1,
-		bg = "$border.subtle",
+		bg = "$zeron.divider.subtle",
 		shrink = 0,
 	}
 end
@@ -1073,7 +1073,7 @@ local function skipped_rule(n: number?): Node
 				color = "$text.tertiary",
 			}
 			else nil,
-		ui.div { grow = 1, h = 1, mr = "$space.3", bg = "$border" },
+		ui.div { grow = 1, h = 1, mr = "$space.3", bg = "$zeron.divider.line" },
 	}
 end
 

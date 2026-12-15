@@ -693,7 +693,7 @@ local Detail = ui.component(function(props: { runs: any, run_id: string, clock: 
 			h = LOG_H,
 			border = 1,
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			T.Transcript(RowProps.add({
 				name = "pills.detail",
 				measure = function(): number
