@@ -121,6 +121,8 @@ test("in a chat on a Windows device, a drive's path is a file of it, in its fold
 	-- (A tool's file, as the transcript links it.)
 	expect(on_windows("file:///C%3A/Users/reina/comet/src/Makefile#L3")).to_be("src/Makefile|3|in")
 	expect(on_windows("file:///C:/Users/reina/Desktop/report.md")).to_be("C:/Users/reina/Desktop/report.md|-|outside")
+	local unknown = links.resolve("file:///C%3A/Users/reina/comet/src/lib.rs", nil)
+	expect(if unknown then `{unknown.path}|{unknown.outside}` else nil).to_be("C:/Users/reina/comet/src/lib.rs|true")
 end)
 
 test("a reply's file links and a prompt's mention open in the session's panel", function()
