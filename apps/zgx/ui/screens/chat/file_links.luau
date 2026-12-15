@@ -205,15 +205,18 @@ end
 
 -- Whether a link is a file of the chat's (in its folder `root`): a reply
 -- draws it as the chip a prompt's mention is (ds/markdown `link_chip`).
-function M.chip(target: string, root: string?, home: string?): boolean
+function M.chip(target: string, root: string?, home: Home?): boolean
 	local r = M.resolve(target, root, home)
 	return r ~= nil and not r.outside
 end
 
 -- A session's device's home: this Mac's from the app; another's asked of
--- its own engine (`projects.folders` with no path) once a chat on it wants
--- one, again a while after it didn't answer. A drive's with `/`, as its
--- paths are read.
+-- its own engine (`projects.folders` with no path) only once a `~/` link
+-- of a chat on it is resolved, again a while after it didn't answer. Not
+-- while this Mac's own id is unknown (the ask would run here), nor of a Cloud
+-- machine (an ask could wake it) or a device offline. A drive's with `/`, as
+-- its paths are read.
+export type Home = string | () -> string?
 local homes: any = nil
 local asked: { [string]: number } = {}
 local ASK_AGAIN_MS = 30000
@@ -225,7 +228,7 @@ local function slashed(home: string?): string?
 	return if drive(home) then (string.gsub(home, "\\", "/")) else home
 end
 
-function M.home(s: { device: string? }?): string?
+function M.home(s: { device: string? }?): Home?
 	if not s then
 		return nil
 	end
@@ -234,22 +237,32 @@ function M.home(s: { device: string? }?): string?
 		return slashed(now.home)
 	end
 	local device = s.device :: string
-	homes = homes or ui.state("homes", {} :: { [string]: string })
-	local home = homes:get()[device]
-	if not home and ui.now() - (asked[device] or -ASK_AGAIN_MS) >= ASK_AGAIN_MS then
-		asked[device] = ui.now()
-		local projects = (require :: any)("@account/projects")
-		projects.folders(device, nil):after(function(listing: any)
-			local path = if type(listing) == "table" and type(listing.path) == "string" then slashed(listing.path) else nil
-			if path then
-				homes:set_key(device, path)
-			end
-		end, function() end)
+	if now.here == nil then
+		return nil
 	end
-	return home
+	for _, d in now.devices or {} do
+		if d.id == device and (d.cloud or d.online == false) then
+			return nil
+		end
+	end
+	return function(): string?
+		homes = homes or ui.state("homes", {} :: { [string]: string })
+		local home = homes:get()[device]
+		if not home and ui.now() - (asked[device] or -ASK_AGAIN_MS) >= ASK_AGAIN_MS then
+			asked[device] = ui.now()
+			local projects = (require :: any)("@account/projects")
+			projects.folders(device, nil):after(function(listing: any)
+				local path = if type(listing) == "table" and type(listing.path) == "string" then slashed(listing.path) else nil
+				if path then
+					homes:set_key(device, path)
+				end
+			end, function() end)
+		end
+		return home
+	end
 end
 
-function M.resolve(target: string, root: string?, home: string?): Resolved?
+function M.resolve(target: string, root: string?, home: Home?): Resolved?
 	target = string.match(target, "^%s*(.-)%s*$") or target
 	if target == "" then
 		return nil
@@ -300,9 +313,10 @@ function M.resolve(target: string, root: string?, home: string?): Resolved?
 		return nil
 	end
 	local line, column = line1 or line2, column1 or column2
-	local homed = home ~= nil and not file_url and string.sub(path, 1, 2) == "~/"
-	if homed then
-		path = string.gsub(home :: string, "/+$", "") .. string.sub(path, 2)
+	local from = if not file_url and string.sub(path, 1, 2) == "~/" then (if type(home) == "function" then home() else home) else nil
+	local homed = from ~= nil
+	if from then
+		path = string.gsub(from, "/+$", "") .. string.sub(path, 2)
 	end
 	local end_line = if line1 then end1 else end2
 	if string.sub(path, 1, 1) == "/" or ((windows or drive_url or homed) and drive(path)) then
