@@ -1,15 +1,15 @@
 -- Zeron's composer, from the design system's parts: a pill holding the
--- draft, + on the left to attach, the microphone and Send on the right;
--- under it a footer of chips the same size: the access mode (with plan
--- mode's switch in its panel) and where it works (a folder or worktree,
+-- draft, + on the left to attach and pick the mode, the microphone and Send
+-- on the right; under it a footer of chips the same size: the access mode
+-- and where it works (a folder or worktree,
 -- the project › the branch, its panel choosing the device and checkout too)
 -- on the left; on the right the model, and a ring for how much of its
 -- context is used (hovered, a card of the numbers). Over a wallpaper (a new
 -- chat's art) the pill's glass continues under the footer as a tray, so
 -- the chips sit on the composer rather than on the art. The
 -- footer keeps to one line: short of room, it folds a step at a time:
--- "Plan" goes, then the access mode's name (leaving its icon, in the accent
--- while plan mode is on), then the branch's, leaving its icon at the left. Its geometry is Zeron's
+-- the access mode's name goes (leaving its icon), then the branch's,
+-- leaving its icon at the left. Its geometry is Zeron's
 -- (crates/ui/src/composer.rs): 26-point corners, 28-point round controls,
 -- one 49-point line while the draft fits beside the controls.
 --
@@ -69,8 +69,10 @@ local motion = require("@self/motion")
 local Draft = require("@self/draft_text")
 local EditorMenu = require("@self/editor_menu")
 local Kbd = require("@self/kbd")
+local ComposerCompare = require("@self/composer_compare")
 
 export type Usage = context_usage.Usage
+export type CompareAgent = ComposerCompare.Agent
 
 export type Device = {
 	value: string,
@@ -130,8 +132,15 @@ export type Props = {
 	-- Whether the chat's agent has plan mode; by default, yes.
 	plan_shown: (() -> boolean)?,
 	mission: { value: State<any>, shown: () -> boolean, planned: () -> boolean, defaults: (() -> any)? }?,
-	-- Compare: one prompt to several agents, each answering in a chat of its own.
-	compare: { value: State<boolean>, shown: () -> boolean }?,
+	-- Compare: one prompt to several agents, each answering in a chat of its
+	-- own (in a worktree of its own, `worktrees`); `send` false keeps the draft.
+	compare: {
+		value: State<boolean>,
+		shown: () -> boolean,
+		agents: State<{ CompareAgent }>,
+		worktrees: () -> boolean,
+		send: (text: string, agents: { CompareAgent }) -> boolean,
+	}?,
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
 	model: State<string?>,
@@ -1532,6 +1541,13 @@ return ui.component(function(props: Props): Node
 		if access_blocked() or (props.send_held ~= nil and props.send_held()) then
 			return
 		end
+		local c = props.compare
+		if c and c.shown() and c.value:peek() then
+			if #c.agents:peek() >= 2 and string.find(text, "%S") and c.send(text, c.agents:peek()) then
+				value:set("")
+			end
+			return
+		end
 		if props.on_send and (props.on_send :: any)(text, opts) == false then
 			return
 		end
@@ -1554,16 +1570,26 @@ return ui.component(function(props: Props): Node
 	local function mission_on(): boolean
 		return mission ~= nil and mission.shown() and mission_now() ~= nil
 	end
-	local mission_lit = ui.computed(function(): number
-		return if mission_on() then 1 else 0
-	end)
-	local function options_room(): number
-		return if mission_on() and not asking() then OPTIONS else 0
-	end
 	local compare = props.compare
+	local compare_ui = if compare
+		then ComposerCompare.parts {
+			agents = compare.agents,
+			worktrees = compare.worktrees,
+			harnesses = props.harnesses,
+			models = props.models,
+			model = props.model,
+			menus_below = props.menus_below,
+		}
+		else nil
 	local function compare_on(): boolean
 		return compare ~= nil and compare.shown() and compare.value:get()
 	end
+	local function options_room(): number
+		return if (mission_on() or compare_on()) and not asking() then OPTIONS else 0
+	end
+	local send_lit = ui.computed(function(): number
+		return if mission_on() or compare_on() then 1 else 0
+	end)
 	local function plan_offered(): boolean
 		return props.plan ~= nil and (props.plan_shown == nil or props.plan_shown())
 	end
@@ -1597,6 +1623,9 @@ return ui.component(function(props: Props): Node
 			end
 			if compare and compare.value:peek() ~= (m == "compare") then
 				compare.value:set(m == "compare")
+				if m == "compare" and compare_ui and #compare.agents:peek() < 2 then
+					compare.agents:set(compare_ui.first())
+				end
 			end
 			if mission and (type(mission.value:peek()) == "table") ~= (m == "mission") then
 				mission.value:set(if m == "mission" then table.clone(if mission.defaults then mission.defaults() else MISSION) else false)
@@ -1963,7 +1992,7 @@ return ui.component(function(props: Props): Node
 			},
 		},
 		placement = { side = side(), align = "start", offset = 8 },
-		w = if props.plan or props.compare or props.mission then 280 else 220,
+		w = if props.plan or props.compare or props.mission then 300 else 220,
 		build = function(): Node
 			local els: { any } = {}
 			local rows: { Node } = { attach_item(1, locale.t("ds.composer.attach_files"), "paperclip", props.on_attach, els) }
@@ -2315,7 +2344,10 @@ return ui.component(function(props: Props): Node
 	})
 	local send_label_w = kept("send_label_w", 0)
 	local function labelled(): boolean
-		return mission_on() and not (mission :: any).planned() and not narrow() and not dictating()
+		return ((mission_on() and not (mission :: any).planned()) or compare_on()) and not narrow() and not dictating()
+	end
+	local function send_word(): string
+		return locale.s(if compare_on() then "ds.composer.mode.compare" else "ds.composer.mission.start")
 	end
 	local send_shown = eased(ui.computed(function(): number
 		return if labelled() then 1 else 0
@@ -2328,31 +2360,35 @@ return ui.component(function(props: Props): Node
 			shape = "pill",
 			size = "sm",
 			icon = true,
-			tone = if mission
+			tone = if mission or compare
 				then function(): any
-					return if mission_on() then "accent" else "primary"
+					return if mission_on() or compare_on() then "accent" else "primary"
 				end :: any
 				else nil,
-			bg = if mission then ui.tween(mission_lit, { from = "$zeron.primary.bg", to = "$accent", duration = fade(220, MISSION_EASE).duration, ease = MISSION_EASE }) else nil,
-			w = if mission
+			bg = if mission or compare then ui.tween(send_lit, { from = "$zeron.primary.bg", to = "$accent", duration = fade(220, MISSION_EASE).duration, ease = MISSION_EASE }) else nil,
+			w = if mission or compare
 				then function(): number
 					return CONTROL + send_room()
 				end
 				else nil,
-			gap = if mission then 0 else nil,
+			gap = if mission or compare then 0 else nil,
 			label = function()
 				if labelled() then
-					return locale.s("ds.composer.mission.start")
+					return send_word()
 				end
 				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
 			end,
 			disabled = function()
-				return disabled() or access_blocked() or (props.send_held ~= nil and props.send_held()) or not (has_text() or has_cargo() or dictating())
+				return disabled()
+					or access_blocked()
+					or (props.send_held ~= nil and props.send_held())
+					or not (has_text() or has_cargo() or dictating())
+					or (compare ~= nil and compare_on() and #compare.agents:get() < 2)
 			end,
 			on_press = if spoken then spoken.on_send_press else nil,
 			on_click = send,
 			Icon { name = "arrow-up", size = 14 },
-			if mission
+			if mission or compare
 				then ui.row {
 					id = "composer-send-label",
 					items = "center",
@@ -2368,7 +2404,7 @@ return ui.component(function(props: Props): Node
 					opacity = ui.tween(ui.computed(function(): number
 						return if labelled() then 1 else 0
 					end), fade(150, motion.EASE_OUT)),
-					ui.text { locale.t("ds.composer.mission.start"), shrink = 0, on_resize = measure(send_label_w, "w") },
+					ui.text { send_word, shrink = 0, on_resize = measure(send_label_w, "w") },
 				}
 				else nil,
 		}
@@ -3626,7 +3662,7 @@ return ui.component(function(props: Props): Node
 				return mode_now() ~= "one" and not asking()
 			end, mode_token),
 		},
-		if mission
+		if mission or compare
 			then ui.div {
 				absolute = true,
 				left = by_open(INSET_LINE, INSET_OPEN),
@@ -3635,8 +3671,10 @@ return ui.component(function(props: Props): Node
 				h = OPTION_H,
 				pointer_events = "none",
 				ui.presence(function(): string?
-					return if options_room() > 0 then "on" else nil
-				end, mission_options, {
+					return if options_room() == 0 then nil elseif compare_on() then "compare" else "mission"
+				end, function(which: string): Node
+					return if which == "compare" and compare_ui then compare_ui.options() else mission_options()
+				end, {
 					w_full = true,
 					h_full = true,
 					pointer_events = "none",
@@ -4060,7 +4098,13 @@ return ui.component(function(props: Props): Node
 				on_resize = measure(right_w, "w"),
 				items = "center",
 				shrink = 0,
-				ui.row { ref = model_chip, on_resize = measure(model_w, "w"), items = "center", shrink = 0, model },
+				ui.row {
+					ref = model_chip,
+					on_resize = measure(model_w, "w"),
+					items = "center",
+					shrink = 0,
+					if compare_ui then ui.show(compare_on, compare_ui.stack, model) else model,
+				},
 				context_usage.PlanChip { plan = plan, card = context_card(), side = side },
 				if props.usage
 					then context_usage.Chip {

@@ -837,6 +837,16 @@
         "mission": "任务",
         "mission_hint": "由主导智能体制定计划，并在多个线程上执行步骤",
         "off": "回到单个"
+      },
+      "compare": {
+        "agents": "智能体",
+        "agents_label": "智能体：{names}",
+        "search": "搜索模型…",
+        "with": "对比对象",
+        "picked": "已选 {n} 个",
+        "worktrees": "各自在独立的工作树中",
+        "folder": "同一文件夹，无 git",
+        "count": "{n, plural, other {# 个智能体}}"
       }
     },
     "markdown": {

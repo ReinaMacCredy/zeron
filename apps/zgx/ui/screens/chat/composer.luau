@@ -220,6 +220,8 @@ local function Composer(): Node
 	local access = ui.state("chat_access", "full" :: string?)
 	local plan = ui.state("chat_plan", false)
 	local mission = ui.state("chat_mission", false :: any)
+	local compare = ui.state("chat_compare", false)
+	local compare_agents = ui.state("chat_compare_agents", {} :: { any })
 	local device = ui.state("chat_device", nil :: string?)
 	local checkout = ui.state("chat_checkout", "local" :: string?)
 	-- (Settings → Git's pick for a new chat, again on the new page as it changes.)
@@ -846,6 +848,15 @@ local function Composer(): Node
 		end
 		return nil
 	end
+	local function project_git(): boolean
+		local s = open()
+		for _, p in sessions.now:get().projects do
+			if p.id == (if s then s.project else nil) then
+				return p.git == true
+			end
+		end
+		return false
+	end
 	local function mission_offered(): boolean
 		if new_chat() then
 			local row = harness_row()
@@ -913,6 +924,15 @@ local function Composer(): Node
 	-- A queued message being edited in the composer: which, and the draft
 	-- it set aside (put back when the edit ends).
 	local editing = ui.state("chat_editing", nil :: { item: string, chat: string?, aside: string, aside_cargo: { any }? }?)
+	-- Compare asks agents on this device, from a chat that is open here.
+	local function compare_offered(): boolean
+		local s = open()
+		return s ~= nil and editing:get() == nil and Bots.of_chat(s.id) == nil and s.device == sessions.now:get().here
+	end
+	ui.effect(function()
+		session_id:get()
+		compare:set(false)
+	end)
 	local parked = ui.shared("chat.composer.edits", {} :: { [string]: any })
 	local edits = Asks.queue_edits {
 		id = function(): string?
@@ -1959,6 +1979,15 @@ local function Composer(): Node
 					return s ~= nil and (s :: any).planned == true
 				end,
 			},
+			compare = {
+				value = compare,
+				shown = compare_offered,
+				agents = compare_agents,
+				worktrees = project_git,
+				send = function(_text: string, _agents: { any }): boolean
+					return false
+				end,
+			},
 			prediction = function(): string?
 				local s = open()
 				if not s or editing:get() then
@@ -2100,15 +2129,7 @@ local function Composer(): Node
 					return s ~= nil and (s.compacting == true or (s.compaction_wait or nil) ~= nil)
 				end,
 			},
-			footer_git = function(): boolean
-				local s = open()
-				for _, p in sessions.now:get().projects do
-					if p.id == (if s then s.project else nil) then
-						return p.git == true
-					end
-				end
-				return false
-			end,
+			footer_git = project_git,
 			project = project,
 			projects = where.projects,
 			-- (The shell's New project palette.)

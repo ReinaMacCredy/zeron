@@ -837,6 +837,16 @@
         "mission": "Mission",
         "mission_hint": "A lead plans and runs steps on threads",
         "off": "Back to One"
+      },
+      "compare": {
+        "agents": "Agents",
+        "agents_label": "Agents: {names}",
+        "search": "Search models…",
+        "with": "Compare with",
+        "picked": "{n} picked",
+        "worktrees": "Each in its own worktree",
+        "folder": "Same folder, no git",
+        "count": "{n, plural, one {# agent} other {# agents}}"
       }
     },
     "markdown": {
