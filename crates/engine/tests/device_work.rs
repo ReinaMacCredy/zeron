@@ -523,6 +523,19 @@ async fn a_device_says_what_it_has_and_forgets_a_project_it_cloned() {
         .expect("send");
     let cloned = PathBuf::from(sent["path"].as_str().unwrap());
     let space = sent["spaceId"].as_str().unwrap().to_string();
+    let own = a
+        .client
+        .call(
+            methods::SEND_WORK,
+            json!({ "toDeviceId": "dev-b", "land": "check", "cwd": here }),
+        )
+        .await
+        .expect("check");
+    assert_eq!(
+        (&own["spaceId"], &own["path"]),
+        (&sent["spaceId"], &sent["path"]),
+        "a check with a folder names that device's own copy, and sends nothing"
+    );
 
     let profile = a
         .client
