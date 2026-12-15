@@ -36,7 +36,6 @@ export type Tool = {
 	-- tool's input): the row opens to it.
 	call: string?,
 	call_raw: string?,
-	copy_command: string?,
 	prose: boolean?,
 	live: boolean?,
 	-- When the call began (seconds since the epoch); absent on calls made before the engine stamped them.
@@ -387,23 +386,6 @@ local Opened = ui.component(function(props: { now: () -> Tool, held: (() -> bool
 		),
 	}
 end)
-
-local function single_line_command(t: Tool): string
-	local raw = if type(t.call_raw) == "string" and t.call_raw ~= ""
-		then t.call_raw
-		elseif type(t.call) == "string" and t.call ~= "" then t.call
-		else (t.target or "")
-	local nl = string.find(raw, "\n", 1, true)
-	local first = if nl then string.sub(raw, 1, nl - 1) else raw
-	return (string.gsub(first, "%s+$", ""))
-end
-
-local function copy_command_text(t: Tool): string
-	if type(t.copy_command) == "string" and t.copy_command ~= "" then
-		return t.copy_command
-	end
-	return ""
-end
 
 local function target_line(now: () -> Tool): Node
 	return ui.row {
@@ -1181,104 +1163,6 @@ local function row(
 			),
 		}
 	end
-	local function expanded_exec_header(): Node
-		return ui.row {
-			w_full = true,
-			min_w = 0,
-			h = ROW - 2,
-			pl = "$zeron.space.snug",
-			pr = "$space.1",
-			gap = "$space.2",
-			items = "center",
-			bg = "$surface.base",
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				gap = "$space.1",
-				items = "center",
-				ui.button {
-					h = 24,
-					p = 0,
-					gap = "$space.2",
-					shrink = 0,
-					items = "center",
-					rounded = "$radius.sm",
-					bg = "#00000000",
-					color = "$text.secondary",
-					hover = { bg = "#00000000", color = "$text.primary" },
-					active = { bg = "#00000000", color = "$text.primary" },
-					focus = control.ring,
-					selectable = false,
-					label = label,
-					expanded = true,
-					cursor = "pointer",
-					on_click = toggle,
-					glyph_node(),
-					ui.text {
-						verb,
-						literal = true,
-						shrink = 0,
-						text_size = "$font.size.sm",
-					},
-				},
-				ui.scroll_x {
-					grow = 1,
-					min_w = 0,
-					fade_x = { 12, 24 },
-					fade_overflow = true,
-					class = "tool-command-scroll",
-					ui.presence(function(): string
-						return single_line_command(now())
-					end, function(cmd: string): Node
-						return ToolDetail.highlighted_node(cmd, "shell", {
-							shrink = 0,
-							pr = "$space.2",
-							color = "$text.primary",
-						})
-					end),
-				},
-			},
-			ui.row {
-				shrink = 0,
-				gap = ui.raw(2, "tight icon pair"),
-				items = "center",
-				selectable = false,
-				ui.show(
-					function(): boolean
-						local c = now().copy_command
-						return type(c) == "string" and c ~= ""
-					end,
-					function(): Node
-						return ToolDetail.CopyButton {
-							text = function(): string
-								return copy_command_text(now())
-							end,
-							compact = true,
-						}
-					end
-				),
-				ui.button {
-					label = locale.t("common.close"),
-					w = 22,
-					h = 22,
-					p = 0,
-					shrink = 0,
-					items = "center",
-					justify = "center",
-					rounded = "$radius.sm",
-					bg = "#00000000",
-					color = "$text.tertiary",
-					hover = { bg = "$hover", color = "$text.primary" },
-					active = { bg = "$pressed" },
-					focus = control.ring,
-					cursor = "pointer",
-					selectable = false,
-					on_click = toggle,
-					Icon { name = "alt-arrow-down", size = 12 },
-				},
-			},
-		}
-	end
 	return ui.column {
 		w_full = true,
 		relative = true,
@@ -1312,9 +1196,7 @@ local function row(
 				bg = function(): string
 					return if showing() then "$zeron.prose.code.bg" else "#00000000"
 				end,
-				if t.kind == "exec"
-					then ui.show(showing, expanded_exec_header, standard_header)
-					elseif CHANGES[t.kind] then ui.show(showing, expanded_change_header, standard_header)
+				if CHANGES[t.kind] then ui.show(showing, expanded_change_header, standard_header)
 					else standard_header(),
 				ui.show(showing, function(): Node
 					return Opened { now = now, held = held, open_line = if name_opens then open_line else nil, pictures = pictures }

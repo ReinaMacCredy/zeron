@@ -9877,7 +9877,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
             let parsed_once: std::cell::OnceCell<Option<zeron_proto::ToolCall>> = std::cell::OnceCell::new();
             let parsed = || parsed_once.get_or_init(|| serde_json::from_value(call.clone()).ok()).as_ref();
             match call["kind"].as_str().unwrap_or_default() {
-                "exec" => ("exec", "Ran".into(), s("command")),
+                "exec" => ("exec", "Ran".into(), s("command").map(|c| short_command(&c))),
                 "readFile" => ("read", "Read".into(), s("path").map(|p| base(&p))),
                 "writeFile" => ("write", "Wrote".into(), s("path").map(|p| base(&p))),
                 "editFile" => ("edit", "Edited".into(), s("path").map(|p| base(&p))),
@@ -9942,7 +9942,8 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     if let Some(target) = &target {
         fields.push(("target", Value::from(target.as_str())));
     }
-    if let Some(call) = call_text(part).filter(|c| Some(c) != target.as_ref() || c.chars().count() > 56) {
+    // (A command's box always opens on its whole line: its label is cut short.)
+    if let Some(call) = call_text(part).filter(|c| kind == "exec" || Some(c) != target.as_ref() || c.chars().count() > 56) {
         fields.push(("call", Value::from(call.as_str())));
         if kind == "exec"
             && let Some(raw) = part["call"]["command"]
@@ -10138,6 +10139,69 @@ fn call_text(part: &Json) -> Option<String> {
         lines.push(format!("… {more} more lines"));
     }
     Some(lines.join("\n"))
+}
+
+/// A command's row label: no leading `cd <dir> &&`, and an absolute path
+/// shown by its name. Three segments or more, so a sed `'/re/d'` stays.
+fn short_command(command: &str) -> String {
+    let text = command.trim();
+    let rest = strip_cd(text).unwrap_or(text);
+    let mut out = String::with_capacity(rest.len());
+    let mut last = 0;
+    for (start, end) in shell_words(rest) {
+        if let Some(name) = path_name(&rest[start..end]) {
+            out.push_str(&rest[last..start]);
+            out.push_str(name);
+            last = end;
+        }
+    }
+    out.push_str(&rest[last..]);
+    if out.trim().is_empty() { text.to_owned() } else { out }
+}
+
+fn strip_cd(text: &str) -> Option<&str> {
+    let after = text.strip_prefix("cd").filter(|a| a.starts_with(char::is_whitespace))?;
+    let (_, end) = *shell_words(after).first()?;
+    let rest = after[end..].trim_start().strip_prefix("&&")?.trim_start();
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// Where a shell line's words are: split at blanks and operators outside quotes.
+fn shell_words(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let (mut start, mut quote) = (None, None);
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c.is_whitespace() || ";|&()<>".contains(c) => {
+                if let Some(s) = start.take() {
+                    spans.push((s, i));
+                }
+            }
+            None => {
+                start.get_or_insert(i);
+                if c == '\'' || c == '"' {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    if let Some(s) = start {
+        spans.push((s, text.len()));
+    }
+    spans
+}
+
+fn path_name(word: &str) -> Option<&str> {
+    let quoted = ['\'', '"'].iter().find_map(|q| word.strip_prefix(*q)?.strip_suffix(*q));
+    let path = quoted.unwrap_or(word);
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@~".contains(c) || (quoted.is_some() && c == ' ');
+    if !(path.starts_with('/') || path.starts_with("~/")) || !path.chars().all(plain) {
+        return None;
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    (segments.len() >= 3).then(|| segments[segments.len() - 1])
 }
 
 fn is_redacted_placeholder(command: &str) -> bool {
@@ -13816,7 +13880,19 @@ mod tests {
         assert_eq!(str_of(&ran, "call").as_deref(), Some(script));
         let short = tool(&part(json!({ "kind": "exec", "command": "cargo test" }))).expect("a tool");
         assert_eq!(str_of(&short, "target").as_deref(), Some("cargo test"));
-        assert_eq!(str_of(&short, "call"), None);
+        assert_eq!(str_of(&short, "call").as_deref(), Some("cargo test"), "a command's box opens on its line");
+        for (command, label) in [
+            ("cd '/Users/me/Code/shop/apps/zgx' && '/Users/me/Code/shop/target/debug/zgx' test ui", "zgx test ui"),
+            ("cd /w && ls -d /Users/me/Code/x/", "ls -d x"),
+            ("sed -n '/foo/d' f && cat /tmp/x.txt", "sed -n '/foo/d' f && cat /tmp/x.txt"),
+            ("cargo run -- --out=/a/b/c FOO=/a/b/c", "cargo run -- --out=/a/b/c FOO=/a/b/c"),
+            ("cd /w", "cd /w"),
+            ("'/a/b/my tool' git origin/main", "my tool git origin/main"),
+        ] {
+            let row = tool(&part(json!({ "kind": "exec", "command": command }))).expect("a tool");
+            assert_eq!(str_of(&row, "target").as_deref(), Some(label), "{command}");
+            assert_eq!(str_of(&row, "copy_command").as_deref(), Some(command));
+        }
         let search = tool(&part(json!({ "kind": "search", "pattern": "fn a\\(\n", "path": "src" }))).expect("a tool");
         assert_eq!(str_of(&search, "target").as_deref(), Some("fn a\\("));
         assert_eq!(str_of(&search, "call").as_deref(), Some("fn a\\(\n in src"));

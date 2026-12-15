@@ -18,6 +18,7 @@ export type Tool = {
 	target: string?,
 	call: string?,
 	call_raw: string?,
+	copy_command: string?,
 	prose: boolean?,
 	output: string?,
 	exit_code: number?,
@@ -580,12 +581,17 @@ local function exec_call_text(t: Tool): string?
 	return t.call
 end
 
+-- A shell command (a computer script and a redacted command carry no copy).
+local function is_command(t: Tool): boolean
+	return t.kind == "exec" and not t.prose and type(t.copy_command) == "string" and t.copy_command ~= ""
+end
+
 local function call_needs_block(t: Tool, embedded: boolean): boolean
 	local call = exec_call_text(t)
 	if type(call) ~= "string" or call == "" then
 		return false
 	end
-	if not embedded then
+	if not embedded or is_command(t) then
 		return true
 	end
 	if t.kind == "exec" then
@@ -608,7 +614,7 @@ local function call_header(now: () -> Tool, embedded: boolean): Node
 		ui.show(
 			function(): boolean
 				local t = now()
-				return not embedded and t.kind == "exec" and not t.prose
+				return (not embedded and t.kind == "exec" and not t.prose) or is_command(t)
 			end,
 			function(): Node
 				return ui.text {
@@ -664,12 +670,13 @@ local function call_header(now: () -> Tool, embedded: boolean): Node
 		),
 		ui.show(
 			function(): boolean
-				return not embedded
+				return not embedded or is_command(now())
 			end,
 			function(): Node
 				return CopyButton {
 					text = function(): string
-						local c = exec_call_text(now())
+						local t = now()
+						local c = if is_command(t) then t.copy_command else exec_call_text(t)
 						return if type(c) == "string" then c else ""
 					end,
 					compact = true,
