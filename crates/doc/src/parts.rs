@@ -815,12 +815,6 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                     // (`ReadToolOutput`, redacted the same way).
                     let is_delegating = zeron_proto::delegation::is_delegating_command(call);
                     let suppress = *privacy_suppressed || is_delegating;
-                    let tail = match (&*call, output.as_deref()) {
-                        (ToolCall::Exec { command }, Some(output)) if !suppress => {
-                            command_output_tail(command, output)
-                        }
-                        _ => None,
-                    };
                     let advice = output
                         .as_deref()
                         .filter(|_| zeron_proto::delegation::is_zeron_advisor(call))
@@ -830,6 +824,12 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                                 ADVICE_MAX_BYTES,
                             )
                         });
+                    let tail = match (&*call, output.as_deref()) {
+                        (ToolCall::Exec { command }, Some(output)) if !suppress && advice.is_none() => {
+                            command_output_tail(command, output)
+                        }
+                        _ => None,
+                    };
                     *exit_slot = if matches!(call, ToolCall::Exec { .. }) && !suppress {
                         *exit_code
                     } else {
@@ -2654,6 +2654,57 @@ mod tests {
                 resolved: true,
                 ..
             }
+        ));
+        // Zeron's advisor is the exception: the chip shows its answer.
+        for event in [
+            AgentEvent::ToolCall {
+                id: "a".into(),
+                call: ToolCall::Mcp {
+                    server: "zeron".into(),
+                    tool: "advisor".into(),
+                    input: Some(serde_json::json!({ "question": "Only bug?" })),
+                },
+            },
+            AgentEvent::ToolResult {
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+                id: "a".into(),
+                is_error: false,
+                output: Some("Read the whole file first.".into()),
+                diff: None,
+                exit_code: None,
+            },
+        ] {
+            fold_event_into_parts(&mut parts, &event);
+        }
+        assert!(matches!(
+            &parts[1],
+            MessagePart::Tool { output: Some(answer), .. } if answer == "Read the whole file first."
+        ));
+        // Over the CLI the answer is a command's stdout, kept whole, not as its last lines.
+        let answer = "line\n".repeat(40);
+        for event in [
+            AgentEvent::ToolCall {
+                id: "c".into(),
+                call: ToolCall::Exec {
+                    command: r#"zeron tool call advisor '{"question":"Only bug?"}'"#.into(),
+                },
+            },
+            AgentEvent::ToolResult {
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+                id: "c".into(),
+                is_error: false,
+                output: Some(answer.clone()),
+                diff: None,
+                exit_code: Some(0),
+            },
+        ] {
+            fold_event_into_parts(&mut parts, &event);
+        }
+        assert!(matches!(
+            &parts[2],
+            MessagePart::Tool { output: Some(kept), output_truncated: false, .. } if *kept == answer
         ));
     }
 

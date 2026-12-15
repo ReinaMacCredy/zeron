@@ -11056,7 +11056,9 @@ fn render_parts_with_policy(
                     );
                 let suppress_exec_tail = suppress
                     || zeron_proto::delegation::is_delegating_command(call)
-                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. }) && !is_display_error);
+                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
+                        && !is_display_error
+                        && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
                 MessagePart::Tool {
                     id: id.clone(),
                     call: sanitized,

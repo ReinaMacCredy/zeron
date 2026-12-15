@@ -16,6 +16,29 @@ fn field<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|k| v.get(*k))
 }
 
+/// The text a Zeron `advisor` call returned (or its error), the one MCP result
+/// the transcript keeps; every other MCP result stays out of the events.
+fn advisor_answer(item: &Value) -> Option<String> {
+    let call = ToolCall::Mcp {
+        server: str_field(item, &["server"]),
+        tool: str_field(item, &["tool"]),
+        input: item.get("arguments").filter(|v| !v.is_null()).cloned(),
+    };
+    if !zeron_proto::delegation::is_zeron_advisor(&call) {
+        return None;
+    }
+    if let Some(message) = item["error"]["message"].as_str() {
+        return Some(message.to_owned());
+    }
+    let text: Vec<&str> = item["result"]["content"]
+        .as_array()?
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    (!text.is_empty()).then(|| text.join("\n"))
+}
+
 fn str_field(v: &Value, keys: &[&str]) -> String {
     field(v, keys)
         .and_then(Value::as_str)
@@ -639,7 +662,7 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
             Phase::Completed => vec![AgentEvent::ToolResult {
                 id,
                 is_error: status == "failed",
-                output: None,
+                output: advisor_answer(item),
                 diff: None,
                 preview_paths: Vec::new(),
                 image_payloads: Vec::new(),
