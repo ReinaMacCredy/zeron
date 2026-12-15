@@ -1389,6 +1389,7 @@ fn refresh_setup_placeholder(st: &mut CoreState, machine: MachineWait) -> bool {
                     privacy_suppressed: false,
                     execution_key: None,
                     called_at_ms: None,
+                    script: None,
                 }],
                 created_at: created_at + 1,
                 device_id: String::new(),

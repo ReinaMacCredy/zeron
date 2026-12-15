@@ -7259,8 +7259,9 @@ const LIVE_ROWS_MOST: usize = 16;
 
 fn plain_part(p: &Json) -> bool {
     match p["kind"].as_str() {
+        // (A Code Mode call folds into its script's row, which the patch doesn't make.)
         Some("tool") => {
-            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true)
+            !display_tool(p) && !tool_search(p) && !is_agent(p) && delegating_part(p).is_none() && p["outputTruncated"].as_bool() != Some(true) && !p["script"].is_object()
         }
         Some("reasoning") => !p["text"].as_str().unwrap_or_default().trim().is_empty(),
         _ => false,
@@ -7764,7 +7765,7 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
     let visual = |p: &Json| device.is_some() && (p["kind"].as_str() == Some("visual") || p["htmlRender"].is_object());
     let cut = |p: &Json| p["kind"].as_str() == Some("tool") && p["outputTruncated"].as_bool() == Some(true);
     let counted = |p: &Json| crate::tool_details::diff_counted_only(p);
-    if !parts.iter().any(|p| visual(p) || cut(p) || counted(p)) {
+    if !parts.iter().any(|p| visual(p) || cut(p) || counted(p) || fetches_mcp_result(p)) {
         return None;
     }
     let mut entry = entry.clone();
@@ -7774,11 +7775,19 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
         {
             part["device"] = Json::String(device.to_owned());
         }
-        if cut(part) || counted(part) {
+        if cut(part) || counted(part) || fetches_mcp_result(part) {
             part["chat"] = Json::String(doc.to_owned());
         }
     }
     Some(entry)
+}
+
+/// A finished MCP call, whose result its host's journal keeps.
+pub(crate) fn fetches_mcp_result(part: &Json) -> bool {
+    part["kind"].as_str() == Some("tool")
+        && part["call"]["kind"].as_str() == Some("mcp")
+        && part["resolved"].as_bool() == Some(true)
+        && part["privacySuppressed"].as_bool() != Some(true)
 }
 
 pub(crate) fn host_of(doc: &str) -> Option<String> {
@@ -8900,11 +8909,23 @@ fn blocks_of(parts: &[&Json], streaming: bool) -> Value {
         }
         let first = group[0]["id"].as_str().unwrap_or_default();
         let live = streaming && group_last == last_ix;
-        let tools: Vec<Value> = group
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| tool_live(p, live && i + 1 == group.len()))
-            .collect();
+        let mut tools: Vec<Value> = Vec::new();
+        let mut at = 0;
+        while at < group.len() {
+            let end = at + script_len(&group[at..]);
+            let last = end == group.len();
+            if end == at + 1 && script_of(group[at]).is_none() {
+                tools.extend(tool_live(group[at], live && last));
+            } else {
+                let kids: Vec<Value> = group[at..end]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| tool_live(p, live && last && at + i + 1 == end))
+                    .collect();
+                tools.push(script_row(&group[at..end], kids, live && last));
+            }
+            at = end;
+        }
         out.push(Value::record([
             ("id", Value::from(format!("g:{first}").as_str())),
             ("kind", Value::from("tools")),
@@ -9575,6 +9596,63 @@ fn genus(part: &Json) -> Genus {
     }
 }
 
+/// A Code Mode inner call's script: the message it streamed under, and the
+/// script's own id once the session log named it.
+fn script_of(part: &Json) -> Option<(&str, Option<&str>)> {
+    let script = &part["script"];
+    Some((script["message"].as_str()?, script["run"].as_str()))
+}
+
+/// How many parts from the first run in its script (1 for a part in none).
+/// Scripts sent together share a message: a named script ends where
+/// another named one starts.
+fn script_len(parts: &[&Json]) -> usize {
+    let Some((message, mut run)) = parts.first().and_then(|p| script_of(p)) else {
+        return 1;
+    };
+    1 + parts[1..]
+        .iter()
+        .take_while(|p| match script_of(p) {
+            Some((m, r)) if m == message && (r.is_none() || run.is_none() || r == run) => {
+                run = run.or(r);
+                true
+            }
+            _ => false,
+        })
+        .count()
+}
+
+/// One Code Mode script (Code Mode A): its description, its calls' counts,
+/// and its calls as rows one level in.
+fn script_row(parts: &[&Json], tools: Vec<Value>, live: bool) -> Value {
+    let first = parts[0]["id"].as_str().unwrap_or_default();
+    let label = parts
+        .iter()
+        .find_map(|p| p["script"]["label"].as_str().filter(|l| !l.trim().is_empty()))
+        .unwrap_or("Script");
+    let commands = parts.iter().filter(|p| p["call"]["kind"] == "exec").count();
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let counts: Vec<String> = [
+        (commands, plural(commands, "command", "commands")),
+        (parts.len() - commands, plural(parts.len() - commands, "tool", "tools")),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(_, text)| text)
+    .collect();
+    let failures = parts.iter().filter(|p| p["isError"].as_bool() == Some(true)).count();
+    Value::record([
+        ("id", Value::from(format!("s:{first}").as_str())),
+        ("kind", Value::from("script")),
+        ("verb", Value::from("")),
+        ("target", Value::from(label.trim())),
+        ("counts", Value::from(counts.join(" · ").as_str())),
+        ("failures", Value::Num(failures as f64)),
+        ("live", Value::Bool(live)),
+        ("tools", Value::List(tools.into())),
+    ])
+}
+
 fn group_summary(group: &[&Json]) -> String {
     let mut tally = GroupTally::default();
     for p in group {
@@ -9942,7 +10020,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
             let parsed_once: std::cell::OnceCell<Option<zeron_proto::ToolCall>> = std::cell::OnceCell::new();
             let parsed = || parsed_once.get_or_init(|| serde_json::from_value(call.clone()).ok()).as_ref();
             match call["kind"].as_str().unwrap_or_default() {
-                "exec" => ("exec", "Ran".into(), s("command")),
+                "exec" => ("exec", "Ran".into(), s("command").map(|c| short_command(&c))),
                 "readFile" => ("read", "Read".into(), s("path").map(|p| base(&p))),
                 "writeFile" => ("write", "Wrote".into(), s("path").map(|p| base(&p))),
                 "editFile" => ("edit", "Edited".into(), s("path").map(|p| base(&p))),
@@ -10007,7 +10085,8 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     if let Some(target) = &target {
         fields.push(("target", Value::from(target.as_str())));
     }
-    if let Some(call) = call_text(part).filter(|c| Some(c) != target.as_ref() || c.chars().count() > 56) {
+    // (A command's box always opens on its whole line: its label is cut short.)
+    if let Some(call) = call_text(part).filter(|c| kind == "exec" || Some(c) != target.as_ref() || c.chars().count() > 56) {
         fields.push(("call", Value::from(call.as_str())));
         if kind == "exec"
             && let Some(raw) = part["call"]["command"]
@@ -10203,6 +10282,69 @@ fn call_text(part: &Json) -> Option<String> {
         lines.push(format!("… {more} more lines"));
     }
     Some(lines.join("\n"))
+}
+
+/// A command's row label: no leading `cd <dir> &&`, and an absolute path
+/// shown by its name. Three segments or more, so a sed `'/re/d'` stays.
+fn short_command(command: &str) -> String {
+    let text = command.trim();
+    let rest = strip_cd(text).unwrap_or(text);
+    let mut out = String::with_capacity(rest.len());
+    let mut last = 0;
+    for (start, end) in shell_words(rest) {
+        if let Some(name) = path_name(&rest[start..end]) {
+            out.push_str(&rest[last..start]);
+            out.push_str(name);
+            last = end;
+        }
+    }
+    out.push_str(&rest[last..]);
+    if out.trim().is_empty() { text.to_owned() } else { out }
+}
+
+fn strip_cd(text: &str) -> Option<&str> {
+    let after = text.strip_prefix("cd").filter(|a| a.starts_with(char::is_whitespace))?;
+    let (_, end) = *shell_words(after).first()?;
+    let rest = after[end..].trim_start().strip_prefix("&&")?.trim_start();
+    (!rest.is_empty()).then_some(rest)
+}
+
+/// Where a shell line's words are: split at blanks and operators outside quotes.
+fn shell_words(text: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let (mut start, mut quote) = (None, None);
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c.is_whitespace() || ";|&()<>".contains(c) => {
+                if let Some(s) = start.take() {
+                    spans.push((s, i));
+                }
+            }
+            None => {
+                start.get_or_insert(i);
+                if c == '\'' || c == '"' {
+                    quote = Some(c);
+                }
+            }
+        }
+    }
+    if let Some(s) = start {
+        spans.push((s, text.len()));
+    }
+    spans
+}
+
+fn path_name(word: &str) -> Option<&str> {
+    let quoted = ['\'', '"'].iter().find_map(|q| word.strip_prefix(*q)?.strip_suffix(*q));
+    let path = quoted.unwrap_or(word);
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@~".contains(c) || (quoted.is_some() && c == ' ');
+    if !(path.starts_with('/') || path.starts_with("~/")) || !path.chars().all(plain) {
+        return None;
+    }
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    (segments.len() >= 3).then(|| segments[segments.len() - 1])
 }
 
 fn is_redacted_placeholder(command: &str) -> bool {
@@ -13891,7 +14033,19 @@ mod tests {
         assert_eq!(str_of(&ran, "call").as_deref(), Some(script));
         let short = tool(&part(json!({ "kind": "exec", "command": "cargo test" }))).expect("a tool");
         assert_eq!(str_of(&short, "target").as_deref(), Some("cargo test"));
-        assert_eq!(str_of(&short, "call"), None);
+        assert_eq!(str_of(&short, "call").as_deref(), Some("cargo test"), "a command's box opens on its line");
+        for (command, label) in [
+            ("cd '/Users/me/Code/shop/apps/zgx' && '/Users/me/Code/shop/target/debug/zgx' test ui", "zgx test ui"),
+            ("cd /w && ls -d /Users/me/Code/x/", "ls -d x"),
+            ("sed -n '/foo/d' f && cat /tmp/x.txt", "sed -n '/foo/d' f && cat /tmp/x.txt"),
+            ("cargo run -- --out=/a/b/c FOO=/a/b/c", "cargo run -- --out=/a/b/c FOO=/a/b/c"),
+            ("cd /w", "cd /w"),
+            ("'/a/b/my tool' git origin/main", "my tool git origin/main"),
+        ] {
+            let row = tool(&part(json!({ "kind": "exec", "command": command }))).expect("a tool");
+            assert_eq!(str_of(&row, "target").as_deref(), Some(label), "{command}");
+            assert_eq!(str_of(&row, "copy_command").as_deref(), Some(command));
+        }
         let search = tool(&part(json!({ "kind": "search", "pattern": "fn a\\(\n", "path": "src" }))).expect("a tool");
         assert_eq!(str_of(&search, "target").as_deref(), Some("fn a\\("));
         assert_eq!(str_of(&search, "call").as_deref(), Some("fn a\\(\n in src"));
@@ -14087,6 +14241,27 @@ mod tests {
         assert_eq!(text_of(&blocks[2], "summary"), "Ran 2 commands · read 1 file");
         assert!(!blocks[2].field("live").is_some_and(Value::truthy));
         assert!(blocks[4].field("live").is_some_and(Value::truthy));
+        // Code Mode: two scripts sent in one message split where the second is named.
+        let scripted = |id: &str, run: Option<&str>, label: Option<&str>, failed: bool| {
+            let mut part = exec(id);
+            part["script"] = json!({ "message": "m1", "run": run, "label": label });
+            part["isError"] = json!(failed);
+            part
+        };
+        let blocks_of_entry = |entry: &Json| -> Vec<Value> { super::blocks(entry).list().to_vec() };
+        let entry = json!({ "id": "b", "role": "assistant", "status": "complete", "parts": [
+            scripted("c1", Some("r1"), Some("Check the shop"), false), scripted("c2", None, None, false),
+            scripted("c3", Some("r2"), None, true), exec("x6"),
+        ] });
+        let scripts = blocks_of_entry(&entry);
+        let rows = scripts[0].field("tools").map(Value::list).unwrap_or_default();
+        let shape: Vec<String> = rows
+            .iter()
+            .map(|r| format!("{}:{}:{}", text_of(r, "kind"), text_of(r, "target"), r.field("tools").map_or(0, |t| t.list().len())))
+            .collect();
+        assert_eq!(shape, ["script:Check the shop:2", "script:Script:1", "exec:ls:0"]);
+        assert_eq!(text_of(&rows[0], "counts"), "2 commands");
+        assert!(matches!(rows[1].field("failures"), Some(Value::Num(n)) if *n == 1.0));
     }
 
     fn text_of(v: &Value, key: &str) -> String {

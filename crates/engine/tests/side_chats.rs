@@ -524,6 +524,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
         privacy_suppressed: false,
         execution_key: None,
         called_at_ms: None,
+        script: None,
     };
     core.doc_host
         .open("main")

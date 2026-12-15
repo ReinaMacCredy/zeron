@@ -199,7 +199,7 @@ test("a command the chat kept the end of loads all lines automatically on open a
 	local app = work()
 	app:set_state("test_tool_whole", "hold")
 	open_row(app, "Ran cargo test --workspace")
-	expect(app:has('.tool-command-scroll >> ~"cargo test --workspace"')).to_be(true)
+	expect(app:has('.tool-call-header >> ~"cargo test --workspace"')).to_be(true)
 	expect(wholes(app)).to_be(1)
 	expect(app:has('.tool-output-loading >> ~"Loading all 300 lines…"')).to_be(true)
 	expect(app:has('.tool-output-text >> ~"case 291 ok"')).to_be(true)

@@ -676,7 +676,7 @@ test("a command of five lines is one line in its row, and opened shows them all"
 		end
 	end
 	expect(after ~= nil and after >= block.y + block.h).to_be(true)
-	expect(ran2.h).to_be(24)
+	expect(ran2.h).to_be(26)
 	app:click(opened)
 	settle(app)
 	local tall = false

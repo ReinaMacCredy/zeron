@@ -395,15 +395,27 @@ fn empty_tool_result(id: impl Into<String>, is_error: bool) -> AgentEvent {
     }
 }
 
-fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<String, bool>) {
+/// A call whose result keeps its output on its event.
+#[derive(Debug, Clone, Copy)]
+enum Kept {
+    Command { background: bool },
+    Mcp,
+}
+
+fn note_kept_calls(f: &MessageFrame, kept: &mut std::collections::HashMap<String, Kept>) {
     for b in f.message.blocks() {
-        if b.kind == "tool_use" && is_shell_tool(&b.name) {
+        if b.kind != "tool_use" {
+            continue;
+        }
+        if is_shell_tool(&b.name) {
             let background = b
                 .input
                 .get("run_in_background")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            commands.insert(b.id, background);
+            kept.insert(b.id, Kept::Command { background });
+        } else if b.name.starts_with("mcp__") {
+            kept.insert(b.id, Kept::Mcp);
         }
     }
 }
@@ -412,17 +424,19 @@ fn note_commands(f: &MessageFrame, commands: &mut std::collections::HashMap<Stri
 /// end of it, [`zeron_proto::command_output_cap`]) and exit code: Claude Code
 /// leads a failed command's text with `Exit code N`; one that succeeded says
 /// nothing, so it exited 0 — unless it went to the background, which says
-/// only that it started. Every other tool's output stays off the event,
-/// except `script`, a Zeron computer call's first line.
+/// only that it started. An MCP call's keeps its text's head
+/// ([`zeron_proto::mcp_output_cap`]) for the host's journal; the doc drops it.
+/// Every other tool's output stays off the event, except `script`, a Zeron
+/// computer call's first line.
 fn tool_result(
     b: &ContentBlock,
-    commands: &mut std::collections::HashMap<String, bool>,
+    kept: &mut std::collections::HashMap<String, Kept>,
     script: Option<String>,
     diff: Option<zeron_proto::ToolDiff>,
 ) -> AgentEvent {
     let is_error = b.is_error.unwrap_or(false);
-    let (output, exit_code) = match commands.remove(&b.tool_use_id) {
-        Some(background) => {
+    let (output, exit_code) = match kept.remove(&b.tool_use_id) {
+        Some(Kept::Command { background }) => {
             let text = result_text(&b.content);
             let (code, rest) = match text
                 .strip_prefix("Exit code ")
@@ -436,6 +450,7 @@ fn tool_result(
             let exit = code.or((!is_error && !background).then_some(0));
             (zeron_proto::command_output_cap(rest), exit)
         }
+        Some(Kept::Mcp) => (zeron_proto::mcp_output_cap(&result_text(&b.content)), None),
         None => (None, None),
     };
     AgentEvent::ToolResult {
@@ -806,7 +821,8 @@ pub(crate) struct Normalizer {
     /// can be labeled with the file the tool named. Removed when the result
     /// arrives.
     tool_paths: std::collections::HashMap<String, String>,
-    command_calls: std::collections::HashMap<String, bool>,
+    kept_calls: std::collections::HashMap<String, Kept>,
+    pub code_mode: CodeModeLog,
     typed_fork: Option<TypedFork>,
     fork_transcripts: bool,
     assistant_message_id: String,
@@ -851,7 +867,8 @@ impl Normalizer {
             pending_advisor: std::collections::HashMap::new(),
             pending_skill: std::collections::HashMap::new(),
             tool_paths: std::collections::HashMap::new(),
-            command_calls: std::collections::HashMap::new(),
+            kept_calls: std::collections::HashMap::new(),
+            code_mode: CodeModeLog::default(),
             typed_fork: None,
             fork_transcripts: true,
             assistant_message_id: new_message_id(),
@@ -886,7 +903,7 @@ impl Normalizer {
         }
         let mut events: Vec<AgentEvent> = results
             .iter()
-            .map(|block| tool_result(block, &mut self.command_calls, None, None))
+            .map(|block| tool_result(block, &mut self.kept_calls, None, None))
             .collect();
         self.attach_result_images(frame, &results, &mut events);
         events
@@ -1254,7 +1271,7 @@ impl Normalizer {
             return Vec::new();
         };
         let events = if assistant {
-            note_commands(&f, &mut self.command_calls);
+            note_kept_calls(&f, &mut self.kept_calls);
             subagent_message(&mut self.tool_paths, &chip, &f)
         } else {
             self.tool_result_events(&f, false)
@@ -1623,7 +1640,7 @@ impl Normalizer {
             }
 
             Frame::Assistant(f) => {
-                note_commands(&f, &mut self.command_calls);
+                note_kept_calls(&f, &mut self.kept_calls);
                 if let Some(parent) = f.parent_tool_use_id.as_deref().map(|p| self.spawn_of(p)) {
                     let parent = &parent;
                     if self.fork_repeat(parent, f.uuid.as_deref()) {
@@ -1729,6 +1746,11 @@ impl Normalizer {
                 );
                 for b in f.message.blocks() {
                     out.extend(self.advisor_events(None, &b));
+                    if b.kind == "tool_use"
+                        && let Some(message) = &f.message.id
+                    {
+                        out.extend(self.code_mode.started(&b.id, message));
+                    }
                 }
                 self.last_model = f.message.model.clone().or(self.last_model.take());
                 if let Some(usage) = &f.message.usage {
@@ -1841,10 +1863,14 @@ impl Normalizer {
                     .iter()
                     .zip(scripts)
                     .map(|(b, script)| {
-                        tool_result(b, &mut self.command_calls, script, diff.clone())
+                        tool_result(b, &mut self.kept_calls, script, diff.clone())
                     })
                     .collect();
                 self.attach_result_images(&f, &results, &mut tool_results);
+                if feed.is_none() && results.iter().any(|b| self.code_mode.waits_on(&b.tool_use_id)) {
+                    let session = self.session_id.clone();
+                    tool_results.extend(self.code_mode.settle(session.as_deref()));
+                }
                 if let Some(parent) = &feed {
                     let loaded_inline = !skill_paths.is_empty();
                     // A subagent's tool results echo on the main channel too;
@@ -2134,6 +2160,9 @@ impl Normalizer {
                     }
                 };
                 let mut out = self.settle_pending_advisors();
+                let session = self.session_id.clone();
+                out.extend(self.code_mode.settle(session.as_deref()));
+                self.code_mode.waiting.clear();
                 out.extend(limit);
                 out.extend(held.map(|message| AgentEvent::Error { message }));
                 out.extend(usage_limit);
@@ -2163,6 +2192,10 @@ impl Normalizer {
 }
 
 fn session_file(config_root: &std::path::Path, session_id: &str) -> Option<std::fs::File> {
+    std::fs::File::open(session_path(config_root, session_id)?).ok()
+}
+
+fn session_path(config_root: &std::path::Path, session_id: &str) -> Option<std::path::PathBuf> {
     if session_id.is_empty()
         || !session_id
             .chars()
@@ -2173,9 +2206,141 @@ fn session_file(config_root: &std::path::Path, session_id: &str) -> Option<std::
     std::fs::read_dir(config_root.join("projects"))
         .ok()?
         .flatten()
-        .find_map(|project| {
-            std::fs::File::open(project.path().join(format!("{session_id}.jsonl"))).ok()
+        .map(|project| project.path().join(format!("{session_id}.jsonl")))
+        .find(|path| path.is_file())
+}
+
+/// Code Mode: an inner call (`toolu_cc_…`) streams under its script's
+/// message id, which two scripts sent together share. The script itself
+/// (the `REPL` call and its description) reaches only the session log,
+/// about 100 ms after its first inner call, where a `host-row` record
+/// names each inner call's script (live capture 2026-12-15).
+#[derive(Default)]
+pub(crate) struct CodeModeLog {
+    pub root: Option<std::path::PathBuf>,
+    path: Option<std::path::PathBuf>,
+    read: u64,
+    waiting: std::collections::HashMap<String, String>,
+    runs: std::collections::HashMap<String, String>,
+    labels: std::collections::HashMap<String, String>,
+}
+
+impl CodeModeLog {
+    fn started(&mut self, id: &str, message: &str) -> Option<AgentEvent> {
+        if self.root.is_none() || !id.starts_with("toolu_cc_") {
+            return None;
+        }
+        self.waiting.insert(id.to_owned(), message.to_owned());
+        Some(AgentEvent::ToolScript {
+            id: id.to_owned(),
+            script: zeron_proto::ToolScript {
+                message: message.to_owned(),
+                run: None,
+                label: None,
+            },
         })
+    }
+
+    /// A resumed session's earlier scripts are settled: read only what follows.
+    pub(crate) fn skip_to_end(&mut self, session_id: &str) {
+        self.path = self.root.as_deref().and_then(|root| session_path(root, session_id));
+        self.read = self
+            .path
+            .as_ref()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |meta| meta.len());
+    }
+
+    fn waits_on(&self, id: &str) -> bool {
+        self.waiting.contains_key(id)
+    }
+
+    fn settle(&mut self, session_id: Option<&str>) -> Vec<AgentEvent> {
+        if self.waiting.is_empty() {
+            return Vec::new();
+        }
+        self.scan(session_id);
+        let named: Vec<String> = self
+            .waiting
+            .keys()
+            .filter(|id| self.runs.contains_key(*id))
+            .cloned()
+            .collect();
+        named
+            .into_iter()
+            .filter_map(|id| {
+                let message = self.waiting.remove(&id)?;
+                let run = self.runs[&id].clone();
+                Some(AgentEvent::ToolScript {
+                    script: zeron_proto::ToolScript {
+                        message,
+                        label: self.labels.get(&run).cloned(),
+                        run: Some(run),
+                    },
+                    id,
+                })
+            })
+            .collect()
+    }
+
+    fn scan(&mut self, session_id: Option<&str>) {
+        use std::io::{Read as _, Seek as _};
+        if self.path.is_none() {
+            self.path = self
+                .root
+                .as_deref()
+                .zip(session_id)
+                .and_then(|(root, session)| session_path(root, session));
+        }
+        let Some(mut file) = self.path.as_ref().and_then(|p| std::fs::File::open(p).ok()) else {
+            return;
+        };
+        if file.seek(std::io::SeekFrom::Start(self.read)).is_err() {
+            return;
+        }
+        let mut fresh = Vec::new();
+        if file.read_to_end(&mut fresh).is_err() {
+            return;
+        }
+        // A line still being written waits for the next scan.
+        let Some(end) = fresh.iter().rposition(|b| *b == b'\n') else {
+            return;
+        };
+        self.read += end as u64 + 1;
+        for line in fresh[..end].split(|b| *b == b'\n') {
+            let wanted = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+            if !wanted(b"\"host-row\"") && !wanted(b"\"REPL\"") {
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            match record.get("type").and_then(Value::as_str) {
+                Some("host-row") => {
+                    let block = &record["block"];
+                    if let (Some("tool_use"), Some(id), Some(run)) = (
+                        block["type"].as_str(),
+                        block["id"].as_str(),
+                        record["ranByToolUseId"].as_str(),
+                    ) {
+                        self.runs.insert(id.to_owned(), run.to_owned());
+                    }
+                }
+                Some("assistant") => {
+                    for block in record["message"]["content"].as_array().into_iter().flatten() {
+                        if block["type"] == "tool_use"
+                            && block["name"] == "REPL"
+                            && let (Some(id), Some(description)) =
+                                (block["id"].as_str(), block["input"]["description"].as_str())
+                        {
+                            self.labels.insert(id.to_owned(), description.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 pub(crate) fn started_in_code_mode(config_root: &std::path::Path, session_id: &str) -> bool {
@@ -4090,6 +4255,96 @@ mod tests {
                 AgentEvent::Subagent { parent_tool_use_id, .. } if parent_tool_use_id == "toolu_spawn"
             )), "{events:?}");
         }
+    }
+
+    /// Shapes from a live Haiku Code Mode run (2026-12-15): two scripts in
+    /// one message, the session log written only after the first inner call.
+    #[test]
+    fn a_code_mode_call_names_its_script_once_the_session_log_does() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("projects/encoded-project");
+        std::fs::create_dir_all(&project).unwrap();
+        let mut norm = Normalizer::new();
+        norm.code_mode.root = Some(root.path().to_owned());
+        norm.normalize(
+            crate::claude::wire::parse_frame(
+                r#"{"type":"system","subtype":"init","model":"m","cwd":"/x","session_id":"s-cm"}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"msg_1","content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"echo"}}}}]}},"parent_tool_use_id":null}}"#
+            )
+        };
+        let result = |id: &str| {
+            format!(
+                r#"{{"type":"user","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{id}","content":"ok"}}]}},"parent_tool_use_id":null}}"#
+            )
+        };
+        let scripts = |events: Vec<AgentEvent>| -> Vec<(String, zeron_proto::ToolScript)> {
+            events
+                .into_iter()
+                .filter_map(|e| match e {
+                    AgentEvent::ToolScript { id, script } => Some((id, script)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let feed = |norm: &mut Normalizer, raw: &str| {
+            norm.normalize(crate::claude::wire::parse_frame(raw).unwrap(), false)
+        };
+        assert_eq!(
+            scripts(feed(&mut norm, &call("toolu_cc_a"))),
+            [("toolu_cc_a".to_owned(), zeron_proto::ToolScript { message: "msg_1".into(), run: None, label: None })]
+        );
+        assert!(scripts(feed(&mut norm, &call("toolu_plain"))).is_empty());
+        let row = |run: &str, id: &str| {
+            json!({"type":"host-row","ranByToolUseId":run,"block":{"type":"tool_use","id":id,"name":"Bash"}}).to_string()
+        };
+        let repl = json!({"type":"assistant","message":{"id":"msg_1","content":[
+            {"type":"tool_use","id":"toolu_r1","name":"REPL","input":{"code":"$`echo`","description":"Check the shop"}},
+        ]}})
+        .to_string();
+        std::fs::write(
+            project.join("s-cm.jsonl"),
+            format!("{}\n{repl}\n{}", row("toolu_r1", "toolu_cc_a"), "{\"type\":\"host-row\""),
+        )
+        .unwrap();
+        assert_eq!(
+            scripts(feed(&mut norm, &result("toolu_cc_a"))),
+            [(
+                "toolu_cc_a".to_owned(),
+                zeron_proto::ToolScript {
+                    message: "msg_1".into(),
+                    run: Some("toolu_r1".into()),
+                    label: Some("Check the shop".into()),
+                }
+            )]
+        );
+        // The second script's call; its row lands only by the turn's end.
+        feed(&mut norm, &call("toolu_cc_b"));
+        assert!(scripts(feed(&mut norm, &result("toolu_cc_b"))).is_empty());
+        std::fs::write(
+            project.join("s-cm.jsonl"),
+            format!(
+                "{}\n{repl}\n{}\n",
+                row("toolu_r1", "toolu_cc_a"),
+                row("toolu_r2", "toolu_cc_b")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            scripts(feed(
+                &mut norm,
+                r#"{"type":"result","subtype":"success","result":"ok","session_id":"s-cm"}"#
+            )),
+            [(
+                "toolu_cc_b".to_owned(),
+                zeron_proto::ToolScript { message: "msg_1".into(), run: Some("toolu_r2".into()), label: None }
+            )]
+        );
     }
 
     #[test]

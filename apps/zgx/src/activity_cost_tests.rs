@@ -277,6 +277,10 @@ fn a_reply_made_from_its_patches_is_the_reply_built_whole() {
         fast,
         "every change made from the kept row"
     );
+    let mut scripted = call(2000, 0);
+    scripted["script"] = json!({ "message": "m1" });
+    entry["parts"].as_array_mut().unwrap().push(scripted);
+    assert_eq!(patched(&entry, &["t2000"]), whole(&entry), "a script's call arriving");
     entry["parts"]
         .as_array_mut()
         .unwrap()

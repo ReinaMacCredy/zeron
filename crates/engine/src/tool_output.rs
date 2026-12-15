@@ -36,24 +36,39 @@ pub fn read(
     let exchange = journal
         .tool_exchange_for_key(chat, tool_id, execution_key)?
         .ok_or(ToolOutputError::NotAvailable)?;
-    let ToolCall::Exec { command } = &exchange.call else {
-        return Err(ToolOutputError::NotACommand);
-    };
     if zeron_proto::delegation::is_delegating_command(&exchange.call) {
         return Err(ToolOutputError::NotACommand);
     }
     let result = exchange.result.ok_or(ToolOutputError::NotFinished)?;
-    match journal.tool_output_decision(chat, execution_key)? {
-        Some(ToolOutputDecision::Allowed) => {}
-        Some(ToolOutputDecision::Suppressed) => return Err(ToolOutputError::NotACommand),
-        None => return Err(ToolOutputError::NotAvailable),
-    }
-    let whole = result.output.as_deref().and_then(|output| {
-        zeron_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
-    });
-    let (text, lines, trimmed) = match whole {
-        Some(end) => (end.text, end.lines, end.truncated),
-        None => (String::new(), 0, false),
+    // (Only a command records a decision; an MCP call has one only when suppressed.)
+    let (text, lines, trimmed, input) = match &exchange.call {
+        ToolCall::Exec { command } => {
+            match journal.tool_output_decision(chat, execution_key)? {
+                Some(ToolOutputDecision::Allowed) => {}
+                Some(ToolOutputDecision::Suppressed) => return Err(ToolOutputError::NotACommand),
+                None => return Err(ToolOutputError::NotAvailable),
+            }
+            match result.output.as_deref().and_then(|output| {
+                zeron_doc::command_output_end(command, output, usize::MAX, TOOL_OUTPUT_MAX_BYTES)
+            }) {
+                Some(end) => (end.text, end.lines, end.truncated, None),
+                None => (String::new(), 0, false, None),
+            }
+        }
+        ToolCall::Mcp { input, .. } => {
+            if journal.tool_output_decision(chat, execution_key)? == Some(ToolOutputDecision::Suppressed) {
+                return Err(ToolOutputError::NotACommand);
+            }
+            let raw = result.output.as_deref().unwrap_or_default();
+            let (raw, trimmed) = match raw.strip_suffix(zeron_proto::MCP_OUTPUT_TRIMMED) {
+                Some(head) => (head, true),
+                None => (raw, false),
+            };
+            let text = mcp_text(raw, trimmed);
+            let lines = text.lines().count() as u64;
+            (text, lines, trimmed, input.as_ref().map(redact_json))
+        }
+        _ => return Err(ToolOutputError::NotACommand),
     };
     let start = usize::try_from(offset).map_err(|_| ToolOutputError::BadOffset)?;
     if start > text.len() || !text.is_char_boundary(start) {
@@ -71,7 +86,32 @@ pub fn read(
         lines,
         trimmed,
         exit_code: result.exit_code,
+        input,
     })
+}
+
+/// An MCP result as it leaves the host: a JSON one redacted string by string
+/// (a secret inside an escaped string has no line of its own), anything else
+/// as text.
+fn mcp_text(raw: &str, trimmed: bool) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(value) if !trimmed => {
+            let redacted = redact_json(&value);
+            // (Written again only when it changed: a map's key order isn't kept.)
+            if redacted == value { raw.to_owned() } else { serde_json::to_string_pretty(&redacted).unwrap_or_default() }
+        }
+        _ => zeron_proto::redact::redact_command_output(raw),
+    }
+}
+
+fn redact_json(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => Value::String(zeron_proto::redact::redact_command_output(s)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_json).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), redact_json(v))).collect()),
+        other => other.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -163,6 +203,39 @@ mod tests {
             }
             assert!(chunks < 1000, "no end");
         }
+    }
+
+    #[test]
+    fn an_mcp_result_and_its_input_leave_redacted_with_no_decision_needed() {
+        let secret_input = serde_json::json!({ "store": "north", "token": "ghp_abcdefghijklmnopqrstuvwxyz0123456789" });
+        let output = r#"{"open":true,"auth":"Bearer sk-ant-api03-abcdefghijklmnop","key":"-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----"}"#;
+        let big = format!(r#"{{"a":"{}"}}"#, "x".repeat(zeron_proto::MCP_OUTPUT_CAP));
+        let mcp = |id: &str| {
+            call(
+                id,
+                ToolCall::Mcp {
+                    server: "demo".into(),
+                    tool: "shop_status".into(),
+                    input: Some(secret_input.clone()),
+                },
+            )
+        };
+        let (_dir, journal) = journal_raw(&[
+            mcp("m1"),
+            result("m1", output, None),
+            mcp("m2"),
+            result("m2", &zeron_proto::mcp_output_cap(&big).unwrap(), None),
+        ]);
+        let chunk = read(&journal, "chat-1", "m1", &key_for("m1"), 0).unwrap();
+        let input = serde_json::to_string(&chunk.input).unwrap();
+        for secret in ["ghp_abcdef", "sk-ant-api03", "b3BlbnNzaC1rZXkt"] {
+            assert!(!chunk.text.contains(secret) && !input.contains(secret), "{secret} survived: {} {input}", chunk.text);
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&chunk.text).unwrap_or_else(|e| panic!("still JSON: {e}: {}", chunk.text));
+        assert_eq!((parsed["open"].as_bool(), chunk.input.as_ref().map(|i| i["store"].clone())), (Some(true), Some("north".into())));
+        assert!(!chunk.trimmed);
+        let (text, last, _) = read_all(&journal, "chat-1", "m2");
+        assert!(last.trimmed && !text.ends_with(zeron_proto::MCP_OUTPUT_TRIMMED) && text.starts_with(r#"{"a":"xxx"#));
     }
 
     #[test]
