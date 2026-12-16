@@ -93,15 +93,6 @@ local function git_on(c: sessions.Chat?): boolean
 	return false
 end
 
-local function device_icon(d: sessions.Device?): string
-	if d and d.platform == "cloud" then
-		return "cloud"
-	elseif d and d.platform == "linux" and not d.here then
-		return "remote-server"
-	end
-	return "laptop"
-end
-
 local function panel(): any
 	return (boundary.load("@app/screens/panel"))
 end
@@ -109,6 +100,8 @@ end
 type RowProps = {
 	id: string,
 	icon: string | () -> string,
+	-- Its glyph's ink (another device's hue), where not the label's.
+	ink: (() -> string?)?,
 	label: () -> string,
 	trail: Node?,
 	menu: boolean?,
@@ -125,7 +118,7 @@ local function row(props: RowProps): Node
 		px = ui.raw(10, WHY),
 		gap = ui.raw(11, WHY),
 		items = "center",
-		rounded = ui.raw(9, WHY),
+		rounded = "$zeron.corner.9",
 		role = if act then "button" else nil,
 		label = props.label,
 		focusable = act ~= nil,
@@ -142,7 +135,10 @@ local function row(props: RowProps): Node
 		end,
 		ui.row {
 			shrink = 0,
-			color = if props.muted then "$text.secondary" else "$text.primary",
+			color = function(): string
+				local ink = if props.ink then props.ink() else nil
+				return ink or (if props.muted then "$text.secondary" else "$text.primary")
+			end,
 			ui.presence(function(): string
 				local icon = props.icon
 				return if type(icon) == "function" then icon() else icon
@@ -186,7 +182,7 @@ local ThreadRow = ui.component(function(props: { run: any, clock: any }): Node
 		px = ui.raw(10, WHY),
 		gap = ui.raw(11, WHY),
 		items = "center",
-		rounded = ui.raw(9, WHY),
+		rounded = "$zeron.corner.9",
 		role = "button",
 		label = r.title,
 		focusable = true,
@@ -271,7 +267,7 @@ local function heading(text: () -> string): Node
 end
 
 local function divider(): Node
-	return ui.div { h = 1, mx = ui.raw(4, WHY), my = ui.raw(6, WHY), bg = "$border" }
+	return ui.div { h = 1, mx = ui.raw(4, WHY), my = ui.raw(6, WHY), bg = "$zeron.divider.line" }
 end
 
 local Threads = ui.component(function(props: { session: () -> string? }): Node
@@ -646,7 +642,7 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 		id = "chat-card",
 		w = motion.tween(M.width, { duration = SHIFT_MS, ease = EASE }),
 		p = ui.raw(6, WHY),
-		rounded = ui.raw(16, WHY),
+		rounded = "$zeron.corner.16",
 		origin = { 1, 0 },
 		pointer_events = "auto",
 		Goal.Section { chat = props.session, rule = divider },
@@ -654,11 +650,21 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 			id = "chat-card-device",
 			icon = function(): string
 				local c = chat()
-				return device_icon(if c then device_of(c.device) else nil)
+				local d = if c then device_of(c.device) else nil
+				return if d then sessions.device_icon(d.platform) else "laptop"
+			end,
+			ink = function(): string?
+				local c = chat()
+				local look = if c then sessions.device_look(c.device) else nil
+				return if look then look.ink else nil
 			end,
 			label = function(): string
 				local c = chat()
 				local d = if c then device_of(c.device) else nil
+				local look = if c then sessions.device_look(c.device) else nil
+				if look and look.offline then
+					return `{look.name} {locale.s("ds.device.offline")}`
+				end
 				return if d then d.name else locale.s("sidecar.local")
 			end,
 			trail = ui.show(
@@ -797,7 +803,7 @@ M.Card = ui.component(function(props: { session: () -> string? }): Node
 			end,
 			ui.column {
 				w_full = true,
-				ui.div { h = 1, mx = ui.raw(4, WHY), my = ui.raw(6, WHY), bg = "$border" },
+				ui.div { h = 1, mx = ui.raw(4, WHY), my = ui.raw(6, WHY), bg = "$zeron.divider.line" },
 				row {
 					id = "chat-card-branch",
 					icon = "git-branch",
@@ -851,7 +857,7 @@ local function toggle(id: string, label: string, on: () -> boolean, glyph: Node,
 		h = ui.raw(26, WHY),
 		items = "center",
 		justify = "center",
-		rounded = ui.raw(7, WHY),
+		rounded = "$zeron.corner.7",
 		bg = function(): string
 			return if on() then "$zeron.secondary.bg" else "#00000000"
 		end,
@@ -920,10 +926,10 @@ M.Corner = ui.component(function(props: { session: () -> string? }): Node
 					label = locale.t("chat.card.toggles"),
 					p = ui.raw(2, WHY),
 					gap = ui.raw(2, WHY),
-					rounded = ui.raw(9, WHY),
+					rounded = "$zeron.corner.9",
 					border = 1,
 					border_color = "$border",
-					bg = "$surface.base",
+					bg = "$zeron.outlined",
 					pointer_events = "auto",
 					toggle("chat-toggle-card", "chat.card.toggle_card", function(): boolean
 						return M.open:get()

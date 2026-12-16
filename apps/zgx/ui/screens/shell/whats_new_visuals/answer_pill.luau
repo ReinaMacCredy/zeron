@@ -149,7 +149,7 @@ local function visual(clock: K.Clock, hero: boolean): Node
 			px = K.sp(6),
 			items = "center",
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			tabs,
 			K.text(10.5, "$text.tertiary", "\u{d7}"),
 		},

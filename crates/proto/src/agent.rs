@@ -1027,6 +1027,26 @@ pub const LIVE_PLAN_TOOL_ID: &str = "acp-plan";
 
 pub const COMMAND_OUTPUT_CAP: usize = 32 * 1024;
 
+/// An MCP result rides its event to the host's journal (never the doc) whole
+/// up to this; past it, its head and [`MCP_OUTPUT_TRIMMED`]. Its head, not
+/// its tail: the row parses it as JSON, which a cut start never is.
+pub const MCP_OUTPUT_CAP: usize = 64 * 1024;
+pub const MCP_OUTPUT_TRIMMED: &str = "\n[output trimmed]";
+
+pub fn mcp_output_cap(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.len() <= MCP_OUTPUT_CAP {
+        return Some(text.to_owned());
+    }
+    let mut end = MCP_OUTPUT_CAP;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(format!("{}{MCP_OUTPUT_TRIMMED}", &text[..end]))
+}
+
 pub fn command_output_cap(text: &str) -> Option<String> {
     if text.is_empty() {
         return None;
@@ -1539,6 +1559,19 @@ pub enum ToolReviewStatus {
     TimedOut,
 }
 
+/// A Code Mode inner call's script. Scripts sent together share
+/// `message`; `run` (the script's own tool_use id) and `label` (its
+/// description) come once the session log names them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolScript {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolReview {
@@ -1795,6 +1828,12 @@ pub enum AgentEvent {
     ToolReviewed {
         id: String,
         review: ToolReview,
+    },
+    /// A Code Mode script's inner call: the script it ran in.
+    #[serde(rename_all = "camelCase")]
+    ToolScript {
+        id: String,
+        script: ToolScript,
     },
     #[serde(rename_all = "camelCase")]
     ContextUsage {

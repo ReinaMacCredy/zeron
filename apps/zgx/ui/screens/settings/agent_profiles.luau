@@ -275,7 +275,7 @@ local function tools_row(nested: boolean, children: { Child }): Node
 	for _, c in children do
 		table.insert(p, c)
 	end
-	return ui.column { w_full = true, ui.div { w_full = true, h = 1, bg = "$border" }, ui.row(p) }
+	return ui.column { w_full = true, ui.div { w_full = true, h = 1, bg = "$zeron.divider.line" }, ui.row(p) }
 end
 local function tools_text(title: string, detail: string?, mono: boolean?): Node
 	return ui.column {
@@ -478,7 +478,7 @@ local function folded_row(id: string, text: () -> string, on_click: () -> ()): N
 		px = ui.raw(9, "gpui's measure"),
 		gap = "$space.2",
 		items = "center",
-		rounded = ui.raw(8, "gpui's corner"),
+		rounded = "$zeron.corner.8",
 		border = 1,
 		border_color = "$border",
 		hover = { bg = "$hover" },
@@ -498,7 +498,7 @@ local function toggle(id: string, which: string): Node
 		right = 4,
 		w = 22,
 		h = 22,
-		rounded = ui.raw(6, "gpui's corner"),
+		rounded = "$zeron.corner.6",
 		items = "center",
 		justify = "center",
 		bg = "$zeron.secondary.bg",

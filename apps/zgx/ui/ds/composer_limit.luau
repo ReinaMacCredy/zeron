@@ -46,7 +46,7 @@ function M.Notice(props: { limit: () -> Limit? }): Node
 			pr = ui.raw(6, "gpui's limit notice"),
 			gap = ui.raw(8, "gpui's limit notice"),
 			items = "center",
-			rounded = ui.raw(10, "gpui's limit notice"),
+			rounded = "$zeron.corner.10",
 			bg = function(): string
 				return if now().waiting then "$hover" else "$zeron.tone.danger.wash"
 			end,

@@ -427,7 +427,7 @@ function M.Pane(props: { on_leave: () -> (), selected: () -> boolean }): Node
 			w_full = true,
 			border = 1,
 			border_color = "$border",
-			rounded = g(10),
+			rounded = "$zeron.corner.10",
 			overflow = "hidden",
 		},
 	})

@@ -102,7 +102,7 @@ fun Transcript(state: TranscriptState, actions: TranscriptActions, modifier: Mod
                 }
                 is DragInteraction.Stop, is DragInteraction.Cancel -> {
                     state.dragging = false
-                    if (state.distanceFromBottom < 70f) state.following = true
+                    if (!state.startsAtTop && state.distanceFromBottom < 70f) state.following = true
                 }
             }
         }

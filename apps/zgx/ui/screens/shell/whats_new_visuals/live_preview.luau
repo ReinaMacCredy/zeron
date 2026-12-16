@@ -17,7 +17,7 @@ local function build(clock: K.Clock): Node
 		items = "center",
 		gap = K.raw(7),
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		ui.div { grow = 1, min_w = 0, K.mono(10, "$text.secondary", "localhost:3000") },
 		K.glyph("lucide-rotate-cw", 11, "$text.secondary"),
 		K.glyph("arrow-up-right", 11, "$text.secondary"),

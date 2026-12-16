@@ -50,8 +50,8 @@ local function said(app: any, entry: string): boolean
 	return false
 end
 
-local function line(app: any, part: string): string
-	for l in app:tree(PAGE):gmatch("[^\n]+") do
+local function line(app: any, part: string, scope: string?): string
+	for l in app:tree(scope or PAGE):gmatch("[^\n]+") do
 		if l:find(part, 1, true) then
 			return l
 		end
@@ -323,7 +323,7 @@ test("a plugin's wallpaper is used from its own page, said on Appearance, and ta
 	local name, switch = box_of(app, PAGE, 'text "Use as wallpaper"'), box_of(app, PAGE, 'switch "Use as wallpaper"')
 	expect((switch :: any).x > (name :: any).x + 300).to_be(true)
 	appearance_page(app)
-	expect(line(app, "From Parallax scenes.")).never.to_be("")
+	expect(line(app, "From Parallax scenes.", NEW_CHAT)).never.to_be("")
 	expect(app:count(`{NEW_CHAT} >> .settings-rule`)).to_be(2)
 	local words, select = box_of(app, NEW_CHAT, 'text "Wallpaper"'), box_of(app, NEW_CHAT, 'button "Wallpaper"')
 	expect((select :: any).x > (words :: any).x + 300).to_be(true)
@@ -339,7 +339,7 @@ test("a plugin's wallpaper is used from its own page, said on Appearance, and ta
 	app:frames(10)
 	expect(app:state("shell_wallpaper_plugin")).to_be("")
 	expect(app:state("shell_wallpaper")).to_be("none")
-	expect(line(app, "From Parallax scenes")).to_be("")
+	expect(line(app, "From Parallax scenes", NEW_CHAT)).to_be("")
 	-- (Its layer fading out: past the rail, the tree reads it until it's gone.)
 	app:frames(30)
 	expect(app:has("#new-chat-background")).to_be(false)
@@ -369,13 +369,13 @@ test("a plugin's wallpaper going off falls back to Appearance's choice, and anot
 	app:command("scenes_off")
 	app:frames(20)
 	appearance_page(app)
-	expect(line(app, "From Parallax scenes")).to_be("")
+	expect(line(app, "From Parallax scenes", NEW_CHAT)).to_be("")
 	expect(app:state("shell_wallpaper")).to_be("image")
-	expect(line(app, "zeron.png")).never.to_be("")
+	expect(line(app, "zeron.png", NEW_CHAT)).never.to_be("")
 	expect(app:has("#new-chat-background")).to_be(false)
 	app:command("scenes_on")
 	app:frames(20)
-	expect(line(app, "From Parallax scenes.")).never.to_be("")
+	expect(line(app, "From Parallax scenes.", NEW_CHAT)).never.to_be("")
 end)
 
 test("a plugin's page says Unverified at its top right when Zeron can't vouch for who made it", function()

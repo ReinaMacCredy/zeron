@@ -529,7 +529,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "watch_threads",
-            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question reaches this device. `add` and `remove` take thread ids; returns the watched threads.",
+            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval (at once; the wake names the thread, its requestId and the questions) or ends its work (finished, stopped or failed: its turn over and no subagents, background commands or delegated children of its own still running; ends within 30 s fold into one wake that quotes each thread's last reply). A turn the person drove in that thread (they wrote to it in the last 10 minutes) wakes nothing. A watch lasts until removed, so each later end wakes it again. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question or status reaches this device; end your turn rather than poll list_threads or wait_threads. `add` and `remove` take thread ids; returns the watched threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

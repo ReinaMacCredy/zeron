@@ -35,7 +35,7 @@ local function Switch(on: () -> boolean): Node
 		h = ui.raw(15, "the mockup's switch"),
 		shrink = 0,
 		rounded = "$radius.full",
-		bg = "$border.strong",
+		bg = "$zeron.faint",
 		aria_hidden = true,
 		ui.div {
 			absolute = true,
@@ -70,7 +70,7 @@ local function rule(): Node
 		shrink = 0,
 		mx = ui.raw(4, "the mockup's menu rule"),
 		my = ui.raw(5, "the mockup's menu rule"),
-		bg = "$border.subtle",
+		bg = "$zeron.divider.subtle",
 		aria_hidden = true,
 	}
 end

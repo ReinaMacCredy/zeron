@@ -22,7 +22,9 @@ local function settings(app: any, page: string)
 end
 
 local function switch_of(app: any, name: string): string?
-	return app:tree("#settings-page"):match(`switch "{name}"[^\n]*`)
+	-- (The switch's own tree: the page's stops at a node budget.)
+	local own = app:tree(`#settings-page >> role:switch "{name}"`)
+	return own and own:match(`switch "{name}"[^\n]*`)
 end
 
 local function flip(app: any, name: string)

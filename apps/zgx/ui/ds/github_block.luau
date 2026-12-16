@@ -35,7 +35,7 @@ local function mark(): Node
 		w = MARK,
 		h = MARK,
 		shrink = 0,
-		rounded = ui.raw(MARK * 0.25, "a mark tile's radius scales with it"),
+		rounded = "$zeron.corner.8",
 		items = "center",
 		justify = "center",
 		bg = "$zeron.mark.bg",

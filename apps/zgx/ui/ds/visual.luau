@@ -544,7 +544,7 @@ local function ghost(props: { class: string, label: string | () -> string, icon:
 		gap = "$space.1",
 		items = "center",
 		shrink = 0,
-		rounded = ui.raw(7, "the frame's quiet buttons, as the design's"),
+		rounded = "$zeron.corner.7",
 		bg = "#00000000",
 		color = "$text.tertiary",
 		text_size = "$font.size.xs",
@@ -1164,9 +1164,9 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 		return node
 	elseif k == "rule" then
 		if parent == "row" then
-			return ui.div { w = 1, self = "stretch", shrink = 0, bg = "$border" }
+			return ui.div { w = 1, self = "stretch", shrink = 0, bg = "$zeron.divider.line" }
 		end
-		return ui.div { w_full = true, h = 1, shrink = 0, bg = "$border" }
+		return ui.div { w_full = true, h = 1, shrink = 0, bg = "$zeron.divider.line" }
 	elseif k == "space" then
 		local s = raw(n.size, "a visual's room, as its script asks")
 		return ui.div { w = s, h = s, shrink = 0 }
@@ -1479,7 +1479,7 @@ return ui.component(function(props: Props): Node
 		w_full = true,
 		border = 1,
 		border_color = "$border",
-		rounded = ui.raw(12, "the visual's frame, as the design's"),
+		rounded = "$zeron.corner.12",
 		pt = ui.raw(11, "the visual's frame, as the design's"),
 		px = ui.raw(14, "the visual's frame, as the design's"),
 		pb = ui.raw(12, "the visual's frame, as the design's"),

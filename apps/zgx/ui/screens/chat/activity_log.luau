@@ -13,16 +13,11 @@ local M = {}
 
 type Item = AgentLog.Item
 
--- How far back it reads: a long chat's oldest turns are its history, not its activity.
-local MESSAGES = 300
 -- How many rows it shows, the latest: every row is mounted (the rail is drawn
 -- from all their heights), and a long chat's hundreds took over 100 ms to mount.
 local ROWS = 100
 local GROUP_CHARS = 80
 local NAMES: { [string]: string } = { ["claude-code"] = "Claude", codex = "Codex", grok = "Grok", cursor = "Cursor", opencode = "OpenCode", mock = "Mock" }
--- A command runs tests when a runner is told to test, or is a test tool.
-local RUNNERS = { "cargo", "go", "npm", "pnpm", "yarn", "bun", "deno", "swift", "dotnet", "mix", "make", "mvn", "gradle", "gradlew", "xcodebuild" }
-local TOOLS = { "pytest", "jest", "vitest", "mocha", "rspec", "phpunit", "ctest", "nextest" }
 
 local function first_line(text: string): string
 	local line = string.match(text, "^%s*([^\n]+)") or ""
@@ -34,66 +29,6 @@ end
 
 local function base(path: string): string
 	return string.match(path, "([^/\\]+)$") or path
-end
-
--- By the tool's table, which a transcript keeps while the call is unchanged:
--- a long chat's commands (heredocs and all) were scanned again on every
--- streamed token, hundreds of milliseconds a time.
-local tested: { [any]: boolean } = setmetatable({}, { __mode = "k" }) :: any
-
-local function scan(words: string): boolean
-	-- A plain find first: the patterns are slow over a long command, and
-	-- each needs its word somewhere in it.
-	if string.find(words, "test", 1, true) then
-		for _, r in RUNNERS do
-			if string.find(words, r, 1, true) and (string.find(words, `%f[%w]{r}%s+test%f[%W]`) or string.find(words, `%f[%w]{r}%s+run%s+test%f[%W]`)) then
-				return true
-			end
-		end
-	end
-	for _, w in TOOLS do
-		if string.find(words, w, 1, true) and string.find(words, `%f[%w]{w}%f[%W]`) then
-			return true
-		end
-	end
-	return false
-end
-
-local function runs_test(t: any): boolean
-	local known = tested[t]
-	if known ~= nil then
-		return known
-	end
-	local target, call = t.target or "", t.call or ""
-	local yes = scan(string.lower(if call == target then target else target .. " " .. call))
-	tested[t] = yes
-	return yes
-end
-
-local function tools_of(blocks: { any }?, out: { any })
-	for _, b in blocks or {} do
-		if b.kind == "tools" then
-			for _, t in b.tools or {} do
-				table.insert(out, t)
-			end
-		elseif b.kind == "work" then
-			tools_of(b.blocks, out)
-		elseif b.kind == "line" and b.line == "input" and b.outcome == "answered" then
-			table.insert(out, { id = b.id, kind = "answered", answers = b.answers, question = b.question_text, called = b.asked })
-		elseif b.kind == "delegated" then
-			for i, task in b.tasks or {} do
-				if task.chat then
-					table.insert(out, {
-						id = `{b.id}:{i}`,
-						kind = "thread",
-						thread = { ref = task.chat, title = task.title, status = if task.failed then "failed" elseif task.pending then "running" else nil },
-						called = nil,
-						delegated = task,
-					})
-				end
-			end
-		end
-	end
 end
 
 local function delta(added: number?, removed: number?): string?
@@ -153,7 +88,9 @@ local function ask_row(session: any, lane_name: string, answered: any): Item?
 	}
 end
 
-function M.build(session: any, messages: { any }, runs: { any }, answered: any): { Item }
+-- `rows` are store.activity's: each a prompt, a handback (`wake`), or a reply
+-- with the calls it lists.
+function M.build(session: any, rows: { any }, runs: { any }, answered: any): { Item }
 	local items: { Item } = {}
 	local lead: string = NAMES[session.harness or ""] or session.model_label or locale.s("chat.activity.agent")
 	local run_of: { [string]: any } = {}
@@ -167,7 +104,19 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 	-- reports back in; a merged lane is free for the next thread.
 	local open: { [string]: { lane: number, key: string, title: string } } = {}
 	local busy: { [number]: boolean } = {}
-	local from = math.max(1, #messages - MESSAGES + 1)
+	-- Where each thread last reports back: one that is done and reports no
+	-- more lets its lane go at once, or a long chat's lanes pile up past the card.
+	local reported: { [string]: number } = {}
+	for i, m in rows do
+		if m.role == "wake" then
+			for _, r in m.reports or {} do
+				reported[r.chat] = i
+			end
+			for _, ref in m.wake or {} do
+				reported[ref] = i
+			end
+		end
+	end
 	local function child(ref: string, title: string?, key: string): { lane: number, key: string, title: string }
 		local now = open[ref]
 		if now then
@@ -199,31 +148,21 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 			merge = { now.lane },
 		})
 	end
-	for i = from, #messages do
-		local m = messages[i]
-		-- A handback is a user row too (src/chat.rs), with words of its own.
-		if m.role == "wake" or m.reports or m.wake then
+	for i, m in rows do
+		if m.role == "wake" then
 			for _, r in m.reports or {} do
 				back(r.chat, m.created, r.note)
 			end
 			for _, ref in m.wake or {} do
 				back(ref, m.created, nil)
 			end
-		elseif m.role == "user" and (m.text or "") ~= "" then
+		elseif m.role == "user" then
 			table.insert(items, { id = `g:{m.id}`, group = first_line(m.text) })
 		elseif m.role == "assistant" then
-			local tools: { any } = {}
-			if m.blocks then
-				tools_of(m.blocks, tools)
-			else
-				for _, t in m.tools or {} do
-					table.insert(tools, t)
-				end
-			end
 			local files: { [string]: { row: Item, added: number, removed: number } } = {}
-			for _, t in tools do
-				local link = t.thread or t.delegate or t.subagent
-				if (t.kind == "edit" or t.kind == "write") and t.target then
+			for _, t in m.tools do
+				local link = t.link
+				if t.kind == "edit" or t.kind == "write" then
 					local key: string = t.path or t.target
 					local seen = files[key]
 					if seen then
@@ -260,8 +199,8 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 							at = t.called,
 						})
 					end
-				elseif t.kind == "exec" and runs_test(t) then
-					local failed = t.failed == true or (t.exit_code ~= nil and t.exit_code ~= 0)
+				elseif t.kind == "test" then
+					local failed = t.failed == true
 					table.insert(items, {
 						id = `x:{m.id}:{t.id}`,
 						lane = 0,
@@ -272,7 +211,7 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 						running = t.live == true,
 						failed = failed and not t.live,
 					})
-				elseif link and link.ref and (t.kind == "thread" or t.kind == "delegate" or t.kind == "agent") then
+				elseif link then
 					local ref = link.ref
 					local title = link.title or t.target
 					local key = `{m.id}:{t.id}`
@@ -290,6 +229,7 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 					})
 					local state = if r then r.state else (if link.status == "running" then "working" elseif link.status == "failed" then "failed" elseif link.status then "completed" else nil)
 					local working = state == "working"
+					local ends = t.kind ~= "agent" and not working and (reported[ref] or 0) < i
 					table.insert(items, {
 						id = `c:{key}`,
 						lane = branch.lane,
@@ -298,9 +238,13 @@ function M.build(session: any, messages: { any }, runs: { any }, answered: any):
 						at = if r then r.started else t.called,
 						running = working and not (r and r.asking),
 						failed = state == "failed",
+						ends = ends or nil,
 					})
 					if t.kind == "agent" and state and not working then
 						back(ref, nil, nil)
+					elseif ends then
+						open[ref] = nil
+						busy[branch.lane] = nil
 					end
 				end
 			end
@@ -371,7 +315,7 @@ function M.use(session_id: () -> string?, active: () -> boolean): (any, (ref: st
 		if not s or s.id ~= session_id() then
 			return {}
 		end
-		return M.build(s, store.messages:get(), Pills.window_runs().listed, answered)
+		return M.build(s, store.activity:get(), Pills.window_runs().listed, answered)
 	end), pick, function(): boolean
 		local s = store.session:get()
 		return s ~= nil and s.id == session_id()

@@ -1,4 +1,5 @@
 local Look = require("@self/agent_look")
+local window_look = require("@self/look")
 
 export type Props = {
 	harness: string | () -> string,
@@ -39,7 +40,7 @@ local function draw(look: Look.Look, size: number, bare: boolean): Node
 		w = size,
 		h = size,
 		shrink = 0,
-		rounded = ui.raw(size * 0.25, "a mark tile's radius scales with it"),
+		rounded = window_look.corner(function(): any return ui.raw(size * 0.25, "a mark tile's radius scales with it") end),
 		items = "center",
 		justify = "center",
 		bg = look.bg,

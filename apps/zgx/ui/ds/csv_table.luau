@@ -140,7 +140,7 @@ return ui.component(function(props: Props): Node
 			bg = if head then "$surface.raised" else nil,
 			items = "center",
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			number_cell(function(): string
 				return if head then "" else tostring(r - 1)
 			end),

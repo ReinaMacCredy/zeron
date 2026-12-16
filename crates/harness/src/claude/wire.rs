@@ -207,6 +207,8 @@ pub(crate) struct LocalCommandRun {
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct MessageBody {
     #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub usage: Option<Value>,

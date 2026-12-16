@@ -418,7 +418,7 @@ local Body = ui.component(function(): Node
 			gap = "$space.2",
 			items = "center",
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			ui.text {
 				ui.t("shell.whats_new.title", { version = if e then e.version else "" }),
 				heading = 2,

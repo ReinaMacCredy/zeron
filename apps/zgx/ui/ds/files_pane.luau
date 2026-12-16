@@ -213,7 +213,7 @@ local made = ui.component(function(props: Props): Node
 				end,
 				-- (Stronger under the pointer at its edge, and as it's dragged: the sidebar's.)
 				bg = function(): string
-					return if edge_over:get() or resizing:get() then "$border.strong" else "$border.subtle"
+					return if edge_over:get() or resizing:get() then "$zeron.faint" else "$zeron.divider.subtle"
 				end,
 				opacity = function(): number
 					return if dock_w:get() >= room:get() - 0.5 then 0 else 1

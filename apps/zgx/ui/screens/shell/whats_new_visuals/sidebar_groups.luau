@@ -64,7 +64,7 @@ local function build(clock: K.Clock): Node
 		y = function(): number
 			return K.lerp(GROUP_TOP, PINNED_TOP, pinned())
 		end,
-		ui.div { absolute = true, left = 11, top = HEAD, w = 1, bottom = ROW / 2, bg = "$border.strong" },
+		ui.div { absolute = true, left = 11, top = HEAD, w = 1, bottom = ROW / 2, bg = "$zeron.divider.strong" },
 		header,
 		row("Search results", K.glyph("lucide-check", 11, "$zeron.whats_new.done"), 18),
 		row("Fix the login form", K.spinner(clock, 11), 18),

@@ -65,7 +65,7 @@ local function build(clock: K.Clock): Node
 		items = "center",
 		gap = K.sp(4),
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		ui.div { grow = 1, min_w = 0, K.mono(10, "$text.tertiary", "markdown") },
 		eye,
 		ui.row {

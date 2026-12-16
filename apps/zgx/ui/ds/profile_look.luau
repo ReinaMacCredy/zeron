@@ -12,6 +12,7 @@
 
 local AgentMark = require("@self/agent_mark")
 local locale = require("@self/locale")
+local look = require("@self/look")
 
 local M = {}
 
@@ -74,7 +75,7 @@ function M.badge(p: { harness: string, mark: string?, icon: string?, harness_lab
 		w = size,
 		h = size,
 		shrink = 0,
-		rounded = ui.raw(math.floor(size * 0.28 + 0.5), "gpui's brand badge: its corner 28% of its side"),
+		rounded = look.corner(function(): any return ui.raw(math.floor(size * 0.28 + 0.5), "gpui's brand badge: its corner 28% of its side") end),
 		items = "center",
 		justify = "center",
 		bg = "$zeron.secondary.bg",

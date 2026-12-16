@@ -37,7 +37,9 @@ local function corner_card(size: number): Node
 			top = (4 - stroke / 2) * s,
 			w = (18 + stroke) * s,
 			h = (16 + stroke) * s,
-			rounded = raw((4 + stroke / 2) * s),
+			rounded = ds.look.corner(function(): any
+				return raw((4 + stroke / 2) * s)
+			end),
 			border = "$zeron.glyph.stroke",
 			border_color = "$zeron.bar.ink",
 		},
@@ -47,7 +49,9 @@ local function corner_card(size: number): Node
 			top = 7.5 * s,
 			w = 5.5 * s,
 			h = 4.5 * s,
-			rounded = raw(0.875 * s),
+			rounded = ds.look.corner(function(): any
+				return raw(0.875 * s)
+			end),
 			bg = "$zeron.bar.ink",
 		},
 	}

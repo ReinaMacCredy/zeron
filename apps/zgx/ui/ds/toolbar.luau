@@ -25,7 +25,7 @@ function M.Toolbar(props: Props): Node
 	for _, c in kids do
 		local is_group = type(c) == "table" and (c :: any).__toolbar_group
 		if is_group and last_group then
-			table.insert(items, ui.div { w = 1, h = 16, shrink = 0, mx = "$space.1", bg = "$border", aria_hidden = true })
+			table.insert(items, ui.div { w = 1, h = 16, shrink = 0, mx = "$space.1", bg = "$zeron.divider.line", aria_hidden = true })
 		end
 		table.insert(items, if is_group then (c :: any).node else c)
 		last_group = is_group
@@ -42,7 +42,7 @@ function M.Toolbar(props: Props): Node
 		p.h = 40
 		p.px = "$space.2"
 		p.border_sides = { 0, 0, 1, 0 }
-		p.border_color = "$border.subtle"
+		p.border_color = "$zeron.divider.subtle"
 	elseif look == "island" then
 		p.shrink = 0
 		glass.style(p, "island")

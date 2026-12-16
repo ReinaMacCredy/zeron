@@ -870,8 +870,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             do {
                 let file = try await self.source.claudeSettingsFile()
                 let name = (file.path as NSString).lastPathComponent
-                let sheet = SelectTextViewController(text: file.text, title: name, mono: true)
-                self.present(UINavigationController(rootViewController: sheet), animated: true)
+                FileViewerController.present(title: name, path: file.path, text: file.text, from: self)
             } catch {
                 let message: String
                 switch error as? CoreError {
@@ -1110,8 +1109,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             do {
                 let file = try await self.source.skillFile(name: name, path: path)
-                let sheet = SelectTextViewController(text: file.text, title: name, mono: true)
-                self.present(UINavigationController(rootViewController: sheet), animated: true)
+                FileViewerController.present(title: name, path: file.path, text: file.text, from: self)
             } catch {
                 let message: String
                 switch error as? CoreError {

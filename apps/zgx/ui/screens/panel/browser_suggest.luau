@@ -12,7 +12,7 @@ local M = {}
 
 local MOST = 8
 local ROW = 32
-local ROW_RADIUS = 10
+local ROW_RADIUS = "$zeron.corner.10"
 
 export type Row = {
 	key: string,
@@ -679,12 +679,12 @@ function M.use(opts: Options): { [string]: any }
 				border_color = "$zeron.field.edge_focus",
 				rounded_tl = 0,
 				rounded_tr = 0,
-				rounded_bl = radius,
-				rounded_br = radius,
+				rounded_bl = ds.look.corner(function(): any return radius end),
+				rounded_br = ds.look.corner(function(): any return radius end),
 				shadow = "$zeron.menu.shadow",
 				role = "listbox",
 				label = ui.t("panel.browser.suggest.label"),
-				ui.div { h = 1, shrink = 0, mx = PAD + 8, bg = "$border.subtle", aria_hidden = true },
+				ui.div { h = 1, shrink = 0, mx = PAD + 8, bg = "$zeron.divider.subtle", aria_hidden = true },
 				ui.column {
 					w_full = true,
 					shrink = 0,

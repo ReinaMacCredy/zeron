@@ -60,6 +60,8 @@ pub struct TranscriptInput {
     pub workspace: Option<Arc<zeron_client::workspace::WorkspaceSnapshot>>,
     pub mentions: Arc<super::mentions::Mentions>,
     pub files: Option<Arc<super::files::FileScope>>,
+    /// A file opened on its own: the rows are its lines, not a chat.
+    pub document: Option<Arc<super::document::Document>>,
 }
 
 pub const OPEN_CHAT_SCHEME: &str = "zeron-chat";
@@ -134,6 +136,8 @@ pub(crate) enum Content {
     Mention(super::mentions::Card),
     Files(super::files::Card),
     Merged,
+    /// A file's numbered lines (`document::Lines`).
+    Lines(super::document::Lines),
 }
 
 pub(crate) struct RowCore {
@@ -158,6 +162,7 @@ pub(crate) enum Gap {
     Reply,
     Block,
     Heading,
+    Flush,
 }
 
 pub(crate) mod geom {
@@ -197,6 +202,7 @@ impl Gap {
             Gap::Reply => GAP_REPLY,
             Gap::Block => GAP_BLOCK,
             Gap::Heading => GAP_HEADING,
+            Gap::Flush => 0.0,
         })
     }
 }
@@ -244,6 +250,7 @@ pub(crate) struct RowBuilder {
     pub(crate) known: super::files::Known,
     file_scope: Option<Arc<super::files::FileScope>>,
     file_entries: HashSet<String>,
+    pub(crate) document: Option<(u64, Vec<Placed>)>,
 }
 
 pub(crate) enum Blob {
@@ -271,6 +278,9 @@ pub(crate) fn quick_hash(s: &str) -> u64 {
 
 impl RowBuilder {
     pub fn build(&mut self, ctx: &mut Ctx, input: &TranscriptInput) -> Vec<Placed> {
+        if let Some(doc) = &input.document {
+            return self.document_rows(ctx, doc);
+        }
         if self.harness != input.harness {
             self.harness = input.harness;
             self.entries.clear();
@@ -874,7 +884,7 @@ impl RowBuilder {
         Some(rows)
     }
 
-    fn text_blocks(&mut self, ctx: &mut Ctx, pkey: &str, text: &str, streaming: bool) -> Vec<(Arc<TopBlock>, Arc<RowCore>)> {
+    pub(crate) fn text_blocks(&mut self, ctx: &mut Ctx, pkey: &str, text: &str, streaming: bool) -> Vec<(Arc<TopBlock>, Arc<RowCore>)> {
         let hash = quick_hash(text);
         let state = self.parts.entry(pkey.to_owned()).or_insert_with(|| PartState {
             parser: IncrementalParser::new(),
@@ -1720,6 +1730,7 @@ pub(crate) fn place_row(
         Content::Mention(card) => super::mentions::place_card(card, px, x, top, cw, out),
         Content::Files(card) => super::files::place_card(card, px, x, top, cw, out),
         Content::Merged => 0.0,
+        Content::Lines(l) => super::document::place_lines(l, px, x, top, cw, out),
         Content::Html(row) => super::html::place_html(row, visual.unwrap_or_else(|| row.slot.snapshot().1), px, x, top, cw, out),
         Content::Visual(slot) => {
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
@@ -1960,6 +1971,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Mention(card) => super::mentions::heap_bytes(card),
         Content::Files(card) => super::files::heap_bytes(card),
         Content::Merged => 0,
+        Content::Lines(l) => super::document::heap_bytes(l),
         Content::Html(row) => row.title.p.heap_bytes(),
     }
 }

@@ -24,7 +24,7 @@ local RISE = 5
 local COLLAPSE_MS = 160
 local FADE_MS = 140
 local LINE = 19
-local RADIUS = ui.raw(10, "the mockup's list and field corner")
+local RADIUS = "$zeron.corner.10"
 local ROW_Y = ui.raw(7, "the mockup's line row padding")
 local BOX_PAD = ui.raw(10, "the mockup's field and tab padding")
 local INSET = ui.raw(18, "the mockup's dialog inset")
@@ -213,7 +213,7 @@ local function line_box(props: any): Node
 		pr = "$space.2",
 		py = ROW_Y,
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 	}
 	for k, v in props do
 		out[k] = v
@@ -943,7 +943,7 @@ M.Dialog = ui.component(function(): Node
 					gap = "$space.1",
 					mb = "$space.3",
 					border_sides = { 0, 0, 1, 0 },
-					border_color = "$border.subtle",
+					border_color = "$zeron.divider.subtle",
 					tab(id_now, "AGENTS.md"),
 					tab(id_now, "CLAUDE.md"),
 				},

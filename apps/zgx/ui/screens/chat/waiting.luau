@@ -330,7 +330,7 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 			pr = "$space.2",
 			border = 1,
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			text_size = ui.raw(12.5, "waiting.rs header"),
 			ui.row {
 				id = "pills-waiting-tabs",
@@ -359,7 +359,7 @@ local Card = ui.component(function(props: { items: any, on_close: () -> () }): N
 						gap = ui.raw(6, "waiting.rs tab"),
 						items = "center",
 						px = "$space.2",
-						rounded = ui.raw(7, "waiting.rs tab"),
+						rounded = "$zeron.corner.7",
 						overflow = "hidden",
 						bg = function(): string
 							return if selected() then "$zeron.secondary.bg" else "#00000000"
@@ -626,7 +626,7 @@ function M.Pill(props: { open: any, width: () -> number, elsewhere_of: () -> str
 			opacity = ui.tween(ui.computed(function(): number
 				return if wide:get() then 1 else 0
 			end), { duration = if quick then 120 else 150 }),
-			ui.div { w = 1, h = 12, mx = ui.raw(4, "the mockup's rule"), shrink = 0, bg = "$border.strong" },
+			ui.div { w = 1, h = 12, mx = ui.raw(4, "the mockup's rule"), shrink = 0, bg = "$zeron.divider.strong" },
 			ui.rich {
 				ui.span { of_fresh(function(item: any): string
 					return asker(item.title or locale.s("ds.pills.untitled"))

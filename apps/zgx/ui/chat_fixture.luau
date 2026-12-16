@@ -107,6 +107,20 @@ do
 		note(`sign_in_to:{id}:{provider}`)
 	end
 end
+-- (Another device's home, as its engine lists it, a frame later; what's asked noted.)
+do
+	local stub_projects = require("@account/projects") :: any
+	stub_projects.folders = function(device: string, path: string?): any
+		note(`folders:{device}:{path or ""}`)
+		return {
+			after = function(_: any, done: (any) -> ())
+				ui.after(0, function()
+					done({ path = "/home/builder", entries = {} })
+				end)
+			end,
+		}
+	end
+end
 local function set_goal(id: string, goal: any)
 	local now = table.clone(sessions.now:peek() :: any)
 	local chats = table.clone(now.chats)
@@ -243,6 +257,64 @@ do
 				{ id = "k2", parent = "s2", title = "draft the release notes", device = "mac", updated = 20, created = 20, child_kind = "side" },
 				{ id = "k1", parent = "s2", title = "audit the parser", device = "mac", status = "working", updated = 10, created = 10, child_kind = "subagent" },
 			}
+			now.children = children
+			sessions.now:set(now)
+		end,
+	}
+	-- s2 asked three agents one prompt (Compare): two answered, one of them
+	-- changing a file, and one failed.
+	ui.command {
+		id = "compare",
+		title = "s2 compared three agents on one prompt",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local function child(id: string, order: number, harness: string, name: string, mark: string, model: string, status: string, summary: string?, files: number?): any
+				return {
+					id = id,
+					parent = "s2",
+					title = "Review these three hero designs",
+					device = "mac",
+					updated = 20,
+					created = 10,
+					harness = harness,
+					harness_name = name,
+					mark = mark,
+					model = model,
+					delegation = status,
+					delegated_by = "s2",
+					delegated_at = 1000,
+					delegated_end = if status == "running" then nil else 1000 + 48 + order * 36,
+					compare = { id = "c1", order = order, files = files, kept = false, merged = {}, summary = summary },
+				}
+			end
+			children.s2 = {
+				child("q1", 0, "claude-code", "Claude Code", "claude", "Opus 5.5", "completed", "Two of the three heroes share one layout, so the set reads as one idea. Three new directions: a split hero, product-in-use, and price-first.", 0),
+				child("q2", 1, "codex", "Codex", "openai", "GPT 6.1 Terra", "completed", "Hero 1 wins on clarity; Hero 2 hides the button at 1280×800. I wrote four directions to hero-directions.md, each with a sketch.", 1),
+				child("q3", 2, "grok", "Grok", "grok", "Grok 5", "failed", "signed out of Grok", nil),
+			}
+			now.children = children
+			sessions.now:set(now)
+			store.messages:set({ { id = "compare-c1", role = "user", text = "Review these three hero designs for the launch page." } })
+		end,
+	}
+	ui.command {
+		id = "compare_kept",
+		title = "s2's compare kept Codex's answer, merging a file",
+		run = function()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local rows = table.clone(children.s2 or {})
+			for i, c in rows do
+				if c.id == "q2" then
+					local kept = table.clone(c)
+					kept.compare = table.clone(c.compare)
+					kept.compare.kept = true
+					kept.compare.merged = { "hero-directions.md" }
+					rows[i] = kept
+				end
+			end
+			children.s2 = rows
 			now.children = children
 			sessions.now:set(now)
 		end,
@@ -2484,6 +2556,40 @@ end
 sessions_stub.work_progress = function(_chat: string): any
 	return settled(if held_work then { sent = 1572864, total = 4194304 } else nil)
 end
+sessions_stub.rename = function(id: string, title: string)
+	note(`rename:{id}:{title}`)
+end
+local compare_refused = ui.state("test_compare_refused", false)
+sessions_stub.start_compare = function(req: any): any
+	local names: { string } = {}
+	for _, a in req.agents do
+		table.insert(names, `{a.harness}/{a.model}`)
+	end
+	note(`start_compare:{req.owner}:{req.text}:{table.concat(names, ",")}`)
+	if compare_refused:peek() then
+		return {
+			after = function(_self: any, _ok: any, err: (any) -> ())
+				err({ message = "offline" })
+			end,
+		}
+	end
+	return settled({ compare = "c9", errors = {} })
+end
+sessions_stub.keep_compare = function(chat: string, without_merge: boolean?): any
+	note(`keep_compare:{chat}{if without_merge then "|without_merge" else ""}`)
+	return settled({ status = "kept", merged = false, files = {} })
+end
+sessions_stub.undo_keep = function(chat: string): any
+	note(`undo_keep:{chat}`)
+	return settled({ reset = false, merge_stays = false })
+end
+sessions_stub.retry_compare = function(chat: string): any
+	note(`retry_compare:{chat}`)
+	return settled(nil)
+end
+sessions_stub.compare_answer = function(_owner: string, chat: string): any
+	return settled(`The whole answer of {chat}.`)
+end
 sessions_stub.fetch_work = function(key: string, release: boolean?): any
 	note(`fetch_work:{key}{if release then "|release" else ""}`)
 	return settled({ branch = "zeron/lab-box/main" })
@@ -2503,7 +2609,7 @@ sessions_stub.ask_work = function(parent: string): any
 	note(`ask_work:{parent}`)
 	return settled(table.remove(work_answers, 1) or {})
 end
-for _, look in { "working", "settled", "lost", "failed" } do
+for _, look in { "working", "settled", "lost", "failed", "offline" } do
 	ui.command {
 		id = `delegated_away_{look}`,
 		title = `s2's child on Build box: {look}`,
@@ -2514,8 +2620,9 @@ for _, look in { "working", "settled", "lost", "failed" } do
 			for _, c in children.s2 or {} do
 				local kid = table.clone(c)
 				if kid.id == "k1" then
-					kid.status = if look == "working" then "working" elseif look == "failed" then "failed" else nil
-					kid.delegation = if look == "working" then "running" elseif look == "failed" then "failed" else "completed"
+					local runs = look == "working" or look == "offline"
+					kid.status = if runs then "working" elseif look == "failed" then "failed" else nil
+					kid.delegation = if runs then "running" elseif look == "failed" then "failed" else "completed"
 				end
 				table.insert(kids, kid)
 			end
@@ -2531,6 +2638,15 @@ for _, look in { "working", "settled", "lost", "failed" } do
 			end
 			children.s2 = kids
 			now.children = children
+			if look == "offline" then
+				now.devices = table.clone(now.devices)
+				for i, d in now.devices do
+					if d.id == "box" then
+						now.devices[i] = table.clone(d)
+						now.devices[i].online = false
+					end
+				end
+			end
 			sessions.now:set(now)
 			ui.shared("chat.asks", {} :: { [string]: string }):set({})
 		end,
@@ -3490,7 +3606,7 @@ ui.command {
 		}
 		local reply = "The fix is in [the parser](src/parse.rs#L12) and [the host](/work/atlas/src/main.rs:40). "
 			.. "Not [this one](/etc/hosts.conf), nor [the docs](https://example.com/a.rs). "
-			.. "PR: **https://github.com/zeronsh/example/pull/1**. The [demo page](out/demo.html) and [the old one](/tmp/site/index.html).\n\nSee Cargo.toml\n\nversion 1.2"
+			.. "PR: **https://github.com/zeronsh/example/pull/1**. The [demo page](out/demo.html) and [the old one](/tmp/site/index.html), [the notes](~/notes.md).\n\nSee Cargo.toml\n\nversion 1.2"
 		store.messages:push {
 			id = "la1",
 			role = "assistant",
@@ -3663,6 +3779,32 @@ ui.command {
 					{ id = "ko-s", kind = "skill", verb = "Used", target = "review", path = "/home/me/.claude/skills/review/SKILL.md" },
 				} },
 				{ id = "t", kind = "text", text = text },
+			},
+		}
+	end,
+}
+-- A chat on a Windows device: its tools name files by drive paths, in its folder and out of it.
+ui.command {
+	id = "kinds_windows",
+	title = "A chat on a Windows device",
+	run = function()
+		local s = table.clone(store.session:peek() or {})
+		s.cwd = "C:\\Users\\reina\\atlas"
+		store.session:set(s)
+		store.messages:push {
+			id = "kw1",
+			role = "assistant",
+			text = "Done.",
+			model = "Opus",
+			at = "Sep 8, 1:52 PM",
+			copy = "Done.",
+			blocks = {
+				{ id = "g", kind = "tools", summary = "Edited a file · Windows", tools = {
+					{ id = "kw-e", kind = "edit", verb = "Edited", target = "lib.rs", path = "C:\\Users\\reina\\atlas\\src\\lib.rs" },
+					{ id = "kw-r", kind = "read", verb = "Read", target = "notes.md", path = "C:\\Users\\reina\\Desktop\\notes.md", output = "a note" },
+					{ id = "kw-m", kind = "read", verb = "Read", target = "main.py", path = "tools\\main.py", output = "print()" },
+				} },
+				{ id = "t", kind = "text", text = "Done." },
 			},
 		}
 	end,

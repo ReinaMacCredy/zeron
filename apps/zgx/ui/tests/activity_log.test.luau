@@ -23,10 +23,10 @@ local function count(text: string, words: string): number
 end
 
 local function thread(id: string, at: number): any
-	return { kind = "thread", id = id, target = "Fix the parser", thread = { ref = "th-parser", title = "Fix the parser" }, called = at }
+	return { kind = "thread", id = id, target = "Fix the parser", link = { ref = "th-parser", title = "Fix the parser" }, called = at }
 end
 
-test("activity log: a thread that reports back twice forks and merges each time; tool ids a later turn repeats keep their own rows", function()
+test("activity log: a thread that reports back twice forks and merges each time; tool ids a later turn repeats keep their own rows; threads done without reporting back give their lanes up", function()
 	local app = mount("memory_fixture.luau")
 	app:resize(1400, 900)
 	app:frames(30)
@@ -38,12 +38,12 @@ test("activity log: a thread that reports back twice forks and merges each time;
 	end)).to_be(true)
 	app:click("#chat-card-view-activity")
 	app:set_state("chat.session", { id = "a3", state = "idle", harness = "claude-code" })
-	app:set_state("chat.messages", {
-		{ role = "user", id = "u1", text = "Ship the checkout flow", created = 1 },
-		{ role = "assistant", id = "a1", blocks = { { id = "g1", kind = "tools", tools = { thread("t1", 2), { kind = "exec", id = "x1", target = "cargo test -p checkout", exit_code = 1, called = 3 } } } } },
-		{ role = "user", id = "w1", text = "Fix the parser reported back.", created = 4, reports = { { chat = "th-parser", note = "Fixed." } } },
-		{ role = "assistant", id = "a2", blocks = { { id = "g1", kind = "tools", tools = { thread("t1", 5), { kind = "exec", id = "x1", target = "cargo test -p checkout", exit_code = 0, called = 6 } } } } },
-		{ role = "user", id = "w2", text = "Fix the parser reported back.", created = 7, reports = { { chat = "th-parser", note = "Again." } } },
+	app:set_state("chat.activity", {
+		{ role = "user", id = "u1", text = "Ship the checkout flow" },
+		{ role = "assistant", id = "a1", tools = { thread("t1", 2), { kind = "test", id = "x1", failed = true, called = 3 } } },
+		{ role = "wake", id = "w1", created = 4, reports = { { chat = "th-parser", note = "Fixed." } } },
+		{ role = "assistant", id = "a2", tools = { thread("t1", 5), { kind = "test", id = "x1", failed = false, called = 6 } } },
+		{ role = "wake", id = "w2", created = 7, reports = { { chat = "th-parser", note = "Again." } } },
 	})
 	local text = ""
 	expect(eventually(app, function(): boolean
@@ -56,4 +56,24 @@ test("activity log: a thread that reports back twice forks and merges each time;
 	expect(count(text, "started a thread")).to_be(2)
 	expect(count(text, "failed")).to_be(1)
 	expect(count(text, "passed")).to_be(1)
+
+	-- Thirty threads, done, none reporting back: each lets its lane go, so
+	-- the rows keep to the card rather than a lane each pushing them past it.
+	local tools = {}
+	for i = 1, 30 do
+		table.insert(tools, { kind = "thread", id = `j{i}`, target = `Job {i}`, link = { ref = `th-job-{i}`, title = `Job {i}`, status = "completed" }, called = 10 + i })
+	end
+	app:set_state("chat.activity", { { role = "user", id = "u9", text = "Fan out" }, { role = "assistant", id = "a9", tools = tools } })
+	local box: string = ""
+	expect(eventually(app, function(): boolean
+		local ok, read = pcall(function(): string
+			return app:tree("#agent-log-scroll")
+		end)
+		box = if ok then read else ""
+		return string.find(box, "Job 30", 1, true) ~= nil
+	end) or box).to_be(true)
+	local sx, sw = string.match(box, "#agent%-log%-scroll scroll (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x")
+	local rx, rw = string.match(box, "Job 30[^\n]-\" (%-?[%d%.]+),%-?[%d%.]+ ([%d%.]+)x")
+	expect(sx ~= nil and rx ~= nil).to_be(true)
+	expect(tonumber(rx) :: number + (tonumber(rw) :: number) <= (tonumber(sx) :: number) + (tonumber(sw) :: number)).to_be(true)
 end)

@@ -72,7 +72,7 @@ local function ghost(props: { class: string, label: string?, name: string?, icon
 		gap = "$space.1",
 		items = "center",
 		shrink = 0,
-		rounded = ui.raw(7, "the quiz's quiet buttons, as the design's"),
+		rounded = "$zeron.corner.7",
 		bg = function(): string
 			return if props.on and props.on() then "$zeron.secondary.bg" else CLEAR
 		end,
@@ -167,7 +167,7 @@ return ui.component(function(props: Props): Node
 					if g ~= nil then
 						return if g then "$success" else "$danger"
 					end
-					return if S.view == "q" and S.i == qi then "$text.primary" else "$border.strong"
+					return if S.view == "q" and S.i == qi then "$text.primary" else "$zeron.faint"
 				end,
 			})
 		end
@@ -203,7 +203,7 @@ return ui.component(function(props: Props): Node
 				if chosen then
 					return "$zeron.primary.bg", CLEAR, if multi then "check:$zeron.primary.text" elseif q.kind == "single" then "letter:$zeron.primary.text" else ""
 				end
-				return CLEAR, "$border.strong", if q.kind == "single" then "letter:$text.tertiary" else ""
+				return CLEAR, "$zeron.faint", if q.kind == "single" then "letter:$text.tertiary" else ""
 			end
 			if o.correct and (chosen or not multi) then
 				return "$success", CLEAR, "check:$zeron.destructive.text"
@@ -212,7 +212,7 @@ return ui.component(function(props: Props): Node
 			elseif chosen then
 				return "$danger", CLEAR, "cross:$zeron.destructive.text"
 			end
-			return CLEAR, "$border.strong", if q.kind == "single" then "letter:$text.tertiary" else ""
+			return CLEAR, "$zeron.faint", if q.kind == "single" then "letter:$text.tertiary" else ""
 		end
 	end
 
@@ -470,7 +470,7 @@ return ui.component(function(props: Props): Node
 			w_full = true,
 			mt = ui.raw(14, "the written answer under the results, as the design's"),
 			gap = ui.raw(6, "the written answer under the results, as the design's"),
-			ui.div { w_full = true, h = 1, shrink = 0, bg = "$border", mb = ui.raw(6, "the written answer under its rule: 12 in all, as the design's") },
+			ui.div { w_full = true, h = 1, shrink = 0, bg = "$zeron.divider.line", mb = ui.raw(6, "the written answer under its rule: 12 in all, as the design's") },
 			small(e.question, "$text.primary"),
 			ui.row {
 				w_full = true,
@@ -545,7 +545,7 @@ return ui.component(function(props: Props): Node
 				items = "start",
 				px = "$space.2",
 				py = ui.raw(6, "a reviewed question's room, as the design's"),
-				rounded = ui.raw(10, "an option's wash, as the design's"),
+				rounded = "$zeron.corner.10",
 				hover = { bg = "$hover" },
 				on_click = function()
 					S.view, S.i = "q", qi

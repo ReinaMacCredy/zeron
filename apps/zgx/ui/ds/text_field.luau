@@ -1,6 +1,7 @@
 local locale = require("@self/locale")
 local Icon = require("@self/icon")
 local control = require("@self/control")
+local look = require("@self/look")
 local field = require("@self/field")
 
 export type Props = {
@@ -54,7 +55,9 @@ local function inner(icon: () -> Icon.Name, label: Label, size: control.Size, co
 		px = 0,
 		py = 0,
 		shrink = 0,
-		rounded = ui.raw(control.nest(corner, side_room(size)), "concentric with the field: its corner less the room round the button"),
+		rounded = look.corner(function(): any
+			return ui.raw(control.nest(corner, side_room(size)), "concentric with the field")
+		end),
 		bg = "#00000000",
 		color = "$text.tertiary",
 		cursor = "pointer",

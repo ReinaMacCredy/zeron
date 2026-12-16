@@ -868,6 +868,7 @@ mod tests {
             privacy_suppressed: false,
             execution_key: None,
             called_at_ms: None,
+            script: None,
         }
     }
 

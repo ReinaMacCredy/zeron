@@ -80,7 +80,9 @@ test("the Zeron tab's Plan size row opens on the four sizes, and a new mission s
 	app:key("Escape")
 	settle(app)
 	expect(app:wait("#claude-config", { gone = true, timeout_ms = 1000 })).to_be(true)
-	app:click("#composer-mission")
+	app:click('role:button "Attach"')
+	settle(app)
+	app:click("#composer-mode-mission")
 	settle(app)
 	expect(app:state("calls")).to_contain("configure:s1:mission=by_role/asks/large")
 	-- The default changed with Mission on: this chat's size follows it.

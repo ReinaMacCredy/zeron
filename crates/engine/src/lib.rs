@@ -54,6 +54,7 @@ mod cloud_accounts;
 pub mod cloud_client;
 pub mod cloud_disk;
 pub mod commands;
+pub mod compare;
 pub mod commit_credit;
 pub mod delegation;
 pub mod credentials;

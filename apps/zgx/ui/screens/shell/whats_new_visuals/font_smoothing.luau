@@ -62,7 +62,7 @@ local function build(clock: K.Clock): Node
 				},
 			},
 		},
-		ui.div { absolute = true, left = 16, right = 16, top = 52, h = 1, bg = "$border.subtle" },
+		ui.div { absolute = true, left = 16, right = 16, top = 52, h = 1, bg = "$zeron.divider.subtle" },
 		ui.div {
 			absolute = true,
 			left = 16,

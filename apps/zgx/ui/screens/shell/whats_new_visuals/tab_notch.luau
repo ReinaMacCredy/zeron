@@ -115,7 +115,7 @@ local function build(clock: K.Clock): Node
 					top = (BAR - 10) / 2,
 					w = 1,
 					h = 10,
-					bg = "$border.strong",
+					bg = "$zeron.divider.strong",
 					opacity = pin,
 				},
 			},
@@ -142,7 +142,7 @@ local function build(clock: K.Clock): Node
 		mark("$text.tertiary", function(): number
 			return lerp(MARKS_TOP + 2 * PITCH, MARKS_TOP + 2 * PITCH + 5, pin())
 		end, none),
-		ui.div { absolute = true, left = (RAIL - 8) / 2, top = MARKS_TOP + PITCH + 1, w = 8, h = 1, bg = "$border.strong", opacity = pin },
+		ui.div { absolute = true, left = (RAIL - 8) / 2, top = MARKS_TOP + PITCH + 1, w = 8, h = 1, bg = "$zeron.divider.strong", opacity = pin },
 		ui.row(K.surface {
 			absolute = true,
 			left = NOTCH_L + PAD + TAB_W + GAP + 10,

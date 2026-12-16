@@ -11,6 +11,7 @@
 mod cards;
 mod command_cards;
 pub mod display;
+mod document;
 mod markdown;
 mod file_icons;
 pub mod files;
@@ -460,6 +461,12 @@ impl LayoutFrame {
     }
 }
 
+/// Whether a file opens as a Markdown preview, as on the desktop.
+#[uniffi::export]
+pub fn file_is_markdown(path: String) -> bool {
+    document::is_markdown(&path)
+}
+
 #[uniffi::export]
 pub fn layout_fixture_markdown() -> String {
     FIXTURE.to_owned()
@@ -595,6 +602,7 @@ fn session_input(
         workspace: Some(client.client().workspace()),
         mentions,
         files: file_scope(client, chat_id, tx),
+        document: None,
     }
 }
 
@@ -749,6 +757,13 @@ impl TranscriptView {
         self.shared.frame.lock().unwrap().clone()
     }
 
+    /// Lays out a file instead of a chat: Markdown as its preview (`source`
+    /// false), anything else as numbered lines highlighted by its path.
+    pub fn set_document(&self, path: String, text: String, source: bool) {
+        let document = Some(Arc::new(document::Document { path, text, source }));
+        self.send(Msg::Input(TranscriptInput { document, ..Default::default() }));
+    }
+
     pub fn set_debug_entries(&self, entries: Vec<DebugEntry>, working: bool) {
         self.send(Msg::Input(debug_input(entries, working)));
     }
@@ -816,6 +831,7 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         workspace: None,
         mentions: Default::default(),
         files: None,
+        document: None,
     }
 }
 

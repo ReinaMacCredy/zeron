@@ -529,7 +529,7 @@ function M.View(props: { panel: boolean? }?): Node
 			items = "center",
 			justify = "between",
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			ui.text { ui.t("settings.shell.heading"), heading = 1, text_size = "$font.size.md", weight = "$font.weight.semibold", color = "$text.primary" },
 			ds.IconButton {
 				id = "settings-close",

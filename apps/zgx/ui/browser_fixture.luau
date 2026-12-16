@@ -168,7 +168,7 @@ return ui.column {
 		px = "$space.3",
 		py = "$space.2",
 		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		Cargo.Strip {
 			items = shared.cargo,
 			on_remove = function(id: string)

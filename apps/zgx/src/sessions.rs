@@ -724,8 +724,12 @@ impl Layout {
         layout
     }
 
+    /// In a sidebar section of its own: a chat the person opened, or a Compare child (the engine puts a compare's children in one).
     fn stands_in_group(&self, c: &Json, id: &str) -> bool {
-        self.grouped.contains(id) && c["childKind"].is_null() && !c["delegation"].is_object() && c["sidechatSourceChatId"].is_null()
+        self.grouped.contains(id)
+            && c["childKind"].is_null()
+            && c["sidechatSourceChatId"].is_null()
+            && (!c["delegation"].is_object() || c["delegation"]["compare"].is_object())
     }
 
     /// The tiles of `id`'s side chats that run or ask, for its fan.
@@ -827,9 +831,26 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("harness_name", opt(harness.map(crate::chat::known_harness_name))),
         // At work (or asking): since when, in Unix seconds.
         ("since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
+        ("compare", compare_value(&c["delegation"])),
     ]);
     let run = FanRun::of_child(c, status);
     rows.insert(key, Row { moved: moved(c), updated: updated as f64, marks: seen_marks(c), with, value, run });
+}
+
+/// A Compare child's column (its delegation's `compare`): which compare, its place, the files it changed, whether it is the one kept and what that merged, and the start of its answer (or why it failed).
+fn compare_value(delegation: &Json) -> Value {
+    let compare = &delegation["compare"];
+    let Some(id) = compare["id"].as_str() else { return Value::Nil };
+    let num = |v: &Json| v.as_f64().map_or(Value::Nil, Value::Num);
+    let merged = compare["kept"]["merge"]["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(Value::from));
+    Value::record([
+        ("id", Value::from(id)),
+        ("order", num(&compare["order"])),
+        ("files", num(&compare["files"])),
+        ("kept", Value::Bool(compare["kept"].is_object())),
+        ("merged", Value::List(merged.collect::<Vec<_>>().into())),
+        ("summary", delegation["summary"].as_str().map_or(Value::Nil, Value::from)),
+    ])
 }
 
 /// What `opener` is called on a row it opened (`created_by`).
@@ -918,6 +939,7 @@ fn top_row(
         // An agent from the ACP registry: its icon, as listed.
         ("agent_icon", with.agent_icon.as_deref().map_or(Value::Nil, Value::from)),
         ("model", opt(c["config"]["model"].as_str())),
+        ("compare", compare_value(&c["delegation"])),
         ("harness_session", opt(c["harnessSessionId"].as_str())),
         ("profile", opt(c["config"]["profileId"].as_str())),
         ("tree", {
@@ -1117,6 +1139,70 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 return Err("There is no code in this folder to send.".to_string());
             }
             Ok(Value::record([("path", word("path")), ("project", word("spaceId")), ("branch", word("branch")), ("device", word("device"))]))
+        }
+    });
+    host.async_action("sessions.start_compare", move |args| {
+        let field = |key: &str| args.field(key).map(text).filter(|s| !s.is_empty());
+        let agents: Vec<Json> = match args.field("agents") {
+            Some(Value::List(list)) => list
+                .iter()
+                .map(|a| {
+                    let word = |key: &str| a.field(key).map(text).filter(|s| !s.is_empty());
+                    let harness = word("harness");
+                    // (The catalog's model is "<harness>/<model>", as a send splits it; the engine takes the harness's own id.)
+                    let model = word("model").map(|m| match (m.split_once('/'), harness.as_deref()) {
+                        (Some((h, own)), Some(of)) if h == of => own.to_owned(),
+                        _ => m,
+                    });
+                    json!({ "harness": harness, "model": model, "reasoning": word("reasoning") })
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let params = json!({ "ownerChatId": field("owner"), "text": field("text"), "agents": agents, "clientRequestId": field("request") });
+        async move {
+            let back = engine::get().call(zeron_proto::compare::methods::START_COMPARE, params).await?;
+            let children = back["children"].as_array().into_iter().flatten();
+            let errors = children.filter_map(|c| c["error"].as_str().map(Value::from));
+            Ok(Value::record([
+                ("compare", back["compareId"].as_str().map_or(Value::Nil, Value::from)),
+                ("errors", Value::List(errors.collect::<Vec<_>>().into())),
+            ]))
+        }
+    });
+    host.async_action("sessions.keep_compare", move |args| {
+        let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default(), "withoutMerge": args.field("without_merge").is_some_and(Value::truthy) });
+        async move {
+            let back = engine::get().call(zeron_proto::compare::methods::KEEP_COMPARE, params).await?;
+            let listed = if back["files"].is_array() { &back["files"] } else { &back["merge"]["files"] };
+            let files = listed.as_array().into_iter().flatten().filter_map(|f| f.as_str().map(Value::from));
+            Ok(Value::record([
+                ("status", back["status"].as_str().map_or(Value::Nil, Value::from)),
+                ("merged", Value::Bool(back["merged"] == true)),
+                ("files", Value::List(files.collect::<Vec<_>>().into())),
+                ("message", back["message"].as_str().map_or(Value::Nil, Value::from)),
+            ]))
+        }
+    });
+    host.async_action("sessions.undo_keep", move |args| {
+        let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        async move {
+            let back = engine::get().call(zeron_proto::compare::methods::UNDO_KEEP, params).await?;
+            Ok(Value::record([("reset", Value::Bool(back["reset"] == true)), ("merge_stays", Value::Bool(back["mergeStays"] == true))]))
+        }
+    });
+    host.async_action("sessions.retry_compare", move |args| {
+        let params = json!({ "chatId": args.field("chat").map(text).unwrap_or_default() });
+        async move {
+            engine::get().call(zeron_proto::compare::methods::RETRY_COMPARE, params).await?;
+            Ok(Value::Nil)
+        }
+    });
+    host.async_action("sessions.compare_answer", move |args| {
+        let params = json!({ "chatId": args.field("owner").map(text).unwrap_or_default(), "taskId": args.field("chat").map(text).unwrap_or_default() });
+        async move {
+            let view = engine::get().call("TaskStatus", params).await?;
+            Ok(view["summary"].as_str().map_or(Value::Nil, Value::from))
         }
     });
     host.async_action("sessions.fetch_work", move |args| {

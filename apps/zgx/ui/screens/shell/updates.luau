@@ -211,7 +211,7 @@ local function mark_of(r: any, size: number, bare: boolean?): Node
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(size * 0.25, "as a mark's tile"),
+			rounded = ds.look.corner(function(): any return ui.raw(size * 0.25, "as a mark's tile") end),
 			bg = "$zeron.mark.bg",
 			border = 1,
 			border_color = "$zeron.mark.border",

@@ -280,7 +280,11 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		grow = 1,
 		min_h = 0,
 		rounded = radius,
-		theme = if radius then { zeron = { icon_button = { radius = control.nest(radius, 1, 6) } } } else nil,
+		theme = if radius
+			then function(): any
+				return { zeron = { icon_button = { radius = if ds.look.square:get() then 0 else control.nest(radius, 1, 6) } } }
+			end
+			else nil,
 		tree = {
 			model = w.model,
 			active = v.active,

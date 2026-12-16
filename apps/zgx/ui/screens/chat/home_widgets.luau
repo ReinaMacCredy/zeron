@@ -11,7 +11,7 @@ local host = require("@app/screens/settings/host")
 
 local M = {}
 
-local COLUMN_GAP, CARD_RADIUS, ROW_H = 10, 10, 28
+local COLUMN_GAP, CARD_RADIUS, ROW_H = 10, "$zeron.corner.10", 28
 local GAP = ui.raw(COLUMN_GAP, "gpui COLUMN_GAP")
 local STATS_MS, SERVICES_MS, SLOW_MS = 3000, 5000, 120000
 local FAILING_LOOKUPS = 3
@@ -330,7 +330,7 @@ local function card(id: string, icon: string, title: string, count: (() -> strin
 		role = "group",
 		label = title,
 		w_full = true,
-		rounded = ui.raw(CARD_RADIUS, "gpui CARD_RADIUS"),
+		rounded = CARD_RADIUS,
 		border = 1,
 		border_color = "$border",
 		bg = "$zeron.home.card",
@@ -687,8 +687,8 @@ local function GitChart(): Node
 							local n = d.commits or 0
 							return if n == 0 then 2 else math.max(4, n / most:get() * 56)
 						end,
-						rounded_tl = 2,
-						rounded_tr = 2,
+						rounded_tl = "$zeron.corner.2",
+						rounded_tr = "$zeron.corner.2",
 						bg = function(): string
 							local n = d.commits or 0
 							if n == 0 then
@@ -1243,7 +1243,7 @@ M.Widgets = ui.component(function(): Node
 		pr = ui.raw(4, "gpui collapse pill"),
 		gap = ui.raw(8, "gpui collapse pill"),
 		items = "center",
-		rounded = ui.raw(7, "gpui collapse pill"),
+		rounded = "$zeron.corner.7",
 		bg = "#00000000",
 		hover = { bg = "$hover" },
 		on_click = function()
@@ -1272,7 +1272,7 @@ M.Widgets = ui.component(function(): Node
 			px = ui.raw(8, "gpui home header"),
 			items = "center",
 			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			pill,
 			ui.div { ml = "auto", Customize {} },
 		},
