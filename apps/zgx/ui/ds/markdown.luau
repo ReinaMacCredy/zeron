@@ -305,6 +305,8 @@ type Ctx = {
 	-- Set a step smaller (Props' `small`).
 	small: boolean?,
 	source: (() -> string)?,
+	-- How many rendered markdown code blocks this one sits in.
+	depth: number?,
 }
 
 local orders: { [string]: { ReplyPicture.Entry } } = {}
@@ -1608,6 +1610,7 @@ local function pending_height(b: any): number
 end
 
 local CARDS_MOST = 12
+local MAX_NESTED_MARKDOWN = 4
 local function file_refs(list: { MarkdownRun }, out: { FileCard.Item }, seen: { [string]: boolean }): boolean
 	local function add(target: string, words: string): boolean
 		if not seen[target] then
@@ -2168,10 +2171,12 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 				run = if ctx then ctx.run_code else nil,
 				live = if ctx then ctx.live else nil,
 				class = if lang ~= "" then `md-code lang-{lang}` else "md-code",
-				render = if lang == "markdown" or lang == "md"
+				-- (Deeper ones stay source: a tool's output can nest fences thousands deep.)
+				render = if (lang == "markdown" or lang == "md") and (if ctx then ctx.depth or 0 else 0) < MAX_NESTED_MARKDOWN
 					then function(): Node
 						local inner: any = if ctx then table.clone(ctx) else { tasks = {} }
 						inner.find, inner.veil, inner.source, inner.task, inner.tasks, inner.file_cards = nil, nil, nil, nil, {}, nil
+						inner.depth = (if ctx then ctx.depth or 0 else 0) + 1
 						local nodes: { [any]: any } = { w_full = true, min_w = 0, gap = if inner.small then "$space.3" else "$space.4" }
 						for _, sub in parse(b.text, {}) do
 							table.insert(nodes, block(sub, ink, inner))
