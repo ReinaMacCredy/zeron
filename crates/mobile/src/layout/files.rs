@@ -3,6 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use zeron_markdown::parser::{Block, InlineRun};
+use zeron_proto::device_paths::drive_path;
 use zeron_text::WhiteSpace;
 
 use super::display::{ColorRole, DisplayBuilder, LinkHit, WidgetKind};
@@ -94,13 +95,18 @@ fn named(path: &str) -> bool {
     basename(path).contains('.')
 }
 
+// (A Windows device's chat, in `root` `C:\…`: its paths come with `\` or `/`, are read
+// with `/`, and its folder is the same whatever the case. `~/…` is under its
+// device's home, which the read asks that device for.)
 pub(crate) fn resolve(target: &str, root: &str) -> Option<Place> {
     let target = target.trim();
     if target.is_empty() {
         return None;
     }
+    let windows = drive_path(root);
     if let Some(mention) = target.strip_prefix("zeron-file:") {
         let path = decode(mention)?;
+        let path = if windows { path.replace('\\', "/") } else { path };
         let ok = !path.ends_with('/') && !path.contains(':') && !path.starts_with('/') && clean(&path);
         return ok.then_some(Place { path, outside: false });
     }
@@ -110,24 +116,41 @@ pub(crate) fn resolve(target: &str, root: &str) -> Option<Place> {
         None if target.contains("://") || target.starts_with("mailto:") => return None,
         None => (target, false),
     };
-    let bare = without_line(without_fragment(raw));
-    let path = if bare.contains('%') { decode(bare).unwrap_or_else(|| bare.to_owned()) } else { bare.to_owned() };
+    let raw = if windows { raw.replace('\\', "/") } else { raw.to_owned() };
+    let bare = without_line(without_fragment(&raw));
+    let mut path = if bare.contains('%') { decode(bare).unwrap_or_else(|| bare.to_owned()) } else { bare.to_owned() };
+    // (`file:///C:/…`: a Windows device's file by its URL; by its whole path while the folder isn't known.)
+    let drive_url = file_url && path.strip_prefix('/').is_some_and(drive_path);
+    if drive_url {
+        if !root.is_empty() && !windows {
+            return None;
+        }
+        path.remove(0);
+    }
     if path.is_empty() || !clean(&path) {
         return None;
     }
-    if path.starts_with('/') {
+    if path.starts_with('/') || ((windows || drive_url) && drive_path(&path)) {
         if path.len() == 1 || path.starts_with("//") || path.ends_with('/') || (!file_url && !named(&path)) {
             return None;
         }
+        let root = if windows { root.replace('\\', "/") } else { root.to_owned() };
         let root = root.trim_end_matches('/');
         let inside = (!root.is_empty())
-            .then(|| path.strip_prefix(root)?.strip_prefix('/'))
+            .then(|| {
+                let head = path.get(..root.len())?;
+                let same = if windows { head.eq_ignore_ascii_case(root) } else { head == root };
+                path[root.len()..].strip_prefix('/').filter(|_| same)
+            })
             .flatten()
             .filter(|rest| !rest.is_empty());
         return Some(match inside {
             Some(rest) => Place { path: rest.to_owned(), outside: false },
             None => Place { path, outside: true },
         });
+    }
+    if !file_url && path.starts_with("~/") && named(&path) {
+        return Some(Place { path, outside: true });
     }
     let scheme = path
         .split_once(':')
