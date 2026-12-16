@@ -92,6 +92,17 @@ async fn merge(
     if dirty(source).await? {
         return Ok(KeepOutcome::Dirty);
     }
+    let on = git(worktree, &["symbolic-ref", "-q", "--short", "HEAD"])
+        .await
+        .unwrap_or_default();
+    if on != branch {
+        return Ok(KeepOutcome::Failed {
+            message: format!(
+                "the answer's worktree is no longer on its branch {branch}; check that branch out in {} to keep this answer",
+                worktree.display()
+            ),
+        });
+    }
     if !git(worktree, &["status", "--porcelain"]).await?.is_empty() {
         git(worktree, &["add", "-A"]).await?;
         git(worktree, &["commit", "-q", "-m", message]).await?;
