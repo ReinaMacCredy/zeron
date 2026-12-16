@@ -136,7 +136,7 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
         });
         tools.push(ToolDef {
             name: RESUME_TASK,
-            description: "Resume a task you delegated that stopped (cancelled, interrupted, or failed on something passing) in its own child chat, as the person's Resume button does: it carries on from its transcript, and its result wakes you again. When the person asks to resume or continue a task, use this instead of starting a new chat. New instructions for it go with send_message.",
+            description: "Resume a task you delegated that stopped (cancelled, interrupted, or failed on something passing) in its own child chat: it carries on from its transcript, and its result wakes you again. When the person asks to resume or continue a task, use this instead of starting a new chat. New instructions for it go with send_message.",
             input_schema: json!({ "type": "object", "properties": {
                 "task": { "type": "string", "description": "The task's id, or its child's chat id." }
             }, "required": ["task"] }),
@@ -335,6 +335,10 @@ impl Tools {
             .rev()
             .find(|t| t.task.task_id == args.task || t.task.child_chat_id == args.task)
             .ok_or_else(|| anyhow::anyhow!("no task {:?} of this chat", args.task))?;
+        anyhow::ensure!(
+            task.task.status != DelegatedStatus::Completed,
+            "that task finished: send_message gives its chat more work"
+        );
         let send = super::SendArgs {
             chat: task.task.child_chat_id,
             text: zeron_proto::RESUME_PROMPT.to_owned(),

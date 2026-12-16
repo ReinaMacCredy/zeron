@@ -5230,6 +5230,8 @@ impl EngineRpc {
                         child_chat_id: child.id,
                     })
                     .map_err(RpcError::Failed)?;
+                self.doc_host
+                    .reopen_for_owner(&task.child_chat_id, &task.parent_chat_id);
                 RpcReply::value(&task)
             }
             methods::UPDATE_DELEGATED_TASK => {

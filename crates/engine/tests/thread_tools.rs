@@ -3256,6 +3256,21 @@ async fn a_cancelled_child_resumed_by_its_owner_runs_again_and_wakes_it() {
         1,
         "the same chat ran the resume"
     );
+    assert!(
+        !wakes(&rig.core, "lead")[0].contains("cancelled"),
+        "the wake tells the resumed run's result"
+    );
+    let read = rig
+        .core
+        .doc_host
+        .task_status("lead", &child, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        (delegation(&rig.core, &child).status, read.status),
+        (zeron_proto::DelegationStatus::Completed, "completed"),
+        "the owner's resume re-opens the task"
+    );
     rig.core.shutdown().await;
 }
 

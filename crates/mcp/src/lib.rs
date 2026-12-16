@@ -3640,16 +3640,25 @@ impl ThreadTools {
             .or(args["taskId"].as_str())
             .filter(|id| !id.is_empty())
             .ok_or("task is required")?;
-        let child = self
+        let task = self
             .delegated()
             .await?
             .into_iter()
             .rev()
-            .find(|t| t.task.task_id == key || t.task.child_chat_id == key)
-            .map_or_else(|| key.to_owned(), |t| t.task.child_chat_id);
+            .find(|t| t.task.task_id == key || t.task.child_chat_id == key);
+        let child = task
+            .as_ref()
+            .map_or_else(|| key.to_owned(), |t| t.task.child_chat_id.clone());
         let (chat, _) = self.peer_where(&child).await?;
-        if !chat.is_child_of(&self.chat_id) {
+        if ![chat.created_by_chat_id.as_deref(), chat.delegated_by()]
+            .contains(&Some(self.chat_id.as_str()))
+        {
             return Err(format!("no task {key:?} of this chat"));
+        }
+        if task.is_some_and(|t| t.task.status == zeron_proto::DelegatedStatus::Completed) {
+            return Err(format!(
+                "thread {child} finished its task: send_message_to_thread gives it more work"
+            ));
         }
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
         match status_of(&sessions, &child, Utc::now()) {

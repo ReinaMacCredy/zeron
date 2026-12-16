@@ -1352,6 +1352,7 @@ impl DocHost {
         else {
             return;
         };
+        self.reopen_for_owner(chat_id, from);
         let rows = workspace.merged_sessions(&sessions.watch_sessions());
         let registered = sessions.delegations().register(crate::delegation::NewTask {
             parent_chat_id: from.to_string(),
@@ -1378,6 +1379,28 @@ impl DocHost {
         });
         if let Err(err) = registered {
             tracing::debug!(chat = %chat_id, error = %err, "a follow-up was not recorded as a task");
+        }
+    }
+
+    /// The owner's own follow-up picks a cancelled child up again: Interrupted
+    /// re-opens as its turn runs (`reruns`). A person's message never does.
+    pub(crate) fn reopen_for_owner(&self, chat_id: &str, owner: &str) {
+        let Some(workspace) = self.workspace() else {
+            return;
+        };
+        let reopened = workspace.update_chat_delegation(chat_id, |d| {
+            if d.status != DelegationStatus::Cancelled
+                || d.delegated_by_chat_id != owner
+                || crate::review::is_review(d)
+            {
+                return false;
+            }
+            d.status = DelegationStatus::Interrupted;
+            d.cancel_requested = false;
+            true
+        });
+        if let Err(err) = reopened {
+            tracing::warn!(task = %chat_id, error = %err, "re-opening a cancelled task failed");
         }
     }
 

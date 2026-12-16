@@ -3540,6 +3540,7 @@ mod tests {
         let cancelled = tools.call("cancel_task", json!({ "task": "t1" })).await.unwrap();
         assert_eq!(cancelled["status"], "cancelled");
         tools.call("cancel_task", json!({ "task": "nope" })).await.unwrap_err();
+        tools.call("resume_task", json!({ "task": "nope" })).await.unwrap_err();
     }
 
     #[tokio::test]
