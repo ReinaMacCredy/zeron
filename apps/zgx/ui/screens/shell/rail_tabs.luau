@@ -118,7 +118,7 @@ local function fill(bg: any, shown: any, rounded: any): Node
 	}
 end
 
-local Mark = ui.component(function(props: { chat: string, key: string, h: number, rounded: any }): Node
+local Mark = ui.component(function(props: { chat: string, key: string, h: number, rounded: any, unshrink: (() -> number)? }): Node
 	local id = props.chat
 	local over = ui.use_state(false)
 	local function chat(): any
@@ -198,7 +198,7 @@ local Mark = ui.component(function(props: { chat: string, key: string, h: number
 				end, MARK)
 			end
 			return ui.div { id = `rail-tab-{id}-run`, color = `$zeron.status.{which}`, status.StatusIcon { kind = which :: any, size = MARK } }
-		end, { w = MARK, h = MARK, items = "center", justify = "center", pointer_events = "none" }),
+		end, { w = MARK, h = MARK, items = "center", justify = "center", pointer_events = "none", scale = props.unshrink }),
 		ui.presence(function(): string
 			local kind = chat().status
 			return if kind and SessionRow.URGENCY[kind] and kind ~= "working" and kind ~= "connecting" and not M.hidden:get() then kind else ""
@@ -213,7 +213,7 @@ end)
 
 local RADIUS, JOIN = "$radius.xl", ui.raw(4, "where a split's marks meet")
 
-local function menu_cell(key: string): Node
+local function menu_cell(key: string, unshrink: () -> number): Node
 	return ContextMenu {
 		label = ui.t("panel.tab.actions"),
 		ring = "$radius.xl",
@@ -234,7 +234,7 @@ local function menu_cell(key: string): Node
 				return ui.div {}
 			end
 			if #ids == 1 then
-				return Mark { chat = ids[1], key = key, h = CELL, rounded = RADIUS }
+				return Mark { chat = ids[1], key = key, h = CELL, rounded = RADIUS, unshrink = unshrink }
 			end
 			local box: { [any]: any } = {
 				id = `rail-tab-group-{key}`,
@@ -299,7 +299,10 @@ local Cell = ui.component(function(props: { key: string }): Node
 				return 1 - folded:get()
 			end,
 		}),
-		menu_cell(key),
+		menu_cell(key, function(): number
+			-- (Only the deck's front card keeps its mark's size: the cards behind it would show theirs, larger than their own edges.)
+			return if rank() == deck_size:get() - 1 then 1 / (1 - folded:get() * (1 - DECK_SCALE)) else 1
+		end),
 	}
 end)
 
