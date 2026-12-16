@@ -118,11 +118,13 @@ mod tests {
     #[test]
     fn catalog_is_newest_first_with_service_tiers() {
         let models = static_models();
-        assert_eq!(models.len(), 8);
+        assert_eq!(models.len(), 9);
         assert_eq!(models[0].id, "gpt-6.1-sol");
         assert!(models[0].reasoning_levels.contains(&ReasoningLevel::Ultra));
-        assert_eq!(models[3].id, "gpt-6-luna");
-        assert!(!models[3].reasoning_levels.contains(&ReasoningLevel::Ultra));
+        assert_eq!(models[1].id, "gpt-6.3-astra");
+        assert!(models[1].reasoning_levels.contains(&ReasoningLevel::Persistent));
+        assert_eq!(models[4].id, "gpt-6-luna");
+        assert!(!models[4].reasoning_levels.contains(&ReasoningLevel::Ultra));
         for m in &models {
             let tier = m.options.iter().find(|o| o.id == "serviceTier");
             if m.id == "gpt-daybreak-blue-latest" {
