@@ -18,10 +18,12 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
     init(name: String, data: Data) throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("file-preview-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var url = folder.appendingPathComponent(name)
-        try data.write(to: url)
+        // The name comes from a link in the transcript: only its extension, letters and digits, reaches the disk.
+        let ext = String((name as NSString).pathExtension.filter { $0.isLetter || $0.isNumber }.prefix(16))
+        var url = folder.appendingPathComponent(ext.isEmpty ? "file" : "file.\(ext)")
+        try data.write(to: url, options: .withoutOverwriting)
         if !QLPreviewController.canPreview(url as NSURL) {
-            let text = folder.appendingPathComponent(name + ".txt")
+            let text = folder.appendingPathComponent("preview.txt")
             try FileManager.default.moveItem(at: url, to: text)
             url = text
         }
