@@ -737,9 +737,9 @@ function M.Nav(props: NavProps): Node
 			pointer_events = "none",
 			bg = function(): string
 				if edge_over:get() or dragging:get() then
-					return "$border.strong"
+					return "$zeron.faint"
 				end
-				return if props.card then "#00000000" else "$border.subtle"
+				return if props.card then "#00000000" else "$zeron.divider.subtle"
 			end,
 		},
 		if #leads > 0 then ui.column { w_full = true, gap = "$zeron.list.gap", table.unpack(leads) } else nil,
@@ -885,7 +885,9 @@ function M.Catalog(props: CatalogProps): Node
 		w_full = true,
 		shrink = 0,
 		p = "$space.1",
-		theme = { radius = { md = control.nest("$radius.xl", 1, "$space.1") } },
+		theme = function(): any
+			return { radius = { md = if look.square:get() then 0 else control.nest("$radius.xl", 1, "$space.1") } }
+		end,
 		SearchField {
 			value = query,
 			placeholder = props.search.placeholder,

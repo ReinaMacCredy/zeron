@@ -3,6 +3,7 @@ local IconButton = require("@self/icon_button").IconButton
 local Lightbox = require("@self/lightbox")
 local ContextMenu = require("@self/context_menu")
 local control = require("@self/control")
+local look = require("@self/look")
 local glass = require("@self/glass")
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
@@ -313,13 +314,16 @@ local function open_among(pictures: Pictures, set: () -> { Entry }, src: string,
 end
 
 local function control_button(icon: Icon.Name, label: any, radius: number, on_click: () -> (), focus: (boolean) -> ()): Node
+	local corner = look.corner(function(): any
+		return ui.raw(radius, "concentric with the picture")
+	end)
 	return ui.div(glass.style({
-		rounded = ui.raw(radius, "concentric: the frame's corner less the controls' inset"),
+		rounded = corner,
 		IconButton {
 			icon = icon,
 			label = label,
 			size = "lg",
-			rounded = ui.raw(radius, "fills its glass square"),
+			rounded = corner,
 			on_click = on_click,
 			on_focus = function()
 				focus(true)
@@ -537,7 +541,9 @@ local Frame = ui.component(function(props: FrameProps): Node
 		frame.w_full = true
 		frame.h_full = true
 	end
-	for k, v in Lightbox.source(props.group, src, m.R) do
+	for k, v in Lightbox.source(props.group, src, look.corner(function(): number
+		return m.R
+	end)()) do
 		frame[k] = v
 	end
 	local open_menu = ui.use_state(false)
@@ -908,7 +914,9 @@ function M.Run(props: RunProps): Node
 				end,
 				ui.div {
 					relative = true,
-					rounded = ui.raw(m.R + m.INSET, "concentric: the pictures' corner plus the tray's inset"),
+					rounded = look.corner(function(): any
+						return ui.raw(m.R + m.INSET, "the picture's corner and its inset")
+					end),
 					bg = "$zeron.prose.code.bg",
 					w = function(): number
 						return laid_now().w + m.INSET * 2

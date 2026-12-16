@@ -2,6 +2,7 @@ local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button").IconButton
 local glass = require("@self/glass")
 local control = require("@self/control")
+local look = require("@self/look")
 local Motion = require("@self/motion")
 local locale = require("@self/locale")
 local toast = require("@self/toast")
@@ -737,7 +738,7 @@ local StageView = ui.component(function(st: Stage): Node
 	}
 	glass.style(island_props, "island")
 	local function divider(): Node
-		return ui.div { w = 1, h = 14, mx = "$zeron.space.hair", bg = "$border.subtle", shrink = 0 }
+		return ui.div { w = 1, h = 14, mx = "$zeron.space.hair", bg = "$zeron.divider.subtle", shrink = 0 }
 	end
 	local function button(icon: Icon.Name, key: string, keys: string?, on_click: () -> (), disabled: (() -> boolean)?): Node
 		local label = locale.s(key)
@@ -1013,9 +1014,9 @@ local StageView = ui.component(function(st: Stage): Node
 			h = function(): number
 				return math.max(1, geo().d.h)
 			end,
-			rounded = function(): any
+			rounded = look.corner(function(): any
 				return ui.raw(geo().r, "the thumbnail's corner squaring as the picture grows from it")
-			end,
+			end),
 			shadow = "$zeron.lightbox.shadow",
 			pointer_events = "none",
 			opacity = function(): number
@@ -1037,9 +1038,9 @@ local StageView = ui.component(function(st: Stage): Node
 			h = function(): number
 				return geo().ch
 			end,
-			rounded = function(): any
+			rounded = look.corner(function(): any
 				return ui.raw(geo().r, "the thumbnail's corner squaring as the picture grows from it")
-			end,
+			end),
 			overflow = "hidden",
 			pointer_events = "none",
 			opacity = function(): number

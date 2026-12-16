@@ -73,9 +73,9 @@ export type Notes = {
 -- Upstream's selection pill: its words' height and its own (the bar's
 -- even inset and its border, each side), what it keeps from the selection.
 local WORD, PILL_H, CLEAR = 26, 32, 6
-local EDITOR_W, EDITOR_H, EDIT_R, EDITOR_GAP, ACTION = 296, 45, 17, 7, 27
+local EDITOR_W, EDITOR_H, EDIT_R, EDITOR_GAP, ACTION = 296, 45, "$zeron.corner.17", 7, 27
 local BADGE, TAIL, OVER_LINE, STEP_GAP = 30, 4, 28.5, 2
-local TIP_H, TIP_R, TIP_GAP, TIP_MAX, TIP_CHARS = 32, 11, 11.5, 280, 36
+local TIP_H, TIP_R, TIP_GAP, TIP_MAX, TIP_CHARS = 32, "$zeron.corner.11", 11.5, 280, 36
 local EDGE, TEXT, LINE, MAX_LINES = 8, 13, 20, 6
 local WATCH = 200
 
@@ -763,7 +763,7 @@ function M.new(opts: {
 				pl = ui.raw(17, "Zeron's edit card"),
 				pr = ui.raw(13, "Zeron's edit card"),
 				gap = ui.raw(12, "Zeron's edit card"),
-				rounded = ui.raw(EDIT_R, "Zeron's edit card"),
+				rounded = EDIT_R,
 				well,
 				ui.row {
 					w_full = true,
@@ -865,7 +865,7 @@ function M.new(opts: {
 			items = "center",
 			px = ui.raw(9, "Zeron's annotation tip"),
 			py = ui.raw(6, "Zeron's annotation tip"),
-			rounded = ui.raw(TIP_R, "Zeron's annotation tip"),
+			rounded = TIP_R,
 			border = 1,
 			border_color = "$border",
 			bg = "$zeron.annotation.fill",

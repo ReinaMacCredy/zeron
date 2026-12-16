@@ -51,6 +51,13 @@ pub mod methods {
     pub const ADD_OWN_AGENT: &str = "AddOwnAgent";
     pub const GET_TITLE_SETTINGS: &str = "GetTitleSettings";
     pub const SET_TITLE_SETTINGS: &str = "SetTitleSettings";
+    /// Zeron's `advisor` tool: on/off and who answers. No params /
+    /// `AdvisorSettings` → `AdvisorSettings`.
+    pub const GET_ADVISOR_SETTINGS: &str = "GetAdvisorSettings";
+    pub const SET_ADVISOR_SETTINGS: &str = "SetAdvisorSettings";
+    /// `{chatId, question?}` → `{advice, harness, model}`: the advisor reads
+    /// the calling chat's whole transcript and answers.
+    pub const CONSULT_ADVISOR: &str = "ConsultAdvisor";
     /// Suggested next prompts after Claude and Codex turns. No params /
     /// `{enabled}` → `{enabled}`.
     pub const GET_PREDICTION_SETTINGS: &str = "GetPredictionSettings";
@@ -815,6 +822,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::CATCH_UP_CHAT
             | methods::CLOSE_TAKEOVER_TABS
             | methods::COMPUTER_ACTION
+            | methods::CONSULT_ADVISOR
             | methods::CREATE_THREAD
             | methods::DELEGATE_TASK
             | methods::DELETE_AGENT_PROFILE

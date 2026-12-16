@@ -202,6 +202,26 @@ function M.work_progress(chat: string): any
 	return ui.call("sessions.work_progress", { chat = chat })
 end
 
+function M.start_compare(req: { owner: string, text: string, agents: { { harness: string, model: string } }, request: string }): any
+	return ui.call("sessions.start_compare", req)
+end
+
+function M.keep_compare(chat: string, without_merge: boolean?): any
+	return ui.call("sessions.keep_compare", { chat = chat, without_merge = without_merge })
+end
+
+function M.undo_keep(chat: string): any
+	return ui.call("sessions.undo_keep", { chat = chat })
+end
+
+function M.retry_compare(chat: string): any
+	return ui.call("sessions.retry_compare", { chat = chat })
+end
+
+function M.compare_answer(owner: string, chat: string): any
+	return ui.call("sessions.compare_answer", { owner = owner, chat = chat })
+end
+
 function M.fetch_work(key: string, release: boolean?): any
 	return ui.call("sessions.fetch_work", { key = key, release = release })
 end
@@ -360,7 +380,42 @@ function M.away(c: { [string]: any }): Device?
 end
 
 function M.device_icon(platform: string): any
-	return if platform == "linux" then "remote-server" elseif platform == "ios" or platform == "android" then "smartphone" else "laptop"
+	if platform == "windows" or platform == "linux" then
+		return "monitor"
+	elseif platform == "cloud" then
+		return "cloud"
+	elseif platform == "ios" or platform == "android" then
+		return "smartphone"
+	end
+	return "laptop"
+end
+
+-- A device's hue, the same on every device that lists it: from its id, so a
+-- device joining doesn't recolour the rest. A Cloud machine's is violet.
+local HUES = { "pink", "teal", "fuchsia" }
+function M.device_ink(d: Device): string
+	if d.cloud or d.platform == "cloud" then
+		return "$zeron.device.violet"
+	end
+	local h = 0
+	for i = 1, #d.id do
+		h = (h * 31 + string.byte(d.id, i)) % 2147483647
+	end
+	return `$zeron.device.{HUES[h % #HUES + 1]}`
+end
+
+-- How a device shows beside what runs there (ds/device_mark's Look): nil for
+-- this device, which is never marked, or one not known.
+function M.device_look(id: string?): { name: string, icon: string, ink: string, offline: boolean }?
+	for _, d in M.now:get().devices or {} do
+		if d.id == id then
+			if d.here or not d.name or d.name == "" then
+				return nil
+			end
+			return { name = d.name, icon = M.device_icon(d.platform), ink = M.device_ink(d), offline = d.online == false and not d.cloud }
+		end
+	end
+	return nil
 end
 
 function M.ran_on(c: { [string]: any }): string?

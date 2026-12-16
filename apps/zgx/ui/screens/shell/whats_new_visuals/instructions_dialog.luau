@@ -16,7 +16,7 @@ local function row(copy: string | () -> string, ink: string, shown: () -> number
 		gap = K.sp(6),
 		items = "center",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border",
+		border_color = "$zeron.divider.line",
 		opacity = shown,
 		ui.div { shrink = 0, w = 3, h = 3, rounded = "$radius.full", bg = "$text.tertiary" },
 		K.clip(9.5, ink, copy),
@@ -118,7 +118,7 @@ local function build(clock: K.Clock): Node
 			gap = K.sp(4),
 			items = "center",
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			K.glyph("document", 10, "$text.secondary"),
 			K.text(9.5, "$text.secondary", "Includes"),
 			K.text(9.5, "$text.primary", "AGENTS.md"),
@@ -160,7 +160,7 @@ local function build(clock: K.Clock): Node
 			gap = K.sp(8),
 			items = "center",
 			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border",
+			border_color = "$zeron.divider.line",
 			tab("AGENTS.md", AGENTS_W, nil, agents_dirty, function(): boolean
 				return not on_claude()
 			end),

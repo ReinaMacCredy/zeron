@@ -1,7 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
@@ -18,11 +19,55 @@ struct ThreadWatchesFile {
     version: u32,
     #[serde(default)]
     watches: BTreeMap<String, BTreeSet<String>>,
+    /// Kept on disk so a turn the engine lost in a restart still reads as ended.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    marks: BTreeMap<String, Mark>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Mark {
+    #[serde(default)]
+    busy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<String>,
+    #[serde(default)]
+    failed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Finished,
+    Stopped,
+    Failed,
+}
+
+/// A watched thread as the caller reads it now: `busy` while its turn, its
+/// subagents, its held background work or its delegated children still run.
+pub struct Look<'a> {
+    pub thread: &'a str,
+    pub busy: bool,
+    pub turn: Option<&'a str>,
+    pub ended: Ended,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Observed {
+    pub wakes: Vec<(String, Vec<(String, Ended)>)>,
+    pub again: Option<DateTime<Utc>>,
+}
+
+#[derive(Default)]
+struct Finishes {
+    typed: HashMap<String, DateTime<Utc>>,
+    pending: BTreeMap<String, BTreeMap<String, Ended>>,
+    flush_at: Option<DateTime<Utc>>,
 }
 
 struct ThreadWatchesInner {
     path: PathBuf,
     state: Mutex<ThreadWatchesFile>,
+    finishes: Mutex<Finishes>,
 }
 
 #[derive(Clone)]
@@ -49,6 +94,7 @@ impl ThreadWatches {
             inner: Arc::new(ThreadWatchesInner {
                 path,
                 state: Mutex::new(state),
+                finishes: Mutex::default(),
             }),
         })
     }
@@ -103,12 +149,98 @@ impl ThreadWatches {
         }
         Ok(now)
     }
+
+    pub fn marked(&self, thread: &str) -> bool {
+        lock(&self.inner.state).marks.contains_key(thread)
+    }
+
+    pub fn person_typed(&self, chat_id: &str, now: DateTime<Utc>) {
+        let hold = chrono::Duration::milliseconds(crate::takeover::PERSON_HOLD_MS);
+        let mut finishes = lock(&self.inner.finishes);
+        finishes.typed.retain(|_, at| now - *at < hold);
+        finishes.typed.insert(chat_id.to_owned(), now);
+    }
+
+    /// Folds the watched threads that finished since the last look into one
+    /// wake per watcher `eligible` names; a turn the person drove wakes no one.
+    pub fn observe(
+        &self,
+        looks: &[Look<'_>],
+        eligible: impl Fn(&str, &str) -> bool,
+        now: DateTime<Utc>,
+    ) -> Observed {
+        let hold = chrono::Duration::milliseconds(crate::takeover::PERSON_HOLD_MS);
+        let fold = chrono::Duration::from_std(crate::takeover::FOLD).unwrap_or_default();
+        let mut state = lock(&self.inner.state);
+        let mut finishes = lock(&self.inner.finishes);
+        let mut marks = state.marks.clone();
+        let watched: BTreeSet<String> = state.watches.values().flatten().cloned().collect();
+        marks.retain(|id, _| watched.contains(id));
+        for look in looks.iter().filter(|look| watched.contains(look.thread)) {
+            let mark = Mark {
+                busy: look.busy,
+                turn: look.turn.map(str::to_owned),
+                failed: !look.busy && look.ended == Ended::Failed,
+            };
+            let Some(before) = marks.insert(look.thread.to_owned(), mark.clone()) else {
+                continue;
+            };
+            let ended = !mark.busy
+                && (before.busy
+                    || (mark.turn.is_some() && mark.turn != before.turn)
+                    || (mark.failed && !before.failed));
+            let drove = finishes
+                .typed
+                .get(look.thread)
+                .is_some_and(|at| now - *at < hold);
+            if !ended || drove {
+                continue;
+            }
+            for (watcher, threads) in &state.watches {
+                if threads.contains(look.thread) && eligible(watcher, look.thread) {
+                    finishes
+                        .pending
+                        .entry(watcher.clone())
+                        .or_default()
+                        .insert(look.thread.to_owned(), look.ended);
+                }
+            }
+        }
+        if marks != state.marks {
+            let next = ThreadWatchesFile {
+                marks,
+                ..state.clone()
+            };
+            match persist_json(&self.inner.path, &next) {
+                Ok(()) => *state = next,
+                Err(err) => tracing::warn!(error = %err, "saving watched threads' marks failed"),
+            }
+        }
+        if finishes.pending.is_empty() {
+            finishes.flush_at = None;
+            return Observed::default();
+        }
+        let flush_at = *finishes.flush_at.get_or_insert(now + fold);
+        if flush_at > now {
+            return Observed {
+                wakes: Vec::new(),
+                again: Some(flush_at),
+            };
+        }
+        finishes.flush_at = None;
+        let wakes = std::mem::take(&mut finishes.pending)
+            .into_iter()
+            .map(|(watcher, threads)| (watcher, threads.into_iter().collect()))
+            .collect();
+        Observed { wakes, again: None }
+    }
 }
 
 fn empty_file() -> ThreadWatchesFile {
     ThreadWatchesFile {
         version: STORE_VERSION,
         watches: BTreeMap::new(),
+        marks: BTreeMap::new(),
     }
 }
 
@@ -143,5 +275,68 @@ mod tests {
         assert_eq!(now, ids(&["b"]));
         assert!(reopened.watchers_of("a").is_empty());
         assert!(reopened.watched_by("other").is_empty());
+    }
+
+    #[test]
+    fn ends_fold_into_one_wake_skip_the_persons_turns_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let watches = ThreadWatches::open(dir.path()).unwrap();
+        watches
+            .change("lead", &["a".into(), "b".into()], &[], |_| true)
+            .unwrap();
+        let t0 = Utc::now();
+        let at = |s: i64| t0 + chrono::Duration::seconds(s);
+        let look = |thread, busy, turn, ended| Look {
+            thread,
+            busy,
+            turn,
+            ended,
+        };
+        let all = |_: &str, _: &str| true;
+        let wake = |ends: &[(&str, Ended)]| {
+            vec![(
+                "lead".to_string(),
+                ends.iter()
+                    .map(|(id, end)| (id.to_string(), *end))
+                    .collect(),
+            )]
+        };
+
+        let working = [
+            look("a", true, None, Ended::Finished),
+            look("b", true, None, Ended::Finished),
+        ];
+        assert_eq!(watches.observe(&working, all, at(0)), Observed::default());
+        let a_done = [
+            look("a", false, Some("t1"), Ended::Finished),
+            look("b", true, None, Ended::Finished),
+        ];
+        let folding = watches.observe(&a_done, all, at(1));
+        assert!(folding.wakes.is_empty());
+        assert_eq!(folding.again, Some(at(31)));
+        let both = [
+            look("a", false, Some("t1"), Ended::Finished),
+            look("b", false, None, Ended::Failed),
+        ];
+        assert!(watches.observe(&both, all, at(10)).wakes.is_empty());
+        let woken = watches.observe(&both, all, at(31));
+        assert_eq!(
+            woken.wakes,
+            wake(&[("a", Ended::Finished), ("b", Ended::Failed)])
+        );
+
+        watches.person_typed("a", at(40));
+        watches.observe(&[look("a", true, Some("t1"), Ended::Finished)], all, at(41));
+        let driven = [look("a", false, Some("t2"), Ended::Finished)];
+        assert_eq!(watches.observe(&driven, all, at(50)), Observed::default());
+
+        watches.observe(&[look("b", true, None, Ended::Failed)], all, at(60));
+        let restarted = ThreadWatches::open(dir.path()).unwrap();
+        let lost = [look("b", false, None, Ended::Stopped)];
+        assert!(restarted.observe(&lost, all, at(70)).wakes.is_empty());
+        assert_eq!(
+            restarted.observe(&lost, all, at(100)).wakes,
+            wake(&[("b", Ended::Stopped)])
+        );
     }
 }

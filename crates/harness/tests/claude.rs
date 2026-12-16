@@ -292,7 +292,7 @@ async fn happy_path_normalizes_events_and_tags_subagents() {
     assert!(events.contains(&AgentEvent::ToolResult {
         id: "tool-2".into(),
         is_error: true,
-        output: None,
+        output: Some("rate limited".into()),
         diff: None,
         preview_paths: Vec::new(),
         image_payloads: Vec::new(),

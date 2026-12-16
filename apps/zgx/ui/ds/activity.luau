@@ -17,7 +17,7 @@ local EditMarks = require("@self/edit_marks")
 
 -- (`cloud`, `git`: a Cloud machine's own setup steps, the machine and its
 -- checkout.)
-export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "delegate" | "thread" | "thought" | "mcp" | "skill" | "wait" | "advisor" | "cloud" | "git"
+export type Kind = "exec" | "read" | "edit" | "write" | "search" | "glob" | "web" | "todo" | "agent" | "delegate" | "thread" | "thought" | "mcp" | "skill" | "wait" | "advisor" | "cloud" | "git" | "script"
 -- One tool: what kind, what it did ("Read", "transcript.rs"), and for an
 -- edit the lines it added and removed; `failed` tints its glyph.
 export type Tool = {
@@ -36,7 +36,6 @@ export type Tool = {
 	-- tool's input): the row opens to it.
 	call: string?,
 	call_raw: string?,
-	copy_command: string?,
 	prose: boolean?,
 	live: boolean?,
 	-- When the call began (seconds since the epoch); absent on calls made before the engine stamped them.
@@ -58,6 +57,10 @@ export type Tool = {
 	stats: { ToolDetail.Stat }?,
 	diff: ToolDetail.Diff?,
 	pictures: { { path: string, name: string? } }?,
+	-- A Code Mode script: its calls (rows one level in), their counts, and how many failed.
+	tools: { Tool }?,
+	counts: string?,
+	failures: number?,
 }
 
 export type Writing = { words: (id: string) -> string?, seeded: () -> boolean }
@@ -113,6 +116,7 @@ local GLYPH: { [Kind]: Icon.Name } = {
 	advisor = "chat-round-line",
 	cloud = "cloud",
 	git = "git-branch",
+	script = "file-code",
 }
 
 -- A skill's name, in the sidecar branch's violet (gpui's `branch_ink`).
@@ -271,7 +275,7 @@ local function file_badge(now: () -> Tool, opens: boolean, open_file: ((path: st
 		gap = ui.raw(6, "gpui's file badge"),
 		pl = 1,
 		pr = ui.raw(6, "gpui's file badge"),
-		rounded = ui.raw(5, "gpui's file badge"),
+		rounded = "$zeron.corner.5",
 		bg = "$zeron.tool_badge.bg",
 		cursor = if opens then "pointer" else nil,
 		hover = if opens then { bg = "$zeron.tool_badge.hover" } else nil,
@@ -289,7 +293,7 @@ local function file_badge(now: () -> Tool, opens: boolean, open_file: ((path: st
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			rounded = ui.raw(4, "gpui's file badge well"),
+			rounded = "$zeron.corner.4",
 			bg = "$zeron.tool_badge.well",
 			FileIcon { name = name, size = 14 },
 		},
@@ -387,23 +391,6 @@ local Opened = ui.component(function(props: { now: () -> Tool, held: (() -> bool
 		),
 	}
 end)
-
-local function single_line_command(t: Tool): string
-	local raw = if type(t.call_raw) == "string" and t.call_raw ~= ""
-		then t.call_raw
-		elseif type(t.call) == "string" and t.call ~= "" then t.call
-		else (t.target or "")
-	local nl = string.find(raw, "\n", 1, true)
-	local first = if nl then string.sub(raw, 1, nl - 1) else raw
-	return (string.gsub(first, "%s+$", ""))
-end
-
-local function copy_command_text(t: Tool): string
-	if type(t.copy_command) == "string" and t.copy_command ~= "" then
-		return t.copy_command
-	end
-	return ""
-end
 
 local function target_line(now: () -> Tool): Node
 	return ui.row {
@@ -738,6 +725,163 @@ local function review_glyph(now: () -> Tool, size: number): Node
 	}
 end
 
+-- A Code Mode script (Code Mode A): its description and counts, and once
+-- open its calls one level in, each the row it would be on its own.
+local function script_row(
+	now: () -> Tool,
+	below: () -> boolean,
+	running: () -> boolean,
+	resized: ((size: { w: number, h: number }) -> ())?,
+	child: (now: () -> Tool, below: () -> boolean, running: () -> boolean) -> Node
+): Node
+	local id = key_of(now())
+	local function showing(): boolean
+		return CALLS_OPEN:get()[id] == true
+	end
+	local function toggle()
+		CALLS_OPEN:set_key(id, not showing())
+	end
+	local kids = ui.computed(function(): { Tool }
+		return now().tools or {}
+	end)
+	local function label(): string
+		return now().target or ""
+	end
+	local header = ui.button {
+		class = "tool-script",
+		w_full = true,
+		min_w = 0,
+		h = ROW - 2,
+		pl = "$zeron.space.snug",
+		pr = "$space.2",
+		gap = "$space.2",
+		items = "center",
+		overflow = "hidden",
+		bg = "#00000000",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		selectable = false,
+		label = label,
+		expanded = showing,
+		cursor = "pointer",
+		on_click = toggle,
+		ui.div {
+			w = GLYPH_SIZE,
+			h = GLYPH_SIZE,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			color = "$text.secondary",
+			ui.show(running, function(): Node
+				return status.StatusIcon { kind = "working", size = GLYPH_SIZE }
+			end, function(): Node
+				return Icon { name = GLYPH.script, size = GLYPH_SIZE }
+			end),
+		},
+		ui.row {
+			grow = 1,
+			min_w = 0,
+			gap = "$space.2",
+			items = "center",
+			FadeText {
+				label,
+				literal = true,
+				shrink = 1,
+				text_size = "$font.size.sm",
+				color = "$text.primary",
+			},
+			ui.text {
+				function(): string
+					return now().counts or ""
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+			ui.show(function(): boolean
+				return (now().failures or 0) > 0
+			end, function(): Node
+				return ui.text {
+					function(): string
+						return locale.s("ds.activity.failed", { n = tostring(now().failures) })
+					end,
+					literal = true,
+					shrink = 0,
+					text_size = "$font.size.xs",
+					color = "$danger",
+				}
+			end),
+		},
+		ui.div {
+			w = 14,
+			h = 14,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			color = function(): string
+				return if showing() then "$text.secondary" else "$text.tertiary"
+			end,
+			Icon {
+				name = function()
+					return if showing() then "alt-arrow-down" else "alt-arrow-right"
+				end,
+				size = 12,
+			},
+		},
+	}
+	return ui.column {
+		w_full = true,
+		relative = true,
+		on_resize = resized,
+		ui.canvas {
+			absolute = true,
+			left = 0,
+			top = 0,
+			bottom = 0,
+			w = BRANCH_END + 1,
+			pointer_events = "none",
+			draw = function(c, _, h)
+				c:fill(branch_of(h, below()), "$zeron.tree")
+			end,
+		},
+		ui.column {
+			w_full = true,
+			pl = ui.raw(BRANCH_END, "past the tree's branch"),
+			header,
+			ui.show(showing, function(): Node
+				return ui.column {
+					w_full = true,
+					pl = ui.raw(GLYPH_LEFT + GLYPH_SIZE / 2 - BRANCH_END - TRUNK, "its calls' trunk under the script's glyph"),
+					ui.each(kids, function(k: Tool): Node
+						local cur = ui.computed(function(): Tool
+							for _, x in kids:get() do
+								if x.id == k.id then
+									return x
+								end
+							end
+							return k
+						end)
+						return child(function(): Tool
+							return cur:get()
+						end, function(): boolean
+							local list = kids:get()
+							return #list > 0 and list[#list].id ~= k.id
+						end, function(): boolean
+							return running() and cur:get().live == true
+						end)
+					end, {
+						key = function(k: Tool): string
+							return key_of(k)
+						end,
+					}),
+				}
+			end),
+		},
+	}
+end
+
 local function row(
 	now: () -> Tool,
 	below: () -> boolean,
@@ -756,6 +900,11 @@ local function row(
 	local t = now()
 	if t.kind == "thought" then
 		return thought_row(now, below, writing, group, resized)
+	end
+	if t.kind == "script" then
+		return script_row(now, below, running, resized, function(kid: () -> Tool, kid_below: () -> boolean, kid_running: () -> boolean): Node
+			return row(kid, kid_below, kid_running, open_subagent, writing, group, nil, settled, open_file, pictures, file_opens, live, plan)
+		end)
 	end
 	local function tint(): string
 		return if now().failed then "$danger" else "$text.secondary"
@@ -1181,104 +1330,6 @@ local function row(
 			),
 		}
 	end
-	local function expanded_exec_header(): Node
-		return ui.row {
-			w_full = true,
-			min_w = 0,
-			h = ROW - 2,
-			pl = "$zeron.space.snug",
-			pr = "$space.1",
-			gap = "$space.2",
-			items = "center",
-			bg = "$surface.base",
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				gap = "$space.1",
-				items = "center",
-				ui.button {
-					h = 24,
-					p = 0,
-					gap = "$space.2",
-					shrink = 0,
-					items = "center",
-					rounded = "$radius.sm",
-					bg = "#00000000",
-					color = "$text.secondary",
-					hover = { bg = "#00000000", color = "$text.primary" },
-					active = { bg = "#00000000", color = "$text.primary" },
-					focus = control.ring,
-					selectable = false,
-					label = label,
-					expanded = true,
-					cursor = "pointer",
-					on_click = toggle,
-					glyph_node(),
-					ui.text {
-						verb,
-						literal = true,
-						shrink = 0,
-						text_size = "$font.size.sm",
-					},
-				},
-				ui.scroll_x {
-					grow = 1,
-					min_w = 0,
-					fade_x = { 12, 24 },
-					fade_overflow = true,
-					class = "tool-command-scroll",
-					ui.presence(function(): string
-						return single_line_command(now())
-					end, function(cmd: string): Node
-						return ToolDetail.highlighted_node(cmd, "shell", {
-							shrink = 0,
-							pr = "$space.2",
-							color = "$text.primary",
-						})
-					end),
-				},
-			},
-			ui.row {
-				shrink = 0,
-				gap = ui.raw(2, "tight icon pair"),
-				items = "center",
-				selectable = false,
-				ui.show(
-					function(): boolean
-						local c = now().copy_command
-						return type(c) == "string" and c ~= ""
-					end,
-					function(): Node
-						return ToolDetail.CopyButton {
-							text = function(): string
-								return copy_command_text(now())
-							end,
-							compact = true,
-						}
-					end
-				),
-				ui.button {
-					label = locale.t("common.close"),
-					w = 22,
-					h = 22,
-					p = 0,
-					shrink = 0,
-					items = "center",
-					justify = "center",
-					rounded = "$radius.sm",
-					bg = "#00000000",
-					color = "$text.tertiary",
-					hover = { bg = "$hover", color = "$text.primary" },
-					active = { bg = "$pressed" },
-					focus = control.ring,
-					cursor = "pointer",
-					selectable = false,
-					on_click = toggle,
-					Icon { name = "alt-arrow-down", size = 12 },
-				},
-			},
-		}
-	end
 	return ui.column {
 		w_full = true,
 		relative = true,
@@ -1312,9 +1363,7 @@ local function row(
 				bg = function(): string
 					return if showing() then "$zeron.prose.code.bg" else "#00000000"
 				end,
-				if t.kind == "exec"
-					then ui.show(showing, expanded_exec_header, standard_header)
-					elseif CHANGES[t.kind] then ui.show(showing, expanded_change_header, standard_header)
+				if CHANGES[t.kind] then ui.show(showing, expanded_change_header, standard_header)
 					else standard_header(),
 				ui.show(showing, function(): Node
 					return Opened { now = now, held = held, open_line = if name_opens then open_line else nil, pictures = pictures }

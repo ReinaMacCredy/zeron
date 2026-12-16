@@ -1,4 +1,5 @@
 local control = require("@self/control")
+local look = require("@self/look")
 local token = require("@self/token")
 local motion = require("@self/motion")
 local MATCH_WEIGHT: number = (ui.theme.get("font.weight.medium") :: number?) or 500
@@ -2441,7 +2442,7 @@ local function component(props: Props): Node
 				left = 0,
 				right = 0,
 				h = 1,
-				bg = "$border",
+				bg = "$zeron.divider.line",
 				top = function(): number
 					local st = stuck:get()
 					local last = st[#st]
@@ -2561,7 +2562,7 @@ local function component(props: Props): Node
 			on_click = on_click,
 		}
 		if floating then
-			button.rounded = ui.raw(control.nest(FLOAT_CORNER, 1, BAND_ROOM), "concentric with the floating panel's corner")
+			button.rounded = look.corner(function(): any return ui.raw(control.nest(FLOAT_CORNER, 1, BAND_ROOM), "concentric with the floating panel's corner") end)
 		end
 		return IconButton(button)
 	end
@@ -2580,7 +2581,7 @@ local function component(props: Props): Node
 		pr = ui.raw(if as_band then BAND_ROOM else PAD, "as far from the end as the field is from the band's top and foot"),
 		pb = if as_band then nil else "$space.1",
 		border_sides = if as_band and not props.head_cut then { 0, 0, 1, 0 } else nil,
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		gap = "$space.1",
 		items = "center",
 		shrink = 0,
@@ -2592,7 +2593,7 @@ local function component(props: Props): Node
 			px = "$space.2",
 			gap = "$space.2",
 			items = "center",
-			rounded = if as_band then ui.raw(control.nest(if floating then FLOAT_CORNER else "$radius.xl", 1, BAND_ROOM), "concentric with the pane: its corner less its edge and the band's room") else "$radius.md",
+			rounded = if as_band then look.corner(function(): any return ui.raw(control.nest(if floating then FLOAT_CORNER else "$radius.xl", 1, BAND_ROOM), "concentric with the pane: its corner less its edge and the band's room") end) else "$radius.md",
 			bg = "$zeron.secondary.bg",
 			color = "$text.tertiary",
 			Icon { name = "search", size = 14 },
@@ -2659,7 +2660,7 @@ local function component(props: Props): Node
 					size = "sm",
 					w = 18,
 					h = 18,
-					rounded = ui.raw(control.nest("$radius.md", 5), "concentric with the field: its corner less the room round the ×"),
+					rounded = look.corner(function(): any return ui.raw(control.nest("$radius.md", 5), "concentric with the field: its corner less the room round the ×") end),
 					on_click = function()
 						filter:set("")
 					end,
@@ -2811,7 +2812,7 @@ local function component(props: Props): Node
 			h = props.head or 32,
 			shrink = 0,
 			border_sides = if as_band then { 0, 0, 1, 0 } else nil,
-			border_color = "$border.subtle",
+			border_color = "$zeron.divider.subtle",
 			on_resize = function(size: { w: number, h: number })
 				if math.abs(band_w:peek() - size.w) >= 0.5 then
 					band_w:set(size.w)

@@ -10,7 +10,7 @@ local card = require("@app/screens/tasks/card")
 
 local M = {}
 
-local PAGE_W, TILE_RADIUS, RUNS_EVERY = 1760, 16, 60000
+local PAGE_W, TILE_RADIUS, RUNS_EVERY = 1760, "$zeron.corner.16", 60000
 
 local waiting = ui.shared("chat.waiting", {} :: { any })
 
@@ -122,7 +122,7 @@ local GLYPHS = { failed = "lucide-circle-alert", stopped = "lucide-circle-alert"
 
 local function Tile(props: { [any]: any }): Node
 	local p = table.clone(props)
-	p.rounded = ui.raw(TILE_RADIUS, "gpui")
+	p.rounded = TILE_RADIUS
 	p.bg = "$hover"
 	p.w_full = true
 	return ui.column(p)
@@ -160,7 +160,7 @@ local function Banner(): Node
 			label = locale.s("inbox.open"),
 			h = 30,
 			px = ui.raw(12, "gpui"),
-			rounded = ui.raw(8, "gpui"),
+			rounded = "$zeron.corner.8",
 			bg = "$zeron.tasks.wash",
 			hover = { bg = "$zeron.tasks.wash_hover" },
 			color = "$accent",
@@ -248,7 +248,7 @@ local function TaskRow(l: Line): Node
 		py = ui.raw(4, "gpui"),
 		gap = ui.raw(12, "gpui"),
 		items = "center",
-		rounded = ui.raw(10, "gpui"),
+		rounded = "$zeron.corner.10",
 		cursor = "pointer",
 		hover = { bg = "$hover" },
 		on_click = function()

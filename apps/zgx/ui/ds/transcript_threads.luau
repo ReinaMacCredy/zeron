@@ -150,7 +150,7 @@ function M.RouteBadge(props: { route: any, id: string? }): Node?
 		shrink = 0,
 		min_w = 0,
 		px = ui.raw(6, "route_badge.rs"),
-		rounded = ui.raw(4, "route_badge.rs"),
+		rounded = "$zeron.corner.4",
 		bg = `$zeron.tone.{tone}.wash`,
 		label = label,
 		tooltip = if role then `{label} · {role}` else label,
@@ -172,7 +172,7 @@ local function tile(mark: string?, icon: string?, seed: string?, failed: (() -> 
 		w = TILE,
 		h = TILE,
 		shrink = 0,
-		rounded = ui.raw(5, "transcript.rs subagent tile"),
+		rounded = "$zeron.corner.5",
 		bg = "$hover",
 		items = "center",
 		justify = "center",
@@ -192,7 +192,7 @@ local function arrow(): Node
 		w = TILE,
 		h = TILE,
 		shrink = 0,
-		rounded = ui.raw(5, "transcript.rs open tile"),
+		rounded = "$zeron.corner.5",
 		bg = "$hover",
 		items = "center",
 		justify = "center",
@@ -214,7 +214,7 @@ local function card(props: { id: string, label: () -> string, open: (() -> boole
 		gap = ui.raw(8, "transcript.rs chip header gap"),
 		items = "center",
 		overflow = "hidden",
-		rounded = ui.raw(9, "transcript.rs agent_chip_card"),
+		rounded = "$zeron.corner.9",
 		border = 1,
 		border_color = function(): string
 			return if props.open and props.open() then "$accent" else "$border"
@@ -659,7 +659,7 @@ function M.LimitCard(props: { child: string, limit: () -> any, threads: Threads 
 			py = ui.raw(7, "limit_card.rs option"),
 			gap = ui.raw(8, "limit_card.rs option"),
 			items = "start",
-			rounded = ui.raw(8, "limit_card.rs option"),
+			rounded = "$zeron.corner.8",
 			border = 1,
 			border_color = function(): string
 				return if on() then "$zeron.tone.info.edge" else "$border"
@@ -707,7 +707,7 @@ function M.LimitCard(props: { child: string, limit: () -> any, threads: Threads 
 		mb = ui.raw(4, "limit_card.rs py"),
 		p = ui.raw(12, "limit_card.rs"),
 		gap = ui.raw(8, "limit_card.rs"),
-		rounded = ui.raw(10, "limit_card.rs"),
+		rounded = "$zeron.corner.10",
 		border = 1,
 		border_color = "$zeron.tone.warning.edge",
 		bg = "$zeron.tone.warning.wash",
@@ -895,7 +895,7 @@ function M.Started(props: { id: string, ref: string, title: string?, threads: Th
 			end,
 			ui.text { locale.s("ds.threads.open"), wrap = false, weight = "$font.weight.medium" },
 		},
-		ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$border.subtle", aria_hidden = true }
+		ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$zeron.divider.subtle", aria_hidden = true }
 	) do
 		row[i] = n
 	end
@@ -1005,7 +1005,7 @@ local function notice_row(p: { id: string, mark: string?, text: (() -> string) |
 				h = "auto" :: any,
 				px = ui.raw(6, "transcript.rs render_wake_row"),
 				py = 0,
-				rounded = ui.raw(5, "transcript.rs render_wake_row"),
+				rounded = "$zeron.corner.5",
 				bg = "$hover",
 				hover = { color = "$text.primary" },
 				color = "$text.primary",
@@ -1015,7 +1015,7 @@ local function notice_row(p: { id: string, mark: string?, text: (() -> string) |
 				ui.text { locale.t("ds.threads.open_subagent"), wrap = false },
 			}
 			else nil,
-		ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$border.subtle", aria_hidden = true }
+		ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$zeron.divider.subtle", aria_hidden = true }
 	) do
 		row[i] = n
 	end
@@ -1169,7 +1169,7 @@ function M.From(props: { id: string, senders: { string }, clock: string?, thread
 	if props.clock then
 		table.insert(parts, ui.text { props.clock, literal = true, shrink = 0, wrap = false, font = "$font.mono", text_size = ui.raw(10, "transcript.rs from clock"), color = "$text.tertiary" })
 	end
-	table.insert(parts, ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$border.subtle", aria_hidden = true })
+	table.insert(parts, ui.div { grow = 1, min_w = 8, h = 1, ml = ui.raw(4, "transcript.rs hairline gap"), bg = "$zeron.divider.subtle", aria_hidden = true })
 	for i, n in parts do
 		row[i] = n
 	end
@@ -2298,7 +2298,7 @@ local StepRow = ui.component(function(props: { plan: PlanProps, row: State<any>,
 		px = ui.raw(4, "the mockup's plan line"),
 		gap = ui.raw(8, "the mockup's plan line"),
 		items = "center",
-		rounded = ui.raw(7, "the mockup's plan line"),
+		rounded = "$zeron.corner.7",
 		bg = "#00000000",
 		hover = { bg = "$hover" },
 		active = { bg = "$hover" },
@@ -2402,7 +2402,7 @@ local StepRow = ui.component(function(props: { plan: PlanProps, row: State<any>,
 				shrink = 0,
 				items = "center",
 				justify = "center",
-				rounded = ui.raw(5, "transcript.rs open tile"),
+				rounded = "$zeron.corner.5",
 				bg = "#00000000",
 				hover = { bg = "$hover" },
 				color = "$text.tertiary",
@@ -2636,7 +2636,7 @@ function M.Plan(props: PlanProps): Node
 		pt = ui.raw(12, "the mockup's question card"),
 		px = ui.raw(12, "the mockup's question card"),
 		pb = ui.raw(8, "the mockup's question card"),
-		rounded = ui.raw(12, "the mockup's question card"),
+		rounded = "$zeron.corner.12",
 		border = 1,
 		border_color = "$border",
 		selectable = false,
@@ -2791,7 +2791,7 @@ function M.Plan(props: PlanProps): Node
 			right = 0,
 			top = 0,
 			bottom = 0,
-			rounded = ui.raw(12, "the mockup's question card"),
+			rounded = "$zeron.corner.12",
 			border = 1,
 			border_color = "$accent",
 			outline = 3,
@@ -2838,7 +2838,7 @@ function M.ClosedPlan(props: { id: string, key: string, plan: () -> any?, thread
 		min_w = 0,
 		px = ui.raw(8, "the mockup's closed plan"),
 		py = ui.raw(4, "the mockup's closed plan"),
-		rounded = ui.raw(12, "the mockup's question card"),
+		rounded = "$zeron.corner.12",
 		border = 1,
 		border_color = "$border.subtle",
 		selectable = false,
@@ -2854,7 +2854,7 @@ function M.ClosedPlan(props: { id: string, key: string, plan: () -> any?, thread
 			px = ui.raw(4, "the mockup's plan line"),
 			gap = ui.raw(8, "the mockup's plan line"),
 			items = "center",
-			rounded = ui.raw(7, "the mockup's plan line"),
+			rounded = "$zeron.corner.7",
 			bg = "#00000000",
 			hover = { bg = "$hover", color = "$text.primary" },
 			text_size = ui.raw(13, "the mockup's plan line"),

@@ -76,6 +76,7 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::TASK_STATUS => "task_status",
         methods::TASK_CANCEL => "cancel_task",
         methods::REPORT_PROGRESS => "report_progress",
+        methods::CONSULT_ADVISOR => zeron_proto::ADVISOR_TOOL,
         methods::BOT_MEMORY => "bot_memory",
         methods::BOT_SCHEDULE => "bot_schedule",
         methods::START_REVIEW => "review_changes",
@@ -289,6 +290,7 @@ impl EngineRpc {
                 | methods::LIST_DELEGATED_TASKS
                 | methods::REPORT_PROGRESS
                 | methods::SET_THREAD_WATCHES
+                | methods::CONSULT_ADVISOR
         ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));

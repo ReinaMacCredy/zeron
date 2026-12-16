@@ -217,7 +217,7 @@ function M.Bar(tab: string): Node
 		gap = "$space.2",
 		bg = "$background",
 		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border.subtle",
+		border_color = "$zeron.divider.subtle",
 		ui.text {
 			function(): string
 				local d = now()

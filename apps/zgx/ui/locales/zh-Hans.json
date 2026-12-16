@@ -34,6 +34,20 @@
     "clock_12": "{half, select, am {上午} other {下午}}{h}:{mm}"
   },
   "ds": {
+    "device": {
+      "on": "在 {name} 上",
+      "on_offline": "在 {name} 上，离线",
+      "offline": "· 离线",
+      "this_device": "· 本机",
+      "lost": "连接已断开",
+      "home": "~ 主目录",
+      "place_device": "设备",
+      "place_folder": "文件夹",
+      "place_branch": "分支",
+      "no_git": "未使用 git",
+      "message": "给 {name} 发消息…",
+      "message_offline": "{name} 处于离线状态。它重新上线后，消息会发出。"
+    },
     "status": {
       "working": "运行中",
       "connecting": "连接中",
@@ -667,9 +681,6 @@
         "auto_hint": "由模型批准安全的操作，其余的会先问你。"
       },
       "plan": {
-        "mode": "计划模式",
-        "hint": "更改前先探索并提出计划。",
-        "short": "计划",
         "start": "开始计划",
         "tip": "计划：智能体只写计划，不做更改（⇧Tab）",
         "tip_asks": "先计划：智能体制定计划并等待你确认（⇧Tab）"
@@ -802,8 +813,6 @@
         "approve_label": "批准：{value}",
         "approve_before": "运行前",
         "approve_not_needed": "不需要",
-        "tip": "任务（{keys}）",
-        "off": "关闭任务",
         "size": "规模",
         "size_label": "规模：{value}",
         "size_small": "小",
@@ -816,7 +825,29 @@
       },
       "question_above": "上方有 1 个问题在等待",
       "request_changes": "要求修改",
-      "changes_need_words": "输入要修改的内容，然后按“要求修改”。"
+      "changes_need_words": "输入要修改的内容，然后按“要求修改”。",
+      "mode": {
+        "heading": "模式",
+        "one": "单个",
+        "one_hint": "一个智能体，和现在一样",
+        "plan": "计划",
+        "plan_hint": "先出计划，你确认前不做任何更改",
+        "compare": "对比",
+        "compare_hint": "多个智能体作答，你保留一个",
+        "mission": "任务",
+        "mission_hint": "由主导智能体制定计划，并在多个线程上执行步骤",
+        "off": "回到单个"
+      },
+      "compare": {
+        "agents": "智能体",
+        "agents_label": "智能体：{names}",
+        "search": "搜索模型…",
+        "with": "对比对象",
+        "picked": "已选 {n} 个",
+        "worktrees": "各自在独立的工作树中",
+        "folder": "同一文件夹，无 git",
+        "count": "{n, plural, other {# 个智能体}}"
+      }
     },
     "markdown": {
       "fit_content": "适合内容",
@@ -1314,15 +1345,14 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
-      "key_base_url": "基础 URL（可选）",
+      "key_base_url": "Base URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）",
-      "key_base_url": "Base URL（可选）"
+      "key_name_optional": "名称（可选）"
     },
     "command_palette": {
       "scope": {
@@ -1340,6 +1370,12 @@
       "back_tip": "返回  ⌫",
       "search": "搜索",
       "placeholder": "搜索会话、命令和设置…",
+      "placeholder_in": {
+        "sessions": "搜索会话…",
+        "commands": "搜索命令…",
+        "files": "搜索文件…",
+        "settings": "搜索设置…"
+      },
       "next_scope": "下一个范围",
       "show_all_n": "显示全部 {n} 个{what}",
       "archived": "已归档",
@@ -1927,6 +1963,50 @@
       "open_beside": "在旁边打开",
       "open_panel": "在面板中打开",
       "card": "{kind} {title}"
+    },
+    "mcp_view": {
+      "summary": "摘要",
+      "json": "JSON",
+      "input": "输入",
+      "output": "输出",
+      "harness": "提供方",
+      "model": "模型",
+      "quota": "配额",
+      "effort": "推理强度",
+      "more": "另 {n} 个",
+      "none": "无",
+      "used": "{n}%",
+      "inherits": "继承",
+      "access": "权限",
+      "limits": "上限",
+      "limits_value": "{children} 个运行中的子任务 · 深度 {depth}",
+      "show_all": "显示全部",
+      "show_less": "显示更少",
+      "more_items": "再显示 {n} 个（剩余 {rest} 个）"
+    },
+    "compare_card": {
+      "title": "对比",
+      "each": "· {n, plural, other {# 个智能体}}，各自在独立的对话中",
+      "working_n": "{n} 个进行中",
+      "keep_one": "已完成 · 保留一个",
+      "working": "进行中",
+      "done": "已完成",
+      "done_in": "已完成 · {took}",
+      "failed": "失败",
+      "failed_why": "失败：{why}",
+      "no_answer": "没有回答。",
+      "files": "{n, plural, other {+# 个文件}}",
+      "open": "打开",
+      "keep": "保留",
+      "retry": "重试",
+      "undo": "撤销",
+      "kept": "已保留 {name} 的回答",
+      "merged": "已合并 {files}",
+      "not_kept": "{n} 个未保留",
+      "from": "来自 {name} · {model}",
+      "from_agent": "来自 {name}",
+      "stopped": "已停止",
+      "none_done": "没有可保留的回答"
     }
   },
   "settings": {
@@ -2263,6 +2343,25 @@
         "terms": "动画 辅助功能 动态 淡入淡出 animation accessibility movement fade spring",
         "system_on": "电脑的“减弱动态效果”开启时启用：移动立即完成，淡入淡出时间缩短。",
         "description": "移动立即完成，淡入淡出时间缩短。电脑的“减弱动态效果”开启时始终启用。"
+      },
+      "edges": {
+        "label": "边框",
+        "description": "卡片、菜单和输入框的轮廓，以及区域之间的分隔线。",
+        "terms": "边框 轮廓 描边 分隔线 线条 扁平 border outline divider",
+        "full": {
+          "label": "全部"
+        },
+        "lines": {
+          "label": "仅分隔线"
+        },
+        "none": {
+          "label": "无"
+        }
+      },
+      "square_corners": {
+        "label": "直角",
+        "description": "卡片、按钮和菜单使用直角。状态圆点、开关和胶囊保持圆形。",
+        "terms": "直角 圆角 边角 方角 square corners radius rounded"
       },
       "accented": {
         "label": "全局强调色",
@@ -3853,7 +3952,18 @@
         "devices": "与“设置 > 设备中心”中的智能体访问为同一开关"
       },
       "show_tools": "显示{group}的工具",
-      "group_off": "整个分组已关闭。你在下方的选择会保留，等你重新打开时生效。"
+      "group_off": "整个分组已关闭。你在下方的选择会保留，等你重新打开时生效。",
+      "advisor": {
+        "title": "Advisor",
+        "description": "A stronger model an agent can consult mid-task. It reads the chat's whole transcript and answers in one reply. Claude Code chats use Claude's own advisor instead.",
+        "terms": "advisor reviewer second opinion consult codex cursor stronger model",
+        "label": "Advisor for other agents",
+        "switch_description": "Off by default. When on, the chat's transcript is sent to the advisor's model, which may be another provider's.",
+        "model": "Advisor model",
+        "automatic": "Automatic",
+        "automatic_description": "Claude's strongest model when Claude Code is on this computer, else the chat's own agent's.",
+        "model_description": "Every chat that consults the advisor asks this model."
+      }
     },
     "features": {
       "usage": {
@@ -5735,6 +5845,17 @@
       "here": "this chat",
       "idle": "idle",
       "exit": "exit {code}"
+    },
+    "compare": {
+      "kept": "已保留 {name} 的回答。其他对话仍在侧边栏分组中。",
+      "dirty": "此文件夹有未提交的更改，因此没有合并，也没有保留。",
+      "keep_without_merging": "保留但不合并",
+      "conflict": "无法合并：{files} 有冲突",
+      "not_merged": "无法合并：{why}",
+      "merge_stays": "已撤销。合并保留：文件夹在合并后有了变化。",
+      "not_started": "对比没有开始：{why}",
+      "no_files": "对比只发送文字：请先移除附加的文件。",
+      "some_not_started": "{n, plural, other {# 个代理}}没有开始：{why}"
     }
   },
   "sidecar": {
@@ -7054,6 +7175,80 @@
       "empty": "还没有 Bot。创建一个开始吧。"
     },
     "open_n": "打开 Bot {i}",
+    "working": "Working",
+    "needs": "Needs you",
+    "no_chats": "No chats yet",
+    "more": "More",
+    "all": {
+      "open": "View all Bots",
+      "title": "All Bots",
+      "back": "Back",
+      "new": "New Bot",
+      "templates": "Template library",
+      "yours": "Yours",
+      "archived": "Archived",
+      "layout": "Layout",
+      "tiles": "Tiles",
+      "graph": "Graph",
+      "zoom_in": "Zoom in",
+      "zoom_out": "Zoom out",
+      "reset": "Reset view",
+      "none_title": "No Bots yet",
+      "none_body": "A Bot is a saved agent with its own name, instructions and chats.",
+      "no_active_title": "No active Bots",
+      "no_active_body": "Unarchive one, or make a new one.",
+      "no_archived_title": "No archived Bots",
+      "no_archived_body": "Bots you archive wait here until you bring them back."
+    },
+    "templates": {
+      "title": "Template library",
+      "heading": "Bot templates",
+      "sub": "Pick one and change anything after",
+      "back": "Back",
+      "categories": "Categories",
+      "all": "All",
+      "featured": "Featured",
+      "all_templates": "All templates",
+      "by": "by Zeron",
+      "create": "Create",
+      "more_ways": "More ways to create",
+      "learn_more": "Learn more",
+      "new_bot": "New Bot",
+      "add_to": "Add to a current Bot",
+      "added": "Added to {name}'s instructions",
+      "add_failed": "Couldn't add to {name}",
+      "sample": "Try asking",
+      "sets_up": "What it sets up",
+      "sets_instructions": "Instructions · {n} lines",
+      "sets_schedules": "Schedules on",
+      "sets_memory": "Memory on",
+      "instructions": "Instructions it adds",
+      "not_found": "Template not found",
+      "not_found_body": "There is no template with this name.",
+      "to_library": "Back to the library",
+      "too_long": "{name}'s instructions would pass {max} characters. Shorten them first."
+    },
+    "create": {
+      "title": "New Bot",
+      "pick_title": "What should this Bot do?",
+      "pick_body": "Start blank, or from a template. Its instructions stay yours to edit.",
+      "start_from": "Start from",
+      "blank": "Blank Bot",
+      "blank_line": "A saved agent that owns its chats",
+      "your_bot": "Your new Bot",
+      "browse": "Browse all templates",
+      "continue": "Continue",
+      "look_title": "Customize your Bot",
+      "look_body": "Agent, model, access and folder start from your defaults. Change them in Edit.",
+      "shape": "Shape",
+      "color": "Color",
+      "name": "Name",
+      "name_hint": "Name your Bot",
+      "back": "Back",
+      "create": "Create",
+      "failed": "Couldn't create the Bot: {reason}",
+      "failed_plain": "Couldn't create the Bot. Try again."
+    },
     "new": "新建 Bot",
     "new_name": "新 Bot",
     "draft": "草稿",
@@ -7131,80 +7326,6 @@
       "fri": "周五",
       "sat": "周六",
       "sun": "周日"
-    },
-    "working": "Working",
-    "needs": "Needs you",
-    "no_chats": "No chats yet",
-    "more": "More",
-    "all": {
-      "open": "View all Bots",
-      "title": "All Bots",
-      "back": "Back",
-      "new": "New Bot",
-      "templates": "Template library",
-      "yours": "Yours",
-      "archived": "Archived",
-      "layout": "Layout",
-      "tiles": "Tiles",
-      "graph": "Graph",
-      "zoom_in": "Zoom in",
-      "zoom_out": "Zoom out",
-      "reset": "Reset view",
-      "none_title": "No Bots yet",
-      "none_body": "A Bot is a saved agent with its own name, instructions and chats.",
-      "no_active_title": "No active Bots",
-      "no_active_body": "Unarchive one, or make a new one.",
-      "no_archived_title": "No archived Bots",
-      "no_archived_body": "Bots you archive wait here until you bring them back."
-    },
-    "templates": {
-      "title": "Template library",
-      "heading": "Bot templates",
-      "sub": "Pick one and change anything after",
-      "back": "Back",
-      "categories": "Categories",
-      "all": "All",
-      "featured": "Featured",
-      "all_templates": "All templates",
-      "by": "by Zeron",
-      "create": "Create",
-      "more_ways": "More ways to create",
-      "learn_more": "Learn more",
-      "new_bot": "New Bot",
-      "add_to": "Add to a current Bot",
-      "added": "Added to {name}'s instructions",
-      "add_failed": "Couldn't add to {name}",
-      "sample": "Try asking",
-      "sets_up": "What it sets up",
-      "sets_instructions": "Instructions · {n} lines",
-      "sets_schedules": "Schedules on",
-      "sets_memory": "Memory on",
-      "instructions": "Instructions it adds",
-      "not_found": "Template not found",
-      "not_found_body": "There is no template with this name.",
-      "to_library": "Back to the library",
-      "too_long": "{name}'s instructions would pass {max} characters. Shorten them first."
-    },
-    "create": {
-      "title": "New Bot",
-      "pick_title": "What should this Bot do?",
-      "pick_body": "Start blank, or from a template. Its instructions stay yours to edit.",
-      "start_from": "Start from",
-      "blank": "Blank Bot",
-      "blank_line": "A saved agent that owns its chats",
-      "your_bot": "Your new Bot",
-      "browse": "Browse all templates",
-      "continue": "Continue",
-      "look_title": "Customize your Bot",
-      "look_body": "Agent, model, access and folder start from your defaults. Change them in Edit.",
-      "shape": "Shape",
-      "color": "Color",
-      "name": "Name",
-      "name_hint": "Name your Bot",
-      "back": "Back",
-      "create": "Create",
-      "failed": "Couldn't create the Bot: {reason}",
-      "failed_plain": "Couldn't create the Bot. Try again."
     }
   },
   "instructions": {

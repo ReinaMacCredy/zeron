@@ -1,6 +1,7 @@
 local AgentMark = require("@self/agent_mark")
 local Icon = require("@self/icon")
 local motion = require("@self/motion")
+local look = require("@self/look")
 
 local M = {}
 
@@ -60,7 +61,7 @@ local function look_tile(t: Tile, size: number, lead: ((size: number) -> Node)?,
 	return ui.column {
 		w = size,
 		h = size,
-		rounded = ui.raw(size * 0.25, "a mark tile's radius scales with it"),
+		rounded = look.corner(function(): any return ui.raw(size * 0.25, "a mark tile's radius scales with it") end),
 		items = "center",
 		justify = "center",
 		bg = "$zeron.mark.bg",
@@ -129,7 +130,7 @@ function M.Fan(props: Props): Node
 				shadow = function(): any
 					return if #list:get() > 1 and at:get() == 1 and not bare then "$shadow.sm" else false
 				end,
-				rounded = ui.raw(size * 0.25, "a mark tile's radius scales with it"),
+				rounded = look.corner(function(): any return ui.raw(size * 0.25, "a mark tile's radius scales with it") end),
 				look_tile(t, size, props.lead, bare),
 				ui.show(function(): boolean
 					for _, other in list:get() do

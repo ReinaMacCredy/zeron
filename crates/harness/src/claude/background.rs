@@ -44,7 +44,9 @@ impl BackgroundShells {
 
     fn remember_commands(&mut self, message: &MessageFrame) {
         for block in message.message.blocks() {
-            if block.kind != "tool_use" || !matches!(block.name.as_str(), "Bash" | "Monitor") {
+            if block.kind != "tool_use"
+                || !(super::normalize::is_shell_tool(&block.name) || block.name == "Monitor")
+            {
                 continue;
             }
             let Some(command) = block.input.get("command").and_then(Value::as_str) else {

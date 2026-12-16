@@ -189,6 +189,7 @@ fn messages_the_agent_sent_show_as_one_line_naming_the_recipient() {
         diff_stats: None,
         subagent_ref: None,
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -868,6 +869,7 @@ fn running_subagent_shows_a_spinner_after_its_spawn_resolves() {
         diff_stats: None,
         subagent_ref: Some("sub-1".into()),
         called_at_ms: None,
+        script: None,
         subagent_status: Some(status),
         subagent_tail: None,
         html_render: None,
@@ -989,6 +991,7 @@ fn computer_part(id: &str, tool: &str, input: Option<serde_json::Value>, is_erro
         diff_stats: None,
         subagent_ref: None,
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: None,
@@ -2234,6 +2237,7 @@ fn page_rows_sit_outside_the_fold_and_take_the_height_their_page_reports() {
         diff_stats: None,
         subagent_ref: None,
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         html_render: Some(zeron_proto::html_render::HtmlRenderRef { path: "html/a1/page.html".into(), title: "Mockup".into(), height: 600, url: None, groups: Vec::new(), closed: false }),
@@ -2317,6 +2321,7 @@ fn mentions_chip_card_and_fold_once_the_reply_settles() {
         diff_stats: None,
         subagent_ref: Some(child.into()),
         called_at_ms: None,
+        script: None,
         subagent_status: None,
         subagent_tail: None,
         delegate_route: None,
@@ -2467,9 +2472,22 @@ fn files_a_reply_names_are_cards_once_their_folder_lists_them() {
     assert_eq!(r("/work/atlas/x/y.png#L4-L9"), Some(("x/y.png".into(), false)));
     assert_eq!(r("zeron-file:docs/My%20Plan.md"), Some(("docs/My Plan.md".into(), false)));
     assert_eq!(r("/etc/hosts.conf"), Some(("/etc/hosts.conf".into(), true)));
-    for none in ["~/notes.md", "https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co"] {
+    assert_eq!(r("~/notes.md"), Some(("~/notes.md".into(), true)), "under the chat's device's home, which the read asks for");
+    for none in ["https://a.b/c.md", "../up.md", "Makefile", "/work/atlas/", "mailto:a@b.co", "file:///C:/work/a.rs"] {
         assert_eq!(r(none), None, "{none}");
     }
+    let w = |target: &str| files::resolve(target, r"C:\Users\reina\atlas").map(|p| (p.path, p.outside));
+    assert_eq!(w(r"C:\Users\reina\atlas\src\lib.rs:12"), Some(("src/lib.rs".into(), false)));
+    assert_eq!(w("c:/users/reina/atlas/README.md"), Some(("README.md".into(), false)));
+    assert_eq!(w(r"C:\Users\reina\Desktop\notes.md"), Some(("C:/Users/reina/Desktop/notes.md".into(), true)));
+    assert_eq!(w("file:///C%3A/Users/reina/atlas/src/a.rs#L3"), Some(("src/a.rs".into(), false)));
+    assert_eq!(w(r"tools\main.py"), Some(("tools/main.py".into(), false)));
+    assert_eq!(w(r"C:\Users\reina\..\secret.md"), None);
+    assert_eq!(
+        files::resolve("file:///C:/Users/reina/atlas/a.rs", "").map(|p| (p.path, p.outside)),
+        Some(("C:/Users/reina/atlas/a.rs".into(), true)),
+        "a Windows file by its URL before the chat's folder is known"
+    );
 }
 
 #[test]
@@ -2512,6 +2530,7 @@ fn truncated_tool_diff_shows_truncation_notice() {
         privacy_suppressed: false,
         execution_key: None,
         called_at_ms: None,
+        script: None,
     };
     let mut w = worker(390.0);
     w.input = TranscriptInput {

@@ -1253,7 +1253,10 @@ impl Tools {
                         "zeron-{}",
                         NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                     ));
-                    let _waiting = (name == "wait_threads" || args["mode"] == "wait" || args["wait"] == true)
+                    let _waiting = (name == "wait_threads"
+                        || name == zeron_proto::ADVISOR_TOOL
+                        || args["mode"] == "wait"
+                        || args["wait"] == true)
                         .then(|| self.enter_blocking_wait())
                         .flatten();
                     let Some(mut result) = thread.call_tool(name, args, &request_id).await else {

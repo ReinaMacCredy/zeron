@@ -1042,7 +1042,7 @@ return function(props: Props): Node
 			hidden = function(): boolean
 				return not shown:get() or expanded()
 			end,
-			focus = { outline = 0, bg = "$border.strong" },
+			focus = { outline = 0, bg = "$zeron.faint" },
 			on_key = function(e): boolean
 				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then
 					return false
@@ -1087,7 +1087,7 @@ return function(props: Props): Node
 				w = gap_before,
 				rounded = "$radius.full",
 				pointer_events = "none",
-				bg = "$border.strong",
+				bg = "$zeron.faint",
 				opacity = seam.lit(function(): boolean
 					return edge_over:get() or drag_held:get() ~= nil
 				end, edge_drag),
@@ -1265,7 +1265,7 @@ return function(props: Props): Node
 			ui.row(Glass.fill {
 				px = ui.raw(9, "gpui's size badge"),
 				py = ui.raw(5, "gpui's size badge"),
-				rounded = ui.raw(6, "gpui's size badge"),
+				rounded = "$zeron.corner.6",
 				border = 1,
 				border_color = "$border.strong",
 				shadow = "$shadow.md",
@@ -1727,7 +1727,7 @@ return function(props: Props): Node
 				bottom = if row then 0 else DIVIDER_REACH,
 				rounded = "$radius.full",
 				pointer_events = "none",
-				bg = "$border.strong",
+				bg = "$zeron.faint",
 				opacity = seam.lit(function(): boolean
 					return lit:get() or held:get()
 				end, drag),
@@ -1973,7 +1973,7 @@ return function(props: Props): Node
 			w = 1,
 			h = ui.raw(SEAM_H, "the hairline's height"),
 			pointer_events = "none",
-			bg = "$border",
+			bg = "$zeron.divider.line",
 			opacity = motion.tween(ui.computed(function(): number
 				return if fit.current:get().sidebar and not shell_view.collapsed:get() and not appearance.inset_card:get() and frame.page_art:get() == nil then 1 else 0
 			end), motion.sidebar),

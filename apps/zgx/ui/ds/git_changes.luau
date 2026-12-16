@@ -431,7 +431,7 @@ local List = ui.component(function(props: ListProps): Node
 						w_full = true,
 						h = M.FILE,
 						relative = true,
-						rounded = radius,
+						rounded = look.corner(radius),
 						overflow = "hidden",
 						bg = function(): string
 							return if pinned() then (if material.see_through() then "$zeron.diff.sticky.tint" else "$zeron.diff.sticky.solid") else "transparent"
@@ -855,7 +855,7 @@ function M.panel(props: Panel): Node
 		w_full = true,
 		shrink = 0,
 		p = "$space.1",
-		theme = { radius = { md = control.nest(git.RADIUS, git.EDGE, "$space.1") } },
+		theme = function(): any return { radius = { md = control.nest(git.RADIUS, git.EDGE, "$space.1") } } end,
 		SearchField { value = props.filter, placeholder = locale.t("ds.git_changes.filter"), size = "sm", quiet = true, w_full = true },
 	}
 	return ui.column {

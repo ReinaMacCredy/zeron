@@ -76,6 +76,8 @@ local function all()
 		AccountRow = require("@self/account_row"),
 		Avatar = require("@self/avatar"),
 		Tile = require("@self/tile"),
+		-- Which device something runs on, where that isn't this one (a tag, a tile's badge).
+		DeviceMark = require("@self/device_mark"),
 		TitleBar = require("@self/title_bar"),
 		-- Controls and pieces every surface shares.
 		IconButton = require("@self/icon_button").IconButton,
@@ -246,6 +248,9 @@ local lazy: { [string]: () -> any } = {
 	end,
 	Tile = function()
 		return require("@self/tile")
+	end,
+	DeviceMark = function()
+		return require("@self/device_mark")
 	end,
 	TitleBar = function()
 		return require("@self/title_bar")

@@ -115,7 +115,7 @@ local function build(clock: K.Clock): Node
 		h = PANE_H,
 		shrink = 0,
 		overflow = "hidden",
-		ui.row { h = STRIP, px = K.sp(4), items = "center", border_sides = { 0, 0, 1, 0 }, border_color = "$border", tab },
+		ui.row { h = STRIP, px = K.sp(4), items = "center", border_sides = { 0, 0, 1, 0 }, border_color = "$zeron.divider.line", tab },
 		ui.text {
 			function(): string
 				return if signed_in() then "Welcome back, Ana" else "Sign in to Shop"

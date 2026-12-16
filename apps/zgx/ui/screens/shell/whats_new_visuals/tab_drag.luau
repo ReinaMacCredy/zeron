@@ -140,7 +140,7 @@ local function build(clock: K.Clock): Node
 				left = function(): number
 					return edge() - 1
 				end,
-				bg = "$border",
+				bg = "$zeron.divider.line",
 			},
 		}),
 		column("Fix login redirect", { absolute = true, top = 0, bottom = 0, right = 0, left = edge }),

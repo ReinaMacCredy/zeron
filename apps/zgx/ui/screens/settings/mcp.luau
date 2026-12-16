@@ -267,7 +267,9 @@ local function Logo(icon: string?, name: string, size: number): Node
 			w = size,
 			h = size,
 			shrink = 0,
-			rounded = ui.raw(size * 0.25, "a mark tile's radius scales with it"),
+			rounded = ds.look.corner(function(): any
+				return ui.raw(size * 0.25, "a mark tile's radius scales with it")
+			end),
 			items = "center",
 			justify = "center",
 			bg = "$zeron.mark.bg",

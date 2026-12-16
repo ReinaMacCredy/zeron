@@ -106,6 +106,11 @@ fn strip_part(chat_id: &str, part: &mut MessagePart) -> Option<SidecarPayload> {
         preview_paths.clear();
         return None;
     }
+    // Its answer was capped and redacted at the fold, and the chip shows it whole.
+    if zeron_proto::delegation::is_zeron_advisor(call) {
+        *call = sanitize_tool_call(call);
+        return None;
+    }
     let orig_exec_command = match call {
         zeron_proto::ToolCall::Exec { command } => Some(command.clone()),
         _ => None,
@@ -278,6 +283,7 @@ mod tests {
                     privacy_suppressed: false,
                     execution_key: None,
                     called_at_ms: None,
+                    script: None,
                 },
             ],
             created_at: 5,
@@ -426,6 +432,7 @@ mod tests {
                     privacy_suppressed: false,
                     execution_key: None,
                     called_at_ms: None,
+                    script: None,
                 }],
                 created_at: 10,
                 device_id: "dev-1".into(),
@@ -491,6 +498,7 @@ mod tests {
                     html_render: None,
                     delegate_route: None,
                     called_at_ms: None,
+                    script: None,
                 }],
                 created_at: 1_700_000_000_000,
                 device_id: "dev-1".into(),
@@ -573,6 +581,7 @@ mod tests {
                     html_render: None,
                     delegate_route: None,
                     called_at_ms: None,
+                    script: None,
                 }],
                 created_at: 1_700_000_000_000,
                 device_id: "dev-1".into(),
@@ -661,6 +670,7 @@ mod tests {
                         privacy_suppressed: false,
                         execution_key: None,
                         called_at_ms: None,
+                        script: None,
                     },
                     MessagePart::Tool {
                         id: "t-secret-cmd".into(),
@@ -689,6 +699,7 @@ mod tests {
                         privacy_suppressed: false,
                         execution_key: None,
                         called_at_ms: None,
+                        script: None,
                     },
                     MessagePart::Tool {
                         id: "t-grant-ref".into(),
@@ -717,6 +728,7 @@ mod tests {
                         privacy_suppressed: false,
                         execution_key: None,
                         called_at_ms: None,
+                        script: None,
                     },
                 ],
                 created_at: 1_700_000_000_000,

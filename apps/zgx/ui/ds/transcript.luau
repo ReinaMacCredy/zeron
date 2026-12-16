@@ -171,6 +171,8 @@ export type Props = {
 	open_link: ((target: string) -> ())?,
 	chat_of: ((id: string) -> Listed?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
+	-- Compare's card under the person's message that asked (its id `compare-<compare>`).
+	compare_card: ((compare: string) -> Node)?,
 	open_work: ((chat: string) -> ())?,
 	-- Those links' context menus where they aren't the web's (ds/markdown's
 	-- `link_menu`).
@@ -454,7 +456,7 @@ local line_words = Rows.line_words
 
 local function line_row(hint: string?, now: () -> any, key: string?, find: Rows.Find?): Node
 	local function rule(): Node
-		return ui.div { grow = 1, min_w = 12, h = 1, bg = "$border.subtle", aria_hidden = true }
+		return ui.div { grow = 1, min_w = 12, h = 1, bg = "$zeron.divider.subtle", aria_hidden = true }
 	end
 	return ui.row {
 		class = "transcript-line",
@@ -534,7 +536,9 @@ type Listed = {
 	mark: Mark.Name?,
 	status: string?,
 	detail: string?,
-	device: { name: string, icon: string }?,
+	device: { name: string, icon: string, ink: string, offline: boolean? }?,
+	since: number?,
+	took: number?,
 	agent_name: string?,
 	work: { branch: string?, commit: string?, error: string? }?,
 }
@@ -596,6 +600,8 @@ local function delegated_row(now: () -> Block, chat_of: ChatOf, open: OpenChat, 
 				detail = detail,
 				chat = if live then t.chat else nil,
 				device = device,
+				since = live and live.since,
+				took = live and live.took,
 				branch = if work and not work.error then work.branch else nil,
 				diff = work ~= nil and work.commit ~= nil and not work.error,
 			})
@@ -1873,12 +1879,16 @@ local function Transcript(props: Props): Node
 	local at_end = ui.state(`transcript_at_end{kept}`, true)
 	-- A find's: each text's marks, and its current match brought into view
 	-- (its message scrolled to, if it's away; then the block holding it).
-	-- (A tool's file as a link's target, read by the same resolver: absolute as `file://`, relative as a mention.)
+	-- (A tool's file as a link's target, read by the same resolver: absolute as `file://`, a Windows
+	-- host's drive path as `file:///C:/`, relative as a mention. Off a Unix path, `\` is a
+	-- Windows host's separator: `C:\x\y.rs`, `src\y.rs`.)
 	local function file_target(path: string): string
-		local encoded = string.gsub(path, "[^%w%-%._~/]", function(c: string): string
+		local unix = string.sub(path, 1, 1) == "/"
+		local slashed = if unix then path else (string.gsub(path, "\\", "/"))
+		local encoded = string.gsub(slashed, "[^%w%-%._~/]", function(c: string): string
 			return string.format("%%%02X", string.byte(c))
 		end)
-		return if string.sub(path, 1, 1) == "/" then "file://" .. encoded else "zeron-file:" .. encoded
+		return if unix then "file://" .. encoded elseif string.match(slashed, "^%a:/") then "file:///" .. encoded else "zeron-file:" .. encoded
 	end
 	local open_link, file_link = props.open_link, props.file_link
 	local tool_open = if open_link and file_link
@@ -3322,7 +3332,8 @@ local function Transcript(props: Props): Node
 				end)
 			end
 		end
-		if m.role ~= "user" then
+		-- (A Compare's prompt went to its agents: nothing to edit or send again here.)
+		if m.role ~= "user" or string.sub(m.id, 1, 8) == "compare-" then
 			return nil
 		end
 		return function(): Node?
@@ -3905,6 +3916,9 @@ local function Transcript(props: Props): Node
 							end else nil,
 						},
 						if m.relay and props.relay_caption then props.relay_caption(m, state) else nil,
+						if props.compare_card and string.sub(m.id, 1, 8) == "compare-"
+							then ui.div { w_full = true, pt = "$space.3", props.compare_card(string.sub(m.id, 9)) }
+							else nil,
 						strip(m, state, hovered, branch_actions(m, state)),
 						waiting_line(state, props.on_retry, props.working, compaction_wait, wait_since_of, props.turn_state),
 					})

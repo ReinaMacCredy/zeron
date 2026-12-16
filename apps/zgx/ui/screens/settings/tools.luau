@@ -8,6 +8,7 @@ local compaction = require("@app/screens/settings/compaction")
 local route = require("@app/screens/shell/route")
 local Computer = require("@app/screens/settings/computer")
 local DeviceHub = require("@app/screens/settings/device_hub")
+local chat = require("@app/screens/chat/store")
 
 local M = {}
 
@@ -17,6 +18,7 @@ M.TITLE = "Tools"
 search.index(M.ID, ui.t("settings.tools.title"), ui.t("settings.tools.terms"), {
 	{ key = "tools_all", title = ui.t("settings.tools.all_on"), terms = ui.t("settings.tools.all_terms") },
 	{ key = "tools_groups", title = ui.t("settings.tools.groups"), terms = ui.t("settings.tools.groups_terms") },
+	{ key = "tools_advisor", title = ui.t("settings.tools.advisor.title"), terms = ui.t("settings.tools.advisor.terms") },
 })
 
 local tools = compaction.tools
@@ -48,10 +50,45 @@ local function read_tools()
 	end)
 end
 
+-- The engine's AdvisorSettings: { enabled, harness?, model? }.
+local advisor = ui.state("settings_tools_advisor", nil :: any)
+local advisor_failed = ui.state("settings_tools_advisor_failed", nil :: string?)
+
+local function read_advisor()
+	compaction.engine("GetAdvisorSettings"):after(function(v: any)
+		advisor:set(v)
+		advisor_failed:set(nil)
+	end, function(err: any)
+		advisor_failed:set(compaction.says(err))
+	end)
+end
+
+local function set_advisor(enabled: boolean, harness: string?, model: string?)
+	local before = advisor:peek()
+	if not before then
+		return
+	end
+	local next = { enabled = enabled, harness = harness, model = model }
+	advisor:set(next)
+	compaction.engine("SetAdvisorSettings", next):after(function(v: any)
+		if v ~= nil then
+			advisor:set(v)
+		end
+		advisor_failed:set(nil)
+	end, function(err: any)
+		advisor:set(before)
+		advisor_failed:set(ui.t("settings.tools.couldnt_save", { error = compaction.says(err) }):get())
+	end)
+end
+
 local function load()
 	read_tools()
+	read_advisor()
 	Computer.load()
 	DeviceHub.load()
+	if chat.catalog:peek().state ~= "ready" then
+		chat.load_catalog()
+	end
 end
 
 type Own = { page: string, read: () -> boolean?, editable: () -> boolean, write: (on: boolean) -> () }
@@ -488,6 +525,98 @@ local function group_row(g: any): Node
 	}
 end
 
+local AUTO = "auto"
+local function advisor_value(): string
+	local a = advisor:get()
+	if a and a.harness and a.model then
+		return `{a.harness}/{a.model}`
+	end
+	return AUTO
+end
+
+local function advisor_model(): Node
+	local function options(): { any }
+		local out: { any } = { { value = AUTO, label = ui.t("settings.tools.advisor.automatic"):get() } }
+		local catalog = chat.catalog:get()
+		if catalog.state ~= "ready" then
+			return out
+		end
+		local names: { [string]: string } = {}
+		for _, h in catalog.harnesses do
+			names[h.id] = h.label
+		end
+		for _, m in catalog.models do
+			table.insert(out, { value = m.value, label = m.label, description = names[m.harness] })
+		end
+		return out
+	end
+	return ui.component(function(): Node
+		local chosen = ui.use_state(advisor_value())
+		ui.effect(function()
+			local v = advisor_value()
+			if v ~= chosen:peek() then
+				chosen:set(v)
+			end
+		end)
+		return ui.div {
+			id = "tools-advisor-model",
+			disabled = function(): boolean
+				return advisor:get() == nil
+			end,
+			ds.Select {
+				value = chosen,
+				name = ui.t("settings.tools.advisor.model"),
+				w = 220,
+				options = options,
+				on_change = function(v: string)
+					local enabled = advisor:peek().enabled == true
+					if v == AUTO then
+						set_advisor(enabled)
+						return
+					end
+					local harness, model = string.match(v, "^([^/]+)/(.+)$")
+					set_advisor(enabled, harness, model)
+				end,
+			},
+		}
+	end)()
+end
+
+local function advisor_section(): Node
+	local label = ui.t("settings.tools.advisor.label"):get()
+	return search.anchor("tools_advisor", ds.Settings.Section {
+		title = ui.t("settings.tools.advisor.title"),
+		description = ui.t("settings.tools.advisor.description"),
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = label,
+				description = function(): string
+					return advisor_failed:get() or ui.t("settings.tools.advisor.switch_description"):get()
+				end,
+				control = switch(label, function(): boolean
+					local a = advisor:get()
+					return a ~= nil and a.enabled == true
+				end, function(on: boolean)
+					local a = advisor:peek()
+					set_advisor(on, a.harness, a.model)
+				end, function(): boolean
+					return advisor:get() == nil
+				end),
+			},
+			ds.Settings.Rule(),
+			ds.Settings.Row {
+				label = ui.t("settings.tools.advisor.model"),
+				description = function(): string
+					return if advisor_value() == AUTO
+						then ui.t("settings.tools.advisor.automatic_description"):get()
+						else ui.t("settings.tools.advisor.model_description"):get()
+				end,
+				control = advisor_model(),
+			},
+		},
+	})
+end
+
 function M.view(): Node
 	visits.once("tools", load)
 	return ds.Settings.Page {
@@ -533,6 +662,7 @@ function M.view(): Node
 					end }),
 				}),
 			},
+			advisor_section(),
 		}),
 	}
 end

@@ -28,6 +28,8 @@ use crate::sessions::{SessionsEngine, SteerOutcome};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
+#[path = "doc_host_compare.rs"]
+mod compare_host;
 #[path = "doc_host_delegation.rs"]
 mod delegation;
 #[path = "doc_host_steps.rs"]
@@ -1620,6 +1622,15 @@ impl ChatDocHandle {
 
     fn touch(&self) {
         self.last_access.store(now_ms(), Ordering::Relaxed);
+    }
+
+    // Evicted before admission, a copy loses its sync request and its reader keeps a stale copy.
+    fn awaits_sync_admission(&self) -> bool {
+        self.sync_requested.load(Ordering::Acquire)
+            && !self.sync_background.load(Ordering::Acquire)
+            && !self.sync_started.load(Ordering::Acquire)
+            && self.sync_wait_since.load(Ordering::Acquire) != 0
+            && now_ms() - self.last_access.load(Ordering::Relaxed) < SYNC_IDLE_MS
     }
 
     pub fn connected(&self) -> bool {
@@ -4416,7 +4427,11 @@ impl DocHost {
             let evicted = {
                 let mut handles = lock(&self.inner.handles);
                 match handles.get(&chat_id) {
-                    Some(handle) if !self.pinned(handle) && Arc::strong_count(handle) == 1 => {
+                    Some(handle)
+                        if !self.pinned(handle)
+                            && !handle.awaits_sync_admission()
+                            && Arc::strong_count(handle) == 1 =>
+                    {
                         handles.remove(&chat_id)
                     }
                     _ => None,
@@ -10654,6 +10669,11 @@ mod publication_eviction_tests {
             store,
             DocHostConfig { device_id: "here".into(), default_harness: HarnessId::Mock, edge: None },
         );
+        // As open() leaves another device's chat on a host with an edge: sync asked, not yet admitted.
+        let read = host.open("read").unwrap();
+        read.sync_requested.store(true, Ordering::Release);
+        read.sync_wait_since.store(now_ms(), Ordering::Release);
+        drop(read);
         let handle = host.open("big").unwrap();
         for i in 0..200 {
             handle.write_user_message(&format!("m{i}"), "words", i).unwrap();
@@ -10682,6 +10702,17 @@ mod publication_eviction_tests {
         })
         .await
         .expect("the evicted chat's doc (and its read cache) is freed");
+        let read = lock(&host.inner.handles).get("read").cloned();
+        let read = read.expect("a copy just read stays until its sync is admitted");
+        read.last_access
+            .store(now_ms() - SYNC_IDLE_MS, Ordering::Relaxed);
+        drop(read);
+        host.open("overflow-2").unwrap();
+        host.evict_over_budget();
+        assert!(
+            !lock(&host.inner.handles).contains_key("read"),
+            "a copy nobody reads any more is evicted"
+        );
         host.shutdown_workers().await;
     }
 

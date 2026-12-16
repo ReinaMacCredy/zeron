@@ -402,7 +402,7 @@ local function setup(props: { tab: any, panel_key: string, r: Run }): Node
 				w_full = true,
 				rounded = "$radius.full",
 				bg = function(): string
-					return if index <= r.step:get() then "$text.secondary" else "$border"
+					return if index <= r.step:get() then "$text.secondary" else "$zeron.faint"
 				end,
 			},
 			ui.text {
@@ -571,7 +571,7 @@ local function setup(props: { tab: any, panel_key: string, r: Run }): Node
 			},
 			ui.row {
 				border_sides = { 1, 0, 0, 0 },
-				border_color = "$border",
+				border_color = "$zeron.divider.line",
 				px = "$space.4",
 				py = "$space.3",
 				gap = "$space.2",
@@ -625,7 +625,7 @@ local function loading(phase: () -> model.Phase, stage: () -> number): Node
 			grow = 1,
 			rounded = "$radius.full",
 			bg = function(): string
-				return if stage() >= n then "$text.secondary" else "$border"
+				return if stage() >= n then "$text.secondary" else "$zeron.faint"
 			end,
 		}
 	end
@@ -1047,7 +1047,7 @@ local function stream(props: { tab: any, panel_key: string, r: Run, visible: (()
 				Icon { name = "more-horizontal", size = 16 },
 			},
 		},
-		ui.div { w = 20, h = 1, my = "$space.1", bg = "$border" },
+		ui.div { w = 20, h = 1, my = "$space.1", bg = "$zeron.divider.line" },
 		IconButton {
 			id = "device-view-3d",
 			label = s("rail.view_3d"),
@@ -1094,11 +1094,11 @@ local function stream(props: { tab: any, panel_key: string, r: Run, visible: (()
 			label = s("rail.fold_shape"),
 			items = "center",
 			gap = "$space.1",
-			ui.div { w = 20, h = 1, my = "$space.1", bg = "$border" },
+			ui.div { w = 20, h = 1, my = "$space.1", bg = "$zeron.divider.line" },
 			pose_button("closed", "duo-closed"),
 			pose_button("book", "duo-book"),
 			pose_button("open", "duo-open"),
-			ui.div { w = 20, h = 1, my = "$space.1", bg = "$border" },
+			ui.div { w = 20, h = 1, my = "$space.1", bg = "$zeron.divider.line" },
 			pose_button("laptop", "duo-laptop"),
 			pose_button("tent", "duo-tent"),
 		}),

@@ -34,7 +34,7 @@ local function mark(props: RowProps): Node
 		mt = ui.raw(1, "a mark level with its words' first line, as the design's"),
 		items = "center",
 		justify = "center",
-		rounded = if props.multi then ui.raw(6, "a multi choice's square mark, as the design's") else "$radius.full",
+		rounded = if props.multi then "$zeron.corner.6" else "$radius.full",
 		bg = function(): string
 			local fill = props.look()
 			return fill
@@ -85,7 +85,7 @@ function M.Row(props: RowProps): Node
 		items = "start",
 		px = "$space.2",
 		py = ui.raw(7, "an option's room, as the design's"),
-		rounded = ui.raw(10, "an option's wash, as the design's"),
+		rounded = "$zeron.corner.10",
 		cursor = "pointer",
 		bg = function(): string
 			if settled() then

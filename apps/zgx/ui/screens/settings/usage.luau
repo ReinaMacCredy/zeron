@@ -383,7 +383,7 @@ local function spend(): Node
 								end), function(v: number): Node
 									return ui.div { absolute = true, left = 0, right = 0, h = 1, top = function(): number
 										return tick_y(v)
-									end, bg = "$border.subtle", pointer_events = "none" }
+									end, bg = "$zeron.divider.subtle", pointer_events = "none" }
 								end, { key = function(v: number): string
 									return tostring(v)
 								end, absolute = true, left = 0, right = 0, top = 0, bottom = 0, pointer_events = "none" }),

@@ -227,7 +227,7 @@ local function visual(clock: K.Clock, hero: boolean): Node
 				p = K.sp(PAD),
 				gap = K.sp(2),
 				border_sides = { 0, 1, 0, 0 },
-				border_color = "$border",
+				border_color = "$zeron.divider.line",
 				ui.row {
 					shrink = 0,
 					h = 16,
@@ -240,7 +240,7 @@ local function visual(clock: K.Clock, hero: boolean): Node
 				},
 				ui.row(tiles),
 				row(LOOSE, LOOSE_LOOK, LOOSE_LINE),
-				ui.div { shrink = 0, w_full = true, h = 1, my = K.sp(2), bg = "$border" },
+				ui.div { shrink = 0, w_full = true, h = 1, my = K.sp(2), bg = "$zeron.divider.line" },
 				chats,
 			},
 			ui.column {

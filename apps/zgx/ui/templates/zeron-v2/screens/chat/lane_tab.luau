@@ -1487,7 +1487,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 					w_full = true,
 					wrap = true,
 					border_sides = { 1, 0, 0, 0 },
-					border_color = "$border",
+					border_color = "$zeron.divider.line",
 					pt = ui.raw(10, "the mockup's .hintline"),
 					px = ui.raw(4, "the mockup's .hintline"),
 					text_size = "$font.size.xs",
@@ -1509,7 +1509,7 @@ local AgentFoot = ui.component(function(props: { tab: any, view: any }): Node
 				placeholder = locale.t("chat.lane_tab.agent_message.placeholder"),
 				name = locale.t("chat.lane_tab.agent_message.placeholder"),
 				w_full = true,
-				rounded = ui.raw(14, "the mockup's .mbox"),
+				rounded = "$zeron.corner.14",
 				trailing = send_button(),
 				on_key = function(e: any): boolean
 					if e.key == "Enter" and not (e.shift or e.alt or e.cmd or e.ctrl) then

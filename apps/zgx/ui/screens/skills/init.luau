@@ -35,7 +35,9 @@ local function Tile(size: number, round: boolean?): Node
 		w = size,
 		h = size,
 		shrink = 0,
-		rounded = if round then "$radius.full" else ui.raw(size * 0.3, "gpui's skill tile"),
+		rounded = if round then "$radius.full" else ds.look.corner(function(): any
+			return ui.raw(size * 0.3, "gpui's skill tile")
+		end),
 		bg = "$zeron.secondary.bg",
 		border = 1,
 		border_color = "$border.subtle",
@@ -230,7 +232,7 @@ local function Card(e: store.Entry, id: string): Node
 		min_w = 0,
 		p = ui.raw(12, "gpui"),
 		gap = ui.raw(12, "gpui"),
-		rounded = ui.raw(12, "gpui"),
+		rounded = "$zeron.corner.12",
 		items = "center",
 		bg = "$zeron.secondary.bg",
 		hover = { bg = "$hover" },
@@ -460,7 +462,7 @@ local function Dialog(e: store.Entry): Node
 		px = ui.raw(24, "gpui"),
 		pt = ui.raw(22, "gpui"),
 		pb = ui.raw(20, "gpui"),
-		rounded = ui.raw(18, "gpui"),
+		rounded = "$zeron.corner.18",
 		ui.row(head),
 		ui.column {
 			mt = ui.raw(16, "gpui"),
@@ -485,7 +487,7 @@ local function Dialog(e: store.Entry): Node
 			end,
 			px = ui.raw(16, "gpui"),
 			py = ui.raw(14, "gpui"),
-			rounded = ui.raw(12, "gpui"),
+			rounded = "$zeron.corner.12",
 			bg = "$zeron.secondary.bg",
 			text_size = ui.raw(13, "gpui"),
 			Body(e),
@@ -515,7 +517,7 @@ local function Overlay(): Node
 		p = 0,
 		bg = "#00000000",
 		border = 0,
-		rounded = ui.raw(18, "gpui"),
+		rounded = "$zeron.corner.18",
 		build = function(): Node
 			return ui.presence(function(): string
 				return M.open:get() or ""

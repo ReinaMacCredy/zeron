@@ -41,6 +41,7 @@ pub mod claude_panel;
 pub mod command_catalog;
 pub mod comments;
 pub mod compaction;
+pub mod compare;
 pub mod computer;
 pub mod device_hub;
 pub mod cloud;

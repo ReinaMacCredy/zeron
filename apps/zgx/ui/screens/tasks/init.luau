@@ -166,7 +166,7 @@ function M.Thumbs(props: { task: store.Task, size: number?, group: string, ghost
 			id = if props.ghost then nil else `task-thumb-{props.task.id}-{i}`,
 			w = size,
 			h = size,
-			rounded = ui.raw(6, "gpui"),
+			rounded = "$zeron.corner.6",
 			overflow = "hidden",
 			bg = "$hover",
 			items = "center",
@@ -178,7 +178,9 @@ function M.Thumbs(props: { task: store.Task, size: number?, group: string, ghost
 				group = props.group,
 				index = i,
 				items = items,
-				radius = 6,
+				radius = ds.look.corner(function(): number
+					return 6
+				end)(),
 				w = size,
 				h = size,
 				card.picture(path, size, 14),
@@ -194,7 +196,7 @@ local function NewTag(): Node
 		text_size = ui.raw(10, "gpui"),
 		color = "$accent",
 		bg = "$zeron.tasks.wash",
-		rounded = ui.raw(4, "gpui"),
+		rounded = "$zeron.corner.4",
 		px = ui.raw(5, "gpui"),
 		ml = ui.raw(6, "gpui"),
 		shrink = 0,
@@ -238,7 +240,7 @@ local function Row(t: store.Task, s: store.State, ghost: boolean?): Node
 		py = ui.raw(6, "gpui"),
 		gap = ui.raw(12, "gpui"),
 		items = "center",
-		rounded = ui.raw(12, "gpui"),
+		rounded = "$zeron.corner.12",
 		cursor = if ghost then nil else "pointer",
 		bg = function(): string
 			if card.current:get() == t.id then
@@ -423,7 +425,7 @@ function M.AddRow(props: { id: string, placeholder: string, due: (() -> string?)
 		py = ui.raw(6, "gpui"),
 		gap = ui.raw(12, "gpui"),
 		items = "center",
-		rounded = ui.raw(12, "gpui"),
+		rounded = "$zeron.corner.12",
 		ui.div { w = CHECK, h = CHECK, rounded = "$radius.full", border = 1, border_style = "dotted", border_color = "$text.tertiary", shrink = 0 },
 		ui.input {
 			id = props.id,
@@ -573,7 +575,7 @@ local function BoardCard(l: Line, ghost: boolean?): Node
 		gap = ui.raw(8, "gpui"),
 		direction = "column",
 		items = "stretch",
-		rounded = ui.raw(12, "gpui"),
+		rounded = "$zeron.corner.12",
 		bg = "$zeron.tasks.card",
 		border = 1,
 		border_color = function(): string
@@ -646,7 +648,7 @@ local function Board(): Node
 			grow = 1,
 			basis = 0,
 			min_w = 180,
-			rounded = ui.raw(14, "gpui"),
+			rounded = "$zeron.corner.14",
 			bg = "$hover",
 			p = ui.raw(10, "gpui"),
 			gap = ui.raw(8, "gpui"),
@@ -849,7 +851,7 @@ local function GhostView(e: Ghost): Node
 			elseif e.kind == "head" then ColumnHead(e.col :: string, function(): number
 				return e.n :: number
 			end)
-			else ui.div { w_full = true, h_full = true, rounded = ui.raw(14, "gpui"), bg = "$hover" }
+			else ui.div { w_full = true, h_full = true, rounded = "$zeron.corner.14", bg = "$hover" }
 		place.on_mount = function(el: any)
 			anime.animate(el, { opacity = { e.at or 1, 0 }, duration = e.ms, delay = e.delay, ease = e.ease })
 		end
@@ -893,7 +895,7 @@ local function GhostView(e: Ghost): Node
 			if row then Row(t, l.state :: store.State, true) else BoardCard(l, true),
 		}
 	end
-	place.rounded = ui.raw(10, "gpui")
+	place.rounded = "$zeron.corner.10"
 	place.overflow = "hidden"
 	place.on_mount = function(el: any)
 		els.box = el

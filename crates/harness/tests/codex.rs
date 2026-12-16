@@ -295,7 +295,7 @@ async fn happy_path_maps_deltas_items_usage_and_done() {
     assert!(events.contains(&AgentEvent::ToolResult {
         id: "mcp1".into(),
         is_error: true,
-        output: None,
+        output: Some("rate limited".into()),
         diff: None,
         preview_paths: Vec::new(),
         image_payloads: Vec::new(),

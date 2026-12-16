@@ -16,6 +16,27 @@ fn field<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     keys.iter().find_map(|k| v.get(*k))
 }
 
+/// An `mcpToolCall`'s result as text: its text blocks, else its structured
+/// content as JSON, else its error's message.
+fn mcp_result_text(item: &Value) -> Option<String> {
+    let result = item.get("result").filter(|r| !r.is_null());
+    let texts: Vec<&str> = result
+        .and_then(|r| r.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|b| b.get("text").and_then(Value::as_str))
+        .collect();
+    if !texts.is_empty() {
+        return Some(texts.join("\n"));
+    }
+    if let Some(structured) = result.and_then(|r| r.get("structuredContent")).filter(|s| !s.is_null()) {
+        return serde_json::to_string(structured).ok();
+    }
+    item.get("error")?.get("message")?.as_str().map(str::to_owned)
+}
+
 fn str_field(v: &Value, keys: &[&str]) -> String {
     field(v, keys)
         .and_then(Value::as_str)
@@ -639,7 +660,7 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
             Phase::Completed => vec![AgentEvent::ToolResult {
                 id,
                 is_error: status == "failed",
-                output: None,
+                output: mcp_result_text(item).as_deref().and_then(zeron_proto::mcp_output_cap),
                 diff: None,
                 preview_paths: Vec::new(),
                 image_payloads: Vec::new(),

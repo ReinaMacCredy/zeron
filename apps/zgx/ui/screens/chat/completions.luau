@@ -131,7 +131,7 @@ function M.bind(b: Bind): { [string]: any }
 					-- the live pill draw it. None known: the side chat's glyph.)
 					detail = if c.project then names[c.project] else nil,
 					device = if now.here ~= nil and c.device ~= now.here
-						then device_names[c.device] or locale.s("shell.sidebar.unknown_device")
+						then sessions.device_look(c.device) or { name = device_names[c.device] or locale.s("shell.sidebar.unknown_device"), icon = "laptop", ink = "$text.tertiary" }
 						else nil,
 					agent = if c.mark or c.agent or c.harness
 						then { mark = c.mark or c.agent, icon = c.agent_icon, harness = c.harness }

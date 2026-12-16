@@ -16,7 +16,7 @@ local add_project = require("@app/screens/shell/add_project")
 
 local M = {}
 
-local W, RADIUS, SAVE_MS, THUMB = 324, 24, 500, 56
+local W, RADIUS, SAVE_MS, THUMB = 324, "$zeron.corner.24", 500, 56
 local DRAWER, SHARP = "cubicBezier(.32,.72,0,1)", "cubicBezier(.4,0,1,1)"
 
 M.current = ui.state("tasks_card", nil :: string?)
@@ -116,7 +116,7 @@ local function Pick(props: { id: string, label: string, icon: string, value: () 
 		pr = ui.raw(8, "gpui"),
 		gap = ui.raw(8, "gpui"),
 		items = "center",
-		rounded = if props.quiet then ui.raw(8, "gpui") else "$radius.full",
+		rounded = if props.quiet then "$zeron.corner.8" else "$radius.full",
 		bg = function(): string
 			if open:get() then
 				return "$zeron.tasks.chip_hover"
@@ -224,7 +224,7 @@ function M.thumbs(list: { string }, prefix: string, group: string, on_remove: (i
 			relative = true,
 			w = tw,
 			h = th,
-			rounded = ui.raw(tr, "gpui"),
+			rounded = ds.look.corner(function(): any return ui.raw(tr, "gpui") end),
 			overflow = "hidden",
 			bg = "$hover",
 			items = "center",
@@ -438,7 +438,7 @@ local function RunIn(t: store.Task): Node
 			label = locale.s("tasks.card.folder"),
 			px = ui.raw(8, "gpui"),
 			py = ui.raw(4, "gpui"),
-			rounded = ui.raw(8, "gpui"),
+			rounded = "$zeron.corner.8",
 			bg = "#00000000",
 			hover = { bg = "$hover", color = "$text.primary" },
 			color = "$text.secondary",
@@ -632,7 +632,7 @@ local function Thread(t: store.Task): Node
 				w_full = true,
 				h = 30,
 				px = ui.raw(10, "gpui"),
-				rounded = ui.raw(10, "gpui"),
+				rounded = "$zeron.corner.10",
 				border = 0,
 				bg = "$hover",
 				text_size = ui.raw(12.5, "gpui"),
@@ -648,7 +648,7 @@ local function Thread(t: store.Task): Node
 						w_full = true,
 						h = 28,
 						px = ui.raw(8, "gpui"),
-						rounded = ui.raw(8, "gpui"),
+						rounded = "$zeron.corner.8",
 						bg = "#00000000",
 						hover = { bg = "$hover" },
 						justify = "start",
@@ -666,7 +666,7 @@ local function Thread(t: store.Task): Node
 			h = 30,
 			px = ui.raw(10, "gpui"),
 			gap = ui.raw(6, "gpui"),
-			rounded = ui.raw(10, "gpui"),
+			rounded = "$zeron.corner.10",
 			bg = "$hover",
 			items = "center",
 			ui.text { function(): string
@@ -731,7 +731,7 @@ local function Linked(t: store.Task): Node
 		id = "task-card-linked",
 		gap = ui.raw(8, "gpui"),
 		p = ui.raw(10, "gpui"),
-		rounded = ui.raw(12, "gpui"),
+		rounded = "$zeron.corner.12",
 		bg = "$hover",
 		ui.text { function(): string
 			local l = now().chat
@@ -839,7 +839,7 @@ local function Body(id: string): Node
 		props.h = 24
 		props.p = 0
 		props.shrink = 0
-		props.rounded = ui.raw(6, "gpui")
+		props.rounded = "$zeron.corner.6"
 		props.bg = "#00000000"
 		props.hover = { bg = "$hover" }
 		props.items = "center"
@@ -1068,7 +1068,7 @@ local function Overlay(reduced: boolean): Node
 					end,
 					w_full = true,
 					p = ui.raw(16, "gpui"),
-					rounded = ui.raw(RADIUS, "gpui"),
+					rounded = RADIUS,
 					bg = "$zeron.tasks.panel",
 					border = 1,
 					border_color = "$zeron.tasks.panel_edge",

@@ -448,6 +448,17 @@ fn thread_tool_list() -> Value {
             }
         },
         {
+            "name": zeron_proto::ADVISOR_TOOL,
+            "description": "Consult a stronger reviewer model. Your whole conversation so far is forwarded with the call: the task, your messages and thinking, every tool call and the result Zeron kept for it. It answers in one reply, which can take minutes. `question` (optional) says what you are unsure of; it reviews the whole run either way.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "search_threads",
             "description": "Find threads on any of the person's devices by what was said in them: every thread whose title or transcript prose (the person's and the assistant's text, not thinking or tool calls) contains any of `terms`, each a word or phrase matched as written, ignoring case and accents (`tim lai` finds `tìm lại`). There is no meaning-based matching, so pass several spellings, synonyms and names the conversation would have used. Threads matching the most terms come first, then those with the most matching messages, then the most recently updated (default 10, max 50); `matchedThreads` counts them all. Each has `matched` (the terms found), `hitCount` and up to 3 `hits`, each with `entryId`, `role`, `createdAt` and a `snippet`: read around one with read_thread's `around`. `includeSubagents` also searches what each thread's subagents wrote; such a hit carries `subagent`, to pass to read_thread with its `entryId`. Archived threads are searched too unless `includeArchived` is false; this chat is not. `threadId` searches that one thread alone, this chat allowed, and `limit` then bounds its hits. Each device searches the threads it hosts; an offline one's are searched in this device's copies, which may lag, and named in `offlineDevices`.",
             "inputSchema": {
@@ -518,7 +529,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "watch_threads",
-            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval; the wake names the thread, its requestId and the questions. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question reaches this device. `add` and `remove` take thread ids; returns the watched threads.",
+            "description": "Have Zeron wake this chat, even after this turn ends, whenever one of these threads blocks on a question or a tool approval (at once; the wake names the thread, its requestId and the questions) or ends its work (finished, stopped or failed: its turn over and no subagents, background commands or delegated children of its own still running; ends within 30 s fold into one wake that quotes each thread's last reply). A turn the person drove in that thread (they wrote to it in the last 10 minutes) wakes nothing. A watch lasts until removed, so each later end wakes it again. Delegated tasks wake it without being listed. A thread on another of the person's devices wakes it once its question or status reaches this device; end your turn rather than poll list_threads or wait_threads. `add` and `remove` take thread ids; returns the watched threads.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1365,7 +1376,12 @@ impl ThreadTools {
             }
             return self.ui_driver_call(tool, &args, request_id).await;
         }
-        let (text, is_error) = match self.call(name, &args).await {
+        let (text, is_error) = match if name == zeron_proto::ADVISOR_TOOL {
+            self.advisor(&args).await.map(Value::String)
+        } else {
+            self.call(name, &args).await
+        } {
+            Ok(Value::String(advice)) if name == zeron_proto::ADVISOR_TOOL => (advice, false),
             Ok(value) => (
                 serde_json::to_string_pretty(&value).unwrap_or_default(),
                 false,
@@ -1869,6 +1885,18 @@ impl ThreadTools {
             page["subagent"] = json!(subagent);
         }
         Ok(page)
+    }
+
+    async fn advisor(&self, args: &Value) -> Result<String, String> {
+        let mut params = json!({ "chatId": self.chat_id });
+        if let Some(question) = args["question"].as_str() {
+            params["question"] = json!(question);
+        }
+        let reply = self.call_engine(methods::CONSULT_ADVISOR, params).await?;
+        reply["advice"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{}: no advice in {reply}", methods::CONSULT_ADVISOR))
     }
 
     pub async fn search_threads(&self, args: &Value) -> Result<Value, String> {
@@ -6300,9 +6328,10 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 63] = [
+    const THREAD_TOOLS: [&str; 64] = [
         "list_threads",
         "read_thread",
+        "advisor",
         "search_threads",
         "create_thread",
         "send_message_to_thread",
@@ -9708,6 +9737,8 @@ mod tests {
             .collect();
         let mut listed = THREAD_TOOLS.to_vec();
         listed.extend([bots::BOT_MEMORY, bots::BOT_SCHEDULE]);
+        // Its switch is Settings > Tools > Advisor, not a group's.
+        listed.retain(|tool| *tool != zeron_proto::ADVISOR_TOOL);
         grouped.sort_unstable();
         grouped.dedup();
         listed.sort_unstable();

@@ -218,6 +218,8 @@ local function Composer(): Node
 	local access = ui.state("chat_access", "full" :: string?)
 	local plan = ui.state("chat_plan", false)
 	local mission = ui.state("chat_mission", false :: any)
+	local compare = ui.state("chat_compare", false)
+	local compare_agents = ui.state("chat_compare_agents", {} :: { any })
 	local device = ui.state("chat_device", nil :: string?)
 	local checkout = ui.state("chat_checkout", "local" :: string?)
 	-- (Settings → Git's pick for a new chat, again on the new page as it changes.)
@@ -845,6 +847,16 @@ local function Composer(): Node
 		end
 		return nil
 	end
+	local function project_git(): boolean
+		local s = open()
+		local id = if s then s.project elseif new_chat() then where.plan().project else nil
+		for _, p in sessions.now:get().projects do
+			if p.id == id then
+				return p.git == true
+			end
+		end
+		return false
+	end
 	local function mission_offered(): boolean
 		if new_chat() then
 			local row = harness_row()
@@ -911,6 +923,26 @@ local function Composer(): Node
 	-- A queued message being edited in the composer: which, and the draft
 	-- it set aside (put back when the edit ends).
 	local editing = ui.state("chat_editing", nil :: { item: string, chat: string?, aside: string, aside_cargo: { any }? }?)
+	-- Compare asks agents on this device, from a chat that is open here or one the new page starts here.
+	local function compare_offered(): boolean
+		if editing:get() ~= nil then
+			return false
+		end
+		local here = sessions.now:get().here
+		if new_chat() then
+			local p = where.plan()
+			-- (A new chat in a worktree of its own gets it on its first send, which a Compare never makes.)
+			return Bots.home:get() == nil and p.cloud == nil and p.send == nil and not p.worktree and (p.device == nil or p.device == here)
+		end
+		local s = open()
+		return s ~= nil and Bots.of_chat(s.id) == nil and s.device == here
+	end
+	ui.effect(function()
+		session_id:get()
+		editing:get()
+		compare:set(false)
+		compare_agents:set({})
+	end)
 	local parked = ui.shared("chat.composer.edits", {} :: { [string]: any })
 	local edits = Asks.queue_edits {
 		id = function(): string?
@@ -1477,11 +1509,11 @@ local function Composer(): Node
 		if not s then
 			return nil
 		end
-		local path: string?, project: string? = nil, nil
+		local path: string?, project: string?, git = nil, nil, false
 		if s.project then
 			for _, p in sessions.projects:get() do
 				if p.id == s.project then
-					path, project = p.path, p.name
+					path, project, git = p.path, p.name, p.git == true
 					break
 				end
 			end
@@ -1503,6 +1535,9 @@ local function Composer(): Node
 		local look = if project and s.project then route.look(s.project) else nil
 		return {
 			device = on,
+			device_look = sessions.device_look(dev) :: any,
+			path = (s :: any).work_path or s.cwd or path,
+			git = git,
 			name = name,
 			cloud = is_cloud,
 			reach = if machine then machine.reach else nil,
@@ -1865,7 +1900,14 @@ local function Composer(): Node
 				if new_chat() and project:get() == Where.NO_PROJECT then
 					return ui.t("chat.composer.no_project_placeholder"):get()
 				end
-				return (if new_chat() then nil else Moved.note(open())) or ui.t("chat.composer.placeholder"):get()
+				if new_chat() then
+					return ui.t("chat.composer.placeholder"):get()
+				end
+				local s: any = open()
+				local far = if s then sessions.device_look(s.device) else nil
+				return Moved.note(s)
+					or (if far then ui.t(if far.offline then "ds.device.message_offline" else "ds.device.message", { name = far.name }):get() else nil)
+					or ui.t("chat.composer.placeholder"):get()
 			end) :: any,
 			expanded = shown_new,
 			snap = snap,
@@ -1884,6 +1926,10 @@ local function Composer(): Node
 				return store.offers_auto(model:get())
 			end,
 			plan = plan,
+			plan_shown = function(): boolean
+				local row = harness_row()
+				return row == nil or row.supports_plan ~= false
+			end,
 			mission = {
 				value = mission,
 				defaults = function(): any
@@ -1893,6 +1939,78 @@ local function Composer(): Node
 				planned = function(): boolean
 					local s = open()
 					return s ~= nil and (s :: any).planned == true
+				end,
+			},
+			compare = {
+				value = compare,
+				shown = compare_offered,
+				agents = compare_agents,
+				worktrees = project_git,
+				send = function(text: string, agents: { any }): boolean
+					if #shared.cargo:peek() > 0 then
+						own_notice:set { tone = "danger", key = "chat.compare.no_files", dismissable = true }
+						return false
+					end
+					local from = session_id:peek()
+					if not from and where.blocked:peek() then
+						return false
+					end
+					local landed, failed = from, false
+					local function didnt(err: any)
+						failed = true
+						own_notice:set { tone = "danger", text = ui.t("chat.compare.not_started", { why = if type(err) == "table" and err.message then tostring(err.message) else tostring(err) }):get(), dismissable = true }
+						-- (Back in the draft it came from, Compare still picked: a second Send asks the same agents. Refused at once, the draft is still there.)
+						local now = shared.text:peek()
+						if session_id:peek() == landed and (now == "" or now == text) then
+							if now == "" then
+								shared.restore(text, {})
+							end
+							compare:set(true)
+							compare_agents:set(agents)
+						end
+					end
+					compare:set(false)
+					local function start(owner: string)
+						sessions.start_compare({ owner = owner, text = text, agents = agents, request = store.new_id() }):after(function(started: any)
+							local missed = if type(started) == "table" then started.errors else nil
+							if missed and #missed > 0 then
+								own_notice:set { tone = "warning", text = ui.t("chat.compare.some_not_started", { n = #missed, why = tostring(missed[1]) }):get(), dismissable = true }
+							end
+						end, didnt)
+					end
+					if from then
+						start(from)
+					else
+						-- (A new chat is made first, with no message: StartCompare writes the prompt into it.)
+						local plan = where.plan()
+						local config = { model = model:peek(), effort = effort:peek(), access = access:peek() }
+						sessions
+							.create({ project = plan.project, device = if plan.project then nil else plan.device, branch = plan.branch, cwd = if plan.worktree then nil else plan.cwd })
+							:after(function(made: any)
+								if type(made) ~= "string" then
+									didnt(made)
+									return
+								end
+								landed = made
+								store.open(made)
+								route.open_session(made, true)
+								-- (No first message sets its config or names it, as a send would: the composer's picks and the prompt's first line do.)
+								local first = string.match(text, "[^\n]*%S[^\n]*") or text
+								local cut = utf8.offset(first, 81)
+								sessions.rename(made, if cut then string.sub(first, 1, cut - 1) .. "…" else first)
+								local asked, configured = pcall(ui.call, "chat.configure", { id = made, model = config.model, effort = config.effort, access = config.access })
+								if asked and configured then
+									configured:after(function()
+										start(made)
+									end, function()
+										start(made)
+									end)
+								else
+									start(made)
+								end
+							end, didnt)
+					end
+					return not failed
 				end,
 			},
 			prediction = function(): string?
@@ -2029,15 +2147,7 @@ local function Composer(): Node
 					return s ~= nil and (s.compacting == true or (s.compaction_wait or nil) ~= nil)
 				end,
 			},
-			footer_git = function(): boolean
-				local s = open()
-				for _, p in sessions.now:get().projects do
-					if p.id == (if s then s.project else nil) then
-						return p.git == true
-					end
-				end
-				return false
-			end,
+			footer_git = project_git,
 			project = project,
 			projects = where.projects,
 			-- (The shell's New project palette.)
@@ -2092,8 +2202,9 @@ local function Composer(): Node
 			drop_overlay = false,
 			on_send = send,
 			draft_moves = {
+				-- (Not in Compare: a move sends as one agent.)
 				shown = function(): boolean
-					return session_id:get() ~= nil and editing:get() == nil
+					return session_id:get() ~= nil and editing:get() == nil and not compare:get()
 				end,
 				move = function()
 					move_draft(false)

@@ -214,7 +214,7 @@ M.Overlay = ui.component(function(): Node
 		placement = { x = "center", y = "start", inset = 150 },
 		w = CARD_W,
 		p = 0,
-		rounded = ui.raw(18, "gpui"),
+		rounded = "$zeron.corner.18",
 		build = function(): Node
 			return Body {}
 		end,

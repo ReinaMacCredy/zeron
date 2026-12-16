@@ -7,6 +7,7 @@ local Mark = require("@self/mark")
 local control = require("@self/control")
 local status = require("@self/status")
 local locale = require("@self/locale")
+local look = require("@self/look")
 
 export type Child = { id: string, title: string, status: string?, agent: string?, updated: number? }
 export type Sub = { ref: string, title: string, status: string?, agent: string?, at: number? }
@@ -25,9 +26,9 @@ local FIRST, PAGE = 8, 10
 local CARD_RADIUS = "$radius.xl"
 local INSET = "$space.1"
 
-local function row_radius(): any
+local row_radius = look.corner(function(): any
 	return ui.raw(control.nest(CARD_RADIUS, 1, INSET), "a row's corner, nested in the card's")
-end
+end)
 
 local function mark(kind: () -> string?): Node
 	return ui.switch(function(): string
@@ -57,7 +58,7 @@ local function lane(props: {
 		px = "$space.2",
 		gap = "$space.2",
 		items = "center",
-		rounded = row_radius(),
+		rounded = row_radius,
 		bg = function(): string
 			return if hovered:get() then "$hover" else "#00000000"
 		end,
@@ -103,7 +104,7 @@ local function action(icon: Icon.Name, words: Message, on_click: () -> ()): Node
 		px = "$space.2",
 		gap = "$space.2",
 		items = "center",
-		rounded = row_radius(),
+		rounded = row_radius,
 		color = "$text.secondary",
 		bg = function(): string
 			return if hovered:get() then "$hover" else "#00000000"
@@ -243,7 +244,7 @@ return ui.component(function(props: Props): Node
 				h = 28,
 				px = "$space.2",
 				items = "center",
-				rounded = row_radius(),
+				rounded = row_radius,
 				bg = "#00000000",
 				hover = { bg = "$hover" },
 				on_click = function()
@@ -317,7 +318,7 @@ return ui.component(function(props: Props): Node
 				px = "$space.2",
 				gap = "$space.2",
 				items = "center",
-				rounded = row_radius(),
+				rounded = row_radius,
 				bg = "#00000000",
 				hover = { bg = "$hover" },
 				on_click = function()

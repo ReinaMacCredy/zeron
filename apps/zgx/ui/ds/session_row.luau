@@ -258,14 +258,14 @@ function M.Monogram(props: { name: () -> string, seed: string, size: number, lit
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = ui.raw(3, "Zeron's monogram's corner"),
+		rounded = "$zeron.corner.3",
 		ui.div {
 			absolute = true,
 			left = 0,
 			right = 0,
 			top = 0,
 			bottom = 0,
-			rounded = ui.raw(3, "Zeron's monogram's corner"),
+			rounded = "$zeron.corner.3",
 			bg = ui.raw(tone, "Zeron's monogram palette, apart from the theme"),
 			opacity = function(): number
 				return if lit() then 0.24 else 0.08
@@ -609,15 +609,27 @@ function M.pager_says(whole: () -> boolean, more: () -> number): () -> string
 	end
 end
 
-function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?): Node
+-- (`aside`: what follows the name, quieter: a device's "· offline".)
+function M.header_words(name: () -> string, count: () -> string, folded: () -> boolean, trail: Node?, trail_shown: (() -> boolean)?, aside: (() -> string)?): Node
+	local named = FadeText {
+		name,
+		grow = if aside then nil else 1,
+		text_size = "$font.size.md",
+		weight = "$font.weight.medium",
+		color = "$text.primary",
+	}
 	return M.line(
-		FadeText {
-			name,
-			grow = 1,
-			text_size = "$font.size.md",
-			weight = "$font.weight.medium",
-			color = "$text.primary",
-		},
+		if aside
+			then ui.row {
+				grow = 1,
+				min_w = 0,
+				gap = "$space.1",
+				items = "center",
+				named,
+				-- (Short of room, the aside gives way before the name.)
+				FadeText { aside, shrink = 8, text_size = "$font.size.sm", color = "$text.tertiary" },
+			}
+			else named,
 		ui.row {
 			shrink = 0,
 			items = "center",

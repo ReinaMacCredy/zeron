@@ -3,6 +3,7 @@ local FileIcon = require("@self/file_icons")
 local Menu = require("@self/menu")
 local Kbd = require("@self/kbd")
 local AgentMark = require("@self/agent_mark")
+local DeviceMark = require("@self/device_mark")
 local locale = require("@self/locale")
 
 local M = {}
@@ -399,23 +400,8 @@ function M.Panel(props: Props): Node
 				color = "$text.tertiary",
 			})
 		end
-		if type(item.device) == "string" and item.device ~= "" then
-			table.insert(meta, ui.row {
-				shrink = 1,
-				min_w = 0,
-				gap = "$zeron.space.hair",
-				items = "center",
-				ui.div { shrink = 0, color = "$text.tertiary", opacity = 0.7, Icon { name = "monitor", size = 12 } },
-				ui.text {
-					item.device,
-					literal = true,
-					shrink = 1,
-					min_w = 0,
-					truncate = true,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-				},
-			})
+		if type(item.device) == "table" then
+			table.insert(meta, DeviceMark.Tag { look = item.device, color = "$text.tertiary" })
 		end
 		if item.side then
 			table.insert(meta, ui.row {

@@ -619,18 +619,26 @@ fn syntax_color(kind: zeron_syntax::HighlightKind) -> ColorRole {
         K::Punctuation => ColorRole::SyntaxPunctuation,
         K::Tag | K::Label => ColorRole::SyntaxTag,
         K::Attribute => ColorRole::SyntaxAttribute,
+        K::MarkupHeading => ColorRole::SyntaxKeyword,
+        K::MarkupRaw => ColorRole::SyntaxString,
+        K::MarkupLink | K::MarkupReference => ColorRole::SyntaxFunction,
         _ => ColorRole::CodeText,
     }
 }
 
-fn highlight_cover(source: &str, language: Option<&str>) -> Vec<(std::ops::Range<usize>, ColorRole)> {
+pub(crate) fn highlight_cover(
+    source: &str,
+    path: Option<&str>,
+    language: Option<&str>,
+    cap: usize,
+) -> Vec<(std::ops::Range<usize>, ColorRole)> {
     let mut cover = Vec::new();
     let mut cursor = 0usize;
-    let doc = (source.len() <= 64 * 1024)
+    let doc = (source.len() <= cap)
         .then(|| {
             zeron_syntax::highlight(zeron_syntax::HighlightRequest {
                 source,
-                path: None,
+                path,
                 fence_tag: language,
             })
             .ok()
@@ -666,7 +674,7 @@ fn prepare_code(ctx: &mut Ctx, language: Option<&str>, code: &str) -> PCode {
     let (size, lh) = TYPE.code;
     let style = ctx.typo.style(Family::Mono, Weight::Regular, false, size);
     let lh = ctx.typo.px(lh);
-    let cover = highlight_cover(source, language);
+    let cover = highlight_cover(source, None, language, 64 * 1024);
     let spans: Vec<Span> = cover
         .iter()
         .map(|(r, _)| Span {

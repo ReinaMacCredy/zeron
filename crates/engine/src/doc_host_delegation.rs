@@ -7,6 +7,7 @@ use zeron_proto::{
 
 use super::steps::marked_step_threads;
 use super::*;
+use crate::thread_watches::{Ended, Look};
 use crate::registry::DelegationSettings;
 
 const SUMMARY_CHARS: usize = 600;
@@ -53,6 +54,8 @@ pub struct DelegateTaskParams {
     pub cwd: Option<String>,
     #[serde(default)]
     pub worktree: bool,
+    #[serde(skip)]
+    pub compare: Option<zeron_proto::compare::CompareRef>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -220,6 +223,9 @@ fn background_note(
 }
 
 const QUIET_AFTER_MS: i64 = 5 * 60 * 1000;
+
+const LAST_REPLY_CHARS: usize = 300;
+const FINISH_WAKE_TAIL: &str = "Read a thread with read_thread before acting on it. A watched thread that asks something still wakes you at once; when nothing here needs you, end your turn: the next one to end wakes you.";
 
 fn quiet_after() -> chrono::Duration {
     chrono::Duration::milliseconds(
@@ -1088,6 +1094,7 @@ impl DocHost {
             findings_announced: Default::default(),
             progress: None,
             pane_facts: None,
+            compare: params.compare.clone(),
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -1095,7 +1102,9 @@ impl DocHost {
             (Some(space_id), None) => (Some(space_id), None),
             (None, None) => (owner.space_id.as_deref(), owner.cwd.clone()),
         };
-        let review = key.is_some_and(|key| key.starts_with(crate::review::REQUEST_PREFIX));
+        // Started from the UI: no task holds the owner, whose agent did not ask for it.
+        let review = key.is_some_and(|key| key.starts_with(crate::review::REQUEST_PREFIX))
+            || params.compare.is_some();
         if review {
             workspace.create_delegated_chat(
                 &chat_id,
@@ -1437,28 +1446,8 @@ impl DocHost {
         let workspace = self.workspace_or_fail()?;
         workspace.rename_chat(chat_id, title)?;
         if params.worktree {
-            let needs = || {
-                failure(
-                    "invalid_request",
-                    "worktree: true needs a folder in a git repository with a commit",
-                )
-            };
-            let repos = self.inner.repos.get().ok_or_else(needs)?;
-            let folder = workspace
-                .chat(chat_id)?
-                .and_then(|chat| chat.cwd)
-                .ok_or_else(needs)?;
-            let base = repos
-                .head_sha(Path::new(&folder))
-                .await
-                .ok()
-                .flatten()
-                .ok_or_else(needs)?;
-            let repo = crate::workspace_host::linked_worktree_root(Path::new(&folder))
-                .unwrap_or(folder);
-            let worktree = repos.create_worktree(Path::new(&repo), &base).await?;
-            workspace.set_chat_cwd(chat_id, &worktree.path)?;
-            workspace.set_chat_branch(chat_id, &worktree.branch)?;
+            let base = params.compare.as_ref().and_then(|compare| compare.base.clone());
+            self.give_worktree(chat_id, base).await?;
         }
         let prompt = match role {
             None | Some(crate::routing::Role::General) => task.to_string(),
@@ -1488,6 +1477,42 @@ impl DocHost {
                 "its first turn failed to dispatch".into(),
             ));
         }
+        Ok(())
+    }
+
+    /// Moves a chat from its folder into a new worktree of that folder's
+    /// repository, at `base` or else the folder's HEAD.
+    pub(super) async fn give_worktree(
+        &self,
+        chat_id: &str,
+        base: Option<String>,
+    ) -> Result<(), EngineError> {
+        let workspace = self.workspace_or_fail()?;
+        let needs = || {
+            failure(
+                "invalid_request",
+                "worktree: true needs a folder in a git repository with a commit",
+            )
+        };
+        let repos = self.inner.repos.get().ok_or_else(needs)?;
+        let folder = workspace
+            .chat(chat_id)?
+            .and_then(|chat| chat.cwd)
+            .ok_or_else(needs)?;
+        let base = match base {
+            Some(base) => base,
+            None => repos
+                .head_sha(Path::new(&folder))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(needs)?,
+        };
+        let repo =
+            crate::workspace_host::linked_worktree_root(Path::new(&folder)).unwrap_or(folder);
+        let worktree = repos.create_worktree(Path::new(&repo), &base).await?;
+        workspace.set_chat_cwd(chat_id, &worktree.path)?;
+        workspace.set_chat_branch(chat_id, &worktree.branch)?;
         Ok(())
     }
 
@@ -1602,7 +1627,7 @@ impl DocHost {
         }
     }
 
-    fn result_of(&self, child: &Chat, delegation: &Delegation) -> String {
+    pub(super) fn result_of(&self, child: &Chat, delegation: &Delegation) -> String {
         result_from(self.child_entries(&child.id).as_deref(), delegation)
     }
 
@@ -2303,6 +2328,174 @@ impl DocHost {
         retry
     }
 
+    /// Watchers here hear when a thread they watch, on any device, ends its
+    /// turn with nothing of its own left running. Returns when to look again.
+    pub(crate) fn offer_finish_wakes(
+        &self,
+        sessions: &[Session],
+        chats: &[Chat],
+    ) -> Option<chrono::DateTime<Utc>> {
+        let watches = self.thread_watches()?;
+        let here = self.device_id().to_owned();
+        let now = Utc::now();
+        let hold = background_hold();
+        let mut due = None;
+        let mut looks = Vec::new();
+        for chat in chats
+            .iter()
+            .filter(|chat| !chat.archived && !watches.watchers_of(&chat.id).is_empty())
+        {
+            let Some(session) = sessions
+                .iter()
+                .find(|s| s.chat_id == chat.id && s.device_id == chat.device_id)
+            else {
+                // A thread that never ran starts from nothing, so its first turn counts.
+                if !watches.marked(&chat.id) {
+                    looks.push(Look {
+                        thread: &chat.id,
+                        busy: false,
+                        turn: None,
+                        ended: Ended::Finished,
+                    });
+                }
+                continue;
+            };
+            let status = zeron_proto::view::thread_status(Some(session), now);
+            let live = matches!(status, "working" | "awaiting_input");
+            // A stale row from another device says nothing until that device is back.
+            if !live && chat.device_id != here && turn_live(session) {
+                continue;
+            }
+            let held = background_hold_until(session, now, hold);
+            if let Some(until) = held {
+                due = earliest(due, until);
+            }
+            let busy = live
+                || zeron_proto::view::running_subagents(Some(session), now) > 0
+                || held.is_some()
+                || children_pending(chats, &chat.id);
+            let ended = match (status, session.last_turn_outcome.map(|o| o.status)) {
+                ("errored", _) | (_, Some(zeron_proto::DoneStatus::Errored)) => Ended::Failed,
+                (_, Some(zeron_proto::DoneStatus::Interrupted)) => Ended::Stopped,
+                _ => Ended::Finished,
+            };
+            looks.push(Look {
+                thread: &chat.id,
+                busy,
+                turn: session.last_completed_turn.as_deref(),
+                ended,
+            });
+        }
+        let eligible = |watcher: &str, thread: &str| {
+            chats
+                .iter()
+                .any(|c| c.id == watcher && !c.archived && c.device_id == here)
+                && chats
+                    .iter()
+                    .find(|c| c.id == thread)
+                    .is_none_or(|c| c.delegated_by() != Some(watcher))
+                && self.managed_by(thread).as_deref() != Some(watcher)
+        };
+        let observed = watches.observe(&looks, eligible, now);
+        for (watcher, threads) in observed.wakes {
+            let watched = watches.watched_by(&watcher);
+            let text = self.finish_wake_text(&threads, &watched, chats, sessions, now);
+            let host = self.clone();
+            self.spawn_worker(async move {
+                if let Err(err) = host.queue_wake_note(&watcher, None, None, text).await {
+                    tracing::warn!(chat = %watcher, error = %err, "finish wake failed");
+                }
+            });
+        }
+        match observed.again {
+            Some(at) => earliest(due, at),
+            None => due,
+        }
+    }
+
+    fn finish_wake_text(
+        &self,
+        threads: &[(String, Ended)],
+        watched: &[String],
+        chats: &[Chat],
+        sessions: &[Session],
+        now: chrono::DateTime<Utc>,
+    ) -> String {
+        let session_of = |id: &str| sessions.iter().find(|s| s.chat_id == id);
+        let mut text = format!(
+            "Watched threads ended: {} of the {} you watch.\n",
+            threads.len(),
+            watched.len()
+        );
+        for (id, ended) in threads {
+            let title = chats
+                .iter()
+                .find(|chat| chat.id == *id)
+                .and_then(|chat| chat.title.as_deref())
+                .unwrap_or("Untitled");
+            let what = match ended {
+                Ended::Finished => "finished",
+                Ended::Stopped => "stopped before its turn finished",
+                Ended::Failed => "failed",
+            };
+            let session = session_of(id);
+            let mut line = format!(
+                "- {id} (\"{}\"): {what}; {} now",
+                one_line(title, TITLE_CHARS),
+                zeron_proto::view::thread_status(session, now)
+            );
+            let tasks = zeron_proto::view::background_tasks(session, now);
+            if !tasks.is_empty() {
+                line.push_str(&format!(
+                    "; background command still running: {}",
+                    background_labels(tasks).join("; ")
+                ));
+            }
+            if let Some(reply) = self.last_reply(id) {
+                line.push_str(&format!(
+                    ". Last reply: \"{}\"",
+                    one_line(&reply, LAST_REPLY_CHARS)
+                ));
+            }
+            text.push_str(&line);
+            text.push('\n');
+        }
+        let working = watched
+            .iter()
+            .filter(|id| {
+                matches!(
+                    zeron_proto::view::thread_status(session_of(id), now),
+                    "working" | "awaiting_input"
+                )
+            })
+            .count();
+        if working > 0 {
+            text.push_str(&format!("{working} still working.\n"));
+        }
+        text.push_str(FINISH_WAKE_TAIL);
+        text
+    }
+
+    fn last_reply(&self, chat_id: &str) -> Option<String> {
+        let entries = self.open(chat_id).ok()?.doc().read_entries_shared().ok()?;
+        entries
+            .iter()
+            .rev()
+            .filter(|entry| entry.role == MessageRole::Assistant)
+            .find_map(|entry| {
+                let text: Vec<&str> = entry
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        MessagePart::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let text = text.join(" ");
+                (!text.trim().is_empty()).then_some(text)
+            })
+    }
+
     pub(crate) fn offer_input_wakes(
         &self,
         chat_id: &str,
@@ -2388,6 +2581,9 @@ impl DocHost {
             return;
         }
         self.note_person_typed(chat_id);
+        if let Some(watches) = self.thread_watches() {
+            watches.person_typed(chat_id, Utc::now());
+        }
         let owner = child
             .delegation
             .as_ref()
@@ -2954,6 +3150,9 @@ impl DocHost {
         if settled && let Some(grants) = self.pane_grants() {
             grants.begin_task(&child.id);
         }
+        if settled {
+            self.count_compare_files(&child.id).await;
+        }
         if let Some(schedule) = sessions.resume_schedule() {
             schedule.clear(&child.id);
         }
@@ -3079,6 +3278,7 @@ mod tests {
             findings_handed: Default::default(),
             findings_announced: Default::default(),
             pane_facts: None,
+            compare: None,
             progress: None,
             route: None,
         }

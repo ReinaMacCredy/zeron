@@ -97,7 +97,7 @@ local function build(clock: K.Clock): Node
 				p = K.sp(PAD),
 				gap = K.sp(2),
 				border_sides = { 0, 1, 0, 0 },
-				border_color = "$border",
+				border_color = "$zeron.divider.line",
 				ui.row {
 					shrink = 0,
 					h = 16,

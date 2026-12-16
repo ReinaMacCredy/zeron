@@ -684,6 +684,11 @@ local function sidebar_limit(): number
 								local c = chat()
 								return if c then c.updated else nil
 							end,
+							look = function(): any
+								local screen: any = boundary.load("@app/screens/shell/sidebar")
+								local name = (device())
+								return if screen and name then screen.device_look(name) else nil
+							end,
 							device = function(): string?
 								return (device())
 							end,

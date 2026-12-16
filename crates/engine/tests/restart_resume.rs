@@ -987,6 +987,85 @@ async fn fresh_crash_auto_resumes_and_notes_the_interruption() {
 }
 
 #[tokio::test]
+async fn a_compare_prompt_left_last_is_never_run_by_its_own_chat_at_boot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("device-id"), "dev-crash").unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let prompt_id = zeron_proto::compare::prompt_entry_id("c1");
+    {
+        let store = DocsStore::open(dir.join("orgs/dev-org/dev-user")).unwrap();
+        let doc = SessionDoc::init(CHAT).unwrap();
+        doc.push_message(&SessionMessageEntry {
+            id: prompt_id.clone(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                id: "t0".into(),
+                text: "compare this".into(),
+            }],
+            created_at: now - 60_000,
+            device_id: "dev-crash".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        })
+        .unwrap();
+        store
+            .save_snapshot(CHAT, &doc.export_snapshot().unwrap())
+            .unwrap();
+        // A journal left open (a config change tombstoned its session, say).
+        let journal = RunJournal::open(dir.join("orgs/dev-org/dev-user/journals")).unwrap();
+        journal
+            .append(
+                CHAT,
+                &AgentEvent::SessionStarted {
+                    harness: HarnessId::Mock,
+                    model: "mock-1".into(),
+                    tools: vec![],
+                    cwd: "/tmp".into(),
+                    session_id: "hs-crash".into(),
+                    assistant_message_id: "msg-assistant-1".into(),
+                },
+            )
+            .unwrap();
+    }
+
+    let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
+    let core = assemble_with_tools(
+        &dir,
+        RecordingHarness {
+            requests: requests.clone(),
+            session_id: "hs-after-crash".into(),
+            fail_starts: Default::default(),
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "a Compare's prompt is its children's to answer: {:#?}",
+        requests.lock().unwrap()
+    );
+    let entries = entries_now(&core);
+    assert_eq!(entries.len(), 1, "no reply was started: {entries:#?}");
+    assert!(
+        !entries[0]
+            .parts
+            .iter()
+            .any(|p| matches!(p, MessagePart::Error { .. })),
+        "no interruption is noted on a Compare's prompt"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_crash_ends_every_relay_it_had_not_delivered_as_not_sent() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("data");

@@ -3,6 +3,7 @@
 local Icon = require("@self/icon")
 local Kbd = require("@self/kbd")
 local control = require("@self/control")
+local look = require("@self/look")
 local status = require("@self/status")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
@@ -24,7 +25,9 @@ M.LANE_FIRST = 5
 local SLIDE = { duration = 260, ease = "out(3)" }
 
 function M.inner(inset: number, outer: any?): any
-	return ui.raw(control.nest(outer or M.ROW_RADIUS, inset), "nested in the panel home's row")
+	return look.corner(function(): any
+		return ui.raw(control.nest(outer or M.ROW_RADIUS, inset), "concentric with the row")
+	end)
 end
 
 export type RowProps = {
@@ -71,7 +74,9 @@ function M.Row(props: RowProps): Node
 		items = "center",
 		rounded = M.ROW_RADIUS,
 		color = if muted then "$text.secondary" else "$text.primary",
-		theme = { radius = { sm = control.nest(M.ROW_RADIUS, (h - 20) / 2) } },
+		theme = function(): any
+			return { radius = { sm = if look.square:get() then 0 else control.nest(M.ROW_RADIUS, (h - 20) / 2) } }
+		end,
 		glyph(props.icon, props.lead, muted),
 		ui.text { props.label, literal = true, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.md" },
 		props.trail,

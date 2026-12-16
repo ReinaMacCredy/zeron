@@ -30,7 +30,7 @@ local function build(clock: K.Clock): Node
 			grow = 1,
 			h = 1,
 			relative = true,
-			bg = "$border",
+			bg = "$zeron.divider.line",
 			ui.div {
 				absolute = true,
 				top = 0,

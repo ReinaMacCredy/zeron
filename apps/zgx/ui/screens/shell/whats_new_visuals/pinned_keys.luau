@@ -86,7 +86,7 @@ local function build(clock: K.Clock): Node
 		ui.div { absolute = true, left = 4, right = 4, top = BAR, bottom = 4, rounded = K.raw(8), bg = "$background" },
 		ui.column { absolute = true, left = 16, top = BAR + 14, gap = K.sp(6), K.bar(150), K.bar(110), K.bar(130) },
 		ui.row { absolute = true, left = NEW_X, top = 0, h = BAR, items = "center", K.glyph("plus", 10, "$text.tertiary") },
-		ui.div { absolute = true, left = RULE_X, top = (BAR - 10) / 2, w = 1, h = 10, bg = "$border.strong" },
+		ui.div { absolute = true, left = RULE_X, top = (BAR - 10) / 2, w = 1, h = 10, bg = "$zeron.divider.strong" },
 		key("Shop", "$accent", KEY_X, true),
 		key("Login", "$warning", KEY_X + KEY_W, false, true),
 		tab("Login form", "$warning", 0, dropped),

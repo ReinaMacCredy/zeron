@@ -24,12 +24,18 @@ local function store(): State<{ [string]: Raw }>
 end
 local REACH = 5000
 
+-- (A Windows device's paths, by the `/` the file view names them with.)
+local function slashed(path: string?): string?
+	return if path then (string.gsub(path, "\\", "/")) else nil
+end
+
 function M.set(path: string, raw: Raw?)
-	store():set_key(path, raw)
+	store():set_key(slashed(path) :: string, raw)
 end
 
 -- An edit's path may be a file's path in its folder or its whole path.
 local function key_of(all: { [string]: Raw }, path: string?, absolute: string?): string?
+	path, absolute = slashed(path), slashed(absolute)
 	if absolute and all[absolute] then
 		return absolute
 	end
