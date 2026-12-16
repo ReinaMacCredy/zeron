@@ -2318,7 +2318,7 @@ impl DocHost {
                 let (host, noted, from) = (self.clone(), noted.clone(), asker.id.clone());
                 self.spawn_worker(async move {
                     if let Err(err) = host
-                        .queue_wake_note(&watcher, Some(&from), Some(&key.1), text)
+                        .queue_wake_note(&watcher, Some(&from), Some(&key.1), &[], text)
                         .await
                     {
                         lock(&noted).remove(&key);
@@ -2405,16 +2405,15 @@ impl DocHost {
                     .is_none_or(|c| c.delegated_by() != Some(watcher))
                 && self.managed_by(thread).as_deref() != Some(watcher)
         };
-        let observed = watches.observe(&looks, eligible, now);
+        let caused_by = |thread: &str, since: Option<&str>| self.wake_causes(thread, since);
+        let mut observed = watches.observe(&looks, eligible, caused_by, now);
         for (watcher, threads) in observed.wakes {
             let watched = watches.watched_by(&watcher);
             let text = self.finish_wake_text(&threads, &watched, chats, sessions, now);
+            let causes = observed.causes.remove(&watcher).unwrap_or_default();
             let host = self.clone();
             self.spawn_worker(async move {
-                if let Err(err) = host.queue_wake_note(&watcher, None, None, text).await {
-                    if let Some(watches) = host.thread_watches() {
-                        watches.wake_failed(&watcher);
-                    }
+                if let Err(err) = host.queue_wake_note(&watcher, None, None, &causes, text).await {
                     tracing::warn!(chat = %watcher, error = %err, "finish wake failed");
                 }
             });
@@ -2486,6 +2485,34 @@ impl DocHost {
         }
         text.push_str(FINISH_WAKE_TAIL);
         text
+    }
+
+    /// The threads whose ends led, through finish wakes, to the turn
+    /// `chat_id` ran after `since`: what the wake row that started that turn
+    /// records, read from the chat's synced transcript on any device.
+    fn wake_causes(&self, chat_id: &str, since: Option<&str>) -> std::collections::BTreeSet<String> {
+        let Ok(handle) = self.open(chat_id) else {
+            return Default::default();
+        };
+        let Ok(entries) = handle.doc().read_entries_shared() else {
+            return Default::default();
+        };
+        let Some(starter) = entries
+            .iter()
+            .rev()
+            .take_while(|entry| Some(entry.id.as_str()) != since)
+            .filter(|entry| entry.role == MessageRole::User)
+            .last()
+        else {
+            return Default::default();
+        };
+        handle
+            .doc()
+            .sent_by()
+            .get(&starter.id)
+            .and_then(|by| by["watch"].as_array().cloned())
+            .map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
     }
 
     fn last_reply(&self, chat_id: &str) -> Option<String> {
@@ -2565,7 +2592,7 @@ impl DocHost {
                     input_wake_text(&asker, task, &request_id, &questions)
                 };
                 if let Err(err) = host
-                    .queue_wake_note(&target, Some(&asker.id), Some(&request_id), text)
+                    .queue_wake_note(&target, Some(&asker.id), Some(&request_id), &[], text)
                     .await {
                     tracing::warn!(chat = %target, from = %asker.id, error = %err, "input wake failed");
                 }
@@ -2619,7 +2646,7 @@ impl DocHost {
                 }
                 let task = owner.as_deref() == Some(target.as_str());
                 let text = person_message_text(&child, task, &message);
-                if let Err(err) = host.queue_wake_note(&target, Some(&child.id), None, text).await {
+                if let Err(err) = host.queue_wake_note(&target, Some(&child.id), None, &[], text).await {
                     tracing::warn!(chat = %target, from = %child.id, error = %err, "person-message note failed");
                 }
             }
@@ -2735,11 +2762,13 @@ impl DocHost {
         })
     }
 
+    /// `causes`: a finish wake's, kept with its row in the synced transcript.
     pub(super) async fn queue_wake_note(
         &self,
         target: &str,
         from: Option<&str>,
         request_id: Option<&str>,
+        causes: &[String],
         text: String,
     ) -> Result<(), EngineError> {
         let handle = self.open(target)?;
@@ -2755,6 +2784,12 @@ impl DocHost {
             };
             let slot = handle.steer_slot(&row.id)?;
             handle.doc.insert_queued(slot, &row)?;
+            if !causes.is_empty() {
+                let by = serde_json::json!({ "watch": causes, "at": now_ms() });
+                if let Err(err) = handle.doc.mark_sent_by(&row.id, by) {
+                    tracing::warn!(chat = %target, error = %err, "finish wake's causes not kept");
+                }
+            }
             handle.publish_queue();
             self.save_snapshot(&handle);
             row.id
@@ -3033,7 +3068,7 @@ impl DocHost {
         let text = quiet_text(child, step, minutes);
         let (host, from) = (self.clone(), child.id.clone());
         self.spawn_worker(async move {
-            if let Err(err) = host.queue_wake_note(&owner, Some(&from), None, text).await {
+            if let Err(err) = host.queue_wake_note(&owner, Some(&from), None, &[], text).await {
                 tracing::warn!(chat = %owner, from = %from, error = %err, "quiet notice failed");
             }
         });

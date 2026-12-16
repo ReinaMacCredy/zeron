@@ -91,7 +91,7 @@ impl DocHost {
             && !observed.changes.is_empty()
         {
             let text = folded_text(&observed.changes, &chats, sessions);
-            if let Err(err) = self.queue_wake_note(holder, None, None, text).await {
+            if let Err(err) = self.queue_wake_note(holder, None, None, &[], text).await {
                 tracing::warn!(chat = %holder, error = %err, "takeover wake failed");
             }
         }

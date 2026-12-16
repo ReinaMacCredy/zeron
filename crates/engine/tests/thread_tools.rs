@@ -4814,6 +4814,51 @@ async fn a_watched_peer_that_asks_wakes_its_watcher_and_an_unwatched_one_does_no
 }
 
 #[tokio::test]
+async fn a_wake_turn_never_wakes_the_thread_whose_end_started_it_but_passes_on() {
+    let rig = asking_rig(false);
+    for peer in ["left", "right", "outer"] {
+        rig.core
+            .workspace
+            .create_chat(peer, Some("space-tt"), None, None, None)
+            .expect("peer chat");
+    }
+    let host = &rig.core.doc_host;
+    host.set_thread_watches_for("left", &["right".into()], &[]).expect("watch");
+    host.set_thread_watches_for("right", &["left".into()], &[]).expect("watch");
+    host.set_thread_watches_for("outer", &["left".into()], &[]).expect("watch");
+    let woken = |chat: &str| {
+        entries(&rig.core, chat)
+            .iter()
+            .filter(|entry| entry.role == zeron_doc::MessageRole::User)
+            .filter(|entry| {
+                entry.parts.iter().any(|part| {
+                    matches!(part, zeron_doc::MessagePart::Text { text, .. } if text.starts_with("Watched threads ended"))
+                })
+            })
+            .count()
+    };
+
+    host.queue_thread_message("right", Some("lead"), "carry on")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    while woken("outer") == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "left's wake turn never reached outer (left woken {})",
+            woken("left")
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // A wake back into right would fold for 30 s after left's turn ended.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    assert_eq!(woken("left"), 1);
+    assert_eq!(woken("outer"), 1);
+    assert_eq!(woken("right"), 0, "left's wake turn woke right back");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_takeover_wakes_its_holder_for_its_threads_and_leaves_the_persons_alone() {
     let rig = asking_rig(false);
     for peer in ["managed", "kept"] {
