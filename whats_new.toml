@@ -17,7 +17,7 @@ visual = "compare"
 id = "advisor"
 title = "Let Codex and other agents consult a stronger model"
 description = "Turn on Advisor for other agents in Settings > Tools. A Codex, Cursor or other chat that is not Claude Code can then consult the advisor mid-task: it reads the chat's whole transcript and answers in one reply. While it thinks the chat shows Consulting advisor, and the call then sits with the chat's other tools, opening to its question and answer."
-details = "Off by default. Advisor model is Automatic unless you pick one: Claude's strongest model when Claude Code is on this computer, else the chat's own agent's. When it is on, Zeron sends the chat's transcript, with the files the agent read, its edit diffs and command and tool output, secrets taken out, to the advisor model's provider, which may not be the chat's. What was typed on your computer or in a terminal, and prompts handed to other chats, stay out. Claude Code chats keep Claude's own advisor."
+details = "Off by default. The advisor's agent can only be Claude Code or Codex, the agents that answer without running tools. Advisor model is Automatic unless you pick one of their models: Claude's strongest model when Claude Code is on this computer, else Codex's strongest when the chat runs on Codex. When it is on, Zeron sends the chat's transcript, with the files the agent read, its edit diffs and command and tool output, secrets taken out, to the advisor model's provider, which may not be the chat's. What was typed on your computer or in a terminal, and prompts handed to other chats, stay out. Claude Code chats keep Claude's own advisor."
 visual = "advisor"
 
 [[entry.features]]

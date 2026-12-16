@@ -3961,7 +3961,7 @@
         "switch_description": "Off by default. When on, the chat's transcript is sent to the advisor's model, which may be another provider's.",
         "model": "Advisor model",
         "automatic": "Automatic",
-        "automatic_description": "Claude's strongest model when Claude Code is on this computer, else the chat's own agent's.",
+        "automatic_description": "Claude's strongest model when Claude Code is on this computer, else Codex's strongest when the chat runs on Codex. Only Claude Code and Codex answer as the advisor.",
         "model_description": "Every chat that consults the advisor asks this model."
       }
     },

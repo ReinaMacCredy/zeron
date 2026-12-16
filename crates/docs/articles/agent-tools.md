@@ -83,6 +83,6 @@ Claude Code has an advisor of its own: a stronger model it can consult mid-task.
 
 When an agent calls it, Zeron hands the advisor the chat's whole transcript and the agent's question, and the advisor answers in one reply without tools of its own. The working row reads **Consulting advisor…** meanwhile, and the call then sits with the chat's other tool calls, opening to its question and answer.
 
-**Advisor model** picks the model every chat asks. **Automatic**, the default, is Claude's strongest model when Claude Code is on this computer, and otherwise the chat's own agent's.
+**Advisor model** picks the model every chat asks. The advisor's agent can only be Claude Code or Codex, the agents that answer without running tools, so the list holds only their models. **Automatic**, the default, is Claude's strongest model when Claude Code is on this computer, and otherwise Codex's strongest when the chat runs on Codex.
 
 > While the switch is on, what the advisor reads leaves for the advisor model's provider, which may not be the chat's own: your messages and the agent's replies, the contents of files the agent read, its edit diffs, and command and tool output, with secrets taken out the way a command's kept output is. What was typed on your computer or in a terminal, and prompts handed to other chats, are left out. A long transcript keeps its first part and as much of the newest as fits.
