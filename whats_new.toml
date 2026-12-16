@@ -67,6 +67,9 @@ text = "An agent watching other chats with watch_threads is woken when they fini
 [[entry.improvements]]
 text = "A pinned tab's mark and word sit centered in its hover highlight."
 
+[[entry.improvements]]
+text = "A folded deck of chats on the rail shows its front card's icon at full size, as it does when the deck is open."
+
 [[entry]]
 version = "0.3.31"
 date = "Dec 13"
