@@ -70,6 +70,9 @@ text = "A pinned tab's mark and word sit centered in its hover highlight."
 [[entry.improvements]]
 text = "A folded deck of chats on the rail shows its front card's icon at full size, as it does when the deck is open."
 
+[[entry.improvements]]
+text = "A two-finger swipe back or forward moves one chat, even when the next chat takes a moment to draw."
+
 [[entry]]
 version = "0.3.31"
 date = "Dec 13"
