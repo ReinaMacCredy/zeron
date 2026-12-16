@@ -737,7 +737,7 @@ impl HarnessRegistry {
 
     pub fn set_advisor_settings(&self, mut settings: AdvisorSettings) -> Result<(), String> {
         if let Some(id) = settings.harness {
-            if !zeron_harness::supports_titles(id) || !self.enabled_set().contains(&id) {
+            if !zeron_harness::one_shot_by_default(id) || !self.enabled_set().contains(&id) {
                 return Err("Choose an enabled agent that can answer as the advisor".into());
             }
         } else if settings.model.is_some() {

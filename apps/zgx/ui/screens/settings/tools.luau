@@ -526,6 +526,8 @@ local function group_row(g: any): Node
 end
 
 local AUTO = "auto"
+-- zeron_harness::one_shot_by_default: the agents whose one-shot runs with no tools.
+local ADVISOR_HARNESSES = { ["claude-code"] = true, codex = true }
 local function advisor_value(): string
 	local a = advisor:get()
 	if a and a.harness and a.model then
@@ -546,7 +548,9 @@ local function advisor_model(): Node
 			names[h.id] = h.label
 		end
 		for _, m in catalog.models do
-			table.insert(out, { value = m.value, label = m.label, description = names[m.harness] })
+			if ADVISOR_HARNESSES[m.harness] then
+				table.insert(out, { value = m.value, label = m.label, description = names[m.harness] })
+			end
 		end
 		return out
 	end

@@ -285,8 +285,10 @@ pub(crate) async fn consult(
 ) -> Result<Advice, EngineError> {
     let settings = registry.advisor_settings();
     let enabled = registry.enabled_set();
-    let harness_id = settings
+    let chosen = settings
         .harness
+        .filter(|id| zeron_harness::one_shot_by_default(*id));
+    let harness_id = chosen
         .or_else(|| {
             [HarnessId::ClaudeCode, caller]
                 .into_iter()
@@ -312,7 +314,7 @@ pub(crate) async fn consult(
     .unwrap_or_default();
     let model = settings
         .model
-        .filter(|_| settings.harness.is_some())
+        .filter(|_| chosen.is_some())
         .or_else(|| strongest(&models));
     let reply = run_one_shot(
         registry,
