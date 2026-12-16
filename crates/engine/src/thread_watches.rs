@@ -60,9 +60,10 @@ pub struct Observed {
 #[derive(Default)]
 struct Finishes {
     typed: HashMap<String, DateTime<Utc>>,
-    /// Watched watchers a finish wake reached while idle: the turn that wake
-    /// starts is the engine's echo, and counting its end would let chats that
-    /// watch each other wake each other forever.
+    /// Watchers a finish wake reached while idle, about a thread that watches
+    /// them back (directly or through others): the turn that wake starts is
+    /// the engine's echo, and counting its end would let the cycle wake
+    /// itself forever. A plain chain still hears of it.
     woken: BTreeSet<String>,
     pending: BTreeMap<String, BTreeMap<String, Ended>>,
     flush_at: Option<DateTime<Utc>>,
@@ -173,7 +174,7 @@ impl ThreadWatches {
 
     /// Folds the watched threads that finished since the last look into one
     /// wake per watcher `eligible` names; a turn the person drove, or one a
-    /// finish wake started in an idle watcher, wakes no one.
+    /// finish wake started in an idle watcher of a watch cycle, wakes no one.
     pub fn observe(
         &self,
         looks: &[Look<'_>],
@@ -244,14 +245,35 @@ impl ThreadWatches {
             .into_iter()
             .map(|(watcher, threads)| (watcher, threads.into_iter().collect()))
             .collect();
-        for (watcher, _) in &wakes {
+        for (watcher, threads) in &wakes {
             let idle = !looks.iter().any(|look| look.thread == *watcher && look.busy);
-            if watched.contains(watcher) && idle {
+            if idle
+                && threads
+                    .iter()
+                    .any(|(thread, _)| watches_back(&state.watches, thread, watcher))
+            {
                 finishes.woken.insert(watcher.clone());
             }
         }
         Observed { wakes, again: None }
     }
+}
+
+/// Whether `from` watches `to`, directly or through threads it watches.
+fn watches_back(watches: &BTreeMap<String, BTreeSet<String>>, from: &str, to: &str) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut next = vec![from];
+    while let Some(id) = next.pop() {
+        for watched in watches.get(id).into_iter().flatten() {
+            if watched == to {
+                return true;
+            }
+            if seen.insert(watched.as_str()) {
+                next.push(watched);
+            }
+        }
+    }
+    false
 }
 
 fn empty_file() -> ThreadWatchesFile {
@@ -406,5 +428,34 @@ mod tests {
         let a_after = [look("a", false, Some("a3")), look("b", false, Some("b3"))];
         watches.observe(&a_after, all, at(220));
         assert_eq!(watches.observe(&a_after, all, at(250)).wakes, wake("b", "a"));
+    }
+
+    #[test]
+    fn a_watcher_woken_in_a_chain_still_wakes_its_own_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let watches = ThreadWatches::open(dir.path()).unwrap();
+        watches.change("c", &["a".into()], &[], |_| true).unwrap();
+        watches.change("a", &["b".into()], &[], |_| true).unwrap();
+        let t0 = Utc::now();
+        let at = |s: i64| t0 + chrono::Duration::seconds(s);
+        let look = |thread, busy, turn| Look {
+            thread,
+            busy,
+            turn,
+            ended: Ended::Finished,
+        };
+        let all = |_: &str, _: &str| true;
+        let wake = |watcher: &str, thread: &str| {
+            vec![(watcher.to_string(), vec![(thread.to_string(), Ended::Finished)])]
+        };
+
+        watches.observe(&[look("a", false, None), look("b", true, None)], all, at(0));
+        let b_done = [look("a", false, None), look("b", false, Some("b1"))];
+        watches.observe(&b_done, all, at(1));
+        assert_eq!(watches.observe(&b_done, all, at(31)).wakes, wake("a", "b"));
+        watches.observe(&[look("a", true, None), look("b", false, Some("b1"))], all, at(32));
+        let a_done = [look("a", false, Some("a1")), look("b", false, Some("b1"))];
+        watches.observe(&a_done, all, at(40));
+        assert_eq!(watches.observe(&a_done, all, at(70)).wakes, wake("c", "a"));
     }
 }
