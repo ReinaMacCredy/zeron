@@ -530,7 +530,7 @@ local AUTO = "auto"
 local ADVISOR_HARNESSES = { ["claude-code"] = true, codex = true }
 local function advisor_value(): string
 	local a = advisor:get()
-	if a and a.harness and a.model then
+	if a and a.harness and a.model and ADVISOR_HARNESSES[a.harness] then
 		return `{a.harness}/{a.model}`
 	end
 	return AUTO
@@ -602,7 +602,9 @@ local function advisor_section(): Node
 					return a ~= nil and a.enabled == true
 				end, function(on: boolean)
 					local a = advisor:peek()
-					set_advisor(on, a.harness, a.model)
+					-- (An agent saved before the one-shot limit reads as Automatic, as the engine runs it.)
+					local kept = a.harness ~= nil and ADVISOR_HARNESSES[a.harness] == true
+					set_advisor(on, if kept then a.harness else nil, if kept then a.model else nil)
 				end, function(): boolean
 					return advisor:get() == nil
 				end),
