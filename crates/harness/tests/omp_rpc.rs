@@ -30,6 +30,10 @@ fn request(cwd: &std::path::Path, prompt: &str) -> RunRequest {
         resume: None,
         attachments: vec![],
         worktree: None,
+        branch: None,
+        forked_at: None,
+        computer_control: false,
+        disabled_tools: Vec::new(),
         mcp: None,
         env: Default::default(),
         extra_mcp: Vec::new(),
@@ -52,6 +56,8 @@ fn controls() -> (RunControls, mpsc::Sender<SteerMessage>, CancellationToken) {
                 rx
             }),
             turn: Default::default(),
+            hook_command: None,
+            stop_tasks: None,
         },
         tx,
         token,
@@ -264,6 +270,7 @@ async fn a_command_sent_after_a_turn_is_confirmed_before_it_asks() {
         let _ = tx.send(vec![zeron_proto::UserInputAnswer {
             question_id: questions[0].id.clone(),
             labels: vec!["second".into()],
+            note: None,
         }]);
         rx
     });
@@ -579,6 +586,7 @@ async fn extension_dialogs_roundtrip_without_autoaccepting_and_preserve_editor_t
         let _ = tx.send(vec![zeron_proto::UserInputAnswer {
             question_id: questions[0].id.clone(),
             labels: vec!["second".into()],
+            note: None,
         }]);
         rx
     });
