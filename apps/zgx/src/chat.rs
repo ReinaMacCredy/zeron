@@ -6613,10 +6613,11 @@ async fn upload_as(
 ) -> Result<String, Outcome> {
     let owned = path.to_owned();
     let remote = target.is_some();
+    let sized = |e: Outcome| if remote && e == "too_large" { "too_large_remote" } else { e };
     let mut file = off_thread(move || open_upload_file(&owned, MAX_ATTACHMENT_BYTES))
         .await
         .ok_or("failed")?
-        .map_err(|e| if remote && e == "too_large" { "too_large_remote" } else { e })?;
+        .map_err(sized)?;
     let routed = |mut p: Json| {
         if let Some(t) = target {
             p["targetDeviceId"] = json!(t);
@@ -6639,7 +6640,7 @@ async fn upload_as(
         .ok_or("failed")?;
         file = returned_file;
         total_read = read_so_far;
-        let UploadChunkRead { data, eof } = chunk?;
+        let UploadChunkRead { data, eof } = chunk.map_err(sized)?;
         let data = match data {
             Some(data) => data,
             None if seq == 0 => String::new(),
