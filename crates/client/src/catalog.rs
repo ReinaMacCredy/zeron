@@ -211,6 +211,13 @@ pub fn fallback_models(harness: &str) -> Vec<ModelInfo> {
             &["minimal", "low", "medium", "high", "xhigh", "max"],
             vec![],
         )],
+        "omp" => vec![model(
+            "default",
+            "Oh My Pi default",
+            "Runs the model configured in Oh My Pi (`omp` settings)",
+            &["minimal", "low", "medium", "high", "xhigh", "max"],
+            vec![],
+        )],
         "opencode" => vec![
             model(
                 "opencode/big-pickle",
@@ -576,5 +583,16 @@ mod tests {
             "gpt-6.1-sol"
         );
         assert!(cache.models("dev/mac", "grok").is_none());
+    }
+
+    #[test]
+    fn codex_fallback_knows_astra_and_its_persistent_level() {
+        assert_eq!(model_label("codex", "gpt-6.3-astra"), "GPT-6.3-Astra");
+        let astra = fallback_models("codex")
+            .into_iter()
+            .find(|m| m.id == "gpt-6.3-astra")
+            .unwrap();
+        assert!(astra.reasoning_levels.iter().any(|l| l == "persistent"));
+        assert_eq!(reasoning_label("persistent"), "Persistent");
     }
 }

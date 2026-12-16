@@ -163,6 +163,8 @@ async fn agent_process_survives_sends_and_cancel() {
                 harness: id,
                 model: model.clone(),
                 reasoning: None,
+                unrecognized_reasoning: None,
+                unrecognized_sandbox: None,
                 model_options: Default::default(),
                 sandbox: SandboxLevel::DangerFullAccess,
                 instructions: String::new(),

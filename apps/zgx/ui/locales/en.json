@@ -2700,7 +2700,7 @@
     },
     "providers": {
       "title": "Providers",
-      "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
+      "terms": "harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "Agent settings",
       "agents": {
         "label": "Your agents",
@@ -5252,6 +5252,7 @@
       "side_chat": "Side chat",
       "placeholder": "Ask the side chat…",
       "didnt_send": "Your message didn't send",
+      "file_too_large": "That file is too large to upload (24 MB max).",
       "couldnt_fork": "Couldn't fork this chat",
       "forking": "Forking…",
       "retry": "Retry",
@@ -5401,6 +5402,7 @@
       "edit_conflict": "The queued message changed meanwhile: your edit wasn't saved",
       "edit_not_saved": "Your edit wasn't saved",
       "didnt_send": "Your message didn't send",
+      "file_too_large": "That file is too large to upload (24 MB max).",
       "didnt_remove": "Couldn't remove that message",
       "didnt_send_why": "Your message didn't send: {reason}",
       "starting_cloud": "Starting a Cloud machine…",

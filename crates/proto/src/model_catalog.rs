@@ -209,6 +209,16 @@ pub mod codex {
         ReasoningLevel::Ultra,
     ];
 
+    const PERSISTENT_LADDER: &[ReasoningLevel] = &[
+        ReasoningLevel::Low,
+        ReasoningLevel::Medium,
+        ReasoningLevel::High,
+        ReasoningLevel::XHigh,
+        ReasoningLevel::Max,
+        ReasoningLevel::Ultra,
+        ReasoningLevel::Persistent,
+    ];
+
     const MAX_LADDER: &[ReasoningLevel] = &[
         ReasoningLevel::Low,
         ReasoningLevel::Medium,
@@ -249,6 +259,13 @@ pub mod codex {
                 "GPT-6.1-Sol",
                 "Latest workhorse model for coding and everyday work.",
                 ULTRA_LADDER,
+                vec![service_tier()],
+            ),
+            model(
+                "gpt-6.3-astra",
+                "GPT-6.3-Astra",
+                "Our most capable model for complex coding and professional work.",
+                PERSISTENT_LADDER,
                 vec![service_tier()],
             ),
             model(

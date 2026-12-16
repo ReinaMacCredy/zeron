@@ -2701,7 +2701,7 @@
     },
     "providers": {
       "title": "提供方",
-      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
+      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
       "agents": {
         "label": "你的智能体",
@@ -5253,6 +5253,7 @@
       "side_chat": "侧边对话",
       "placeholder": "询问侧边对话…",
       "didnt_send": "消息未发送",
+      "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "couldnt_fork": "无法分叉此对话",
       "forking": "正在分叉…",
       "retry": "重试",
@@ -5402,6 +5403,7 @@
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",
       "edit_not_saved": "你的编辑未保存",
       "didnt_send": "消息未发送",
+      "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "didnt_remove": "无法移除这条消息",
       "didnt_send_why": "消息未发送：{reason}",
       "starting_cloud": "正在启动 Cloud 设备…",

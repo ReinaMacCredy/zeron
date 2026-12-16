@@ -266,8 +266,10 @@ pub fn driver_name(driver: HarnessId) -> &'static str {
         HarnessId::Antigravity => "Antigravity",
         HarnessId::Acp => "ACP",
         HarnessId::Muse => "Muse Code",
+        HarnessId::Omp => "Oh My Pi",
         HarnessId::Mock => "Mock",
         HarnessId::Registry(agent) => agent.registry_id(),
+        HarnessId::Unrecognized(unknown) => unknown.slug(),
     }
 }
 
@@ -285,8 +287,10 @@ pub fn cli_name(harness: HarnessId) -> &'static str {
         HarnessId::Antigravity => "Antigravity",
         HarnessId::Acp => "acp",
         HarnessId::Muse => "muse",
+        HarnessId::Omp => "omp",
         HarnessId::Mock => "mock",
         HarnessId::Registry(agent) => agent.registry_id(),
+        HarnessId::Unrecognized(unknown) => unknown.slug(),
     }
 }
 

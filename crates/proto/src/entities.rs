@@ -174,37 +174,29 @@ impl Space {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", remote = "Self")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChatConfig {
     pub harness: HarnessId,
     pub model: Option<String>,
     pub reasoning: Option<ReasoningLevel>,
-    #[serde(default)]
+    /// A level set by a newer peer that this build has no variant for; shown and written back as-is.
+    pub unrecognized_reasoning: Option<String>,
     pub model_options: serde_json::Map<String, serde_json::Value>,
+    /// [`SandboxLevel::ReadOnly`] when the peer's value is unrecognized, the most restrictive.
     pub sandbox: SandboxLevel,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// A sandbox value set by a newer peer that this build has no variant for; written back as-is.
+    pub unrecognized_sandbox: Option<String>,
     pub instructions: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_id: Option<String>,
     /// None runs the harness's default instance.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
     /// Tools this chat runs without, in Claude's spelling (see
     /// [`crate::tools::ZERON_TOOL_PREFIX`]).
-    #[serde(
-        default,
-        deserialize_with = "crate::tools::current_names",
-        skip_serializing_if = "Vec::is_empty"
-    )]
     pub disabled_tools: Vec<String>,
     /// The chat's access mode; absent on chats created before modes, which
     /// ran with full access.
-    #[serde(default, skip_serializing_if = "AccessMode::is_full_access")]
     pub access: AccessMode,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plan: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mission: Option<ChatMission>,
 }
 
@@ -255,7 +247,7 @@ impl PlanSize {
 
 impl Serialize for ChatConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        ChatConfig::serialize(self, serializer)
+        WireChatConfig::from(self.clone()).serialize(serializer)
     }
 }
 
@@ -263,11 +255,131 @@ impl<'de> Deserialize<'de> for ChatConfig {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut value = serde_json::Value::deserialize(deserializer)?;
         crate::agent::legacy_access(&mut value);
-        let mut config = ChatConfig::deserialize(value).map_err(serde::de::Error::custom)?;
-        if config.mission.is_some() {
-            config.plan = false;
+        let wire = WireChatConfig::deserialize(value).map_err(serde::de::Error::custom)?;
+        ChatConfig::try_from(wire).map_err(serde::de::Error::custom)
+    }
+}
+
+impl ChatConfig {
+    pub fn sandbox_wire(&self) -> String {
+        match &self.unrecognized_sandbox {
+            Some(raw) => raw.clone(),
+            None => serde_json::to_value(self.sandbox)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default(),
         }
-        Ok(config)
+    }
+
+    pub fn reasoning_wire(&self) -> Option<String> {
+        match self.reasoning {
+            Some(level) => serde_json::to_value(level)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned)),
+            None => self.unrecognized_reasoning.clone(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireChatConfig {
+    harness: String,
+    model: Option<String>,
+    reasoning: Option<WireReasoning>,
+    #[serde(default)]
+    model_options: serde_json::Map<String, serde_json::Value>,
+    sandbox: WireSandbox,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    instructions: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    instance_id: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::tools::current_names",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    disabled_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "AccessMode::is_full_access")]
+    access: AccessMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    plan: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mission: Option<ChatMission>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum WireReasoning {
+    Known(ReasoningLevel),
+    Unrecognized(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum WireSandbox {
+    Known(SandboxLevel),
+    Unrecognized(String),
+}
+
+impl TryFrom<WireChatConfig> for ChatConfig {
+    type Error = String;
+
+    fn try_from(w: WireChatConfig) -> Result<Self, String> {
+        let harness = HarnessId::from_peer_slug(&w.harness)
+            .ok_or_else(|| format!("malformed harness `{}`", w.harness))?;
+        let (reasoning, unrecognized_reasoning) = match w.reasoning {
+            Some(WireReasoning::Known(level)) => (Some(level), None),
+            Some(WireReasoning::Unrecognized(raw)) => (None, Some(raw)),
+            None => (None, None),
+        };
+        let (sandbox, unrecognized_sandbox) = match w.sandbox {
+            WireSandbox::Known(level) => (level, None),
+            WireSandbox::Unrecognized(raw) => (SandboxLevel::ReadOnly, Some(raw)),
+        };
+        Ok(ChatConfig {
+            harness,
+            model: w.model,
+            reasoning,
+            unrecognized_reasoning,
+            model_options: w.model_options,
+            sandbox,
+            unrecognized_sandbox,
+            instructions: w.instructions,
+            profile_id: w.profile_id,
+            instance_id: w.instance_id,
+            disabled_tools: w.disabled_tools,
+            access: w.access,
+            plan: w.plan && w.mission.is_none(),
+            mission: w.mission,
+        })
+    }
+}
+
+impl From<ChatConfig> for WireChatConfig {
+    fn from(c: ChatConfig) -> Self {
+        WireChatConfig {
+            harness: c.harness.as_str().to_owned(),
+            model: c.model,
+            reasoning: c
+                .reasoning
+                .map(WireReasoning::Known)
+                .or(c.unrecognized_reasoning.map(WireReasoning::Unrecognized)),
+            model_options: c.model_options,
+            sandbox: match c.unrecognized_sandbox {
+                Some(raw) => WireSandbox::Unrecognized(raw),
+                None => WireSandbox::Known(c.sandbox),
+            },
+            instructions: c.instructions,
+            profile_id: c.profile_id,
+            instance_id: c.instance_id,
+            disabled_tools: c.disabled_tools,
+            access: c.access,
+            plan: c.plan,
+            mission: c.mission,
+        }
     }
 }
 

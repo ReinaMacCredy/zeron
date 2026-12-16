@@ -85,7 +85,7 @@ const MAX_TEXT_BYTES: u64 = 24 * 1024 * 1024;
 
 /// Where pasted pictures are kept until they're sent: this app's own folder
 /// in the system's temporary one.
-fn folder() -> PathBuf {
+pub(crate) fn folder() -> PathBuf {
     std::env::temp_dir().join("zeron-zgx-pasted")
 }
 

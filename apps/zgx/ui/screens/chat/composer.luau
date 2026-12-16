@@ -710,16 +710,23 @@ local function Composer(): Node
 		end
 		return out
 	end)
+	local function send_error_key(e: any): string
+		local word = if type(e) == "table" then e.message elseif type(e) == "string" then e else nil
+		if word == "too_large" then
+			return "chat.composer.file_too_large"
+		end
+		return "chat.composer.didnt_send"
+	end
 	local function release(chat: string, id: string)
 		local e = Held.remove(chat, id)
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function() end, function()
+		store.send(e.req :: any):after(function() end, function(err: any)
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
-			own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+			own_notice:set { tone = "danger", key = send_error_key(err), dismissable = true }
 		end)
 	end
 	ui.effect(function()
@@ -1342,6 +1349,13 @@ local function Composer(): Node
 			own_notice:set { tone = "danger", text = why, key = if why then nil else "chat.composer.didnt_start", dismissable = true }
 			shared.restore(text_out, carried)
 		end
+		-- A chat made, its first message refused: the words go back where they were typed.
+		local function first_send_failed(chat_id: string, e: any)
+			if session_id:peek() == chat_id then
+				failure_notice(e)
+			end
+			shared.restore(text_out, carried)
+		end
 		if plan.cloud then
 			warm.stop()
 			local chat_id = store.new_id()
@@ -1367,7 +1381,9 @@ local function Composer(): Node
 					req.cwd = if type(cwd) == "string" and cwd ~= "" then cwd else nil
 					reach:set(nil)
 					store.created(chat_id)
-					store.send(req):after(function() end, function(_e: any) end)
+					store.send(req):after(function() end, function(e: any)
+						first_send_failed(chat_id, e)
+					end)
 				end, function(e: any)
 					local why = if string.find(tostring(if type(e) == "table" then e.message else e), " ", 1, true)
 						then tostring(if type(e) == "table" then e.message else e)
@@ -1433,7 +1449,9 @@ local function Composer(): Node
 				end
 				store.open(id)
 				route.open_session(id, true)
-				store.send(req):after(function() end, function(_e: any) end)
+				store.send(req):after(function() end, function(e: any)
+					first_send_failed(id, e)
+				end)
 			end, function(e: any)
 				making = false
 				-- (Never made: the agent started for it goes.)

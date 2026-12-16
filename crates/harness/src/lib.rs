@@ -1,3 +1,4 @@
+
 use async_trait::async_trait;
 use futures::stream::BoxStream;
 use tokio::sync::{mpsc, oneshot};
@@ -776,6 +777,7 @@ pub(crate) mod lossy_lines;
 pub mod mock;
 pub mod model_context;
 pub mod muse;
+pub mod omp;
 pub mod opencode;
 pub mod pi;
 pub mod process;
@@ -1185,6 +1187,7 @@ pub use claude::ClaudeHarness;
 pub use codex::CodexHarness;
 pub use cursor::CursorHarness;
 pub use muse::MuseHarness;
+pub use omp::OmpHarness;
 pub use opencode::OpencodeHarness;
 pub use pi::PiHarness;
 

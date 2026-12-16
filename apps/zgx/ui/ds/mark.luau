@@ -7,6 +7,7 @@ export type Name =
 	| "opencode"
 	| "antigravity"
 	| "pi"
+	| "omp"
 	| "hermes"
 	| "muse"
 	| "fx"
@@ -31,6 +32,7 @@ local FILES: { [Name]: string } = {
 	opencode = "opencode-mark-dark",
 	antigravity = "antigravity-mark.png",
 	pi = "pi-mark",
+	omp = "omp-mark",
 	hermes = "hermes-mark",
 	muse = "muse-mark",
 	fx = "fx-mark",
@@ -52,6 +54,7 @@ local MONO: { [Name]: boolean } = {
 	devin = true,
 	hermes = true,
 	fx = true,
+	omp = true,
 	["provider-anthropic"] = true,
 	["provider-openai"] = true,
 	["provider-openrouter"] = true,

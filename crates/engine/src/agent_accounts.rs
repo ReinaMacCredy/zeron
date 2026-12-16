@@ -6668,12 +6668,14 @@ fn harness_slug(harness: HarnessId) -> &'static str {
         HarnessId::Hermes => "hermes",
         HarnessId::Fx => "fx",
         HarnessId::Pi => "pi",
+        HarnessId::Omp => "omp",
         HarnessId::Opencode => "opencode",
         HarnessId::Antigravity => "antigravity",
         HarnessId::Acp => "acp",
         HarnessId::Muse => "muse",
         HarnessId::Mock => "mock",
         HarnessId::Registry(agent) => agent.slug(),
+        HarnessId::Unrecognized(unknown) => unknown.slug(),
     }
 }
 

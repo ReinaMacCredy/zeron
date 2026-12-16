@@ -1146,6 +1146,8 @@ impl Agents {
                 harness,
                 model,
                 reasoning,
+                unrecognized_reasoning: None,
+                unrecognized_sandbox: None,
                 model_options: Map::new(),
                 sandbox,
                 instructions: String::new(),

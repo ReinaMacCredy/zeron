@@ -16,9 +16,18 @@ pub(crate) fn context(
     extra: &[PathBuf],
     launch: &crate::LaunchOverrides,
 ) -> Result<ModelContext, HarnessError> {
-    context_opt(id, binary, extra, launch)?.ok_or_else(|| {
-        HarnessError::Protocol("model discovery context unavailable".into())
-    })
+    context_salted(id, binary, extra, launch, &[])
+}
+
+pub(crate) fn context_salted(
+    id: HarnessId,
+    binary: &Path,
+    extra: &[PathBuf],
+    launch: &crate::LaunchOverrides,
+    salt: &[u8],
+) -> Result<ModelContext, HarnessError> {
+    context_with(id, binary, extra, launch, std::time::Duration::from_secs(3), salt)?
+        .ok_or_else(|| HarnessError::Protocol("model discovery context unavailable".into()))
 }
 
 pub(crate) fn context_opt(
@@ -36,6 +45,17 @@ pub(crate) fn context_opt_with_budget(
     extra: &[PathBuf],
     launch: &crate::LaunchOverrides,
     keychain_budget: std::time::Duration,
+) -> Result<Option<ModelContext>, HarnessError> {
+    context_with(id, binary, extra, launch, keychain_budget, &[])
+}
+
+fn context_with(
+    id: HarnessId,
+    binary: &Path,
+    extra: &[PathBuf],
+    launch: &crate::LaunchOverrides,
+    keychain_budget: std::time::Duration,
+    salt: &[u8],
 ) -> Result<Option<ModelContext>, HarnessError> {
     let home = crate::executable::home_or_current_dir();
     let claude_env_dir = launch.home_override("CLAUDE_CONFIG_DIR");
@@ -172,6 +192,7 @@ pub(crate) fn context_opt_with_budget(
     {
         hash_antigravity_oauth(&mut hash, &root.join("antigravity-acp"))?;
     }
+    field(&mut hash, salt);
     let prefixes: &[&str] = match id {
         HarnessId::Codex => &["CODEX_", "OPENAI_"],
         HarnessId::ClaudeCode => &["CLAUDE_", "ANTHROPIC_", "AWS_"],
@@ -179,6 +200,7 @@ pub(crate) fn context_opt_with_budget(
         HarnessId::Grok => &["GROK_", "XAI_"],
         HarnessId::Hermes => &["HERMES_", "OPENAI_", "ANTHROPIC_"],
         HarnessId::Pi => &["PI_", "OPENAI_", "ANTHROPIC_"],
+        HarnessId::Omp => &["PI_", "OMP_", "OPENAI_", "ANTHROPIC_"],
         HarnessId::Devin => &["DEVIN_"],
         HarnessId::Antigravity => &["GEMINI_", "GOOGLE_", "AGY_ACP_"],
         HarnessId::Cursor => &["CURSOR_"],
