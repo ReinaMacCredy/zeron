@@ -9671,7 +9671,7 @@ fn zeron_tool(call: &Json) -> Option<&str> {
     }
 }
 
-const SAID_TOOLS: &[&str] = &["plan", "read_thread", "search_threads", "send_message_to_thread", "task_cancel", "cancel_task", "task_status", "report_progress"];
+const SAID_TOOLS: &[&str] = &["plan", "read_thread", "search_threads", "send_message_to_thread", "task_cancel", "cancel_task", "resume_task", "task_status", "report_progress"];
 
 type MarkedStep = Option<(String, String)>;
 
@@ -9705,6 +9705,7 @@ fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
         "search_threads" => ("Searched threads", arg("terms").map(str::to_owned), None),
         "send_message_to_thread" => ("Messaged thread", title("threadId"), None),
         "task_cancel" | "cancel_task" => ("Stopped task", title("taskId").or_else(|| title("task")), None),
+        "resume_task" => ("Resumed task", title("taskId").or_else(|| title("task")), None),
         "report_progress" => ("Reported", arg("note").map(str::to_owned), None),
         _ => ("Checked task", title("taskId").or_else(|| title("task")), None),
     };
@@ -13742,13 +13743,13 @@ mod tests {
         assert_eq!((f(&done, "verb"), f(&done, "step"), f(&done, "step_state")), ("Marked step done".into(), "s1".into(), "done".into()), "the UI names the step by its number");
         assert_eq!(f(&row(zeron("plan", json!({ "action": "write", "stepCount": 3 }))), "target"), "3 steps", "the doc keeps a write's step count");
         CHATS.with(|c| c.chats.borrow_mut().insert("th-said".into(), json!({ "title": "Port the parser" })));
-        for (tool, key) in [("read_thread", "threadId"), ("send_message_to_thread", "threadId"), ("task_cancel", "taskId"), ("cancel_task", "task"), ("task_status", "taskId"), ("task_status", "task")] {
+        for (tool, key) in [("read_thread", "threadId"), ("send_message_to_thread", "threadId"), ("task_cancel", "taskId"), ("cancel_task", "task"), ("resume_task", "task"), ("task_status", "taskId"), ("task_status", "task")] {
             assert_eq!(f(&row(zeron(tool, json!({ key: "th-said" }))), "target"), "Port the parser", "{tool}");
         }
         CHATS.with(|c| c.chats.borrow_mut().remove("th-said"));
         assert!(row(zeron("plan", json!({ "action": "step" }))).field("plan").is_none(), "only a write holds the plan card");
         assert_eq!(f(&row(zeron("search_threads", json!({ "terms": "tCL, CL16" }))), "target"), "tCL, CL16");
-        for (tool, verb) in [("read_thread", "Read thread"), ("search_threads", "Searched threads"), ("send_message_to_thread", "Messaged thread"), ("task_cancel", "Stopped task"), ("cancel_task", "Stopped task"), ("task_status", "Checked task")] {
+        for (tool, verb) in [("read_thread", "Read thread"), ("search_threads", "Searched threads"), ("send_message_to_thread", "Messaged thread"), ("task_cancel", "Stopped task"), ("cancel_task", "Stopped task"), ("resume_task", "Resumed task"), ("task_status", "Checked task")] {
             let said = row(call("t", json!({ "kind": "mcp", "server": "zeron", "tool": tool })));
             assert_eq!((f(&said, "verb"), f(&said, "target")), (verb.into(), String::new()), "{tool}");
         }

@@ -228,6 +228,11 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "Take back a task this chat delegated.",
                 "create_chat",
             ),
+            needs(
+                "resume_task",
+                "Resume a stopped task this chat delegated, in its own chat.",
+                "create_chat",
+            ),
             tool(
                 "report_progress",
                 "As a delegated child, leave the chat that delegated the task a note on how it is going.",
@@ -817,8 +822,13 @@ mod tests {
     fn a_dependent_tool_follows_its_need() {
         let mut settings = ToolSettings::default();
         settings.set_tool("create_chat", false);
-        let delegation =
-            BTreeSet::from(["cancel_task", "create_chat", "create_chats", "task_status"]);
+        let delegation = BTreeSet::from([
+            "cancel_task",
+            "create_chat",
+            "create_chats",
+            "resume_task",
+            "task_status",
+        ]);
         assert_eq!(settings.disabled(&[]), delegation);
         let mut saved: ToolSettings =
             serde_json::from_value(serde_json::json!({ "disabledTools": ["delegate_task"] }))
@@ -864,7 +874,13 @@ mod tests {
         ];
         assert_eq!(
             ToolSettings::default().for_chat(&chat).disabled(&[]),
-            BTreeSet::from(["cancel_task", "create_chat", "create_chats", "task_status"])
+            BTreeSet::from([
+                "cancel_task",
+                "create_chat",
+                "create_chats",
+                "resume_task",
+                "task_status"
+            ])
         );
     }
 

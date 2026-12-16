@@ -8,6 +8,7 @@ use crate::zeron::{Delegation, short};
 
 pub(super) const TASK_STATUS: &str = "task_status";
 pub(super) const CANCEL_TASK: &str = "cancel_task";
+pub(super) const RESUME_TASK: &str = "resume_task";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -128,9 +129,16 @@ pub(super) fn adapt(tools: &mut Vec<ToolDef>, delegation: Delegation) {
         });
         tools.push(ToolDef {
             name: CANCEL_TASK,
-            description: "Take back a task you delegated: stops its child chat's turn, and its result no longer wakes you.",
+            description: "Take back a task you delegated: stops its child chat's turn, and its result no longer wakes you. resume_task starts it again in the same chat.",
             input_schema: json!({ "type": "object", "properties": {
                 "task": { "type": "string", "description": "The task's id." }
+            }, "required": ["task"] }),
+        });
+        tools.push(ToolDef {
+            name: RESUME_TASK,
+            description: "Resume a task you delegated that stopped (cancelled, interrupted, or failed on something passing) in its own child chat, as the person's Resume button does: it carries on from its transcript, and its result wakes you again. When the person asks to resume or continue a task, use this instead of starting a new chat. New instructions for it go with send_message.",
+            input_schema: json!({ "type": "object", "properties": {
+                "task": { "type": "string", "description": "The task's id, or its child's chat id." }
             }, "required": ["task"] }),
         });
     }
@@ -317,6 +325,33 @@ impl Tools {
             args.task
         );
         Ok(json!({ "taskId": args.task, "status": "cancelled" }))
+    }
+
+    pub(super) async fn resume_task(&self, args: CancelTaskArgs) -> anyhow::Result<Value> {
+        let task = self
+            .delegated()
+            .await?
+            .into_iter()
+            .rev()
+            .find(|t| t.task.task_id == args.task || t.task.child_chat_id == args.task)
+            .ok_or_else(|| anyhow::anyhow!("no task {:?} of this chat", args.task))?;
+        let send = super::SendArgs {
+            chat: task.task.child_chat_id,
+            text: zeron_proto::RESUME_PROMPT.to_owned(),
+            mode: None,
+            wait: false,
+            wake: Wake::default(),
+            peer: false,
+            timeout_secs: None,
+        };
+        let chat = self.zeron.resolve_chat(&send.chat).await?;
+        let sessions = self.zeron.sessions().await?;
+        match zeron_proto::view::thread_status(super::session_for(&sessions, &chat).as_ref(), chrono::Utc::now()) {
+            "working" => anyhow::bail!("{} is still working: send_message redirects it", short(&chat.id)),
+            "awaiting_input" => anyhow::bail!("{} is waiting for an answer: use respond_to_input", short(&chat.id)),
+            _ => {}
+        }
+        Box::pin(self.send_message(send, 0)).await
     }
 }
 

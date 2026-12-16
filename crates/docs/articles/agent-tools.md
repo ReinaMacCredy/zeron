@@ -36,7 +36,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `move_thread` | Ask you to continue this chat on another of your devices, with its branch and uncommitted changes. You pick the device in a card, and the move runs when the agent's turn ends. See [Hand off a thread](zeron://docs/handoff). |
 | | `docs` | Read these Docs and the release notes to answer how Zeron works and the full reference for `show_visual`. |
 | **Delegation** | `list_projects`, `orchestrator_capabilities` | Look up your projects, the agents installed on this device, and their models: a short list per agent (the models in use plus the first eight), with a count of the rest and a search for any of them. |
-| | `create_chat`, `create_chats`, `task_status`, `cancel_task` | Start child agents in the background, on this device or another with this chat's code, read how they are doing, and stop one. See [Delegation and subagents](zeron://docs/delegation). |
+| | `create_chat`, `create_chats`, `task_status`, `cancel_task`, `resume_task` | Start child agents in the background, on this device or another with this chat's code, read how they are doing, and stop or resume one. See [Delegation and subagents](zeron://docs/delegation). |
 | | `plan` | Write this chat's plan of steps, mark each step done or skipped, and read the plan. See [Mission](zeron://docs/mission). |
 | | `review_changes`, `resolve_findings` | Start a code review, and report what it did about each finding. See [Code review](zeron://docs/review). |
 | | `agent_profiles` | Create, change, or remove your agent profiles when you ask. See [Agent profiles](zeron://docs/agent-profiles). |

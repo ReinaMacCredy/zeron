@@ -3215,6 +3215,50 @@ async fn a_never_wake_child_runs_again_unannounced_and_a_cancelled_one_stays_can
     rig.core.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_cancelled_child_resumed_by_its_owner_runs_again_and_wakes_it() {
+    let rig = rig(Duration::from_millis(150));
+    let child = rig
+        .core
+        .doc_host
+        .delegate_task(delegate("long job"), Default::default())
+        .await
+        .unwrap()
+        .task_id;
+    wait_for(|| working(&rig.core, &child), "the child's turn").await;
+    rig.core.doc_host.task_cancel("lead", &child).await.unwrap();
+    wait_for(
+        || {
+            delegation(&rig.core, &child).status == zeron_proto::DelegationStatus::Cancelled
+                && idle(&rig.core, &child)
+        },
+        "the cancel to settle",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        wakes(&rig.core, "lead").is_empty(),
+        "no wake after a cancel"
+    );
+
+    rig.core
+        .doc_host
+        .queue_thread_message(&child, Some("lead"), zeron_proto::RESUME_PROMPT)
+        .await
+        .unwrap();
+    wait_for(
+        || wakes(&rig.core, "lead").len() == 1,
+        "the owner's wake after the resume",
+    )
+    .await;
+    assert_eq!(
+        prompts_with(&rig, zeron_proto::RESUME_PROMPT).len(),
+        1,
+        "the same chat ran the resume"
+    );
+    rig.core.shutdown().await;
+}
+
 fn queue_steer(core: &EngineCore, chat_id: &str, command_id: &str, prompt: &str) {
     core.doc_host
         .open(chat_id)

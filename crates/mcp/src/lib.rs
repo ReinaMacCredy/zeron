@@ -991,7 +991,19 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "cancel_task",
-            "description": "Take back a task this chat delegated: stops its child chat's turn, and its result no longer wakes you. Finished results stay readable.",
+            "description": "Take back a task this chat delegated: stops its child chat's turn, and its result no longer wakes you. Finished results stay readable. resume_task starts it again in the same chat.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "taskId": { "type": "string", "description": "The taskId, or the child's chatId." },
+                    "task": { "type": "string", "description": "The same as taskId." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "resume_task",
+            "description": "Resume a task this chat delegated that stopped (cancelled, interrupted, or failed on something passing) in its own child chat, as the person's Resume button does: it carries on from its transcript, and its result wakes you again. When the person asks to resume or continue a task, use this instead of starting a new chat. New instructions for it go with send_message_to_thread.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1432,6 +1444,7 @@ impl ThreadTools {
                 self.report_progress(args).await
             }
             "cancel_task" => self.cancel_task(args).await,
+            "resume_task" => self.resume_task(args).await,
             WAIT_ON_BACKGROUND if self.waits_on_background => self.wait_on_background(args).await,
             plugins::CREATE_PLUGIN => self.create_plugin(args).await,
             plugins::LIST_PLUGINS => self.list_plugins().await,
@@ -3619,6 +3632,55 @@ impl ThreadTools {
             tracing::debug!(%error, "the child has no delegation record of its own");
         }
         Ok(json!({ "taskId": task.task.task_id, "chatId": child, "status": "cancelled" }))
+    }
+
+    pub async fn resume_task(&self, args: &Value) -> Result<Value, String> {
+        let key = args["task"]
+            .as_str()
+            .or(args["taskId"].as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or("task is required")?;
+        let child = self
+            .delegated()
+            .await?
+            .into_iter()
+            .rev()
+            .find(|t| t.task.task_id == key || t.task.child_chat_id == key)
+            .map_or_else(|| key.to_owned(), |t| t.task.child_chat_id);
+        let (chat, _) = self.peer_where(&child).await?;
+        if !chat.is_child_of(&self.chat_id) {
+            return Err(format!("no task {key:?} of this chat"));
+        }
+        let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
+        match status_of(&sessions, &child, Utc::now()) {
+            "working" => {
+                return Err(format!(
+                    "thread {child} is still working: send_message_to_thread redirects it"
+                ));
+            }
+            "awaiting_input" => {
+                return Err(format!(
+                    "thread {child} is waiting for an answer: use respond_to_input"
+                ));
+            }
+            _ => {}
+        }
+        let mut sent = self
+            .send_message_to_thread(
+                &json!({ "threadId": child, "text": zeron_proto::RESUME_PROMPT }),
+            )
+            .await?;
+        if let Some(task) = self
+            .delegated()
+            .await?
+            .into_iter()
+            .rev()
+            .find(|t| t.task.child_chat_id == child)
+        {
+            sent["taskId"] = json!(task.task.task_id);
+        }
+        sent["status"] = json!("resumed");
+        Ok(sent)
     }
 
     pub async fn report_progress(&self, args: &Value) -> Result<Value, String> {
@@ -6328,7 +6390,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 64] = [
+    const THREAD_TOOLS: [&str; 65] = [
         "list_threads",
         "read_thread",
         "advisor",
@@ -6370,6 +6432,7 @@ mod tests {
         "resolve_findings",
         "task_status",
         "cancel_task",
+        "resume_task",
         "report_progress",
         "create_plugin",
         "list_plugins",
@@ -9664,6 +9727,37 @@ mod tests {
             json!({ "tasks": [] })
         );
         assert!(rig.tools.cancel_task(&json!({})).await.is_err());
+
+        let mut fake = fixture();
+        fake.chats
+            .push(chat("stopped", Some("s1"), false, Some("a")));
+        let owner = self::rig(fake);
+        let resumed = owner
+            .tools
+            .resume_task(&json!({ "task": "stopped" }))
+            .await
+            .unwrap();
+        assert_eq!(resumed["status"], "resumed");
+        let sent = &logged(&owner.calls, methods::SEND_THREAD_MESSAGE)[0];
+        assert_eq!(
+            (&sent["chatId"], &sent["fromChatId"], &sent["text"]),
+            (
+                &json!("stopped"),
+                &json!("a"),
+                &json!(zeron_proto::RESUME_PROMPT)
+            ),
+            "the Resume button's prompt, to the same child"
+        );
+        let working = owner.tools.resume_task(&json!({ "task": "b" })).await;
+        assert!(working.unwrap_err().contains("still working"));
+        assert!(
+            owner
+                .tools
+                .resume_task(&json!({ "task": "c" }))
+                .await
+                .is_err(),
+            "not a child"
+        );
     }
 
     fn logged(fake: &Fake, method: &str) -> Vec<Value> {

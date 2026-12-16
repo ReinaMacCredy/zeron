@@ -1239,7 +1239,7 @@ fn zeron_badge(call: &ToolCall) -> Option<serde_json::Value> {
         "read_thread" | "send_message_to_thread" | "search_threads" => &["threadId"],
         "task_cancel" => &["taskId"],
         "task_status" => &["taskId", "task"],
-        "cancel_task" => &["task"],
+        "cancel_task" | "resume_task" => &["task"],
         "report_progress" => &["note"],
         _ => return None,
     };
