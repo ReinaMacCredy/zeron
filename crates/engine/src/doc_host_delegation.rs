@@ -2277,6 +2277,7 @@ impl DocHost {
         };
         let here = self.device_id().to_owned();
         let mut retry = false;
+        let mut asked = HashSet::new();
         for asker in chats.iter().filter(|c| c.device_id != here && !c.archived) {
             let asking = sessions.iter().any(|s| {
                 s.chat_id == asker.id
@@ -2307,6 +2308,7 @@ impl DocHost {
                 retry = true;
                 continue;
             };
+            asked.insert(request_id.clone());
             for watcher in watchers {
                 let key = (watcher.clone(), request_id.clone());
                 if !lock(noted).insert(key.clone()) {
@@ -2326,6 +2328,11 @@ impl DocHost {
                     }
                 });
             }
+        }
+        // A pair stays while its question is open so it wakes once; a copy
+        // still catching up could hide one that is, so prune only on a full read.
+        if !retry {
+            lock(noted).retain(|(_, request)| asked.contains(request));
         }
         retry
     }
