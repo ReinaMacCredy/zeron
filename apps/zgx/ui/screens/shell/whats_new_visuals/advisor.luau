@@ -29,7 +29,7 @@ local function build(clock: K.Clock): Node
 			K.text(9.5, "$text.tertiary", "Codex"),
 			K.text(9.5, "$text.tertiary", "\u{b7} Shop checkout"),
 		},
-		ui.column { gap = K.raw(4), K.bar(260), K.bar(200) },
+		K.bar(240),
 		ui.row {
 			shrink = 0,
 			h = 18,
@@ -56,7 +56,7 @@ local function build(clock: K.Clock): Node
 			shrink = 0,
 			overflow = "hidden",
 			h = function(): number
-				return 66 * opened()
+				return 86 * opened()
 			end,
 			ui.column(K.surface {
 				w = WIDTH,

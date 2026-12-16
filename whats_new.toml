@@ -10,14 +10,14 @@ hero = "whats-new-0-3-32.jpg"
 id = "compare"
 title = "Ask several agents the same thing and keep one answer"
 description = "In the composer's + menu, choose Compare under Mode, pick the agents (this chat's agent and one more to start, each with a model) and send. Each agent answers in a chat of its own, in its own worktree when the project uses git. A card under your message follows them side by side: whether each is working, the start of its answer and the files it changed, with Open, Keep and Retry. Keep merges that agent's work into your checkout, and Undo takes it back."
-details = "Send reads Compare and waits for at least two agents. Keep merges only into a checkout with no uncommitted changes; with changes, the card offers to keep the answer without merging, and a conflict names its files. Compare's chats sit together in the sidebar under Compare and open from the card, not as tabs. On its next turn, the chat you asked from learns which answer you kept. The agents run on this device."
+details = "Send reads Compare and holds until at least two agents are picked; Compare sends text only. Keep merges only into a checkout with no uncommitted changes; with changes, the card offers to keep the answer without merging, and a conflict names its files. Compare's chats sit together in the sidebar under Compare and open from the card, not as tabs. On its next turn, the chat you asked from learns which answer you kept. The agents run on this device."
 visual = "compare"
 
 [[entry.features]]
 id = "advisor"
 title = "Let Codex and other agents consult a stronger model"
 description = "Turn on Advisor for other agents in Settings > Tools. A Codex, Cursor or other chat that is not Claude Code can then consult the advisor mid-task: it reads the chat's whole transcript and answers in one reply. While it thinks the chat shows Consulting advisor, and the call then sits with the chat's other tools, opening to its question and answer."
-details = "Off by default. Advisor model is Automatic unless you pick one: Claude's strongest model when Claude Code is on this computer, else the chat's own agent's. When it is on, the advisor receives the chat's transcript, with the files the agent read, its edit diffs and command and tool output, secrets taken out, and sends it to the advisor model's provider, which may not be the chat's. What was typed on your computer or in a terminal, and prompts handed to other chats, stay out. Claude Code chats keep Claude's own advisor."
+details = "Off by default. Advisor model is Automatic unless you pick one: Claude's strongest model when Claude Code is on this computer, else the chat's own agent's. When it is on, Zeron sends the chat's transcript, with the files the agent read, its edit diffs and command and tool output, secrets taken out, to the advisor model's provider, which may not be the chat's. What was typed on your computer or in a terminal, and prompts handed to other chats, stay out. Claude Code chats keep Claude's own advisor."
 visual = "advisor"
 
 [[entry.features]]
