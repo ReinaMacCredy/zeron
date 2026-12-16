@@ -16,6 +16,8 @@ use crate::titles::{OneShot, run_one_shot};
 
 /// Under Codex's `tool_timeout_sec` (62 min) and Claude's MCP_TOOL_TIMEOUT (30 min).
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// An agent update holds the lease; the calling turn waits this long, not until the update ends.
+const LEASE_WAIT: Duration = Duration::from_secs(2 * 60);
 /// About 120k-160k tokens: room for the answer in a 200k window, the smallest the advisors have.
 const TRANSCRIPT_BUDGET: usize = 480_000;
 /// Codex keeps about this much of a command's output in its own context.
@@ -299,7 +301,7 @@ pub(crate) async fn consult(
     let harness = registry
         .resolve(harness_id)
         .map_err(|e| EngineError::Other(format!("The advisor's agent is unavailable: {e}")))?;
-    let lease = Arc::new(registry.execution_lease(harness_id).await);
+    let lease = Arc::new(lease_within(registry, harness_id, LEASE_WAIT).await?);
     let models = tokio::time::timeout(
         Duration::from_secs(20),
         crate::registry::models_with_lease(harness.clone(), lease.clone()),
@@ -335,9 +337,39 @@ pub(crate) async fn consult(
     })
 }
 
+async fn lease_within(
+    registry: &HarnessRegistry,
+    harness: HarnessId,
+    wait: Duration,
+) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, EngineError> {
+    tokio::time::timeout(wait, registry.execution_lease(harness))
+        .await
+        .map_err(|_| {
+            EngineError::Other(
+                "The advisor is unavailable while its agent updates; try again when the update ends"
+                    .into(),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_advisor_gives_up_on_an_agent_stuck_updating() {
+        let registry = HarnessRegistry::new();
+        registry.begin_update(HarnessId::Codex);
+        let err = lease_within(&registry, HarnessId::Codex, Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("while its agent updates"), "{err}");
+        assert!(
+            lease_within(&registry, HarnessId::ClaudeCode, Duration::from_millis(50))
+                .await
+                .is_ok()
+        );
+    }
 
     fn entry(role: &str, parts: serde_json::Value) -> Arc<SessionMessageEntry> {
         Arc::new(
