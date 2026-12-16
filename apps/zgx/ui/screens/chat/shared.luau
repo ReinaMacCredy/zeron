@@ -492,6 +492,21 @@ function M.take(of: string?): (string, { any })
 end
 
 -- (`text` only for a list a reload lost track of: `raw` has no folded comments.)
+-- A failed send's error, and the locale key for the host's outcome word in
+-- it (a file's, or offline); no key for any other error.
+local SEND_FAILURES: { [string]: string } = {
+	too_large = "chat.composer.too_large",
+	too_large_remote = "chat.composer.too_large_remote",
+	unreadable = "chat.composer.unreadable",
+	not_file = "chat.composer.unreadable",
+	offline = "chat.composer.engine_not_connected",
+}
+function M.send_failure(err: any): (string?, string?)
+	local raw = if type(err) == "table" then err.message else err
+	local why = if raw ~= nil then tostring(raw) else nil
+	return why, if why then SEND_FAILURES[why] else nil
+end
+
 function M.restore(text: string, cargo: { any })
 	local from = taken[cargo]
 	local key = if from then from.key else here:peek()

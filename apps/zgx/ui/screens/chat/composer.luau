@@ -1111,15 +1111,8 @@ local function Composer(): Node
 	-- Why a send failed, in words: the host's word for a file, else the
 	-- generic line.
 	local function failure_notice(e: any)
-		local why = if type(e) == "table" then e.message elseif e ~= nil then tostring(e) else nil
-		local keys: { [string]: string } = {
-			too_large = "chat.composer.too_large",
-			too_large_remote = "chat.composer.too_large_remote",
-			unreadable = "chat.composer.unreadable",
-			not_file = "chat.composer.unreadable",
-			offline = "chat.composer.engine_not_connected",
-		}
-		own_notice:set { tone = if why == "offline" then "warning" else "danger", key = keys[why] or "chat.composer.didnt_send", dismissable = true }
+		local why, key = shared.send_failure(e)
+		own_notice:set { tone = if why == "offline" then "warning" else "danger", key = key or "chat.composer.didnt_send", dismissable = true }
 	end
 	-- A chat on Cloud, or a new one going there, with no credits left.
 	local function out_of_credits(): boolean
