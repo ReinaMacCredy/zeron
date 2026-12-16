@@ -2405,6 +2405,9 @@ impl DocHost {
             let host = self.clone();
             self.spawn_worker(async move {
                 if let Err(err) = host.queue_wake_note(&watcher, None, None, text).await {
+                    if let Some(watches) = host.thread_watches() {
+                        watches.wake_failed(&watcher);
+                    }
                     tracing::warn!(chat = %watcher, error = %err, "finish wake failed");
                 }
             });

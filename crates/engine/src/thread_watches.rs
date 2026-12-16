@@ -60,6 +60,10 @@ pub struct Observed {
 #[derive(Default)]
 struct Finishes {
     typed: HashMap<String, DateTime<Utc>>,
+    /// Watched watchers a finish wake reached while idle: the turn that wake
+    /// starts is the engine's echo, and counting its end would let chats that
+    /// watch each other wake each other forever.
+    woken: BTreeSet<String>,
     pending: BTreeMap<String, BTreeMap<String, Ended>>,
     flush_at: Option<DateTime<Utc>>,
 }
@@ -159,10 +163,17 @@ impl ThreadWatches {
         let mut finishes = lock(&self.inner.finishes);
         finishes.typed.retain(|_, at| now - *at < hold);
         finishes.typed.insert(chat_id.to_owned(), now);
+        finishes.woken.remove(chat_id);
+    }
+
+    /// A finish wake that never reached its watcher starts no echo turn.
+    pub fn wake_failed(&self, watcher: &str) {
+        lock(&self.inner.finishes).woken.remove(watcher);
     }
 
     /// Folds the watched threads that finished since the last look into one
-    /// wake per watcher `eligible` names; a turn the person drove wakes no one.
+    /// wake per watcher `eligible` names; a turn the person drove, or one a
+    /// finish wake started in an idle watcher, wakes no one.
     pub fn observe(
         &self,
         looks: &[Look<'_>],
@@ -193,7 +204,8 @@ impl ThreadWatches {
                 .typed
                 .get(look.thread)
                 .is_some_and(|at| now - *at < hold);
-            if !ended || drove {
+            let echo = ended && finishes.woken.remove(look.thread);
+            if !ended || drove || echo {
                 continue;
             }
             for (watcher, threads) in &state.watches {
@@ -228,10 +240,16 @@ impl ThreadWatches {
             };
         }
         finishes.flush_at = None;
-        let wakes = std::mem::take(&mut finishes.pending)
+        let wakes: Vec<(String, Vec<(String, Ended)>)> = std::mem::take(&mut finishes.pending)
             .into_iter()
             .map(|(watcher, threads)| (watcher, threads.into_iter().collect()))
             .collect();
+        for (watcher, _) in &wakes {
+            let idle = !looks.iter().any(|look| look.thread == *watcher && look.busy);
+            if watched.contains(watcher) && idle {
+                finishes.woken.insert(watcher.clone());
+            }
+        }
         Observed { wakes, again: None }
     }
 }
@@ -338,5 +356,55 @@ mod tests {
             restarted.observe(&lost, all, at(100)).wakes,
             wake(&[("b", Ended::Stopped)])
         );
+    }
+
+    #[test]
+    fn chats_that_watch_each_other_do_not_wake_each_other_for_their_wake_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let watches = ThreadWatches::open(dir.path()).unwrap();
+        watches.change("a", &["b".into()], &[], |_| true).unwrap();
+        watches.change("b", &["a".into()], &[], |_| true).unwrap();
+        let t0 = Utc::now();
+        let at = |s: i64| t0 + chrono::Duration::seconds(s);
+        let look = |thread, busy, turn| Look {
+            thread,
+            busy,
+            turn,
+            ended: Ended::Finished,
+        };
+        let all = |_: &str, _: &str| true;
+        let wake = |watcher: &str, thread: &str| {
+            vec![(watcher.to_string(), vec![(thread.to_string(), Ended::Finished)])]
+        };
+
+        watches.observe(&[look("a", false, None), look("b", true, None)], all, at(0));
+        let b_done = [look("a", false, None), look("b", false, Some("b1"))];
+        watches.observe(&b_done, all, at(1));
+        assert_eq!(watches.observe(&b_done, all, at(31)).wakes, wake("a", "b"));
+
+        // a's wake turn ends: b hears nothing of it.
+        watches.observe(&[look("a", true, None), look("b", false, Some("b1"))], all, at(32));
+        let a_woke = [look("a", false, Some("a1")), look("b", false, Some("b1"))];
+        assert_eq!(watches.observe(&a_woke, all, at(40)), Observed::default());
+        assert_eq!(watches.observe(&a_woke, all, at(80)), Observed::default());
+
+        // a's own next turn still wakes b, and b's wake turn wakes no one.
+        watches.observe(&[look("a", true, Some("a1")), look("b", false, Some("b1"))], all, at(90));
+        let a_own = [look("a", false, Some("a2")), look("b", false, Some("b1"))];
+        watches.observe(&a_own, all, at(91));
+        assert_eq!(watches.observe(&a_own, all, at(121)).wakes, wake("b", "a"));
+        watches.observe(&[look("a", false, Some("a2")), look("b", true, Some("b1"))], all, at(130));
+        let b_woke = [look("a", false, Some("a2")), look("b", false, Some("b2"))];
+        assert_eq!(watches.observe(&b_woke, all, at(131)), Observed::default());
+        assert_eq!(watches.observe(&b_woke, all, at(170)), Observed::default());
+
+        // A wake that lands in a busy watcher joins a turn it did not start: that end counts.
+        watches.observe(&[look("a", true, Some("a2")), look("b", true, Some("b2"))], all, at(180));
+        let b_own = [look("a", true, Some("a2")), look("b", false, Some("b3"))];
+        watches.observe(&b_own, all, at(181));
+        assert_eq!(watches.observe(&b_own, all, at(211)).wakes, wake("a", "b"));
+        let a_after = [look("a", false, Some("a3")), look("b", false, Some("b3"))];
+        watches.observe(&a_after, all, at(220));
+        assert_eq!(watches.observe(&a_after, all, at(250)).wakes, wake("b", "a"));
     }
 }
