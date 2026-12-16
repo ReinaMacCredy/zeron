@@ -384,7 +384,7 @@ fn escaped(s: &str) -> String {
 }
 
 pub(crate) fn open_link(path: &str) -> String {
-    format!("{FILE_SCHEME}:?path={}&name={}&outside=0", escaped(path), escaped(basename(path)))
+    format!("{FILE_SCHEME}://open?path={}&name={}&outside=0", escaped(path), escaped(basename(path)))
 }
 
 fn folder_of(f: &Found, root: &str) -> String {
@@ -423,7 +423,7 @@ pub(crate) fn card(ctx: &mut Ctx, lead: Option<&Block>, files: &[Found], root: &
                 folder: folder.map(|here| plain(ctx, &here, quiet, small_lh, ColorRole::TextTertiary)),
                 detail: plain(ctx, &detail, quiet, small_lh, ColorRole::TextTertiary),
                 url: format!(
-                    "{FILE_SCHEME}:?path={}&name={}&outside={}",
+                    "{FILE_SCHEME}://open?path={}&name={}&outside={}",
                     escaped(&f.place.path),
                     escaped(name),
                     f.place.outside as u8

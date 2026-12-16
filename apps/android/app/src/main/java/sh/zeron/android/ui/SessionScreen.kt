@@ -94,7 +94,7 @@ import uniffi.zeron_core.SendState
 import uniffi.zeron_core.SessionHandle
 import uniffi.zeron_core.TranscriptLoad
 
-private data class TextSheet(val title: String, val text: String, val mono: Boolean)
+private data class TextSheet(val title: String, val text: String, val mono: Boolean, val path: String? = null)
 
 private data class FindingsRequest(val taskId: String?)
 
@@ -189,7 +189,7 @@ fun SessionScreen(
     fun openSkill(name: String, path: String?) = scope.launch {
         try {
             val file = handle.skillFile(name, path)
-            sheet = TextSheet(name, file.text, true)
+            sheet = TextSheet(name, file.text, true, file.path)
         } catch (e: Exception) {
             model.toast(sh.zeron.android.core.SessionExtras.failure(e, "Couldn't open $name's SKILL.md. Try again."))
         }
@@ -222,7 +222,7 @@ fun SessionScreen(
             uniffi.zeron_core.CardAction.OpenClaudeHooks -> scope.launch {
                 try {
                     val file = core.claudeSettingsFile(chatId)
-                    sheet = TextSheet(file.path.substringAfterLast('/'), file.text, true)
+                    sheet = TextSheet(file.path.substringAfterLast('/'), file.text, true, file.path)
                 } catch (e: Exception) {
                     model.toast(sh.zeron.android.core.SessionExtras.failure(e, "Couldn't open Claude Code's settings.json. Try again."))
                 }
@@ -259,7 +259,7 @@ fun SessionScreen(
                             when {
                                 bytes == null -> android.widget.Toast.makeText(context, "$name has no preview on the phone", android.widget.Toast.LENGTH_SHORT).show()
                                 picture != null -> viewing = picture
-                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true)
+                                else -> sheet = TextSheet(name, bytes.toString(Charsets.UTF_8), true, path)
                             }
                         }
                     }
@@ -681,7 +681,10 @@ fun SessionScreen(
         )
     }
 
-    sheet?.let { s ->
+    sheet?.takeIf { it.path != null }?.let { s ->
+        FileViewer(s.title, s.path.orEmpty(), s.text, openUrl = actions.openUrl, onDismiss = { sheet = null })
+    }
+    sheet?.takeIf { it.path == null }?.let { s ->
         ModalBottomSheet(onDismissRequest = { sheet = null }) {
             Text(s.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp))
             SelectionContainer {

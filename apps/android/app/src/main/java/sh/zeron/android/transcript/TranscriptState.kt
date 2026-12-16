@@ -35,6 +35,12 @@ class TranscriptState {
     var viewport by mutableFloatStateOf(0f)
     var bottomInset by mutableFloatStateOf(12f)
     var following by mutableStateOf(true)
+    /** A document opens at its top and is never followed down. */
+    var startsAtTop = false
+        set(value) {
+            field = value
+            following = !value
+        }
     var dragging by mutableStateOf(false)
     val fonts = StyleFonts()
     internal val knownKeys = HashSet<ULong>()
@@ -121,7 +127,7 @@ class TranscriptState {
         frame = new
         if (first && new.rowCount() > 0u) {
             for (i in 0u until new.rowCount()) new.placement(i)?.let { knownKeys.add(it.key) }
-            offset = maxOffset
+            offset = if (startsAtTop) 0f else maxOffset
             settled = true
         } else if (!following) {
             anchor?.let { (key, delta) ->
@@ -163,7 +169,7 @@ class TranscriptState {
     fun scrollBy(delta: Float): Float {
         val before = offset
         offset = (offset + delta).coerceIn(0f, maxOffset)
-        if (!following && !dragging && delta > 0 && distanceFromBottom < 70f) following = true
+        if (!startsAtTop && !following && !dragging && delta > 0 && distanceFromBottom < 70f) following = true
         return offset - before
     }
 
