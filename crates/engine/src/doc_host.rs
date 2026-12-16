@@ -28,6 +28,8 @@ use crate::sessions::{SessionsEngine, SteerOutcome};
 use crate::workspace_host::WorkspaceHost;
 use crate::{EngineError, Terminals, new_id, now_ms};
 
+#[path = "doc_host_compare.rs"]
+mod compare_host;
 #[path = "doc_host_delegation.rs"]
 mod delegation;
 #[path = "doc_host_steps.rs"]

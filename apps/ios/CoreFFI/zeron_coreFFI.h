@@ -2198,6 +2198,11 @@ uint64_t uniffi_zeron_mobile_fn_method_transcriptview_frame(uint64_t ptr, RustCa
 void uniffi_zeron_mobile_fn_method_transcriptview_set_debug_entries(uint64_t ptr, RustBuffer entries, int8_t working, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_DOCUMENT
+void uniffi_zeron_mobile_fn_method_transcriptview_set_document(uint64_t ptr, RustBuffer path, RustBuffer text, int8_t source, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_HTML_HEIGHT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_HTML_HEIGHT
 void uniffi_zeron_mobile_fn_method_transcriptview_set_html_height(uint64_t ptr, RustBuffer id, float height, RustCallStatus *_Nonnull out_status
@@ -2848,6 +2853,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_svg_icon_png(RustBuffer svg, uint32_t sid
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DEBUG_LINE_STARTS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DEBUG_LINE_STARTS
 RustBuffer uniffi_zeron_mobile_fn_func_debug_line_starts(uint64_t text_system, RustBuffer face, float size, float width, RustBuffer text, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FILE_IS_MARKDOWN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FILE_IS_MARKDOWN
+int8_t uniffi_zeron_mobile_fn_func_file_is_markdown(RustBuffer path, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_LAYOUT_FIXTURE_MARKDOWN
@@ -3600,6 +3610,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_svg_icon_png(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DEBUG_LINE_STARTS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DEBUG_LINE_STARTS
 uint16_t uniffi_zeron_mobile_checksum_func_debug_line_starts(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FILE_IS_MARKDOWN
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FILE_IS_MARKDOWN
+uint16_t uniffi_zeron_mobile_checksum_func_file_is_markdown(void
     
 );
 #endif
@@ -5574,6 +5590,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_frame(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_DEBUG_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_DEBUG_ENTRIES
 uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_set_debug_entries(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_DOCUMENT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_DOCUMENT
+uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_set_document(void
     
 );
 #endif

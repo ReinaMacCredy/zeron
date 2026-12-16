@@ -100,6 +100,7 @@ local engine: { [string]: any } = {
 		effectiveDirectory = "~/.zeron/worktrees",
 	},
 	GetTitleSettings = {},
+	GetAdvisorSettings = { enabled = false },
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
@@ -376,7 +377,7 @@ local answers: { [string]: (arg: any) -> any } = {
 				local w = table.clone(engine[get])
 				w.settings = arg.params
 				engine[get] = w
-			elseif m == "SetTitleSettings" or m == "SetBackgroundSettings" or m == "SetPrivacySettings" then
+			elseif m == "SetTitleSettings" or m == "SetAdvisorSettings" or m == "SetBackgroundSettings" or m == "SetPrivacySettings" then
 				engine[get] = arg.params
 			elseif m == "SetToolSettings" then
 				engine[get] = { settings = arg.params, disabled = {} }

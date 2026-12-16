@@ -92,6 +92,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetWorktreeSettings",
     "GetTitleSettings",
     "SetTitleSettings",
+    "GetAdvisorSettings",
+    "SetAdvisorSettings",
     "GetNativeSubagents",
     "SetNativeSubagents",
     "GetCompactionSettings",

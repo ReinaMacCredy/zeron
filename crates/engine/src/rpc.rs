@@ -83,6 +83,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use zeron_doc::{MessagePart, SessionCommandPayload};
+use zeron_proto::compare::methods as compare;
 use zeron_proto::{
     AgentEvent, AgentProfileDraft, ChatConfig, CreateWorktreeOutcome, EngineInfo, HarnessId,
     HarnessUpdatePolicy, ProjectActionDraft, Space, ToolCall, WorkspaceScope,
@@ -1764,12 +1765,12 @@ impl EngineRpc {
             .device_hub
             .as_ref()
             .is_some_and(|hub| hub.agent_access_enabled());
-        let chat_disabled = chat_id
-            .and_then(|id| self.workspace.chat_config(id))
-            .map(|config| config.disabled_tools)
-            .unwrap_or_default();
-        self.registry
-            .tool_settings_state(devices_on, &chat_disabled)
+        let config = chat_id.and_then(|id| self.workspace.chat_config(id));
+        self.registry.tool_settings_state(
+            devices_on,
+            config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
+        )
     }
 
     fn device_hub(&self) -> Result<&std::sync::Arc<crate::device_hub::DeviceHub>, RpcError> {
@@ -4369,6 +4370,8 @@ fn forwardable(method: &str) -> bool {
             | methods::CANCEL_INSTALL
             | methods::GET_TITLE_SETTINGS
             | methods::SET_TITLE_SETTINGS
+            | methods::GET_ADVISOR_SETTINGS
+            | methods::SET_ADVISOR_SETTINGS
             | methods::GET_PREDICTION_SETTINGS
             | methods::SET_PREDICTION_SETTINGS
             | methods::GET_DELEGATION_SETTINGS
@@ -4383,6 +4386,10 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_REVIEW_SETTINGS
             | methods::GET_SIDEBAR_SETTINGS
             | methods::START_REVIEW
+            | compare::START_COMPARE
+            | compare::KEEP_COMPARE
+            | compare::UNDO_KEEP
+            | compare::RETRY_COMPARE
             | methods::GET_TOOL_SETTINGS
             | methods::SET_TOOL_SETTINGS
             | methods::GET_COMMIT_CREDIT
@@ -5530,6 +5537,44 @@ impl EngineRpc {
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.title_settings())
             }
+            methods::GET_ADVISOR_SETTINGS => RpcReply::value(&self.registry.advisor_settings()),
+            methods::SET_ADVISOR_SETTINGS => {
+                let p: crate::registry::AdvisorSettings = parse_params(params)?;
+                self.registry
+                    .set_advisor_settings(p)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&self.registry.advisor_settings())
+            }
+            methods::CONSULT_ADVISOR => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    chat_id: String,
+                    #[serde(default)]
+                    question: Option<String>,
+                }
+                let p: Params = parse_params(params)?;
+                let harness = self.workspace.chat_config(&p.chat_id).map(|c| c.harness);
+                let Some(harness) = harness.filter(|h| self.registry.advisor_on_for(Some(*h))) else {
+                    return Err(RpcError::Failed(
+                        "The advisor is off for this chat: the person turns it on in Zeron's Settings".into(),
+                    ));
+                };
+                let entries = self
+                    .doc_host
+                    .open(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .watch_messages()
+                    .borrow()
+                    .entries
+                    .clone();
+                let transcript = crate::advisor::transcript(&entries, &self.sessions.journaled_tools(&p.chat_id));
+                let cwd = self.workspace.chat(&p.chat_id).ok().flatten().and_then(|chat| chat.cwd);
+                let advice = crate::advisor::consult(&self.registry, harness, cwd.as_deref(), &transcript, p.question.as_deref())
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&advice)
+            }
             methods::GET_PREDICTION_SETTINGS => {
                 RpcReply::value(&self.sessions.prediction_settings())
             }
@@ -5586,6 +5631,41 @@ impl EngineRpc {
             methods::START_REVIEW => {
                 let p: StartReviewParams = parse_params(params)?;
                 RpcReply::value(&Box::pin(self.start_review(p)).await?)
+            }
+            compare::START_COMPARE => {
+                let p: zeron_proto::compare::StartCompareParams = parse_params(params)?;
+                let started = Box::pin(
+                    self.doc_host
+                        .start_compare(p, self.registry.delegation_settings()),
+                )
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&started)
+            }
+            compare::KEEP_COMPARE => {
+                let p: zeron_proto::compare::KeepCompareParams = parse_params(params)?;
+                let kept = self
+                    .doc_host
+                    .keep_compare(p)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&kept)
+            }
+            compare::UNDO_KEEP => {
+                let p: zeron_proto::compare::CompareChildParams = parse_params(params)?;
+                let undone = self
+                    .doc_host
+                    .undo_compare_keep(&p.chat_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&undone)
+            }
+            compare::RETRY_COMPARE => {
+                let p: zeron_proto::compare::CompareChildParams = parse_params(params)?;
+                Box::pin(self.doc_host.retry_compare(&p.chat_id))
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "chatId": p.chat_id }))
             }
             methods::SET_DELEGATION_SETTINGS => {
                 let p: crate::registry::DelegationSettings = parse_params(params)?;

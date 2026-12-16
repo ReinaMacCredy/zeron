@@ -108,6 +108,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     private(set) var following = true
+    /// A document opens at its top and is never followed down.
+    var startsAtTop = false {
+        didSet { following = !startsAtTop }
+    }
     var onFollowChange: ((Bool) -> Void)?
     var onAction: ((String) -> Void)?
     var onSubagent: ((String, String, Bool) -> Void)?
@@ -296,7 +300,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     private func setFollowing(_ value: Bool) {
-        guard following != value else { return }
+        guard following != value, !(value && startsAtTop) else { return }
         following = value
         onFollowChange?(value)
         if !value { stopSpring() }
@@ -365,7 +369,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
         if first {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
-            contentOffset.y = maxOffsetY
+            contentOffset.y = startsAtTop ? -adjustedContentInset.top : maxOffsetY
         } else if following {
             if let old, old.width() != frame.width() {
                 stopSpring()

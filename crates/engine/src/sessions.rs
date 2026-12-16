@@ -1422,6 +1422,7 @@ impl Inner {
         self.registry.tool_settings_state(
             devices,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
         )
     }
 
@@ -1473,6 +1474,7 @@ impl Inner {
                 .filter(|_| !disabled.contains("create_chat")),
             live(ToolGroup::Pages).then_some(zeron_proto::html_render::GUIDANCE),
             live(ToolGroup::Devices).then_some(crate::device_hub::DEVICE_TOOL_INSTRUCTIONS),
+            (!disabled.contains(zeron_proto::ADVISOR_TOOL)).then_some(crate::advisor::GUIDANCE),
         ]
         .into_iter()
         .flatten()
@@ -1544,6 +1546,7 @@ impl Inner {
         let state = self.registry.tool_settings_state(
             false,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
         );
         let off = state.disabled.iter().map(String::as_str).collect();
         zeron_proto::tools::group_live(ToolGroup::Delegation, &off)
@@ -2888,6 +2891,27 @@ impl SessionsEngine {
     /// in the parent's journal (a subagent doc id names its parent, see
     /// [`subagent_doc_id`]), so the scan looks through the tag. `None` when
     /// this device never ran the chat (a remote peer's journal).
+    /// Every top-level tool call's output and diff in the run journal, by part id.
+    pub(crate) fn journaled_tools(&self, chat_id: &str) -> crate::advisor::JournaledTools {
+        let events = match self.inner.journal.replay(chat_id, 0) {
+            Ok(events) => events,
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "journal scan for the advisor failed");
+                return Default::default();
+            }
+        };
+        let mut tools = crate::advisor::JournaledTools::new();
+        for (_, event) in events {
+            match event {
+                AgentEvent::ToolResult { id, output, diff, .. } => {
+                    tools.insert(id, (output, diff));
+                }
+                _ => {}
+            }
+        }
+        tools
+    }
+
     pub fn journaled_tool_diff(&self, chat_id: &str, part_id: &str) -> Option<ToolDiff> {
         let chat_id = chat_id
             .split_once("--sub--")
@@ -5880,10 +5904,14 @@ impl SessionsEngine {
                     .cache_harness_session(&chat_id, &session_id, &cwd, owner);
             }
             let entries = handle.doc().read_entries().unwrap_or_default();
+            // (A Compare's prompt is answered in its children's chats, never by this chat's agent.)
+            let compare_prompt =
+                |e: &SessionMessageEntry| zeron_proto::compare::compare_of_entry(&e.id).is_some();
             let prompt = entries
                 .iter()
                 .rev()
                 .find(|e| e.role == MessageRole::User)
+                .filter(|e| !compare_prompt(e))
                 .and_then(|e| {
                     e.parts.iter().find_map(|p| match p {
                         MessagePart::Text { text, .. } => {
@@ -5975,7 +6003,10 @@ impl SessionsEngine {
             }
             let stamped = handle.mark_abandoned_streams(&note)?.len();
             if stamped == 0 && pickup != Pickup::Resume && !stopped && !(crashed && tail.finished) {
-                if let Some(last) = entries.last().filter(|e| e.role == MessageRole::User) {
+                if let Some(last) = entries
+                    .last()
+                    .filter(|e| e.role == MessageRole::User && !compare_prompt(e))
+                {
                     handle.note_turn_failure(&last.id, &note)?;
                 }
             }
@@ -6239,6 +6270,22 @@ const COMPUTER_USE_EMPTY_TASK: &str = "Use Zeron Computer for this task.";
 /// Ported verbatim from astra `sidechatProviderInput.ts:3-4`.
 const SIDECHAT_BOUNDARY_INSTRUCTION: &str = "You are in a sidechat. Treat all prior conversation as reference-only context. Do not continue any prior task automatically. Do not mutate files, git, or the workspace and do not run workspace-changing commands unless the latest user message explicitly asks you to do so after this boundary. Use this sidechat for focused explanation, safety checks, summaries, and alternatives.";
 
+const COMPARE_BOUNDARY_INSTRUCTION: &str = "The person sent this request to several agents at once, and you are one of them, in a chat of your own and, when the project uses git, a worktree of your own. The conversation below is from the chat they asked in: treat it as reference-only context. Do the request in the latest user message yourself. Leave your changes in this folder; if the person keeps your answer, Zeron commits and merges them.";
+
+fn compare_prompt(typed: &str, source_copy: &str) -> String {
+    let mut prompt =
+        format!("<compare_boundary>\n{COMPARE_BOUNDARY_INSTRUCTION}\n</compare_boundary>\n\n");
+    if !source_copy.is_empty() {
+        prompt.push_str(&format!(
+            "<compare_context>\n{source_copy}\n</compare_context>\n\n"
+        ));
+    }
+    prompt.push_str(&format!(
+        "<latest_user_message>\n{typed}\n</latest_user_message>"
+    ));
+    prompt
+}
+
 /// How much of the source transcript a sidechat's first turn carries.
 const SIDECHAT_CONTEXT_BUDGET_CHARS: usize = 48_000;
 
@@ -6423,6 +6470,20 @@ impl Inner {
         // A command picked from the list comes as its reference, which reaches the agent as `/name`.
         let command = zeron_proto::invocation::leading_command(typed).is_some()
             || native_command(typed, harness_id);
+        let compare = (!command)
+            .then(|| self.doc_host()?.compare_context(chat_id, user_entry_id))
+            .flatten();
+        let wrapped = match compare {
+            Some(compare) => {
+                let mut wrapped = wrapped.unwrap_or_else(|| HarnessPrompt {
+                    prompt: typed.to_owned(),
+                    handoff: None,
+                });
+                wrapped.prompt = format!("{compare}\n\n{}", wrapped.prompt);
+                Some(wrapped)
+            }
+            None => wrapped,
+        };
         let owed = Owed {
             note: self.take_compact_note(chat_id, command),
             compacted: (!command)
@@ -6910,7 +6971,10 @@ impl Inner {
             handoff: None,
         });
         let typed = invoked.as_deref().unwrap_or(typed);
-        if let Some(prompt) = self.sidechat_harness_prompt(chat_id, typed) {
+        if let Some(prompt) = self
+            .sidechat_harness_prompt(chat_id, typed)
+            .or_else(|| self.compare_harness_prompt(chat_id, typed))
+        {
             return Some(HarnessPrompt {
                 prompt,
                 handoff: None,
@@ -6955,6 +7019,38 @@ impl Inner {
             prompt: format!("{context}\n\n<latest_user_message>\n{typed}\n</latest_user_message>"),
             handoff,
         })
+    }
+
+    /// A Compare child's turns until it first answers: the source chat's
+    /// conversation before the request, as reference, ahead of the request.
+    fn compare_harness_prompt(&self, chat_id: &str, typed: &str) -> Option<String> {
+        let delegation = self.workspace()?.chat(chat_id).ok().flatten()?.delegation?;
+        let compare = delegation.compare?;
+        let host = self.doc_host()?;
+        if host
+            .open(chat_id)
+            .ok()?
+            .doc()
+            .completed_assistant_index(None)
+            .is_some()
+        {
+            return None;
+        }
+        let entries = host
+            .open(&delegation.delegated_by_chat_id)
+            .ok()?
+            .doc()
+            .read_entries()
+            .ok()?;
+        let asked = zeron_proto::compare::prompt_entry_id(&compare.id);
+        let before = entries
+            .iter()
+            .position(|entry| entry.id == asked)
+            .unwrap_or(entries.len());
+        Some(compare_prompt(
+            typed,
+            &bounded_source_copy(&entries[..before], SIDECHAT_CONTEXT_BUDGET_CHARS),
+        ))
     }
 
     /// What a sidechat's harness receives in place of the typed text: the
@@ -11056,7 +11152,9 @@ fn render_parts_with_policy(
                     );
                 let suppress_exec_tail = suppress
                     || zeron_proto::delegation::is_delegating_command(call)
-                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. }) && !is_display_error);
+                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
+                        && !is_display_error
+                        && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
                 MessagePart::Tool {
                     id: id.clone(),
                     call: sanitized,

@@ -7529,6 +7529,12 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
     
     func setDebugEntries(entries: [DebugEntry], working: Bool) 
     
+    /**
+     * Lays out a file instead of a chat: Markdown as its preview (`source`
+     * false), anything else as numbered lines highlighted by its path.
+     */
+    func setDocument(path: String, text: String, source: Bool) 
+    
     func setHtmlHeight(id: String, height: Float) 
     
     func setMath(enabled: Bool, face: MathFace, sizePercent: UInt16) 
@@ -7671,6 +7677,21 @@ open func setDebugEntries(entries: [DebugEntry], working: Bool)  {try! rustCall(
             self.uniffiCloneHandle(),
         FfiConverterSequenceTypeDebugEntry.lower(entries),
         FfiConverterBool.lower(working),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Lays out a file instead of a chat: Markdown as its preview (`source`
+     * false), anything else as numbered lines highlighted by its path.
+     */
+open func setDocument(path: String, text: String, source: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_transcriptview_set_document(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(path),
+        FfiConverterString.lower(text),
+        FfiConverterBool.lower(source),uniffiCallStatus
     )
 }
 }
@@ -38468,6 +38489,17 @@ public func debugLineStarts(textSystem: TextSystem, face: FaceRole, size: Float,
     )
 })
 }
+/**
+ * Whether a file opens as a Markdown preview, as on the desktop.
+ */
+public func fileIsMarkdown(path: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_func_file_is_markdown(
+        FfiConverterString.lower(path),uniffiCallStatus
+    )
+})
+}
 public func layoutFixtureMarkdown() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -38841,6 +38873,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_debug_line_starts() != 18568) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_file_is_markdown() != 46185) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_layout_fixture_markdown() != 43451) {
@@ -39828,6 +39863,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_debug_entries() != 8637) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_set_document() != 48618) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_html_height() != 47735) {

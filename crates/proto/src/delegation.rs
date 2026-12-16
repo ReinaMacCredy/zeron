@@ -1400,6 +1400,21 @@ pub fn is_delegating_command(call: &crate::ToolCall) -> bool {
     }
 }
 
+/// A call of Zeron's `advisor` tool, over MCP, the compact bridge or the CLI.
+pub fn is_zeron_advisor(call: &crate::ToolCall) -> bool {
+    zeron_tool(call).is_some_and(|(tool, _)| tool == crate::ADVISOR_TOOL)
+}
+
+/// The question an `advisor` call asked, if it asked one.
+pub fn advisor_question(call: &crate::ToolCall) -> Option<String> {
+    let (tool, input) = zeron_tool(call)?;
+    if tool != crate::ADVISOR_TOOL {
+        return None;
+    }
+    let question = input?.get("question")?.as_str()?.trim().to_owned();
+    (!question.is_empty()).then_some(question)
+}
+
 pub fn delegating(call: &crate::ToolCall) -> Option<(DelegatingKind, Vec<Delegating>)> {
     let (tool, input) = zeron_tool(call)?;
     let input = input.as_deref()?;

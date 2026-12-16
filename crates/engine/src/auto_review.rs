@@ -76,6 +76,7 @@ pub(crate) async fn review(
                 model: target.model,
                 prompt: prompt(&questions, &folder, &request),
                 instructions: zeron_harness::AUTO_REVIEW_INSTRUCTIONS,
+                reasoning: Some(zeron_proto::ReasoningLevel::Minimal),
                 attempt_timeout: limit,
                 retry_delays_ms: &[],
             },

@@ -821,7 +821,13 @@ pub(crate) fn derive(
     let mut active: Vec<&Chat> = state
         .chats
         .iter()
-        .filter(|c| !c.archived && c.is_top_level())
+        // (A Compare's children are delegated, but stand in the section the engine puts them in.)
+        .filter(|c| {
+            !c.archived
+                && (c.is_top_level()
+                    || (rc.section_of.contains_key(c.id.as_str())
+                        && c.delegation.as_ref().is_some_and(|d| d.compare.is_some())))
+        })
         .filter(|c| !unstarted_sidechat(c, cx))
         .filter(|c| {
             !moved.contains(c.id.as_str())

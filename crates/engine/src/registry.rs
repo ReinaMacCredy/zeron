@@ -79,6 +79,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
 struct HarnessPrefsFile {
     disabled: Vec<HarnessId>,
     titles: TitleSettings,
+    advisor: AdvisorSettings,
     predictions: PredictionSettings,
     delegation: DelegationSettings,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -119,6 +120,15 @@ const NEW_MODEL_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TitleSettings {
+    pub harness: Option<HarnessId>,
+    pub model: Option<String>,
+}
+
+/// Zeron's `advisor` tool for harnesses without a native one (Claude Code has its own).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AdvisorSettings {
+    pub enabled: bool,
     pub harness: Option<HarnessId>,
     pub model: Option<String>,
 }
@@ -721,6 +731,29 @@ impl HarnessRegistry {
         Ok(())
     }
 
+    pub fn advisor_settings(&self) -> AdvisorSettings {
+        self.prefs().advisor.clone()
+    }
+
+    pub fn set_advisor_settings(&self, mut settings: AdvisorSettings) -> Result<(), String> {
+        if let Some(id) = settings.harness {
+            if !zeron_harness::supports_titles(id) || !self.enabled_set().contains(&id) {
+                return Err("Choose an enabled agent that can answer as the advisor".into());
+            }
+        } else if settings.model.is_some() {
+            return Err("Choose the advisor's agent before choosing a model".into());
+        }
+        settings.model = settings.model.filter(|model| !model.trim().is_empty());
+        self.prefs().advisor = settings;
+        self.persist_prefs();
+        Ok(())
+    }
+
+    /// Whether a chat on `harness` gets Zeron's `advisor` tool.
+    pub fn advisor_on_for(&self, harness: Option<HarnessId>) -> bool {
+        harness.is_some_and(|harness| harness != HarnessId::ClaudeCode) && self.prefs().advisor.enabled
+    }
+
     pub fn prediction_settings(&self) -> PredictionSettings {
         self.prefs().predictions.clone()
     }
@@ -831,6 +864,7 @@ impl HarnessRegistry {
         &self,
         devices_on: bool,
         chat_disabled: &[String],
+        chat_harness: Option<HarnessId>,
     ) -> zeron_proto::tools::ToolSettingsState {
         let also_off: &[zeron_proto::tools::ToolGroup] = if devices_on {
             &[]
@@ -839,6 +873,9 @@ impl HarnessRegistry {
         };
         let mut state = self.tool_settings().for_chat(chat_disabled).state(also_off);
         state.settings = self.tool_settings();
+        if !self.advisor_on_for(chat_harness) {
+            state.disabled.push(zeron_proto::ADVISOR_TOOL.to_owned());
+        }
         state
     }
 
@@ -1870,7 +1907,7 @@ mod tests {
         global.set_tool("html_render", false);
         registry.set_tool_settings(global.clone());
         let chat = vec!["mcp__zeron__ask_user".to_owned(), "WebFetch".to_owned()];
-        let state = registry.tool_settings_state(false, &chat);
+        let state = registry.tool_settings_state(false, &chat, None);
         assert_eq!(
             state.settings, global,
             "Settings > Tools shows the global switches"
@@ -1884,7 +1921,7 @@ mod tests {
         assert!(!state.disabled.iter().any(|t| t == "WebFetch"));
         assert!(
             !registry
-                .tool_settings_state(true, &[])
+                .tool_settings_state(true, &[], None)
                 .disabled
                 .iter()
                 .any(|t| t == "device_list")

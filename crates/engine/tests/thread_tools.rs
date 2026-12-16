@@ -2489,6 +2489,329 @@ async fn a_never_wake_child_finishes_without_waking_its_idle_owner() {
     rig.core.shutdown().await;
 }
 
+fn compare_agents() -> serde_json::Value {
+    let mock = serde_json::to_value(HarnessId::Mock).unwrap();
+    serde_json::json!([{ "harness": mock, "model": "m1" }, { "harness": mock, "model": "m2" }])
+}
+
+fn compare_children(started: &serde_json::Value) -> Vec<String> {
+    started["children"]
+        .as_array()
+        .expect("children")
+        .iter()
+        .map(|child| child["chatId"].as_str().expect("a child chat").to_string())
+        .collect()
+}
+
+fn compare_prompts(rig: &Rig, tag: &str) -> Vec<String> {
+    rig.prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|prompt| prompt.contains(tag))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_compare_runs_never_waking_children_and_the_next_turn_learns_the_kept_answer() {
+    use zeron_proto::compare::methods::{KEEP_COMPARE, START_COMPARE, UNDO_KEEP};
+    let rig = rig(Duration::from_millis(5));
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let start = serde_json::json!({
+        "ownerChatId": "lead", "text": "Draft the hero", "agents": compare_agents(),
+        "clientRequestId": "r1",
+    });
+    let started = client
+        .call(START_COMPARE, start.clone())
+        .await
+        .expect("start");
+    assert_eq!(
+        client.call(START_COMPARE, start).await.expect("again"),
+        started
+    );
+    let compare = started["compareId"]
+        .as_str()
+        .expect("compare id")
+        .to_string();
+    let kids = compare_children(&started);
+    assert_eq!(kids.len(), 2);
+    for (order, kid) in kids.iter().enumerate() {
+        let d = delegation(&rig.core, kid);
+        assert_eq!(d.wake, zeron_proto::DelegationWake::Never);
+        let at = d.compare.expect("a compare child");
+        assert_eq!((at.id.as_str(), at.order), (compare.as_str(), order as u32));
+        let model = rig
+            .core
+            .workspace
+            .chat(kid)
+            .unwrap()
+            .unwrap()
+            .config
+            .unwrap()
+            .model;
+        assert_eq!(model.as_deref(), Some(["m1", "m2"][order]));
+    }
+    assert!(rig.core.sessions.delegations().waiting_on("lead").is_none());
+    let asked = entries(&rig.core, "lead");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].id, zeron_proto::compare::prompt_entry_id(&compare));
+    let section = rig
+        .core
+        .workspace
+        .sidebar_preferences_snapshot()
+        .sections
+        .into_iter()
+        .find(|section| section.id == format!("compare-{compare}"))
+        .expect("a sidebar group");
+    assert_eq!(section.name, "Compare: Draft the hero");
+    assert_eq!(section.session_ids.len(), 2);
+    wait_for(
+        || {
+            kids.iter()
+                .all(|kid| !delegation(&rig.core, kid).is_running())
+        },
+        "both answers",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        entries(&rig.core, "lead").len(),
+        1,
+        "the source chat ran no turn"
+    );
+    assert_eq!(queue_len(&rig.core, "lead"), 0);
+    assert!(!working(&rig.core, "lead"));
+    assert!(rig.core.sessions.delegations().waiting_on("lead").is_none());
+    assert_eq!(compare_prompts(&rig, "<compare_boundary>").len(), 2);
+
+    let kept = client
+        .call(KEEP_COMPARE, serde_json::json!({ "chatId": kids[1] }))
+        .await
+        .expect("keep");
+    assert_eq!(
+        kept,
+        serde_json::json!({ "status": "kept", "merged": false })
+    );
+    assert!(
+        client
+            .call(KEEP_COMPARE, serde_json::json!({ "chatId": kids[0] }))
+            .await
+            .is_err(),
+        "one answer kept at a time"
+    );
+    queue_human_run(&rig.core, "lead", "run-1", "msg-1");
+    wait_for(
+        || !compare_prompts(&rig, "<compare_results>").is_empty(),
+        "the next turn",
+    )
+    .await;
+    let told = compare_prompts(&rig, "<compare_results>").remove(0);
+    assert!(told.contains("Draft the hero"), "{told}");
+    assert!(
+        told.contains(&format!(
+            "kept the answer of {} · m2",
+            HarnessId::Mock.display_name()
+        )),
+        "{told}"
+    );
+    assert!(told.contains("noted"), "{told}");
+    let at = delegation(&rig.core, &kids[1]).compare.unwrap();
+    assert!(at.kept.expect("kept").carried);
+    wait_for(|| idle(&rig.core, "lead"), "the turn to end").await;
+    queue_run(&rig.core, "lead", "run-2", "msg-2", "and then");
+    wait_for(
+        || {
+            rig.prompts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.contains("and then"))
+        },
+        "a later turn",
+    )
+    .await;
+    assert_eq!(
+        compare_prompts(&rig, "<compare_results>").len(),
+        1,
+        "told once"
+    );
+
+    let undone = client
+        .call(UNDO_KEEP, serde_json::json!({ "chatId": kids[1] }))
+        .await
+        .expect("undo");
+    assert_eq!(
+        undone,
+        serde_json::json!({ "reset": false, "mergeStays": false })
+    );
+    assert!(
+        delegation(&rig.core, &kids[1])
+            .compare
+            .unwrap()
+            .kept
+            .is_none()
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_compare_child_runs_its_request_again_on_retry() {
+    use zeron_proto::compare::methods::{RETRY_COMPARE, START_COMPARE};
+    let rig = rig(Duration::from_millis(150));
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let started = client
+        .call(
+            START_COMPARE,
+            serde_json::json!({ "ownerChatId": "lead", "text": "Draft the hero", "agents": compare_agents() }),
+        )
+        .await
+        .expect("start");
+    let kid = compare_children(&started).remove(0);
+    wait_for(|| working(&rig.core, &kid), "the child to start").await;
+    queue_interrupt(&rig.core, &kid);
+    wait_for(
+        || !delegation(&rig.core, &kid).is_running(),
+        "the child to stop",
+    )
+    .await;
+    assert_ne!(
+        delegation(&rig.core, &kid).status,
+        zeron_proto::DelegationStatus::Completed
+    );
+    client
+        .call(RETRY_COMPARE, serde_json::json!({ "chatId": kid }))
+        .await
+        .expect("retry");
+    assert!(delegation(&rig.core, &kid).is_running());
+    wait_for(
+        || delegation(&rig.core, &kid).status == zeron_proto::DelegationStatus::Completed,
+        "the retried answer",
+    )
+    .await;
+    let asked = entries(&rig.core, &kid)
+        .iter()
+        .filter(|entry| entry.role == MessageRole::User)
+        .count();
+    assert_eq!(asked, 2, "the request ran again in the same chat");
+    assert_eq!(entries(&rig.core, "lead").len(), 1);
+    rig.core.shutdown().await;
+}
+
+fn scratch_git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[tokio::test]
+async fn a_kept_compare_answer_merges_its_worktree_into_a_clean_checkout_and_undo_resets_it() {
+    use zeron_proto::compare::methods::{KEEP_COMPARE, START_COMPARE, UNDO_KEEP};
+    let rig = rig(Duration::from_millis(5));
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "Test"],
+        &["config", "user.email", "test@example.com"],
+    ] {
+        scratch_git(&repo, args);
+    }
+    std::fs::write(repo.join("a.md"), "one\n").unwrap();
+    scratch_git(&repo, &["add", "-A"]);
+    scratch_git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = scratch_git(&repo, &["rev-parse", "HEAD"]);
+    rig.core
+        .repos
+        .set_worktree_settings(zeron_proto::WorktreeSettings {
+            use_custom_directory: true,
+            custom_directory: Some(dir.path().join("worktrees").to_string_lossy().into()),
+        })
+        .await
+        .unwrap();
+    rig.core
+        .workspace
+        .create_chat(
+            "src",
+            Some("space-tt"),
+            None,
+            None,
+            Some(repo.to_string_lossy().into()),
+        )
+        .unwrap();
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let started = client
+        .call(
+            START_COMPARE,
+            serde_json::json!({ "ownerChatId": "src", "text": "Draft the hero", "agents": compare_agents() }),
+        )
+        .await
+        .expect("start");
+    let kids = compare_children(&started);
+    wait_for(
+        || {
+            kids.iter()
+                .all(|kid| delegation(&rig.core, kid).compare.unwrap().files.is_some())
+        },
+        "both answers counted",
+    )
+    .await;
+    let kid = rig.core.workspace.chat(&kids[0]).unwrap().unwrap();
+    let worktree = std::path::PathBuf::from(kid.cwd.clone().expect("a worktree"));
+    assert_ne!(worktree, repo);
+    let at = delegation(&rig.core, &kid.id).compare.unwrap();
+    assert_eq!(
+        (at.base.as_deref(), at.files),
+        (Some(base.as_str()), Some(0))
+    );
+
+    std::fs::write(worktree.join("hero.md"), "kept\n").unwrap();
+    std::fs::write(repo.join("a.md"), "unsaved\n").unwrap();
+    let dirty = client
+        .call(KEEP_COMPARE, serde_json::json!({ "chatId": kid.id }))
+        .await
+        .expect("keep");
+    assert_eq!(dirty, serde_json::json!({ "status": "dirty" }));
+    assert!(
+        delegation(&rig.core, &kid.id)
+            .compare
+            .unwrap()
+            .kept
+            .is_none()
+    );
+    scratch_git(&repo, &["checkout", "--", "a.md"]);
+    let kept = client
+        .call(KEEP_COMPARE, serde_json::json!({ "chatId": kid.id }))
+        .await
+        .expect("keep");
+    assert_eq!(kept["status"], "kept");
+    assert_eq!(kept["merged"], true);
+    assert_eq!(kept["merge"]["files"], serde_json::json!(["hero.md"]));
+    assert_eq!(kept["merge"]["preHead"], base.as_str());
+    assert!(repo.join("hero.md").exists());
+    let undone = client
+        .call(UNDO_KEEP, serde_json::json!({ "chatId": kid.id }))
+        .await
+        .expect("undo");
+    assert_eq!(
+        undone,
+        serde_json::json!({ "reset": true, "mergeStays": false })
+    );
+    assert_eq!(scratch_git(&repo, &["rev-parse", "HEAD"]), base);
+    assert!(!repo.join("hero.md").exists());
+    rig.core.shutdown().await;
+}
+
 const LEAVE_RUNNING: &str = "LEAVE IT RUNNING: ";
 
 /// A prompt starting with [`LEAVE_RUNNING`] ends its turn with one background
