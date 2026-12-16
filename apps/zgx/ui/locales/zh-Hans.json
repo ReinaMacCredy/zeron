@@ -3952,7 +3952,18 @@
         "devices": "与“设置 > 设备中心”中的智能体访问为同一开关"
       },
       "show_tools": "显示{group}的工具",
-      "group_off": "整个分组已关闭。你在下方的选择会保留，等你重新打开时生效。"
+      "group_off": "整个分组已关闭。你在下方的选择会保留，等你重新打开时生效。",
+      "advisor": {
+        "title": "Advisor",
+        "description": "A stronger model an agent can consult mid-task. It reads the chat's whole transcript and answers in one reply. Claude Code chats use Claude's own advisor instead.",
+        "terms": "advisor reviewer second opinion consult codex cursor stronger model",
+        "label": "Advisor for other agents",
+        "switch_description": "Off by default. When on, the chat's transcript is sent to the advisor's model, which may be another provider's.",
+        "model": "Advisor model",
+        "automatic": "Automatic",
+        "automatic_description": "Claude's strongest model when Claude Code is on this computer, else the chat's own agent's.",
+        "model_description": "Every chat that consults the advisor asks this model."
+      }
     },
     "features": {
       "usage": {

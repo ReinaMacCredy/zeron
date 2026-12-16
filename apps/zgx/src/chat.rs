@@ -9710,6 +9710,12 @@ impl Tally {
                 let failed = p["isError"].as_bool() == Some(true);
                 let call = &p["call"];
                 let (kind, edited) = match call["kind"].as_str().unwrap_or_default() {
+                    _ if zeron_proto::is_advisor_call(call) => (
+                        CallKind::Advisor {
+                            out: p["resolved"].as_bool() != Some(true),
+                        },
+                        None,
+                    ),
                     "exec" => (CallKind::Command, None),
                     "writeFile" | "editFile" => (
                         CallKind::Edit,
@@ -9723,12 +9729,6 @@ impl Tally {
                     "search" | "glob" | "webSearch" => (CallKind::Search, None),
                     "webFetch" => (CallKind::Fetch, None),
                     "todo" => (CallKind::Todo, None),
-                    "unknown" if call["name"].as_str() == Some(zeron_proto::ADVISOR_TOOL_NAME) => (
-                        CallKind::Advisor {
-                            out: p["resolved"].as_bool() != Some(true),
-                        },
-                        None,
-                    ),
                     _ => match cloud_setup_step(p) {
                         Some(step) => (CallKind::Cloud { woke: step == "wake" }, None),
                         None => (CallKind::Other, None),
@@ -10022,6 +10022,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
             let parsed_once: std::cell::OnceCell<Option<zeron_proto::ToolCall>> = std::cell::OnceCell::new();
             let parsed = || parsed_once.get_or_init(|| serde_json::from_value(call.clone()).ok()).as_ref();
             match call["kind"].as_str().unwrap_or_default() {
+                _ if zeron_proto::is_advisor_call(call) => ("advisor", "Advisor".into(), call["input"]["question"].as_str().map(Into::into)),
                 "exec" => ("exec", "Ran".into(), s("command").map(|c| short_command(&c))),
                 "readFile" => ("read", "Read".into(), s("path").map(|p| base(&p))),
                 "writeFile" => ("write", "Wrote".into(), s("path").map(|p| base(&p))),
@@ -10057,7 +10058,6 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
                         ("mcp", "Used".into(), Some(format!("{server}.{}", action.unwrap_or(&tool))))
                     }
                 }
-                _ if parsed().is_some_and(zeron_proto::ToolCall::is_advisor) => ("advisor", "Advisor".into(), None),
                 _ if parsed().and_then(zeron_proto::cloud_setup_step).is_some() => {
                     let step = parsed().and_then(zeron_proto::cloud_setup_step).unwrap_or_default();
                     (if matches!(step, "clone" | "branch") { "git" } else { "cloud" }, s("name").unwrap_or_default(), None)
@@ -10231,6 +10231,9 @@ fn call_text(part: &Json) -> Option<String> {
     let call = &part["call"];
     if cloud_setup_step(part).is_some() {
         return call["input"]["command"].as_str().filter(|c| !c.trim().is_empty()).map(str::to_owned);
+    }
+    if zeron_proto::is_advisor_call(call) {
+        return call["input"]["question"].as_str().filter(|q| !q.trim().is_empty()).map(str::to_owned);
     }
     let s = |k: &str| call[k].as_str().filter(|v| !v.trim().is_empty());
     let input = |head: String| match call.get("input").filter(|v| !v.is_null()) {
@@ -10741,8 +10744,7 @@ fn consulting_advisor(last: &Json) -> bool {
             parts.iter().any(|p| {
                 p["kind"].as_str() == Some("tool")
                     && p["resolved"].as_bool() != Some(true)
-                    && p["call"]["kind"].as_str() == Some("unknown")
-                    && p["call"]["name"].as_str() == Some(zeron_proto::ADVISOR_TOOL_NAME)
+                    && zeron_proto::is_advisor_call(&p["call"])
             })
         })
 }

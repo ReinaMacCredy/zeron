@@ -672,6 +672,10 @@ pub fn tool_chip_content(call: &crate::ToolCall) -> (&'static str, String) {
 fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
     use crate::ToolCall;
     match call {
+        call if call.is_advisor() => (
+            "Advisor",
+            crate::delegation::advisor_question(call).unwrap_or_default(),
+        ),
         ToolCall::Exec { command } => ("Run", command.clone()),
         ToolCall::ReadFile { path } => ("Read", path.clone()),
         ToolCall::WriteFile { path, .. } => ("Write", path.clone()),
@@ -704,7 +708,6 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (&'static str, String) {
                 .and_then(|input| crate::tools::action_label(tool, input));
             ("MCP", format!("{server} · {}", action.unwrap_or(tool)))
         }
-        call if call.is_advisor() => ("Advisor", String::new()),
         // Subagent spawns decode as Unknown named "Agent[: <description>]"
         // (every native driver's convention): label them "Agent" with the
         // description as the detail — "Tool · Agent: scan repo" read as two

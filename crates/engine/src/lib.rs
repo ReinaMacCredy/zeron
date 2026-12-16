@@ -45,6 +45,7 @@ mod chat_persistence;
 mod chat_wallpaper;
 mod claude_memory;
 mod claude_settings;
+mod advisor;
 mod commit_messages;
 mod instruction_drafts;
 pub mod computer;

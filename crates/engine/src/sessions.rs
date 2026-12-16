@@ -1422,6 +1422,7 @@ impl Inner {
         self.registry.tool_settings_state(
             devices,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
         )
     }
 
@@ -1473,6 +1474,7 @@ impl Inner {
                 .filter(|_| !disabled.contains("create_chat")),
             live(ToolGroup::Pages).then_some(zeron_proto::html_render::GUIDANCE),
             live(ToolGroup::Devices).then_some(crate::device_hub::DEVICE_TOOL_INSTRUCTIONS),
+            (!disabled.contains(zeron_proto::ADVISOR_TOOL)).then_some(crate::advisor::GUIDANCE),
         ]
         .into_iter()
         .flatten()
@@ -1544,6 +1546,7 @@ impl Inner {
         let state = self.registry.tool_settings_state(
             false,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
+            config.as_ref().map(|c| c.harness),
         );
         let off = state.disabled.iter().map(String::as_str).collect();
         zeron_proto::tools::group_live(ToolGroup::Delegation, &off)
@@ -2888,6 +2891,27 @@ impl SessionsEngine {
     /// in the parent's journal (a subagent doc id names its parent, see
     /// [`subagent_doc_id`]), so the scan looks through the tag. `None` when
     /// this device never ran the chat (a remote peer's journal).
+    /// Every top-level tool call's output and diff in the run journal, by part id.
+    pub(crate) fn journaled_tools(&self, chat_id: &str) -> crate::advisor::JournaledTools {
+        let events = match self.inner.journal.replay(chat_id, 0) {
+            Ok(events) => events,
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "journal scan for the advisor failed");
+                return Default::default();
+            }
+        };
+        let mut tools = crate::advisor::JournaledTools::new();
+        for (_, event) in events {
+            match event {
+                AgentEvent::ToolResult { id, output, diff, .. } => {
+                    tools.insert(id, (output, diff));
+                }
+                _ => {}
+            }
+        }
+        tools
+    }
+
     pub fn journaled_tool_diff(&self, chat_id: &str, part_id: &str) -> Option<ToolDiff> {
         let chat_id = chat_id
             .split_once("--sub--")
@@ -11128,7 +11152,9 @@ fn render_parts_with_policy(
                     );
                 let suppress_exec_tail = suppress
                     || zeron_proto::delegation::is_delegating_command(call)
-                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. }) && !is_display_error);
+                    || (!matches!(sanitized, zeron_proto::ToolCall::Exec { .. })
+                        && !is_display_error
+                        && !zeron_proto::delegation::is_zeron_advisor(&sanitized));
                 MessagePart::Tool {
                     id: id.clone(),
                     call: sanitized,
