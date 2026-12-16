@@ -76,3 +76,13 @@ The **Computer** group is the same switch as [Settings > This Mac > Computer use
 A chat that is already running keeps its tool list until its next turn, but a call to a tool you turned off is refused right away.
 
 > To turn tools off for only some chats, set the **Tools** field of an [agent profile](zeron://docs/agent-profiles).
+
+## Advisor for other agents
+
+Claude Code has an advisor of its own: a stronger model it can consult mid-task. **Advisor for other agents**, in the **Advisor** section of [Settings > Tools](zeron://settings/tools), gives Codex, Cursor and the other agents Zeron runs an `advisor` tool too. It is off by default.
+
+When an agent calls it, Zeron hands the advisor the chat's whole transcript and the agent's question, and the advisor answers in one reply without tools of its own. The working row reads **Consulting advisor…** meanwhile, and the call then sits with the chat's other tool calls, opening to its question and answer.
+
+**Advisor model** picks the model every chat asks. **Automatic**, the default, is Claude's strongest model when Claude Code is on this computer, and otherwise the chat's own agent's.
+
+> While the switch is on, what the advisor reads leaves for the advisor model's provider, which may not be the chat's own: your messages and the agent's replies, the contents of files the agent read, its edit diffs, and command and tool output, with secrets taken out the way a command's kept output is. What was typed on your computer or in a terminal, and prompts handed to other chats, are left out. A long transcript keeps its first part and as much of the newest as fits.

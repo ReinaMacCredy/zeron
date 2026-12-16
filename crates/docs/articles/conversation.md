@@ -125,7 +125,7 @@ The agent's tool calls fold into groups. Each group's title sums up what happene
 
 ![The agent's tool calls grouped under one summary](conversation-tools.jpg)
 
-Inside a group, each chip names one call. Click a chip to see exactly what ran and its output or diff. A command's chip shows it short: a leading `cd` into a folder is left out, and a full path shows only its last name. It opens into one box: its top line holds the whole command after a `$`, which scrolls sideways when it is long, with a copy button for the command. Below it is the command's whole output. When the agent was given only part of it, Zeron loads the rest by itself, and the foot of the box reads **Loading all N lines…** meanwhile. Output longer than 14 lines scrolls inside the box, and JSON output and a file the agent read are colored as code. The foot shows the number of lines, or **Exit code N** in red when the command failed, and **Copy** copies the output. When the rest of the output can't be loaded, the foot says why, such as **The device that ran this command is offline. Try again when it's back.**, with **Try again**. A long line in a diff or in the output scrolls sideways.
+Inside a group, each chip names one call. Click a chip to see exactly what ran and its output or diff. A command's chip shows it short: a leading `cd` into a folder is left out, and a full path shows only its last name. Claude Code's PowerShell calls show as commands, as its Bash calls do. It opens into one box: its top line holds the whole command after a `$`, which scrolls sideways when it is long, with a copy button for the command. Below it is the command's whole output. When the agent was given only part of it, Zeron loads the rest by itself, and the foot of the box reads **Loading all N lines…** meanwhile. Output longer than 14 lines scrolls inside the box, and JSON output and a file the agent read are colored as code. The foot shows the number of lines, or **Exit code N** in red when the command failed, and **Copy** copies the output. When the rest of the output can't be loaded, the foot says why, such as **The device that ran this command is offline. Try again when it's back.**, with **Try again**. A long line in a diff or in the output scrolls sideways.
 
 A tool from a connected server (an MCP tool) opens to what it was called with and what it gave back, loaded from the device that ran it: JSON shows as a tree whose levels open and fold, text as formatted text, and Zeron's own **orchestrator_capabilities** as a **Summary** table of agents, models, quota and effort, with a **JSON** tab beside it. Neither is synced to your other devices; while the device that ran it is offline, the row shows only the tool's name.
 
@@ -156,7 +156,7 @@ The row can also read:
 | Label | Meaning |
 | --- | --- |
 | **Sending…** | Your message is on its way and the turn has not started yet. |
-| **Consulting advisor…** | The agent is waiting on an advisor's answer. |
+| **Consulting advisor…** | The agent is waiting on an advisor's answer. For agents other than Claude Code, see [Advisor for other agents](zeron://docs/agent-tools). |
 | **Queued — will send automatically** | You are offline. Your message is saved and goes out when the connection is back. |
 | **Not delivered — click to retry** | The message did not reach the agent. Click to send it again. |
 

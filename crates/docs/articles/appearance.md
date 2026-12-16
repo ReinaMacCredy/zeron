@@ -22,6 +22,12 @@ Pick **System**, **Light**, or **Dark** at the top of the page. **System** follo
 
 **Accent color** offers **Theme default** or a preset: Zeron, Orange, Amber, Green, Cyan, Blue, or Pink. Turn on **Match wallpaper colors** to take accents and subtle tints for surfaces and borders from your background image instead. It only has an effect while a **New thread background** is set; your accent color comes back when it is off.
 
+## Borders and corners
+
+**Borders** sets how many lines Zeron draws: **All**; **Lines only**, which takes the outlines off cards, menus, fields at rest and the composer and keeps the lines between areas; or **None**, which takes both. A checkbox's edge, focus and error edges, the selected ring and accent edges stay at every level, and a box that lost its outline gets a slightly stronger fill.
+
+**Square corners** gives cards, buttons and menus sharp corners. Status dots, switches and pills stay round. Both settings are kept per device.
+
 ## Material and background
 
 - **Glass**: **Frosted** for translucent surfaces, **Opaque** for solid ones, or **Theme default**.

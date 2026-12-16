@@ -69,7 +69,7 @@ A device that is offline, or that runs a Zeron too old to answer, shows what its
 - **A chat you already started**: right-click it in the sidebar and choose **Continue on another device…** to carry on in a new chat on another machine, with its branch and uncommitted changes. See [Hand off a thread](zeron://docs/handoff).
 - **From an agent**: an agent can start a child, or run one command, on another device with this chat's code. See [Delegation and subagents](zeron://docs/delegation).
 
-In the sidebar, a server icon marks chats that run on another device (in compact rows, and in full rows when project labels are hidden).
+A chat that runs on another device wears that device's mark, in a color of its own for each device (violet for Cloud), never this device's: as a badge on the corner of its project in the sidebar, after its title in its tab, and beside it in the @ menu. With **Organize** set to **By device**, each group's header reads **· this device** or **· offline**. A delegation row for work on another device shows a ring and a running clock while it works, a tick when it is done, and **Lost connection** when the device goes offline. In such a chat the line under the composer starts with the device, hovering it shows **Device**, **Folder** and **Branch**, and the empty composer reads **Message** and the device's name.
 
 ## Send a new chat to another device with your code
 

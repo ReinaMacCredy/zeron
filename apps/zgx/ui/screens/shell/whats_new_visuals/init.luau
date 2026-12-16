@@ -57,6 +57,10 @@ local VISUALS: { [string]: Visual } = {
 	["agent-activity"] = require("@app/screens/shell/whats_new_visuals/agent_activity"),
 	["pinned-keys"] = require("@app/screens/shell/whats_new_visuals/pinned_keys"),
 	["font-smoothing"] = require("@app/screens/shell/whats_new_visuals/font_smoothing"),
+	["compare"] = require("@app/screens/shell/whats_new_visuals/compare"),
+	["advisor"] = require("@app/screens/shell/whats_new_visuals/advisor"),
+	["borders"] = require("@app/screens/shell/whats_new_visuals/borders"),
+	["palette-scopes"] = require("@app/screens/shell/whats_new_visuals/palette_scopes"),
 }
 
 function M.has(id: string?): boolean

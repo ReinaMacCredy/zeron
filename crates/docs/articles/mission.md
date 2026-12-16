@@ -16,7 +16,7 @@ The agent hands work out with `create_chat` and plans with `plan`; see [Delegati
 
 ## Mission in the composer
 
-Press **⇧⇥** (Shift+Tab) while you type in the composer, or click the **⇧⇥ Mission** key beside the microphone, to turn Mission on. In a narrow window, and while Mission is on, the key folds to a target button. While Mission is on, a **Mission ×** label sits on the composer's top edge; click it, or press **⇧⇥** again, to turn Mission off. With **Mission** on, every message you type starts a mission turn: the agent writes a plan before it does anything else, and the steps run on threads. The composer takes the accent ring, and until the chat has a plan the send button reads **Start mission**.
+Choose **Mission** under **Mode** in the composer's **+** menu, or press **⇧⇥** (Shift+Tab) until it shows, to turn Mission on. While Mission is on, a **Mission** token with a **×** sits at the start of the draft; click the **×** (**Back to One**), or step on with **⇧⇥**, to turn Mission off. With **Mission** on, every message you type starts a mission turn: the agent writes a plan before it does anything else, and the steps run on threads. The composer takes the accent ring, and until the chat has a plan the send button reads **Start mission**.
 
 A row of options opens above the composer's controls while Mission is on:
 
@@ -25,7 +25,7 @@ A row of options opens above the composer's controls while Mission is on:
 
 Mission stays on for the chat until you turn it off, and each chat has its own. A `/` command you type is not a mission turn. Messages the lead gets from its threads, and the note it gets when you approve or edit the plan, never ask for a new plan.
 
-Mission and the agent's own **Plan mode** (in the access menu) turn each other off: Plan mode is the agent's native read-only planning, Mission is Zeron's plan with steps on threads. The key, the label and the shortcut are not offered where a chat cannot lead: a side chat, a thread's own composer, and a chat whose `plan` or `create_chat` tool is off.
+Mission and **Plan** are modes of their own, so one turns the other off: Plan is the agent's native read-only planning, Mission is Zeron's plan with steps on threads. Mission is not offered where a chat cannot lead: a side chat, a thread's own composer, and a chat whose `plan` or `create_chat` tool is off.
 
 ## The Threads tab
 

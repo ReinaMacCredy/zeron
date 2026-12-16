@@ -2,6 +2,72 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.32"
+date = "Dec 16"
+hero = "whats-new-0-3-32.jpg"
+
+[[entry.features]]
+id = "compare"
+title = "Ask several agents the same thing and keep one answer"
+description = "In the composer's + menu, choose Compare under Mode, pick the agents (this chat's agent and one more to start, each with a model) and send. Each agent answers in a chat of its own, in its own worktree when the project uses git. A card under your message follows them side by side: whether each is working, the start of its answer and the files it changed, with Open, Keep and Retry. Keep merges that agent's work into your checkout, and Undo takes it back."
+details = "Send reads Compare and waits for at least two agents. Keep merges only into a checkout with no uncommitted changes; with changes, the card offers to keep the answer without merging, and a conflict names its files. Compare's chats sit together in the sidebar under Compare and open from the card, not as tabs. On its next turn, the chat you asked from learns which answer you kept. The agents run on this device."
+visual = "compare"
+
+[[entry.features]]
+id = "advisor"
+title = "Let Codex and other agents consult a stronger model"
+description = "Turn on Advisor for other agents in Settings > Tools. A Codex, Cursor or other chat that is not Claude Code can then consult the advisor mid-task: it reads the chat's whole transcript and answers in one reply. While it thinks the chat shows Consulting advisor, and the call then sits with the chat's other tools, opening to its question and answer."
+details = "Off by default. Advisor model is Automatic unless you pick one: Claude's strongest model when Claude Code is on this computer, else the chat's own agent's. When it is on, the advisor receives the chat's transcript, with the files the agent read, its edit diffs and command and tool output, secrets taken out, and sends it to the advisor model's provider, which may not be the chat's. What was typed on your computer or in a terminal, and prompts handed to other chats, stay out. Claude Code chats keep Claude's own advisor."
+visual = "advisor"
+
+[[entry.features]]
+id = "borders"
+title = "Choose how many borders Zeron draws, and make its corners square"
+description = "Settings > Appearance has Borders: All; Lines only, which takes the outlines off cards, menus, fields and the composer and keeps the lines between areas; or None, which takes both. Square corners gives cards, buttons and menus sharp corners, while status dots, switches and pills stay round."
+details = "Both are kept per device. At every level a checkbox's edge, focus and error edges and the selected ring stay, and a box that lost its outline gets a slightly stronger fill so it still stands apart."
+visual = "borders"
+
+[[entry.features]]
+id = "upstream-0-3-32"
+title = "From upstream Zeron 0.3.32: Oh My Pi as an agent, and attaching large files no longer crashes"
+image = "upstream-0-3-32-oh-my-pi.jpg"
+description = "Oh My Pi joins the agents Zeron runs, in Settings > Providers, with its sessions resumed, steering between steps and thinking levels per model. Attaching a large file no longer crashes Zeron or runs it out of memory. MCP servers that sign in with OAuth now give Zeron a refresh token, and servers that ask for many scopes connect. On iPhone, a chat keeps its real model, level, provider and sandbox when they are newer than the app."
+
+[[entry.improvements]]
+text = "In the Cmd-K palette each scope has its own placeholder, such as Search files…. Switching scopes with Tab, Cmd-1 to Cmd-5 or a click blurs the old placeholder out as the next comes in, and the chosen chip's highlight crossfades."
+visual = "palette-scopes"
+
+[[entry.improvements]]
+text = "A chat on another device wears that device's mark in its own color: on its project in the sidebar, after its tab title, in the @ menu and on delegation rows, which also count up while working and read Lost connection when the device goes offline. Device groups in the sidebar read this device or offline. The composer of such a chat names the device first, shows Device, Folder and Branch on hover, and reads Message followed by the device's name."
+
+[[entry.improvements]]
+text = "The composer's + menu holds the modes, under Attach files: One, Plan, Compare and Mission. Shift-Tab steps through them, the chosen one sits at the start of the draft with a × back to One, and Plan is offered only where the agent has a plan mode. The Plan switch and the Mission key moved there."
+
+[[entry.improvements]]
+text = "New chats start in the project's own folder by default. Pick Worktree instead under New chats start in, in Settings > General; each chat can still choose its own in the composer. A repository with no commit yet no longer fails on the first message."
+
+[[entry.improvements]]
+text = "An MCP tool's row in a chat opens to what it was called with and what it returned, JSON as a tree whose levels fold, loaded from the device that ran it. A Claude Code script (Code Mode) is one row with its description and counts, its calls one level in."
+
+[[entry.improvements]]
+text = "A command's row reads short, without a leading cd and with a full path shown by its name, and opens on the whole command. Claude Code's PowerShell calls show as commands, as Bash does."
+
+[[entry.improvements]]
+text = "Activity in a long chat's Workspace card shows its rows again and no longer stalls the app while the chat works."
+
+[[entry.improvements]]
+text = "For a chat on another device, its edits show their diffs, its files open, and ~/ links and Windows paths open, from your phone too. A Devin edit keeps its diff, and a chat an agent starts on another device always gets its project."
+
+[[entry.improvements]]
+text = "On iPhone and Android, a Markdown file opens rendered, with a switch to its source, and other text files open highlighted with line numbers. Tapping a file on Android no longer crashes."
+
+[[entry.improvements]]
+text = "An agent watching other chats with watch_threads is woken when they finish, stop or fail, not only when they ask something."
+
+[[entry.improvements]]
+text = "A pinned tab's mark and word sit centered in its hover highlight."
+
+[[entry]]
 version = "0.3.31"
 date = "Dec 13"
 hero = "whats-new-0-3-31.jpg"

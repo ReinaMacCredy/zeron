@@ -1,4 +1,4 @@
-Providers are the agents Zeron can run: Claude Code, Codex, Cursor, Devin, Grok, Hermes, fx, Pi, OpenCode, Antigravity, and Muse Code, plus any agent you add from the ACP Registry. Open [Settings > Providers](zeron://settings/providers) to choose which ones the composer offers, sign in, and add extra accounts or setups.
+Providers are the agents Zeron can run: Claude Code, Codex, Cursor, Devin, Grok, Hermes, fx, Pi, Oh My Pi, OpenCode, Antigravity, and Muse Code, plus any agent you add from the ACP Registry. Open [Settings > Providers](zeron://settings/providers) to choose which ones the composer offers, sign in, and add extra accounts or setups.
 
 ## Turn agents on and off
 

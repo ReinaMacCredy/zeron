@@ -16,7 +16,7 @@ The project chip in the composer bar (tooltip **Where the agent works**) names t
 
 ![New chat: the composer with its project chip and Plan switch, the device, branch and checkout chips, and the Needs you, Running and Recent cards](new-chat-canvas.jpg)
 
-For a git project, chips below the composer pick the checkout and branch. Choose **Current checkout** to work in place, or **New worktree** to have Zeron cut a fresh worktree and branch for this chat.
+For a git project, chips below the composer pick the checkout and branch. Choose **Local checkout** to work in the project's own folder, or **Worktree** to have Zeron cut a fresh worktree and branch for this chat. New chats start in **Local checkout**; to start them in a worktree instead, set **New chats start in** in [Settings > General](zeron://settings/general). The pick you make in the composer applies to that chat only. A repository with no commit yet always runs in its own folder, since a worktree of it would be empty.
 
 With a project of this device chosen, picking another of your devices sends your branch and unsaved changes there with the chat, and the work comes back as a branch. See [Devices](zeron://docs/devices).
 
@@ -42,7 +42,7 @@ Press Enter (or Cmd+Enter, depending on **Send messages with** in [Settings > Ge
 
 ## Start with a plan
 
-Turn on the **Plan** switch in the composer bar, or press Shift+Tab, to have the agent write a plan before it changes anything. On a list line, Shift+Tab still moves the line out a level. The composer's border takes the accent color, the placeholder reads "Describe the goal. The agent writes a plan and waits for your OK.", and the send button reads **Start plan**.
+Choose **Plan** under **Mode** in the composer's **+** menu, or press Shift+Tab, to have the agent write a plan before it changes anything. On a list line, Shift+Tab still moves the line out a level. The composer's border takes the accent color, the placeholder reads "Describe the goal. The agent writes a plan and waits for your OK.", and the send button reads **Start plan**.
 
 ![New chat with Plan on: the accent border and Start plan](new-chat-plan.jpg)
 

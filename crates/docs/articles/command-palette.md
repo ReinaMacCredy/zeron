@@ -2,7 +2,7 @@ The command palette finds threads, files, and commands from one search box. The 
 
 ## Open the palette
 
-Press Cmd+K, or click **Search** at the top of the sidebar. Press Cmd+K again, press Escape, or click outside to close it. The search box reads **Search threads, commands and files…**.
+Press Cmd+K, or click **Search** at the top of the sidebar. Press Cmd+K again, press Escape, or click outside to close it. The search box reads **Search sessions, commands and files…**.
 
 ![The command palette](palette-all.jpg)
 
@@ -10,14 +10,15 @@ Use the arrow keys to move, Enter to open the highlighted row, and Escape to clo
 
 ## Tabs
 
-The palette has four tabs. Press Cmd+1 to Cmd+4 to jump to one, or Tab and Shift+Tab to step through them.
+The palette has five scopes, each chip with its count: **All**, **Sessions**, **Commands**, **Files** and **Settings**. Press Cmd+1 to Cmd+5 to jump to one, Tab (**Next scope**) and Shift+Tab to step through them, or click a chip. Each scope has its own placeholder, such as **Search files…**; as you switch, the old placeholder blurs up and out while the next blurs in from below, and the chosen chip's highlight crossfades.
 
 | Tab | Before you type | After you type |
 | --- | --- | --- |
 | **All** | **Recent Files**, **Quick Actions**, **Recent Threads** | Matching **Threads**, **Commands**, **Files**, and **In Files** |
-| **Threads** | **Recent Threads** | Threads matching the title, project, branch, device, or pull request |
+| **Sessions** | **Recent Threads** | Threads matching the title, project, branch, device, or pull request |
 | **Commands** | **Quick Actions** | Matching **Commands** |
 | **Files** | **Recent Files** | Matching **Files** and lines **In Files** |
+| **Settings** | **Go to**: **Settings** and each of its pages, such as **Settings: Appearance** | Matching settings |
 
 Thread search includes archived threads and ignores the sidebar's project filter. File search covers the workspace of the chat you have open; type at least two characters.
 

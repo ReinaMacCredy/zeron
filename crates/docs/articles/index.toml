@@ -300,6 +300,14 @@ blurb = "Plan work as a list or a Kanban board, start a task with one click, or 
 actions = ["tasks"]
 
 [[article]]
+id = "compare"
+section = "work"
+title = "Compare"
+icon = "lucide-columns-2"
+blurb = "Send one prompt to several agents, see their answers side by side, and keep one."
+actions = ["docs/composer"]
+
+[[article]]
 id = "mission"
 section = "work"
 title = "Mission"

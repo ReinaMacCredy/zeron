@@ -62,9 +62,13 @@ When a turn stopped short (you stopped it, or it ended with an error) and the co
 
 Turn on **Show predictions** in Settings > General. After a Claude Code or Codex turn completes, the empty composer shows the message the agent predicts you will send next. Press Tab to fill it in, then edit or send it, or press Escape to dismiss it. The turn's own agent writes the suggestion: each is one extra request that reuses the turn's prompt cache, so it uses a little of your plan's usage. Claude Code skips the first turn of a chat and turns near a usage limit. Chats another agent opened or delegated get no suggestions, nor do other agents. Codex follows a change to the setting at once; an open Claude Code chat follows it once its agent restarts.
 
+## Modes
+
+The composer's **+** menu lists **Attach files** first, then **Mode**: **One** (one agent, as usual), **Plan**, **Compare** and **Mission**, each with a hint and a check on the one in use. Press Shift+Tab in the composer to step through the modes offered; on a list line, Shift+Tab outdents the line instead. The chosen mode sits as a token at the start of the draft, and its **×** (**Back to One**) turns it off. **Plan** is offered only where the chat's agent has a plan mode. See [Compare](zeron://docs/compare) and [Mission](zeron://docs/mission).
+
 ## Plan first
 
-Turn on the **Plan** switch in the composer bar, or press Shift+Tab, to have the agent write a plan before it changes anything. On a list line, Shift+Tab outdents the line instead. While Plan is on, the composer's border takes the accent color and Claude Code's send button reads **Start plan**. The pull request chat does not have the switch.
+Choose **Plan** under **Mode** in the **+** menu, or press Shift+Tab until it shows, to have the agent write a plan before it changes anything. While Plan is on, the composer's border takes the accent color and Claude Code's send button reads **Start plan**. The pull request chat does not offer it.
 
 When Claude Code's plan is ready, it arrives in the transcript as a card with its steps and two buttons:
 
