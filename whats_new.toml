@@ -25,6 +25,9 @@ text = "A message from the chat that delegated a task reaches the child as its u
 [[entry.improvements]]
 text = "Under the Native sub-agent policy, a child whose usage limit resets within 30 minutes, such as a short Devin rate limit, waits and carries on with its own model instead of switching to the parent chat's model."
 
+[[entry.improvements]]
+text = "Chats an agent opens or delegates to, on this device or another, now sit in the sidebar group of the chat that started them, and a lead's own workers get a folded group beside it, so a big delegation no longer floods the sidebar."
+
 [[entry]]
 version = "0.3.32"
 date = "Dec 16"
