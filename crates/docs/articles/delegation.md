@@ -77,7 +77,7 @@ Messages a delegated thread sends back while it works are grouped: consecutive m
 
 ![A delegated task's finished row with Open subagent](delegation-finished.jpg)
 
-Click the chip to open the child chat as a tab in the right pane, with an **Agent** badge; clicking the chip again, or the child's row in the **Live state** column, brings back the same tab. The chip of a child that is open in the pane has an accent border. The tab has its own composer, so you can talk to the child directly. A line above that composer reads **Subagent of** the parent chat, with **Open parent** to jump back. A delegated chat has no sidebar row while its parent chat has one; find it in the parent's **Live state** column.
+Click the chip to open the child chat as a tab in the right pane, with an **Agent** badge; clicking the chip again, or the child's row in the **Live state** column, brings back the same tab. The chip of a child that is open in the pane has an accent border. The tab has its own composer, so you can talk to the child directly. A line above that composer reads **Subagent of** the parent chat, with **Open parent** to jump back. A delegated chat has a row in the sidebar group of its parent chat (see [Sessions in the sidebar](zeron://docs/sessions-sidebar)); taken out of the group, it has no row while its parent chat is listed, and you find it in the parent's **Live state** column.
 
 Built-in subagents of agents such as Claude Code get a chip too; it opens the subagent's transcript as a tab in the right pane. The tab is for reading, except that a Claude Code subagent started in the background takes messages while it runs: see **Message a running subagent** below.
 
