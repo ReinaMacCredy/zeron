@@ -821,12 +821,14 @@ pub(crate) fn derive(
     let mut active: Vec<&Chat> = state
         .chats
         .iter()
-        // (A Compare's children are delegated, but stand in the section the engine puts them in.)
+        // (Delegated children stand in the section the engine puts them in.)
         .filter(|c| {
             !c.archived
                 && (c.is_top_level()
                     || (rc.section_of.contains_key(c.id.as_str())
-                        && c.delegation.as_ref().is_some_and(|d| d.compare.is_some())))
+                        && !c.is_system()
+                        && c.child_kind != Some(zeron_proto::ChildKind::Side)
+                        && c.sidechat_source_chat_id.is_none()))
         })
         .filter(|c| !unstarted_sidechat(c, cx))
         .filter(|c| {

@@ -1182,6 +1182,9 @@ impl DocHost {
                 }
             }
         };
+        if !review && let Err(err) = workspace.group_opened(&owner, &chat_id) {
+            tracing::warn!("delegate: grouping {chat_id} with {}: {err}", owner.id);
+        }
         let images = step
             .as_ref()
             .map(|step| step.images.clone())

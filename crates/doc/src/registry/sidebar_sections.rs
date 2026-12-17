@@ -6,6 +6,7 @@ use zeron_proto::{
 
 const SECTIONS: &str = "sidebarSections";
 const LOCATIONS: &str = "sidebarLocations";
+const OPENED_PREFIX: &str = "opened:";
 
 impl RegistryDoc {
     pub(super) fn observe_sidebar_row(&mut self, kind: &str, id: &str) {
@@ -68,37 +69,48 @@ impl RegistryDoc {
         }
     }
 
-    pub fn group_opened(
-        &mut self,
-        opener: &str,
-        opened: &str,
-        name: &str,
-        fresh_id: &str,
-    ) -> Result<(), DocError> {
+    /// Puts `opened` in the group of the chats `opener` opened: a group the
+    /// person made that `opener` sits in, else `opener`'s own (`opened:<id>`,
+    /// with `opener` in it when it had no group). A chat standing in
+    /// another chat's own group (a lead its chat opened) gets its own group
+    /// beside it, folded, rather than filling that one.
+    pub fn group_opened(&mut self, opener: &str, opened: &str, name: &str) -> Result<(), DocError> {
         use SidebarSectionChange::*;
+        let own = format!("{OPENED_PREFIX}{opener}");
         let section = match self.sidebar_section_of(opener) {
-            Some(id) => id,
-            None => {
-                let name: String = name.trim().chars().take(120).collect();
-                self.change_sidebar_section(&Create {
-                    id: fresh_id.into(),
-                    name: if name.is_empty() { "Chat".into() } else { name },
-                })?;
-                self.change_sidebar_section(&Assign {
-                    session_id: opener.into(),
-                    section_id: Some(fresh_id.into()),
-                    after: None,
-                    before: None,
-                })?;
-                fresh_id.into()
+            Some(id) if id == own || !id.starts_with(OPENED_PREFIX) => id,
+            at => {
+                if self.overlay_row(SECTIONS, &own).is_none() {
+                    let name: String = name.trim().chars().take(120).collect();
+                    self.change_sidebar_section(&Create {
+                        id: own.clone(),
+                        name: if name.is_empty() { "Chat".into() } else { name },
+                    })?;
+                    if at.is_some() {
+                        self.change_sidebar_section(&Collapse {
+                            id: own.clone(),
+                            collapsed: true,
+                        })?;
+                    } else {
+                        self.change_sidebar_section(&Assign {
+                            session_id: opener.into(),
+                            section_id: Some(own.clone()),
+                            after: None,
+                            before: None,
+                        })?;
+                    }
+                } else if !self.live_sidebar_section(&own) {
+                    // (The person deleted it: what it opens stays out.)
+                    return Ok(());
+                }
+                own
             }
         };
-        self.change_sidebar_section(&Assign {
-            session_id: opened.into(),
-            section_id: Some(section),
-            after: None,
-            before: None,
-        })
+        if self.overlay_row(KIND_CHATS, opened).is_none() {
+            return Err(DocError::Schema("Session no longer exists".into()));
+        }
+        // (Not Assign, which unfolds the group: a folded one stays folded.)
+        self.write_sidebar_placement(opened, &section, &None, &None)
     }
 
     pub(super) fn sidebar_location_is_pinned(&self, id: &str, pin: &RegistryRow) -> bool {

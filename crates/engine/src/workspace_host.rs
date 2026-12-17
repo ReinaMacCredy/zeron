@@ -691,14 +691,13 @@ impl WorkspaceHost {
     }
 
     pub fn group_opened(&self, opener: &Chat, opened: &str) -> Result<(), EngineError> {
-        if !opener.is_top_level()
-            || opener.child_kind.is_some()
+        if opener.is_system()
+            || opener.child_kind == Some(zeron_proto::ChildKind::Side)
             || opener.sidechat_source_chat_id.is_some()
         {
             return Ok(());
         }
         let synced = self.sync_status().is_some_and(|status| status.synced);
-        let fresh = uuid::Uuid::new_v4().to_string();
         self.mutate(|doc| {
             if self.edge_expected() && !synced && doc.sidebar_preferences().is_none() {
                 return Ok(());
@@ -707,7 +706,6 @@ impl WorkspaceHost {
                 &opener.id,
                 opened,
                 opener.title.as_deref().unwrap_or_default(),
-                &fresh,
             )?)
         })
     }

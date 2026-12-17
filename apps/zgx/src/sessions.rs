@@ -724,12 +724,9 @@ impl Layout {
         layout
     }
 
-    /// In a sidebar section of its own: a chat the person opened, or a Compare child (the engine puts a compare's children in one).
+    /// In a sidebar section: any chat but a side chat (the engine groups the chats an agent opens or delegates to).
     fn stands_in_group(&self, c: &Json, id: &str) -> bool {
-        self.grouped.contains(id)
-            && c["childKind"].is_null()
-            && c["sidechatSourceChatId"].is_null()
-            && (!c["delegation"].is_object() || c["delegation"]["compare"].is_object())
+        self.grouped.contains(id) && c["childKind"].as_str() != Some("side") && c["sidechatSourceChatId"].is_null()
     }
 
     /// The tiles of `id`'s side chats that run or ask, for its fan.
@@ -2534,16 +2531,13 @@ impl<'a> Openers<'a> {
         self.titles.get(id).copied().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("New session")
     }
 
-    fn nests(&self, id: &str, depth: usize) -> bool {
-        depth < 16 && self.parents.get(id).is_some_and(|parent| self.listed.contains(parent) && !self.nests(parent, depth + 1))
-    }
-
     fn hides(&self, c: &Json) -> bool {
         let Some(id) = c["id"].as_str() else { return true };
         if c["archived"].as_bool().unwrap_or(false) {
             return !c["parentChatId"].is_null();
         }
-        self.nests(id, 0)
+        // (A child of a child folds too: it is listed beside its parent, which is beside its own.)
+        self.parents.get(id).is_some_and(|parent| self.listed.contains(parent))
     }
 }
 

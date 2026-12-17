@@ -1771,13 +1771,27 @@ fn sidebar_groups_take_in_the_chats_a_chat_opens() {
     for id in ["opened", "next"] {
         doc.upsert_chat(&chat(id, "a")).unwrap();
     }
-    doc.group_opened("lead", "opened", "Lead", "fresh").unwrap();
-    doc.group_opened("lead", "next", "Lead", "other").unwrap();
+    doc.group_opened("lead", "opened", "Lead").unwrap();
+    doc.group_opened("lead", "next", "Lead").unwrap();
     let prefs = doc.sidebar_preferences().unwrap();
     assert_eq!(prefs.sections.len(), 1);
     assert_eq!(prefs.sections[0].name, "Lead");
     assert_eq!(prefs.sections[0].session_ids, ["lead", "opened", "next"]);
     assert!(prefs.sections[0].pinned);
+    assert!(!prefs.sections[0].collapsed);
+    // What "opened" opens gets a group of its own beside the lead's, folded.
+    doc.upsert_chat(&chat("worker", "a")).unwrap();
+    doc.group_opened("opened", "worker", "Opened").unwrap();
+    let prefs = doc.sidebar_preferences().unwrap();
+    assert_eq!(prefs.sections.len(), 2);
+    let worker = prefs.sections.iter().find(|s| s.name == "Opened").unwrap();
+    assert_eq!(worker.session_ids, ["worker"]);
+    assert!(worker.collapsed);
+    // Deleted by the person, it stays gone.
+    section_change(&mut doc, zeron_proto::SidebarSectionChange::Delete { id: worker.id.clone() });
+    doc.upsert_chat(&chat("again", "a")).unwrap();
+    doc.group_opened("opened", "again", "Opened").unwrap();
+    assert_eq!(doc.sidebar_preferences().unwrap().sections.len(), 1);
 }
 
 #[test]

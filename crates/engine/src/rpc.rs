@@ -3700,6 +3700,15 @@ impl EngineRpc {
                         .set_chat_branch(&chat_id, branch)
                         .map_err(failed)?;
                 }
+                // (A thread or child an agent opened on another device: what
+                // create_thread and delegate_task do here, for that device.)
+                if child_kind != Some(zeron_proto::ChildKind::Side)
+                    && let Some(opener) = created_by_chat_id.as_deref()
+                    && let Ok(Some(opener)) = self.workspace.chat(opener)
+                    && let Err(err) = self.workspace.group_opened(&opener, &chat_id)
+                {
+                    tracing::warn!("createChat: grouping {chat_id} with {}: {err}", opener.id);
+                }
                 Ok(())
             }
             MutateParams::CreateSpace {

@@ -19,7 +19,7 @@ An idle session shows how long ago it was active instead. While the agent runs b
 A card row carries more than the title:
 
 - Above the title, the location: the project, or the device for a chat without one (when **Show > Location** is on).
-- Below the title, the branch, after a worktree icon when the chat runs in a worktree, then the chat's changes such as **+7 −1** once Review has counted them. A side chat, a fork, or a chat that another chat opened has no row of its own while the chat it came from has one: it is listed in that chat's **Live state** column under **Beside this thread**, and opens as a tab in its right pane. When it does have a row, a chat that another chat opened shows "↳" and the name of the chat that opened it instead (see [Agents and other threads](zeron://docs/threads)).
+- Below the title, the branch, after a worktree icon when the chat runs in a worktree, then the chat's changes such as **+7 −1** once Review has counted them. A side chat, a fork, or a chat that another chat opened has no row of its own, outside a group, while the chat it came from is listed, even when that chat is itself listed beside another: it is listed in that chat's **Live state** column under **Beside this thread**, and opens as a tab in its right pane. When it does have a row, a chat that another chat opened shows "↳" and the name of the chat that opened it instead (see [Agents and other threads](zeron://docs/threads)).
 - On the right of that line: the pull request badge, a bot icon with the number of subagents, and a monitor icon when the chat runs on another device.
 - An amber pen and a faint amber wash mean the chat has unsent text in its composer.
 
@@ -95,7 +95,7 @@ Pinning a session in a group pins its group: the group moves into **Pinned** wit
 
 In the **Activity** view, a group sits where its newest session would be. While one of its sessions works, the group waits in **Working** with it, until a session in it needs you. Sleeping sessions stay in **Asleep** on their own.
 
-A chat an agent starts joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group. Take it out and it stays out. Subagents and side chats never join groups.
+A chat an agent starts or delegates to, on this device or another, joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. When the chat that started it already sits in another chat's group (a lead that chat opened, say), it goes into a group of its own beside that one, named after the chat that started it and folded at first. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group. Take it out and it stays out; delete such a group and what that chat starts next stays out too. Side chats never join groups.
 
 Agents can organize groups too: an agent's `set_thread` tool puts chats in a group by name, making it if needed, or takes them out (see [Agents and other threads](zeron://docs/threads)).
 
