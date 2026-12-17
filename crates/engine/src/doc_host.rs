@@ -6627,11 +6627,14 @@ impl DocHost {
                 Some(from),
             )?;
             // A step handback names every step thread it reports on; one sender line would hide the rest.
-            if item.input_request.is_none() && item.task_steps.is_empty() && from != chat_id {
-                let title = self
-                    .workspace()
-                    .and_then(|ws| ws.chat(from).ok().flatten())
-                    .and_then(|chat| chat.title);
+            // The chat that delegated this one speaks as its user: agents treat a peer's words as optional.
+            let chat = |id: &str| self.workspace().and_then(|ws| ws.chat(id).ok().flatten());
+            if item.input_request.is_none()
+                && item.task_steps.is_empty()
+                && from != chat_id
+                && !chat(chat_id).is_some_and(|me| me.delegated_by() == Some(from))
+            {
+                let title = chat(from).and_then(|chat| chat.title);
                 prompt = thread_message_prompt(from, title.as_deref(), &prompt);
             }
         }

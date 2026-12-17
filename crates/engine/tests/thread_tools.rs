@@ -3125,6 +3125,14 @@ async fn a_finished_child_sent_more_work_runs_again_and_wakes_its_owner_with_onl
         reopened.anchor, sent,
         "the new run is anchored on its message"
     );
+    assert!(
+        rig.prompts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|prompt| prompt == "FOLLOW-UP: which ones are slow?"),
+        "the owner's follow-up reaches the child as its user's words, unframed"
+    );
     assert_eq!(reopened.completed_at, None);
     let tasks = rig.core.sessions.delegations().of_parent("lead");
     assert_eq!(tasks.len(), 2, "the follow-up is a task of its own");
