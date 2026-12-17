@@ -14,6 +14,11 @@ local function tabs(app: any): { any }
 	return if s then s.tabs else {}
 end
 
+local function chip(app: any, group: string)
+	app:click(`#threads-group-{group}`)
+	app:frames(20)
+end
+
 local function seeded(): any
 	local app = open()
 	app:command("threads_seed")
@@ -25,32 +30,34 @@ local function seeded(): any
 	return app
 end
 
-test("threads: the tab opens first, counts the chat's rows, and groups them from Ready for review to Done", function()
+test("threads: the tab opens first, counts the chat's rows, and shows one group at a time behind chips from Working to Done", function()
 	local app = seeded()
 	local list = tabs(app)
 	expect(list[1].kind).to_be("threads")
 	expect(list[2].kind).to_be("side_chat")
 	expect(app:text(`#panel-tab-{list[1].id}-count`)).to_be("8")
 	expect(app:text("#threads-count")).to_be("8 threads")
-	local function y(sel: string): number
-		return tonumber(string.match(app:tree(sel), ",(-?[%d.]+) ")) :: number
+	local function x(sel: string): number
+		return tonumber(string.match(app:tree(sel), "(-?[%d.]+),")) :: number
 	end
 	local order = {}
-	for _, g in { "review", "waiting", "working", "planned", "done" } do
-		table.insert(order, y(`#threads-group-{g}`))
+	for _, g in { "working", "waiting", "review", "planned", "done" } do
+		table.insert(order, x(`#threads-group-{g}`))
 	end
 	for i = 2, #order do
 		expect(order[i] > order[i - 1]).to_be(true)
 	end
 	expect(app:tree("#threads-group-waiting")).to_contain("Waiting on you · 2")
-	expect(y("#threads-row-owned-dg-fail") > order[2] and y("#threads-row-owned-dg-fail") < order[3]).to_be(true)
+	expect(app:has("#threads-row-owned-dg-fail")).to_be(true)
 	expect(app:has(".threads-row-failed")).to_be(true)
-	expect(app:tree("#threads-row-step-s6")).to_contain("Skipped")
+	expect(app:has("#threads-row-owned-dg-run")).to_be(false)
 	expect(app:has("#threads-row-subagent-chat-1--sub--1")).to_be(false)
+	chip(app, "review")
 	expect(app:tree("#threads-row-peer-peer-1")).to_contain("Peer · read-only")
-	app:click("#threads-group-done")
-	app:frames(20)
-	expect(app:has("#threads-row-owned-dg-done")).to_be(false)
+	expect(app:has("#threads-row-owned-dg-fail")).to_be(false)
+	chip(app, "done")
+	expect(app:tree("#threads-row-step-s6")).to_contain("Skipped")
+	expect(app:has("#threads-row-owned-dg-done")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -87,6 +94,7 @@ end)
 
 test("threads: a step's menu marks it and runs it again; a read-only row has no Stop or Archive", function()
 	local app = seeded()
+	chip(app, "review")
 	app:hover("#threads-row-peer-peer-1")
 	app:frames(5)
 	app:click('#threads-row-peer-peer-1 >> role:button "More for A peer thread"')
@@ -103,6 +111,7 @@ test("threads: a step's menu marks it and runs it again; a read-only row has no 
 	app:click('role:menuitem "Mark done"')
 	app:frames(10)
 	expect(calls(app)).to_contain("threads.mark:s1:done")
+	chip(app, "waiting")
 	app:hover("#threads-row-step-s2")
 	app:frames(5)
 	app:click('#threads-row-step-s2 >> role:button "More for Add rate limiting to checkout"')
@@ -419,6 +428,7 @@ end)
 
 test("threads: a row moving group leaves one row by its id; rows that moved while the panel was away open settled in host order", function()
 	local app = seeded()
+	chip(app, "working")
 	app:command("threads_move")
 	app:frames(2)
 	expect(app:count("#threads-row-step-s5")).to_be(1)
@@ -433,8 +443,9 @@ test("threads: a row moving group leaves one row by its id; rows that moved whil
 	local function y(sel: string): number
 		return tonumber(string.match(app:tree(sel), ",(-?[%d.]+) ")) :: number
 	end
-	expect(y("#threads-row-step-s1") < y("#threads-row-owned-dg-fail")).to_be(true)
 	expect(y("#threads-row-owned-dg-run") < y("#threads-row-step-s5")).to_be(true)
+	chip(app, "review")
+	expect(y("#threads-row-step-s1") < y("#threads-row-owned-dg-fail")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -451,6 +462,7 @@ test("threads: a row whose state changes keeps its node; one changing group move
 	expect(node_of(app, "#threads-row-step-s2")).to_be(ask)
 	expect(app:tree("#threads-row-step-s2")).to_contain("The limiter would not build")
 	expect(app:count(".threads-row-failed")).to_be(2)
+	chip(app, "working")
 	expect(app:tree("#threads-section-working")).to_contain("Write the release notes")
 	expect(app:has("#threads-section-planned")).to_be(false)
 	expect(app:text("#threads-group-working-count")).to_be("2")
@@ -468,14 +480,16 @@ test("threads: optional row fields absent draw nothing; given, attempts, turn fa
 	app:command("show_plan")
 	app:frames(30)
 	expect(app:count(".step-chip")).to_be(0)
+	chip(app, "working")
 	expect(app:tree("#threads-row-owned-dg-run")).never.to_contain("quiet")
 	app:command("threads_extras")
 	app:frames(30)
+	expect(app:tree("#threads-row-owned-dg-run")).to_contain("quiet 6m")
+	expect(app:tree("#threads-row-owned-dg-run")).to_contain("Only reasoning")
+	chip(app, "review")
 	expect(app:tree("#threads-row-step-s1")).to_contain("attempt 2")
 	expect(app:tree("#plan-card-step-s1")).to_contain("attempt 2")
 	expect(app:tree("#threads-row-step-s1")).to_contain("2m 5s · 3 tool calls · 1 failed")
-	expect(app:tree("#threads-row-owned-dg-run")).to_contain("quiet 6m")
-	expect(app:tree("#threads-row-owned-dg-run")).to_contain("Only reasoning")
 	app:click("#plan-card-step-s1-row")
 	app:frames(30)
 	local result = app:tree("#plan-card-step-s1-result")

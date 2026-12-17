@@ -633,6 +633,30 @@ do
 			{ key = "peer:peer-1", kind = "peer", read_only = true, chat = "peer-1", title = "A peer thread", state = "readyForReview", updated = NOW - 120 },
 		} } })
 	end }
+	ui.command { id = "theme_dark", title = "Dark theme", run = function() ui.theme.follow_system(false); ui.theme.current:set("zeron-dark") end }
+	ui.command { id = "threads_many", title = "chat-1 owns two hundred threads, most of them in batches", run = function()
+		local rows: { any } = {}
+		local function add(id: string, title: string, st: string, ago: number, line: string?)
+			table.insert(rows, { key = `owned:{id}`, kind = "owned", read_only = false, chat = id, title = title, state = st, line = line, mark = "openai", updated = NOW - ago })
+		end
+		add("m-run", "Translate guides: finish batch 10 (resume the interrupted run)", "working", 180, "Checking lineup 214")
+		for i = 1, 60 do
+			add(`m-verify-{i}`, string.format("Translate guides: verify batch %02d", i), if i % 9 == 0 then "failed" else "waitingOnYou", 1200 + i * 180, if i % 9 == 0 then "The run stopped" else "Two lineups disagree on the carry unit")
+		end
+		for i = 1, 48 do
+			add(`m-page-{i}`, string.format("Ship the shop: product page %02d", i), "waitingOnYou", 12000 + i * 120, "Approve a run of the image resizer?")
+		end
+		for i = 1, 50 do
+			add(`m-draft-{i}`, string.format("Translate guides: draft batch %02d", i), "readyForReview", 3600 + i * 240)
+		end
+		for i, t in { "Pricing page copy pass", "Migrate settings to v2", "Sketch onboarding flow", "Audit image sizes", "Write release notes" } do
+			add(`m-one-{i}`, t, "readyForReview", 1800 + i * 660, "Ready, 3 files changed")
+		end
+		for i = 1, 3 do
+			add(`m-old-{i}`, `Translate guides: verify batch 9{i}`, "cancelled", 14400 + i)
+		end
+		published:set({ ["chat-1"] = { rows = rows } })
+	end }
 	ui.command { id = "threads_open", title = "Open chat-1's Threads tab", run = function()
 		Threads.open("chat-1")
 	end }
