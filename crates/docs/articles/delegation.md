@@ -110,7 +110,7 @@ There is no box for a subagent that holds the lead's turn (one not started in th
 
 With Zeron's `task_status` tool, the agent lists the tasks it delegated, newest first, or reads one: where it stands, on which device, and whether that device can be reached now: still working, waiting on children of its own, or done, with the child's final result, or the error when it failed. It can read a task another chat delegated too, without affecting that chat.
 
-`cancel_task` stops a running child, and its result no longer wakes the agent. A result the child already finished stays readable. `resume_task` starts a stopped child again in its own chat, as the Resume button does, and its result wakes the agent again.
+`cancel_task` stops a running child, and its result no longer wakes the agent. A result the child already finished stays readable. `resume_task` starts a stopped child again in its own chat, as the Resume button does: the task reads running again, and its result wakes the agent again. It takes only this chat's own children, and refuses one that finished; `send_message_to_thread` gives a finished child more work. A message the agent sends its own child is that child's next instruction, as if its user wrote it, and it also picks up a stopped task again.
 
 ## The Live state column
 

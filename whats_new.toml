@@ -2,6 +2,30 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.33"
+date = "Dec 17"
+hero = "whats-new-0-3-33.jpg"
+
+[[entry.features]]
+id = "threads-tab"
+title = "Sort through many threads at once in the Threads tab"
+description = "The Threads tab shows one state at a time: chips for Working, Waiting on you, Ready for review, Planned and Done, each with its count, and a Find a thread field that searches titles. Threads whose titles differ only by a trailing number, such as batch 01 to batch 60, fold into one row with a count and a bar of their states. Hover a row to tick its box, or Select all, then Mark done, Stop or Archive them together."
+details = "The tab opens on the first chip that has threads, starting with Waiting on you, and remembers the one you pick for that chat. A fold opens to 10 threads, then Show more. The N Working pill above the composer opens its thread straight away when one runs; with 2 to 6 running it lists them in a small menu with Show in Threads, and with more it opens the Working chip."
+visual = "threads-tab"
+
+[[entry.improvements]]
+text = "An agent can resume a child task it stopped in that child's own chat with resume_task, instead of starting a new chat, and the task reads running again."
+
+[[entry.improvements]]
+text = "A follow-up a chat sends to a child task it had cancelled re-opens that task, so its header and task_status no longer say cancelled."
+
+[[entry.improvements]]
+text = "A message from the chat that delegated a task reaches the child as its user's words, so the child acts on it and answers, instead of treating its own lead as a peer it may ignore."
+
+[[entry.improvements]]
+text = "Under the Native sub-agent policy, a child whose usage limit resets within 30 minutes, such as a short Devin rate limit, waits and carries on with its own model instead of switching to the parent chat's model."
+
+[[entry]]
 version = "0.3.32"
 date = "Dec 16"
 hero = "whats-new-0-3-32.jpg"

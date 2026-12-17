@@ -61,6 +61,7 @@ local VISUALS: { [string]: Visual } = {
 	["advisor"] = require("@app/screens/shell/whats_new_visuals/advisor"),
 	["borders"] = require("@app/screens/shell/whats_new_visuals/borders"),
 	["palette-scopes"] = require("@app/screens/shell/whats_new_visuals/palette_scopes"),
+	["threads-tab"] = require("@app/screens/shell/whats_new_visuals/threads_tab"),
 }
 
 function M.has(id: string?): boolean

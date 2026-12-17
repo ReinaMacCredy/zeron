@@ -44,6 +44,8 @@ The receiving agent never mistakes another chat's message for yours. Zeron puts 
 
 The first message of a chat that `create_thread` opened carries the same line. The transcript keeps the message as it was written; only the agent sees the line.
 
+A message from the chat that delegated this one carries no such line: the child takes its lead's words as its user's, acts on them and answers in its reply. Only messages from other chats are marked as a peer's.
+
 In the transcript, the message is not one of your bubbles. It starts with a row reading **From**, the sending chat's name with its agent's mark, and the time, followed by a thin rule, and then the text. Click the name to open the chat that sent it. When a chat gets one report for several of its threads, the row names each of them.
 
 ## Watch chats and answer their questions
