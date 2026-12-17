@@ -220,7 +220,7 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .expect("the delegate's row");
     assert!(child.is_child_of(LEAD));
     let groups = core.workspace.sidebar_preferences_snapshot().sections;
-    assert!(!groups[0].session_ids.contains(&child.id));
+    assert_eq!(groups[0].session_ids, [LEAD, peer.id.as_str(), child.id.as_str()]);
 
     let output = tools
         .call(
