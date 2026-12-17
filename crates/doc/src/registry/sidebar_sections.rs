@@ -71,9 +71,9 @@ impl RegistryDoc {
 
     /// Puts `opened` in the group of the chats `opener` opened: a group the
     /// person made that `opener` sits in, else `opener`'s own (`opened:<id>`,
-    /// with `opener` in it when it had no group), made folded. A chat
-    /// standing in another chat's own group (a lead its chat opened) gets its
-    /// own group beside it rather than filling that one.
+    /// with `opener` in it when it had no group). A chat standing in
+    /// another chat's own group (a lead its chat opened) gets its own group
+    /// beside it, folded, rather than filling that one.
     pub fn group_opened(&mut self, opener: &str, opened: &str, name: &str) -> Result<(), DocError> {
         use SidebarSectionChange::*;
         let own = format!("{OPENED_PREFIX}{opener}");
@@ -86,6 +86,7 @@ impl RegistryDoc {
                         id: own.clone(),
                         name: if name.is_empty() { "Chat".into() } else { name },
                     })?;
+                    // (Only a lead's group starts folded: the phones hide a folded group's every row, the chat that heads it too.)
                     if at.is_none() {
                         self.change_sidebar_section(&Assign {
                             session_id: opener.into(),
@@ -93,11 +94,12 @@ impl RegistryDoc {
                             after: None,
                             before: None,
                         })?;
+                    } else {
+                        self.change_sidebar_section(&Collapse {
+                            id: own.clone(),
+                            collapsed: true,
+                        })?;
                     }
-                    self.change_sidebar_section(&Collapse {
-                        id: own.clone(),
-                        collapsed: true,
-                    })?;
                 } else if !self.live_sidebar_section(&own) {
                     // (The person deleted it: what it opens stays out.)
                     return Ok(());

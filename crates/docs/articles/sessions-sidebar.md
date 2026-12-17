@@ -84,7 +84,7 @@ Groups keep related sessions together, whatever project or device each belongs t
 2. In the **New group** dialog, type a name (**Group name**, up to 120 characters) and click **Create group**.
 3. Drag sessions onto the group's header or into it. An empty group says "Drop sessions here". Drag a session out to take it out of the group.
 
-A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that needs you. Hover the header and click its **…** (**Group options**), or right-click the header, for:
+A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that is working or needs you, and on the desktop each chat that has a group of its own. Hover the header and click its **…** (**Group options**), or right-click the header, for:
 
 - **Pin group** or **Unpin group**: move the whole group into **Pinned**, or back.
 - **Edit group**: rename it, then **Save**.
