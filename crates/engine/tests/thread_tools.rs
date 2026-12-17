@@ -100,7 +100,13 @@ impl Harness for RecordingHarness {
             }
         });
         let delay = self.step_delay;
-        let limited = self.id == HarnessId::Codex && request.prompt.contains("LIMIT ME");
+        let limited = self.id == HarnessId::Codex
+            && (request.prompt.contains("LIMIT ME") || request.prompt.contains("LIMIT SOON"));
+        let resets_in = if request.prompt.contains("LIMIT SOON") {
+            5 * 60_000
+        } else {
+            3_600_000
+        };
         let compacting = request.prompt.starts_with("/compact");
         let reply = if request.prompt.contains("FOLLOW-UP") {
             "Because the handle outlives the request."
@@ -135,7 +141,7 @@ impl Harness for RecordingHarness {
                     script[2].clone(),
                 ]
             } else if limited {
-                let resets_at = chrono::Utc::now().timestamp_millis() + 3_600_000;
+                let resets_at = chrono::Utc::now().timestamp_millis() + resets_in;
                 vec![
                     script[0].clone(),
                     AgentEvent::Error {
@@ -1856,6 +1862,33 @@ async fn a_child_that_hits_its_limit_mid_run_switches_to_its_owner() {
         "the resumed turn",
     )
     .await;
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_child_whose_limit_resets_in_minutes_waits_on_its_own_model() {
+    let rig = codex_rig_that_limits();
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let view = client
+        .call(
+            zeron_rpc::methods::DELEGATE_TASK,
+            serde_json::json!({ "ownerChatId": "lead", "task": "LIMIT SOON please", "role": "worker" }),
+        )
+        .await
+        .unwrap();
+    let child = view["taskId"].as_str().unwrap().to_string();
+    wait_for(|| limit_offer(&rig, &child).is_some(), "the mid-run offer").await;
+    let offer = limit_offer(&rig, &child).unwrap();
+    assert_eq!(offer.preselect, zeron_proto::OfferChoice::Wait);
+    let limited = rig
+        .core
+        .resume_schedule
+        .snapshot()
+        .chats
+        .into_iter()
+        .find(|chat| chat.chat_id == child)
+        .unwrap();
+    assert!(limited.auto, "auto-resume is armed for the reset");
     rig.core.shutdown().await;
 }
 

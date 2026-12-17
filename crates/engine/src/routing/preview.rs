@@ -258,7 +258,7 @@ mod tests {
         let quota = |harness| QuotaState {
             known: true,
             used_fraction: Some(1.0),
-            resets_at: Some(5_000),
+            resets_at: Some(3_600_000),
             exhausted: harness == HarnessId::Codex,
             ..QuotaState::default()
         };
@@ -282,7 +282,7 @@ mod tests {
         assert!(fallback.native);
         assert_eq!(fallback.target, Some(claude("claude-opus-5-5")));
         assert_eq!(fallback.multiplier, Some(1.0));
-        assert_eq!(fallback.resets_at, Some(5_000));
+        assert_eq!(fallback.resets_at, Some(3_600_000));
         let step = worker(true).fallback.expect("fallback");
         assert!(!step.native);
         assert_eq!(step.reason, "Codex out of quota");

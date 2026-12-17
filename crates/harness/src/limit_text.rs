@@ -30,6 +30,28 @@ fn throttled(message: &str) -> bool {
         && !PLAN_WORDS.iter().any(|word| lower.contains(word))
 }
 
+/// "Your limit will reset in 7 minutes", "try again in 30 seconds": the provider rounds down, so a minute is added.
+fn stated_reset(message: &str, now: i64) -> Option<i64> {
+    let lower = message.to_lowercase();
+    ["reset in ", "resets in ", "try again in "]
+        .iter()
+        .find_map(|lead| {
+            let rest = &lower[lower.find(lead)? + lead.len()..];
+            let mut words = rest.split_whitespace();
+            let count: i64 = words.next()?.parse().ok()?;
+            let unit = match words
+                .next()?
+                .trim_end_matches(|c: char| !c.is_ascii_alphabetic())
+            {
+                "second" | "seconds" | "sec" | "secs" => 1_000,
+                "minute" | "minutes" | "min" | "mins" => 60_000,
+                "hour" | "hours" | "hr" | "hrs" => 3_600_000,
+                _ => return None,
+            };
+            Some(now + count.checked_mul(unit)? + 60_000)
+        })
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -47,7 +69,8 @@ pub fn done_events(
         .as_deref()
         .filter(|error| status == DoneStatus::Errored && is_usage_limit(error))
         .map(|error| AgentEvent::UsageLimit {
-            resets_at: throttled(error).then(|| now_ms() + THROTTLE_MS),
+            resets_at: stated_reset(error, now_ms())
+                .or_else(|| throttled(error).then(|| now_ms() + THROTTLE_MS)),
             model: None,
         });
     limit
@@ -144,6 +167,9 @@ mod tests {
             let at = reset(text).expect(text);
             assert!((at - now_ms() - THROTTLE_MS).abs() < 5_000, "{text}");
         }
+        let devin = "harness protocol error: session/prompt: Reached free model rate limit. Please switch to a different model. Your limit will reset in 7 minutes (at 08:01 UTC). (code -32010): {\"cognition.ai/errorKind\":\"unavailable\",\"cognition.ai/retryable\":true}";
+        let at = reset(devin).expect("the stated reset");
+        assert!((at - now_ms() - 8 * 60_000).abs() < 5_000, "{devin}");
         for text in [
             "harness protocol error: session/prompt: Quota exhausted.",
             "Error 429, Message: Resource has been exhausted (e.g. check quota)., Status: RESOURCE_EXHAUSTED",

@@ -104,7 +104,8 @@ impl OutOfQuota {
             OutOfQuota::Native => {
                 "Run the work as the chat's own sub-agent, on the chat's model. If native \
                  sub-agents are Off, open a Zeron child on the chat's model instead. Mid-run: \
-                 switch the child to the chat's model."
+                 switch the child to the chat's model. A limit that resets within 30 minutes \
+                 waits for the reset instead."
             }
             OutOfQuota::NextInList => "Try the next harness below that still has quota.",
             OutOfQuota::Wait => "Start or resume when the window resets, like auto-resume today.",

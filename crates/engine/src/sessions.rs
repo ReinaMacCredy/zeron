@@ -1512,7 +1512,12 @@ impl Inner {
     }
 
     /// Only a delegated child gets a mid-run offer; top-level chats get the limit notice.
-    fn limit_offer(&self, chat_id: &str, harness: HarnessId) -> Option<zeron_proto::LimitOffer> {
+    fn limit_offer(
+        &self,
+        chat_id: &str,
+        harness: HarnessId,
+        resets_at: Option<i64>,
+    ) -> Option<zeron_proto::LimitOffer> {
         let owner = self.doc_host()?.child_owner(chat_id)?;
         let offered: Vec<HarnessId> = self.registry.offered().iter().map(|d| d.id).collect();
         let now = now_ms();
@@ -1522,6 +1527,7 @@ impl Inner {
             owner.config.as_ref().map(crate::routing::target_of),
             &offered,
             &|id| self.quota.state(id, now),
+            resets_at,
             now,
         ))
     }
@@ -14145,7 +14151,14 @@ async fn drive_run(
                 && let Some(schedule) = inner.resume_schedule.get()
             {
                 schedule.note_limit(&chat_id, resets_at, last_user_entry(doc_ref), now_ms());
-                if let Some(offer) = inner.limit_offer(&chat_id, harness_id) {
+                let armed = schedule
+                    .snapshot()
+                    .chats
+                    .iter()
+                    .any(|limited| limited.chat_id == chat_id && limited.auto);
+                if let Some(offer) =
+                    inner.limit_offer(&chat_id, harness_id, resets_at.filter(|_| armed))
+                {
                     schedule.set_offer(&chat_id, offer);
                 }
             }

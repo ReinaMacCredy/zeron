@@ -11,6 +11,12 @@ use crate::resume_schedule::RESET_SLACK_MS;
 
 const STALE_MS: i64 = 15 * 60 * 1000;
 const UNKNOWN_RESET_MS: i64 = 60 * 60 * 1000;
+/// A reset this close is cheaper to wait out on the same model than a switch to another one.
+const SHORT_WAIT_MS: i64 = 30 * 60 * 1000;
+
+fn resets_soon(resets_at: Option<i64>, now: i64) -> bool {
+    resets_at.is_some_and(|at| at - now <= SHORT_WAIT_MS)
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CachedQuota {
@@ -313,6 +319,11 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
         Some(QuotaChoice::Native) => OutOfQuota::Native,
         Some(QuotaChoice::Fallback) => OutOfQuota::NextInList,
         Some(QuotaChoice::Wait) => OutOfQuota::Wait,
+        None if gate.settings.out_of_quota == OutOfQuota::Native
+            && resets_soon(resets_at, gate.now) =>
+        {
+            OutOfQuota::Wait
+        }
         None => gate.settings.out_of_quota,
     };
     match policy {
@@ -352,6 +363,7 @@ pub fn offer(
     owner: Option<RouteTarget>,
     offered: &[HarnessId],
     quota: &dyn Fn(HarnessId) -> QuotaState,
+    resets_at: Option<i64>,
     now: i64,
 ) -> zeron_proto::LimitOffer {
     let usable = |target: &RouteTarget| {
@@ -374,6 +386,7 @@ pub fn offer(
     };
     let preselect = match (&to, settings.out_of_quota) {
         (None, _) | (_, OutOfQuota::Wait) => zeron_proto::OfferChoice::Wait,
+        (_, OutOfQuota::Native) if resets_soon(resets_at, now) => zeron_proto::OfferChoice::Wait,
         _ => zeron_proto::OfferChoice::Switch,
     };
     let act_at = match settings.out_of_quota {
@@ -758,11 +771,26 @@ mod tests {
             owner.clone(),
             &OFFERED,
             &quota,
+            Some(NOW + 3_600_000),
             NOW,
         );
         assert_eq!(native.to, owner);
         assert_eq!(native.preselect, OfferChoice::Switch);
         assert_eq!(native.act_at, Some(NOW + 30_000));
+        let soon = offer(
+            &settings,
+            HarnessId::Codex,
+            owner.clone(),
+            &OFFERED,
+            &quota,
+            Some(NOW + 8 * 60_000),
+            NOW,
+        );
+        assert_eq!(
+            (soon.to, soon.preselect),
+            (owner.clone(), OfferChoice::Wait),
+            "a reset minutes away waits on the same model"
+        );
 
         settings.out_of_quota = OutOfQuota::NextInList;
         settings.fallback = vec![codex(), claude("claude-sonnet-5-5")];
@@ -773,13 +801,22 @@ mod tests {
             owner.clone(),
             &OFFERED,
             &quota,
+            None,
             NOW,
         );
         assert_eq!(listed.to, Some(claude("claude-sonnet-5-5")));
         assert_eq!(listed.act_at, None);
 
         settings.fallback = vec![codex()];
-        let none = offer(&settings, HarnessId::Codex, owner, &OFFERED, &quota, NOW);
+        let none = offer(
+            &settings,
+            HarnessId::Codex,
+            owner,
+            &OFFERED,
+            &quota,
+            None,
+            NOW,
+        );
         assert_eq!((none.to, none.preselect), (None, OfferChoice::Wait));
     }
 }
