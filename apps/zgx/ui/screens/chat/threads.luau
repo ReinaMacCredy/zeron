@@ -6,6 +6,7 @@ local Menu = require("@ds/menu")
 local ContextMenu = require("@ds/context_menu")
 local IconButton = require("@ds/icon_button").IconButton
 local ProgressBar = require("@ds/progress").ProgressBar
+local Checkbox = require("@ds/checkbox")
 local Glass = require("@ds/glass")
 local Transcript = require("@ds/transcript_threads")
 local locale = require("@ds/locale")
@@ -19,14 +20,23 @@ local M = {}
 
 local published = ui.shared("chat.threads", {} :: { [string]: any })
 local waiting = ui.shared("chat.waiting", {} :: { any })
-local shut = ui.state("chat_threads_shut", {} :: { [string]: boolean })
+local filter = ui.state("chat_threads_filter", {} :: { [string]: string })
+local folds = ui.state("chat_threads_folds", {} :: { [string]: boolean })
+local picked = ui.state("chat_threads_picked", {} :: { [string]: { [string]: boolean } })
 local overview_open = ui.state("chat_threads_overview", {} :: { [string]: boolean })
 local drafts = ui.state("chat_threads_drafts", {} :: { [string]: any })
 local routes = ui.state("chat_threads_routes", nil :: any)
 
 local ROLES = { "worker", "design", "validator", "research", "general" }
 
-local GROUPS = { "review", "waiting", "working", "planned", "done" }
+local CHIPS = { "working", "waiting", "review", "planned", "done" }
+local FIRST = { "waiting", "review", "working", "planned", "done" }
+local CAP = 50
+local CLUSTER_CAP = 10
+local CLUSTER_MIN = 3
+-- A neighbour that must give way first needs a far larger shrink than its sibling (ds text loses width to both otherwise).
+local GIVES = 1e12
+M.MENU_MAX = 6
 local GROUP_OF: { [string]: string } = {
 	readyForReview = "review",
 	waitingOnYou = "waiting",
@@ -207,14 +217,18 @@ function M.plan_running(chat: string?): boolean
 	return false
 end
 
-function M.working(chat: string?): number
-	local n = 0
+function M.working_rows(chat: string?): { any }
+	local out: { any } = {}
 	for _, r in M.rows(chat) do
 		if M.group_of(r) == "working" then
-			n += 1
+			table.insert(out, r)
 		end
 	end
-	return n
+	return out
+end
+
+function M.working(chat: string?): number
+	return #M.working_rows(chat)
 end
 
 M.opener = nil :: ((session: string, thread: string?) -> ())?
@@ -411,6 +425,46 @@ local function tab_of(chat: string): (string?, string?)
 		end
 	end
 	return k, nil
+end
+
+local function set_filter(chat: string, group: string)
+	local all = table.clone(filter:peek())
+	all[chat] = group
+	filter:set(all)
+end
+
+local function clear_picks(chat: string)
+	if picked:peek()[chat] then
+		local all = table.clone(picked:peek())
+		all[chat] = nil
+		picked:set(all)
+	end
+end
+
+function M.focus(session: string?, group: string)
+	if not session then
+		return
+	end
+	set_filter(session, group)
+	clear_picks(session)
+	M.open(session)
+	local k, id = tab_of(session)
+	if k and id then
+		state.patch(k, id, { thread = false })
+	end
+end
+
+function M.thread_shown(session: string?): string?
+	if not session or not M.shown(session) then
+		return nil
+	end
+	local k, id = tab_of(session)
+	local t = if k and id then state.find(k, id) else nil
+	return if t and t.thread then t.thread else nil
+end
+
+function M.focused(session: string?, group: string): boolean
+	return session ~= nil and M.shown(session) and M.thread_shown(session) == nil and filter:peek()[session] == group
 end
 
 function M.edit(chat: string?)
@@ -787,18 +841,43 @@ local function mark_kind(r: any): string
 	return if Transcript.quiet(r) then "quiet" else r.state
 end
 
+local function picks_of(chat: string): { [string]: boolean }
+	return picked:get()[chat] or {}
+end
+
+local function any_picked(chat: string): boolean
+	return next(picks_of(chat)) ~= nil
+end
+
+local function pick(chat: string, key: string, on: boolean)
+	local all = table.clone(picked:peek())
+	local mine = table.clone(all[chat] or {})
+	mine[key] = if on then true else nil
+	all[chat] = if next(mine) then mine else nil
+	picked:set(all)
+end
+
+local function pickable(r: any): boolean
+	return not r.read_only and (r.chat ~= nil or r.step ~= nil)
+end
+
 local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
 	local hovered = ui.use_state(false)
 	local menu_open = ui.use_state(false)
 	local r0 = now()
 	local opens = r0.chat ~= nil
+	local chat = ctx.session
+	local can_pick = pickable(r0)
+	local function is_picked(): boolean
+		return picks_of(chat)[M.key_of(now())] == true
+	end
 	local reduced = motion.reduced_now()
 	local fade_in = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, delay = 60, duration = 180 }
 	local fade_out = { opacity = 0, duration = motion.FADE }
 	local function list(): { any }
 		return entries(ctx, now())
 	end
-	local title: { any } = { items = "baseline", gap = ui.raw(6, "the mockup's step number"), min_w = 0 }
+	local title: { any } = { items = "baseline", gap = ui.raw(6, "the mockup's step number"), min_w = 0, shrink = 1 }
 	if r0.number then
 		table.insert(title, ui.text {
 			function(): string
@@ -834,25 +913,26 @@ local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
 	local lines: { any } = {
 		grow = 1,
 		min_w = 0,
-		gap = ui.raw(1, "the mockup's row"),
+		items = "center",
+		gap = ui.raw(6, "the mockup's row"),
 		ui.row(title),
 		ui.presence(function(): string?
 			local l = line_of(now())
 			return if l ~= "" then l else nil
 		end, function(l: string): Node
 			return Transcript.LineTip(now, function(): Node
-				return ui.text { l, literal = true, wrap = true, lines = 2, text_size = ui.raw(12, "the mockup's row"), color = "$text.secondary" }
+				return ui.text { l, literal = true, wrap = false, truncate = true, text_size = ui.raw(12, "the mockup's row"), color = "$text.secondary" }
 			end)
-		end, { w_full = true, min_w = 0, enter = fade_in, exit = fade_out }),
+		end, { min_w = 0, shrink = GIVES, enter = fade_in, exit = fade_out }),
 		ui.presence(function(): string?
 			return tag_of(now())
 		end, function(tag: string): Node
 			return ui.text { tag, literal = true, wrap = false, truncate = true, text_size = ui.raw(11.5, "the mockup's row"), color = "$text.tertiary" }
-		end, { w_full = true, min_w = 0 }),
+		end, { min_w = 0, shrink = GIVES }),
 	}
 	local corner: { any } = {
 		shrink = 0,
-		items = "end",
+		items = "center",
 		gap = ui.raw(6, "the mockup's row"),
 		ui.show(
 			function(): boolean
@@ -877,7 +957,12 @@ local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
 			return if r.mark then `{r.mark}\0{r.model or ""}` else nil
 		end, function(): Node
 			return mark_of(now(), 14) or ui.div {}
-		end, { shrink = 0 }),
+		end, {
+			shrink = 0,
+			opacity = function(): number
+				return if hovered:get() or menu_open:get() then 0 else 1
+			end,
+		}),
 	}
 	return ContextMenu {
 		ring = "$radius.lg",
@@ -889,48 +974,79 @@ local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
 		ui.row {
 			id = if here then `threads-row-{dom_id(M.key_of(r0))}` else nil,
 			class = "threads-row",
-			role = if opens then "button" else nil,
+			role = if opens or can_pick then "button" else nil,
 			label = function(): string
 				return now().title or ""
 			end,
 			relative = true,
 			w_full = true,
-			p = ui.raw(8, "the mockup's row"),
-			gap = ui.raw(10, "the mockup's row"),
-			items = "start",
+			px = ui.raw(8, "the mockup's row"),
+			py = ui.raw(5, "the mockup's row"),
+			gap = ui.raw(9, "the mockup's row"),
+			items = "center",
 			rounded = "$zeron.corner.9",
-			cursor = if opens then "pointer" else nil,
+			cursor = if opens or can_pick then "pointer" else nil,
 			bg = function(): string
+				if is_picked() then
+					return "$zeron.selected.flat.bg"
+				end
 				return if hovered:get() or menu_open:get() then "$hover" else "#00000000"
 			end,
 			on_hover = function(inside: boolean)
 				hovered:set(inside)
 			end,
-			on_click = if opens
+			on_click = if opens or can_pick
 				then function()
-					open_row(ctx, now())
+					local r = now()
+					if can_pick and any_picked(chat) then
+						pick(chat, M.key_of(r), not is_picked())
+					elseif r.chat then
+						open_row(ctx, r)
+					end
 				end
 				else nil,
-			ui.presence(function(): string
-				return mark_kind(now())
-			end, function(kind: string): Node
-				local st = now().state
-				return ui.div {
-					class = `threads-row-{st}`,
-					mt = ui.raw(1, "the mockup's row"),
-					if kind == "quiet" then status.Spinner { size = 18, ink = "$zeron.tone.warning.ink" } else M.state_icon(st, 18),
-				}
-			end, {
+			ui.div {
+				relative = true,
 				shrink = 0,
-				enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { from = 0, to = 1, duration = 160 }, scale = { 0.6, 1 }, duration = MOVE_MS, ease = EASE },
-				exit = { opacity = 0, duration = if reduced then motion.FADE else 160 },
-			}),
-			ui.column(lines),
-			ui.column(corner),
+				w = 16,
+				h = 16,
+				ui.presence(function(): string
+					return mark_kind(now())
+				end, function(kind: string): Node
+					local st = now().state
+					return ui.div {
+						class = `threads-row-{st}`,
+						if kind == "quiet" then status.Spinner { size = 16, ink = "$zeron.tone.warning.ink" } else M.state_icon(st, 16),
+					}
+				end, {
+					shrink = 0,
+					enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { from = 0, to = 1, duration = 160 }, scale = { 0.6, 1 }, duration = MOVE_MS, ease = EASE },
+					exit = { opacity = 0, duration = if reduced then motion.FADE else 160 },
+				}),
+				ui.show(
+					function(): boolean
+						return can_pick and (hovered:get() or any_picked(chat))
+					end,
+					ui.div {
+						absolute = true,
+						left = 0,
+						top = 0,
+						Checkbox {
+							value = is_picked,
+							on_change = function(on: boolean)
+								pick(chat, M.key_of(now()), on)
+							end,
+							name = locale.s("chat.threads.select", { title = r0.title or "" }),
+						},
+					}
+				),
+			},
+			ui.row(lines),
+			ui.row(corner),
 			ui.div {
 				absolute = true,
 				right = ui.raw(6, "the mockup's row"),
-				top = ui.raw(6, "the mockup's row"),
+				top = ui.raw(3, "the mockup's row"),
 				opacity = function(): number
 					return if hovered:get() or menu_open:get() then 1 else 0
 				end,
@@ -993,159 +1109,206 @@ local function grouped(chat: string, mine: { [string]: { g: string, at: number }
 	return out
 end
 
-local function GroupHead(chat: string, group: string, n: () -> number, closed: () -> boolean): Node
-	local key = `{chat}:{group}`
-	local name = locale.s(`chat.threads.group.{group}`)
-	return ui.button {
-		id = `threads-group-{group}`,
-		class = "threads-group",
-		label = function(): string
-			return `{name} · {n()}`
-		end,
-		expanded = function(): boolean
-			return not closed()
-		end,
-		bg = "#00000000",
-		px = ui.raw(6, "the mockup's group head"),
-		pt = ui.raw(12, "the mockup's group head"),
-		pb = ui.raw(6, "the mockup's group head"),
-		gap = ui.raw(5, "the mockup's group head"),
-		items = "center",
-		text_size = ui.raw(12.5, "the mockup's group head"),
-		color = "$text.secondary",
-		hover = { color = "$text.primary" },
-		on_click = function()
-			local now = table.clone(shut:peek())
-			now[key] = if closed() then nil else true
-			shut:set(now)
-		end,
-		ui.row {
-			items = "center",
-			gap = ui.raw(4, "the mockup's group head"),
-			ui.text { `{name} ·`, literal = true, wrap = false },
-			Transcript.Roll {
-				id = `threads-group-{group}-count`,
-				value = function(): string
-					return tostring(n())
-				end,
-			},
-		},
-		ui.div {
-			rotate = motion.tween(ui.computed(function(): number
-				return if closed() then -90 else 0
-			end), { duration = 200, ease = EASE }),
-			Icon { name = "lucide-chevron-down", size = 12 },
-		},
-	}
+local function stem_of(title: string): string?
+	local base = string.gsub(title, "%s*%b()%s*$", "")
+	local s = string.gsub(base, "%s*#?%d+%s*$", "")
+	return if s ~= base and s ~= "" then s else nil
 end
 
-local GroupSection = ui.component(function(props: { ctx: Ctx, group: string, rows: () -> { any } }): Node
-	local ctx, group = props.ctx, props.group
-	local chat = ctx.session
-	local skey = `{chat}:{group}`
-	local list = ui.computed(props.rows)
-	local n = ui.computed(function(): number
-		return #list:get()
-	end)
-	local closed = ui.computed(function(): boolean
-		return shut:get()[skey] == true
-	end)
-	local reduced = motion.reduced_now()
-	local built_at = ui.now()
-	local opened_at = -1e9
-	local body_on = ui.use_state(not closed:peek())
-	local rows_ref = ui.ref()
-	local was = closed:peek()
-	ui.effect(function()
-		local c = closed:get()
-		if c == was then
-			return
+local SEG_INK: { [string]: string } = {
+	working = "$zeron.status.working",
+	waitingOnYou = "$warning",
+	failed = "$danger",
+	readyForReview = "$success",
+}
+local SEG_ORDER = { "$zeron.status.working", "$warning", "$danger", "$success", "$text.tertiary" }
+
+local function Bar(counts: any): Node
+	local parts: { any } = {
+		w = ui.raw(64, "the mockup's cluster bar"),
+		h = ui.raw(5, "the mockup's cluster bar"),
+		shrink = 0,
+		gap = ui.raw(1.5, "the mockup's cluster bar"),
+		rounded = "$radius.full",
+		overflow = "hidden",
+	}
+	for _, ink in SEG_ORDER do
+		table.insert(parts, ui.div {
+			h_full = true,
+			bg = ink,
+			grow = function(): number
+				return counts:get()[ink] or 0
+			end,
+			hidden = function(): boolean
+				return (counts:get()[ink] or 0) == 0
+			end,
+		})
+	end
+	return ui.row(parts)
+end
+
+local function newest(rows: { any }): number?
+	local at: number? = nil
+	for _, r in rows do
+		if r.updated and (not at or r.updated > at) then
+			at = r.updated
 		end
-		was = c
-		if not c then
-			opened_at = ui.now()
-			if body_on:peek() then
-				local els = rows_ref:elements()
-				if #els > 0 and not motion.reduced_now() then
-					anime.animate(els, {
-						opacity = { 0, 1 },
-						y = { -4, 0 },
-						duration = 180,
-						delay = function(_el: any, i: number): number
-							return 35 * math.min(i, 8)
-						end,
-						ease = EASE,
-					})
-				end
-			else
-				body_on:set(true)
-			end
-		else
-			local els = rows_ref:elements()
-			if #els > 0 and not motion.reduced_now() then
-				anime.animate(els, { opacity = 0, y = -4, duration = 180, ease = EASE })
-			end
-			ui.after(MOVE_MS, function()
-				if closed:peek() then
-					body_on:set(false)
-				end
-			end)
-		end
-	end)
-	local alive = ui.use_state(n:peek() > 0)
-	ui.effect(function()
-		if n:get() > 0 then
-			alive:set(true)
-		else
-			ui.after(MOVE_MS, function()
-				if n:peek() == 0 then
-					alive:set(false)
-				end
-			end)
-		end
-	end)
-	local by_key = ui.computed(function(): { [string]: any }
+	end
+	return at
+end
+
+local function MoreButton(id: string, left: () -> number, on_click: () -> ()): Node
+	return ui.show(
+		function(): boolean
+			return left() > 0
+		end,
+		ui.button {
+			id = id,
+			class = "threads-more-rows",
+			label = function(): string
+				return locale.s("chat.threads.show_more", { n = math.min(CAP, left()) })
+			end,
+			bg = "#00000000",
+			pl = ui.raw(33, "the mockup's more"),
+			py = ui.raw(5, "the mockup's more"),
+			text_size = ui.raw(12, "the mockup's more"),
+			color = "$text.secondary",
+			hover = { color = "$text.primary" },
+			on_click = on_click,
+			ui.text {
+				function(): string
+					return locale.s("chat.threads.show_more", { n = math.min(CAP, left()) })
+				end,
+				wrap = false,
+			},
+		}
+	)
+end
+
+local function rows_by_key(list: any): any
+	return ui.computed(function(): { [string]: any }
 		local out: { [string]: any } = {}
 		for _, r in list:get() do
 			out[M.key_of(r)] = r
 		end
 		return out
 	end)
-	local function item(r: any, i: number): Node
-		local k, last = M.key_of(r), r
-		local at = ui.now()
-		local opening = at - opened_at < 100
-		local arriving = not opening and at - built_at > 100
-		local stagger = opening and not motion.reduced_now()
-		return ui.column {
-			ref = rows_ref,
+end
+
+local function keyed_row(ctx: Ctx, by_key: any, r: any): Node
+	local k, last = M.key_of(r), r
+	return ui.presence(function(): string
+		return if by_key:get()[k] then "here" else "leaving"
+	end, function(which: string): Node
+		return RowView(ctx, function(): any
+			local x = by_key:get()[k]
+			if x then
+				last = x
+			end
+			return last
+		end, which == "here")
+	end, { w_full = true })
+end
+
+local ClusterView = ui.component(function(props: { ctx: Ctx, stem: string, members: () -> { any } }): Node
+	local ctx, stem = props.ctx, props.stem
+	local fold = `{ctx.session}:{stem}`
+	local open = ui.computed(function(): boolean
+		return folds:get()[fold] == true
+	end)
+	local list = ui.computed(props.members)
+	local by_key = rows_by_key(list)
+	local cap = ui.use_state(CLUSTER_CAP)
+	local shown = ui.computed(function(): { any }
+		local all, out = list:get(), {}
+		for i = 1, math.min(#all, cap:get()) do
+			table.insert(out, all[i])
+		end
+		return out
+	end)
+	local segments = ui.computed(function(): { [string]: number }
+		local n: { [string]: number } = {}
+		for _, r in list:get() do
+			local ink = SEG_INK[r.state] or "$text.tertiary"
+			n[ink] = (n[ink] or 0) + 1
+		end
+		return n
+	end)
+	local hovered = ui.use_state(false)
+	local reduced = motion.reduced_now()
+	return ui.column {
+		w_full = true,
+		ui.row {
+			id = `threads-cluster-{dom_id(stem)}`,
+			class = "threads-cluster",
+			role = "button",
+			label = function(): string
+				return locale.s("chat.threads.cluster", { title = stem, n = #list:get() })
+			end,
+			expanded = function(): boolean
+				return open:get()
+			end,
 			w_full = true,
-			layout = if arriving and not reduced then "height" else nil,
-			layout_clip = arriving,
-			layout_enter = arriving and not reduced,
-			layout_duration = MOVE_MS,
-			layout_ease = EASE,
-			opacity = if stagger then 0 else nil,
-			on_mount = if stagger
-				then function(el: any)
-					anime.animate(el, { opacity = { 0, 1 }, y = { -4, 0 }, duration = 180, delay = 35 * math.min(i - 1, 8), ease = EASE })
-				end
-				else nil,
-			ui.presence(function(): string
-				return if by_key:get()[k] then "here" else "leaving"
-			end, function(which: string): Node
-				return RowView(ctx, function(): any
-					local x = by_key:get()[k]
-					if x then
-						last = x
-					end
-					return last
-				end, which == "here")
-			end, { w_full = true }),
-		}
-	end
-	local function body(): Node
-		return ui.column {
+			px = ui.raw(8, "the mockup's row"),
+			py = ui.raw(5, "the mockup's row"),
+			gap = ui.raw(9, "the mockup's row"),
+			items = "center",
+			rounded = "$zeron.corner.9",
+			cursor = "pointer",
+			bg = function(): string
+				return if hovered:get() then "$hover" else "#00000000"
+			end,
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_click = function()
+				local all = table.clone(folds:peek())
+				all[fold] = if open:peek() then nil else true
+				folds:set(all)
+			end,
+			ui.div {
+				w = 16,
+				h = 16,
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				color = "$text.tertiary",
+				rotate = motion.tween(ui.computed(function(): number
+					return if open:get() then 0 else -90
+				end), { duration = if reduced then 0 else 200, ease = EASE }),
+				Icon { name = "lucide-chevron-down", size = 12 },
+			},
+			ui.row {
+				grow = 1,
+				min_w = 0,
+				gap = ui.raw(6, "the mockup's cluster"),
+				items = "baseline",
+				ui.text { stem, literal = true, wrap = false, truncate = true, min_w = 0, shrink = 1 },
+				ui.text {
+					function(): string
+						return tostring(#list:get())
+					end,
+					id = `threads-cluster-{dom_id(stem)}-count`,
+					tabular = true,
+					shrink = 0,
+					wrap = false,
+					text_size = ui.raw(12, "the mockup's cluster"),
+					color = "$text.tertiary",
+				},
+			},
+			Bar(segments),
+			ui.text {
+				function(): string
+					local at = newest(list:get())
+					return if at then status.ago(status.since(at)) else ""
+				end,
+				text_size = ui.raw(11.5, "the mockup's row"),
+				color = "$text.tertiary",
+				wrap = false,
+				shrink = 0,
+			},
+		},
+		ui.column {
 			w_full = true,
 			overflow = "hidden",
 			layout = "height",
@@ -1153,49 +1316,177 @@ local GroupSection = ui.component(function(props: { ctx: Ctx, group: string, row
 			layout_duration = if reduced then 0 else MOVE_MS,
 			layout_ease = EASE,
 			max_h = function(): number
-				return if closed:get() then 0 else 1e6
+				return if open:get() then 1e6 else 0
 			end,
 			ui.show(
-				body_on,
-				ui.each(list, item, {
-					key = function(r: any): string
-						return M.key_of(r)
-					end,
+				open,
+				ui.column {
 					w_full = true,
-					animate = if reduced then nil else { duration = MOVE_MS, ease = EASE },
-					enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, y = { 6, 0 }, duration = MOVE_MS, ease = EASE },
-					exit = { opacity = 0, duration = motion.FADE },
-				})
+					pl = ui.raw(22, "the mockup's cluster rows"),
+					ui.each(shown, function(r: any): Node
+						return keyed_row(ctx, by_key, r)
+					end, {
+						key = function(r: any): string
+							return M.key_of(r)
+						end,
+						w_full = true,
+						exit = { opacity = 0, duration = motion.FADE },
+					}),
+					MoreButton(`threads-cluster-{dom_id(stem)}-more`, function(): number
+						return #list:get() - cap:get()
+					end, function()
+						cap:set(cap:peek() + CAP)
+					end),
+				}
 			),
+		},
+	}
+end)
+
+local GroupSection = ui.component(function(props: { ctx: Ctx, group: string, rows: () -> { any } }): Node
+	local ctx, group = props.ctx, props.group
+	local chat = ctx.session
+	local list = ui.computed(props.rows)
+	local reduced = motion.reduced_now()
+	local built_at = ui.now()
+	local cap = ui.use_state(CAP)
+	local by_key = rows_by_key(list)
+	local items = ui.computed(function(): { any }
+		local rows = list:get()
+		local count: { [string]: number } = {}
+		for _, r in rows do
+			local s = stem_of(r.title or "")
+			if s then
+				count[s] = (count[s] or 0) + 1
+			end
+		end
+		local out: { any } = {}
+		local seen: { [string]: boolean } = {}
+		for _, r in rows do
+			local s = stem_of(r.title or "")
+			if s and count[s] >= CLUSTER_MIN then
+				if not seen[s] then
+					seen[s] = true
+					table.insert(out, { key = `cluster:{s}`, stem = s })
+				end
+			else
+				table.insert(out, { key = M.key_of(r) })
+			end
+		end
+		return out
+	end)
+	local shown = ui.computed(function(): { any }
+		local all, out = items:get(), {}
+		for i = 1, math.min(#all, cap:get()) do
+			table.insert(out, all[i])
+		end
+		return out
+	end)
+	local function members(stem: string): { any }
+		local out: { any } = {}
+		for _, r in list:get() do
+			if stem_of(r.title or "") == stem then
+				table.insert(out, r)
+			end
+		end
+		return out
+	end
+	local function item(it: any): Node
+		if it.stem then
+			return ClusterView {
+				ctx = ctx,
+				stem = it.stem,
+				members = function(): { any }
+					return members(it.stem)
+				end,
+			}
+		end
+		local arriving = ui.now() - built_at > 100
+		return ui.column {
+			w_full = true,
+			layout = if arriving and not reduced then "height" else nil,
+			layout_clip = arriving,
+			layout_enter = arriving and not reduced,
+			layout_duration = MOVE_MS,
+			layout_ease = EASE,
+			keyed_row(ctx, by_key, by_key:peek()[it.key]),
 		}
 	end
-	return ui.presence(function(): string?
-		return if alive:get() then "on" else nil
-	end, function(): Node
-		local arriving = not reduced and ui.now() - built_at > 100
-		return ui.column {
-			id = `threads-section-{group}`,
-			w_full = true,
-			ui.column {
+	return ui.column {
+		id = `threads-section-{group}`,
+		w_full = true,
+		ui.presence(function(): string
+			return if #list:get() > 0 then "rows" else "none"
+		end, function(which: string): Node
+			if which == "none" then
+				return ui.row {
+					w_full = true,
+					justify = "center",
+					py = ui.raw(24, "the mockup's empty chip"),
+					ui.text {
+						locale.t("chat.threads.none_here"),
+						id = "threads-none",
+						text_size = ui.raw(12.5, "the mockup's empty chip"),
+						color = "$text.tertiary",
+					},
+				}
+			end
+			return ui.row {
 				w_full = true,
-				overflow = "hidden",
-				layout = "height",
-				layout_clip = true,
-				layout_enter = arriving,
-				layout_duration = if reduced then 0 else MOVE_MS,
-				layout_ease = EASE,
-				max_h = function(): number
-					return if n:get() > 0 then 1e6 else 0
-				end,
-				GroupHead(chat, group, function(): number
-					return n:get()
-				end, function(): boolean
-					return closed:get()
-				end),
-			},
-			body(),
-		}
-	end, { w_full = true })
+				px = ui.raw(6, "the mockup's group head"),
+				pt = ui.raw(10, "the mockup's group head"),
+				pb = ui.raw(5, "the mockup's group head"),
+				items = "center",
+				ui.text {
+					function(): string
+						return locale.s("chat.threads.count", { n = #list:get() })
+					end,
+					id = "threads-section-count",
+					grow = 1,
+					wrap = false,
+					text_size = ui.raw(12.5, "the mockup's group head"),
+					color = "$text.secondary",
+				},
+				ui.button {
+					id = "threads-select-all",
+					label = locale.t("chat.threads.select_all"),
+					bg = "#00000000",
+					px = ui.raw(6, "the mockup's select all"),
+					py = ui.raw(2, "the mockup's select all"),
+					rounded = "$radius.sm",
+					text_size = ui.raw(11.5, "the mockup's select all"),
+					color = "$text.tertiary",
+					hover = { color = "$text.primary", bg = "$hover" },
+					on_click = function()
+						local all = table.clone(picked:peek())
+						local mine = table.clone(all[chat] or {})
+						for _, r in list:peek() do
+							if pickable(r) then
+								mine[M.key_of(r)] = true
+							end
+						end
+						all[chat] = if next(mine) then mine else nil
+						picked:set(all)
+					end,
+					ui.text { locale.t("chat.threads.select_all"), wrap = false },
+				},
+			}
+		end, { w_full = true, enter = { opacity = { 0, 1 }, duration = motion.FADE } }),
+		ui.each(shown, item, {
+			key = function(it: any): string
+				return it.key
+			end,
+			w_full = true,
+			animate = if reduced then nil else { duration = MOVE_MS, ease = EASE },
+			enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, y = { 6, 0 }, duration = MOVE_MS, ease = EASE },
+			exit = { opacity = 0, duration = motion.FADE },
+		}),
+		MoreButton("threads-more", function(): number
+			return #items:get() - cap:get()
+		end, function()
+			cap:set(cap:peek() + CAP)
+		end),
+	}
 end)
 
 local function closed_of(p: any): number
@@ -1386,45 +1677,257 @@ local function PlanBar(ctx: Ctx): Node
 	end, { w_full = true, shrink = 0 })
 end
 
-local function List(ctx: Ctx): Node
-	local chat = ctx.session
-	local placed: { [string]: { g: string, at: number } } = {}
-	local groups = ui.computed(function(): { [string]: { any } }
-		return grouped(chat, placed)
+local function chip_of(chat: string, counts: { [string]: number }): string
+	local g = filter:get()[chat]
+	if g then
+		return g
+	end
+	for _, x in FIRST do
+		if (counts[x] or 0) > 0 then
+			return x
+		end
+	end
+	return FIRST[1]
+end
+
+local function Chip(chat: string, group: string, n: () -> number, current: () -> string): Node
+	local name = locale.s(`chat.threads.group.{group}`)
+	return ui.button {
+		id = `threads-group-{group}`,
+		class = "threads-chip",
+		label = function(): string
+			return `{name} · {n()}`
+		end,
+		hidden = function(): boolean
+			return group == "planned" and n() == 0
+		end,
+		h = ui.raw(26, "the mockup's chip"),
+		px = ui.raw(9, "the mockup's chip"),
+		gap = ui.raw(6, "the mockup's chip"),
+		items = "center",
+		shrink = 0,
+		rounded = "$radius.md",
+		text_size = ui.raw(12.5, "the mockup's chip"),
+		bg = function(): string
+			return if current() == group then "$hover" else "#00000000"
+		end,
+		color = function(): string
+			return if current() == group then "$text.primary" else "$text.secondary"
+		end,
+		opacity = function(): number
+			return if n() == 0 then 0.5 else 1
+		end,
+		hover = { color = "$text.primary" },
+		on_click = function()
+			set_filter(chat, group)
+			clear_picks(chat)
+		end,
+		ui.text { name, literal = true, wrap = false },
+		ui.div {
+			color = "$text.tertiary",
+			Transcript.Roll {
+				id = `threads-group-{group}-count`,
+				value = function(): string
+					return tostring(n())
+				end,
+			},
+		},
+	}
+end
+
+local function bulk(chat: string, kind: string)
+	local mine = picks_of(chat)
+	for _, r in M.rows(chat) do
+		if mine[M.key_of(r)] then
+			if kind == "done" and M.group_of(r) ~= "done" then
+				if r.step then
+					call("threads.mark", { step = r.step, state = "done" })
+				elseif r.chat then
+					settled(sessions.settle(r.chat, true))
+				end
+			elseif kind == "stop" and r.chat and (r.state == "working" or r.state == "waitingOnYou") then
+				settled(sessions.stop(r.chat))
+			elseif kind == "archive" and r.chat then
+				sessions.archive(r.chat)
+			end
+		end
+	end
+	clear_picks(chat)
+end
+
+local function Bulk(chat: string): Node
+	local rows = ui.computed(function(): { any }
+		local mine, out = picks_of(chat), {}
+		for _, r in M.rows(chat) do
+			if mine[M.key_of(r)] then
+				table.insert(out, r)
+			end
+		end
+		return out
 	end)
-	local sections: { [any]: any } = { w_full = true }
-	for _, g in GROUPS do
-		table.insert(sections, GroupSection {
-			ctx = ctx,
-			group = g,
-			rows = function(): { any }
-				return groups:get()[g] or {}
+	local function has(test: (r: any) -> boolean): () -> boolean
+		return function(): boolean
+			for _, r in rows:get() do
+				if test(r) then
+					return true
+				end
+			end
+			return false
+		end
+	end
+	local function action(id: string, words: string, kind: string, shown: () -> boolean, tone: string): Node
+		return ui.show(shown, ds.Button {
+			locale.t(words),
+			id = id,
+			tone = tone,
+			size = "sm",
+			on_click = function()
+				bulk(chat, kind)
 			end,
 		})
 	end
+	local reduced = motion.reduced_now()
+	return ui.presence(function(): string?
+		return if #rows:get() > 0 then "on" else nil
+	end, function(): Node
+		return ui.row(Glass.style({
+			id = "threads-bulk",
+			w_full = true,
+			h = ui.raw(40, "the mockup's bulk bar"),
+			pl = ui.raw(12, "the mockup's bulk bar"),
+			pr = ui.raw(6, "the mockup's bulk bar"),
+			gap = ui.raw(6, "the mockup's bulk bar"),
+			items = "center",
+			rounded = ui.raw(11, "the mockup's bulk bar"),
+			ui.text {
+				function(): string
+					return locale.s("chat.threads.picked", { n = #rows:get() })
+				end,
+				id = "threads-bulk-count",
+				grow = 1,
+				wrap = false,
+				text_size = ui.raw(12.5, "the mockup's bulk bar"),
+			},
+			action("threads-bulk-done", "chat.threads.menu.done", "done", has(function(r: any): boolean
+				return M.group_of(r) ~= "done"
+			end), "primary"),
+			action("threads-bulk-stop", "chat.threads.menu.stop", "stop", has(function(r: any): boolean
+				return r.chat ~= nil and (r.state == "working" or r.state == "waitingOnYou")
+			end), "ghost"),
+			action("threads-bulk-archive", "common.archive", "archive", has(function(r: any): boolean
+				return r.chat ~= nil
+			end), "ghost"),
+			ds.Button {
+				locale.t("chat.threads.clear"),
+				id = "threads-bulk-clear",
+				tone = "ghost",
+				size = "sm",
+				on_click = function()
+					clear_picks(chat)
+				end,
+			},
+		}, "surface"))
+	end, {
+		absolute = true,
+		left = ui.raw(10, "the mockup's bulk bar"),
+		right = ui.raw(10, "the mockup's bulk bar"),
+		bottom = ui.raw(10, "the mockup's bulk bar"),
+		enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, y = { 14, 0 }, duration = 180, ease = EASE },
+		exit = { opacity = 0, duration = if reduced then motion.FADE else 140 },
+	})
+end
+
+local function List(ctx: Ctx): Node
+	local chat = ctx.session
+	local placed: { [string]: { g: string, at: number } } = {}
+	local query = ui.use_state("")
+	local groups = ui.computed(function(): { [string]: { any } }
+		return grouped(chat, placed)
+	end)
+	local matching = ui.computed(function(): { [string]: { any } }
+		local needle = string.lower(query:get())
+		local all = groups:get()
+		if needle == "" then
+			return all
+		end
+		local out: { [string]: { any } } = {}
+		for g, rows in all do
+			local keep: { any } = {}
+			for _, r in rows do
+				if string.find(string.lower(r.title or ""), needle, 1, true) then
+					table.insert(keep, r)
+				end
+			end
+			out[g] = keep
+		end
+		return out
+	end)
+	local function count(g: string): number
+		local rows = matching:get()[g]
+		return if rows then #rows else 0
+	end
+	local current = ui.computed(function(): string
+		local counts: { [string]: number } = {}
+		for _, g in CHIPS do
+			counts[g] = count(g)
+		end
+		return chip_of(chat, counts)
+	end)
+	local chips: { any } = {
+		id = "threads-chips",
+		w_full = true,
+		shrink = 0,
+		px = ui.raw(10, "the mockup's chips"),
+		pb = ui.raw(8, "the mockup's chips"),
+		gap = ui.raw(4, "the mockup's chips"),
+		items = "center",
+		border = 1,
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$zeron.divider.subtle",
+	}
+	for _, g in CHIPS do
+		table.insert(chips, Chip(chat, g, function(): number
+			return count(g)
+		end, function(): string
+			return current:get()
+		end))
+	end
 	return ui.column {
 		id = "threads-list",
+		relative = true,
 		w_full = true,
 		grow = 1,
 		min_h = 0,
 		ui.row {
 			w_full = true,
-			h = ui.raw(36, "the mockup's list head"),
+			h = ui.raw(44, "the mockup's list head"),
 			shrink = 0,
-			px = ui.raw(14, "the mockup's list head"),
+			pl = ui.raw(14, "the mockup's list head"),
+			pr = ui.raw(10, "the mockup's list head"),
+			gap = ui.raw(8, "the mockup's list head"),
 			items = "center",
-			border = 1,
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$zeron.divider.subtle",
 			ui.text {
 				function(): string
 					return locale.s("chat.threads.count", { n = #M.rows(chat) })
 				end,
 				id = "threads-count",
+				grow = 1,
 				text_size = ui.raw(13, "the mockup's list head"),
 				color = "$text.secondary",
 				wrap = false,
 			},
+			ui.show(
+				function(): boolean
+					return #M.rows(chat) > 0
+				end,
+				ds.SearchField {
+					value = query,
+					placeholder = locale.t("chat.threads.find"),
+					name = locale.t("chat.threads.find"),
+					size = "sm",
+					w = 200,
+				}
+			),
 		},
 		ui.presence(function(): string
 			local entry = M.of(chat)
@@ -1441,20 +1944,37 @@ local function List(ctx: Ctx): Node
 					color = "$text.tertiary",
 				}
 			end
-			return ui.scroll {
+			return ui.column {
 				w_full = true,
 				grow = 1,
 				min_h = 0,
-				ui.column {
+				ui.row(chips),
+				ui.scroll {
 					w_full = true,
-					px = ui.raw(8, "the mockup's list"),
-					pt = ui.raw(6, "the mockup's list"),
-					pb = ui.raw(20, "the mockup's list"),
-					PlanBar(ctx),
-					ui.column(sections),
+					grow = 1,
+					min_h = 0,
+					ui.column {
+						w_full = true,
+						px = ui.raw(8, "the mockup's list"),
+						pt = ui.raw(6, "the mockup's list"),
+						pb = ui.raw(60, "the mockup's list, room for the bulk bar"),
+						PlanBar(ctx),
+						ui.presence(function(): string
+							return current:get()
+						end, function(g: string): Node
+							return GroupSection {
+								ctx = ctx,
+								group = g,
+								rows = function(): { any }
+									return matching:get()[g] or {}
+								end,
+							}
+						end, { w_full = true, enter = { opacity = { 0, 1 }, duration = motion.FADE } }),
+					},
 				},
 			}
 		end, { w_full = true, grow = 1, min_h = 0 }),
+		Bulk(chat),
 	}
 end
 
@@ -2745,6 +3265,70 @@ local Editor = ui.component(function(props: { chat: string }): Node
 		Foot(chat),
 	}
 end)
+
+-- The Working pill's card when a few threads run at once: each opens straight in the Threads tab.
+function M.Menu(props: { chat: string?, close: () -> () }): Node
+	local chat = props.chat
+	local rows = ui.computed(function(): { any }
+		return M.working_rows(chat)
+	end)
+	return ui.column {
+		id = "threads-menu",
+		w_full = true,
+		Menu.Group {
+			Menu.Heading {
+				function(): string
+					return locale.s("chat.threads.menu_head", { n = #rows:get() })
+				end,
+				first = true,
+			},
+			ui.each(rows, function(r: any): Node
+				return Menu.Row {
+					id = `threads-menu-{dom_id(M.key_of(r))}`,
+					lead = M.state_icon("working", 14),
+					label = r.title or "",
+					on_click = function()
+						props.close()
+						if r.chat and r.kind == "peer" then
+							lanes.open_thread(r.chat)
+						elseif r.chat then
+							M.open(chat, r.chat)
+						else
+							M.focus(chat, "working")
+						end
+					end,
+					trail = {
+						ui.text {
+							if r.updated then status.ago(status.since(r.updated)) else "",
+							shrink = 0,
+							wrap = false,
+							text_size = ui.raw(11.5, "the mockup's pill menu"),
+							color = "$text.tertiary",
+						},
+					},
+				}
+			end, {
+				key = function(r: any): string
+					return M.key_of(r)
+				end,
+				w_full = true,
+				gap = "$zeron.list.gap",
+			}),
+		},
+		Menu.Rule {},
+		Menu.Group {
+			Menu.Row {
+				id = "threads-menu-all",
+				icon = "chat-round-line",
+				label = locale.t("chat.threads.show_all"),
+				on_click = function()
+					props.close()
+					M.focus(chat, "working")
+				end,
+			},
+		},
+	}
+end
 
 M.Tab = ui.component(function(props: { tab: any, panel_key: string }): Node
 	local ctx: Ctx = { session = props.tab.chat or "", key = props.panel_key, tab = props.tab.id }

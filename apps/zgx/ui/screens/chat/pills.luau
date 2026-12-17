@@ -1403,6 +1403,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local terminals_open = ui.use_state(false)
 	local picks_open = if props.picks then Pages.tray else ui.use_state(false)
 	local goal_open = ui.use_state(false)
+	local threads_open = ui.use_state(false)
 	local shell_detail = ui.use_state(nil :: string?)
 	ui.effect(function()
 		if not shells_open:get() then
@@ -1415,7 +1416,9 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	tracked(terminals_open)
 	tracked(picks_open)
 	tracked(goal_open)
+	tracked(threads_open)
 	floating[roster_open] = true
+	floating[threads_open] = true
 	floating[shells_open] = true
 	floating[picks_open] = true
 	floating[goal_open] = true
@@ -1424,6 +1427,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 		floating[shells_open] = nil
 		floating[picks_open] = nil
 		floating[goal_open] = nil
+		floating[threads_open] = nil
 	end)
 	keys_back(waiting_open, keys)
 	keys_back(picks_open, keys)
@@ -1436,7 +1440,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	local row_ref = ui.ref()
 	local width = ui.use_state(640)
 	ui.effect(function()
-		if shells_open:get() or waiting_open:get() or terminals_open:get() or picks_open:get() or goal_open:get() then
+		if shells_open:get() or waiting_open:get() or terminals_open:get() or picks_open:get() or goal_open:get() or threads_open:get() then
 			ui.after(0, function()
 				local w = row_ref.width
 				if w and w > 0 and width:peek() ~= w then
@@ -1446,7 +1450,7 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 		end
 	end)
 	local function only(open: any)
-		for _, other in { roster_open, shells_open, waiting_open, terminals_open, picks_open, goal_open } do
+		for _, other in { roster_open, shells_open, waiting_open, terminals_open, picks_open, goal_open, threads_open } do
 			if other ~= open and other:peek() then
 				other:set(false)
 			end
@@ -1480,6 +1484,17 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 	ui.effect(function()
 		if goal_open:get() then
 			only(goal_open)
+		end
+	end)
+	ui.effect(function()
+		if threads_open:get() then
+			only(threads_open)
+		end
+	end)
+	ui.effect(function()
+		local n = threads_working()
+		if (n < 2 or n > Threads.MENU_MAX) and threads_open:peek() then
+			threads_open:set(false)
 		end
 	end)
 	ui.effect(function()
@@ -1661,11 +1676,29 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 			return locale.s("ds.pills.working_count", { n = threads_working() })
 		end,
 		active = function(): boolean
-			return Threads.shown(bind.id())
+			return threads_open:get() or Threads.shown(bind.id())
+		end,
+		expanded = function(): boolean
+			return threads_open:get()
 		end,
 		on_press = press_in,
 		on_click = function()
-			Threads.open(bind.id())
+			local id = bind.id()
+			local rows = Threads.working_rows(id)
+			local one = rows[1]
+			if #rows == 1 and one.chat and one.kind ~= "peer" then
+				if Threads.thread_shown(id) == one.chat then
+					Threads.toggle(id)
+				else
+					Threads.open(id, one.chat)
+				end
+			elseif #rows >= 2 and #rows <= Threads.MENU_MAX then
+				toggle(threads_open)
+			elseif Threads.focused(id, "working") then
+				Threads.toggle(id)
+			else
+				Threads.focus(id, "working")
+			end
 		end,
 		P.Dots { frame = clock.frame },
 		ui.text {
@@ -1920,6 +1953,19 @@ M.Row = ui.component(function(props: { bind: any, tasks: any, waiting: boolean?,
 				},
 			}
 		end, ui.raw(12, "the Goal popover's mockup")),
+		card(threads_open, "pills-threads-panel", 0, {
+			w = function(): number
+				return math.min(300, width:get())
+			end,
+		}, function(): Node
+			return Threads.Menu {
+				chat = bind.id(),
+				close = function()
+					threads_open:set(false)
+					ui.after(0, keys)
+				end,
+			}
+		end, ui.raw(12, "the mockup's pill menu")),
 		card(shells_open, "pills-shells-panel", ui.raw(4, "the shells menu's inset"), {
 			w = function(): number
 				return math.min(if shell_detail:get() then DETAIL_W else SHELLS_W, width:get())
