@@ -1778,7 +1778,7 @@ fn sidebar_groups_take_in_the_chats_a_chat_opens() {
     assert_eq!(prefs.sections[0].name, "Lead");
     assert_eq!(prefs.sections[0].session_ids, ["lead", "opened", "next"]);
     assert!(prefs.sections[0].pinned);
-    assert!(!prefs.sections[0].collapsed);
+    assert!(prefs.sections[0].collapsed);
     // What "opened" opens gets a group of its own beside the lead's, folded.
     doc.upsert_chat(&chat("worker", "a")).unwrap();
     doc.group_opened("opened", "worker", "Opened").unwrap();

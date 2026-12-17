@@ -3459,13 +3459,24 @@ return ui.component(function(props: Props): Node
 		local function section_trunk(): number
 			return 2 + words_inset() + 16 / 2
 		end
+		-- (A folded group still shows each chat that has a group of its own, the engine's "opened:<chat>".)
+		local heads: { [string]: boolean } = {}
+		for _, sec in p.sections do
+			local head = string.match(sec.id, "^opened:(.+)$")
+			if head then
+				heads[head] = true
+			end
+		end
 		local function group_block(sec: Section, own: { Session }, outer: { Fold }, for_drag: boolean)
 			local f = fold.section(sec.id)
 			local inner = table.clone(outer)
 			table.insert(inner, f)
 			add({ kind = "own", key = `own:{sec.id}`, place = sec.id, chain = zoned(outer, for_drag), sec = sec, n = #own, base = title_h })
 			inset(zoned(inner, for_drag), sec.id, `own:{sec.id}`)
-			sessions_rows(sec.id, own, "none", inner, sec.id, section_trunk, folding(outer, f))
+			local folded = folding(outer, f)
+			sessions_rows(sec.id, own, "none", inner, sec.id, section_trunk, function(s: Session): { Fold }?
+				return if heads[s.id] then outer else folded(s)
+			end)
 			if f.present then
 				if #own == 0 then
 					drop_row(zoned(inner, for_drag), sec.id, "ds.sidebar.drop_sessions")
