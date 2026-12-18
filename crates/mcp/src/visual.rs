@@ -12,13 +12,17 @@ use zeron_proto::{
 
 pub const TOOL: &str = "show_visual";
 
-pub const DESCRIPTION: &str = "Show an interactive native visual (chart, table, dashboard, diagram, \
-simulation, 3D scene, shader) in place in your reply: write the paragraph that leads to it, call this, \
-then go on writing. A reply may hold several; its text adds only what a visual doesn't say. Zeron draws \
-the frame, the title and the caption around it. An image file goes to show_image instead. The script is \
-sandboxed Luau that returns a view function of ui.* nodes; Zeron runs it first and returns the first \
-error with its line. Read the ui API and style rules once with the docs tool (action read, id \
-show_visual).";
+pub const DESCRIPTION: &str = "Show an interactive native visual in place in your reply, by default \
+and without being asked, when the reply explains how something works, compares versions or options, or \
+reports numbers: a chart for numbers to compare, a diagram for a flow, a lifecycle or how parts \
+connect, two versions drawn side by side, a tree for what sits where; also a dashboard, simulation, 3D \
+scene or shader. It replaces the markdown table of numbers, the comparison table or the ASCII drawing \
+you would have written; a short answer, code and a lookup of a few rows stay text. Write the paragraph \
+that leads to it, call this, then go on writing. A reply may hold several; its text adds only what a \
+visual doesn't say. Zeron draws the frame, the title and the caption around it. An image file goes to \
+show_image instead. The script is sandboxed Luau that returns a view function of ui.* nodes; Zeron \
+runs it first and returns the first error with its line. Read the ui API and style rules once with the \
+docs tool (action read, id show_visual).";
 
 pub const REFERENCE: &str = "\
 # show_visual
@@ -93,10 +97,12 @@ understood. open adds one written answer the person sends you to grade. Zeron ke
 submitted across a restart.\n\
 - ui.canvas { height = 240, draw = function(g, w, h, t) ... end, animate = bool, on_click = \
 function(x, y) end }: 2D drawing in pixels, origin top-left, w = the reply column's width. \
-g:line(x1, y1, x2, y2, { color, width, dash }), g:polyline(pts, { color, width }), g:polygon(pts, \
+g:line(x1, y1, x2, y2, { color, width, dash = 4 (one number of px, never a table) }), \
+g:polyline(pts, { color, width }), g:polygon(pts, \
 { fill, stroke, width }), g:rect(x, y, w, h, { fill, stroke, radius }), g:circle(x, y, r, { fill, \
 stroke }), g:arc(x, y, r, a0, a1, { color } or { fill, inner = radius } for pie and donut sectors; \
-radians clockwise from 3 o'clock), g:text(x, y, str, { size, color, weight, align = \
+radians clockwise from 3 o'clock), g:text(x, y, str, { size = \"xs|sm|body|lg|xl|2xl\" (ui.text's \
+sizes, never px), color, weight, align = \
 \"start|center|end\", baseline = \"top|middle|bottom\", mono }). pts are { x1, y1, x2, y2, ... } or \
 { { x, y }, ... }. g.pointer is { x, y, down } while the pointer is over the canvas (draw hover \
 effects with it); t is seconds, and animate = true redraws every frame while visible.\n\
