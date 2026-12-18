@@ -14,7 +14,7 @@ The narrow strip on the left switches between Zeron's pages. Hover a button to s
 | **Skills** | The [Skills](zeron://docs/skills) page: every skill your agents find. |
 | **Pull requests** | The [Pull requests](zeron://pull-requests) board. |
 
-Between those buttons and the ones at the foot, the rail shows a mark for each chat you have open as a tab: the agent's mark, which turns into the loading ring while the chat works, as its tab's does, with a mark under it when the chat asks (a ?) or has failed (an ×), or a short running track while it waits on background work. The chat you are on stands on a tile the color of the chat card. Hover a mark for the chat's title, click it to go there, and right-click it for the tab's menu. The marks of pinned tabs stand first, above a short rule; a split shows its chats' marks joined in one cell. New chat tabs have no mark. The arrow above the marks folds them: they slide up into a small deck under it, with a mark for the most urgent one (asking, then failed, then working). A split folds as one card of the deck, with the mark of the chat in focus. Click the deck or the arrow to unfold them. Zeron remembers whether they are hidden.
+Between those buttons and the ones at the foot, the rail shows a mark for each chat you have open as a tab: the agent's mark, which turns into the loading ring while the chat works, as its tab's does, with a mark under it when the chat asks (a ?) or has failed (an ×), or a short running track while it waits on background work. The chat you are on stands on a tile the color of the chat card. Hover a mark for the chat's title, click it to go there, and right-click it for the tab's menu. The marks of pinned tabs stand first, above a short rule; a split shows its chats' marks joined in one cell, and a tab that a chat shares with those it delegated is one tree mark with the most pressing state under it. New chat tabs have no mark. The arrow above the marks folds them: they slide up into a small deck under it, with a mark for the most urgent one (asking, then failed, then working). A split folds as one card of the deck, with the mark of the chat in focus. Click the deck or the arrow to unfold them. Zeron remembers whether they are hidden.
 
 What needs you right now is not on the rail: questions, plans and decisions wait in the **Waiting** pill above the composer, and the pill on the right of the titlebar counts the rest, with Cmd+I for its tray. See **Needs you and running** below.
 
@@ -84,20 +84,30 @@ A tab shows the agent's mark (which changes while the agent works), the title, a
 
 ![Session tabs in the notch at the top of the chat card, two of them pinned, and their marks on the rail](getting-around-tabs.jpg)
 
-Selecting a session anywhere (the sidebar, the command palette, a notification) opens its tab. A chat you started opens its tab again by itself when it begins a new run, and any chat that starts waiting for your input opens its tab too.
+Selecting a session anywhere (the sidebar, the command palette, a notification) opens its tab. A chat you started opens its tab again by itself when it begins a new run, and any chat that starts waiting for your input opens its tab too. A chat an agent delegated has no tab of its own: it shows in its lead's, as below.
 
 Closing a tab only hides it here. The session keeps running and stays in the sidebar, where a click opens it again.
 
 - Click a tab to switch to it.
 - Middle-click a tab, or click its close button, to close it.
 - Drag a tab to reorder it, or drag it onto the chat to open a split. See [Split view](zeron://docs/split-view).
-- Right-click a tab for **Pin tab**, **Close tab**, **Close others**, **Close to the right**, **Close to the left**, and **Close idle tabs**. **Close idle tabs** closes idle sessions except the one you are viewing, the sessions in a split, and drafts.
+- Right-click a tab for **Pin tab**, **Close tab**, **Close others**, **Close to the right**, **Close to the left**, and **Close idle and done**. **Close idle and done** closes the tabs of idle sessions and of finished ones you have not looked at yet, and says how many; it leaves the one you are viewing, pinned tabs, splits, and drafts.
+
+### A chat and the ones it delegated
+
+A chat that delegated work and the chats doing it share one tab, however many there are. The tab shows the one you looked at last, and beside its title a button with the number of chats in the group and the most pressing of their states.
+
+![One tab for a chat and the ones it delegated, with the list its count opens](getting-around-tab-group.jpg)
+
+Click the button for the list: the lead first, then **Needs you** (asking or failed), **Working**, and **Done**, which is folded until you click it and has **Mark all read** beside it. Type to find a chat by its title, move with the arrow keys, and press Enter, or click a chat, to show it in the same tab. In a split only that chat's side changes.
+
+Closing the tab puts the whole group away; it comes back when you open one of its chats or when one of them asks for you. Archive the chat the tab is showing and the tab goes back to the lead. A chat an agent opened for you as a thread, a fork and a side chat are not part of the group.
 
 ### Pinned tabs
 
-**Pin tab**, in a tab's menu or as the pin button that shows between the tick and the close button when you hover a tab, turns it into a small key: the agent's mark over the first word of the chat's title, with no fill of its own. The mark gives way to the chat's state while it has one, such as the working ring or the done check. Pinned keys stand in a fixed row on the card's raised corner, past a short rule after **New tab**, and only the other tabs scroll. The pinned tab you are on has a short bar under its word. Hover a key for a card with the chat's full title, its state and **Unpin tab**. Pinned tabs stand in the order you pinned them, and dragging reorders them among themselves.
+**Pin tab**, in a tab's menu or as the pin button that shows between the tick and the close button when you hover a tab, turns it into a small key: the agent's mark over the first word of the chat's title, with no fill of its own. The mark gives way to the chat's state while it has one, such as the working ring or the done check. Pinned keys stand in a fixed row on the card's raised corner, past a short rule after **New tab**, and only the other tabs scroll. The pinned tab you are on has a short bar under its word. Hover a key for a card with the chat's full title, its state and **Unpin tab**; on the key of a chat that delegated work, the card also opens the list of its group. Pinned tabs stand in the order you pinned them, and dragging reorders them among themselves.
 
-A pinned tab stays until you unpin it: it has no close button, Cmd+W and a middle-click leave it, and **Close others**, **Close to the right**, **Close to the left** and **Close idle tabs** skip it. Click **Unpin tab** in the key's card, drag the key down just past the bar and let go (it turns red and reads Unpin on the way; dragged on into the chat, it splits it as any tab does), or right-click it and choose **Unpin tab**, to make it a normal tab again, first among the unpinned ones.
+A pinned tab stays until you unpin it: it has no close button, Cmd+W and a middle-click leave it, and **Close others**, **Close to the right**, **Close to the left** and **Close idle and done** skip it. Click **Unpin tab** in the key's card, drag the key down just past the bar and let go (it turns red and reads Unpin on the way; dragged on into the chat, it splits it as any tab does), or right-click it and choose **Unpin tab**, to make it a normal tab again, first among the unpinned ones.
 
 Only a tab of one chat can be pinned, and a chat dropped on a pinned tab does not join it. A pinned tab that becomes a split is unpinned. Pinning a tab is separate from **Pin chat** in the sidebar.
 
@@ -105,7 +115,7 @@ Only a tab of one chat can be pinned, and a chat dropped on a pinned tab does no
 
 Turn on **Sync tabs across devices** in [Settings > General](zeron://settings/general) to keep the same tabs in Zeron on each of your computers that has it on: "The tabs open here stay the same in Zeron on your other computers that have this on." Opening, closing, moving and pinning a tab, and splits, carry over to the others. The switch is off by default, is set on each computer, and needs you signed in to Zeron; signed out, the row reads **Sign in to sync your tabs with your other computers.**
 
-A computer leaves out the tabs of chats it can't show, and a tab whose chat hasn't reached it yet, such as after it wakes from sleep, comes back once the chat arrives. **New chat** tabs stay on the computer they were opened on. The first time you turn it on, this computer keeps its own tabs after the ones your other computers already share. When a change can't be sent, a notice reads **Couldn't sync your tabs**.
+A computer leaves out the tabs of chats it can't show, and a tab whose chat hasn't reached it yet, such as after it wakes from sleep, comes back once the chat arrives. **New chat** tabs stay on the computer they were opened on. In the tab of a chat and the ones it delegated, each computer keeps showing the one looked at there. The first time you turn it on, this computer keeps its own tabs after the ones your other computers already share. When a change can't be sent, a notice reads **Couldn't sync your tabs**.
 
 Cmd+W closes the active tab in the right pane first, then the session tab you are on. With neither left, it closes the window. Click Zeron's Dock icon to open the window again.
 

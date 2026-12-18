@@ -12,6 +12,7 @@ local refocus = require("@app/screens/shell/refocus")
 local swipe = require("@app/screens/shell/swipe")
 local Pictures = require("@app/screens/shell/switcher_pictures")
 local boundary = require("@app/screens/shell/boundary")
+local delegates = require("@app/screens/shell/delegates")
 
 local M = {}
 
@@ -187,7 +188,15 @@ end
 
 local function order_now(sidebar: { string }, going_home: boolean): { string }
 	local only_tabs = M.cycles_tabs:peek()
-	local list = M.order(tabs.recent:peek(), if only_tabs then {} else sidebar, strip(not only_tabs), function(id: string): number?
+	local recent = tabs.recent:peek()
+	-- (A lead's delegates share its tab: those never looked at have no card.)
+	local listed: { string } = {}
+	for _, id in sidebar do
+		if (delegates.group_now(id) or id) == id or table.find(recent, id) then
+			table.insert(listed, id)
+		end
+	end
+	local list = M.order(recent, if only_tabs then {} else listed, strip(not only_tabs), function(id: string): number?
 		local c = chat_row(id)
 		return if c then c.updated else nil
 	end, if only_tabs then nil else cutoff(os.time()), if only_tabs then 0 else M.limit:peek())

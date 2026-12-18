@@ -39,6 +39,8 @@ export type Session = {
 	shelf: string?,
 	rank: number?,
 	project: string?,
+	delegated: boolean?,
+	over: boolean?,
 }
 export type PullRequest = { number: number, state: ("open" | "merged" | "closed" | "draft")?, title: string? }
 export type Project = { id: string, name: string, hue: string?, src: string?, emoji: string?, icon: string?, empty: boolean?, unused: boolean?, sessions: { Session } }
@@ -90,6 +92,8 @@ export type Props = {
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
 	on_archive: ((id: string) -> ())?,
+	on_archive_done: ((ids: { string }) -> ())?,
+	on_group_read: ((ids: { string }) -> ())?,
 	fan_view: ((s: Session, cur: () -> Session) -> Node)?,
 	-- The Activity view: on, one list of what needs you (each session by its
 	-- `rank`, those on a `shelf` left out), pinned above it, and at its foot
@@ -2368,8 +2372,9 @@ return ui.component(function(props: Props): Node
 		end
 		local keep = keep_active:get()
 		local open_id = selected:get()
+		-- (A delegated chat's Done is counted on the group's header instead.)
 		local function peeks(s: Session): boolean
-			return keep and s.status ~= nil
+			return keep and s.status ~= nil and not (s.delegated == true and s.status == "done")
 		end
 		local function folding(outer: { Fold }, f: Fold): (s: Session) -> { Fold }?
 			local inside = table.clone(outer)
@@ -2546,7 +2551,7 @@ return ui.component(function(props: Props): Node
 			add({ kind = "own", key = `own:{sec.id}`, place = sec.id, chain = zoned(outer, for_drag), sec = sec, n = #own, base = title_h })
 			local folded = folding(outer, f)
 			sessions_rows(sec.id, own, "none", inner, sec.id, section_trunk, function(s: Session): { Fold }?
-				return if heads[s.id] then outer else folded(s)
+				return if heads[s.id] or s.id == open_id then outer else folded(s)
 			end)
 			if f.present then
 				if #own == 0 then
@@ -3042,6 +3047,35 @@ return ui.component(function(props: Props): Node
 				name:set(sec_now().name)
 			end
 		end
+		local function ids_of(holds: (s: Session) -> boolean): { string }
+			local out: { string } = {}
+			for _, s in sessions_of(sec_now().sessions) do
+				if holds(s) then
+					table.insert(out, s.id)
+				end
+			end
+			return out
+		end
+		local function unread(): { string }
+			return if props.on_group_read then ids_of(function(s: Session): boolean
+				return s.status == "done"
+			end) else {}
+		end
+		local function over(): { string }
+			return if props.on_archive_done then ids_of(function(s: Session): boolean
+				return s.over == true
+			end) else {}
+		end
+		local function read_all()
+			if props.on_group_read then
+				props.on_group_read(unread())
+			end
+		end
+		local function archive_done()
+			if props.on_archive_done then
+				props.on_archive_done(over())
+			end
+		end
 		local dots = IconButton {
 			icon = "more-horizontal",
 			label = locale.t("ds.sidebar.section_options"),
@@ -3089,6 +3123,14 @@ return ui.component(function(props: Props): Node
 						name:set(sec_now().name)
 						renaming:set(id)
 					end),
+					if #unread() > 0 then menu_item("lucide-check", locale.s("ds.sidebar.group_read"), function()
+						menu_open:set(false)
+						read_all()
+					end) else nil,
+					if #over() > 0 then menu_item("archive-minimalistic", locale.s("ds.sidebar.archive_done"), function()
+						menu_open:set(false)
+						archive_done()
+					end) else nil,
 					menu_item("archive-minimalistic", locale.s("ds.sidebar.archive_all"), function()
 						menu_open:set(false)
 						if props.on_archive then
@@ -3194,6 +3236,28 @@ return ui.component(function(props: Props): Node
 			end, ui.row {
 				shrink = 0,
 				pr = "$space.1",
+				gap = "$space.1",
+				items = "center",
+				ui.show(function(): boolean
+					return #unread() > 0
+				end, ui.row {
+					role = "status",
+					label = function(): string
+						return locale.s("ds.sidebar.group_unread", { n = #unread() })
+					end,
+					shrink = 0,
+					gap = 2,
+					items = "center",
+					color = "$zeron.status.done",
+					Icon { name = "lucide-check", size = 10 },
+					ui.text {
+						function(): string
+							return tostring(#unread())
+						end,
+						tabular = true,
+						text_size = "$font.size.xs",
+					},
+				}),
 				hint(function(): string
 					local _, n = now()
 					return tostring(n)
@@ -3208,13 +3272,20 @@ return ui.component(function(props: Props): Node
 			w_full = true,
 			shrink = 0,
 			items = function(): { ContextMenu.Entry }
-				return {
+				local entries: { ContextMenu.Entry } = {
 					{ label = locale.s(pin_key()), icon = "pin", on_select = toggle_pin },
 					{ label = locale.s("ds.sidebar.rename"), icon = "pen", on_select = function()
 						name:set(sec_now().name)
 						renaming:set(id)
 					end },
 				}
+				if #unread() > 0 then
+					table.insert(entries, { label = locale.s("ds.sidebar.group_read"), icon = "lucide-check", on_select = read_all })
+				end
+				if #over() > 0 then
+					table.insert(entries, { label = locale.s("ds.sidebar.archive_done"), icon = "archive-minimalistic", on_select = archive_done })
+				end
+				return entries
 			end,
 			head,
 		}

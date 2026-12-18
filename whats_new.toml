@@ -2,6 +2,26 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.34"
+date = "Dec 19"
+
+[[entry.features]]
+id = "tab-groups"
+title = "A chat and the ones it delegated share one tab"
+description = "However many chats a lead delegates to, they take one tab and one mark on the rail. The tab shows the one you looked at last, with a button that counts them and shows the most pressing state. Click it to find a chat by title or pick one from Needs you, Working and Done, and it opens in the same tab."
+details = "Arrow keys and Enter work in the list, and in a split only that chat's side changes. A delegated chat that starts working opens no tab; one that asks for you opens the group's if it was closed. Tabs you already had open for a group fold into one the first time. Threads an agent opens for you, forks and side chats keep tabs of their own. With Sync tabs on, each computer keeps showing the chat looked at there."
+visual = "tab-groups"
+
+[[entry.improvements]]
+text = "A collapsed sidebar group no longer keeps a row for every delegated chat that is done. Its header counts them with a green check, while chats that work, failed or need you, and ones you opened yourself, still show."
+
+[[entry.improvements]]
+text = "Hover a sidebar group's header for Mark all read and Archive done. Archive done puts away the delegated chats that have finished, never the lead or one that is working, failed or asking, and has Undo."
+
+[[entry.improvements]]
+text = "Close idle tabs, in a tab's right-click menu, is now Close idle and done: it also closes tabs of finished chats you have not looked at, and says how many."
+
+[[entry]]
 version = "0.3.33"
 date = "Dec 17"
 hero = "whats-new-0-3-33.jpg"

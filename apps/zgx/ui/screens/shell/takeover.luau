@@ -1,5 +1,6 @@
 local splits = require("@app/screens/shell/split")
 local chat_shared = require("@app/screens/chat/shared")
+local delegates = require("@app/screens/shell/delegates")
 
 local M = {}
 
@@ -63,6 +64,14 @@ ui.effect(function()
 				if key == shown then
 					table.insert(viewing, id)
 				end
+				-- (Its lead keeps the tab too, whichever of the group shows there.)
+				local lead = delegates.group(id)
+				if lead and lead ~= id and not table.find(open, lead) then
+					table.insert(open, lead)
+					if pin then
+						table.insert(pinned, lead)
+					end
+				end
 			end
 		end
 	end
@@ -75,12 +84,21 @@ end)
 
 local function close_tabs_of(ids: { string })
 	for _, id in ids do
+		-- (A delegate's tab is its lead's, and the lead's goes with whichever of the group it shows.)
+		if (delegates.group_now(id) or id) ~= id then
+			continue
+		end
 		for _, key in splits.tabs:peek() do
 			local panes = splits.panes(key)
-			if table.find(panes, id) then
-				if not splits.is_pinned(key) and key ~= splits.current_key() and not M.has_draft(id) then
+			local at = table.find(panes, id)
+			for i, pane in panes do
+				at = at or (if delegates.group_now(pane) == id then i else nil)
+			end
+			if at then
+				local shows = panes[at]
+				if not splits.is_pinned(key) and key ~= splits.current_key() and not M.has_draft(id) and not M.has_draft(shows) then
 					if #panes >= 2 then
-						splits.close(id)
+						splits.close(shows)
 					else
 						splits.close_tabs({ key })
 					end

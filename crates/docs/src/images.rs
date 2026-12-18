@@ -117,6 +117,10 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/whats_new/getting-around-tabs.jpg"),
     ),
     (
+        "getting-around-tab-group.jpg",
+        include_bytes!("../../../assets/whats_new/getting-around-tab-group.jpg"),
+    ),
+    (
         "new-chat-canvas.jpg",
         include_bytes!("../../../assets/whats_new/new-chat-canvas.jpg"),
     ),

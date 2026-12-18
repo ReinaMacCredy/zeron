@@ -2,6 +2,7 @@
 
 local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
+local delegates = require("@app/screens/shell/delegates")
 
 local motion = require("@ds/motion")
 
@@ -441,9 +442,52 @@ ui.effect(function()
 		trees:set(real)
 	end
 end)
+local function replaced(t: Node, from: string, to: string): Node
+	return keyed(renamed(t, from, to), key_of(t))
+end
+local function member_in(t: Node, lead: string, prefer: string?): string?
+	local found: string? = nil
+	for _, id in leaves(t) do
+		if id ~= M.NEW and delegates.group_now(id) == lead then
+			if id == prefer then
+				return id
+			end
+			found = if found == nil or found == lead then id else found
+		end
+	end
+	return found
+end
+-- A lead and its delegates share a tab, which shows the one looked at last. (From a pane of the group's, that pane; else
+-- the tab of its own before a split one of them stands in.)
+local function in_group_tab(list: { Node }, id: string, from: string?): { Node }?
+	local lead = delegates.group_now(id)
+	if not lead then
+		return nil
+	end
+	local best, best_rank, gives = nil :: number?, 0, nil :: string?
+	for i, t in list do
+		local member = member_in(t, lead, from)
+		if member then
+			local rank = if member == from then 3 elseif #leaves(t) == 1 then 2 else 1
+			if rank > best_rank then
+				best, best_rank, gives = i, rank, member
+			end
+		end
+	end
+	if not best then
+		return nil
+	end
+	local out = table.clone(list)
+	out[best] = replaced(list[best], gives :: string, id)
+	return out
+end
+
 -- (As the focus moves, not as the tabs change: a tab just closed, the focus on its way to another, doesn't come back.)
+local focused_before: string? = nil
 ui.effect(function()
 	local id = M.focused:get()
+	local from = focused_before
+	focused_before = id
 	if not id or M.current:peek() then
 		return
 	end
@@ -455,6 +499,11 @@ ui.effect(function()
 				return
 			end
 		end
+	end
+	local shared = in_group_tab(trees:peek(), id, from)
+	if shared then
+		trees:set(shared)
+		return
 	end
 	local list = table.clone(trees:peek())
 	local tab = leaf(id)
@@ -501,8 +550,9 @@ function M.add_tabs(ids: { string })
 	local more = list
 	for _, id in ids do
 		local has = false
+		local lead = delegates.group_now(id)
 		for _, t in more do
-			has = has or holds(t, id)
+			has = has or holds(t, id) or (lead ~= nil and member_in(t, lead) ~= nil)
 		end
 		if not has then
 			if more == list then
@@ -530,7 +580,20 @@ function M.reconcile(lost: (id: string) -> boolean): boolean
 		local rest: Node? = t
 		for _, id in leaves(t) do
 			if gone(id) then
-				rest = without(rest, id)
+				local lead = delegates.last_lead(id)
+				local free = lead ~= nil and not gone(lead)
+				for _, other in trees:peek() do
+					free = free and not holds(other, lead :: string)
+				end
+				for _, other in out do
+					free = free and not holds(other, lead :: string)
+				end
+				-- (A delegate put away leaves its tab to its lead.)
+				if free and rest and not holds(rest, lead :: string) then
+					rest = renamed(rest, id, lead :: string)
+				else
+					rest = without(rest, id)
+				end
 				changed = true
 			end
 		end
@@ -653,6 +716,55 @@ ui.effect(function()
 			trees:set(head)
 		end
 	end)
+end)
+
+-- Tabs from before that hold one group's chats each, or that another device had, made one.
+ui.effect(function()
+	local list = trees:get()
+	local groups = delegates.groups:get()
+	if next(groups) == nil then
+		return
+	end
+	local focused = M.focused:peek()
+	local marks = pinned:get()
+	local first: { [string]: { at: number, rank: number, place: number } } = {}
+	local shows: { [string]: string } = {}
+	local extra = false
+	local function alone(t: Node): string?
+		return if t.kind == "leaf" and t.id ~= M.NEW then delegates.group_now(t.id :: string) else nil
+	end
+	for i, t in list do
+		local lead = alone(t)
+		if lead then
+			local rank = if table.find(marks, key_of(t)) then 2 elseif t.id == focused then 1 else 0
+			local was = first[lead]
+			extra = extra or was ~= nil
+			if not was or rank > was.rank then
+				first[lead] = { at = i, rank = rank, place = if was then was.place else i }
+			end
+			if t.id == focused then
+				shows[lead] = t.id :: string
+			end
+		end
+	end
+	if not extra then
+		return
+	end
+	local out: { Node } = {}
+	for i, t in list do
+		local lead = alone(t)
+		if not lead then
+			table.insert(out, t)
+		elseif first[lead].place == i then
+			local keeps = list[first[lead].at]
+			table.insert(out, replaced(keeps, keeps.id :: string, shows[lead] or keeps.id :: string))
+		elseif table.find(marks, key_of(t)) and first[lead].at ~= i then
+			table.insert(out, t)
+		end
+	end
+	if #out ~= #list then
+		trees:set(out)
+	end
 end)
 
 -- A tab moved to where another stands: among the pinned, or among the rest.
@@ -870,6 +982,16 @@ ui.effect(function()
 	for id, b in was do
 		local start = settle_from[id]
 		from[id] = if t < 1 and start then mix(start, b, t) else b
+	end
+	-- (A group's pane turned to another of its chats stands where it stood.)
+	for id, b in to do
+		if not from[id] then
+			for old, at in was do
+				if not to[old] and same(at, b) then
+					from[id] = at
+				end
+			end
+		end
 	end
 	-- (A New chat's chat started stands where it stood.)
 	if from[M.NEW] and not to[M.NEW] then
@@ -1104,11 +1226,22 @@ end
 
 export type Layout = { tabs: { Node }, pinned: { string } }
 
+-- (Which of a group's chats a tab shows is this device's own: the others are told of the lead.)
+local function by_lead(t: Node?): Node?
+	local out = t
+	for _, id in leaves(t) do
+		local lead = delegates.group(id)
+		if out and lead and lead ~= id and not holds(out, lead) then
+			out = renamed(out, id, lead)
+		end
+	end
+	return out
+end
 local function layout_of(list: { Node }, marks: { string }): Layout
 	local tabs: { Node } = {}
 	local keys: { [string]: boolean } = {}
 	for _, t in list do
-		local rest = without(t, M.NEW)
+		local rest = by_lead(without(t, M.NEW))
 		if rest then
 			local key = key_of(t)
 			table.insert(tabs, keyed(rest, key))
@@ -1207,6 +1340,18 @@ function M.adopt(layout: any, known: (id: string) -> boolean, merge: boolean): {
 		end
 		if tree then
 			local key = if type(t.key) == "string" and t.key ~= "" then t.key else key_of(tree)
+			for _, id in leaves(tree) do
+				local lead = delegates.group_now(id)
+				if lead then
+					for _, mine in trees:peek() do
+						local here = member_in(mine, lead, M.focused:peek())
+						if here and not holds(tree :: Node, here) and not taken[here] and not holds(mine, id) then
+							tree = renamed(tree :: Node, id, here)
+							break
+						end
+					end
+				end
+			end
 			if free(tree, key) then
 				take(tree, key)
 				table.insert(theirs, keyed(tree, key))

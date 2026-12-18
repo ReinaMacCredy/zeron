@@ -3,6 +3,7 @@
 local sessions = require("@account/sessions")
 local splits = require("@app/screens/shell/split")
 local route = require("@app/screens/shell/route")
+local delegates = require("@app/screens/shell/delegates")
 
 local seeded = ui.persist("shell_tabs_seeded", false)
 local since = os.time()
@@ -54,7 +55,8 @@ ui.effect(function()
 		-- (A Compare's chats open from its card, not each as a tab of its own.)
 		elseif before ~= nil and status ~= before and (c :: any).compare == nil then
 			local new_run = status == "working" and before ~= "working" and not asking(before)
-			if new_run or (asking(status) and not asking(before)) then
+			-- (A delegate at work shows on its lead's tab, if that is open.)
+			if (new_run and (delegates.group_now(c.id) or c.id) == c.id) or (asking(status) and not asking(before)) then
 				table.insert(opened, c.id)
 			end
 		end

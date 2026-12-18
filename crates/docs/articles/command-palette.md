@@ -34,7 +34,7 @@ Opening a thread switches to it. A child thread, such as a fork, a side chat or 
 
 ## Session switcher
 
-Hold Ctrl and press Tab to open the switcher: a row of cards for your sessions, most recently used first. The first press lands on the previous session. Keep holding Ctrl and press Tab again to move along (add Shift to go back), then release Ctrl to open the highlighted session. Press Escape to cancel, or click a card.
+Hold Ctrl and press Tab to open the switcher: a row of cards for your sessions, most recently used first. The first press lands on the previous session. Keep holding Ctrl and press Tab again to move along (add Shift to go back), then release Ctrl to open the highlighted session. Press Escape to cancel, or click a card. A chat an agent delegated has a card only once you have looked at it.
 
 ![The Ctrl+Tab session switcher](palette-switcher.jpg)
 
