@@ -522,10 +522,12 @@ value = bool, on_change = function(on) end }, ui.slider { label, value, min, max
 = function(n) end }, ui.button { label, on_click = function() end, primary = bool }.\n\
 - ui.canvas { height = 240, draw = function(g, w, h, t) ... end, animate = bool, on_click = \
 function(x, y) end }: 2D drawing in pixels, origin top-left, w = the reply column's width. \
-g:line(x1, y1, x2, y2, { color, width, dash }), g:polyline(pts, { color, width }), g:polygon(pts, \
+g:line(x1, y1, x2, y2, { color, width, dash = 4 (one number of px, never a table) }), \
+g:polyline(pts, { color, width }), g:polygon(pts, \
 { fill, stroke, width }), g:rect(x, y, w, h, { fill, stroke, radius }), g:circle(x, y, r, { fill, \
 stroke }), g:arc(x, y, r, a0, a1, { color } or { fill, inner = radius } for pie and donut sectors; \
-radians clockwise from 3 o'clock), g:text(x, y, str, { size, color, weight, align = \
+radians clockwise from 3 o'clock), g:text(x, y, str, { size = \"xs|sm|body|lg|xl|2xl\" (ui.text's \
+sizes, never px), color, weight, align = \
 \"start|center|end\", baseline = \"top|middle|bottom\", mono }). pts are { x1, y1, x2, y2, ... } or \
 { { x, y }, ... }. g.pointer is { x, y, down } while the pointer is over the canvas (draw hover \
 effects with it); t is seconds, and animate = true redraws every frame while visible.\n\
