@@ -84,10 +84,18 @@ Groups keep related sessions together, whatever project or device each belongs t
 2. In the **New group** dialog, type a name (**Group name**, up to 120 characters) and click **Create group**.
 3. Drag sessions onto the group's header or into it. An empty group says "Drop sessions here". Drag a session out to take it out of the group.
 
-A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that is working or needs you, and on the desktop each chat that has a group of its own. Hover the header and click its **…** (**Group options**), or right-click the header, for:
+A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that is working, has failed or needs you, and on the desktop the session you have open and each chat that has a group of its own. A session you opened yourself also stays while it reads **Done**, but the **Done** of a chat an agent delegated is only counted: the header shows a green check with how many have finished and not been looked at, beside the number of sessions in the group.
+
+Hover the header for its buttons, which take the place of the two counts:
+
+- The check (**Mark all read**) clears **Done** from every session in the group. It shows while there is one.
+- The archive button (**Archive done**) archives the delegated chats that are finished, looked at or not. It leaves the chat that delegated them, and any that is working, has failed or needs you. A notice reads how many it archived, with **Undo** to bring them back.
+
+Click its **…** (**Group options**), or right-click the header, for:
 
 - **Pin group** or **Unpin group**: move the whole group into **Pinned**, or back.
 - **Edit group**: rename it, then **Save**.
+- **Mark all read** and **Archive done**: the two buttons above, each with its count, while there is something for it to do.
 - **Archive all**: archive every session in it.
 - **Delete**: remove the group. Its sessions go back to the regular list.
 
@@ -95,7 +103,7 @@ Pinning a session in a group pins its group: the group moves into **Pinned** wit
 
 In the **Activity** view, a group sits where its newest session would be. While one of its sessions works, the group waits in **Working** with it, until a session in it needs you. Sleeping sessions stay in **Asleep** on their own.
 
-A chat an agent starts or delegates to, on this device or another, joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. When the chat that started it already sits in another chat's group (a lead that chat opened, say), it goes into a group of its own beside that one, named after the chat that started it and folded at first. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group. Take it out and it stays out; delete such a group and what that chat starts next stays out too. Side chats never join groups.
+A chat an agent starts or delegates to, on this device or another, joins the group of the chat that started it, and when that chat has no group, both go into a new group named after it. When the chat that started it already sits in another chat's group (a lead that chat opened, say), it goes into a group of its own beside that one, named after the chat that started it and folded at first. A fork does the same with the chat it came from. Such a chat then has a row of its own in the group, and a delegated one shares its lead's tab (see [Getting around](zeron://docs/getting-around)). Take it out and it stays out; delete such a group and what that chat starts next stays out too. Side chats never join groups.
 
 Agents can organize groups too: an agent's `set_thread` tool puts chats in a group by name, making it if needed, or takes them out (see [Agents and other threads](zeron://docs/threads)).
 
