@@ -4958,12 +4958,21 @@
       "close_others": "Close others",
       "close_right": "Close to the right",
       "close_left": "Close to the left",
-      "close_idle": "Close idle tabs",
+      "close_idle": "Close idle and done",
       "pin": "Pin tab",
       "unpin": "Unpin tab",
       "unpin_short": "Unpin",
       "drag_to_unpin": "or drag down",
       "new_session": "New session",
+      "group": {
+        "count": "{n, plural, one {# chat in this group} other {# chats in this group}}",
+        "heading": "Chats in this group",
+        "find": "Find a chat in this group",
+        "needs": "Needs you",
+        "working": "Working",
+        "done": "{n, plural, other {Done #}}",
+        "none": "No chat matches"
+      },
       "takeover": {
         "count": "{n, plural, one {# managed thread} other {# managed threads}}",
         "heading": "Managed threads",

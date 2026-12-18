@@ -1,5 +1,6 @@
 local splits = require("@app/screens/shell/split")
 local chat_shared = require("@app/screens/chat/shared")
+local delegates = require("@app/screens/shell/delegates")
 
 local M = {}
 
@@ -75,6 +76,10 @@ end)
 
 local function close_tabs_of(ids: { string })
 	for _, id in ids do
+		-- (A delegate's tab is its lead's.)
+		if (delegates.group_now(id) or id) ~= id then
+			continue
+		end
 		for _, key in splits.tabs:peek() do
 			local panes = splits.panes(key)
 			if table.find(panes, id) then

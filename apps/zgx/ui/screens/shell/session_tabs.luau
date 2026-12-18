@@ -22,6 +22,8 @@ local Menu = require("@ds/menu")
 local takeover = require("@app/screens/shell/takeover")
 local bots = require("@app/screens/bots/store")
 local bot_avatar = require("@app/screens/bots/avatar")
+local delegates = require("@app/screens/shell/delegates")
+local Group = require("@app/screens/shell/tab_group")
 require("@app/screens/shell/tab_rules")
 require("@app/screens/shell/tab_sync")
 
@@ -54,6 +56,8 @@ local rows = splits.tree.steady(function(): { [string]: any }
 			id = c.id,
 			title = c.title,
 			status = if sessions.goal_waits(c) then "input" else c.status,
+			updated = c.updated,
+			started = (c :: any).started,
 			agent = c.agent,
 			mark = (c :: any).mark,
 			harness = c.harness,
@@ -233,6 +237,23 @@ end
 local function parts_of(key: string): number
 	return if new_in(key) then #splits.panes(key) else 1
 end
+-- The lead whose delegates share this tab.
+local function group_of(key: string): string?
+	if new_in(key) then
+		return nil
+	end
+	for _, id in splits.panes(key) do
+		local lead = delegates.group(id)
+		if lead then
+			return lead
+		end
+	end
+	return nil
+end
+M.group_of = group_of
+local function full_w(key: string, w: number): number
+	return w * parts_of(key) + (if group_of(key) then Group.COUNT_W else 0)
+end
 local function managed(key: string): boolean
 	if takeover.holder:get() == nil then
 		return false
@@ -240,7 +261,7 @@ local function managed(key: string): boolean
 	local set = takeover.managed:get()
 	local panes = splits.panes(key)
 	for _, id in panes do
-		if not set[id] then
+		if not set[delegates.group(id) or id] then
 			return false
 		end
 	end
@@ -258,7 +279,7 @@ local function folded(key: string): boolean
 	return true
 end
 local function width_of(key: string): number
-	return if splits.is_pinned(key) or folded(key) then PIN_W else tab_w:get() * parts_of(key)
+	return if splits.is_pinned(key) or folded(key) then PIN_W else full_w(key, tab_w:get())
 end
 local function joined(key: string, step: number): boolean
 	local list = shown:get()
@@ -297,6 +318,10 @@ local function stack_of(key: string): { string }
 end
 
 local function tab_state(key: string): string?
+	local lead = group_of(key)
+	if lead and #splits.panes(key) == 1 then
+		return Group.pressing(lead, chat_of)
+	end
 	local best: string? = nil
 	for _, id in splits.panes(key) do
 		local c = chat_of(id)
@@ -307,6 +332,8 @@ local function tab_state(key: string): string?
 	end
 	return best
 end
+
+M.state_of = tab_state
 
 local function face(key: string): string
 	local first = stack_of(key)[1]
@@ -455,7 +482,9 @@ local function idle_tabs(): { string }
 	for _, key in shown:peek() do
 		local panes = splits.panes(key)
 		local c = rows:peek()[panes[1] or ""]
-		if key ~= showing and #panes == 1 and c and not c.status and not splits.is_pinned(key) then
+		local lead = group_of(key)
+		local at_rest = if lead then Group.at_rest(lead, chat_of) else c ~= nil and (c.status == nil or c.status == "done")
+		if key ~= showing and #panes == 1 and at_rest and not splits.is_pinned(key) then
 			table.insert(out, key)
 		end
 	end
@@ -828,7 +857,7 @@ local function settle_button(id: string, hovered: any): Node
 		return if #panes == 1 then chat_of(panes[1]) else nil
 	end
 	return ui.show(function(): boolean
-		return hovered:get() and chat() ~= nil
+		return hovered:get() and chat() ~= nil and not group_of(id)
 	end, ui.presence(function(): string
 		local c = chat()
 		return if c and require("@app/screens/shell/sidebar").is_settled(c) then "unsettle" else "settle"
@@ -856,7 +885,8 @@ end
 
 local function pin_button(id: string, hovered: any): Node
 	return ui.show(function(): boolean
-		return hovered:get() and #splits.panes(id) == 1
+		-- (On a lead's tab the count would move from under the pointer.)
+		return hovered:get() and #splits.panes(id) == 1 and not group_of(id)
 	end, ds.IconButton {
 		id = `session-tab-{id}-pin`,
 		label = ui.t("shell.tabs.pin"),
@@ -871,6 +901,29 @@ local function pin_button(id: string, hovered: any): Node
 		end,
 		ds.Icon { name = "pin", size = 14 },
 	})
+end
+
+local function group_host(key: () -> string): Group.Host
+	return {
+		lead = function(): string?
+			return group_of(key())
+		end,
+		chat = chat_of,
+		mark = function(chat: string): Node
+			return chat_mark(function(): any
+				return own(chat_of(chat))
+			end)
+		end,
+	}
+end
+local function group_count(id: string): Node
+	return ui.show(function(): boolean
+		return group_of(id) ~= nil
+	end, function(): Node
+		return Group.Count(id, group_host(function(): string
+			return id
+		end))
+	end)
 end
 
 local function corner(id: string, hovered: any, active: () -> boolean): Node
@@ -893,6 +946,8 @@ local function corner(id: string, hovered: any, active: () -> boolean): Node
 			end
 			if active() then
 				return "close"
+			elseif group_of(id) then
+				return ""
 			end
 			return if state and state ~= "working" and state ~= "connecting" then `dot:{state}` else ""
 		end, function(which: string): Node
@@ -1119,6 +1174,7 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 			device_badge(id),
 			tree_badge(id),
 		}),
+		group_count(id),
 		settle_button(id, hovered),
 		pin_button(id, hovered),
 		corner(id, hovered, active),
@@ -1194,7 +1250,7 @@ local function first_word(id: string): string
 end
 
 -- What the pointer resting on a tile shows: the chat's title and state, and for a pinned one Unpin.
-local function tile_card(id: string): Node
+local function tile_card(id: string, el: any): Node
 	return HoverCard.Card {
 		id = `session-tab-{id}-card`,
 		p = "$space.1",
@@ -1217,6 +1273,23 @@ local function tile_card(id: string): Node
 				color = "$text.tertiary",
 			},
 		},
+		ui.show(function(): boolean
+			return group_of(id) ~= nil
+		end, ui.column {
+			w_full = true,
+			gap = 0,
+			Menu.Rule {},
+			Menu.Row {
+				id = `session-tab-{id}-group-open`,
+				icon = "lucide-list-tree",
+				label = function(): string
+					return ui.t("shell.tabs.group.count", { n = #Group.members(group_of(id)) }):get()
+				end,
+				on_click = function()
+					Group.show(id, el:peek())
+				end,
+			},
+		}),
 		ui.show(function(): boolean
 			return splits.is_pinned(id)
 		end, ui.column {
@@ -1370,7 +1443,7 @@ local function menu_items(id: string): { any }
 	end
 	local idle = idle_tabs()
 	if #idle > 0 then
-		table.insert(items, { label = ui.t("shell.tabs.close_idle"):get(), on_select = function()
+		table.insert(items, { label = ui.t("shell.tabs.close_idle"):get(), shortcut = tostring(#idle), on_select = function()
 			close_many(idle, id)
 		end })
 	end
@@ -1491,7 +1564,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 	end)
 	local as_pin = ui.use_state(table.find(splits.pinned:peek(), id) ~= nil)
 	local folding: any, tiled = nil, pin_t:peek() == 1
-	local wide = tab_w:peek() * parts_of(id)
+	local wide = full_w(id, tab_w:peek())
 	ui.effect(function()
 		local on = pinned() or folded(id)
 		if on and as_pin:peek() ~= pinned() then
@@ -1501,7 +1574,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			return
 		end
 		tiled = on
-		wide = tab_w:peek() * parts_of(id)
+		wide = full_w(id, tab_w:peek())
 		if folding then
 			folding:cancel()
 		end
@@ -1522,7 +1595,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 			if riding() then
 				return slot_w:get()
 			end
-			return fold(if pinned() or folded(id) then wide else tab_w:get() * parts_of(id), PIN_W)
+			return fold(if pinned() or folded(id) then wide else full_w(id, tab_w:get()), PIN_W)
 		end,
 		opacity = function(): number
 			return if riding() then 0 else 1
@@ -1659,7 +1732,7 @@ local Tab = ui.component(function(props: { chat: string, motion: TabStrip.Motion
 		return pin_t:get() > 0
 	end, ui.div {
 		absolute = true,
-		tooltip = tile_card(id),
+		tooltip = tile_card(id, own),
 		tooltip_placement = { side = "bottom", align = "center", offset = 4 },
 		tooltip_interactive = true,
 		left = 0,
@@ -2022,6 +2095,7 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 				tiles += PIN_W
 			else
 				count += parts_of(key)
+				tiles += full_w(key, 0)
 			end
 		end
 		count = math.max(count, 1)
@@ -2269,6 +2343,7 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 		theme = function(): any
 			return require("@app/screens/shell/frame").bar_theme()
 		end,
+		Group.Popover(group_host, BAR),
 		ui.row {
 			id = "session-tabs",
 			role = "tablist",

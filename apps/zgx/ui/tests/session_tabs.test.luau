@@ -556,7 +556,7 @@ test("a split's tab can't be pinned", function()
 	expect(app:error()).to_be_nil()
 end)
 
-test("Close idle tabs closes the tabs with nothing going on, not the one showing", function()
+test("Close idle and done closes the tabs with nothing going on or a finish not seen, not the one showing", function()
 	local app = mount("shell_fixture.luau")
 	app:resize(1400, 800)
 	app:frames(30)
@@ -565,7 +565,17 @@ test("Close idle tabs closes the tabs with nothing going on, not the one showing
 	open(app, "Write the docs")
 	open(app, "Tidy the tests")
 	open(app, "Ship the release")
-	choose(app, "a3", "Close idle tabs")
+	local later = table.clone(app:state("sessions") :: any)
+	later.chats = table.clone(later.chats)
+	for i, c in later.chats do
+		if c.id == "a2" then
+			later.chats[i] = table.clone(c)
+			later.chats[i].status = "done"
+		end
+	end
+	app:set_state("sessions", later)
+	app:frames(10)
+	choose(app, "a3", "Close idle and done")
 	local now = tabs_shown(app)
 	expect(now.a1).to_be(true)
 	expect(now.b1).to_be(true)

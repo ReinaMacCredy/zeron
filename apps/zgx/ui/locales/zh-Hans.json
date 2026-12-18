@@ -4958,12 +4958,21 @@
       "close_others": "关闭其他",
       "close_right": "关闭右侧",
       "close_left": "关闭左侧",
-      "close_idle": "关闭空闲标签页",
+      "close_idle": "关闭空闲和已完成的标签页",
       "pin": "固定标签页",
       "unpin": "取消固定标签页",
       "unpin_short": "取消固定",
       "drag_to_unpin": "或向下拖动",
       "new_session": "新建会话",
+      "group": {
+        "count": "{n, plural, other {此分组中有 # 个会话}}",
+        "heading": "此分组中的会话",
+        "find": "在此分组中查找会话",
+        "needs": "需要你处理",
+        "working": "运行中",
+        "done": "{n, plural, other {已完成 #}}",
+        "none": "没有匹配的会话"
+      },
       "takeover": {
         "count": "{n, plural, other {# 个托管的会话}}",
         "heading": "托管的会话",

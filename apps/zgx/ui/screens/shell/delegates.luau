@@ -35,6 +35,51 @@ function M.lead(id: string): string
 	return at
 end
 
+-- (A chat gone from the lists is asked of still: who takes its place?)
+local leads: { [string]: string } = {}
+-- Each lead with delegates on the lists: it, then them, as the lists have them.
+M.groups = ui.computed(function(): { [string]: { string } }
+	local listed: { [string]: boolean } = {}
+	local chats = sessions.now:get().chats
+	for _, c in chats do
+		listed[c.id] = true
+	end
+	local out: { [string]: { string } } = {}
+	for _, c in chats do
+		local lead = M.lead(c.id)
+		-- (Through a delegate put away since, to the lead it had.)
+		if not listed[lead] and leads[lead] then
+			lead = leads[lead]
+		end
+		if lead ~= c.id and listed[lead] then
+			out[lead] = out[lead] or { lead }
+			table.insert(out[lead], c.id)
+			leads[c.id] = lead
+		end
+	end
+	return out
+end)
+local group_of = ui.computed(function(): { [string]: string }
+	local out: { [string]: string } = {}
+	for lead, ids in M.groups:get() do
+		for _, id in ids do
+			out[id] = lead
+		end
+	end
+	return out
+end)
+
+-- The lead whose group `id` is in (its own, for a lead); nil for a chat that works alone.
+function M.group(id: string): string?
+	return group_of:get()[id]
+end
+function M.group_now(id: string): string?
+	return group_of:peek()[id]
+end
+function M.last_lead(id: string): string?
+	return leads[id]
+end
+
 -- Its work is over: nothing runs or asks there, and it didn't fail. (Seen or not.)
 function M.over(c: any): boolean
 	local d = M.all:get()[c.id]

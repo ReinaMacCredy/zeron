@@ -384,7 +384,7 @@ local stub_tab_sync = tab_sync :: any
 stub_tab_sync.share = function(layout: any): any
 	local keys: { string } = {}
 	for _, t in layout.tabs do
-		table.insert(keys, t.key)
+		table.insert(keys, if t.id and t.id ~= t.key then `{t.key}={t.id}` else t.key)
 	end
 	note(`share:{table.concat(keys, "+")}`)
 	return answered(nil)

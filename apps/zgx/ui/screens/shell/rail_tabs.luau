@@ -88,12 +88,9 @@ local function urgent(): string?
 	local best: string? = nil
 	for _, list in { held:get(), rest:get() } do
 		for _, key in list do
-			for _, id in marks_of(key) do
-				local c = tabs.chat_of(id)
-				local kind = if c then c.status else nil
-				if kind and SessionRow.URGENCY[kind] and (not best or SessionRow.URGENCY[kind] < SessionRow.URGENCY[best]) then
-					best = kind
-				end
+			local kind = tabs.state_of(key)
+			if kind and (not best or SessionRow.URGENCY[kind] < SessionRow.URGENCY[best]) then
+				best = kind
 			end
 		end
 	end
@@ -124,6 +121,13 @@ local Mark = ui.component(function(props: { chat: string, key: string, h: number
 	local function chat(): any
 		return tabs.chat_of(id) or {}
 	end
+	-- (A lead and its delegates share a tab: one mark for them, under the lead's name.)
+	local function group(): string?
+		return if #splits.panes(props.key) == 1 then tabs.group_of(props.key) else nil
+	end
+	local function state(): string?
+		return if group() then tabs.state_of(props.key) else chat().status
+	end
 	local on = ui.computed(function(): number
 		return if route.current:get().name == "session" and splits.focused:get() == id then 1 else 0
 	end)
@@ -131,7 +135,7 @@ local Mark = ui.component(function(props: { chat: string, key: string, h: number
 		return if over:get() and on:get() == 0 then 1 else 0
 	end)
 	local function title(): string
-		return chat().title or ""
+		return (tabs.chat_of(group() or id) or {}).title or ""
 	end
 	return ui.button {
 		id = `rail-tab-{id}`,
@@ -186,10 +190,15 @@ local Mark = ui.component(function(props: { chat: string, key: string, h: number
 		},
 		fill("$hover", wash, props.rounded),
 		ui.presence(function(): string
-			local kind = chat().status
+			if group() then
+				return "group"
+			end
+			local kind = state()
 			return if (kind == "working" or kind == "connecting") and not M.hidden:get() then kind else "mark"
 		end, function(which: string): Node
-			if which == "mark" then
+			if which == "group" then
+				return ui.div { id = `rail-tab-{id}-group`, color = "$text.secondary", ds.Icon { name = "lucide-list-tree", size = MARK } }
+			elseif which == "mark" then
 				return SessionRow.mark(function(): any
 					local c = chat()
 					return { agent = c.mark or c.agent, harness = c.harness, agent_icon = c.agent_icon }
@@ -200,8 +209,9 @@ local Mark = ui.component(function(props: { chat: string, key: string, h: number
 			return ui.div { id = `rail-tab-{id}-run`, color = `$zeron.status.{which}`, status.StatusIcon { kind = which :: any, size = MARK } }
 		end, { w = MARK, h = MARK, items = "center", justify = "center", pointer_events = "none", scale = props.unshrink }),
 		ui.presence(function(): string
-			local kind = chat().status
-			return if kind and SessionRow.URGENCY[kind] and kind ~= "working" and kind ~= "connecting" and not M.hidden:get() then kind else ""
+			local kind = state()
+			local shows = kind ~= nil and SessionRow.URGENCY[kind] ~= nil and (group() ~= nil or (kind ~= "working" and kind ~= "connecting"))
+			return if shows and not M.hidden:get() then kind :: string else ""
 		end, function(which: string): Node
 			if which == "" then
 				return ui.div {}
