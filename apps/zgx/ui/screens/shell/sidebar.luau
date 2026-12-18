@@ -22,6 +22,7 @@ local top_bar = require("@app/screens/shell/top_bar")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
 local activity = require("@app/screens/shell/activity")
+local delegates = require("@app/screens/shell/delegates")
 
 export type Props = {
 	collapsed: State<boolean>,
@@ -631,6 +632,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			worktree = project ~= nil and project.git == true and room.cwd ~= nil and room.cwd ~= project.path,
 			remote = now.here ~= nil and c.device ~= now.here,
 			created_by = room.created_by,
+			delegated = if delegates.is(c.id) then true else nil,
+			over = if asking == nil and delegates.over(c) then true else nil,
 			unsent = unsent[c.id] == true,
 			shelf = shelf :: any,
 			rank = rank,
@@ -1031,6 +1034,40 @@ function M.archive(id: string)
 	end
 	sessions.archive(id)
 end
+
+-- A group's finished chats put away; the one showing gives way to its lead, and Undo brings both back.
+function M.archive_done(ids: { string })
+	if #ids == 0 then
+		return
+	end
+	local open = route.current:peek().session
+	local back: string? = nil
+	if open and table.find(ids, open) then
+		back = open
+		local lead = delegates.lead(open)
+		if lead ~= open and not table.find(ids, lead) then
+			route.open_session(lead)
+		else
+			route.new_chat()
+		end
+	end
+	sessions.archive_all(ids, function(n: number)
+		ds.toast.show { title = locale.s("shell.sidebar.notice.archive_failed", { n = n }), tone = "danger" }
+	end)
+	ds.toast.show {
+		title = locale.s("shell.sidebar.notice.archived", { n = #ids }),
+		duration = 6000,
+		action = { label = locale.s("shell.updates.undo"), run = "sidebar.unarchive", value = { ids = ids, back = back } },
+	}
+end
+ds.toast.action("sidebar.unarchive", function(was: { ids: { string }, back: string? })
+	for _, id in was.ids do
+		sessions.unarchive(id)
+	end
+	if was.back then
+		route.open_session(was.back)
+	end
+end)
 
 local function copy(text: string?, what: string)
 	if text then
@@ -1898,6 +1935,12 @@ M.Sidebar = ui.component(function(props: Props): Node
 			sessions.archive_all(ids, function(n: number)
 				ds.toast.show { title = locale.s("shell.sidebar.notice.archive_failed", { n = n }), tone = "danger" }
 			end)
+		end,
+		on_archive_done = M.archive_done,
+		on_group_read = function(ids: { string })
+			for _, id in ids do
+				sessions.seen(id)
+			end
 		end,
 		unseen = function(): boolean
 			for _, c in sessions.now:get().chats do

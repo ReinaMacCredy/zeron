@@ -68,6 +68,9 @@ export type Session = {
 	ask_icon: string?,
 	ring: number?,
 	created_by: string?,
+	-- Another chat's work (`delegated`), and whether it is over: done or stopped, seen or not.
+	delegated: boolean?,
+	over: boolean?,
 	unsent: boolean?,
 	-- The Activity view's (`activity` on): the shelf it's on ("working",
 	-- "asleep"; nil, the list itself), and its place there (higher, nearer
@@ -123,6 +126,8 @@ export type Props = {
 	active_first: State<boolean>?,
 	on_pin: ((id: string) -> ())?,
 	on_archive_all: ((ids: { string }) -> ())?,
+	on_archive_done: ((ids: { string }) -> ())?,
+	on_group_read: ((ids: { string }) -> ())?,
 	on_settle: ((id: string, settled: boolean) -> ())?,
 	unseen: (() -> boolean)?,
 	on_mark_read: (() -> ())?,
@@ -3289,8 +3294,9 @@ return ui.component(function(props: Props): Node
 		end
 		local keep = keep_active:get()
 		local open_id = selected:get()
+		-- (A delegated chat's Done is counted on the group's header instead.)
 		local function peeks(s: Session): boolean
-			return keep and s.status ~= nil
+			return keep and s.status ~= nil and not (s.delegated == true and s.status == "done")
 		end
 		local function folding(outer: { Fold }, f: Fold): (s: Session) -> { Fold }?
 			local inside = table.clone(outer)
@@ -3475,7 +3481,7 @@ return ui.component(function(props: Props): Node
 			inset(zoned(inner, for_drag), sec.id, `own:{sec.id}`)
 			local folded = folding(outer, f)
 			sessions_rows(sec.id, own, "none", inner, sec.id, section_trunk, function(s: Session): { Fold }?
-				return if heads[s.id] then outer else folded(s)
+				return if heads[s.id] or s.id == open_id then outer else folded(s)
 			end)
 			if f.present then
 				if #own == 0 then
@@ -4061,6 +4067,72 @@ return ui.component(function(props: Props): Node
 		end
 		local hovered = ui.use_state(false)
 		local menu_open = ui.use_state(false)
+		local function hot(): boolean
+			return hovered:get() or menu_open:get()
+		end
+		local function ids_of(holds: (s: Session) -> boolean): { string }
+			local out: { string } = {}
+			for _, s in sessions_of(sec_now().sessions) do
+				if holds(s) then
+					table.insert(out, s.id)
+				end
+			end
+			return out
+		end
+		local function unread(): { string }
+			return if props.on_group_read then ids_of(function(s: Session): boolean
+				return s.status == "done"
+			end) else {}
+		end
+		local function over(): { string }
+			return if props.on_archive_done then ids_of(function(s: Session): boolean
+				return s.over == true
+			end) else {}
+		end
+		local function read_all()
+			if props.on_group_read then
+				props.on_group_read(unread())
+			end
+		end
+		local function archive_done()
+			if props.on_archive_done then
+				props.on_archive_done(over())
+			end
+		end
+		local function quick(icon: Icon.Name, key: string, ids: () -> { string }, pick: () -> ()): Node
+			return ui.show(function(): boolean
+				return hot() and #ids() > 0
+			end, IconButton {
+				icon = icon,
+				label = locale.t(key),
+				tooltip = locale.s(key),
+				size = "sm",
+				tone = "quiet",
+				on_click = pick,
+			})
+		end
+		local function counted(icon: Icon.Name, key: string, ids: () -> { string }, pick: () -> ()): Node
+			return ui.show(function(): boolean
+				return #ids() > 0
+			end, Menu.Row {
+				icon = icon,
+				label = locale.s(key),
+				role = "menuitem",
+				on_click = function()
+					menu_open:set(false)
+					pick()
+				end,
+				trail = { ui.text {
+					function(): string
+						return tostring(#ids())
+					end,
+					shrink = 0,
+					tabular = true,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				} },
+			})
+		end
 		local dots = IconButton {
 			icon = "more-horizontal",
 			label = locale.t("ds.sidebar.section_options"),
@@ -4140,6 +4212,8 @@ return ui.component(function(props: Props): Node
 					menu_open:set(false)
 					edit_group()
 				end),
+				counted("lucide-check", "ds.sidebar.group_read", unread, read_all),
+				counted("archive-minimalistic", "ds.sidebar.archive_done", over, archive_done),
 				menu_item("archive-minimalistic", locale.s("ds.sidebar.archive_all"), function()
 					menu_open:set(false)
 					archive_all()
@@ -4199,19 +4273,51 @@ return ui.component(function(props: Props): Node
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
 			},
-			ui.text {
-				function(): string
-					local _, n = now()
-					return tostring(n)
-				end,
-				shrink = 0,
-				tabular = true,
-				text_size = "$font.size.sm",
-				color = "$text.secondary",
-			},
 			ui.show(function(): boolean
-				return hovered:get() or menu_open:get()
-			end, menu),
+				return not hot()
+			end, ui.row {
+				shrink = 0,
+				gap = "$space.2",
+				items = "center",
+				ui.show(function(): boolean
+					return #unread() > 0
+				end, ui.row {
+					role = "status",
+					label = function(): string
+						return locale.s("ds.sidebar.group_unread", { n = #unread() })
+					end,
+					shrink = 0,
+					gap = ui.raw(3, "a tick and its count"),
+					items = "center",
+					color = "$zeron.status.done",
+					Icon { name = "lucide-check", size = 11 },
+					ui.text {
+						function(): string
+							return tostring(#unread())
+						end,
+						tabular = true,
+						text_size = "$font.size.sm",
+					},
+				}),
+				ui.text {
+					function(): string
+						local _, n = now()
+						return tostring(n)
+					end,
+					shrink = 0,
+					tabular = true,
+					text_size = "$font.size.sm",
+					color = "$text.secondary",
+				},
+			}),
+			ui.show(hot, ui.row {
+				shrink = 0,
+				gap = 0,
+				items = "center",
+				quick("lucide-check", "ds.sidebar.group_read", unread, read_all),
+				quick("archive-minimalistic", "ds.sidebar.archive_done", over, archive_done),
+				menu,
+			}),
 			chevron(open),
 		}
 		return ui.div {
@@ -4224,13 +4330,21 @@ return ui.component(function(props: Props): Node
 				w_full = true,
 				shrink = 0,
 				items = function(): { ContextMenu.Entry }
-					return {
+					local entries: { ContextMenu.Entry } = {
 						{ label = locale.s(pin_key()), icon = "pin", on_select = toggle_pin },
 						{ label = locale.s("ds.sidebar.edit_section"), icon = "pen", on_select = edit_group },
-						{ label = locale.s("ds.sidebar.archive_all"), icon = "archive-minimalistic", on_select = archive_all },
-						{ separator = true },
-						{ label = locale.s("ds.sidebar.delete"), icon = "trash-bin-minimalistic", danger = true, on_select = delete_group },
 					}
+					local unseen, finished = #unread(), #over()
+					if unseen > 0 then
+						table.insert(entries, { label = locale.s("ds.sidebar.group_read"), icon = "lucide-check", shortcut = tostring(unseen), on_select = read_all })
+					end
+					if finished > 0 then
+						table.insert(entries, { label = locale.s("ds.sidebar.archive_done"), icon = "archive-minimalistic", shortcut = tostring(finished), on_select = archive_done })
+					end
+					table.insert(entries, { label = locale.s("ds.sidebar.archive_all"), icon = "archive-minimalistic", on_select = archive_all })
+					table.insert(entries, { separator = true })
+					table.insert(entries, { label = locale.s("ds.sidebar.delete"), icon = "trash-bin-minimalistic", danger = true, on_select = delete_group })
+					return entries
 				end,
 				head,
 			},

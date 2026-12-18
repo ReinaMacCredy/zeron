@@ -506,6 +506,9 @@
       "section_options": "分组选项",
       "rename": "重命名",
       "archive_all": "全部归档",
+      "archive_done": "归档已完成",
+      "group_read": "全部标为已读",
+      "group_unread": "{n, plural, other {# 个会话已完成，尚未查看}}",
       "delete": "删除",
       "section_name": "分组名称",
       "project_actions": "项目操作",
@@ -4622,7 +4625,8 @@
         "pins_syncing": "置顶仍在同步",
         "pin_cap": "最多可置顶 200 个会话",
         "clear_filter": "清除项目筛选后才能重命名此会话",
-        "archive_failed": "有 {n} 个会话无法归档，请重试。"
+        "archive_failed": "有 {n} 个会话无法归档，请重试。",
+        "archived": "已归档 {n} 个会话"
       },
       "work_back": {
         "done": "{branch} 已在 {project} 中，尚未合并。",

@@ -506,6 +506,9 @@
       "section_options": "Group options",
       "rename": "Rename",
       "archive_all": "Archive all",
+      "archive_done": "Archive done",
+      "group_read": "Mark all read",
+      "group_unread": "{n, plural, one {# chat done, not seen yet} other {# chats done, not seen yet}}",
       "delete": "Delete",
       "section_name": "Group name",
       "project_actions": "Project actions",
@@ -4622,7 +4625,8 @@
         "pins_syncing": "Pins are still syncing",
         "pin_cap": "You can pin up to 200 sessions",
         "clear_filter": "Clear the project filter to rename this session",
-        "archive_failed": "{n, plural, one {Could not archive # session. Try again.} other {Could not archive # sessions. Try again.}}"
+        "archive_failed": "{n, plural, one {Could not archive # session. Try again.} other {Could not archive # sessions. Try again.}}",
+        "archived": "{n, plural, one {Archived # chat} other {Archived # chats}}"
       },
       "work_back": {
         "done": "{branch} is in {project}, not merged.",
