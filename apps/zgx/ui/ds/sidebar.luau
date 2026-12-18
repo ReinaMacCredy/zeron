@@ -68,7 +68,7 @@ export type Session = {
 	ask_icon: string?,
 	ring: number?,
 	created_by: string?,
-	-- Another chat's work (`delegated`), and whether it is over: done or stopped, seen or not.
+	-- Another chat's work (`delegated`), and whether it is finished (`over`), seen or not.
 	delegated: boolean?,
 	over: boolean?,
 	unsent: boolean?,

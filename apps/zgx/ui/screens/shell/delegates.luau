@@ -12,8 +12,7 @@ M.all = ui.computed(function(): { [string]: Delegate }
 	for parent, list in sessions.now:get().children or {} do
 		for _, c: any in list do
 			if not c.side and c.compare == nil and (c.delegation ~= nil or c.child_kind == "subagent") then
-				local going = c.delegation == "running" or c.delegation == "pending"
-				out[c.id] = { id = c.id, by = c.delegated_by or parent, over = not going and c.delegation ~= "failed" and not c.errored }
+				out[c.id] = { id = c.id, by = c.delegated_by or parent, over = c.delegation == "completed" }
 			end
 		end
 	end
@@ -80,7 +79,7 @@ function M.last_lead(id: string): string?
 	return leads[id]
 end
 
--- Its work is over: nothing runs or asks there, and it didn't fail. (Seen or not.)
+-- Its work is finished, seen or not: not stopped halfway, and nothing runs, asks or failed there since.
 function M.over(c: any): boolean
 	local d = M.all:get()[c.id]
 	return d ~= nil and d.over and (c.status == nil or c.status == "done") and not c.errored and (c.running_subagents or 0) == 0
