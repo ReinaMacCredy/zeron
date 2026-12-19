@@ -60,6 +60,10 @@ fn every_node_type_draws_with_the_design_system() {
     assert!(has(&mut app, "#visual-dashboard >> .visual-head >> \"API latency\""), "{}", app.tree());
     assert!(has(&mut app, "#visual-dashboard >> .visual-reset"), "{}", app.tree());
     assert!(!has(&mut app, "#visual-scene >> .visual-reset"), "a scene with nothing to set has no Reset:\n{}", app.tree());
+    assert!(has(&mut app, "#visual-fence >> .visual >> \"17.1 ms\""), "a reply's visual fence is drawn:\n{}", app.tree());
+    assert!(!has(&mut app, "#visual-fence >> .visual-head"), "{}", app.tree());
+    assert!(has(&mut app, "#visual-fence >> .lang-visual") && !has(&mut app, "#visual-fence >> .lang-visual[2]"), "one that can't run stays code:\n{}", app.tree());
+    assert!(has(&mut app, "#visual-quoted >> .lang-visual[2]") && !has(&mut app, "#visual-quoted >> .visual"), "{}", app.tree());
 }
 
 #[test]
@@ -350,7 +354,7 @@ fn scripts_in_a_folder_draw_without_errors() {
     use zgx_script::Value;
     let dir = std::path::PathBuf::from(std::env::var("VISUALS_DIR").expect("VISUALS_DIR"));
     let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
-    paths.retain(|p| p.to_string_lossy().ends_with("-visual.luau"));
+    paths.retain(|p| p.to_string_lossy().ends_with("-visual.luau") || p.to_string_lossy().ends_with("-reply.md"));
     paths.sort();
     let sources: Vec<Value> = paths
         .iter()
@@ -360,6 +364,7 @@ fn scripts_in_a_folder_draw_without_errors() {
             Value::record([
                 ("id", Value::from(id.as_str())),
                 ("source", Value::from(std::fs::read_to_string(path).unwrap().as_str())),
+                ("reply", Value::Bool(name.ends_with("-reply.md"))),
             ])
         })
         .collect();

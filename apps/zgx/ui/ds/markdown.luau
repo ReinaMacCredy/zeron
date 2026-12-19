@@ -14,6 +14,7 @@ local Mark = require("@self/mark")
 -- LaTeX math: `$$…$$` and `$…$` read before markdown is (ds/math).
 local Math = require("@self/math")
 local Mermaid = require("@self/mermaid")
+local Visual = require("@self/visual")
 local MarkdownFind = require("@self/markdown_find")
 local AnnotationLayer = require("@self/annotation_layer")
 type Wash = { lines: { string }, used: { [string]: boolean }, color: string }
@@ -70,6 +71,10 @@ export type Props = {
 	-- size and line, headings at it too, blocks a little closer.
 	small: boolean?,
 	ink: string?,
+	-- Set for an agent's own reply, and only there: its `visual` fences are drawn as
+	-- visuals (ds/visual), each known by `id` and its block's number. A script's send
+	-- button speaks as the person, so anyone else's words keep theirs as code.
+	visuals: { id: string, on_send: ((text: string) -> boolean)? }?,
 }
 export type FindAt = { key: string, block: number, k: number }
 export type Find = {
@@ -307,6 +312,7 @@ type Ctx = {
 	source: (() -> string)?,
 	-- How many rendered markdown code blocks this one sits in.
 	depth: number?,
+	visuals: { id: string, on_send: ((text: string) -> boolean)? }?,
 }
 
 local orders: { [string]: { ReplyPicture.Entry } } = {}
@@ -2128,6 +2134,24 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 				return CodeBlock { lang = b.lang, text = b.text, class = "md-math" }
 			end),
 		}
+	elseif b.t == "code" and n and ctx and ctx.visuals and string.lower(b.lang or "") == "visual" then
+		local at, source, text = ctx.visuals, ctx.source, b.text
+		local function code(): Node
+			return CodeBlock { lang = b.lang, text = text, class = "md-code lang-visual" }
+		end
+		return ui.div {
+			provide = { code = token.block({ lang = b.lang or "", source = text }) },
+			w_full = true,
+			min_w = 0,
+			ui.presence(function(): string
+				return if source and Mermaid.writing(source(), text) then "writing" else "closed"
+			end, function(key: string): Node
+				if key == "writing" then
+					return code()
+				end
+				return Visual { id = `b:{at.id}:{n}`, source = text, code = code, on_send = at.on_send }
+			end, { w_full = true, min_w = 0 }),
+		}
 	elseif b.t == "code" then
 		local lang = string.gsub(string.lower(b.lang or ""), "[^%w_-]", "-")
 		local f = if ctx then ctx.find else nil
@@ -2475,6 +2499,10 @@ return function(props: Props): Node
 	if type(text) == "function" then
 		ctx = ctx or { tasks = {} }
 		;(ctx :: Ctx).source = text
+	end
+	if props.visuals then
+		ctx = ctx or { tasks = {} }
+		;(ctx :: Ctx).visuals = props.visuals
 	end
 	if props.veil and props.key and not Motion.reduced_now() then
 		local v = veil_of(props.key, props.veil_seed == true)

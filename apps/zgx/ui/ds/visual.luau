@@ -62,6 +62,9 @@ export type Props = {
 	device: string?,
 	source: string?,
 	on_send: ((text: string) -> boolean)?,
+	-- One written in the reply's own words (a `visual` fence, ds/markdown): it has no
+	-- title, and nothing checked it, so its code stands in for one that can't be drawn.
+	code: (() -> Node)?,
 }
 
 local REVS = ui.shared("visuals", {} :: { [string]: { rev: number, gen: number } })
@@ -1472,6 +1475,8 @@ return ui.component(function(props: Props): Node
 		return s.state == "ready" and s.tree ~= nil and has_control(s.tree)
 	end)
 	local caption = props.caption or ""
+	local code = props.code
+	local function frame(): Node
 	return ui.column {
 		class = "visual",
 		role = "group",
@@ -1483,24 +1488,28 @@ return ui.component(function(props: Props): Node
 		pt = ui.raw(11, "the visual's frame, as the design's"),
 		px = ui.raw(14, "the visual's frame, as the design's"),
 		pb = ui.raw(12, "the visual's frame, as the design's"),
-		ui.row {
+		ui.show(function(): boolean
+			return code == nil or resettable:get()
+		end, ui.row {
 			class = "visual-head",
 			w_full = true,
 			min_h = 24,
 			mb = ui.raw(10, "the visual's frame, as the design's"),
 			items = "center",
 			gap = "$space.3",
-			ui.text {
-				title,
-				literal = true,
-				truncate = true,
-				grow = 1,
-				min_w = 0,
-				text_size = "$zeron.visual.text.sm.size",
-				line_height = "$zeron.visual.text.sm.line",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-			},
+			if code
+				then ui.div { grow = 1 }
+				else ui.text {
+					title,
+					literal = true,
+					truncate = true,
+					grow = 1,
+					min_w = 0,
+					text_size = "$zeron.visual.text.sm.size",
+					line_height = "$zeron.visual.text.sm.line",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+				},
 			ui.show(
 				function(): boolean
 					return resettable:get()
@@ -1517,7 +1526,7 @@ return ui.component(function(props: Props): Node
 					end,
 				}
 			),
-		},
+		}),
 		ui.column {
 			w_full = true,
 			min_w = 0,
@@ -1584,4 +1593,13 @@ return ui.component(function(props: Props): Node
 			}
 			else nil,
 	}
+	end
+	if code then
+		return ui.presence(function(): string
+			return if snap:get().state == "failed" then "code" else "visual"
+		end, function(key: string): Node
+			return if key == "code" then code() else frame()
+		end, { w_full = true, min_w = 0 })
+	end
+	return frame()
 end)

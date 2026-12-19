@@ -257,7 +257,31 @@ for _, arg in ui.args or {} do
 	end
 end
 
+-- A reply that writes its visuals in its own words; and the same words from someone else.
+local FENCE = table.concat({
+	"Before the fix and after:",
+	"",
+	"```visual",
+	'return ui.row { gap = 32, ui.stat { value = "17.1 ms", label = "p95 after" }, ui.stat { value = "32.1 ms", label = "p95 before" } }',
+	"```",
+	"",
+	"And one that can't run:",
+	"",
+	"```visual",
+	"return ui.nope {}",
+	"```",
+}, "\n")
+
 local blocks: { Node } = {}
+if only == nil or only == "fence" then
+	table.insert(blocks, ui.column {
+		id = "visual-fence",
+		w_full = true,
+		gap = "$space.3",
+		Markdown { text = FENCE, visuals = { id = "fixture" } },
+	})
+	table.insert(blocks, ui.column { id = "visual-quoted", w_full = true, Markdown { text = FENCE } })
+end
 for _, v in VISUALS do
 	if only == nil or only == v.name then
 		table.insert(blocks, ui.column {

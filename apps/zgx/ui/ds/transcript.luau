@@ -1330,6 +1330,14 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			find = if view and view.find then view.find(`{m.id}:{b.id}`) else nil,
 			wash = if view then view.wash else nil,
 			group = `reply:{m.id}`,
+			visuals = {
+				id = `{m.id}:{b.id}`,
+				on_send = if view and view.on_visual_send
+					then function(text: string): boolean
+						return view.on_visual_send(text, "")
+					end
+					else nil,
+			},
 		}
 	end
 	local function block(b: Block, brow: State<Block>): Node
