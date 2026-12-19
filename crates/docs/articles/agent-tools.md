@@ -1,4 +1,4 @@
-Zeron gives agents extra tools through its own MCP server, so they can work across your chats, use your terminal, ask you questions, and show results inline. You decide which tools are on in [Settings > Context & tools > Tools](zeron://settings/tools).
+Zeron gives agents extra tools through its own MCP server, so they can work across your chats, use your terminal, ask you questions, and show results inline. You decide which tools are on in [Settings > Context & tools > Tools](zeron://settings/tools). An app of your own outside Zeron can use most of them too, through `zeron mcp --client`: see [Threads](zeron://docs/threads).
 
 ## What agents can do for you
 
@@ -21,6 +21,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | --- | --- | --- |
 | **Threads** | `list_threads`, `read_thread` | List the chats of all your devices with their live status, and read a chat's transcript. |
 | | `search_threads` | Find chats, old and archived ones included, by words in their title or transcript. It follows `read_thread`: with that off, it is off too. |
+| | `thread_status` | Find one chat by its title, the start of its id, its project, its device or its agent, and say how it is doing: working, waiting for an answer, ended, failed, or on a device that is offline. When several chats match, it lists them instead of picking one. It follows `read_thread`: with that off, it is off too. |
 | | `create_thread`, `send_message_to_thread` | Start a new chat with a first message, and message another chat, on this device or another of yours. |
 | | `wait_threads`, `watch_threads` | Wait until chats stop working, or be woken when they ask a question, need an approval or end their work. |
 | | `set_thread` (switches `set_thread_title`, `set_thread_archived`, `set_thread_settled`, `set_thread_group`) | Rename, archive, settle or group chats. |
@@ -36,6 +37,7 @@ Each tool has its own switch in Settings > Context & tools > Tools, under its gr
 | | `move_thread` | Ask you to continue this chat on another of your devices, with its branch and uncommitted changes. You pick the device in a card, and the move runs when the agent's turn ends. See [Hand off a thread](zeron://docs/handoff). |
 | | `docs` | Read these Docs and the release notes to answer how Zeron works and the full reference for `show_visual`. |
 | **Delegation** | `list_projects`, `orchestrator_capabilities` | Look up your projects, the agents installed on this device, and their models: a short list per agent (the models in use plus the first eight), with a count of the rest and a search for any of them. |
+| | `preview_launch` | Say where a new chat would run before starting it: the device and whether it is online, the project and folder, the agent and model, and whether this chat's folder would be sent to another device. It starts nothing. |
 | | `create_chat`, `create_chats`, `task_status`, `cancel_task`, `resume_task` | Start child agents in the background, on this device or another with this chat's code, read how they are doing, and stop or resume one. See [Delegation and subagents](zeron://docs/delegation). |
 | | `plan` | Write this chat's plan of steps, mark each step done or skipped, and read the plan. See [Mission](zeron://docs/mission). |
 | | `review_changes`, `resolve_findings` | Start a code review, and report what it did about each finding. See [Code review](zeron://docs/review). |

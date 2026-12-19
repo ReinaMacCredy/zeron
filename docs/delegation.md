@@ -23,7 +23,7 @@ A task settles on the first end of the child that moves past its baseline: compl
 archived or deleted. The child is watched by its synced session row, local or remote alike. A row nobody refreshes says
 nothing: a child whose device sleeps is still running (`unreachable` in `task_status`), never failed. A child whose own
 turn ended into a wait isn't done. The reply is read from the child's transcript, which may sync after its row (retried
-with backoff, two minutes for another device); unread in time, the wake says so and points at `read_chat`.
+with backoff, two minutes for another device); unread in time, the wake says so and points at `read_thread`.
 
 A later message to the same child supersedes its open task.
 

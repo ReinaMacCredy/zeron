@@ -63,6 +63,7 @@
 mod agent_gate;
 mod caller;
 mod chat_move;
+mod client_chat;
 mod work;
 mod plan;
 mod bots;
@@ -3664,10 +3665,10 @@ impl EngineRpc {
                 delegation,
             } => {
                 tracing::debug!(target: "first_word", chat = %chat_id, "create chat");
-                // A voice orchestrator is hidden, so the chats it creates are
-                // the user's top-level sessions rather than its side chats.
-                let created_by_chat_id = created_by_chat_id
-                    .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent));
+                // A voice orchestrator and an outside client's chat are hidden, so the chats
+                // they create are the user's top-level sessions rather than their side chats.
+                let created_by_chat_id =
+                    created_by_chat_id.filter(|parent| !zeron_proto::opens_for_person(parent));
                 match delegation {
                     Some(delegation) => {
                         if created_by_chat_id.as_deref() != Some(delegation.delegated_by_chat_id.as_str()) {

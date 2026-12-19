@@ -1126,7 +1126,8 @@ function M.From(props: { id: string, senders: { string }, clock: string?, thread
 			ui.button {
 				id = `{props.id}-from-{from}`,
 				label = function(): string
-					return locale.s("ds.threads.from_label", { title = title() })
+					local x = c()
+					return if x and x.hidden then title() else locale.s("ds.threads.from_label", { title = title() })
 				end,
 				h = "auto" :: any,
 				p = 0,
@@ -1139,7 +1140,8 @@ function M.From(props: { id: string, senders: { string }, clock: string?, thread
 				color = "$text.primary",
 				cursor = "pointer",
 				on_click = function()
-					if threads and threads.open_chat then
+					local x = c()
+					if threads and threads.open_chat and not (x and x.hidden) then
 						threads.open_chat(from)
 					end
 				end,
@@ -1500,7 +1502,8 @@ function M.Card(props: CardProps): Node
 		ui.button {
 			id = `{props.id}-from-{props.from}`,
 			label = function(): string
-				return locale.s("ds.threads.from_label", { title = title() })
+				local c = child()
+				return if c and c.hidden then title() else locale.s("ds.threads.from_label", { title = title() })
 			end,
 			h = "auto" :: any,
 			p = 0,
@@ -1512,7 +1515,8 @@ function M.Card(props: CardProps): Node
 			color = "$text.primary",
 			cursor = "pointer",
 			on_click = function()
-				if threads and threads.open_chat then
+				local c = child()
+				if threads and threads.open_chat and not (c and c.hidden) then
 					threads.open_chat(props.from)
 				end
 			end,

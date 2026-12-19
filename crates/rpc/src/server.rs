@@ -199,6 +199,8 @@ pub(crate) struct AgentGuard {
     pub(crate) inner: Arc<dyn RpcService>,
     pub(crate) chat: Option<String>,
     pub(crate) pinned: bool,
+    /// Dialed with the full token as a client outside Zeron: it alone may `BindClient`.
+    pub(crate) client: bool,
 }
 
 const CALLING_CHAT_METHODS: [&str; 7] = [
@@ -216,6 +218,7 @@ pub fn agent_service(inner: Arc<dyn RpcService>, chat: String) -> Arc<dyn RpcSer
         inner,
         chat: Some(chat),
         pinned: true,
+        client: false,
     })
 }
 
@@ -226,11 +229,13 @@ impl RpcService for AgentGuard {
             inner: self.inner.connection().unwrap_or_else(|| self.inner.clone()),
             chat: self.chat.clone(),
             pinned: self.pinned,
+            client: self.client,
         }))
     }
 
     async fn handle(&self, method: &str, params: serde_json::Value) -> Result<crate::RpcReply, RpcError> {
-        if !crate::agent_allowed(method) && !crate::fork_agent_allowed(method) {
+        let binds = self.client && method == crate::methods::BIND_CLIENT;
+        if !binds && !crate::agent_allowed(method) && !crate::fork_agent_allowed(method) {
             tracing::warn!(method, chat = ?self.chat, "rpc: refused an agent's call outside its scope");
             return Err(RpcError::Failed(format!(
                 "{method} isn't open to agents: only the person can do that, in Zeron"
@@ -251,7 +256,7 @@ impl RpcService for AgentGuard {
 }
 
 async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens: Arc<IpcTokens>) {
-    let scope: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+    let scope: std::sync::Mutex<Option<(Option<String>, bool)>> = std::sync::Mutex::new(None);
     #[allow(clippy::result_large_err)]
     let authorize = |req: &HandshakeRequest, resp: HandshakeResponse| {
         if let Some(origin) = req.headers().get("origin") {
@@ -278,13 +283,14 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
             *err.status_mut() = StatusCode::UNAUTHORIZED;
             return Err(err);
         };
-        if agent {
+        let client = !agent && req.headers().contains_key(crate::ipc_auth::CLIENT_HEADER);
+        if agent || client {
             let chat = req
                 .headers()
                 .get(crate::ipc_auth::CHAT_HEADER)
                 .and_then(|value| value.to_str().ok())
                 .map(|chat| chat.chars().take(128).collect::<String>());
-            *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);
+            *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((chat, client));
         }
         Ok(resp)
     };
@@ -312,7 +318,7 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
     });
 
     let service: Arc<dyn RpcService> = match scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
-        Some(chat) => Arc::new(AgentGuard { inner: service, chat, pinned: false }),
+        Some((chat, client)) => Arc::new(AgentGuard { inner: service, chat, pinned: false, client }),
         None => service,
     };
     serve_connection(service, out_tx, in_rx).await;

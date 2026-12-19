@@ -985,7 +985,7 @@ impl DocHost {
         Ok(chat_id)
     }
 
-    fn default_chat_config(&self) -> ChatConfig {
+    pub(crate) fn default_chat_config(&self) -> ChatConfig {
         ChatConfig {
             harness: self.inner.config.default_harness,
             model: None,

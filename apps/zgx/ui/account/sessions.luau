@@ -131,6 +131,7 @@ export type Now = {
 	projects: { Project },
 	chats: { Chat },
 	archived: { Chat },
+	clients: { { id: string, title: string, hidden: boolean } }?,
 	children: { [string]: { Child } }?,
 	places: Places,
 	places_ready: boolean,

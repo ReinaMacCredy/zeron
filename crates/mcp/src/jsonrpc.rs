@@ -406,7 +406,7 @@ pub(crate) async fn handle_request_with_context(
                 return error_response(id, INVALID_PARAMS, "tools/call needs a tool name");
             };
             if !tools.has(name) && !crate::tools::is_plugin_tool_name(name) {
-                return error_response(id, INVALID_PARAMS, &format!("unknown tool: {name}"));
+                return error_response(id, INVALID_PARAMS, &crate::unknown_tool(name));
             }
             let arguments = params
                 .get("arguments")

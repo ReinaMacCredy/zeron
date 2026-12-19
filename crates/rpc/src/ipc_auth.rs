@@ -31,6 +31,8 @@ pub const TOKEN_ENV: &str = "ZERON_IPC_TOKEN";
 pub const TOKEN_FILE_ENV: &str = "ZERON_IPC_TOKEN_FILE";
 pub const AGENT_TOKEN_FILE_NAME: &str = "ipc-token-agent";
 pub const CHAT_HEADER: &str = "x-zeron-chat";
+/// Sent with the full token by a client outside Zeron: the connection is scoped as an agent's and may `BindClient`.
+pub const CLIENT_HEADER: &str = "x-zeron-client";
 
 pub fn token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(TOKEN_FILE_NAME)

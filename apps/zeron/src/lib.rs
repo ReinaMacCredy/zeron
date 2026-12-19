@@ -53,13 +53,16 @@ pub fn harness_from_env() -> zeron_engine::HarnessId {
 /// only relays stdio requests out to the engine over IPC and replies back.
 /// Two workers keep a burst of parallel tool calls close to per-core speed
 /// without a worker per core in every agent's bridge.
-pub fn run_mcp(chat: String, port: Option<u16>) -> anyhow::Result<()> {
+pub fn run_mcp(caller: zeron_cli::McpCaller, port: Option<u16>) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let port = port.unwrap_or_else(|| engine_config_from_env().ipc_port);
-    runtime.block_on(mcp_cli(chat, port))
+    match caller {
+        zeron_cli::McpCaller::Chat(chat) => runtime.block_on(mcp_cli(chat, port)),
+        zeron_cli::McpCaller::Client(name) => runtime.block_on(mcp_client_cli(name, port)),
+    }
 }
 
 /// `hook --chat <id> --port <port>`: Claude Code's PostToolUse, PreCompact and SessionStart hook.
@@ -110,6 +113,49 @@ async fn mcp_cli(chat: String, ipc_port: u16) -> anyhow::Result<()> {
         .with_thread_tools(std::sync::Arc::new(thread));
     zeron_mcp::serve_stdio(std::sync::Arc::new(tools)).await?;
     Ok(())
+}
+
+/// `mcp --client <name>`: a client outside Zeron. The full token proves the
+/// person and the engine answers the connection only as the client's hidden
+/// chat. A bind that fails ends here, so nothing is ever served unscoped.
+async fn mcp_client_cli(name: String, ipc_port: u16) -> anyhow::Result<()> {
+    let data_dir = paths::data_dir();
+    let client = zeron_rpc::connect_ipc_as_client(ipc_port, Some(&data_dir))
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "no Zeron engine reachable on 127.0.0.1:{ipc_port} ({e}): is Zeron running?"
+            )
+        })?;
+    let cwd = std::env::current_dir()?;
+    let bound = client
+        .call(
+            zeron_rpc::methods::BIND_CLIENT,
+            serde_json::json!({ "name": name, "cwd": cwd }),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("Zeron did not take this client: {e}"))?;
+    let chat = bound["chatId"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Zeron named no chat for this client"))?
+        .to_owned();
+    let origin = zeron_mcp::Origin {
+        chat_id: Some(chat.clone()),
+        ..Default::default()
+    };
+    let zeron = zeron_mcp::Zeron::new(ipc_port, Some(data_dir), origin);
+    let thread =
+        std::sync::Arc::new(zeron_mcp::ThreadTools::outside(client, chat).with_ipc_port(ipc_port));
+    let tools = zeron_mcp::Tools::new(std::sync::Arc::new(zeron))
+        .with_thread_tools(thread.clone())
+        .outside();
+    // The binding lives on that one connection: once Zeron quits or restarts, this server could only answer errors.
+    tokio::select! {
+        served = zeron_mcp::serve_stdio(std::sync::Arc::new(tools)) => Ok(served?),
+        _ = thread.engine_closed() => {
+            anyhow::bail!("Zeron closed the connection (it quit or restarted): start this server again")
+        }
+    }
 }
 
 async fn hook_cli(chat: String, ipc_port: u16) -> anyhow::Result<()> {

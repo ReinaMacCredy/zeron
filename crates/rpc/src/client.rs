@@ -353,27 +353,43 @@ pub async fn connect_ipc(
     port: u16,
     data_dir: Option<&std::path::Path>,
 ) -> Result<RpcClient, RpcError> {
-    connect_ipc_with(port, data_dir, crate::ipc_auth::client_tokens(data_dir)).await
+    connect_ipc_with(port, data_dir, crate::ipc_auth::client_tokens(data_dir), false).await
+}
+
+/// For a client outside Zeron: the full token proves the person, and the
+/// engine scopes the connection as an agent's, which may then `BindClient`.
+pub async fn connect_ipc_as_client(
+    port: u16,
+    data_dir: Option<&std::path::Path>,
+) -> Result<RpcClient, RpcError> {
+    let tokens = crate::ipc_auth::client_tokens(data_dir);
+    if tokens.is_empty() {
+        return Err(RpcError::Transport(
+            "no IPC token to dial the engine with: is Zeron installed and running?".into(),
+        ));
+    }
+    connect_ipc_with(port, data_dir, tokens, true).await
 }
 
 pub async fn connect_ipc_as_agent(
     port: u16,
     data_dir: Option<&std::path::Path>,
 ) -> Result<RpcClient, RpcError> {
-    connect_ipc_with(port, data_dir, crate::ipc_auth::agent_client_tokens(data_dir)).await
+    connect_ipc_with(port, data_dir, crate::ipc_auth::agent_client_tokens(data_dir), false).await
 }
 
 async fn connect_ipc_with(
     port: u16,
     data_dir: Option<&std::path::Path>,
     tokens: Vec<String>,
+    as_client: bool,
 ) -> Result<RpcClient, RpcError> {
     let url = format!("ws://127.0.0.1:{port}");
     if tokens.is_empty() {
         return connect_ws(&url, None).await;
     }
     for token in &tokens {
-        match dial(&url, Some(token)).await {
+        match dial(&url, Some(token), as_client).await {
             Err(DialError::Unauthorized | DialError::Malformed) => continue,
             Err(DialError::Other(error)) => return Err(error),
             Ok(client) => return Ok(client),
@@ -389,7 +405,7 @@ async fn connect_ipc_with(
 }
 
 pub async fn connect_ws(url: &str, token: Option<&str>) -> Result<RpcClient, RpcError> {
-    dial(url, token).await.map_err(|error| match error {
+    dial(url, token, false).await.map_err(|error| match error {
         DialError::Unauthorized => {
             RpcError::Transport(format!("{url} rejected the IPC token (401 Unauthorized)"))
         }
@@ -404,7 +420,7 @@ enum DialError {
     Other(RpcError),
 }
 
-async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
+async fn dial(url: &str, token: Option<&str>, as_client: bool) -> Result<RpcClient, DialError> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode, header};
 
@@ -420,6 +436,11 @@ async fn dial(url: &str, token: Option<&str>) -> Result<RpcClient, DialError> {
         && let Ok(value) = HeaderValue::from_str(&chat)
     {
         request.headers_mut().insert(crate::ipc_auth::CHAT_HEADER, value);
+    }
+    if as_client {
+        request
+            .headers_mut()
+            .insert(crate::ipc_auth::CLIENT_HEADER, HeaderValue::from_static("1"));
     }
     let (ws, _) = tokio::time::timeout(
         CONNECT_TIMEOUT,

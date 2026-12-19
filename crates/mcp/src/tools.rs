@@ -94,6 +94,8 @@ pub(crate) fn enrich_tool_schema(mut tool_json: Value) -> Value {
     tool_json
 }
 
+const OUTSIDE_INSTRUCTIONS: &str = "You are connected to Zeron from outside it, as a hidden chat of your own in full access: the person does not see that chat, only what you do through it. Chats you start with create_thread are ordinary chats in their sidebar, and messages you send carry your name. Nothing wakes you: after create_thread or send_message_to_thread, pass wait: true or call wait_threads, then read the reply with read_thread. Find a thread with thread_status (its title, the start of its id, or its project, device or harness); when several match it lists them, so pick by id and do not guess. preview_launch says where a new chat would run before you start it. Tools that need a running Zeron agent or a transcript the person sees (ask_user, html_render, show_visual, create_chat, watch_threads, compact and the like) are not served here.";
+
 pub struct Tools {
     zeron: Arc<Zeron>,
     pool: Option<Arc<dyn crate::pool::ExternalMcpPool>>,
@@ -104,6 +106,7 @@ pub struct Tools {
     wait_observer: Option<BlockingWaitObserver>,
     dispatch_observer: Option<ToolDispatchObserver>,
     pub(crate) thread: Option<Arc<crate::ThreadTools>>,
+    outside: bool,
     // Remember successful sends on this MCP connection so wait_for_turn after
     // wait:false also waits for a newly created chat with no session row yet.
     pending_turns: tokio::sync::Mutex<HashMap<String, Arc<PendingTurn>>>,
@@ -985,6 +988,7 @@ impl Tools {
             wait_observer: None,
             dispatch_observer: None,
             thread: None,
+            outside: false,
             pending_turns: Default::default(),
             plugins: Default::default(),
             command_state: Default::default(),
@@ -1035,7 +1039,23 @@ impl Tools {
         self
     }
 
+    /// For a client outside Zeron: serves `OUTSIDE_TOOLS` alone, whatever else is attached.
+    pub fn outside(mut self) -> Self {
+        self.outside = true;
+        self
+    }
+
+    fn served(&self, name: &str) -> Result<(), String> {
+        match crate::outside_refusal(name).filter(|_| self.outside) {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
+        }
+    }
+
     pub async fn instructions(&self) -> String {
+        if self.outside {
+            return OUTSIDE_INSTRUCTIONS.to_owned();
+        }
         let Some(thread) = &self.thread else {
             return crate::jsonrpc::instructions_for_mode(
                 self.waits_on_background(),
@@ -1200,7 +1220,9 @@ impl Tools {
                 .map(ListedTool::from)
                 .collect());
         }
-        Ok(self.list_all().await)
+        let mut listed = self.list_all().await;
+        listed.retain(|tool| self.served(&tool.name).is_ok());
+        Ok(listed)
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -1220,6 +1242,7 @@ impl Tools {
         from_cli: bool,
         peer_pid: Option<u32>,
     ) -> Result<ToolOutcome, String> {
+        self.served(name)?;
         match name {
             mcp_servers::MCP_CALL => {
                 let parsed: mcp_servers::McpCallArgs =
@@ -1283,6 +1306,7 @@ impl Tools {
     }
 
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, String> {
+        self.served(name)?;
         let result = match name {
             ZERON_DISCOVER => return Box::pin(self.zeron_discover(args)).await,
             ZERON_CALL => return Box::pin(self.zeron_call(args)).await,
@@ -1339,7 +1363,7 @@ impl Tools {
             plugin if is_plugin_tool_name(plugin) => {
                 return self.call_plugin_tool(plugin, args).await;
             }
-            other => return Err(format!("unknown tool: {other}")),
+            other => return Err(crate::unknown_tool(other)),
         };
         result.map_err(|e| format!("{e:#}"))
     }
@@ -1749,7 +1773,7 @@ impl Tools {
                 Some(key) => Some(self.zeron.resolve_chat(key).await?.id),
                 None => self.zeron.origin().chat_id.clone(),
             }
-            .filter(|parent| !zeron_proto::voice::is_orchestrator_chat(parent))
+            .filter(|parent| !zeron_proto::opens_for_person(parent))
         };
         anyhow::ensure!(
             !matches!(args.kind, Some(ChatKind::Side | ChatKind::Subagent)) || parent_chat_id.is_some(),
@@ -1766,7 +1790,7 @@ impl Tools {
         let mut sandbox_ceiling = SandboxLevel::DangerFullAccess;
         let mut own: Option<Chat> = None;
         if let Some(origin) = self.zeron.origin().chat_id.as_deref()
-            && !zeron_proto::voice::is_orchestrator_chat(origin)
+            && !zeron_proto::opens_for_person(origin)
         {
             let origin = self.zeron.resolve_chat(origin).await?;
             anyhow::ensure!(

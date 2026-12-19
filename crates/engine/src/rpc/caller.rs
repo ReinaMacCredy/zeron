@@ -11,15 +11,37 @@ struct BindRunParams {
     run_secret: String,
 }
 
-/// One connection to the engine: after `BindRun` it speaks for that chat and no other.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BindClientParams {
+    name: String,
+    cwd: String,
+}
+
+/// What a connection proved: a chat's live run, or the chat of a client outside Zeron, which has none.
+#[derive(Clone)]
+enum Bound {
+    Run { chat: String, secret: String },
+    Client { chat: String },
+}
+
+impl Bound {
+    fn chat(&self) -> &str {
+        match self {
+            Bound::Run { chat, .. } | Bound::Client { chat } => chat,
+        }
+    }
+}
+
+/// One connection to the engine: after `BindRun` or `BindClient` it speaks for that chat and no other.
 struct ConnectionRpc {
     rpc: EngineRpc,
-    run: Mutex<Option<(String, String)>>,
+    bound: Mutex<Option<Bound>>,
 }
 
 impl ConnectionRpc {
-    fn bound(&self) -> Option<(String, String)> {
-        self.run
+    fn bound(&self) -> Option<Bound> {
+        self.bound
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -31,18 +53,21 @@ impl ConnectionRpc {
         if from.is_none() && owner.is_none() {
             return Ok(());
         }
-        let Some((chat, secret)) = self.bound() else {
+        let Some(bound) = self.bound() else {
             return match from {
                 Some(_) => Err(RpcError::Failed(UNBOUND_CALLER.into())),
                 None => Ok(()),
             };
         };
+        let chat = bound.chat();
         if [from, owner].into_iter().flatten().any(|id| id != chat) {
             return Err(RpcError::Failed(format!(
                 "this connection speaks for thread {chat} only"
             )));
         }
-        if self.rpc.sessions.computer_run(&chat, &secret).is_none() {
+        if let Bound::Run { chat, secret } = &bound
+            && self.rpc.sessions.computer_run(chat, secret).is_none()
+        {
             return Err(RpcError::Failed(format!(
                 "thread {chat}'s run has ended, so its tools no longer act for it"
             )));
@@ -67,20 +92,43 @@ impl RpcService for ConnectionRpc {
                     p.chat_id
                 )));
             }
-            let mut run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
-            if run.as_ref().is_some_and(|(chat, _)| *chat != p.chat_id) {
+            let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
+            if bound.as_ref().is_some_and(|bound| {
+                matches!(bound, Bound::Client { .. }) || bound.chat() != p.chat_id
+            }) {
                 return Err(RpcError::Failed(
                     "this connection is already bound to another thread".into(),
                 ));
             }
-            *run = Some((p.chat_id, p.run_secret));
+            *bound = Some(Bound::Run {
+                chat: p.chat_id,
+                secret: p.run_secret,
+            });
             return RpcReply::value(&serde_json::json!({}));
+        }
+        if method == methods::BIND_CLIENT {
+            // The transport passes this only on a connection that dialed with the full token as a client.
+            if !matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
+                return Err(RpcError::Failed(
+                    "BindClient is for a connection dialed as a client (x-zeron-client)".into(),
+                ));
+            }
+            let p: BindClientParams = parse_params(params)?;
+            let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
+            if bound.is_some() {
+                return Err(RpcError::Failed(
+                    "this connection is already bound to a thread".into(),
+                ));
+            }
+            let chat = self.rpc.client_chat(&p.name, &p.cwd)?;
+            *bound = Some(Bound::Client { chat: chat.clone() });
+            return RpcReply::value(&serde_json::json!({ "chatId": chat }));
         }
         self.check(&params)?;
         if matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. }) {
-            // Only BindRun proves a chat; the handshake's header is a claim anyone holding the token can write.
+            // Only a binding proves a chat; the handshake's header is a claim anyone holding the token can write.
             let caller = zeron_rpc::Caller::Agent {
-                chat: self.bound().map(|(chat, _)| chat),
+                chat: self.bound().map(|bound| bound.chat().to_owned()),
             };
             return zeron_rpc::with_caller(caller, self.rpc.handle(method, params)).await;
         }
@@ -91,7 +139,7 @@ impl RpcService for ConnectionRpc {
 pub(super) fn connection(rpc: &EngineRpc) -> Arc<dyn RpcService> {
     Arc::new(ConnectionRpc {
         rpc: rpc.clone(),
-        run: Mutex::default(),
+        bound: Mutex::default(),
     })
 }
 

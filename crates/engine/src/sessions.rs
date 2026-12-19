@@ -3066,6 +3066,11 @@ impl SessionsEngine {
         stops_seen: Option<u64>,
         idle: bool,
     ) -> Result<String, EngineError> {
+        if zeron_proto::is_client_chat(chat_id) {
+            return Err(EngineError::Other(
+                "an outside client's chat runs no agent: the client reads what is sent to it".into(),
+            ));
+        }
         self.ensure_sidechat_active(chat_id)?;
         // Project-less chats store a home-relative cwd (the creating device
         // can't know the host's home); expand it here, on the host, where the

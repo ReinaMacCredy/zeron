@@ -5352,9 +5352,10 @@ impl DocHost {
             .read_queue()?
             .into_iter()
             .filter(|row| {
-                row.from_chat_id
+                (row.from_chat_id
                     .as_deref()
                     .is_some_and(|from| from != chat_id)
+                    || zeron_proto::is_client_chat(chat_id))
                     && row.delivery_gate.is_none()
             })
             .collect();
@@ -5434,7 +5435,7 @@ impl DocHost {
             Some(&from.device_id),
             config,
             cwd,
-            Some(from_chat_id).filter(|id| !zeron_proto::voice::is_orchestrator_chat(id)),
+            Some(from_chat_id).filter(|id| !zeron_proto::opens_for_person(id)),
         )?;
         let _starting = self.reserve_peer_start(&chat_id);
         drop(admitting);
@@ -6248,6 +6249,10 @@ impl DocHost {
     }
 
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
+        // What is sent to an outside client's chat waits in its queue: the client takes it (`TakeThreadMessages`).
+        if zeron_proto::is_client_chat(&handle.chat_id) {
+            return;
+        }
         let Some(_dispatch) = self.dispatch_guard() else {
             return;
         };
@@ -6406,6 +6411,11 @@ impl DocHost {
             return Ok(false);
         }
         let item = QueuedMessage::new(message_id, text, self.inner.config.device_id.clone());
+        if zeron_proto::is_client_chat(chat_id) {
+            handle.doc.push_queued(&item)?;
+            handle.publish_queue();
+            return Ok(true);
+        }
         self.dispatch_queued(&handle, &item, QueueSend::NextTurn).await?;
         Ok(true)
     }
