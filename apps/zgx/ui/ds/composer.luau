@@ -70,6 +70,7 @@ local Draft = require("@self/draft_text")
 local EditorMenu = require("@self/editor_menu")
 local Kbd = require("@self/kbd")
 local ComposerCompare = require("@self/composer_compare")
+local ComposerTandem = require("@self/composer_tandem")
 
 export type Usage = context_usage.Usage
 export type CompareAgent = ComposerCompare.Agent
@@ -140,6 +141,16 @@ export type Props = {
 		agents: State<{ CompareAgent }>,
 		worktrees: () -> boolean,
 		send: (text: string, agents: { CompareAgent }) -> boolean,
+	}?,
+	-- Tandem: the chat's model plans and `value`'s (false, or { model =
+	-- "<harness>/<model>", effort, device }) runs each plan; `working`, while
+	-- a run is live, which of the two works now ("planner" | "executor").
+	tandem: {
+		value: State<any>,
+		shown: () -> boolean,
+		working: () -> string?,
+		device_look: ((id: string) -> DeviceMark.Look?)?,
+		home: (() -> string?)?,
 	}?,
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
@@ -382,8 +393,8 @@ local SIZE_KEYS = "alt+tab"
 local OPTIONS, OPTION_H, SEND_LABEL_PAD = 32, 24, 7
 local MISSION_EASE = "cubicBezier(.2,.8,.2,1)"
 ui.theme.tokens { ["zeron.composer.mode.token"] = "alpha({accent}, 0.14)" }
-type Mode = "one" | "plan" | "compare" | "mission"
-local MODE_ICONS: { [string]: Icon.Name } = { one = "arrow-up", plan = "map-arrow-right", compare = "users-group-rounded", mission = "target" }
+type Mode = "one" | "plan" | "tandem" | "compare" | "mission"
+local MODE_ICONS: { [string]: Icon.Name } = { one = "arrow-up", plan = "map-arrow-right", tandem = "sort-vertical", compare = "users-group-rounded", mission = "target" }
 local MODE_KEYS = "shift+tab"
 -- A pill narrower than this is short of room: the trays' rows fold their
 -- thumbnails and actions.
@@ -1586,11 +1597,31 @@ return ui.component(function(props: Props): Node
 	local function compare_on(): boolean
 		return compare ~= nil and compare.value:get()
 	end
+	local tandem_ui = if props.tandem
+		then ComposerTandem.parts {
+			value = props.tandem.value,
+			harnesses = props.harnesses,
+			models = props.models,
+			model = props.model,
+			devices = props.devices,
+			device_look = props.tandem.device_look,
+			home = props.tandem.home,
+			working = function(): string?
+				if not (running and running:get()) then
+					return nil
+				end
+				return (props.tandem :: any).working() or "planner"
+			end,
+			menus_below = props.menus_below,
+			shown = props.tandem.shown,
+		}
+		else nil
+	-- (While a run is live Tandem's row steps aside: the draft steers the planner.)
 	local function options_room(): number
-		return if (mission_on() or compare_on()) and not asking() then OPTIONS else 0
+		return if (mission_on() or compare_on() or (tandem_ui ~= nil and tandem_ui.on() and not (running and running:get()))) and not asking() then OPTIONS else 0
 	end
 	local send_lit = ui.computed(function(): number
-		return if mission_on() or compare_on() then 1 else 0
+		return if mission_on() or compare_on() or (tandem_ui ~= nil and tandem_ui.on()) then 1 else 0
 	end)
 	local function plan_offered(): boolean
 		return props.plan ~= nil and (props.plan_shown == nil or props.plan_shown())
@@ -1600,6 +1631,8 @@ return ui.component(function(props: Props): Node
 			return "mission"
 		elseif compare_on() then
 			return "compare"
+		elseif tandem_ui and tandem_ui.on() then
+			return "tandem"
 		elseif plan_offered() and (props.plan :: State<boolean>):get() then
 			return "plan"
 		end
@@ -1609,6 +1642,10 @@ return ui.component(function(props: Props): Node
 		local out: { Mode } = { "one" }
 		if plan_offered() then
 			table.insert(out, "plan" :: Mode)
+		end
+		-- (Not while no model could run the plan: the catalog still coming, or the planner its only model.)
+		if props.tandem and props.tandem.shown() and tandem_ui and (tandem_ui.on() or tandem_ui.first() ~= nil) then
+			table.insert(out, "tandem" :: Mode)
 		end
 		if compare and compare.shown() then
 			table.insert(out, "compare" :: Mode)
@@ -1631,6 +1668,9 @@ return ui.component(function(props: Props): Node
 			end
 			if mission and (type(mission.value:peek()) == "table") ~= (m == "mission") then
 				mission.value:set(if m == "mission" then table.clone(if mission.defaults then mission.defaults() else MISSION) else false)
+			end
+			if props.tandem and tandem_ui and (type(props.tandem.value:peek()) == "table") ~= (m == "tandem") then
+				props.tandem.value:set(if m == "tandem" then tandem_ui.first() or false else false)
 			end
 		end)
 	end
@@ -1930,14 +1970,14 @@ return ui.component(function(props: Props): Node
 						end
 					end)
 				end,
-				Menu.glyph(MODE_ICONS[m]),
+				if m == "tandem" then ui.div { shrink = 0, rotate = 90, Menu.glyph(MODE_ICONS[m]) } else Menu.glyph(MODE_ICONS[m]),
 				ui.column {
 					grow = 1,
 					min_w = 0,
 					gap = "$zeron.space.hair",
 					FadeText { locale.t(`ds.composer.mode.{m}`), text_size = "$font.size.md", color = "$text.primary" },
 					ui.text {
-						locale.t(`ds.composer.mode.{m}_hint`),
+						if m == "tandem" and tandem_ui then tandem_ui.hint else locale.t(`ds.composer.mode.{m}_hint`),
 						text_size = "$font.size.xs",
 						line_height = "$font.line.xs",
 						color = "$text.tertiary",
@@ -1994,7 +2034,7 @@ return ui.component(function(props: Props): Node
 			},
 		},
 		placement = { side = side(), align = "start", offset = 8 },
-		w = if props.plan or props.compare or props.mission then 300 else 220,
+		w = if props.plan or props.compare or props.mission or props.tandem then 300 else 220,
 		build = function(): Node
 			local els: { any } = {}
 			local rows: { Node } = { attach_item(1, locale.t("ds.composer.attach_files"), "paperclip", props.on_attach, els) }
@@ -2362,12 +2402,12 @@ return ui.component(function(props: Props): Node
 			shape = "pill",
 			size = "sm",
 			icon = true,
-			tone = if mission or compare
+			tone = if mission or compare or props.tandem
 				then function(): any
-					return if mission_on() or compare_on() then "accent" else "primary"
+					return if mission_on() or compare_on() or (tandem_ui ~= nil and tandem_ui.on()) then "accent" else "primary"
 				end :: any
 				else nil,
-			bg = if mission or compare then ui.tween(send_lit, { from = "$zeron.primary.bg", to = "$accent", duration = fade(220, MISSION_EASE).duration, ease = MISSION_EASE }) else nil,
+			bg = if mission or compare or props.tandem then ui.tween(send_lit, { from = "$zeron.primary.bg", to = "$accent", duration = fade(220, MISSION_EASE).duration, ease = MISSION_EASE }) else nil,
 			w = if mission or compare
 				then function(): number
 					return CONTROL + send_room()
@@ -3178,6 +3218,9 @@ return ui.component(function(props: Props): Node
 		if shown_prediction() then
 			return ""
 		end
+		if tandem_ui and tandem_ui.on() and running and running:get() then
+			return tandem_ui.steer()
+		end
 		-- (A message follows the language: read here, as it's drawn.)
 		local own = props.placeholder :: any
 		if own == nil then
@@ -3664,7 +3707,7 @@ return ui.component(function(props: Props): Node
 				return mode_now() ~= "one" and not asking()
 			end, mode_token),
 		},
-		if mission or compare
+		if mission or compare or props.tandem
 			then ui.div {
 				absolute = true,
 				left = by_open(INSET_LINE, INSET_OPEN),
@@ -3673,9 +3716,14 @@ return ui.component(function(props: Props): Node
 				h = OPTION_H,
 				pointer_events = "none",
 				ui.presence(function(): string?
-					return if options_room() == 0 then nil elseif compare_on() then "compare" else "mission"
+					return if options_room() == 0 then nil elseif compare_on() then "compare" elseif tandem_ui and tandem_ui.on() then "tandem" else "mission"
 				end, function(which: string): Node
-					return if which == "compare" and compare_ui then compare_ui.options() else mission_options()
+					if which == "compare" and compare_ui then
+						return compare_ui.options()
+					elseif which == "tandem" and tandem_ui then
+						return tandem_ui.options()
+					end
+					return mission_options()
 				end, {
 					w_full = true,
 					h_full = true,
@@ -4107,6 +4155,7 @@ return ui.component(function(props: Props): Node
 					shrink = 0,
 					if compare_ui then ui.show(compare_on, compare_ui.stack, model) else model,
 				},
+				if tandem_ui then ui.show(tandem_ui.on, tandem_ui.pair) else nil,
 				context_usage.PlanChip { plan = plan, card = context_card(), side = side },
 				if props.usage
 					then context_usage.Chip {
@@ -4449,7 +4498,7 @@ return ui.component(function(props: Props): Node
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"
 				end,
 			}),
-			if props.plan or compare or mission
+			if props.plan or compare or mission or props.tandem
 				then ui.div {
 					id = "composer-mode-ring",
 					absolute = true,

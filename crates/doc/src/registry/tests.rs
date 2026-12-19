@@ -261,6 +261,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
             access: zeron_proto::AccessMode::FullAccess,
             plan: false,
             mission: None,
+            tandem: None,
         }),
         last_message_preview: None,
         last_reply_preview: None,

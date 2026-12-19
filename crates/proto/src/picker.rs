@@ -251,6 +251,7 @@ mod tests {
             access: Default::default(),
             plan: false,
             mission: None,
+            tandem: None,
         }
     }
 

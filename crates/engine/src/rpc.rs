@@ -172,6 +172,31 @@ struct RequestCompactParams {
     continue_with: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TandemHandoffParams {
+    chat_id: String,
+    plan: String,
+    #[serde(default)]
+    replan_if: Option<String>,
+    /// The executor's own chat, once the plan has gone to it.
+    #[serde(default)]
+    child: Option<String>,
+    /// That chat was made for this plan.
+    #[serde(default)]
+    started: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TandemReturnParams {
+    chat_id: String,
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    report: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateSidechatParams {
@@ -1767,10 +1792,14 @@ impl EngineRpc {
             .as_ref()
             .is_some_and(|hub| hub.agent_access_enabled());
         let config = chat_id.and_then(|id| self.workspace.chat_config(id));
+        let tandem = chat_id
+            .and_then(|id| self.workspace.chat(id).ok().flatten())
+            .is_some_and(|chat| chat.tandem().is_some());
         self.registry.tool_settings_state(
             devices_on,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
             config.as_ref().map(|c| c.harness),
+            tandem,
         )
     }
 
@@ -5938,6 +5967,10 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.mid_turn_nudge(&p.chat_id) }))
             }
+            methods::TOOL_GATE => {
+                let p: ChatParams = parse_params(params)?;
+                RpcReply::value(&serde_json::json!({ "deny": self.sessions.tool_gate(&p.chat_id) }))
+            }
             methods::PRE_COMPACT_NOTE => {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.pre_compact_note(&p.chat_id) }))
@@ -5953,6 +5986,70 @@ impl EngineRpc {
                     .request_compact(&p.chat_id, p.focus, p.continue_with)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&queued)
+            }
+            methods::TANDEM_HANDOFF => {
+                let p: TandemHandoffParams = parse_params(params)?;
+                let chat = self.workspace.chat(&p.chat_id).ok().flatten();
+                let Some(pair) = chat.as_ref().and_then(|chat| chat.tandem()) else {
+                    return Err(RpcError::Failed("Tandem mode is off in this chat.".into()));
+                };
+                let plan = p.plan.trim();
+                if plan.is_empty() {
+                    return Err(RpcError::Failed("The plan is empty: say what the executor does, step by step.".into()));
+                }
+                let device = chat.as_ref().and_then(|chat| chat.tandem_device());
+                let own_chat = device.is_some()
+                    || chat
+                        .as_ref()
+                        .and_then(|chat| chat.config.as_ref())
+                        .is_some_and(|config| config.harness != pair.harness);
+                let replan_if = p.replan_if.filter(|text| !text.trim().is_empty());
+                if own_chat {
+                    if let Some(child) = p.child.as_deref() {
+                        self.doc_host
+                            .tandem_handed(&p.chat_id, child, plan, replan_if, p.started)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        return RpcReply::value(&serde_json::json!({ "queued": true }));
+                    }
+                    self.sessions.tandem().admit(&p.chat_id).map_err(RpcError::Failed)?;
+                    return RpcReply::value(&serde_json::json!({
+                        "ownChat": true,
+                        "harness": pair.harness,
+                        "model": pair.model,
+                        "reasoning": pair.reasoning,
+                        "device": device,
+                        "child": self.doc_host.tandem_child(&p.chat_id, pair),
+                    }));
+                }
+                let replaced = self
+                    .sessions
+                    .tandem()
+                    .hand_off(
+                        &p.chat_id,
+                        crate::tandem::Plan {
+                            plan: plan.to_owned(),
+                            replan_if,
+                        },
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "queued": true, "replaced": replaced }))
+            }
+            methods::TANDEM_RETURN => {
+                let p: TandemReturnParams = parse_params(params)?;
+                let trimmed = |text: Option<String>| {
+                    text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty())
+                };
+                self.sessions
+                    .tandem()
+                    .hand_back(
+                        &p.chat_id,
+                        crate::tandem::Back {
+                            why: trimmed(p.why),
+                            report: trimmed(p.report),
+                        },
+                    )
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&serde_json::json!({ "queued": true }))
             }
             methods::FORK_CHAT => {
                 let p: ForkChatParams = parse_params(params)?;

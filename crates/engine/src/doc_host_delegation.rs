@@ -56,6 +56,9 @@ pub struct DelegateTaskParams {
     pub worktree: bool,
     #[serde(skip)]
     pub compare: Option<zeron_proto::compare::CompareRef>,
+    /// The child is the executor of the owner's Tandem pair.
+    #[serde(default)]
+    pub tandem: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -788,6 +791,9 @@ impl DocHost {
         profile: &ProfileParams,
     ) -> Result<Option<ChatConfig>, EngineError> {
         let mut config = from.config.clone();
+        if let Some(config) = config.as_mut() {
+            config.tandem = None;
+        }
         let model = model.map(str::trim).filter(|model| !model.is_empty());
         if harness.is_some() || model.is_some() || reasoning.is_some() {
             let config = config.get_or_insert_with(|| self.default_chat_config());
@@ -1001,6 +1007,7 @@ impl DocHost {
             access: AccessMode::Supervised,
             plan: false,
             mission: None,
+            tandem: None,
         }
     }
 
@@ -1097,6 +1104,7 @@ impl DocHost {
             progress: None,
             pane_facts: None,
             compare: params.compare.clone(),
+            tandem: params.tandem,
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -3352,6 +3360,7 @@ mod tests {
             findings_announced: Default::default(),
             pane_facts: None,
             compare: None,
+            tandem: false,
             progress: None,
             route: None,
         }

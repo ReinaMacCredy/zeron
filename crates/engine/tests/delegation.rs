@@ -25,6 +25,8 @@ use zeron_rpc::methods;
 struct Stage {
     gates: Mutex<HashMap<String, watch::Sender<bool>>>,
     prompts: Mutex<Vec<String>>,
+    /// The parent's run secret, when the engine hands runs one.
+    secret: Mutex<Option<String>>,
 }
 
 impl Stage {
@@ -66,7 +68,8 @@ async fn play(
 ) -> bool {
     stage.prompts.lock().unwrap().push(prompt.to_owned());
     let mut reply = format!("ok {}", prompt.chars().take(12).collect::<String>());
-    if let Some(name) = prompt.strip_prefix("hold ") {
+    // The gate's name is the first line: Zeron may add a reminder under the person's words.
+    if let Some(name) = prompt.strip_prefix("hold ").and_then(|rest| rest.lines().next()) {
         let mut gate = stage.gate(name);
         tokio::select! {
             () = async { drop(gate.wait_for(|open| *open).await) } => {}
@@ -148,6 +151,14 @@ impl Harness for Scripted {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let (tx, rx) = mpsc::channel(16);
         let (stage, persistent) = (self.stage.clone(), self.persistent);
+        if self.id == HarnessId::Mock
+            && let Some(secret) = request
+                .mcp
+                .as_ref()
+                .and_then(|server| server.env.get(zeron_rpc::COMPUTER_RUN_SECRET_ENV))
+        {
+            *stage.secret.lock().unwrap() = Some(secret.clone());
+        }
         tokio::spawn(async move {
             if !play(&stage, &request.prompt, &tx, &mut controls).await || !persistent {
                 return;
@@ -230,6 +241,7 @@ fn config(harness: HarnessId) -> ChatConfig {
         access: AccessMode::FullAccess,
         plan: false,
         mission: None,
+        tandem: None,
     }
 }
 
@@ -1150,4 +1162,173 @@ async fn a_child_the_engines_stop_cut_off_goes_on_after_it() {
     assert_eq!(rig.wakes().len(), 1);
     assert_eq!(rig.wakes()[0].0.tasks[0].status, DelegatedStatus::Completed);
     rig.core.shutdown().await;
+}
+
+
+fn tandem_dividers(rig: &Rig) -> Vec<zeron_proto::tandem::TandemRecord> {
+    rig.entries("parent")
+        .iter()
+        .filter(|e| e.role == MessageRole::System)
+        .flat_map(|e| e.parts.iter())
+        .filter_map(|part| match part {
+            MessagePart::Tandem { record, .. } => Some(record.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tandem_executor_on_another_agent_keeps_one_chat_and_wakes_the_planner_each_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let mut pair = config(HarnessId::Mock);
+    pair.tandem = Some(zeron_proto::ChatTandem {
+        harness: HarnessId::Codex,
+        model: None,
+        reasoning: None,
+        device: None,
+    });
+    rig.core.workspace.set_chat_config("parent", &pair).unwrap();
+    // As the chat's own tool server does: a later plan is a message from this chat, which only its run may send.
+    rig.core.sessions.set_ipc_port(1);
+    rig.parent_working().await;
+    rig.until("the planner's run carries a secret", |r| r.stage.secret.lock().unwrap().is_some())
+        .await;
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let secret = rig.stage.secret.lock().unwrap().clone().unwrap();
+    client
+        .call(methods::BIND_RUN, json!({ "chatId": "parent", "runSecret": secret }))
+        .await
+        .unwrap();
+    let tools = zeron_mcp::ThreadTools::new(client, "parent").with_delegation(zeron_mcp::Delegation::Parent);
+    let executors = |rig: &Rig| -> Vec<zeron_proto::Chat> {
+        rig.core
+            .workspace
+            .read_chats()
+            .unwrap()
+            .into_iter()
+            .filter(|chat| chat.delegation.as_ref().is_some_and(|d| d.tandem))
+            .collect()
+    };
+
+    let first = tools
+        .call("tandem_handoff", &json!({ "plan": "rename the parser", "replanIf": "a test fails" }))
+        .await
+        .unwrap();
+    let child = first["chat"].as_str().expect("the executor's chat").to_owned();
+    let chat = rig.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!(chat.config.as_ref().map(|c| c.harness), Some(HarnessId::Codex));
+    assert!(chat.tandem().is_none(), "the executor plans for nobody");
+    rig.stage.open("main");
+    rig.until("the planner is woken with the report", |r| r.wakes().len() == 1).await;
+    rig.finished().await;
+
+    rig.send("parent", HarnessId::Mock, "hold again");
+    rig.until("the planner works again", |r| r.status_of("parent") == Some(SessionStatus::Working))
+        .await;
+    let second = tools
+        .call("tandem_handoff", &json!({ "plan": "now the lexer" }))
+        .await
+        .unwrap();
+    assert_eq!(second["chat"], json!(child), "the second plan goes to the same chat");
+    rig.stage.open("again");
+    rig.until("the planner is woken a second time", |r| r.wakes().len() == 2).await;
+    rig.finished().await;
+
+    assert_eq!(executors(&rig).len(), 1, "one executor chat for both plans");
+    let plans: Vec<String> = rig
+        .entries(&child)
+        .iter()
+        .filter(|e| e.role == MessageRole::User)
+        .filter_map(|e| match &e.parts[0] {
+            MessagePart::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(plans.len(), 2, "{plans:?}");
+    assert!(plans[0].contains("rename the parser") && plans[0].contains("Hand back if: a test fails"), "{}", plans[0]);
+    assert!(plans[1].contains("now the lexer"), "{}", plans[1]);
+
+    use zeron_proto::tandem::TandemLeg;
+    let dividers = tandem_dividers(&rig);
+    let legs: Vec<TandemLeg> = dividers.iter().map(|d| d.leg).collect();
+    assert_eq!(
+        legs,
+        [TandemLeg::Executor, TandemLeg::Planner, TandemLeg::Executor, TandemLeg::Planner],
+        "{dividers:#?}"
+    );
+    assert!(dividers.iter().all(|d| d.chat.as_deref() == Some(child.as_str())));
+    assert_eq!(dividers[0].text.as_deref(), Some("rename the parser"));
+    assert_eq!(dividers[0].replan_if.as_deref(), Some("a test fails"));
+    assert_eq!(dividers[0].why.as_deref(), Some("plan ready"));
+    assert_eq!(dividers[1].why.as_deref(), Some("finished"));
+    assert!(dividers[1].text.as_deref().is_some_and(|report| report.starts_with("ok ")), "{:?}", dividers[1].text);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tandem_executor_on_another_device_keeps_one_chat_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    let studio: zeron_proto::Device = serde_json::from_value(
+        json!({ "id": "other-device", "name": "Studio", "platform": "macos", "lastSeenAt": null }),
+    )
+    .unwrap();
+    rig.core.workspace.upsert_device_row(&studio);
+    let mut pair = config(HarnessId::Mock);
+    pair.tandem = Some(zeron_proto::ChatTandem {
+        harness: HarnessId::Codex,
+        model: None,
+        reasoning: None,
+        device: Some("other-device".into()),
+    });
+    rig.core.workspace.set_chat_config("parent", &pair).unwrap();
+    let tools =
+        zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(rig.core.rpc_service()), "parent")
+            .with_delegation(zeron_mcp::Delegation::Parent);
+    rig.parent_working().await;
+    // The device list reaches the tools a moment after its row is written.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !tools
+        .call("list_devices", &json!({}))
+        .await
+        .is_ok_and(|devices| devices.to_string().contains("other-device"))
+    {
+        assert!(tokio::time::Instant::now() < deadline, "the device never listed");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let first = tools
+        .call("tandem_handoff", &json!({ "plan": "rename the parser" }))
+        .await
+        .unwrap();
+    let child = first["chat"].as_str().expect("the executor's chat").to_owned();
+    let row = rig.core.workspace.chat(&child).unwrap().unwrap();
+    assert_eq!(row.device_id, "other-device");
+    assert!(row.delegation.as_ref().is_some_and(|d| d.tandem), "{:?}", row.delegation);
+    assert!(
+        row.config
+            .as_ref()
+            .is_some_and(|c| c.harness == HarnessId::Codex && c.tandem.is_none()),
+        "{:?}",
+        row.config
+    );
+    let second = tools
+        .call("tandem_handoff", &json!({ "plan": "now the lexer" }))
+        .await
+        .unwrap();
+    assert_eq!(second["chat"], json!(child), "the second plan goes to the same chat on that device");
+    assert_eq!(
+        rig.tasks().await.iter().filter(|t| t.task.child_chat_id == child).count(),
+        2,
+        "each plan is a task of its own"
+    );
+    let dividers = tandem_dividers(&rig);
+    assert_eq!(dividers.len(), 2, "{dividers:#?}");
+    assert!(
+        dividers
+            .iter()
+            .all(|d| d.chat.as_deref() == Some(child.as_str()) && d.device.as_deref() == Some("other-device")),
+        "{dividers:#?}"
+    );
+    assert_eq!(dividers[1].why.as_deref(), Some("plan revised"));
 }

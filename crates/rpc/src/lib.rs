@@ -107,9 +107,13 @@ pub mod methods {
     /// there is no live transcript to watch it through.
     pub const COMPACT_CHAT: &str = "CompactChat";
     pub const REQUEST_COMPACT: &str = "RequestCompact";
+    /// Tandem mode: the planner's plan for its executor, and the executor's hand-back.
+    pub const TANDEM_HANDOFF: &str = "TandemHandoff";
+    pub const TANDEM_RETURN: &str = "TandemReturn";
     /// `{chatId}` -> `{text}`: the compaction reminder for a turn still
     /// running, asked by `zeron hook` after each Claude Code tool call.
     pub const MID_TURN_NUDGE: &str = "MidTurnNudge";
+    pub const TOOL_GATE: &str = "ToolGate";
     /// `{chatId}` -> `{text}`: what a Claude Code compaction must keep, asked
     /// by `zeron hook` on PreCompact.
     pub const PRE_COMPACT_NOTE: &str = "PreCompactNote";
@@ -851,6 +855,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::LIST_PROJECT_ACTIONS
             | methods::LIST_TERMINALS
             | methods::MID_TURN_NUDGE
+            | methods::TOOL_GATE
             | methods::PRE_COMPACT_NOTE
             | methods::COMPACTED_NOTE
             | methods::OPEN_TERMINAL
@@ -873,6 +878,8 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::SET_THREAD_WATCHES
             | methods::START_REVIEW
             | methods::TAKE_THREAD_MESSAGES
+            | methods::TANDEM_HANDOFF
+            | methods::TANDEM_RETURN
             | methods::TASK_CANCEL
             | methods::TASK_STATUS
             | methods::TASK_WAKE_ALWAYS

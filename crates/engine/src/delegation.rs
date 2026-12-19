@@ -22,6 +22,8 @@ const KEEP_PER_PARENT: usize = 100;
 const HOLDS_MACHINE: chrono::Duration = chrono::Duration::minutes(30);
 const QUESTION_RETRY: Duration = Duration::from_millis(500);
 const MAX_WAKE_TRIES: u32 = 8;
+/// What the id of a wake's row starts with.
+pub(crate) const WAKE_ROW: &str = "delegated-";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Timing {
@@ -831,7 +833,7 @@ impl Supervisor {
 
     fn deliver(&self, parent: &str, kind: WakeKind, tasks: Vec<DelegatedTask>, held: Vec<DelegatedTask>) {
         lock(&self.tasks.inner.waking).insert(parent.to_owned());
-        let message_id = format!("delegated-{}", uuid::Uuid::new_v4());
+        let message_id = format!("{WAKE_ROW}{}", uuid::Uuid::new_v4());
         let told: HashSet<&str> = tasks.iter().map(|t| t.task_id.as_str()).collect();
         let open: Vec<&DelegatedTask> = held
             .iter()
@@ -858,6 +860,10 @@ impl Supervisor {
             WakeKind::Question => questions_body(&self.doc_host, &tasks),
         };
         let text = delegation::wake_message(&notice, &body);
+        let dividers = match kind {
+            WakeKind::Results => self.doc_host.tandem_backs(parent, &tasks),
+            WakeKind::Question => Vec::new(),
+        };
         for task in &tasks {
             self.tasks.update_task(&task.task_id, |task| match kind {
                 WakeKind::Results => {
@@ -874,7 +880,10 @@ impl Supervisor {
         let this = self.clone();
         let parent = parent.to_owned();
         self.doc_host.spawn_worker(async move {
-            let sent = this.doc_host.deliver_wake(&parent, &message_id, &text).await;
+            let sent = this
+                .doc_host
+                .deliver_wake(&parent, &message_id, &text, &dividers)
+                .await;
             let sent = match sent {
                 Ok(true) => true,
                 Ok(false) => {

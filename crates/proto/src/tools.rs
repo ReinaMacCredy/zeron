@@ -247,6 +247,14 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
                 "As a delegated child, leave the chat that delegated the task a note on how it is going.",
             ),
             tool(
+                crate::tandem::HANDOFF_TOOL,
+                "In Tandem mode, hand the planner's plan to the model that runs it.",
+            ),
+            tool(
+                crate::tandem::RETURN_TOOL,
+                "In Tandem mode, hand the work back to the planner when the plan does not hold.",
+            ),
+            tool(
                 "bot_memory",
                 "Read and write a Bot's memory notes, kept between its conversations.",
             ),
