@@ -118,4 +118,13 @@ function ui.range(a, b, step)
 	return out
 end
 
+-- The host compiles ui.diagram on its first call: most visuals draw no diagram, and its layout is
+-- several times the rest of this file.
+local load_diagram = ...
+local diagram
+function ui.diagram(props)
+	diagram = diagram or load_diagram(ui)
+	return diagram(props)
+end
+
 return ui, kept, stored
