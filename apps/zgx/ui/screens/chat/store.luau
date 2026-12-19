@@ -67,6 +67,9 @@ export type Session = {
 	plan: boolean?,
 	mission: any?,
 	mission_offered: boolean?,
+	-- Tandem's executor ({ model = "<harness>/<model>", effort, device }), nil off; offered on a top-level chat.
+	tandem: any?,
+	tandem_offered: boolean?,
 	planned: boolean?,
 	-- A turn is running.
 	running: boolean?,
@@ -98,6 +101,7 @@ export type Request = {
 	access: string?,
 	plan: boolean?,
 	mission: any?,
+	tandem: any?,
 	-- A new chat's agent profile (its id): its instructions and tools go
 	-- with the config.
 	profile: string?,

@@ -85,6 +85,7 @@ async fn rapid_steers_preserve_children_context_and_held_queue() {
                 access: Default::default(),
                 plan: false,
                 mission: None,
+                tandem: None,
             },
         )
         .unwrap();

@@ -92,6 +92,8 @@ fn tool_switch(method: &str, params: &Value) -> Option<&'static str> {
         methods::LIST_TERMINALS | methods::OPEN_TERMINAL | methods::READ_TERMINAL | methods::SEND_TERMINAL_INPUT => "terminal",
         methods::LIST_PROJECT_ACTIONS | methods::UPSERT_PROJECT_ACTION | methods::DELETE_PROJECT_ACTION => "project_actions",
         methods::REQUEST_COMPACT => "compact",
+        methods::TANDEM_HANDOFF => zeron_proto::tandem::HANDOFF_TOOL,
+        methods::TANDEM_RETURN => zeron_proto::tandem::RETURN_TOOL,
         methods::REQUEST_MOVE_CHAT => "move_thread",
         methods::SEND_WORK if params["land"] == "keep" => "run_on_device",
         methods::HTML_PREVIEW => "html_preview",
@@ -297,6 +299,8 @@ impl EngineRpc {
                 | methods::REPORT_PROGRESS
                 | methods::SET_THREAD_WATCHES
                 | methods::CONSULT_ADVISOR
+                | methods::TANDEM_HANDOFF
+                | methods::TANDEM_RETURN
         ) {
             let Some(chat) = chat else {
                 return Err(refused("Only an agent running in a Zeron chat waits on its work"));

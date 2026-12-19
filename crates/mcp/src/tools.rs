@@ -1937,6 +1937,7 @@ impl Tools {
             instance_id: None,
             disabled_tools: Vec::new(),
             mission: None,
+            tandem: None,
         };
 
         let chat_id = uuid::Uuid::new_v4().to_string();

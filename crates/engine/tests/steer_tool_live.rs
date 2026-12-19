@@ -118,6 +118,7 @@ async fn steering_never_aborts_a_running_tool() {
                 access: Default::default(),
                 plan: false,
                 mission: None,
+                tandem: None,
             },
         )
         .unwrap();
