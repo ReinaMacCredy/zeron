@@ -6438,8 +6438,18 @@ impl DocHost {
         if sessions.turn_in_flight(chat_id) {
             return Ok(false);
         }
-        for record in dividers {
-            if let Err(err) = handle.write_tandem(&new_id(), record, now_ms()) {
+        // A wake that failed to dispatch comes here again: its dividers are written once.
+        let written = if dividers.is_empty() {
+            Vec::new()
+        } else {
+            handle.doc.read_entries().unwrap_or_default()
+        };
+        for (at, record) in dividers.iter().enumerate() {
+            let id = format!("{message_id}-from-{at}");
+            if written.iter().any(|entry| entry.id == id) {
+                continue;
+            }
+            if let Err(err) = handle.write_tandem(&id, record, now_ms()) {
                 tracing::warn!(chat = %chat_id, error = %err, "tandem divider write failed");
             }
         }
@@ -6599,7 +6609,14 @@ impl DocHost {
         let (leg, why, text, replan_if, row_text) = match hop {
             crate::tandem::Hop::Run(plan) => (
                 TandemLeg::Executor,
-                Some(tandem::PLAN_READY.to_owned()),
+                Some(
+                    if sessions.tandem().revised(chat_id) {
+                        tandem::PLAN_REVISED
+                    } else {
+                        tandem::PLAN_READY
+                    }
+                    .to_owned(),
+                ),
                 plan.plan.trim().to_owned(),
                 plan.replan_if.clone(),
                 tandem::run_text(&plan.plan, plan.replan_if.as_deref()),
@@ -6683,14 +6700,22 @@ impl DocHost {
         child: &str,
         plan: &str,
         replan_if: Option<String>,
+        started: bool,
     ) -> Result<(), EngineError> {
         use zeron_proto::tandem::{self, TandemAgent, TandemLeg, TandemRecord};
         let pair = self
             .workspace()
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
-            .and_then(|chat| Some((chat.config.clone()?, chat.tandem()?.clone())));
-        let Some((config, pair)) = pair else {
+            .and_then(|chat| Some((chat.config.clone()?, chat.tandem()?.clone(), chat.branch)));
+        let Some((config, pair, branch)) = pair else {
             return Err(EngineError::Other("Tandem mode is off in this chat.".into()));
+        };
+        let revised = self.sessions().is_some_and(|sessions| sessions.tandem().revised(chat_id));
+        // The folder goes to another device once, with the chat that will work in it.
+        let why = match branch.filter(|_| started && pair.device.is_some()) {
+            Some(branch) => format!("plan and branch {branch} sent"),
+            None if revised => tandem::PLAN_REVISED.to_owned(),
+            None => tandem::PLAN_READY.to_owned(),
         };
         let record = TandemRecord {
             leg: TandemLeg::Executor,
@@ -6702,7 +6727,7 @@ impl DocHost {
                 harness: pair.harness.as_str().to_owned(),
                 model: pair.model.clone(),
             },
-            why: Some(tandem::PLAN_READY.to_owned()),
+            why: Some(why),
             text: Some(plan.trim().to_owned()),
             replan_if,
             chat: Some(child.to_owned()),

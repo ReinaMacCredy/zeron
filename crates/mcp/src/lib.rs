@@ -4993,6 +4993,7 @@ impl ThreadTools {
         if queued["ownChat"] == true {
             // An executor on another agent or device keeps one chat of its own for every plan.
             let task = zeron_proto::tandem::child_task(plan, replan_if);
+            let started = queued["child"].is_null();
             let child = match queued["child"].as_str() {
                 Some(child) => {
                     self.send_message_to_thread(&json!({ "threadId": child, "text": task }))
@@ -5015,7 +5016,7 @@ impl ThreadTools {
             };
             self.call_engine(
                 methods::TANDEM_HANDOFF,
-                json!({ "chatId": self.chat_id, "plan": plan, "replanIf": replan_if, "child": child }),
+                json!({ "chatId": self.chat_id, "plan": plan, "replanIf": replan_if, "child": child, "started": started }),
             )
             .await?;
             return Ok(json!({

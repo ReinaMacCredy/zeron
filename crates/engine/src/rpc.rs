@@ -181,6 +181,9 @@ struct TandemHandoffParams {
     /// The executor's own chat, once the plan has gone to it.
     #[serde(default)]
     child: Option<String>,
+    /// That chat was made for this plan.
+    #[serde(default)]
+    started: bool,
 }
 
 #[derive(Deserialize)]
@@ -6002,7 +6005,7 @@ impl EngineRpc {
                 if own_chat {
                     if let Some(child) = p.child.as_deref() {
                         self.doc_host
-                            .tandem_handed(&p.chat_id, child, plan, replan_if)
+                            .tandem_handed(&p.chat_id, child, plan, replan_if, p.started)
                             .map_err(|e| RpcError::Failed(e.to_string()))?;
                         return RpcReply::value(&serde_json::json!({ "queued": true }));
                     }

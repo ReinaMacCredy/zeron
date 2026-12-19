@@ -123,6 +123,12 @@ impl TandemRuns {
         });
     }
 
+    /// Whether the plan now handed off is the first since the person's message, or a later one.
+    pub fn revised(&self, chat_id: &str) -> bool {
+        self.peek(chat_id, |pair| pair.handoffs > 1)
+            .unwrap_or(false)
+    }
+
     pub fn executing(&self, chat_id: &str) -> bool {
         self.peek(chat_id, |pair| pair.executing).unwrap_or(false)
     }

@@ -491,6 +491,10 @@ async fn a_message_while_the_executor_works_reaches_the_planner() {
     let rig = Rig::new(dir.path(), true);
     rig.send("hold plan");
     rig.reading("hold plan").await;
+    assert!(
+        rig.core.sessions.tool_gate("pair").is_some(),
+        "the planner changes no files"
+    );
     rig.rpc(
         methods::TANDEM_HANDOFF,
         json!({ "chatId": "pair", "plan": "hold work" }),
@@ -499,8 +503,17 @@ async fn a_message_while_the_executor_works_reaches_the_planner() {
     .unwrap();
     rig.stage.open("plan");
     rig.reading("hold work").await;
+    assert_eq!(
+        rig.core.sessions.tool_gate("pair"),
+        None,
+        "the executor does"
+    );
     rig.steer("stop, use the other parser");
     rig.reading("stop, use the other parser").await;
+    assert!(
+        rig.core.sessions.tool_gate("pair").is_some(),
+        "the person's message gave the turn back to the planner"
+    );
     rig.stage.open("work");
     rig.settled().await;
 

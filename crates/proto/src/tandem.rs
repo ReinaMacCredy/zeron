@@ -88,6 +88,8 @@ impl TandemRecord {
 }
 
 pub const PLAN_READY: &str = "plan ready";
+/// A later plan for the same message of the person's.
+pub const PLAN_REVISED: &str = "plan revised";
 pub const PLAN_DONE: &str = "finished";
 
 /// What the planner reads with every message while the mode is on.
