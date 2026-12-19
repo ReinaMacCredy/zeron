@@ -524,6 +524,15 @@ pub enum GoalClear {
     TurnKept,
 }
 
+/// A row the person sent, with or without files, rather than Zeron or another chat.
+fn from_the_person(item: &QueuedMessage) -> bool {
+    item.from_chat_id.is_none()
+        && !item.engine_sent
+        && item.delegated_tasks.is_empty()
+        && item.task_steps.is_empty()
+        && item.text != zeron_proto::RESUME_PROMPT
+}
+
 fn typed_by_person(item: &QueuedMessage) -> bool {
     item.from_chat_id.is_none()
         && !item.engine_sent
@@ -6240,6 +6249,8 @@ impl DocHost {
         }
         if self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
+                // What Zeron or another chat sends while a Tandem executor works waits for its hand-back.
+                || (sessions.tandem().executing(chat_id) && !from_the_person(&candidate))
                 || candidate
                     .config
                     .as_ref()
@@ -6409,6 +6420,14 @@ impl DocHost {
             handle.publish_queue();
             if let Err(err) = self.dispatch_queued(handle, &item, send).await {
                 tracing::warn!(chat = %handle.chat_id, error = %err, "queued send failed");
+                // A hand-off that could not start is not kept: left queued, a stale plan would run after the person's next message.
+                if let Some(leg) = zeron_proto::tandem::leg_of(&item.id) {
+                    sessions.tandem_stalled(
+                        &handle.chat_id,
+                        leg == zeron_proto::tandem::TandemLeg::Executor,
+                    );
+                    return;
+                }
                 handle.queue_paused.store(true, Ordering::Release);
                 let _ = handle.doc.insert_queued(index, &item);
                 handle.publish_queue();
@@ -6435,18 +6454,34 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
-        if sessions.turn_in_flight(chat_id) {
+        // Between two legs of a Tandem pair the chat is as busy as in a turn.
+        if sessions.turn_in_flight(chat_id) || sessions.tandem().holds(chat_id) {
             return Ok(false);
         }
-        // A wake that failed to dispatch comes here again: its dividers are written once.
-        let written = if dividers.is_empty() {
+        // A wake that failed to dispatch comes here again under a new id: an
+        // executor's chat gets one hand-back divider after each hand-off to it.
+        let entries = if dividers.is_empty() {
             Vec::new()
         } else {
             handle.doc.read_entries().unwrap_or_default()
         };
+        let handed_back = |chat: Option<&str>| {
+            entries
+                .iter()
+                .rev()
+                .find_map(|entry| {
+                    entry.parts.iter().find_map(|part| match part {
+                        MessagePart::Tandem { record, .. } if record.chat.as_deref() == chat => {
+                            Some(record.leg == zeron_proto::tandem::TandemLeg::Planner)
+                        }
+                        _ => None,
+                    })
+                })
+                .unwrap_or(false)
+        };
         for (at, record) in dividers.iter().enumerate() {
             let id = format!("{message_id}-from-{at}");
-            if written.iter().any(|entry| entry.id == id) {
+            if handed_back(record.chat.as_deref()) {
                 continue;
             }
             if let Err(err) = handle.write_tandem(&id, record, now_ms()) {
@@ -6591,18 +6626,21 @@ impl DocHost {
         if !sessions.tandem().owes(chat_id) || sessions.turn_in_flight(chat_id) {
             return;
         }
-        let Some(hop) = sessions.tandem().take(chat_id) else {
-            return;
-        };
         let pair = self
             .workspace()
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
             .and_then(|chat| Some((chat.config.clone()?, chat.tandem()?.clone())));
+        // Tandem was turned off while the pair worked.
         let Some((config, pair)) = pair else {
+            sessions.tandem_stalled(chat_id, false);
+            return;
+        };
+        let Some(hop) = sessions.tandem().take(chat_id) else {
             return;
         };
         // A message already waiting is the person's (or a wake): it goes first, to the planner.
-        if handle.doc.read_queue().map_or(true, |queue| !queue.is_empty()) {
+        let waiting = handle.doc.read_queue().map_or(true, |queue| !queue.is_empty());
+        if waiting && matches!(hop, crate::tandem::Hop::Run(_)) {
             sessions.tandem().gave_way(chat_id, &hop);
             return;
         }
@@ -6648,6 +6686,11 @@ impl DocHost {
         if let Err(err) = handle.write_tandem(&new_id(), &record, now) {
             tracing::warn!(chat = %chat_id, error = %err, "tandem divider write failed");
         }
+        // The executor did hand back, so the transcript says so; the waiting message is the planner's next turn.
+        if waiting {
+            sessions.tandem().gave_way(chat_id, &crate::tandem::Hop::Back(Default::default()));
+            return;
+        }
         let row = QueuedMessage {
             config: None,
             id: tandem::row_id(leg, &new_id()),
@@ -6667,7 +6710,10 @@ impl DocHost {
         };
         match handle.doc.push_queued(&row) {
             Ok(_) => handle.publish_queue(),
-            Err(err) => tracing::warn!(chat = %chat_id, error = %err, "tandem hand-off not queued"),
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "tandem hand-off not queued");
+                sessions.tandem_stalled(chat_id, leg == TandemLeg::Executor);
+            }
         }
     }
 
@@ -6824,13 +6870,12 @@ impl DocHost {
         let chat_id = &handle.chat_id;
         let message_id = item.id.clone();
         sessions.uncancel_sent_message(chat_id, &message_id);
-        let from_person = item.from_chat_id.is_none()
-            && !item.engine_sent
-            && item.delegated_tasks.is_empty()
-            && item.task_steps.is_empty()
-            && item.text != zeron_proto::RESUME_PROMPT;
+        let from_person = from_the_person(item);
         if !self.missing_row_attachments(item).is_empty() {
             return Err(EngineError::Other("its images are still uploading".into()));
+        }
+        if !from_person {
+            sessions.tandem().zeron_row(chat_id, &message_id);
         }
         let computer_control = self.computer_control_for(
             &sessions,

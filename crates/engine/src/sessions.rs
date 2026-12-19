@@ -2402,6 +2402,38 @@ impl SessionsEngine {
         &self.inner.tandem
     }
 
+    /// A Tandem chat's live run takes a message only as its planner: not while
+    /// the executor works, nor while the run still carries the executor's model.
+    /// A fresh dispatch gives the message to the planner instead.
+    fn tandem_bars_steer(&self, chat_id: &str) -> bool {
+        let Some(chat) = self
+            .inner
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+            .filter(|chat| chat.tandem().is_some())
+        else {
+            return false;
+        };
+        if self.inner.tandem.executing(chat_id) {
+            return true;
+        }
+        let Some(config) = chat.config else {
+            return false;
+        };
+        lock(&self.inner.runs).get(chat_id).is_some_and(|h| {
+            let live = &h.runtime_config.request;
+            live.model != config.model
+                || live.reasoning != config.reasoning
+                || live.model_options != config.model_options
+        })
+    }
+
+    /// A Tandem hop that will not run after all: the turn before it was the work's end.
+    pub(crate) fn tandem_stalled(&self, chat_id: &str, plan: bool) {
+        self.inner.tandem.stalled(chat_id, plan);
+        self.inner.refresh_delegated(chat_id);
+    }
+
     pub(crate) fn mission_turn(&self, chat_id: &str) -> Option<String> {
         lock(&self.inner.mission_turns).get(chat_id).cloned()
     }
@@ -3097,8 +3129,9 @@ impl SessionsEngine {
             // A wake is Zeron's, not the person's: it reaches the planner without starting the hand-off count again.
             let leg = message_id.as_deref().and_then(|id| {
                 zeron_proto::tandem::leg_of(id).or_else(|| {
-                    id.starts_with(crate::delegation::WAKE_ROW)
-                        .then_some(zeron_proto::tandem::TandemLeg::Planner)
+                    (id.starts_with(crate::delegation::WAKE_ROW)
+                        || self.inner.tandem.take_zeron_row(chat_id, id))
+                    .then_some(zeron_proto::tandem::TandemLeg::Planner)
                 })
             });
             request.plan = false;
@@ -3210,9 +3243,11 @@ impl SessionsEngine {
                     Err(EngineError::Other("incompatible live runtime".into()))
                 };
             }
-            let route = if self
-                .credential_changed(chat_id, harness_id, credential.as_deref())
-                .await
+            // A Tandem executor's turn takes no message but its plan, even on the planner's own model.
+            let route = if (tandem_leg.is_some() && self.inner.tandem.executing(chat_id))
+                || self
+                    .credential_changed(chat_id, harness_id, credential.as_deref())
+                    .await
                 || self
                     .binary_changed(chat_id, harness_id, live_harness, binary.as_deref())
                     .await
@@ -3233,6 +3268,9 @@ impl SessionsEngine {
             let same_runtime = route.is_some();
             let reconfigure = route == Some(true);
             let accepted = if steerable && same_runtime {
+                if tandem_leg == Some(None) {
+                    self.inner.tandem.person_first(chat_id);
+                }
                 let handle = self.doc_handle(chat_id)?;
                 bootstrap =
                     self.warm_fork_history(chat_id, harness_id, &request.prompt, &history_sent);
@@ -3914,6 +3952,9 @@ impl SessionsEngine {
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
         self.ensure_sidechat_active(chat_id)?;
+        if self.tandem_bars_steer(chat_id) {
+            return Ok(SteerOutcome::NotSteerable);
+        }
         let target = lock(&self.inner.runs)
             .get(chat_id)
             .filter(|h| h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire))
@@ -4094,6 +4135,10 @@ impl SessionsEngine {
         computer_control: Option<bool>,
         issued_at: i64,
     ) -> Result<SteerOutcome, EngineError> {
+        if self.tandem_bars_steer(chat_id) {
+            return Ok(SteerOutcome::NotSteerable);
+        }
+        self.inner.tandem.person_first(chat_id);
         if self.steer_stops_turn(chat_id, prompt) {
             match self.stop_turn_keeping_runtime(chat_id).await {
                 TurnStop::Unsettled => return Ok(SteerOutcome::WaitsForTurnEnd),

@@ -487,6 +487,16 @@ async fn the_executor_hands_back_with_its_reason_and_the_planner_plans_again() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_while_the_executor_works_reaches_the_planner() {
+    a_message_while_the_executor_works_reaches_the_planner_sent(false).await;
+}
+
+/// The composer queues the message and asks for it to be steered at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_typed_while_the_executor_works_reaches_the_planner() {
+    a_message_while_the_executor_works_reaches_the_planner_sent(true).await;
+}
+
+async fn a_message_while_the_executor_works_reaches_the_planner_sent(typed: bool) {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
     rig.send("hold plan");
@@ -508,7 +518,16 @@ async fn a_message_while_the_executor_works_reaches_the_planner() {
         None,
         "the executor does"
     );
-    rig.steer("stop, use the other parser");
+    if typed {
+        rig.rpc(
+            methods::QUEUE_MESSAGE,
+            json!({ "chatId": "pair", "text": "stop, use the other parser", "steerNow": true }),
+        )
+        .await
+        .unwrap();
+    } else {
+        rig.steer("stop, use the other parser");
+    }
     rig.reading("stop, use the other parser").await;
     assert!(
         rig.core.sessions.tool_gate("pair").is_some(),
@@ -523,6 +542,40 @@ async fn a_message_while_the_executor_works_reaches_the_planner() {
         rig.dividers().len(),
         1,
         "the person's message took the turn back: no hand-back follows it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tandem_turned_off_while_the_executor_works_ends_the_run_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.send("hold plan");
+    rig.reading("hold plan").await;
+    rig.rpc(
+        methods::TANDEM_HANDOFF,
+        json!({ "chatId": "pair", "plan": "hold work" }),
+    )
+    .await
+    .unwrap();
+    rig.stage.open("plan");
+    rig.reading("hold work").await;
+    rig.core
+        .workspace
+        .set_chat_config(
+            "pair",
+            &ChatConfig {
+                tandem: None,
+                ..config()
+            },
+        )
+        .unwrap();
+    rig.stage.open("work");
+    rig.settled().await;
+    assert_eq!(models(&rig.stage.read()), [PLANNER, EXECUTOR]);
+    assert_eq!(
+        rig.dividers().len(),
+        1,
+        "no hand-back to a planner that is gone"
     );
 }
 

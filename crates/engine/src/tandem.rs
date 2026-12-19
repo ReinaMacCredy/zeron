@@ -34,6 +34,8 @@ struct Pair {
     passing: bool,
     handoffs: u32,
     dropped: bool,
+    /// A row on its way to the agent that the person did not write.
+    zerons: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,13 +61,38 @@ impl TandemRuns {
         self.with(chat_id, |pair| {
             pair.executing = leg == Some(TandemLeg::Executor);
             pair.back = None;
-            pair.owed = None;
+            pair.dropped |= matches!(pair.owed.take(), Some(Hop::Run(_)));
             pair.passing = false;
             if leg.is_none() {
                 pair.handoffs = 0;
                 pair.dropped |= pair.plan.take().is_some();
             }
         });
+    }
+
+    /// The person's message is on its way into the planner's live turn, ahead of any plan not yet run.
+    pub fn person_first(&self, chat_id: &str) {
+        self.peek(chat_id, |pair| {
+            pair.handoffs = 0;
+            pair.dropped |=
+                pair.plan.take().is_some() || matches!(pair.owed.take(), Some(Hop::Run(_)));
+        });
+    }
+
+    /// Marks the row `id` as Zeron's or another chat's: it reaches the planner without starting the count again.
+    pub fn zeron_row(&self, chat_id: &str, id: &str) {
+        self.peek(chat_id, |pair| pair.zerons = Some(id.to_owned()));
+    }
+
+    pub fn take_zeron_row(&self, chat_id: &str, id: &str) -> bool {
+        self.peek(chat_id, |pair| {
+            let marked = pair.zerons.as_deref() == Some(id);
+            if marked {
+                pair.zerons = None;
+            }
+            marked
+        })
+        .unwrap_or(false)
     }
 
     /// Whether a plan was dropped since this was last asked: a newer message reached the planner first.
@@ -94,7 +121,13 @@ impl TandemRuns {
 
     /// The plan the executor gets in this chat once the planner's turn ends.
     pub fn hand_off(&self, chat_id: &str, plan: Plan) -> Result<bool, String> {
-        self.admit(chat_id)?;
+        // A plan that replaces one not yet run is the same hand-off.
+        if self
+            .peek(chat_id, |pair| pair.plan.is_none())
+            .unwrap_or(true)
+        {
+            self.admit(chat_id)?;
+        }
         Ok(self.with(chat_id, |pair| pair.plan.replace(plan).is_some()))
     }
 
@@ -160,6 +193,15 @@ impl TandemRuns {
             pair.dropped |= matches!(hop, Hop::Run(_));
         });
     }
+
+    /// A hop that will not run: the chat left Tandem, or its row could not start. `plan` when it carried one.
+    pub fn stalled(&self, chat_id: &str, plan: bool) {
+        self.peek(chat_id, |pair| {
+            pair.executing = false;
+            pair.passing = false;
+            pair.dropped |= plan || matches!(pair.owed.take(), Some(Hop::Run(_)));
+        });
+    }
 }
 
 #[cfg(test)]
@@ -222,6 +264,35 @@ mod tests {
             "the planner is told its plan was dropped"
         );
         assert!(!runs.take_dropped("c"));
+
+        runs.hand_off("c", plan("three")).unwrap();
+        runs.hand_off("c", plan("four")).unwrap();
+        assert!(
+            !runs.revised("c"),
+            "a plan replaced before it ran is one hand-off"
+        );
+        runs.person_first("c");
+        assert!(
+            runs.take_dropped("c"),
+            "a steered message drops the plan too"
+        );
+        runs.hand_off("c", plan("five")).unwrap();
+        runs.turn_ended("c", true);
+        runs.message("c", Some(TandemLeg::Planner));
+        assert!(
+            runs.take_dropped("c"),
+            "so does a wake that got in before the plan ran"
+        );
+
+        runs.hand_off("c", plan("six")).unwrap();
+        runs.turn_ended("c", true);
+        runs.take("c");
+        assert!(runs.holds("c"));
+        runs.stalled("c", true);
+        assert!(
+            !runs.holds("c") && runs.take_dropped("c"),
+            "a hop that cannot start holds nothing"
+        );
         runs.turn_ended("c", true);
         assert_eq!(runs.take("c"), None);
 
