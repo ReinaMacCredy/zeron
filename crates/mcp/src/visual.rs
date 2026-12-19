@@ -66,6 +66,15 @@ are strings, numbers, or nodes.\n\
 { ... }, color } }, stacked, horizontal (bar), min, max, unit = \"ms\", prefix = \"$\", decimals, legend }. \
 Scatter series take points = { { x, y }, ... } (x_unit, x_decimals). Axes, gridlines, the legend, and a \
 hover readout are built in.\n\
+- ui.diagram { nodes = { { id = \"check\", label = \"Check token\", note = \"small print\", color = \
+\"accent\" }, { id = \"deny\", label = \"401\", color = \"danger\" } }, edges = { { \"check\", \"load\" }, \
+{ \"check\", \"deny\", \"expired\" }, { from = \"load\", to = \"check\", label = \"retry\", dashed = true } } \
+}: a box-and-arrow diagram (a flow with branches, a lifecycle, a pipeline, how parts connect). Zeron \
+lays the boxes out top to bottom and draws the arrows, loops included, so it takes no height, \
+positions or direction. An edge is { \"from id\", \"to id\", \"label\" }; a box that only appears in an \
+edge shows its id, so a short flow needs no nodes list. Labels wrap; keep them short. It holds about \
+a dozen steps top to bottom; a longer one loses its last rows to a \"+N more\" line, so split a long \
+flow into two diagrams. Reach for ui.canvas only for a drawing this can't make.\n\
 - ui.rule {} is a hairline divider; ui.space { size = 16 }; ui.link { label, url = \"https://...\" } \
 opens like a chat link.\n\
 - Controls: ui.tabs { options = { ... }, value, on_change = function(option) end }, ui.toggle { label, \

@@ -172,11 +172,17 @@ impl Visual {
                 Ok(())
             })?,
         )?;
+        let load_diagram = lua.create_function(|lua, ui: Table| {
+            lua.load(include_str!("diagram.luau"))
+                .set_name("=ui.diagram")
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .call::<Function>(ui)
+        })?;
         let (ui, kept_tables, stored): (Table, Table, Table) = lua
             .load(include_str!("prelude.luau"))
             .set_name("=ui")
             .set_mode(mlua::chunk::ChunkMode::Text)
-            .eval()?;
+            .call(load_diagram)?;
         for (name, value) in kept {
             stored.raw_set(name.as_str(), kept_value(&lua, value)?)?;
         }

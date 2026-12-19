@@ -170,6 +170,25 @@ fn canvases_record_theme_colored_commands() {
         panic!()
     };
     assert_eq!((text.x, text.align), (300.0, Align::End));
+
+    // ui.diagram compiles on its first call and lowers to a canvas; a loop still ranks.
+    let mut diagram = Visual::load(
+        r#"return ui.diagram { edges = {
+          { "draft", "review" }, { "review", "draft", "redo" }, { "review", "merged" } } }"#,
+        1,
+    )
+    .unwrap();
+    let tree = diagram.render().unwrap();
+    let NodeKind::Canvas(canvas) = &tree.kind else {
+        panic!()
+    };
+    let commands = diagram
+        .draw_canvas(canvas.draw, 320.0, canvas.height, 0.0, None)
+        .unwrap();
+    let boxes = commands
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::Stroke { closed: true, .. }));
+    assert_eq!(boxes.count(), 3);
 }
 
 #[test]
