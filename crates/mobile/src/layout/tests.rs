@@ -1635,6 +1635,25 @@ fn visual_rows_take_the_height_their_worker_measures() {
     view.close();
 }
 
+#[test]
+fn a_visual_fence_draws_in_an_agents_reply_and_stays_code_elsewhere() {
+    let kinds = |user: bool, text: &str, streaming: bool| {
+        let mut w = worker(390.0);
+        w.input = debug_input(vec![DebugEntry { id: "a".into(), user, text: text.into(), streaming }], false);
+        let frame = w.pass();
+        (0..frame.row_count()).map(|i| frame.placement(i).unwrap().kind).filter(|k| matches!(k, RowKind::Markdown | RowKind::Visual)).collect::<Vec<_>>()
+    };
+    let good = "Before\n\n```visual\nreturn ui.text \"Hello\"\n```\n\nAfter";
+    assert_eq!(kinds(false, good, false), [RowKind::Markdown, RowKind::Visual, RowKind::Markdown]);
+    assert!(!kinds(true, good, false).contains(&RowKind::Visual), "the person's own words stay code");
+    let broken = "Before\n\n```visual\nreturn ui.text(\n```\n";
+    assert_eq!(kinds(false, broken, false), [RowKind::Markdown, RowKind::Markdown], "a script that does not load stays code");
+    let open = "Before\n\n```visual\nreturn ui.column {\n  ui.text \"Hel";
+    assert_eq!(kinds(false, open, true), [RowKind::Markdown, RowKind::Visual], "drawn as it is written");
+    assert_eq!(kinds(false, open, false), [RowKind::Markdown, RowKind::Markdown], "left open by a reply that ended: code");
+    assert_eq!(kinds(false, &good.replace("visual", "lua"), false), [RowKind::Markdown; 3]);
+}
+
 fn rows_of(md: &str, width: f32) -> Vec<RowDisplay> {
     let mut w = worker(width);
     w.input = transcript_one(md);

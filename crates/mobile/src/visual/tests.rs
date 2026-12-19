@@ -29,7 +29,7 @@ impl VisualListener for Collect {
 const PATH: &str = "uploads/v_1-visual.luau";
 
 struct Open {
-    _hub: Arc<VisualHub>,
+    hub: Arc<VisualHub>,
     session: Arc<VisualSession>,
     slot: Arc<VisualSlot>,
     events: Receiver<Event>,
@@ -37,6 +37,10 @@ struct Open {
 }
 
 fn open(script: &str, width: f32) -> Open {
+    open_slot(VisualSlot::new("v_1", PATH, "Test"), script, width)
+}
+
+fn open_slot(slot: Arc<VisualSlot>, script: &str, width: f32) -> Open {
     let (changed_tx, remeasured) = mpsc::channel();
     let changed_tx = Mutex::new(changed_tx);
     let hub = Arc::new(VisualHub::new(
@@ -47,13 +51,12 @@ fn open(script: &str, width: f32) -> Open {
     ));
     let files: HashMap<String, Vec<u8>> = [(PATH.to_owned(), script.as_bytes().to_vec())].into();
     hub.set_fetch(Arc::new(move |path: &str| files.get(path).cloned()), 2.0);
-    let slot = VisualSlot::new("v_1", PATH, "Test");
     hub.ensure(&slot, 42, width, 1.0);
-    let session = hub.session("v_1").expect("spawned");
+    let session = hub.session(&slot.id).expect("spawned");
     let (tx, events) = mpsc::channel();
     session.attach(Arc::new(Collect(Mutex::new(tx))), false, false);
     Open {
-        _hub: hub,
+        hub,
         session,
         slot,
         events,
@@ -286,6 +289,57 @@ fn a_visual_loads_measures_its_row_and_reacts_to_controls() {
             .iter()
             .any(|c| matches!(&c.kind, ControlKind::Slider { value, .. } if *value == 7.0))
     });
+}
+
+#[test]
+fn a_fence_being_written_draws_what_it_has_and_takes_touches_once_it_closes() {
+    const FULL: &str = r#"local s = ui.state { on = false }
+return function()
+  return ui.column {
+    ui.text "Latency",
+    ui.toggle { label = "More", value = s.on, on_change = function(v) s.on = v end },
+    ui.text(s.on and "more shown" or "less shown"),
+  }
+end"#;
+    let slot = VisualSlot::new("b:a#t0:1", "", "Visual");
+    assert!(slot.write(&FULL[..12], false));
+    let open = open_slot(slot.clone(), "", 320.0);
+    open.display_where(|d| text_of(d).contains("Building visual"));
+
+    let write = |source: &str, closed: bool| {
+        let loads = slot.write(source, closed);
+        open.hub.ensure(&slot, 42, 320.0, 1.0);
+        loads
+    };
+    let toggle = |d: &VisualDisplay| {
+        d.controls
+            .iter()
+            .find(|c| matches!(c.kind, ControlKind::Toggle { .. }))
+            .map(|c| (c.id, c.kind.clone()))
+    };
+    assert!(write(&FULL[..FULL.find("ui.text(s.on").unwrap()], false));
+    let (partial, _) = open.display_where(|d| text_of(d).contains("Latency"));
+    let (id, _) = toggle(&partial).expect("the switch it has so far");
+    open.session.activate(id);
+    while let Ok(event) = open.events.recv_timeout(Duration::from_millis(300)) {
+        if let Event::Display(d) = event {
+            assert_eq!(
+                toggle(&d).map(|t| t.1),
+                Some(ControlKind::Toggle { on: false }),
+                "inert while written"
+            );
+        }
+    }
+
+    assert!(write(FULL, true));
+    let (whole, _) = open.display_where(|d| text_of(d).contains("less shown"));
+    open.session.activate(toggle(&whole).unwrap().0);
+    open.display_where(|d| text_of(d).contains("more shown"));
+
+    assert!(
+        !write("return ui.text(", true),
+        "a closed fence that does not load stays code"
+    );
 }
 
 #[test]

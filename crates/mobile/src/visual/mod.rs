@@ -161,10 +161,19 @@ pub trait VisualListener: Send + Sync {
     fn frame(&self, frame: SurfaceFrame);
 }
 
+/// The script of a reply's `visual` fence, as far as it is written.
+#[derive(Clone)]
+struct Written {
+    source: Arc<str>,
+    closed: bool,
+    loads: bool,
+}
+
 pub(crate) struct VisualSlot {
     pub id: String,
     pub path: String,
     pub title: String,
+    written: Mutex<Option<Written>>,
     measured: Mutex<Option<(f32, f32)>>,
     epoch: AtomicU64,
 }
@@ -175,9 +184,33 @@ impl VisualSlot {
             id: id.to_owned(),
             path: path.to_owned(),
             title: title.to_owned(),
+            written: Mutex::new(None),
             measured: Mutex::new(None),
             epoch: AtomicU64::new(0),
         })
+    }
+
+    /// The script of a reply's `visual` fence so far. False when the fence has
+    /// closed on a script that does not load: it stays code.
+    pub fn write(&self, source: &str, closed: bool) -> bool {
+        let mut written = self.written.lock().unwrap();
+        if let Some(was) = written.as_ref()
+            && *was.source == *source
+            && was.closed == closed
+        {
+            return was.loads;
+        }
+        let loads = !closed || Visual::load(source, zeron_visual::seed_for(&self.id)).is_ok();
+        *written = Some(Written {
+            source: Arc::from(source),
+            closed,
+            loads,
+        });
+        loads
+    }
+
+    fn written(&self) -> Option<Written> {
+        self.written.lock().unwrap().clone()
     }
 
     pub fn height(&self) -> Option<f32> {
@@ -273,6 +306,9 @@ impl VisualHub {
             width,
             scale: text_scale,
         });
+        if slot.written().is_some() {
+            session.send(Cmd::Written);
+        }
     }
 
     pub fn session(&self, id: &str) -> Option<Arc<VisualSession>> {
@@ -307,6 +343,7 @@ enum Cmd {
     Appearance {
         dark: bool,
     },
+    Written,
     Pointer {
         surface: u64,
         phase: PointerPhase,
@@ -498,6 +535,8 @@ struct Worker {
     started: Instant,
     last_frame: Instant,
     retry: Option<(Instant, u32)>,
+    /// The fence script last tried, and whether its fence had closed.
+    wrote: Option<(Arc<str>, bool)>,
 }
 
 impl Worker {
@@ -534,6 +573,7 @@ impl Worker {
             started: Instant::now(),
             last_frame: Instant::now(),
             retry: None,
+            wrote: None,
         }
     }
 
@@ -571,9 +611,14 @@ impl Worker {
 
     fn drain(&mut self, cmds: Vec<Cmd>) -> bool {
         let mut relayout = false;
+        let mut written = false;
+        // A fence still being written draws, and takes no touches: its script starts over as it grows.
+        let inert = matches!(self.wrote, Some((_, false)));
         for cmd in cmds {
             match cmd {
                 Cmd::Shutdown => return false,
+                Cmd::Written => written = true,
+                Cmd::Pointer { .. } | Cmd::Activate { .. } | Cmd::Slide { .. } if inert => {}
                 Cmd::Layout { width, scale } => {
                     if (width - self.width).abs() > 0.01
                         || (scale - self.scale).abs() > f32::EPSILON
@@ -634,6 +679,9 @@ impl Worker {
                 }
             }
         }
+        if written && self.load_written() {
+            relayout = true;
+        }
         if relayout {
             self.relayout();
         }
@@ -644,7 +692,45 @@ impl Worker {
         (self.source.fetch)(&path)
     }
 
+    fn load_written(&mut self) -> bool {
+        let Some(written) = self.slot.written() else {
+            return false;
+        };
+        if self.wrote.as_ref().is_some_and(|(source, closed)| {
+            Arc::ptr_eq(source, &written.source) && *closed == written.closed
+        }) {
+            return false;
+        }
+        self.wrote = Some((written.source.clone(), written.closed));
+        let seed = zeron_visual::seed_for(&self.slot.id);
+        let visual = if written.closed {
+            match Visual::load(&written.source, seed) {
+                Ok(visual) => Some(visual),
+                Err(error) => {
+                    self.visual = None;
+                    self.tree = None;
+                    self.load = Load::Failed(format!("Visual failed: {error}"));
+                    return true;
+                }
+            }
+        } else {
+            Visual::load_partial(&written.source, seed).map(|(visual, _)| visual)
+        };
+        let Some(visual) = visual else {
+            return false;
+        };
+        self.visual = Some(visual);
+        self.load = Load::Ready;
+        self.error = None;
+        self.rerender();
+        true
+    }
+
     fn load(&mut self) {
+        if self.slot.written().is_some() {
+            self.load_written();
+            return;
+        }
         let path = self.slot.path.clone();
         let Some(script) = self
             .fetch(path.clone())
@@ -751,7 +837,12 @@ impl Worker {
             _ => {
                 let color = self.palette.faint;
                 let mut laid = Laid::default();
-                laid.height = self.status("Loading visual…", color, &mut laid, 0.0);
+                let waiting = if self.wrote.is_some() {
+                    "Building visual…"
+                } else {
+                    "Loading visual…"
+                };
+                laid.height = self.status(waiting, color, &mut laid, 0.0);
                 laid
             }
         };

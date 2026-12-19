@@ -715,13 +715,15 @@ impl RowBuilder {
                             live_parts.insert(pkey.clone());
                             let part_streaming = streaming && pi + 1 == nparts;
                             let blocks = self.text_blocks(ctx, &pkey, text, part_streaming);
-                            for (bi, (_, core)) in blocks.iter().enumerate() {
+                            for (bi, (top, core)) in blocks.iter().enumerate() {
                                 if matches!(core.content, Content::Merged) {
                                     continue;
                                 }
                                 let heading = matches!(core.content, Content::Block(PBlock::Heading(_)));
                                 let gap = gap_for(&rows, heading && bi > 0);
-                                rows.push(Placed { core: core.clone(), gap });
+                                let writing = part_streaming && bi + 1 == blocks.len();
+                                let drawn = (entry.role == MessageRole::Assistant).then(|| self.fence_visual(&pkey, bi, top, core, text, writing)).flatten();
+                                rows.push(Placed { core: drawn.unwrap_or_else(|| core.clone()), gap });
                             }
                         }
                         MessagePart::Image { id, path, .. } => {
@@ -882,6 +884,33 @@ impl RowBuilder {
             rows.extend(self.entry_rows(ctx, &after, false, settled, input, live_parts));
         }
         Some(rows)
+    }
+
+    /// The visual an agent's own `visual` fence draws as. `None` leaves it code: another
+    /// language, a script that does not load, or a fence the reply ended without closing.
+    fn fence_visual(&mut self, pkey: &str, bi: usize, top: &TopBlock, code_row: &RowCore, text: &str, writing: bool) -> Option<Arc<RowCore>> {
+        let Block::CodeBlock { language: Some(language), code } = &top.block else {
+            return None;
+        };
+        if !language.eq_ignore_ascii_case("visual") {
+            return None;
+        }
+        let closed = fence_closed(text.get(top.range.clone())?);
+        if !closed && !writing {
+            return None;
+        }
+        let id = format!("b:{pkey}:{bi}");
+        let slot = self.visual_slots.entry(id.clone()).or_insert_with(|| crate::visual::VisualSlot::new(&id, "", "Visual")).clone();
+        slot.write(code, closed).then(|| {
+            Arc::new(RowCore {
+                key: code_row.key,
+                version: next_version(),
+                kind: RowKind::Visual,
+                entry_id: code_row.entry_id.clone(),
+                content: Content::Visual(slot),
+                copy_text: code_row.copy_text.clone(),
+            })
+        })
     }
 
     pub(crate) fn text_blocks(&mut self, ctx: &mut Ctx, pkey: &str, text: &str, streaming: bool) -> Vec<(Arc<TopBlock>, Arc<RowCore>)> {
@@ -1641,6 +1670,21 @@ fn switch_row(ctx: &mut Ctx, entry_id: &str, part_id: &str, from: (&str, Option<
 pub(crate) fn column_width(px: Px, width: f32) -> f32 {
     use geom::*;
     (width - px.v(MARGIN_X) * 2.0).clamp(40.0, px.v(READING_WIDTH))
+}
+
+/// Whether a fenced block's source ends with the line that closes it.
+fn fence_closed(source: &str) -> bool {
+    let mut lines = source.trim().lines();
+    let (Some(open), Some(last)) = (lines.next(), lines.next_back()) else {
+        return false;
+    };
+    let open = open.trim_start();
+    let Some(mark) = open.chars().next() else {
+        return false;
+    };
+    let width = open.chars().take_while(|c| *c == mark).count();
+    let last = last.trim();
+    last.chars().all(|c| c == mark) && last.chars().count() >= width
 }
 
 pub(crate) fn place_row(
