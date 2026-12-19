@@ -296,6 +296,8 @@ pub(crate) const OUTSIDE_REFUSED: &[(&str, &str)] = &[
     ("task_status", NO_TASKS),
     ("cancel_task", NO_TASKS),
     ("resume_task", NO_TASKS),
+    ("tandem_handoff", NO_RUN),
+    ("tandem_return", NO_RUN),
     (REPORT_PROGRESS, "only a delegated chat reports progress"),
 ];
 
@@ -7176,7 +7178,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 67] = [
+    const THREAD_TOOLS: [&str; 69] = [
         "list_threads",
         "thread_status",
         "read_thread",
