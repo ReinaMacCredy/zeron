@@ -229,6 +229,8 @@ local pickers: { [string]: State<number> } = {}
 local steppers: { [string]: State<{ n: number, by: number }> } = {}
 -- Each chat's composer field here, by its chat: where a passage mentioned from its transcript goes.
 local fields: { [string]: any } = {}
+local focusers: { [string]: State<number> } = {}
+local composing: { [State<number>]: {} } = {}
 
 function M.open_find(tab: any): boolean
 	local find = finders[tab.id]
@@ -250,6 +252,15 @@ function M.step_effort(tab: any, by: number): boolean
 		return false
 	end
 	stepper:set({ n = stepper:peek().n + 1, by = by })
+	return true
+end
+
+function M.focus_composer(tab: any): boolean
+	local focus = focusers[tab.id]
+	if not focus or not composing[focus] then
+		return false
+	end
+	focus:add(1)
 	return true
 end
 
@@ -437,6 +448,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			notice:set({ tone = tone, text = locale.s(key), dismissable = true })
 		end,
 	}
+	local made = {}
+	composing[focus] = made
+	ui.on_cleanup(function()
+		if composing[focus] == made then
+			composing[focus] = nil
+		end
+	end)
 	local tray = ui.state(`chat_split_tray_{chat}`, nil :: any)
 	local session = view.session
 	local function move_shown(): boolean
@@ -1731,9 +1749,10 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 		return if s and s.state ~= "missing" then s.id else nil
 	end)
 	finders[slot], pickers[slot], steppers[slot] = find, open_model, step_effort
+	focusers[slot] = if tab.kind == "side_chat" and data.split ~= true then focus else nil
 	ui.on_cleanup(function()
 		if finders[slot] == find then
-			finders[slot], pickers[slot], steppers[slot] = nil, nil, nil
+			finders[slot], pickers[slot], steppers[slot], focusers[slot] = nil, nil, nil, nil
 		end
 	end)
 	local zone, carrying, carrying_session = nil :: any, nil :: any, nil :: any

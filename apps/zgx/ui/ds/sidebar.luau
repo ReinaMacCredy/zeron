@@ -2002,7 +2002,7 @@ return ui.component(function(props: Props): Node
 		end
 		local body = row {
 			class = "session-row",
-			provide = { session = s.id },
+			provide = { session = s.id, sidebar_show_pr = details.pr },
 			ref = card_ref,
 			on_press = if in_flyout
 				then nil

@@ -23,6 +23,7 @@ local rail = require("@app/screens/shell/rail")
 local art = require("@app/screens/shell/art")
 local Instructions = require("@app/screens/instructions/dialog")
 local Memory = require("@app/screens/memory/dialog")
+local CommandPalette = require("@ds/command_palette")
 
 local TITLE_H = 38
 
@@ -84,6 +85,25 @@ local function sidebar_limit(): number
 		local shared: any = boundary.load("@app/screens/chat/shared")
 		if shared and shared.focus then
 			shared.focus:add(1)
+		end
+	end
+	runs["shell.focus_composer"] = function()
+		if CommandPalette.type_path() or view.palette:peek() or view.add_project:peek() then
+			return
+		end
+		local panel: any = boundary.load("@app/screens/panel")
+		if panel and panel.address_in_browser and (panel.address_in_browser :: any)() == true then
+			return
+		end
+		if panel and panel.focus_in_lane and (panel.focus_in_lane :: any)() == true then
+			return
+		end
+		local name = route.current:peek().name
+		if name == "session" or name == "home" then
+			local shared: any = boundary.load("@app/screens/chat/shared")
+			if shared and shared.focus then
+				shared.focus:add(1)
+			end
 		end
 	end
 	runs["shell.palette"] = function()

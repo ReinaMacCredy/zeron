@@ -82,6 +82,9 @@ function M.running(tab: any): boolean
 	return c ~= nil and c.status == "working"
 end
 
+local focusers: { [string]: State<number> } = {}
+local composing: { [State<number>]: {} } = {}
+
 -- The shipping app's `child_surface_mark`.
 function M.TabIcon(tab: any): Node
 	return ui.presence(function(): string
@@ -132,6 +135,15 @@ end
 
 -- Each chat's composer field here, by its chat: where a passage mentioned from its transcript goes.
 local fields: { [string]: any } = {}
+
+function M.focus_composer(tab: any): boolean
+	local focus = focusers[tab.id]
+	if not focus or not composing[focus] then
+		return false
+	end
+	focus:add(1)
+	return true
+end
 
 local function composer(chat: string, view: any, name: string, focus: State<number>, panel_key: string?, tab_id: string?, placeholder: string?): Node
 	local jump_w, deck_w, reach = pair(tab_id or name)
@@ -233,6 +245,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			notice:set({ tone = tone, text = locale.s(key), dismissable = true })
 		end,
 	}
+	local made = {}
+	composing[focus] = made
+	ui.on_cleanup(function()
+		if composing[focus] == made then
+			composing[focus] = nil
+		end
+	end)
 	local tray = ui.state(`chat_split_tray_{chat}`, nil :: any)
 	-- (Its words written through first, so the draft's read-back above keeps them.)
 	local function set_cargo(list: { any })
@@ -1552,6 +1571,12 @@ M.Tab = ui.component(function(props: { tab: any, panel_key: string? }): Node
 	local data = tab.data or {}
 	local view = lanes.view(slot)
 	local focus = ui.use_state(0)
+	focusers[slot] = if tab.kind == "side_chat" then focus else nil
+	ui.on_cleanup(function()
+		if focusers[slot] == focus then
+			focusers[slot] = nil
+		end
+	end)
 	local zone, carrying, carrying_session = Shared.own_drop_zone(`lane.{slot}`, chat, function()
 		focus:add(1)
 	end)

@@ -4714,7 +4714,8 @@
         "shell_whats_new": "新功能…",
         "shell_toggle_tray": "需要你的和正在运行的",
         "chat_move_draft": "将草稿移到新对话",
-        "chat_send_new": "在新对话中发送"
+        "chat_send_new": "在新对话中发送",
+        "shell_focus_composer": "聚焦输入框"
       },
       "group": {
         "sessions": "会话",

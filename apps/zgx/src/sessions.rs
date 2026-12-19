@@ -197,6 +197,7 @@ struct RowWith {
     /// What its agent waits on, while that shows.
     waiting: Option<Vec<zeron_proto::WaitingOn>>,
     since: Option<i64>,
+    working_since: Option<i64>,
     sleep: Option<(bool, i64)>,
     running_subagents: u32,
     goal: Option<zeron_proto::SessionGoal>,
@@ -763,6 +764,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
             .filter(|_| matches!(status, Some("working" | "waiting" | "input")))
             .and_then(|s| s.started_at.or(s.waiting.as_ref().map(|w| w.since)))
             .map(|since| since.timestamp()),
+        working_since: None,
         sleep: None,
         running_subagents: 0,
         goal: session.and_then(|s| s.goal.clone()),
@@ -894,6 +896,10 @@ fn top_row(
             .then(|| session.and_then(|s| s.waiting.as_ref().map(|w| w.since).or(s.started_at)))
             .flatten()
             .map(|since| since.timestamp()),
+        working_since: session
+            .filter(|_| matches!(status, Some("working" | "input")))
+            .and_then(|s| s.started_at)
+            .map(|since| since.timestamp()),
         sleep: sleep_of(c, marks, at),
         running_subagents: zeron_proto::view::running_subagents(session, at),
         goal: session.and_then(|s| s.goal.clone()),
@@ -984,6 +990,7 @@ fn top_row(
         // chat's with `{ chat, device, harness_name, since }`; and since when.
         ("waiting", with.waiting.as_deref().map_or(Value::Nil, waiting_value)),
         ("waiting_since", with.since.map_or(Value::Nil, |at| Value::from(at as f64))),
+        ("working_since", with.working_since.map_or(Value::Nil, |at| Value::from(at as f64))),
         ("sleep_until", with.sleep.filter(|s| s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
         ("woke", with.sleep.filter(|s| !s.0).map_or(Value::Nil, |s| Value::from(s.1 as f64))),
         ("turn", with.turn.as_deref().map_or(Value::Nil, Value::from)),
@@ -3245,6 +3252,36 @@ mod tests {
         assert_eq!(status_of(unseen, live.get("m"), at), Some("working"));
         assert_eq!(status_of(seen, None, at), None);
         assert_eq!(status_of(unseen, None, at), Some("done"));
+    }
+
+    #[test]
+    fn a_working_chat_gives_its_turns_start() {
+        let now = 1_000_000;
+        let at = chrono::DateTime::from_timestamp(now, 0).unwrap();
+        let stamp = |secs: i64| chrono::DateTime::from_timestamp(secs, 0).unwrap().to_rfc3339();
+        let sessions = |turn: i64| {
+            live_sessions(
+                &json!([
+                    { "chatId": "w", "deviceId": "d", "status": "working", "startedAt": stamp(turn), "updatedAt": stamp(now - 1) },
+                    { "chatId": "q", "deviceId": "d", "status": "awaitingInput", "startedAt": stamp(now - 90), "updatedAt": stamp(now - 1) },
+                    { "chatId": "i", "deviceId": "d", "status": "idle", "startedAt": null, "updatedAt": stamp(now - 1) },
+                ]),
+                at,
+            )
+        };
+        let known = HashSet::new();
+        let mut rows = HashMap::new();
+        let mut working_since = |live: &HashMap<String, Session>, id: &str| {
+            let chat = json!({ "id": id, "deviceId": "d", "lastMessageAt": stamp(now - 43_200), "lastSeenAt": stamp(now - 43_200) });
+            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0).field("working_since").and_then(|v| v.as_f64())
+        };
+        let live = sessions(now - 42);
+        assert_eq!(working_since(&live, "w"), Some((now - 42) as f64));
+        assert_eq!(working_since(&live, "q"), Some((now - 90) as f64));
+        assert_eq!(working_since(&live, "i"), None);
+        assert_eq!(working_since(&HashMap::new(), "w"), None);
+        assert_eq!(working_since(&sessions(now - 42), "w"), Some((now - 42) as f64));
+        assert_eq!(working_since(&sessions(now - 7), "w"), Some((now - 7) as f64));
     }
 
     #[test]

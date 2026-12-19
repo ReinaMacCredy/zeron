@@ -358,3 +358,26 @@ test("on a host from before the theme library, Import theme still brings a theme
 		expect(app:has(`role:menuitem "{item}"`)).to_be(false)
 	end
 end)
+
+test("a template's values of its own are worn over every palette, and a bad one never costs the palette", function()
+	local app = open()
+	local function shape(which: string): string
+		app:command(`wear_shape_{which}`)
+		app:frames(10)
+		app:command("read_shape")
+		app:frames(5)
+		return tostring(app:state("shape"))
+	end
+	local plain = shape("none")
+	local blur, xl, window, inks = plain:match("^(%S+) (%S+) (%S+) (%S+)$")
+	expect(blur).to_be("16")
+	expect(xl).to_be("20")
+	expect(inks).to_be("truetruetrue")
+	expect(shape("good")).to_be(`7 51 {window} truetruetrue`)
+	expect(shape("bad")).to_be(plain)
+	app:command("choose_dracula")
+	app:frames(20)
+	local chosen = shape("good")
+	expect(chosen:match("^7 51 ") ~= nil).to_be(true)
+	expect(chosen).never.to_contain(window)
+end)

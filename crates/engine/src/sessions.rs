@@ -967,6 +967,14 @@ impl RunSetup {
         let events = engine_tx.clone();
         let interrupt_token = CancellationToken::new();
         let turn = TurnControl::default();
+        #[cfg(target_os = "macos")]
+        let turn = if harness_id == HarnessId::Codex {
+            // Local-only profiles don't start the sync path monitor at boot.
+            zeron_sync::net_path::spawn_path_monitor();
+            turn.with_resume_path(zeron_sync::wake::subscribe_resume_path())
+        } else {
+            turn
+        };
         let turn_state = Arc::new(Mutex::new(TurnState::new(idle)));
         let input_turn_state = turn_state.clone();
         let input_turn = turn.clone();

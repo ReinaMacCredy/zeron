@@ -120,6 +120,7 @@ pub struct TurnControl {
     prompt_suggestions: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The agent process's pid (0: none, or not known).
     agent_pid: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    resume_path: Option<tokio::sync::watch::Receiver<(Option<tokio::time::Instant>, bool)>>,
     recovery_prompt: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     goal: std::sync::Arc<GoalControl>,
     agent_ids: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
@@ -192,6 +193,22 @@ impl TurnControl {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(spawn)
             .cloned()
+    }
+
+    pub fn with_resume_path(
+        mut self,
+        path: tokio::sync::watch::Receiver<(Option<tokio::time::Instant>, bool)>,
+    ) -> Self {
+        self.resume_path = Some(path);
+        self
+    }
+
+    fn stop_pending(&self) -> bool {
+        self.stop_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending
+            .is_some()
     }
 
     pub fn enable_generation_scoped_stop(&self) {

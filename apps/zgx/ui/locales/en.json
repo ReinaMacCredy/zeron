@@ -4714,7 +4714,8 @@
         "shell_whats_new": "What's New…",
         "shell_toggle_tray": "Needs you and running",
         "chat_move_draft": "Move draft to new thread",
-        "chat_send_new": "Send in new thread"
+        "chat_send_new": "Send in new thread",
+        "shell_focus_composer": "Focus composer"
       },
       "group": {
         "sessions": "Sessions",

@@ -22,6 +22,7 @@ M.LIST = {
 	-- (⌘⇧N, the mockup's, is New project's.)
 	{ id = "chat.move_draft", title = "Move draft to new thread", key = "cmd+shift+m", group = "Sessions", menu = "File", elsewhere = true },
 	{ id = "chat.send_new", title = "Send in new thread", key = "cmd+shift+enter", group = "Sessions", menu = "File", elsewhere = true },
+	{ id = "shell.focus_composer", title = "Focus composer", key = "cmd+l", group = "Sessions", menu = "View" },
 	{ id = "shell.toggle_sidebar", title = "Toggle sidebar", key = "cmd+b", group = "Panels", menu = "View", reserved = true },
 	{ id = "shell.toggle_files", title = "Toggle panel", key = "cmd+r", group = "Panels", menu = "View", reserved = true },
 	{ id = "shell.toggle_files_tab", title = "Toggle files", key = "cmd+e", group = "Panels", menu = "View", reserved = true },
@@ -33,7 +34,7 @@ M.LIST = {
 	{ id = "shell.toggle_tray", title = "Needs you and running", key = "cmd+i", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.annotate", title = "Annotate Element", key = "cmd+shift+i", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.new_browser_tab", title = "New Browser Tab", key = "cmd+t", group = "Panels", menu = "File", elsewhere = true },
-	{ id = "panel.focus_address", title = "Open Location", key = "cmd+l", group = "Panels", menu = "View", elsewhere = true },
+	{ id = "panel.focus_address", title = "Open Location", key = "", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.reload_page", title = "Reload Page", key = "cmd+shift+r", group = "Panels", menu = "View", elsewhere = true },
 	{ id = "panel.copy_link", title = "Copy Link", key = "cmd+shift+c", group = "Panels", menu = "Edit", elsewhere = true },
 	{ id = "shell.next_session", title = "Next session", key = "ctrl+tab", group = "Go", menu = "Go", reserved = true },
