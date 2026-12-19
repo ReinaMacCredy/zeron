@@ -297,7 +297,8 @@ local function MessageRail(props: Props): Node
 		local ids, rows, at = {}, {}, {}
 		for i = 1, prompts:len() do
 			local m: any = prompts:at(i)
-			local row = messages:index_of("id", m.id)
+			-- (A row the chat sent itself on a divider, a compaction's or a hand-off's, is drawn as that divider: no prompt of its own.)
+			local row = if m.continued_on == nil then messages:index_of("id", m.id) else nil
 			if row then
 				table.insert(ids, m.id)
 				table.insert(rows, row)

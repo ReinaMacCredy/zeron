@@ -67,6 +67,9 @@ export type Session = {
 	plan: boolean?,
 	mission: any?,
 	mission_offered: boolean?,
+	-- Tandem's executor ({ model = "<harness>/<model>", effort, device }), nil off; offered on a top-level chat.
+	tandem: any?,
+	tandem_offered: boolean?,
 	planned: boolean?,
 	-- A turn is running.
 	running: boolean?,
@@ -98,6 +101,7 @@ export type Request = {
 	access: string?,
 	plan: boolean?,
 	mission: any?,
+	tandem: any?,
 	-- A new chat's agent profile (its id): its instructions and tools go
 	-- with the config.
 	profile: string?,
@@ -113,6 +117,8 @@ export type Request = {
 M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
 M.activity = ui.shared("chat.activity", {} :: { any })
+-- The side the chat's last Tandem hand-off went to ("planner", "executor"), as the host reads it off the transcript.
+M.tandem_leg = ui.shared("chat.tandem_leg", nil :: string?)
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.stats = ui.shared("chat.stats", nil :: any)
 M.token_rate = ui.shared("chat.token_rate", nil :: number?)

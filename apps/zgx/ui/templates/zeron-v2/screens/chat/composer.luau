@@ -119,11 +119,11 @@ local defaults = ui.persist("chat_new_defaults", {
 store.new_defaults = defaults
 -- A new chat's own value of each choice where its default is none: what
 -- the composer shows then.
-local NONE: { [string]: any } = { fast = false, options = {}, plan = false, mission = false }
+local NONE: { [string]: any } = { fast = false, options = {}, plan = false, mission = false, tandem = false }
 
 local plugin_default_seen = ui.persist("chat_new_defaults_plugin", 0)
 
-local FIELDS = { "model", "effort", "fast", "options", "access", "plan", "mission" }
+local FIELDS = { "model", "effort", "fast", "options", "access", "plan", "mission", "tandem" }
 -- Past ds/dialog's leaving and its modal's going (which gives the keys back
 -- to what had them), the draft takes them.
 local DIALOG_OUT = 350
@@ -218,6 +218,7 @@ local function Composer(): Node
 	local access = ui.state("chat_access", "full" :: string?)
 	local plan = ui.state("chat_plan", false)
 	local mission = ui.state("chat_mission", false :: any)
+	local tandem = ui.state("chat_tandem", false :: any)
 	local compare = ui.state("chat_compare", false)
 	local compare_agents = ui.state("chat_compare_agents", {} :: { any })
 	local device = ui.state("chat_device", nil :: string?)
@@ -237,7 +238,7 @@ local function Composer(): Node
 	-- default, Settings → Cloud). Each new chat starts from the default.
 	local reach = ui.state("chat_reach", nil :: string?)
 	local locals: { [string]: State<any> } =
-		{ model = model, effort = effort, fast = fast, options = options, access = access, plan = plan, mission = mission }
+		{ model = model, effort = effort, fast = fast, options = options, access = access, plan = plan, mission = mission, tandem = tandem }
 
 	-- The default plan size changed in Settings: a mission switched on here takes it.
 	local default_size = prefs.mission_defaults:peek().size
@@ -322,7 +323,7 @@ local function Composer(): Node
 				local resolved = shared.resolve_model(s, store.catalog:get())
 				for _, k in FIELDS do
 					local v = (s :: any)[k]
-					if k == "mission" and v == nil then
+					if (k == "mission" or k == "tandem") and v == nil then
 						v = false
 					end
 					-- (None found: none shown, never the chat before's.)
@@ -419,7 +420,7 @@ local function Composer(): Node
 			local changed = false
 			for _, k in FIELDS do
 				local v = picked[k]
-				if k ~= "mission" and not equal(d[k], v) then
+				if k ~= "mission" and k ~= "tandem" and not equal(d[k], v) then
 					d[k] = v
 					changed = true
 				end
@@ -873,6 +874,14 @@ local function Composer(): Node
 		end
 		local s = open()
 		return s ~= nil and (s :: any).mission_offered == true
+	end
+	-- Tandem is a top-level chat's (the host says which), and a new chat's.
+	local function tandem_offered(): boolean
+		if new_chat() then
+			return Bots.home:get() == nil
+		end
+		local s = open()
+		return s ~= nil and (s :: any).tandem_offered == true and Bots.of_chat(s.id) == nil
 	end
 	-- What each trigger lists, as the agent's settings have it: with
 	-- "Separate / commands" off, `/` lists the skills after the commands
@@ -1346,6 +1355,7 @@ local function Composer(): Node
 			access = access:peek(),
 			plan = plan:peek(),
 			mission = if mission_offered() then mission:peek() else nil,
+			tandem = if tandem_offered() and type(tandem:peek()) == "table" then tandem:peek() else nil,
 			profile = composer_profiles.find(draft_profile:peek()) and draft_profile:peek(),
 		}
 		local bot = Bots.home:peek()
@@ -1950,6 +1960,22 @@ local function Composer(): Node
 				planned = function(): boolean
 					local s = open()
 					return s ~= nil and (s :: any).planned == true
+				end,
+			},
+			tandem = {
+				value = tandem,
+				shown = tandem_offered,
+				-- (The side named by the run's last hand-off row, read back to the prompt that started it.)
+				working = function(): string?
+					return store.tandem_leg:get()
+				end,
+				device_look = sessions.device_look :: any,
+				home = function(): string?
+					local s = open()
+					if s then
+						return (s :: any).device
+					end
+					return if new_chat() then where.plan().device else nil
 				end,
 			},
 			compare = {

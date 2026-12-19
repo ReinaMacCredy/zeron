@@ -1157,6 +1157,7 @@ impl Agents {
                 access,
                 plan: false,
                 mission: None,
+                tandem: None,
             },
             cwd: text("cwd"),
         };

@@ -308,6 +308,14 @@ blurb = "Send one prompt to several agents, see their answers side by side, and 
 actions = ["docs/composer"]
 
 [[article]]
+id = "tandem"
+section = "work"
+title = "Tandem"
+icon = "lucide-arrow-left-right"
+blurb = "One model plans and a second runs each plan, handing the work back and forth in one chat."
+actions = ["docs/composer"]
+
+[[article]]
 id = "mission"
 section = "work"
 title = "Mission"
