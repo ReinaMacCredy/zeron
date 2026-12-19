@@ -54,6 +54,7 @@ local Activity = require("@self/activity")
 local Delegation = require("@self/delegation")
 local tree_line = require("@self/tree_line")
 local status = require("@self/status")
+local VisualBuilding = require("@self/visual_building")
 local Working = require("@self/working")
 local Mark = require("@self/mark")
 local Tooltip = require("@self/tooltip")
@@ -1171,22 +1172,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			}
 		end
 		if (b :: any).kind == "visual_pending" then
-			local title = b.title
-			return status.looping({
-				class = "visual-pending",
-				w_full = true,
-				ui.text {
-					if title and title ~= ""
-						then locale.s("ds.visual.building", { title = title })
-						else locale.s("ds.visual.building_untitled"),
-					literal = true,
-					text_size = "$zeron.visual.text.sm.size",
-					line_height = "$zeron.visual.text.sm.line",
-					color = "$text.tertiary",
-				},
-			}, function(el)
-				return anime.animate(el, { opacity = { 1, 0.45 }, duration = 600, ease = "inOutSine", loop = true, alternate = true })
-			end, 1200)
+			return VisualBuilding(b.title)
 		end
 		if b.kind == "images" and view and view.shown_pictures then
 			local shown = view.shown_pictures :: ReplyPicture.Pictures

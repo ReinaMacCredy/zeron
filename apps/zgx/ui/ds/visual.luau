@@ -48,6 +48,7 @@ local Chart = require("@self/chart")
 local ink = require("@self/visual_ink")
 local motion = require("@self/motion")
 local status = require("@self/status")
+local VisualBuilding = require("@self/visual_building")
 local locale = require("@self/locale")
 local Links = require("@ds/links")
 local ReplyPicture = require("@self/reply_picture")
@@ -1636,19 +1637,7 @@ return ui.component(function(props: Props): Node
 			elseif key == "visual" then
 				return frame()
 			end
-			return status.looping({
-				class = "visual-pending",
-				w_full = true,
-				ui.text {
-					locale.s("ds.visual.building_untitled"),
-					literal = true,
-					text_size = "$zeron.visual.text.sm.size",
-					line_height = "$zeron.visual.text.sm.line",
-					color = "$text.tertiary",
-				},
-			}, function(el)
-				return anime.animate(el, { opacity = { 1, 0.45 }, duration = 600, ease = "inOutSine", loop = true, alternate = true })
-			end, 1200)
+			return VisualBuilding()
 		end, { w_full = true, min_w = 0 })
 	end
 	return frame()
