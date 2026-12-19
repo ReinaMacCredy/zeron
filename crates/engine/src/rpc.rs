@@ -5996,7 +5996,8 @@ impl EngineRpc {
                 if plan.is_empty() {
                     return Err(RpcError::Failed("The plan is empty: say what the executor does, step by step.".into()));
                 }
-                let own_chat = pair.device.is_some()
+                let device = chat.as_ref().and_then(|chat| chat.tandem_device());
+                let own_chat = device.is_some()
                     || chat
                         .as_ref()
                         .and_then(|chat| chat.config.as_ref())
@@ -6015,7 +6016,7 @@ impl EngineRpc {
                         "harness": pair.harness,
                         "model": pair.model,
                         "reasoning": pair.reasoning,
-                        "device": pair.device,
+                        "device": device,
                         "child": self.doc_host.tandem_child(&p.chat_id, pair),
                     }));
                 }

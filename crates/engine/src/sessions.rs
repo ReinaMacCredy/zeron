@@ -3243,8 +3243,10 @@ impl SessionsEngine {
                     Err(EngineError::Other("incompatible live runtime".into()))
                 };
             }
-            // A Tandem executor's turn takes no message but its plan, even on the planner's own model.
-            let route = if (tandem_leg.is_some() && self.inner.tandem.executing(chat_id))
+            // A Tandem executor's turn takes no message as a plain steer, even when the pair shares one model.
+            let route = if (route == Some(false)
+                && tandem_leg.is_some()
+                && self.inner.tandem.executing(chat_id))
                 || self
                     .credential_changed(chat_id, harness_id, credential.as_deref())
                     .await
@@ -7019,7 +7021,7 @@ impl Inner {
         if tandem::leg_of(user_entry_id) == Some(tandem::TandemLeg::Executor) {
             return Some(tandem::executor_note());
         }
-        let own_chat = pair.device.is_some()
+        let own_chat = chat.tandem_device().is_some()
             || chat
                 .config
                 .as_ref()

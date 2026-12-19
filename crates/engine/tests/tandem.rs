@@ -27,6 +27,8 @@ struct Stage {
     gates: Mutex<HashMap<String, watch::Sender<bool>>>,
     /// Each prompt the agent read, with the model it read it on.
     read: Mutex<Vec<(String, String)>>,
+    /// The same prompts, with what Zeron added under them.
+    whole: Mutex<Vec<String>>,
     launches: Mutex<u32>,
 }
 
@@ -46,6 +48,7 @@ impl Stage {
     }
 
     fn note(&self, model: &Option<String>, prompt: &str) {
+        self.whole.lock().unwrap().push(prompt.to_owned());
         self.read.lock().unwrap().push((
             model.clone().unwrap_or_default(),
             prompt.lines().next().unwrap_or_default().to_owned(),
@@ -539,10 +542,48 @@ async fn a_message_while_the_executor_works_reaches_the_planner_sent(typed: bool
     let read = rig.stage.read();
     assert_eq!(models(&read), [PLANNER, EXECUTOR, PLANNER], "{read:#?}");
     assert_eq!(
+        *rig.stage.launches.lock().unwrap(),
+        1,
+        "the live run takes the planner's model in place"
+    );
+    assert_eq!(
         rig.dividers().len(),
         1,
         "the person's message took the turn back: no hand-back follows it"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_typed_after_a_plan_was_handed_off_cancels_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path(), true);
+    rig.send("hold plan");
+    rig.reading("hold plan").await;
+    rig.rpc(
+        methods::TANDEM_HANDOFF,
+        json!({ "chatId": "pair", "plan": "edit the parser" }),
+    )
+    .await
+    .unwrap();
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": "pair", "text": "wait, not the parser", "steerNow": true }),
+    )
+    .await
+    .unwrap();
+    rig.reading("wait, not the parser").await;
+    rig.stage.open("plan");
+    rig.settled().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let read = rig.stage.read();
+    assert_eq!(models(&read), [PLANNER, PLANNER], "{read:#?}");
+    let whole = rig.stage.whole.lock().unwrap().clone();
+    assert!(
+        whole[1].contains("did not run"),
+        "the planner is told with the message that overtook its plan: {whole:#?}"
+    );
+    assert!(rig.dividers().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

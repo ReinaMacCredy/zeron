@@ -919,6 +919,14 @@ impl Chat {
             .filter(|_| self.sidechat_source_chat_id.is_none() && self.delegation.is_none())
     }
 
+    /// The other device the Tandem executor runs on: a pair that names this chat's own names none.
+    pub fn tandem_device(&self) -> Option<&str> {
+        self.tandem()?
+            .device
+            .as_deref()
+            .filter(|device| *device != self.device_id)
+    }
+
     pub fn on_chat2(&self) -> bool {
         self.room_gen.unwrap_or(1) >= 2
     }

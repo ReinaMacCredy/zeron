@@ -6752,13 +6752,16 @@ impl DocHost {
         let pair = self
             .workspace()
             .and_then(|ws| ws.chat(chat_id).ok().flatten())
-            .and_then(|chat| Some((chat.config.clone()?, chat.tandem()?.clone(), chat.branch)));
-        let Some((config, pair, branch)) = pair else {
+            .and_then(|chat| {
+                let device = chat.tandem_device().map(str::to_owned);
+                Some((chat.config.clone()?, chat.tandem()?.clone(), device, chat.branch))
+            });
+        let Some((config, pair, device, branch)) = pair else {
             return Err(EngineError::Other("Tandem mode is off in this chat.".into()));
         };
         let revised = self.sessions().is_some_and(|sessions| sessions.tandem().revised(chat_id));
         // The folder goes to another device once, with the chat that will work in it.
-        let why = match branch.filter(|_| started && pair.device.is_some()) {
+        let why = match branch.filter(|_| started && device.is_some()) {
             Some(branch) => format!("plan and branch {branch} sent"),
             None if revised => tandem::PLAN_REVISED.to_owned(),
             None => tandem::PLAN_READY.to_owned(),
@@ -6777,7 +6780,7 @@ impl DocHost {
             text: Some(plan.trim().to_owned()),
             replan_if,
             chat: Some(child.to_owned()),
-            device: pair.device.clone(),
+            device,
             branch: None,
         };
         self.open(chat_id)?
