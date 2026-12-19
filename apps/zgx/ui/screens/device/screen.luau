@@ -153,8 +153,10 @@ function M.make(props: { key: string, host: string, id: string, visible: (() -> 
 		local d = device()
 		return if d then d.platform else nil
 	end)
+	-- (Asked again only as it shows or hides, whatever `visible` reads.)
+	local showing = ui.computed(visible)
 	ui.effect(function()
-		if visible() then
+		if showing:get() then
 			api.stream(key, host, id, platform:get(), rotation:peek())
 		else
 			api.unstream(key)

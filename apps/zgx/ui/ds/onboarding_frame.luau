@@ -268,7 +268,8 @@ local ScrollStep = ui.component(function(props: ScrollStepProps): Node
 				autoplay = over(out_el),
 			})
 			local small = anime.animate(small_el, {
-				opacity = { 0, 1 },
+				-- (Never quite 0: the scroll's first reading would hide it again for a few frames of a reload.)
+				opacity = { 0.001, 1 },
 				y = { 4, 0 },
 				duration = 1000,
 				ease = "inOutSine",

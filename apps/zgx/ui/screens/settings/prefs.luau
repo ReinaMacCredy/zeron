@@ -1,7 +1,6 @@
 -- This Mac's preferences, as Settings sets them, kept across launches: the shipping app's device-local ones (crates/ui settings.rs, ui-settings.json), read by wha
 
 local PrivateText = require("@ds/private_text")
-local host = require("@app/screens/settings/host")
 
 local M = {}
 
