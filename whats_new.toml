@@ -42,7 +42,7 @@ text = "Hover a sidebar group's header for Mark all read and Archive done. Archi
 text = "Close idle tabs, in a tab's right-click menu, is now Close idle and done: it also closes tabs of finished chats you have not looked at, and says how many."
 
 [[entry.improvements]]
-text = "Plugins and templates run with full trust once you turn them on, and a template also while you preview it. Zeron lists what a plugin says it uses, but no longer holds it to that list, so turn on only ones you trust."
+text = "Plugins and templates run with full trust once you turn them on. Zeron lists what a plugin says it uses, but no longer holds it to that list, and a template you only preview can now reach the web, though it still cannot send messages or change files through Zeron until you keep it. Turn on only ones you trust."
 
 [[entry.improvements]]
 text = "A Claude chat set to a 1M context window compacts when that window is nearly full again, not at about 367K tokens."
