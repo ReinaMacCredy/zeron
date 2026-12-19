@@ -1189,6 +1189,7 @@ struct Inner {
     chat_moves: Mutex<HashMap<String, ChatMoveNote>>,
     chat_moves_resumed: std::sync::atomic::AtomicBool,
     mission_turns: Mutex<HashMap<String, String>>,
+    tandem: crate::tandem::TandemRuns,
     /// Skips one reminder so a summary still over the floor cannot re-compact on its own continuation.
     agent_compacted: Mutex<std::collections::HashSet<String>>,
     compact_owed: Mutex<HashMap<String, String>>,
@@ -1419,10 +1420,14 @@ impl Inner {
             .is_some_and(|hub| hub.agent_access_enabled());
         let config = chat_id
             .and_then(|chat_id| self.workspace().and_then(|workspace| workspace.chat_config(chat_id)));
+        let tandem = chat_id
+            .and_then(|chat_id| self.workspace()?.chat(chat_id).ok().flatten())
+            .is_some_and(|chat| chat.tandem().is_some());
         self.registry.tool_settings_state(
             devices,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
             config.as_ref().map(|c| c.harness),
+            tandem,
         )
     }
 
@@ -1553,6 +1558,7 @@ impl Inner {
             false,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
             config.as_ref().map(|c| c.harness),
+            false,
         );
         let off = state.disabled.iter().map(String::as_str).collect();
         zeron_proto::tools::group_live(ToolGroup::Delegation, &off)
@@ -1771,6 +1777,7 @@ impl SessionsEngine {
                 chat_moves: Mutex::new(chat_moves),
                 chat_moves_resumed: std::sync::atomic::AtomicBool::new(false),
                 mission_turns: Mutex::new(mission_turns),
+                tandem: Default::default(),
                 agent_compacted: Mutex::new(std::collections::HashSet::new()),
                 compact_owed: Mutex::new(HashMap::new()),
                 compacted_owed: Mutex::new(HashMap::new()),
@@ -2389,6 +2396,10 @@ impl SessionsEngine {
         if changed {
             self.inner.journal.save_mission_turns(&turns);
         }
+    }
+
+    pub(crate) fn tandem(&self) -> &crate::tandem::TandemRuns {
+        &self.inner.tandem
     }
 
     pub(crate) fn mission_turn(&self, chat_id: &str) -> Option<String> {
@@ -3081,6 +3092,19 @@ impl SessionsEngine {
         if chat.as_ref().is_some_and(|chat| chat.mission().is_some()) {
             request.plan = false;
         }
+        // `Some` on a Tandem chat: the leg of the row this message is, if it is a hand-off's.
+        let tandem_leg = chat.as_ref().and_then(|chat| chat.tandem()).map(|pair| {
+            let leg = message_id
+                .as_deref()
+                .and_then(zeron_proto::tandem::leg_of);
+            request.plan = false;
+            if leg == Some(zeron_proto::tandem::TandemLeg::Executor) {
+                request.model = pair.model.clone();
+                request.reasoning = pair.reasoning;
+                request.model_options = Default::default();
+            }
+            leg
+        });
         // Native-only catalog entries have no portable file fallback. Reject
         // cross-harness delivery before recording or routing the user turn.
         zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
@@ -3281,6 +3305,9 @@ impl SessionsEngine {
                 false
             };
             if accepted {
+                if let Some(leg) = tandem_leg {
+                    self.inner.tandem.message(chat_id, leg);
+                }
                 if reconfigure {
                     if let Some(h) = lock(&self.inner.runs)
                         .get_mut(chat_id)
@@ -3341,6 +3368,10 @@ impl SessionsEngine {
         {
             tracing::info!(chat = %chat_id, "message cancelled by a later Stop: not dispatched");
             return Ok(String::new());
+        }
+        // After the old runtime is gone: its end is not this turn's.
+        if let Some(leg) = tandem_leg {
+            self.inner.tandem.message(chat_id, leg);
         }
         tracing::debug!(target: "first_word", chat = %chat_id, "dispatch: fresh run");
         let handle = self.doc_handle(chat_id)?;
@@ -6504,9 +6535,17 @@ impl Inner {
             agent_compacted: !command && lock(&self.agent_compacted).remove(chat_id),
         };
         let mission = self.mission_brief(chat_id, user_entry_id);
-        let Some(nudge) =
-            self.context_nudge(chat_id, harness_id, command, &owed, mission.as_deref())
-        else {
+        let tandem = (!command)
+            .then(|| self.tandem_note(chat_id, user_entry_id))
+            .flatten();
+        let Some(nudge) = self.context_nudge(
+            chat_id,
+            harness_id,
+            command,
+            &owed,
+            mission.as_deref(),
+            tandem.as_deref(),
+        ) else {
             return (wrapped, owed);
         };
         let mut wrapped = wrapped.unwrap_or_else(|| HarnessPrompt {
@@ -6857,6 +6896,7 @@ impl Inner {
         command: bool,
         owed: &Owed,
         mission: Option<&str>,
+        tandem: Option<&str>,
     ) -> Option<String> {
         if command {
             return None;
@@ -6896,6 +6936,7 @@ impl Inner {
             owed.work_tree.as_deref(),
             owed.restart.as_deref(),
             mission,
+            tandem,
             findings.as_deref(),
             reminder.as_deref(),
         ]
@@ -6908,6 +6949,29 @@ impl Inner {
                 lines.join("\n")
             )
         })
+    }
+
+    fn tandem_note(&self, chat_id: &str, user_entry_id: &str) -> Option<String> {
+        use zeron_proto::tandem;
+        let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
+        let pair = chat.tandem()?;
+        if tandem::leg_of(user_entry_id) == Some(tandem::TandemLeg::Executor) {
+            return Some(tandem::executor_note());
+        }
+        let own_chat = pair.device.is_some()
+            || chat
+                .config
+                .as_ref()
+                .is_some_and(|config| config.harness != pair.harness);
+        let executor = pair
+            .model
+            .clone()
+            .unwrap_or_else(|| pair.harness.display_name().to_owned());
+        let mut note = tandem::planner_note(&executor, own_chat);
+        if self.tandem.take_dropped(chat_id) {
+            note.push_str(" The plan you handed off before this message did not run: a newer message reached you first. Hand it off again if it still fits.");
+        }
+        Some(note)
     }
 
     fn drop_agent_compact(&self, chat_id: &str, request: &AgentCompact, why: &str) {
@@ -7721,7 +7785,8 @@ impl Inner {
             resuming.contains(chat_id)
         };
         let (mut completed_turn, mut outcome) = (completed_turn, outcome);
-        if status == SessionStatus::Idle && delegated.is_some() {
+        // A Tandem hand-off is the same work going on, so its turn's end is held like a parked parent's.
+        if status == SessionStatus::Idle && (delegated.is_some() || self.tandem.holds(chat_id)) {
             let mut held = lock(&self.held_ends);
             let end = held.entry(chat_id.to_owned()).or_insert_with(|| HeldEnd {
                 since: now,
@@ -13606,6 +13671,9 @@ async fn drive_run(
             }
             AgentEvent::Done { status, .. } => {
                 inner.goal_turn_ended(&chat_id, *status);
+                inner
+                    .tandem
+                    .turn_ended(&chat_id, *status == DoneStatus::Completed);
                 let missed = lock(&inner.relays).missed(&chat_id);
                 for relay in missed {
                     if let Some(sink) = subagents.get_mut(&relay.spawn) {

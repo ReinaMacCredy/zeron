@@ -193,6 +193,7 @@ pub type PeerAliveHook = Arc<dyn Fn(&str) + Send + Sync>;
 fn without_mission(config: Option<ChatConfig>) -> Option<ChatConfig> {
     config.map(|config| ChatConfig {
         mission: None,
+        tandem: None,
         ..config
     })
 }

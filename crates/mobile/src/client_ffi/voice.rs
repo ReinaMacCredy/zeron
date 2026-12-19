@@ -386,6 +386,7 @@ impl CoreClient {
                     access: Default::default(),
                     plan: false,
                     mission: None,
+                    tandem: None,
                 };
                 zeron_voice_session::run(
                     control,

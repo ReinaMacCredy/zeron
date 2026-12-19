@@ -258,6 +258,8 @@ pub fn tool_list() -> Value {
             (visual::TOOL, visual::image_tool()),
             ("context_settings", compact_tool()),
             ("compact", docs::tool()),
+            ("resume_task", tandem_handoff_tool()),
+            (zeron_proto::tandem::HANDOFF_TOOL, tandem_return_tool()),
             ("project_actions", ui_driver::tool(ui_driver::Tool::Observe)),
             (ui_driver::TOOL, ui_driver::tool(ui_driver::Tool::Drive)),
         ] {
@@ -335,6 +337,42 @@ fn compact_tool() -> Value {
             "additionalProperties": false
         },
         "annotations": { "title": "Compact context", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "_meta": { "anthropic/alwaysLoad": true }
+    })
+}
+
+fn tandem_handoff_tool() -> Value {
+    json!({
+        "name": zeron_proto::tandem::HANDOFF_TOOL,
+        "description": "Tandem mode: hand your plan to the executor, the model that carries plans out for this chat. Call it once the plan is complete, then end your turn: the executor starts when your turn ends, and the turn comes back to you when it finishes or stops. `plan`: everything the executor needs, in order: the steps, the files, how to check each step. `replanIf`: what should make it stop and hand back instead of pressing on. A message from the person arriving first cancels it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "plan": { "type": "string", "minLength": 1, "maxLength": 24000 },
+                "replanIf": { "type": "string", "maxLength": 2000 }
+            },
+            "required": ["plan"],
+            "additionalProperties": false
+        },
+        "annotations": { "title": "Hand off the plan", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
+        "_meta": { "anthropic/alwaysLoad": true }
+    })
+}
+
+fn tandem_return_tool() -> Value {
+    json!({
+        "name": zeron_proto::tandem::RETURN_TOOL,
+        "description": "Tandem mode: as the executor, hand the work back to the planner when the plan does not hold: it is wrong, a step fails in a way it did not foresee, or a decision is needed that it does not cover. Call it, then end your turn: the planner takes over when your turn ends. `why`: the reason in a few words. `report`: what you did, what you found and what is left. Not needed when the plan is done: ending your turn with a report hands back too.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "why": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "report": { "type": "string", "maxLength": 12000 }
+            },
+            "required": ["why"],
+            "additionalProperties": false
+        },
+        "annotations": { "title": "Hand back to the planner", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
         "_meta": { "anthropic/alwaysLoad": true }
     })
 }
@@ -1429,6 +1467,8 @@ impl ThreadTools {
             "agent_profiles" => self.manage_agent_profiles(args).await,
             "context_settings" => self.context_settings(args).await,
             "compact" => self.compact(args).await,
+            zeron_proto::tandem::HANDOFF_TOOL => self.tandem_handoff(args).await,
+            zeron_proto::tandem::RETURN_TOOL => self.tandem_return(args).await,
             "html_render" => self.html_render(args).await,
             visual::TOOL => self.show_visual(args).await,
             visual::IMAGE_TOOL => self.show_image(args).await,
@@ -4927,6 +4967,42 @@ impl ThreadTools {
         }
     }
 
+    pub async fn tandem_handoff(&self, args: &Value) -> Result<Value, String> {
+        let queued = self
+            .call_engine(
+                methods::TANDEM_HANDOFF,
+                json!({
+                    "chatId": self.chat_id,
+                    "plan": args["plan"].as_str().unwrap_or_default(),
+                    "replanIf": args["replanIf"].as_str(),
+                }),
+            )
+            .await?;
+        Ok(json!({
+            "queued": true,
+            "runs": "when this turn ends",
+            "replacedEarlierPlan": queued["replaced"].as_bool().unwrap_or(false),
+            "next": "End your turn now; do not carry out the plan yourself.",
+        }))
+    }
+
+    pub async fn tandem_return(&self, args: &Value) -> Result<Value, String> {
+        self.call_engine(
+            methods::TANDEM_RETURN,
+            json!({
+                "chatId": self.chat_id,
+                "why": args["why"].as_str(),
+                "report": args["report"].as_str(),
+            }),
+        )
+        .await?;
+        Ok(json!({
+            "queued": true,
+            "runs": "when this turn ends",
+            "next": "End your turn now; the planner takes over.",
+        }))
+    }
+
     pub async fn compact(&self, args: &Value) -> Result<Value, String> {
         let queued = self
             .call_engine(
@@ -6399,7 +6475,7 @@ mod tests {
 
     use super::*;
 
-    const THREAD_TOOLS: [&str; 65] = [
+    const THREAD_TOOLS: [&str; 67] = [
         "list_threads",
         "read_thread",
         "advisor",
@@ -6442,6 +6518,8 @@ mod tests {
         "task_status",
         "cancel_task",
         "resume_task",
+        "tandem_handoff",
+        "tandem_return",
         "report_progress",
         "create_plugin",
         "list_plugins",

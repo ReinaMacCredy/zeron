@@ -395,6 +395,11 @@ pub enum MessagePart {
         id: String,
         record: CompactionRecord,
     },
+    /// Rides a Tandem hand-off's system entry whose text part is the label older readers show.
+    Tandem {
+        id: String,
+        record: zeron_proto::tandem::TandemRecord,
+    },
     #[serde(rename_all = "camelCase")]
     Tool {
         id: String,
@@ -498,6 +503,7 @@ impl MessagePart {
             | MessagePart::Handoff { id, .. }
             | MessagePart::Classifier { id, .. }
             | MessagePart::Compaction { id, .. }
+            | MessagePart::Tandem { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
@@ -515,6 +521,9 @@ impl MessagePart {
                 serde_json::to_vec(record).map_or(0, |v| v.len())
             }
             MessagePart::Compaction { record, .. } => {
+                serde_json::to_vec(record).map_or(0, |v| v.len())
+            }
+            MessagePart::Tandem { record, .. } => {
                 serde_json::to_vec(record).map_or(0, |v| v.len())
             }
             MessagePart::Tool {

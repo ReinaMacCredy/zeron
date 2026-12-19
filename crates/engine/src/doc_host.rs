@@ -1780,6 +1780,37 @@ impl ChatDocHandle {
         })
     }
 
+    /// A Tandem hand-off's divider: its words for older readers, then the record.
+    pub fn write_tandem(
+        &self,
+        message_id: &str,
+        record: &zeron_proto::tandem::TandemRecord,
+        created_at: i64,
+    ) -> Result<(), DocError> {
+        self.doc.push_message(&SessionMessageEntry {
+            id: message_id.to_string(),
+            role: MessageRole::System,
+            parts: vec![
+                MessagePart::Text {
+                    id: "t0".into(),
+                    text: record.label(),
+                },
+                MessagePart::Tandem {
+                    id: format!("{message_id}-tandem"),
+                    record: record.clone(),
+                },
+            ],
+            created_at,
+            device_id: self.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            from_chat_id: None,
+            fork_import: false,
+            answers_request_id: None,
+            duration_ms: None,
+        })
+    }
+
     pub fn write_provider_switch(
         &self,
         from: (HarnessId, &str),
@@ -6269,6 +6300,7 @@ impl DocHost {
             return;
         }
         self.take_queued_goal_clears(&sessions, handle);
+        self.queue_tandem_hop(&sessions, handle);
         self.thaw_recovered_queue(handle, &sessions);
         if handle.queue_paused.load(Ordering::Acquire) {
             return;
@@ -6531,6 +6563,85 @@ impl DocHost {
                 handle.queue_paused.store(false, Ordering::Release);
                 Err(err)
             }
+        }
+    }
+
+    /// Call under the drain lock. The turn a Tandem chat owes next (the plan
+    /// to its executor, or the hand-back to its planner) becomes the queue's
+    /// next row, under the divider that says who took over.
+    fn queue_tandem_hop(&self, sessions: &SessionsEngine, handle: &Arc<ChatDocHandle>) {
+        use zeron_proto::tandem::{self, TandemAgent, TandemLeg, TandemRecord};
+        let chat_id = &handle.chat_id;
+        if !sessions.tandem().owes(chat_id) || sessions.turn_in_flight(chat_id) {
+            return;
+        }
+        let Some(hop) = sessions.tandem().take(chat_id) else {
+            return;
+        };
+        let pair = self
+            .workspace()
+            .and_then(|ws| ws.chat(chat_id).ok().flatten())
+            .and_then(|chat| Some((chat.config.clone()?, chat.tandem()?.clone())));
+        let Some((config, pair)) = pair else {
+            return;
+        };
+        // A message already waiting is the person's (or a wake): it goes first, to the planner.
+        if handle.doc.read_queue().map_or(true, |queue| !queue.is_empty()) {
+            sessions.tandem().gave_way(chat_id, &hop);
+            return;
+        }
+        let (leg, why, text, row_text) = match hop {
+            crate::tandem::Hop::Run(plan) => (
+                TandemLeg::Executor,
+                Some(tandem::PLAN_READY.to_owned()),
+                tandem::run_text(&plan.plan, plan.replan_if.as_deref()),
+                tandem::run_text(&plan.plan, plan.replan_if.as_deref()),
+            ),
+            crate::tandem::Hop::Back(back) => (
+                TandemLeg::Planner,
+                Some(back.why.clone().unwrap_or_else(|| tandem::PLAN_DONE.to_owned())),
+                back.report.clone().unwrap_or_default(),
+                tandem::back_text(back.why.as_deref(), back.report.as_deref()),
+            ),
+        };
+        let record = TandemRecord {
+            leg,
+            planner: TandemAgent {
+                harness: config.harness.as_str().to_owned(),
+                model: config.model.clone(),
+            },
+            executor: TandemAgent {
+                harness: pair.harness.as_str().to_owned(),
+                model: pair.model.clone(),
+            },
+            why,
+            text: Some(text).filter(|text| !text.is_empty()),
+            ..Default::default()
+        };
+        let now = now_ms();
+        if let Err(err) = handle.write_tandem(&new_id(), &record, now) {
+            tracing::warn!(chat = %chat_id, error = %err, "tandem divider write failed");
+        }
+        let row = QueuedMessage {
+            config: None,
+            id: tandem::row_id(leg, &new_id()),
+            text: row_text,
+            attachments: Vec::new(),
+            hold_for_turn_end: false,
+            issued_by: self.inner.config.device_id.clone(),
+            issued_at: now,
+            edited_at: None,
+            delivery_gate: None,
+            from_chat_id: Some(chat_id.to_string()),
+            computer_generation: Some(handle.doc.computer_generation()),
+            delegated_tasks: Vec::new(),
+            task_steps: Vec::new(),
+            input_request: None,
+            engine_sent: false,
+        };
+        match handle.doc.push_queued(&row) {
+            Ok(_) => handle.publish_queue(),
+            Err(err) => tracing::warn!(chat = %chat_id, error = %err, "tandem hand-off not queued"),
         }
     }
 
@@ -8260,6 +8371,7 @@ impl DocHost {
                         access: request.access,
                         plan: request.plan,
                         mission: None,
+                        tandem: None,
                     };
                     if let Err(err) = ws.set_chat_config(chat_id, &config) {
                         tracing::warn!(chat = %chat_id, error = %err, "run-config backfill failed");
@@ -8739,17 +8851,24 @@ impl DocHost {
         // A steer is read at once: while a command runs, its turn stops in
         // place first (the runtime and its background work stay).
         let stopped_before = lock(&handle.stopped_by).clone();
-        match sessions
-            .steer_now(
-                chat_id,
-                &prompt,
-                Vec::new(),
-                message_id.clone(),
-                Some(computer_control),
-                issued_at,
-            )
-            .await?
-        {
+        // A message while a Tandem chat's executor works is the planner's:
+        // the dispatch below carries the chat's own model to the live run.
+        let to_planner = sessions.tandem().executing(chat_id);
+        let outcome = if to_planner {
+            SteerOutcome::NotSteerable
+        } else {
+            sessions
+                .steer_now(
+                    chat_id,
+                    &prompt,
+                    Vec::new(),
+                    message_id.clone(),
+                    Some(computer_control),
+                    issued_at,
+                )
+                .await?
+        };
+        match outcome {
             SteerOutcome::Accepted => {
                 handle.queue_paused.store(false, Ordering::Release);
                 self.offer_person_message_wake(chat_id, message_id.as_deref(), &prompt);
@@ -8769,6 +8888,17 @@ impl DocHost {
                         Some("no live run and no prior run config".into()),
                     ));
                 };
+                // The last run of a Tandem chat may have been its executor's.
+                if let Some(config) = self
+                    .workspace()
+                    .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                    .filter(|chat| chat.tandem().is_some())
+                    .and_then(|chat| chat.config)
+                {
+                    request.model = config.model;
+                    request.reasoning = config.reasoning;
+                    request.model_options = config.model_options;
+                }
                 request.prompt = prompt.clone();
                 request.resume = None; // dispatch re-derives the harness session
                 // A reused config must not re-inline the PREVIOUS turn's

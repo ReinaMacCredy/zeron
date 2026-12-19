@@ -230,6 +230,7 @@ fn config(harness: HarnessId) -> ChatConfig {
         access: AccessMode::FullAccess,
         plan: false,
         mission: None,
+        tandem: None,
     }
 }
 

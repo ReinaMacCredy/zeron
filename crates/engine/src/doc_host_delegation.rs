@@ -1001,6 +1001,7 @@ impl DocHost {
             access: AccessMode::Supervised,
             plan: false,
             mission: None,
+            tandem: None,
         }
     }
 

@@ -422,6 +422,7 @@ async fn create_thread_picks_the_peers_run_settings_and_copies_the_creators_othe
         instance_id: None,
         disabled_tools: Vec::new(),
         mission: None,
+        tandem: None,
     };
     rig.core
         .workspace
@@ -580,6 +581,7 @@ async fn create_thread_never_copies_the_creators_profile_and_applies_the_one_ask
         instance_id: None,
         disabled_tools: vec!["mcp__xcode".into()],
         mission: None,
+        tandem: None,
     };
     rig.core
         .workspace
@@ -1644,6 +1646,7 @@ async fn an_exhausted_route_follows_the_out_of_quota_policy() {
         instance_id: None,
         disabled_tools: Vec::new(),
         mission: None,
+        tandem: None,
     };
     rig.core.workspace.set_chat_config("lead", &config).unwrap();
     let set = |policy| {
@@ -1768,6 +1771,7 @@ fn codex_rig_that_limits() -> Rig {
                 instance_id: None,
                 disabled_tools: Vec::new(),
                 mission: None,
+                tandem: None,
             },
         )
         .unwrap();
@@ -2335,6 +2339,7 @@ async fn a_delegated_child_names_its_own_profile_never_the_owners() {
                 instance_id: None,
                 disabled_tools: Vec::new(),
                 mission: None,
+                tandem: None,
             },
         )
         .unwrap();
@@ -4586,6 +4591,7 @@ async fn a_run_carries_the_host_prompt_then_the_chat_instructions() {
                 instance_id: None,
                 disabled_tools: Vec::new(),
                 mission: None,
+                tandem: None,
             },
         )
         .unwrap();
@@ -6539,6 +6545,7 @@ async fn a_mission_chat_waits_for_approval_only_on_a_plan_from_the_persons_messa
     let chat_mode = zeron_proto::ChatConfig {
         plan: false,
         mission: None,
+        tandem: None,
         ..mission(true)
     };
     queue_run(&rig.core, "lead", "c5", "m5", "and returns");

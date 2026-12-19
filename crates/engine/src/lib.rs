@@ -33,6 +33,7 @@ pub fn builtin_plugins_digest() -> &'static str {
 }
 pub mod auth;
 mod auto_compact;
+mod tandem;
 mod auto_review;
 mod background_output;
 mod change_request_store;

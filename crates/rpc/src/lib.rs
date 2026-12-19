@@ -105,6 +105,9 @@ pub mod methods {
     /// there is no live transcript to watch it through.
     pub const COMPACT_CHAT: &str = "CompactChat";
     pub const REQUEST_COMPACT: &str = "RequestCompact";
+    /// Tandem mode: the planner's plan for its executor, and the executor's hand-back.
+    pub const TANDEM_HANDOFF: &str = "TandemHandoff";
+    pub const TANDEM_RETURN: &str = "TandemReturn";
     /// `{chatId}` -> `{text}`: the compaction reminder for a turn still
     /// running, asked by `zeron hook` after each Claude Code tool call.
     pub const MID_TURN_NUDGE: &str = "MidTurnNudge";
@@ -866,6 +869,8 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::SET_THREAD_WATCHES
             | methods::START_REVIEW
             | methods::TAKE_THREAD_MESSAGES
+            | methods::TANDEM_HANDOFF
+            | methods::TANDEM_RETURN
             | methods::TASK_CANCEL
             | methods::TASK_STATUS
             | methods::TASK_WAKE_ALWAYS

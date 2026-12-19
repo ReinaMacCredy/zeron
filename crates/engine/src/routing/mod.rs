@@ -270,6 +270,7 @@ pub(crate) mod tests {
             access: zeron_proto::AccessMode::Supervised,
             plan: false,
             mission: None,
+            tandem: None,
         }
     }
 

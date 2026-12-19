@@ -955,6 +955,7 @@ mod tests {
                 access: zeron_proto::AccessMode::FullAccess,
                 plan: false,
                 mission: None,
+                tandem: None,
             }),
             last_message_preview: None,
             last_reply_preview: None,
@@ -1113,6 +1114,7 @@ mod tests {
             access: zeron_proto::AccessMode::FullAccess,
             plan: false,
             mission: None,
+            tandem: None,
         };
         assert!(ws.set_chat_config("chat-1", &config).unwrap());
         let row = ws.chat("chat-1").unwrap().expect("row exists");
