@@ -150,6 +150,7 @@ export type Props = {
 		shown: () -> boolean,
 		working: () -> string?,
 		device_look: ((id: string) -> DeviceMark.Look?)?,
+		home: (() -> string?)?,
 	}?,
 	-- The model (a ModelPicker: its agents' tabs, its models, its reasoning,
 	-- Fast mode and its other options' picks).
@@ -1604,6 +1605,7 @@ return ui.component(function(props: Props): Node
 			model = props.model,
 			devices = props.devices,
 			device_look = props.tandem.device_look,
+			home = props.tandem.home,
 			working = function(): string?
 				if not (running and running:get()) then
 					return nil

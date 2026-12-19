@@ -23,6 +23,8 @@ export type Props = {
 	model: State<string?>,
 	devices: any,
 	device_look: ((id: string) -> DeviceMark.Look?)?,
+	-- The device the chat runs on, where a pair with no device runs its plans (nil: this one).
+	home: (() -> string?)?,
 	-- While a run is live, which of the two works now: "planner" or "executor".
 	working: () -> string?,
 	menus_below: (boolean | () -> boolean)?,
@@ -80,7 +82,35 @@ function M.parts(props: Props): Parts
 		if m then
 			return m.label
 		end
-		return if value then string.match(value, "^[^/]+/(.+)$") or value else ""
+		if value == nil then
+			return ""
+		end
+		-- (A model the catalog doesn't list reads as its id; an agent's default, as the agent.)
+		local harness, id = string.match(value, "^([^/]+)/(.*)$")
+		if id and id ~= "" then
+			return id
+		end
+		local h = harness_named(harness or value)
+		return if h then h.label else harness or value
+	end
+	local function harness_of(value: string?): string?
+		local m = model_row(value)
+		if m then
+			return m.harness
+		end
+		return if value then string.match(value, "^([^/]+)/") else nil
+	end
+	local function here(): string?
+		for _, d in listed(props.devices) do
+			if d.you then
+				return d.value
+			end
+		end
+		return nil
+	end
+	-- (The engine reads a pair with no device as the chat's own, which need not be this one.)
+	local function home(): string?
+		return (if props.home then props.home() else nil) or here()
 	end
 	-- Somewhere to send the plan: this device, or one that takes work and has the project or clones it.
 	local function takes(d: any): boolean
@@ -99,7 +129,7 @@ function M.parts(props: Props): Parts
 			-- (Its device, while still somewhere to send the plan.)
 			local fits = false
 			for _, d in listed(props.devices) do
-				fits = fits or (d.value == p.device and takes(d))
+				fits = fits or (d.value == p.device and d.value ~= home() and takes(d))
 			end
 			if not fits then
 				p.device = nil
@@ -143,19 +173,19 @@ function M.parts(props: Props): Parts
 		return now() or first()
 	end
 	local function cross(): boolean
-		local p, e = model_row(props.model:get()), model_row((shown() or {} :: any).model)
-		return p ~= nil and e ~= nil and p.harness ~= e.harness
+		local p, e = harness_of(props.model:get()), harness_of((shown() or {} :: any).model)
+		return p ~= nil and e ~= nil and p ~= e
 	end
 	local function look(): DeviceMark.Look?
 		local d = (now() or {} :: any).device
 		return if d and props.device_look then props.device_look(d) else nil
 	end
 	local function device_name(): string
-		local d = (now() or {} :: any).device
-		if d == nil then
+		local d = (now() or {} :: any).device or home()
+		if d == nil or d == here() then
 			return locale.s("ds.composer.tandem.this_mac")
 		end
-		local l = look()
+		local l = if props.device_look then props.device_look(d) else look()
 		if l then
 			return l.name
 		end
@@ -184,9 +214,9 @@ function M.parts(props: Props): Parts
 			return locale.s("ds.composer.tandem.note_device", { executor = ex, device = device_name() })
 		end
 		if cross() then
-			local m = model_row((shown() or {} :: any).model)
-			local h = if m then harness_named(m.harness) else nil
-			return locale.s("ds.composer.tandem.note_agent", { executor = ex, agent = if h then h.label else "" })
+			local id = harness_of((shown() or {} :: any).model)
+			local h = harness_named(id)
+			return locale.s("ds.composer.tandem.note_agent", { executor = ex, agent = if h then h.label else id or "" })
 		end
 		return locale.s("ds.composer.tandem.note", { planner = name_of(props.model:get()), executor = ex })
 	end
@@ -275,17 +305,18 @@ function M.parts(props: Props): Parts
 		}
 	end
 
-	local device_pick = ui.use_state(nil :: string?)
-	local function here(): string?
-		for _, d in listed(props.devices) do
-			if d.you then
-				return d.value
-			end
-		end
-		return nil
-	end
+	-- The chat's own model plans: made the executor's too, the executor moves to the one Tandem would start on.
 	ui.effect(function()
-		local d = (now() or {} :: any).device or here()
+		local planner, p = model_row(props.model:get()), now()
+		if planner and p and pair_model(planner) == p.model then
+			local other = first()
+			props.value:set(if other then { model = other.model, effort = other.effort, device = p.device } else false)
+		end
+	end)
+
+	local device_pick = ui.use_state(nil :: string?)
+	ui.effect(function()
+		local d = (now() or {} :: any).device or home()
 		if device_pick:peek() ~= d then
 			device_pick:set(d)
 		end
@@ -300,8 +331,8 @@ function M.parts(props: Props): Parts
 					value = d.value,
 					label = if d.you then locale.s("ds.composer.tandem.this_mac") else d.label,
 					icon = (if d.you then "laptop" elseif l then l.icon else "monitor") :: any,
-					description = if d.you then locale.s("ds.composer.tandem.this_device") else d.description or d.note,
-					disabled = not takes(d) or nil,
+					description = if d.value ~= home() then d.description or d.note elseif d.you then locale.s("ds.composer.tandem.this_device") else locale.s("ds.composer.tandem.chat_device"),
+					disabled = (d.value ~= home() and not takes(d)) or nil,
 				})
 			end
 		end
@@ -317,7 +348,7 @@ function M.parts(props: Props): Parts
 			on_choose = function(v: string)
 				local p = now()
 				if p then
-					local dev = if v == here() then nil else v
+					local dev = if v == home() then nil else v
 					if p.device ~= dev then
 						pick({ model = p.model, effort = p.effort, device = dev })
 					end

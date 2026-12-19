@@ -1979,6 +1979,13 @@ local function Composer(): Node
 					return nil
 				end,
 				device_look = sessions.device_look :: any,
+				home = function(): string?
+					local s = open()
+					if s then
+						return (s :: any).device
+					end
+					return if new_chat() then where.plan().device else nil
+				end,
 			},
 			compare = {
 				value = compare,
