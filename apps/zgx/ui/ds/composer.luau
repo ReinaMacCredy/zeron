@@ -2611,7 +2611,6 @@ return ui.component(function(props: Props): Node
 			ui.show(function()
 				return approval() ~= nil
 			end, ui.row {
-				hook = false,
 				gap = "$space.2",
 				items = "center",
 				Button {
@@ -3763,7 +3762,7 @@ return ui.component(function(props: Props): Node
 		end
 		footer_on_tray = on_tray
 		if access then
-			table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, hook = false, access })
+			table.insert(left, ui.div { on_resize = measure(access_w, "w"), shrink = 0, access })
 		end
 		if props.branch then
 			local checkout = props.checkout

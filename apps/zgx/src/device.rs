@@ -761,14 +761,14 @@ fn install_three_d(host: &ScriptHost, window: &Rc<Window>) {
     });
     let w = window.clone();
     host.function("device.screen3d", move |args| {
-        let Some(shown) = w.shown_3d(&key_of(&args)) else { return Value::List(Rc::from([])) };
+        let Some(shown) = w.shown_3d(&key_of(&args)) else { return Value::List(zgx_script::List::from([])) };
         let screen = args.field("screen").map(value_json).and_then(|j| serde_json::from_value::<DeviceScreenConfig>(j).ok());
         touches_value(shown.set_screen(screen))
     });
     let w = window.clone();
     host.function("device.pointer3d", move |args| {
         let (Some(shown), Some(phase)) = (w.shown_3d(&key_of(&args)), device3d::touch_phase(&args.field("phase").map(text).unwrap_or_default())) else {
-            return Value::List(Rc::from([]));
+            return Value::List(zgx_script::List::from([]));
         };
         touches_value(shown.pointer(phase, num(&args, "x"), num(&args, "y"), args.field("orbit").is_some_and(Value::truthy)))
     });

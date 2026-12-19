@@ -48,7 +48,6 @@ export type Page = {
 	module: string?,
 	-- Put ahead of this page (an id), else after the rest.
 	before: string?,
-	private: boolean?,
 	group: string?,
 	tile: { label: string, hue: string? }?,
 	-- Listed, found and opened only while this says so (a built-in's page, while it's on).
@@ -496,7 +495,6 @@ function M.View(props: { panel: boolean? }?): Node
 						end
 						local page = M.page(id) :: Page
 						return ui.column {
-							hook = if page.private then false else nil,
 							w_full = true,
 							max_w = if panel then ui.raw(PANEL_MEASURE, "the panel's page measure, Claude's") else nil,
 							items = "center",
@@ -675,7 +673,6 @@ M.Panel = ui.component(function(): Node
 						-- Zeron's Settings are no plugin's to change or add to: what you
 						-- allow plugins and templates is decided here (Settings →
 						-- Plugins and Templates). Sealed, with all it holds.
-						hook = false,
 						focusable = true,
 						focus = { outline = 0 },
 						on_mount = function(el)

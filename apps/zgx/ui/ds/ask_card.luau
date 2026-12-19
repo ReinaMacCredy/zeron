@@ -143,7 +143,6 @@ local function Card(props: Props, ref: any): Node
 	return ui.column {
 		class = "ask-card",
 		ref = ref,
-		hook = false,
 		role = "group",
 		label = q.text,
 		w_full = true,
@@ -325,7 +324,6 @@ local function Chips(props: Props, ref: any): Node
 	return ui.column {
 		class = "ask-quick",
 		ref = ref,
-		hook = false,
 		role = "group",
 		label = q.text,
 		w_full = true,

@@ -1994,7 +1994,7 @@ impl Sessions {
             let created_by = c["createdByChatId"].as_str().map(|opener| opener_title(entry(opener, &mut index)));
             let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working, created_by, layout.fan(id), in_top && layout.left.contains(id));
             let (list, changed) = if in_top { (&mut layout.top, &mut top) } else { (&mut layout.gone, &mut gone) };
-            if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
+            if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if zgx_script::Map::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
             }
@@ -3437,7 +3437,7 @@ mod tests {
     fn a_chat_s_row_is_built_again_only_as_it_changes() {
         let s = with_children("2099-01-01T00:00:00Z");
         let same = |a: &zgx_script::Value, b: &zgx_script::Value| match (a, b) {
-            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => std::rc::Rc::ptr_eq(a, b),
+            (zgx_script::Value::Map(a), zgx_script::Value::Map(b)) => zgx_script::Map::ptr_eq(a, b),
             _ => false,
         };
         let first = s.value();

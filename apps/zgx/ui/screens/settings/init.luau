@@ -25,7 +25,7 @@ local function ahead(): string
 end
 
 -- (Each page by its module's `ID` and `TITLE`: the module loads as it's first shown or searched.)
-local function add(id: string, title: string, module: string, icon: string, group: string, private: boolean?)
+local function add(id: string, title: string, module: string, icon: string, group: string)
 	settings.add {
 		id = id,
 		title = title,
@@ -34,7 +34,6 @@ local function add(id: string, title: string, module: string, icon: string, grou
 		-- (The shell centres each page in the room beside the list.)
 		module = `@app/screens/settings/{module}`,
 		before = ahead(),
-		private = private,
 	}
 end
 
@@ -54,7 +53,7 @@ add("usage", "Usage", "usage", "wallet", "Personal")
 -- site data, permissions, downloads).
 add("browser", "Browser", "browser", "global", "Browser")
 add("providers", "Providers", "providers", "widget", "Devices")
-add("mcp", "MCP", "mcp", "remote-server", "Devices", true)
+add("mcp", "MCP", "mcp", "remote-server", "Devices")
 -- (Zeron's Agents heading has its Profiles beside Providers; zgx keeps the
 -- agents under Devices.)
 add("agent-profiles", "Agent profiles", "agent_profiles", "bot", "Devices")
@@ -89,8 +88,8 @@ settings.extra("cloud", function(): { any }
 		return {}
 	end
 	return {
-		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view, private = true },
-		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Cloud", view = billing_page.view, private = true },
+		{ id = cloud_page.ID, title = cloud_page.TITLE, icon = "cloud", group = "Cloud", view = cloud_page.view },
+		{ id = billing_page.ID, title = billing_page.TITLE, icon = "wallet", group = "Cloud", view = billing_page.view },
 	}
 end)
 ui.effect(function()

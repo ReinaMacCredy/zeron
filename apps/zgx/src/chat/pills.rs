@@ -488,7 +488,7 @@ impl Chats {
         let answer = match decision.as_str() {
             "once" | "deny" if is_approval(&questions) => Value::record([("decision", Value::from(decision.as_str()))]),
             "option" if pickable(&questions).contains(&option.as_str()) => {
-                Value::record([("decision", Value::from("option")), ("values", Value::List(Rc::from([Value::from(option.as_str())])))])
+                Value::record([("decision", Value::from("option")), ("values", Value::List(zgx_script::List::from([Value::from(option.as_str())])))])
             }
             _ => return Err("missing"),
         };

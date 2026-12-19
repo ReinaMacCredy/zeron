@@ -41,8 +41,8 @@ zgx-desktop = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec9813
 # own rules (ICU4X's data, about 90 KB), for ui/locales' translations.
 # `scene3d`: `ui.scene3d`, `ui.mesh`, `ui.light`, `ui.group` (zgx-3d on the
 # wgpu this app already links), for plugins that show 3D: the CAD plugin
-# hands it its own triangles (`geometry = { positions, indices, … }`). It
-# asks no grant; a scene draws a frame only when something in it changes.
+# hands it its own triangles (`geometry = { positions, indices, … }`).
+# A scene draws a frame only when something in it changes.
 zgx-script = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf", features = ["inspect", "i18n", "scene3d"] }
 # A picture's pixels for the clipboard (src/images.rs): zgx's own decoder,
 # the formats `ui.image` shows (no features of its own: the ones zgx-desktop
@@ -53,7 +53,7 @@ zgx-gpu = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350ef
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
 # `fetch`: zgx's own transport for `ui.fetch` and remote images (HTTP and
 # HTTPS, rustls), given to every window (src/main.rs): the app's scripts,
-# and plugins granted "network". Nothing else of the runner.
+# and plugins. Nothing else of the runner.
 zgx-run = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf", default-features = false, features = ["fetch"] }
 # `webp`: `ui.image` decodes through this crate, by what its features
 # allow, so turning WebP on here is all it takes (the member cards' art).
@@ -144,6 +144,8 @@ accesskit_consumer = { git = "https://github.com/ReinaMacCredy/zgx", rev = "1972
 accesskit_atspi_common = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf" }
 accesskit_unix = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf" }
 accesskit_windows = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf" }
+zgx-mlua = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf" }
+zgx-mlua-sys = { git = "https://github.com/ReinaMacCredy/zgx", rev = "19721ec981350efa89a789715a713fec80c7eaaf" }
 
 [profile.dev.package."*"]
 opt-level = 3

@@ -300,7 +300,7 @@ function M.bind(session: () -> string?, open_action: (title: string, run: { [str
 				load(c)
 			end
 		end,
-		dialogs = ui.div { hook = false, editor, confirm_delete },
+		dialogs = ui.div { editor, confirm_delete },
 	}
 end
 
