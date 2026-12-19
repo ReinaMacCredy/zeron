@@ -748,6 +748,7 @@
         "plan_asks": "Describe the goal. The agent writes a plan and waits for your OK.",
         "mission": "Describe the goal. The agent writes a plan and waits for your OK.",
         "mission_runs": "Describe the goal. The agent plans it and runs the steps on threads.",
+        "tandem": "Steer: your message goes to {planner}, which plans again",
         "inline_answer": "Or type an answer"
       },
       "message": "Message",
@@ -835,6 +836,8 @@
         "one_hint": "One agent, as now",
         "plan": "Plan",
         "plan_hint": "Plans first, changes nothing until you OK it",
+        "tandem": "Tandem",
+        "tandem_hint": "{planner} plans, {executor} runs",
         "compare": "Compare",
         "compare_hint": "Several agents answer; you keep one",
         "mission": "Mission",
@@ -850,6 +853,18 @@
         "worktrees": "Each in its own worktree",
         "folder": "Same folder, no git",
         "count": "{n, plural, one {# agent} other {# agents}}"
+      },
+      "tandem": {
+        "runs_on": "Runs on",
+        "runs_on_label": "Model that runs the plan",
+        "on": "on",
+        "this_mac": "This Mac",
+        "this_device": "this device · same folder",
+        "device_label": "Device that runs the plan",
+        "device_foot": "On another device your branch and unsaved changes go with the plan, and the work comes back as a branch.",
+        "note": "{planner} plans and starts by itself. {executor} hands back when stuck.",
+        "note_agent": "{executor} runs in {agent}: it gets the plan, not this chat.",
+        "note_device": "{executor} runs on {device}: your branch goes with the plan, the work comes back as a branch."
       }
     },
     "markdown": {
@@ -990,6 +1005,18 @@
         "view_diff": "View diff",
         "not_back": "Its work didn't come back: {why}",
         "untitled": "Subagent"
+      },
+      "tandem": {
+        "plan": "Plan",
+        "started": "Started automatically",
+        "revised": "Revised",
+        "replaced": "Replaced",
+        "plans_again_if": "Plans again if",
+        "report": "Report",
+        "report_from": "from {name}",
+        "not_merged": "Not merged",
+        "open": "Open",
+        "on": "on"
       },
       "forked_from": "Forked from {title}",
       "continued_from": "Continued from {title}",
