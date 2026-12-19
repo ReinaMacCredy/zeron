@@ -865,7 +865,6 @@ impl HarnessRegistry {
         devices_on: bool,
         chat_disabled: &[String],
         chat_harness: Option<HarnessId>,
-        tandem: bool,
     ) -> zeron_proto::tools::ToolSettingsState {
         let also_off: &[zeron_proto::tools::ToolGroup] = if devices_on {
             &[]
@@ -876,13 +875,6 @@ impl HarnessRegistry {
         state.settings = self.tool_settings();
         if !self.advisor_on_for(chat_harness) {
             state.disabled.push(zeron_proto::ADVISOR_TOOL.to_owned());
-        }
-        if !tandem {
-            for tool in [zeron_proto::tandem::HANDOFF_TOOL, zeron_proto::tandem::RETURN_TOOL] {
-                if !state.disabled.iter().any(|name| name == tool) {
-                    state.disabled.push(tool.to_owned());
-                }
-            }
         }
         state
     }
@@ -1915,7 +1907,7 @@ mod tests {
         global.set_tool("html_render", false);
         registry.set_tool_settings(global.clone());
         let chat = vec!["mcp__zeron__ask_user".to_owned(), "WebFetch".to_owned()];
-        let state = registry.tool_settings_state(false, &chat, None, false);
+        let state = registry.tool_settings_state(false, &chat, None);
         assert_eq!(
             state.settings, global,
             "Settings > Tools shows the global switches"
@@ -1929,7 +1921,7 @@ mod tests {
         assert!(!state.disabled.iter().any(|t| t == "WebFetch"));
         assert!(
             !registry
-                .tool_settings_state(true, &[], None, false)
+                .tool_settings_state(true, &[], None)
                 .disabled
                 .iter()
                 .any(|t| t == "device_list")

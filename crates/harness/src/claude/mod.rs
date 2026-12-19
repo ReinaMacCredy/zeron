@@ -613,11 +613,6 @@ impl ClaudeHarness {
             settings.insert(
                 "hooks".into(),
                 serde_json::json!({
-                    // Zeron answers whether the chat may change files now: a Tandem planner may not.
-                    "PreToolUse": [{
-                        "matcher": "Edit|Write|NotebookEdit",
-                        "hooks": [{ "type": "command", "command": command }],
-                    }],
                     "PostToolUse": [{
                         "matcher": "*",
                         "hooks": [{ "type": "command", "command": command }],
@@ -3784,7 +3779,7 @@ mod tests {
                 .collect();
             let at = args.iter().position(|a| a == "--settings").unwrap();
             let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
-            for event in ["PreToolUse", "PostToolUse", "PreCompact", "SessionStart"] {
+            for event in ["PostToolUse", "PreCompact", "SessionStart"] {
                 assert_eq!(
                     settings["hooks"][event][0]["hooks"][0]["command"], hook,
                     "{event} with mcp {:?}",

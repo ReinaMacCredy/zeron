@@ -99,7 +99,7 @@ Zeron gives the app a chat of its own, in full access, that you never see: it ha
 The app has the tools a full-access chat has: it can find, read, start, message, stop, rename and archive chats, answer their questions, run a command on another of your devices, and use the rest of the catalog in [Agent tools](zeron://docs/agent-tools), behind the same switches in Settings. Tools that need an agent running in the calling chat, or a transcript you would see, are refused with the reason:
 
 - What shows in the calling chat: `ask_user`, `request_secret`, `html_render`, `show_visual`, `show_image`.
-- What needs a running agent there: `html_preview`, `device`, `compact`, `context_settings`, `advisor`, `move_thread`, `tandem_handoff`, `tandem_return`, and computer use.
+- What needs a running agent there: `html_preview`, `device`, `compact`, `context_settings`, `advisor`, `move_thread`, and computer use.
 - What reports back by waking the calling chat: `watch_threads`, `takeover`, `review_changes`.
 - Delegation: `create_chat`, `create_chats`, `plan`, `task_status`, `cancel_task`, `resume_task`, `resolve_findings`. A chat delegated by a hidden chat would have no row in the sidebar, so the app starts work with `create_thread`, which takes a project, a device, an agent and a model.
 

@@ -66,7 +66,6 @@ local Rail = require("@self/rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
 local Compaction = require("@self/compaction")
-local Tandem = require("@self/tandem")
 local ContextCard = require("@self/compaction_context")
 local Threads = require("@self/transcript_threads")
 local Mentions = require("@self/chat_mentions")
@@ -119,8 +118,6 @@ export type Message = {
 	continued_on: string?,
 	relay: string?,
 	created: number?,
-	-- A Tandem hand-off's record (line "tandem"; ds/tandem).
-	tandem: Tandem.Record?,
 }
 
 export type Props = {
@@ -219,9 +216,6 @@ export type Props = {
 	relay_caption: ((m: Message, now: State<Message>) -> Node)?,
 	over: ((t: Handle) -> Node)?,
 	branch: Branch?,
-	-- The agents and models the chat knows (the composer's catalog), for the names a Tandem hand-off shows.
-	catalog: (() -> any)?,
-	device_look: ((id: string) -> { name: string, icon: string, ink: string, offline: boolean? }?)?,
 }
 export type Branch = {
 	blocked: (m: Message, kind: "edit" | "rewind" | "fork") -> string?,
@@ -1849,8 +1843,6 @@ local shown: (() -> ())? = nil
 local sending: ((push: () -> (), landing: string?) -> ())? = nil
 local named_shown: { [string]: () -> () } = {}
 local named_sending: { [string]: (push: () -> (), landing: string?) -> () } = {}
--- (Made with the switch row's, below.)
-local harness_side: (catalog: any, id: string) -> (string, Mark.Name?)
 
 local function Transcript(props: Props): Node
 	opened_at = ui.now()
@@ -1971,64 +1963,6 @@ local function Transcript(props: Props): Node
 			link_menu = props.link_menu,
 			find = if find_for and key then find_for(key) else nil,
 		}
-	end
-	-- Each Tandem hand-off's place among the others: the latest plan (open), one
-	-- replaced by a later plan for the same prompt, the last hand-back naming
-	-- a branch.
-	local tandem_standing = ui.computed(function(): { [string]: Tandem.Standing }
-		local out: { [string]: Tandem.Standing } = {}
-		local latest: Tandem.Standing? = nil
-		local plans: { string } = {}
-		local branches: { [string]: Tandem.Standing } = {}
-		for _, x in messages:get() do
-			if x.role == "user" and x.from_chat == nil then
-				plans = {}
-			elseif x.role == "system" and x.line == "tandem" and x.tandem then
-				local t = x.tandem :: Tandem.Record
-				local s: Tandem.Standing = {}
-				if t.leg ~= "planner" and t.text and t.text ~= "" then
-					local before = plans[#plans]
-					if before then
-						s.revised = true
-						out[before].replaced = true
-					end
-					table.insert(plans, x.id)
-					latest = s
-				elseif t.leg == "planner" and t.branch then
-					local was = branches[t.branch]
-					if was then
-						was.unmerged = nil
-					end
-					s.unmerged = true
-					branches[t.branch] = s
-				end
-				out[x.id] = s
-			end
-		end
-		if latest then
-			latest.latest = true
-		end
-		return out
-	end)
-	local function tandem_named(side: Tandem.Side?): Tandem.Named
-		local catalog = if props.catalog then props.catalog() else nil
-		local harness = side and side.harness
-		local model = side and side.model
-		local label: string?, mark: Mark.Name? = nil, nil
-		if harness and harness ~= "" then
-			label, mark = harness_side(catalog, harness)
-		end
-		if model and model ~= "" then
-			local bare = string.match(model, "^[^/]+/(.+)$") or model
-			label = bare
-			for _, c in (catalog and catalog.models) or {} do
-				if (harness == nil or c.harness == nil or c.harness == harness) and (string.match(c.value, "^[^/]+/(.+)$") or c.value) == bare then
-					label = c.label or bare
-					break
-				end
-			end
-		end
-		return { name = label or "?", mark = mark }
 	end
 	local plan_found = if find
 		then function(key: string): boolean
@@ -3896,31 +3830,6 @@ local function Transcript(props: Props): Node
 					}
 					elseif m.role == "system" and m.line == "review" then (if props.review_block then props.review_block(m) else ui.div {})
 					elseif m.role == "system" and m.line == "relay" then relay_line(m, find_for)
-					elseif m.role == "system" and m.line == "tandem" and m.tandem then Tandem.Divider {
-						id = m.id,
-						m = function(): any
-							return state:get()
-						end,
-						named = tandem_named,
-						standing = function(): Tandem.Standing
-							return tandem_standing:get()[m.id] or {}
-						end,
-						prose = function(text: () -> string, ink: string?): Node
-							return Markdown { text = text, small = true, ink = ink, breaks = true, open = props.open_link, chat_mark = chat_mark, link_menu = props.link_menu }
-						end,
-						device = props.device_look,
-						chat_title = function(chat: string): string?
-							local c = if props.chat_of then props.chat_of(chat) else nil
-							return c and c.title
-						end,
-						can_diff = function(chat: string): boolean
-							local c = if props.chat_of then props.chat_of(chat) else nil
-							local w = c and c.work
-							return w ~= nil and w.commit ~= nil and not w.error
-						end,
-						on_open = props.open_sender,
-						on_diff = props.open_work,
-					}
 					elseif m.role == "system" then line_row(m.hint, function(): any
 						return state:get()
 					end, `{m.id}:row`, find_for)
@@ -4380,7 +4289,7 @@ local KNOWN_HARNESSES: { [string]: { label: string, mark: Mark.Name } } = {
 	["mock"] = { label = "Mock", mark = "claude" },
 }
 
-function harness_side(catalog: any, id: string): (string, Mark.Name?)
+local function harness_side(catalog: any, id: string): (string, Mark.Name?)
 	if catalog and catalog.harnesses then
 		for _, h in catalog.harnesses do
 			if h.id == id then

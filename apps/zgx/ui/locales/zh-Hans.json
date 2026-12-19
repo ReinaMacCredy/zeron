@@ -748,7 +748,6 @@
         "plan_asks": "描述目标。智能体会写计划并等待你确认。",
         "mission": "描述目标。智能体会写计划并等待你确认。",
         "mission_runs": "描述目标。智能体会制定计划并在线程中运行各个步骤。",
-        "tandem": "引导：你的消息会发给 {planner}，由它重新制定计划",
         "inline_answer": "或输入回答"
       },
       "message": "消息",
@@ -836,8 +835,6 @@
         "one_hint": "一个智能体，和现在一样",
         "plan": "计划",
         "plan_hint": "先出计划，你确认前不做任何更改",
-        "tandem": "接力",
-        "tandem_hint": "{planner} 制定计划，{executor} 执行",
         "compare": "对比",
         "compare_hint": "多个智能体作答，你保留一个",
         "mission": "任务",
@@ -853,19 +850,6 @@
         "worktrees": "各自在独立的工作树中",
         "folder": "同一文件夹，无 git",
         "count": "{n, plural, other {# 个智能体}}"
-      },
-      "tandem": {
-        "runs_on": "执行者",
-        "runs_on_label": "执行计划的模型",
-        "on": "在",
-        "this_mac": "这台电脑",
-        "this_device": "本设备 · 同一文件夹",
-        "chat_device": "此对话所在的设备 · 同一文件夹",
-        "device_label": "执行计划的设备",
-        "device_foot": "在其他设备上，你的分支和未保存的更改会随计划一起发过去，完成的工作以分支形式返回。",
-        "note": "{planner} 制定计划并自动开始。{executor} 遇到困难时会交回。",
-        "note_agent": "{executor} 在 {agent} 中运行：它只拿到计划，看不到这个对话。",
-        "note_device": "{executor} 在 {device} 上运行：你的分支随计划一起发过去，完成的工作以分支形式返回。"
       }
     },
     "markdown": {
@@ -1006,18 +990,6 @@
         "view_diff": "查看差异",
         "not_back": "工作未能带回：{why}",
         "untitled": "子代理"
-      },
-      "tandem": {
-        "plan": "计划",
-        "started": "已自动开始",
-        "revised": "已修订",
-        "replaced": "已替换",
-        "plans_again_if": "重新规划的条件",
-        "report": "报告",
-        "report_from": "来自 {name}",
-        "not_merged": "未合并",
-        "open": "打开",
-        "on": "在"
       },
       "forked_from": "分叉自 {title}",
       "continued_from": "接续自 {title}",

@@ -165,7 +165,7 @@ mod tests {
             .unwrap();
         assert!(
             core.doc_host
-                .deliver_wake(&chat, "wake-1", "a delegated result", &[])
+                .deliver_wake(&chat, "wake-1", "a delegated result")
                 .await
                 .unwrap()
         );

@@ -1099,7 +1099,6 @@ pub(crate) fn seed(
                     access: Default::default(),
                     plan: false,
                     mission: None,
-                    tandem: None,
                 },
             )),
             last_message_preview: Some(demo.preview.into()),
@@ -1141,7 +1140,6 @@ pub(crate) fn seed(
                     pane_facts: None,
                     route,
                     compare: None,
-                    tandem: false,
                 }),
             settle: demo.settle.map(|(settled, ago)| SidebarSettle {
                 settled,

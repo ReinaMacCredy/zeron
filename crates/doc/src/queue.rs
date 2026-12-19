@@ -800,7 +800,6 @@ mod tests {
             access: zeron_proto::AccessMode::FullAccess,
             plan: false,
             mission: None,
-            tandem: None,
         };
         let mut switched = item("q-switch", "try neon");
         switched.config = Some(cfg.clone());

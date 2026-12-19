@@ -174,7 +174,6 @@ async fn agent_process_survives_sends_and_cancel() {
                 access: zeron_proto::AccessMode::FullAccess,
                 plan: false,
                 mission: None,
-                tandem: None,
             },
         )
         .unwrap();

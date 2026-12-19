@@ -105,7 +105,6 @@ impl Rig {
                     access: Default::default(),
                     plan: false,
                     mission: None,
-                    tandem: None,
                 },
             )
             .unwrap();

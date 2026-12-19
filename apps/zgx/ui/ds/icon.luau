@@ -105,7 +105,6 @@ export type Name =
 	| "eye-closed"
 	| "collapse-arrows"
 	| "expand-arrows"
-	| "sort-vertical"
 	| "minus"
 	| "wrap-text"
 	| "danger-triangle"

@@ -137,8 +137,6 @@ struct DocPartJson {
     classifier: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     compaction: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tandem: Option<serde_json::Value>,
     /// Uploads copies of images embedded in a tool result (additive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preview_paths: Option<Vec<String>>,
@@ -228,12 +226,6 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             id: id.clone(),
             kind: "compaction".into(),
             compaction: Some(serde_json::to_value(record)?),
-            ..Default::default()
-        },
-        MessagePart::Tandem { id, record } => DocPartJson {
-            id: id.clone(),
-            kind: "tandem".into(),
-            tandem: Some(serde_json::to_value(record)?),
             ..Default::default()
         },
         MessagePart::Tool {
@@ -463,13 +455,6 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
         },
         "compaction" => match p.compaction.and_then(|c| serde_json::from_value(c).ok()) {
             Some(record) => MessagePart::Compaction { id: p.id, record },
-            None => MessagePart::Text {
-                id: p.id,
-                text: String::new(),
-            },
-        },
-        "tandem" => match p.tandem.and_then(|c| serde_json::from_value(c).ok()) {
-            Some(record) => MessagePart::Tandem { id: p.id, record },
             None => MessagePart::Text {
                 id: p.id,
                 text: String::new(),
@@ -2024,9 +2009,6 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
     }
     if let Some(compaction) = &doc_part.compaction {
         map.insert("compaction", loro_value_from_json(compaction))?;
-    }
-    if let Some(tandem) = &doc_part.tandem {
-        map.insert("tandem", loro_value_from_json(tandem))?;
     }
     if let Some(preview_paths) = &doc_part.preview_paths {
         map.insert(

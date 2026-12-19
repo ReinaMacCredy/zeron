@@ -64,7 +64,7 @@ Turn on **Show predictions** in Settings > General. After a Claude Code or Codex
 
 ## Modes
 
-The composer's **+** menu lists **Attach files** first, then **Mode**: **One** (one agent, as usual), **Plan**, **Tandem**, **Compare** and **Mission**, each with a hint and a check on the one in use. Press Shift+Tab in the composer to step through the modes offered; on a list line, Shift+Tab outdents the line instead. The chosen mode sits as a token at the start of the draft, and its **×** (**Back to One**) turns it off. **Plan** is offered only where the chat's agent has a plan mode. See [Tandem](zeron://docs/tandem), [Compare](zeron://docs/compare) and [Mission](zeron://docs/mission).
+The composer's **+** menu lists **Attach files** first, then **Mode**: **One** (one agent, as usual), **Plan**, **Compare** and **Mission**, each with a hint and a check on the one in use. Press Shift+Tab in the composer to step through the modes offered; on a list line, Shift+Tab outdents the line instead. The chosen mode sits as a token at the start of the draft, and its **×** (**Back to One**) turns it off. **Plan** is offered only where the chat's agent has a plan mode. See [Compare](zeron://docs/compare) and [Mission](zeron://docs/mission).
 
 ## Plan first
 

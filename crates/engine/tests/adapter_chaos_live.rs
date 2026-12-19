@@ -200,7 +200,6 @@ impl Suite {
                     access: zeron_proto::AccessMode::FullAccess,
                     plan: false,
                     mission: None,
-                    tandem: None,
                 },
             )
             .unwrap();
@@ -1253,7 +1252,6 @@ async fn restart_durability() {
                 access: zeron_proto::AccessMode::FullAccess,
                 plan: false,
                 mission: None,
-                tandem: None,
             },
         )
         .unwrap();

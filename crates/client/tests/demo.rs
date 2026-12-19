@@ -1380,7 +1380,6 @@ fn a_new_chat_draft_takes_and_drops_a_profile() {
         access: Default::default(),
         plan: false,
         mission: None,
-        tandem: None,
     };
     let rows = rt
         .block_on(client.draft_profile_rows(&device, draft.clone()))

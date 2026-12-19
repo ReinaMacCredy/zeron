@@ -198,21 +198,6 @@ pub struct ChatConfig {
     pub access: AccessMode,
     pub plan: bool,
     pub mission: Option<ChatMission>,
-    pub tandem: Option<ChatTandem>,
-}
-
-/// Tandem mode: the chat's own model plans, this one runs the plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatTandem {
-    pub harness: HarnessId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<ReasoningLevel>,
-    /// The device the executor works on; `None` is the chat's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -323,8 +308,6 @@ struct WireChatConfig {
     plan: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mission: Option<ChatMission>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    tandem: Option<ChatTandem>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -369,9 +352,8 @@ impl TryFrom<WireChatConfig> for ChatConfig {
             instance_id: w.instance_id,
             disabled_tools: w.disabled_tools,
             access: w.access,
-            plan: w.plan && w.mission.is_none() && w.tandem.is_none(),
+            plan: w.plan && w.mission.is_none(),
             mission: w.mission,
-            tandem: w.tandem,
         })
     }
 }
@@ -397,7 +379,6 @@ impl From<ChatConfig> for WireChatConfig {
             access: c.access,
             plan: c.plan,
             mission: c.mission,
-            tandem: c.tandem,
         }
     }
 }
@@ -769,9 +750,6 @@ pub struct Delegation {
     pub pane_facts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare: Option<crate::compare::CompareRef>,
-    /// This chat is the executor of its owner's Tandem pair: every plan the owner hands off runs here.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tandem: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -924,21 +902,6 @@ impl Chat {
             .as_ref()
             .and_then(|config| config.mission)
             .filter(|_| self.sidechat_source_chat_id.is_none())
-    }
-
-    pub fn tandem(&self) -> Option<&ChatTandem> {
-        self.config
-            .as_ref()
-            .and_then(|config| config.tandem.as_ref())
-            .filter(|_| self.sidechat_source_chat_id.is_none() && self.delegation.is_none())
-    }
-
-    /// The other device the Tandem executor runs on: a pair that names this chat's own names none.
-    pub fn tandem_device(&self) -> Option<&str> {
-        self.tandem()?
-            .device
-            .as_deref()
-            .filter(|device| *device != self.device_id)
     }
 
     pub fn on_chat2(&self) -> bool {
@@ -3944,7 +3907,6 @@ mod tests {
             progress: None,
             pane_facts: None,
             compare: None,
-            tandem: false,
             route: None,
         });
         chat

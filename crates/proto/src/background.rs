@@ -433,7 +433,6 @@ mod tests {
                 progress: None,
                 pane_facts: None,
                 compare: None,
-                tandem: false,
                 route: None,
             });
             chat

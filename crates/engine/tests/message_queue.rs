@@ -1927,7 +1927,6 @@ async fn queued_turn_uses_current_config_at_turn_end_and_send_now() {
             access: zeron_proto::AccessMode::FullAccess,
             plan: false,
             mission: None,
-            tandem: None,
         };
         core.workspace.set_chat_config(CHAT, &config).unwrap();
         core.doc_host
@@ -2325,7 +2324,6 @@ async fn setup_two_providers() -> (
                 instance_id: None,
                 disabled_tools: Vec::new(),
                 mission: None,
-                tandem: None,
             },
         )
         .expect("set initial codex config");
@@ -2367,7 +2365,6 @@ fn antigravity_config() -> zeron_proto::ChatConfig {
         instance_id: None,
         disabled_tools: Vec::new(),
         mission: None,
-        tandem: None,
     }
 }
 

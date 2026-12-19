@@ -103,10 +103,6 @@ function M.add(props: { [string]: any }, chat: () -> string?, session: () -> any
 	props.on_visual_send = function(text: string, title: string): boolean
 		return M.visual_send(chat(), peek(), text, title)
 	end
-	props.catalog = function(): any
-		return store.catalog:get()
-	end
-	props.device_look = sessions.device_look
 	if props.open_link then
 		props.file_link = function(target: string): boolean
 			local s = M.folder(chat(), peek())

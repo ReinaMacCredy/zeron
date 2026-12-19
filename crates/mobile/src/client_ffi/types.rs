@@ -958,7 +958,6 @@ impl TryFrom<ChatConfig> for zc::ChatConfig {
             access,
             plan: c.plan.unwrap_or(false),
             mission: None,
-            tandem: None,
         })
     }
 }
@@ -1258,7 +1257,6 @@ mod tests {
             access: zeron_proto::AccessMode::Supervised,
             plan: false,
             mission: None,
-            tandem: None,
         };
         let mut edit = ChatConfig::from(&existing);
         edit.reasoning = Some("high".into());
@@ -1318,7 +1316,6 @@ mod tests {
             access: Default::default(),
             plan: false,
             mission: None,
-            tandem: None,
         };
         let edit = ChatConfig::from(&existing);
         assert_eq!(edit.harness, "acp");

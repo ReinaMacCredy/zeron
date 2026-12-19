@@ -362,7 +362,6 @@ fn delegate(core: &EngineCore, chat: &str, owner: &str, depth: u32) {
         progress: None,
         pane_facts: None,
         compare: None,
-        tandem: false,
         route: None,
     };
     core.workspace

@@ -86,12 +86,6 @@ local function mission_word(m: any): string
 	local size = if m.size and m.size ~= "medium" then `/{m.size}` else ""
 	return `{if m.same_agents then "same" else "by_role"}/{if m.approve == false then "runs" else "asks"}{size}`
 end
-local function tandem_word(t: any): string
-	if type(t) ~= "table" then
-		return "off"
-	end
-	return `{t.model}/{t.effort or ""}{if t.device then `@{t.device}` else ""}`
-end
 -- (The composer's accounts: `agents.on_device` set by a test, what's asked of
 -- the host noted.)
 do
@@ -481,60 +475,6 @@ do
 			store.messages:push { id = "wake2", role = "assistant", text = "The parser audit came back clean. The release notes run failed, so I'm writing those here while the benchmark finishes.", model = "Opus" }
 		end,
 	}
-	-- s2 in Tandem (ds/tandem): Opus plans, Sonnet runs the plan in this chat
-	-- and hands back; then Terra, in Codex on Build box, runs a revised plan
-	-- in a child chat of its own and hands back its branch.
-	ui.command {
-		id = "tandem",
-		title = "s2 runs in Tandem: a cycle in this chat, then one in a child on Build box",
-		run = function()
-			local c = store.catalog:peek()
-			local harnesses = table.clone(c.harnesses)
-			table.insert(harnesses, { id = "codex", label = "Codex", mark = "openai" })
-			local models = table.clone(c.models)
-			table.insert(models, { value = "codex/terra", label = "GPT 6.1 Terra", harness = "codex", efforts = EFFORT, effort = "medium" })
-			store.catalog:set { state = "ready", harnesses = harnesses, models = models }
-			local now = table.clone(sessions.now:peek() :: any)
-			local children = table.clone(now.children or {})
-			children.s2 = {
-				{ id = "t1", parent = "s2", title = "Fix quoted keys", device = "box", updated = 20, created = 10, agent = "openai", harness_name = "Codex", child_kind = "subagent" },
-			}
-			now.children = children
-			sessions.now:set(now)
-			sessions.work:set({ t1 = { chat = "t1", settled = true, branch = "zeron/build-box/fix-keys", commit = "c0ffee12", base = "ba5e0001" } })
-			local opus = { harness = "claude-code", model = "claude-code/opus" }
-			local sonnet = { harness = "claude-code", model = "claude-code/sonnet" }
-			local terra = { harness = "codex", model = "codex/terra" }
-			local function hand(id: string, leg: string, executor: any, why: string, text: string?, more: { [string]: any }?): { any }
-				local from, to = if leg == "executor" then opus else executor, if leg == "executor" then executor else opus
-				local record: { [string]: any } = { leg = leg, planner = opus, executor = executor, why = why, text = text }
-				for k, v in more or {} do
-					record[k] = v
-				end
-				return {
-					{ id = id, role = "system", line = "tandem", text = `{from.model} → {to.model} · {why}`, tandem = record },
-					{ id = `{id}-go`, role = "user", from_chat = "s2", continued_on = id, text = "" },
-				}
-			end
-			local rows: { any } = {
-				{ id = "tu1", role = "user", text = "Keys with spaces break the config parser. Fix it, and add a test for keys with spaces." },
-				{ id = "ta1", role = "assistant", text = "`parse_key` unquotes the key, and the tokenizer may already have. Here is a plan.", model = "Opus" },
-			}
-			local function add(list: { any })
-				for _, r in list do
-					table.insert(rows, r)
-				end
-			end
-			add(hand("h1", "executor", sonnet, "plan ready", "1. Unquote keys in `parse_key`\n2. Add a test for keys with spaces\n3. Run `cargo test parser`", { replan_if = "a check fails twice · the tokenizer differs from this plan" }))
-			table.insert(rows, { id = "ta2", role = "assistant", text = "Both edits are in. `cargo test parser` failed twice: `quoted::spaces` expects the key at column 1 and gets 3.", model = "Sonnet" })
-			add(hand("h2", "planner", sonnet, "cargo test parser failed twice", "Did steps 1 and 2 (`parser.rs`, `tests/quoted.rs`). `cargo test parser` failed twice: `quoted::spaces` expects the key at column 1 and gets 3. The plan does not say what the tokenizer returns for a quoted key."))
-			table.insert(rows, { id = "ta3", role = "assistant", text = "The tokenizer already strips the quotes, so the parser must not unquote again. The real bug is the span offset.", model = "Opus" })
-			add(hand("h3", "executor", terra, "plan revised", "1. Keep the key as the tokenizer returns it\n2. Fix the span offset in `tokenizer.rs`\n3. Run `cargo test parser`", { replan_if = "a check fails twice", chat = "t1", device = "box" }))
-			add(hand("h4", "planner", terra, "checks pass", "All plan steps done on Build box. `cargo test parser` passes, 38 tests. The work is on `zeron/build-box/fix-keys`.", { chat = "t1", device = "box", branch = "zeron/build-box/fix-keys" }))
-			table.insert(rows, { id = "ta4", role = "assistant", text = "Keys with spaces parse now: the bug was the span offset in `tokenizer.rs`. The work is on branch `zeron/build-box/fix-keys`, not merged into this folder.", model = "Opus" })
-			store.messages:set(rows)
-		end,
-	}
 	local published = ui.shared("chat.subagents", {} :: { any })
 	ui.command {
 		id = "subagents_running",
@@ -770,9 +710,6 @@ stub.send = function(req: any)
 	note(`send:{req.session or "new"}:{req.text}{if req.steer_now then "|steer_now" else ""}{if req.queued then "|queued" else ""}`)
 	if req.mission ~= nil then
 		note(`send_mission:{mission_word(req.mission)}`)
-	end
-	if req.tandem ~= nil then
-		note(`send_tandem:{tandem_word(req.tandem)}`)
 	end
 	if req.profile then
 		note(`send_profile:{req.profile}`)
@@ -1037,23 +974,10 @@ ui.command {
 		end
 	end,
 }
-ui.command {
-	id = "offer_tandem",
-	title = "Tandem offered: the open chat is a top-level one",
-	run = function()
-		for id in META do
-			META[id].tandem_offered = true
-		end
-		local s = store.session:peek()
-		if s and s.id then
-			publish(s.id, { tandem_offered = true })
-		end
-	end,
-}
 stub.configure = function(id: string, patch: any)
 	local keys = {}
 	for k, v in patch do
-		table.insert(keys, `{k}={if k == "mission" then mission_word(v) elseif k == "tandem" then tandem_word(v) else tostring(v)}`)
+		table.insert(keys, `{k}={if k == "mission" then mission_word(v) else tostring(v)}`)
 	end
 	table.sort(keys)
 	note(`configure:{id}:{table.concat(keys, ";")}`)

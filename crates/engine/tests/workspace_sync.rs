@@ -625,7 +625,6 @@ async fn chat_config_selects_the_run_harness() {
                 access: zeron_proto::AccessMode::FullAccess,
                 plan: false,
                 mission: None,
-                tandem: None,
             }),
             None,
         )
