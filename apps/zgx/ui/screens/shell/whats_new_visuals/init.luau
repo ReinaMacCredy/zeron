@@ -64,6 +64,7 @@ local VISUALS: { [string]: Visual } = {
 	["threads-tab"] = require("@app/screens/shell/whats_new_visuals/threads_tab"),
 	["tab-groups"] = require("@app/screens/shell/whats_new_visuals/tab_groups"),
 	["tandem"] = require("@app/screens/shell/whats_new_visuals/tandem"),
+	["outside-app"] = require("@app/screens/shell/whats_new_visuals/outside_app"),
 }
 
 function M.has(id: string?): boolean

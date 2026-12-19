@@ -452,6 +452,10 @@ pub const IMAGES: &[(&str, &[u8])] = &[
         "whats-new-0-3-33.jpg",
         include_bytes!("../../../assets/whats_new/whats-new-0-3-33.jpg"),
     ),
+    (
+        "whats-new-0-3-34.jpg",
+        include_bytes!("../../../assets/whats_new/whats-new-0-3-34.jpg"),
+    ),
 ];
 
 pub fn image(name: &str) -> Option<&'static [u8]> {

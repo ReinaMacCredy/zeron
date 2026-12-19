@@ -3,7 +3,8 @@
 
 [[entry]]
 version = "0.3.34"
-date = "Dec 19"
+date = "Dec 20"
+hero = "whats-new-0-3-34.jpg"
 
 [[entry.features]]
 id = "tandem"
@@ -19,6 +20,18 @@ description = "However many chats a lead delegates to, they take one tab and one
 details = "Arrow keys and Enter work in the list, and in a split only that chat's side changes. A delegated chat that starts working opens no tab; one that asks for you opens the group's if it was closed. Tabs you already had open for a group fold into one the first time. Threads an agent opens for you, forks and side chats keep tabs of their own. With Sync tabs on, each computer keeps showing the chat looked at there."
 visual = "tab-groups"
 
+[[entry.features]]
+id = "outside-app"
+title = "Let an agent in your terminal work with your Zeron chats"
+description = "Claude Code, Codex or any app that speaks MCP can now join Zeron from outside it. Add the server `zeron mcp --client \"Claude Code\"` to the app, with a name for it. It can then find, read, start, message and stop your chats, answer their questions, and run a command on another of your devices."
+details = "The app works with full access, as a chat you never see, and shows up by its name on the messages it sends. A chat it starts is an ordinary one in your sidebar. It runs only on the computer Zeron runs on, under your account. It starts work with create_thread; tools that need an agent running in a chat, and delegated tasks, are refused with the reason. Nothing wakes the app, so it waits for a reply itself. Threads, in the docs, has the whole list."
+visual = "outside-app"
+
+[[entry.features]]
+id = "upstream-0-3-33"
+title = "From upstream Zeron 0.3.33: Codex picks up after your Mac sleeps, and Cmd-L goes to the message box"
+description = "When a Codex turn loses its connection because the Mac slept, the chat offers to continue it. Cmd-L puts the cursor in the message box, and focuses the browser's address field only while a page has the keys. Keys for the right pane no longer act on it while Settings covers it, and arrowing along its tabs keeps the keyboard on the strip. A template can set colors and sizes for every theme with a theme.luau file."
+
 [[entry.improvements]]
 text = "A collapsed sidebar group no longer keeps a row for every delegated chat that is done. Its header counts them with a green check, while chats that work, failed or need you, and ones you opened yourself, still show."
 
@@ -27,6 +40,18 @@ text = "Hover a sidebar group's header for Mark all read and Archive done. Archi
 
 [[entry.improvements]]
 text = "Close idle tabs, in a tab's right-click menu, is now Close idle and done: it also closes tabs of finished chats you have not looked at, and says how many."
+
+[[entry.improvements]]
+text = "Plugins and templates run with full trust once you turn them on, and a template also while you preview it. Zeron lists what a plugin says it uses, but no longer holds it to that list, so turn on only ones you trust."
+
+[[entry.improvements]]
+text = "A Claude chat set to a 1M context window compacts when that window is nearly full again, not at about 367K tokens."
+
+[[entry.improvements]]
+text = "On a Mac, a window whose background is blurred gives back the graphics memory it used while you scrolled, instead of holding more of it each time."
+
+[[entry.improvements]]
+text = "Agents are told which replies are worth a chart, table or diagram, so one can come without you asking for it."
 
 [[entry]]
 version = "0.3.33"

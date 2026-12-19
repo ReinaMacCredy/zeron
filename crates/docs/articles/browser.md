@@ -10,7 +10,7 @@ The toolbar has **Back**, **Forward**, **Reload page**, the address field, and *
 
 | Shortcut | Action |
 | --- | --- |
-| Cmd+L | Focus the address field |
+| Cmd+L | Focus the address field, while the page has the keyboard; elsewhere it goes to the message box |
 | Cmd+T / Cmd+W | New tab / close tab |
 | Cmd+[ / Cmd+] | Back / forward |
 | Cmd+Shift+R | Reload (**Reload browser page** in [Settings > General > Shortcuts](zeron://settings/shortcuts)) |
