@@ -23,7 +23,7 @@ visual = "tab-groups"
 [[entry.features]]
 id = "outside-app"
 title = "Let an agent in your terminal work with your Zeron chats"
-description = "Claude Code, Codex or any app that speaks MCP can now join Zeron from outside it. Add the server `zeron mcp --client \"Claude Code\"` to the app, with a name for it. It can then find, read, start, message and stop your chats, answer their questions, and run a command on another of your devices."
+description = "Claude Code, Codex or any app that speaks MCP can now join Zeron from outside it. Add an MCP server to it that runs zeron mcp --client \"Claude Code\", with that app's name in the quotes. It can then find, read, start, message and stop your chats, answer their questions, and run a command on another of your devices."
 details = "The app works with full access, as a chat you never see, and shows up by its name on the messages it sends. A chat it starts is an ordinary one in your sidebar. It runs only on the computer Zeron runs on, under your account. It starts work with create_thread; tools that need an agent running in a chat, and delegated tasks, are refused with the reason. Nothing wakes the app, so it waits for a reply itself. Threads, in the docs, has the whole list."
 visual = "outside-app"
 
