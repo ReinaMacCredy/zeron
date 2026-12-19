@@ -722,6 +722,8 @@ impl Worker {
         self.visual = Some(visual);
         self.load = Load::Ready;
         self.error = None;
+        // Another script: what the last one's scenes and shaders held is not this one's.
+        self.surfaces.clear();
         self.rerender();
         true
     }

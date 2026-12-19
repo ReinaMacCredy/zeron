@@ -297,6 +297,7 @@ fn a_fence_being_written_draws_what_it_has_and_takes_touches_once_it_closes() {
 return function()
   return ui.column {
     ui.text "Latency",
+    ui.scene { height = 120, draw = function(g) g:box { at = { 0, 0.5, 0 }, size = 1, color = "accent" } end },
     ui.toggle { label = "More", value = s.on, on_change = function(v) s.on = v end },
     ui.text(s.on and "more shown" or "less shown"),
   }
@@ -318,10 +319,18 @@ end"#;
             .map(|c| (c.id, c.kind.clone()))
     };
     assert!(write(&FULL[..FULL.find("ui.text(s.on").unwrap()], false));
-    let (partial, _) = open.display_where(|d| text_of(d).contains("Latency"));
+    let (partial, frames) = open.display_where(|d| text_of(d).contains("Latency"));
+    assert!(
+        frames.iter().any(|f| f.image.is_some()),
+        "its scene draws as it is written"
+    );
     let (id, _) = toggle(&partial).expect("the switch it has so far");
     open.session.activate(id);
-    while let Ok(event) = open.events.recv_timeout(Duration::from_millis(300)) {
+    let until = Instant::now() + Duration::from_millis(400);
+    while let Ok(event) = open
+        .events
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+    {
         if let Event::Display(d) = event {
             assert_eq!(
                 toggle(&d).map(|t| t.1),
@@ -332,7 +341,11 @@ end"#;
     }
 
     assert!(write(FULL, true));
-    let (whole, _) = open.display_where(|d| text_of(d).contains("less shown"));
+    let (whole, frames) = open.display_where(|d| text_of(d).contains("less shown"));
+    assert!(
+        frames.iter().any(|f| f.image.is_some()),
+        "and again from the whole script"
+    );
     open.session.activate(toggle(&whole).unwrap().0);
     open.display_where(|d| text_of(d).contains("more shown"));
 

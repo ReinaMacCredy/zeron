@@ -1608,7 +1608,10 @@ fn visual_rows_take_the_height_their_worker_measures() {
         entries: vec![Arc::new(SessionMessageEntry {
             id: "a1".into(),
             role: MessageRole::Assistant,
-            parts: vec![MessagePart::Visual { id: "v1".into(), path: "up/v1-visual.luau".into(), title: "Chart".into(), caption: None }],
+            parts: vec![
+                MessagePart::Visual { id: "v1".into(), path: "up/v1-visual.luau".into(), title: "Chart".into(), caption: None },
+                MessagePart::Text { id: "t1".into(), text: format!("```visual\n{script}\n```") },
+            ],
             created_at: 0,
             device_id: String::new(),
             status: Some(MessageStatus::Complete),
@@ -1632,6 +1635,18 @@ fn visual_rows_take_the_height_their_worker_measures() {
     let widget = display.widgets.iter().find(|w| matches!(&w.kind, display::WidgetKind::Visual { id } if id == "v1")).expect("a visual widget");
     assert!((widget.y + widget.h - row.height).abs() < 0.5, "the widget fills the row below its gap");
     assert!(view.visual("v1".into()).is_some());
+    let fenced = loop {
+        let frame = view.frame();
+        if let Some(row) = frame.placement(1).filter(|p| p.kind == RowKind::Visual && p.height > 200.0) {
+            break frame.display(row.index).unwrap();
+        }
+        let _ = frames.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("the fence's frame");
+    };
+    let id = fenced.widgets.iter().find_map(|w| match &w.kind {
+        display::WidgetKind::Visual { id } => Some(id.clone()),
+        _ => None,
+    });
+    assert!(view.visual(id.expect("the fence's widget")).is_some(), "a reply's fence has a session like a sent visual");
     view.close();
 }
 
