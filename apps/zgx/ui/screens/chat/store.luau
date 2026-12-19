@@ -117,6 +117,8 @@ export type Request = {
 M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
 M.activity = ui.shared("chat.activity", {} :: { any })
+-- The side the chat's last Tandem hand-off went to ("planner", "executor"), as the host reads it off the transcript.
+M.tandem_leg = ui.shared("chat.tandem_leg", nil :: string?)
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.stats = ui.shared("chat.stats", nil :: any)
 M.token_rate = ui.shared("chat.token_rate", nil :: number?)
