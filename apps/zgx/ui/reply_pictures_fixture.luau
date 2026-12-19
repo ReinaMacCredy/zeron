@@ -113,6 +113,8 @@ local MESSAGES = {
 		{ id = "f2", kind = "display_failed", tool = "visual", text = "visual script failed: visual:2: attempt to index nil with 'rows'" },
 		{ id = "t4", kind = "text", text = "I'll try the visual again with fewer rows." },
 	}),
+	{ id = "u8", role = "user", text = 'Draw this:\n\n```visual\nreturn ui.stat { value = "1", label = "mine" }\n```' },
+	words("fence", 'Drawn:\n\n```visual\nreturn ui.stat { value = "2", label = "the agent\'s" }\n```\n\nAnd that is all.'),
 }
 
 local messages = ui.state("fixture_messages_v3", MESSAGES :: { any })

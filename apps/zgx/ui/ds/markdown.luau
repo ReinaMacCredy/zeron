@@ -2139,12 +2139,20 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		local function code(): Node
 			return CodeBlock { lang = b.lang, text = text, class = "md-code lang-visual" }
 		end
+		-- (Once closed it stays so: a later line of the reply may end as this fence did.)
+		local closed = source == nil
 		return ui.div {
 			provide = { code = token.block({ lang = b.lang or "", source = text }) },
 			w_full = true,
 			min_w = 0,
 			ui.presence(function(): string
-				return if source and Mermaid.writing(source(), text) then "writing" else "closed"
+				if not closed then
+					if source and Mermaid.writing(source(), text) then
+						return "writing"
+					end
+					closed = true
+				end
+				return "closed"
 			end, function(key: string): Node
 				if key == "writing" then
 					return code()
