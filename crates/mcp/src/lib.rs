@@ -2544,6 +2544,11 @@ impl ThreadTools {
     }
 
     pub async fn create_chat(&self, args: &Value, index: usize) -> Result<Value, String> {
+        self.create_child(args, Some(index), false).await
+    }
+
+    /// `index` is the call's place among its tool call's chats, for the card that lists them; a Tandem executor has none.
+    async fn create_child(&self, args: &Value, index: Option<usize>, tandem: bool) -> Result<Value, String> {
         match args["kind"].as_str() {
             None | Some("subagent") => {}
             Some("chat") => return self.create_standalone(args).await,
@@ -2583,10 +2588,13 @@ impl ThreadTools {
                     &target,
                     wait,
                     completion_wake,
+                    tandem,
                 )
                 .await?;
-            self.note_handed(index, &started.chat_id, args["title"].as_str())
-                .await;
+            if let Some(index) = index {
+                self.note_handed(index, &started.chat_id, args["title"].as_str())
+                    .await;
+            }
             return self
                 .finish_remote(started, wait, wait_timeout_ms(args))
                 .await;
@@ -2615,6 +2623,7 @@ impl ThreadTools {
         run["wait"] = json!(wait);
         run["completionWake"] = json!(completion_wake);
         run["clientRequestId"] = json!(args["clientRequestId"].as_str());
+        run["tandem"] = json!(tandem);
         let view = self.call_engine(methods::DELEGATE_TASK, run).await?;
         if view["status"] == "use_native" {
             return Ok(view);
@@ -2624,8 +2633,10 @@ impl ThreadTools {
             .as_str()
             .ok_or("engine returned no chatId")?
             .to_string();
-        self.note_handed(index, &child, view["title"].as_str())
-            .await;
+        if let Some(index) = index {
+            self.note_handed(index, &child, view["title"].as_str())
+                .await;
+        }
         let link = chat_mention_link(&child, view["title"].as_str().unwrap_or_default());
         if !wait {
             view["note"] = json!(BACKGROUND_NOTE);
@@ -2940,6 +2951,7 @@ impl ThreadTools {
         config.profile_id = profile.as_ref().map(|p| p.id.clone());
         config.instance_id = None;
         config.mission = None;
+        config.tandem = None;
         if let Some(profile) = &profile {
             for name in &profile.disabled_tools {
                 if !config.disabled_tools.contains(name) {
@@ -3083,6 +3095,7 @@ impl ThreadTools {
         target: &Value,
         wait: bool,
         completion_wake: &str,
+        tandem: bool,
     ) -> Result<RemoteStart, String> {
         if args["stepId"].as_str().is_some_and(|id| !id.is_empty()) {
             return Err("a plan step runs on this device: drop device, or stepId".into());
@@ -3098,6 +3111,7 @@ impl ThreadTools {
             "wake": completion_wake,
             "status": "running",
             "startedAt": stamp(Utc::now()),
+            "tandem": tandem,
         });
         let row = self
             .remote_row(caller, device, args, &config, Some("subagent"), Some(delegation))
@@ -4968,16 +4982,49 @@ impl ThreadTools {
     }
 
     pub async fn tandem_handoff(&self, args: &Value) -> Result<Value, String> {
+        let plan = args["plan"].as_str().unwrap_or_default();
+        let replan_if = args["replanIf"].as_str();
         let queued = self
             .call_engine(
                 methods::TANDEM_HANDOFF,
-                json!({
-                    "chatId": self.chat_id,
-                    "plan": args["plan"].as_str().unwrap_or_default(),
-                    "replanIf": args["replanIf"].as_str(),
-                }),
+                json!({ "chatId": self.chat_id, "plan": plan, "replanIf": replan_if }),
             )
             .await?;
+        if queued["ownChat"] == true {
+            // An executor on another agent or device keeps one chat of its own for every plan.
+            let task = zeron_proto::tandem::child_task(plan, replan_if);
+            let child = match queued["child"].as_str() {
+                Some(child) => {
+                    self.send_message_to_thread(&json!({ "threadId": child, "text": task }))
+                        .await?;
+                    child.to_owned()
+                }
+                None => {
+                    let mut request = json!({ "prompt": task, "title": "Tandem executor" });
+                    for key in ["harness", "model", "reasoning", "device"] {
+                        if !queued[key].is_null() {
+                            request[key] = queued[key].clone();
+                        }
+                    }
+                    let started = Box::pin(self.create_child(&request, None, true)).await?;
+                    started["chatId"]
+                        .as_str()
+                        .ok_or("the executor's chat did not start")?
+                        .to_owned()
+                }
+            };
+            self.call_engine(
+                methods::TANDEM_HANDOFF,
+                json!({ "chatId": self.chat_id, "plan": plan, "replanIf": replan_if, "child": child }),
+            )
+            .await?;
+            return Ok(json!({
+                "queued": true,
+                "runs": "now, in the executor's own chat",
+                "chat": child,
+                "next": "End your turn now; do not carry out the plan yourself. You are woken with the executor's report when it finishes or stops.",
+            }));
+        }
         Ok(json!({
             "queued": true,
             "runs": "when this turn ends",

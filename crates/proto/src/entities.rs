@@ -769,6 +769,9 @@ pub struct Delegation {
     pub pane_facts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compare: Option<crate::compare::CompareRef>,
+    /// This chat is the executor of its owner's Tandem pair: every plan the owner hands off runs here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tandem: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3919,6 +3922,7 @@ mod tests {
             progress: None,
             pane_facts: None,
             compare: None,
+            tandem: false,
             route: None,
         });
         chat

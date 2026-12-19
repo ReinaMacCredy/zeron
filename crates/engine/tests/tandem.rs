@@ -401,10 +401,8 @@ async fn a_plan_runs_on_the_executor_and_the_turn_comes_back(in_place: bool) {
     assert_eq!(dividers[0].leg, TandemLeg::Executor);
     assert_eq!(dividers[0].planner.model.as_deref(), Some(PLANNER));
     assert_eq!(dividers[0].executor.model.as_deref(), Some(EXECUTOR));
-    assert_eq!(
-        dividers[0].text.as_deref(),
-        Some("edit the parser\n\nHand back if: a test fails twice")
-    );
+    assert_eq!(dividers[0].text.as_deref(), Some("edit the parser"));
+    assert_eq!(dividers[0].replan_if.as_deref(), Some("a test fails twice"));
     assert_eq!(dividers[1].leg, TandemLeg::Planner);
     assert_eq!(
         rig.completions(),

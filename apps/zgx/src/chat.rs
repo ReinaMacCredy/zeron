@@ -3382,6 +3382,25 @@ fn offered_mission_only(chat: &Json, config: &mut Json) {
     }
 }
 
+/// Tandem is the lead chat's own: a side chat or a delegated child plans for nobody.
+fn tandem_offered(chat: &Json) -> bool {
+    chat["parentChatId"].is_null() && chat["delegation"].is_null() && chat["sidechatSourceChatId"].is_null()
+}
+
+/// The chat's Tandem executor as the script picks it: its model as "<harness>/<model>".
+fn tandem_value(config: &Json) -> Value {
+    let pair = &config["tandem"];
+    let Some(harness) = pair["harness"].as_str() else {
+        return Value::Nil;
+    };
+    let word = |j: &Json| j.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+    Value::record([
+        ("model", Value::from(format!("{harness}/{}", pair["model"].as_str().unwrap_or_default()).as_str())),
+        ("effort", word(&pair["reasoning"])),
+        ("device", word(&pair["device"])),
+    ])
+}
+
 fn mission_value(config: &Json) -> Value {
     let m = &config["mission"];
     if !m.is_object() {
@@ -5021,7 +5040,7 @@ impl View {
         let set_config = fresh.then(|| json!({ "op": "setChatConfig", "chatId": id, "config": config }));
         let config_first = fresh
             && (changes_agent(&chat["config"], &config)
-                || ["instructions", "disabledTools", "instanceId"].iter().any(|k| config.get(*k).is_some()));
+                || ["instructions", "disabledTools", "instanceId", "tandem"].iter().any(|k| config.get(*k).is_some()));
         let mut request = run_request(&config, &cwd);
         request["prompt"] = json!(prompt);
         if !paths.is_empty() {
@@ -6826,7 +6845,27 @@ fn merged_config(config: &Json, args: &Value) -> Json {
             map.remove("mission");
         }
     }
-    if !c["mission"].is_null()
+    if let Some(tandem) = args.field("tandem") {
+        let word = |key: &str| tandem.field(key).map(text).filter(|s| !s.is_empty());
+        match word("model").as_deref().and_then(|model| model.split_once('/')) {
+            Some((harness, model)) => {
+                let mut pair = json!({ "harness": harness, "model": model });
+                if let Some(effort) = word("effort") {
+                    pair["reasoning"] = json!(effort);
+                }
+                if let Some(device) = word("device") {
+                    pair["device"] = json!(device);
+                }
+                c["tandem"] = pair;
+            }
+            None => {
+                if let Some(map) = c.as_object_mut() {
+                    map.remove("tandem");
+                }
+            }
+        }
+    }
+    if !(c["mission"].is_null() && c["tandem"].is_null())
         && let Some(map) = c.as_object_mut()
     {
         map.remove("plan");
@@ -8191,6 +8230,18 @@ fn fold_continuations(list: &mut [Value], chat: &str) {
         }
     }
     for at in 1..list.len() {
+        // A Tandem divider holds the plan or report that the row under it carried to the agent.
+        if word(&list[at - 1], "line") == Some("tandem") {
+            let own = word(&list[at], "from_chat") == Some(chat);
+            // From the executor's own chat the report comes as the wake for that one task.
+            let other_chat = !matches!(list[at - 1].field("tandem").and_then(|t| t.field("chat")), None | Some(Value::Nil));
+            let report = other_chat && list[at].field("wake").is_some_and(|wake| !matches!(wake, Value::Nil) && wake.list().len() == 1);
+            if word(&list[at], "role") == Some("user") && (own || report) {
+                let on = list[at - 1].field("id").cloned().unwrap_or(Value::Nil);
+                list[at] = with_fields(list[at].clone(), [("continued_on", on), ("text", Value::from(""))]);
+            }
+            continue;
+        }
         if word(&list[at - 1], "line") != Some("compaction") {
             continue;
         }
@@ -8416,6 +8467,33 @@ fn system_row(entry: &Json, id: &str) -> Option<Value> {
         let words = if sized { zeron_proto::transcript::compaction_label(text) } else { text };
         let limit_reset = words == zeron_proto::compaction::COMPACTED_AT_LIMIT_RESET;
         return row("compaction", words, None, None).map(|r| with_fields(r, [("kept", kept_value(record)), ("limit_reset", Value::Bool(limit_reset))]));
+    }
+    if let Some(tandem) = part("tandem") {
+        let record = &tandem["record"];
+        let word = |j: &Json| j.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+        let agent = |side: &Json| {
+            let harness = side["harness"].as_str().unwrap_or_default();
+            Value::record([
+                ("harness", Value::from(harness)),
+                ("model", side["model"].as_str().map_or(Value::Nil, |m| Value::from(format!("{harness}/{m}").as_str()))),
+            ])
+        };
+        return row("tandem", text, None, None).map(|r| {
+            with_fields(r, [(
+                "tandem",
+                Value::record([
+                    ("leg", Value::from(record["leg"].as_str().unwrap_or("planner"))),
+                    ("planner", agent(&record["planner"])),
+                    ("executor", agent(&record["executor"])),
+                    ("why", word(&record["why"])),
+                    ("text", word(&record["text"])),
+                    ("replan_if", word(&record["replanIf"])),
+                    ("chat", word(&record["chat"])),
+                    ("device", word(&record["device"])),
+                    ("branch", word(&record["branch"])),
+                ]),
+            )])
+        });
     }
     if let Some(fork) = part("fork") {
         return row("fork", "", None, Some(&single_line(fork["sourceTitle"].as_str().unwrap_or_default())));
@@ -10810,6 +10888,8 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
         ("plan", Value::Bool(config["plan"].as_bool() == Some(true))),
         ("mission_offered", Value::Bool(mission_offered(&chat, config))),
         ("mission", if mission_offered(&chat, config) { mission_value(config) } else { Value::Nil }),
+        ("tandem_offered", Value::Bool(tandem_offered(&chat))),
+        ("tandem", if tandem_offered(&chat) { tandem_value(config) } else { Value::Nil }),
         ("planned", Value::Bool(chat["plan"].is_object() || chat["planPending"].as_bool() == Some(true))),
         // Its profile, and how the chat stands against it (read as the
         // session is published, never as the draft is typed).

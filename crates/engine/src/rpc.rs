@@ -178,6 +178,9 @@ struct TandemHandoffParams {
     plan: String,
     #[serde(default)]
     replan_if: Option<String>,
+    /// The executor's own chat, once the plan has gone to it.
+    #[serde(default)]
+    child: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -5960,6 +5963,10 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.mid_turn_nudge(&p.chat_id) }))
             }
+            methods::TOOL_GATE => {
+                let p: ChatParams = parse_params(params)?;
+                RpcReply::value(&serde_json::json!({ "deny": self.sessions.tool_gate(&p.chat_id) }))
+            }
             methods::PRE_COMPACT_NOTE => {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.pre_compact_note(&p.chat_id) }))
@@ -5991,10 +5998,23 @@ impl EngineRpc {
                         .as_ref()
                         .and_then(|chat| chat.config.as_ref())
                         .is_some_and(|config| config.harness != pair.harness);
+                let replan_if = p.replan_if.filter(|text| !text.trim().is_empty());
                 if own_chat {
-                    return Err(RpcError::Failed(
-                        "This chat's executor works in a chat of its own, which this build cannot start yet.".into(),
-                    ));
+                    if let Some(child) = p.child.as_deref() {
+                        self.doc_host
+                            .tandem_handed(&p.chat_id, child, plan, replan_if)
+                            .map_err(|e| RpcError::Failed(e.to_string()))?;
+                        return RpcReply::value(&serde_json::json!({ "queued": true }));
+                    }
+                    self.sessions.tandem().admit(&p.chat_id).map_err(RpcError::Failed)?;
+                    return RpcReply::value(&serde_json::json!({
+                        "ownChat": true,
+                        "harness": pair.harness,
+                        "model": pair.model,
+                        "reasoning": pair.reasoning,
+                        "device": pair.device,
+                        "child": self.doc_host.tandem_child(&p.chat_id, pair),
+                    }));
                 }
                 let replaced = self
                     .sessions
@@ -6003,7 +6023,7 @@ impl EngineRpc {
                         &p.chat_id,
                         crate::tandem::Plan {
                             plan: plan.to_owned(),
-                            replan_if: p.replan_if.filter(|text| !text.trim().is_empty()),
+                            replan_if,
                         },
                     )
                     .map_err(RpcError::Failed)?;

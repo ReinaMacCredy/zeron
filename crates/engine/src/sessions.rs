@@ -3094,9 +3094,13 @@ impl SessionsEngine {
         }
         // `Some` on a Tandem chat: the leg of the row this message is, if it is a hand-off's.
         let tandem_leg = chat.as_ref().and_then(|chat| chat.tandem()).map(|pair| {
-            let leg = message_id
-                .as_deref()
-                .and_then(zeron_proto::tandem::leg_of);
+            // A wake is Zeron's, not the person's: it reaches the planner without starting the hand-off count again.
+            let leg = message_id.as_deref().and_then(|id| {
+                zeron_proto::tandem::leg_of(id).or_else(|| {
+                    id.starts_with(crate::delegation::WAKE_ROW)
+                        .then_some(zeron_proto::tandem::TandemLeg::Planner)
+                })
+            });
             request.plan = false;
             if leg == Some(zeron_proto::tandem::TandemLeg::Executor) {
                 request.model = pair.model.clone();
@@ -4417,6 +4421,18 @@ impl SessionsEngine {
     /// The reminder a Claude Code PostToolUse hook hands the running turn, if one is due.
     pub fn mid_turn_nudge(&self, chat_id: &str) -> Option<String> {
         self.inner.mid_turn_nudge(chat_id)
+    }
+
+    /// Why the chat's agent may not change a file now: it is the planner of a Tandem pair.
+    pub fn tool_gate(&self, chat_id: &str) -> Option<String> {
+        let chat = self.inner.workspace()?.chat(chat_id).ok().flatten()?;
+        chat.tandem()?;
+        (!self.inner.tandem.executing(chat_id)).then(|| {
+            format!(
+                "Tandem mode: you are the planner in this chat, and the planner changes no files. Put this change in the plan and call {}; the executor makes it.",
+                zeron_proto::tandem::HANDOFF_TOOL
+            )
+        })
     }
 
     /// What a Claude Code compaction keeps, handed to it by a PreCompact hook: facts only, since

@@ -111,6 +111,7 @@ pub mod methods {
     /// `{chatId}` -> `{text}`: the compaction reminder for a turn still
     /// running, asked by `zeron hook` after each Claude Code tool call.
     pub const MID_TURN_NUDGE: &str = "MidTurnNudge";
+    pub const TOOL_GATE: &str = "ToolGate";
     /// `{chatId}` -> `{text}`: what a Claude Code compaction must keep, asked
     /// by `zeron hook` on PreCompact.
     pub const PRE_COMPACT_NOTE: &str = "PreCompactNote";
@@ -847,6 +848,7 @@ pub fn fork_agent_allowed(method: &str) -> bool {
             | methods::LIST_PROJECT_ACTIONS
             | methods::LIST_TERMINALS
             | methods::MID_TURN_NUDGE
+            | methods::TOOL_GATE
             | methods::PRE_COMPACT_NOTE
             | methods::COMPACTED_NOTE
             | methods::OPEN_TERMINAL

@@ -6395,6 +6395,7 @@ async fn a_mission_chat_waits_for_approval_only_on_a_plan_from_the_persons_messa
         profile_id: None,
         instance_id: None,
         disabled_tools: Vec::new(),
+        tandem: None,
         mission: Some(zeron_proto::ChatMission {
             same_agents: false,
             approve,
@@ -6644,6 +6645,7 @@ async fn a_message_read_mid_turn_over_a_plan_that_ran_starts_plan_two() {
         profile_id: None,
         instance_id: None,
         disabled_tools: Vec::new(),
+        tandem: None,
         mission: Some(zeron_proto::ChatMission {
             same_agents: false,
             approve: true,
@@ -6712,6 +6714,7 @@ async fn a_plan_takes_a_changed_size_until_a_step_of_it_runs() {
         profile_id: None,
         instance_id: None,
         disabled_tools: Vec::new(),
+        tandem: None,
         mission: Some(zeron_proto::ChatMission {
             same_agents: false,
             approve: false,
@@ -6804,6 +6807,7 @@ async fn a_new_goal_adds_to_a_plan_with_steps_to_run_and_starts_plan_two_once_al
         profile_id: None,
         instance_id: None,
         disabled_tools: Vec::new(),
+        tandem: None,
         mission: Some(zeron_proto::ChatMission {
             same_agents: false,
             approve: false,
