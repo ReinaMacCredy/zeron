@@ -325,18 +325,21 @@ fn flag_settings(request: &RunRequest) -> Value {
 }
 
 /// Only a 1M window takes a custom auto-compact window: under 200K every
-/// choice would sit at or past the window itself. The CLI reads it at launch
-/// only: `apply_flag_settings` updates `get_settings` but not the compaction
-/// threshold, even after a turn (live-probed on 2.1.293).
+/// choice would sit at or past the window itself. `auto` is sent as the full
+/// 1M: left unset, the CLI (2.1.334 on) drops to 400K after the first turn.
+/// The CLI reads it at launch only: `apply_flag_settings` updates
+/// `get_settings` but not the compaction threshold, even after a turn
+/// (live-probed on 2.1.293 and 2.1.353).
 fn auto_compact_window(request: &RunRequest) -> Option<u64> {
     if disables_1m_context(request) {
         return None;
     }
-    request
+    let pick = request
         .model_options
         .get("autoCompact")
         .and_then(Value::as_str)
-        .and_then(zeron_proto::model_options::auto_compact_tokens)
+        .and_then(zeron_proto::model_options::auto_compact_tokens);
+    Some(pick.unwrap_or(1_000_000))
 }
 
 /// Zeron's own server is left out: its tools are switched one by one.
@@ -3091,7 +3094,7 @@ mod tests {
                 .and_then(|s| s.get("autoCompactWindow").cloned())
         };
         assert_eq!(settings(&request("1m", "400k")), Some(json!(400_000)));
-        assert_eq!(settings(&request("1m", "auto")), None);
+        assert_eq!(settings(&request("1m", "auto")), Some(json!(1_000_000)));
         assert_eq!(settings(&request("200k", "400k")), None);
         assert!(flag_settings(&request("1m", "400k")).get("autoCompactWindow").is_none());
 

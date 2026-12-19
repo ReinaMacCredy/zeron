@@ -65,9 +65,10 @@ pub mod claude {
         }
     }
 
-    /// The CLI's `autoCompactWindow` (100K to 1M tokens). `auto` sends nothing,
-    /// so the CLI keeps the window tuned for the model; the CLI compacts 33K
-    /// before the chosen window (live-probed on 2.1.293 via `get_context_usage`).
+    /// The CLI's `autoCompactWindow` (100K to 1M tokens). `auto` is the whole
+    /// context window, not the CLI's own `auto` (400K on 1M models since
+    /// 2.1.334); the CLI compacts 33K before the chosen window (live-probed on
+    /// 2.1.293 via `get_context_usage`).
     pub fn auto_compact() -> ModelOption {
         ModelOption {
             id: "autoCompact".into(),
