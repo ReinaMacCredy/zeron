@@ -505,14 +505,15 @@ do
 			local opus = { harness = "claude-code", model = "claude-code/opus" }
 			local sonnet = { harness = "claude-code", model = "claude-code/sonnet" }
 			local terra = { harness = "codex", model = "codex/terra" }
-			local function hand(id: string, leg: string, executor: any, why: string, text: string?, more: { [string]: any }?): { any }
+			-- (`standing` is the host's: each hand-off's place among the others.)
+			local function hand(id: string, leg: string, executor: any, why: string, text: string?, more: { [string]: any }?, standing: any?): { any }
 				local from, to = if leg == "executor" then opus else executor, if leg == "executor" then executor else opus
 				local record: { [string]: any } = { leg = leg, planner = opus, executor = executor, why = why, text = text }
 				for k, v in more or {} do
 					record[k] = v
 				end
 				return {
-					{ id = id, role = "system", line = "tandem", text = `{from.model} → {to.model} · {why}`, tandem = record },
+					{ id = id, role = "system", line = "tandem", text = `{from.model} → {to.model} · {why}`, tandem = record, standing = standing },
 					{ id = `{id}-go`, role = "user", from_chat = "s2", continued_on = id, text = "" },
 				}
 			end
@@ -525,12 +526,12 @@ do
 					table.insert(rows, r)
 				end
 			end
-			add(hand("h1", "executor", sonnet, "plan ready", "1. Unquote keys in `parse_key`\n2. Add a test for keys with spaces\n3. Run `cargo test parser`", { replan_if = "a check fails twice · the tokenizer differs from this plan" }))
+			add(hand("h1", "executor", sonnet, "plan ready", "1. Unquote keys in `parse_key`\n2. Add a test for keys with spaces\n3. Run `cargo test parser`", { replan_if = "a check fails twice · the tokenizer differs from this plan" }, { replaced = true }))
 			table.insert(rows, { id = "ta2", role = "assistant", text = "Both edits are in. `cargo test parser` failed twice: `quoted::spaces` expects the key at column 1 and gets 3.", model = "Sonnet" })
 			add(hand("h2", "planner", sonnet, "cargo test parser failed twice", "Did steps 1 and 2 (`parser.rs`, `tests/quoted.rs`). `cargo test parser` failed twice: `quoted::spaces` expects the key at column 1 and gets 3. The plan does not say what the tokenizer returns for a quoted key."))
 			table.insert(rows, { id = "ta3", role = "assistant", text = "The tokenizer already strips the quotes, so the parser must not unquote again. The real bug is the span offset.", model = "Opus" })
-			add(hand("h3", "executor", terra, "plan revised", "1. Keep the key as the tokenizer returns it\n2. Fix the span offset in `tokenizer.rs`\n3. Run `cargo test parser`", { replan_if = "a check fails twice", chat = "t1", device = "box" }))
-			add(hand("h4", "planner", terra, "checks pass", "All plan steps done on Build box. `cargo test parser` passes, 38 tests. The work is on `zeron/build-box/fix-keys`.", { chat = "t1", device = "box", branch = "zeron/build-box/fix-keys" }))
+			add(hand("h3", "executor", terra, "plan revised", "1. Keep the key as the tokenizer returns it\n2. Fix the span offset in `tokenizer.rs`\n3. Run `cargo test parser`", { replan_if = "a check fails twice", chat = "t1", device = "box" }, { revised = true, latest = true }))
+			add(hand("h4", "planner", terra, "checks pass", "All plan steps done on Build box. `cargo test parser` passes, 38 tests. The work is on `zeron/build-box/fix-keys`.", { chat = "t1", device = "box", branch = "zeron/build-box/fix-keys" }, { unmerged = true }))
 			table.insert(rows, { id = "ta4", role = "assistant", text = "Keys with spaces parse now: the bug was the span offset in `tokenizer.rs`. The work is on branch `zeron/build-box/fix-keys`, not merged into this folder.", model = "Opus" })
 			store.messages:set(rows)
 		end,

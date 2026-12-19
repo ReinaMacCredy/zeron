@@ -119,8 +119,9 @@ export type Message = {
 	continued_on: string?,
 	relay: string?,
 	created: number?,
-	-- A Tandem hand-off's record (line "tandem"; ds/tandem).
+	-- A Tandem hand-off's record (line "tandem"; ds/tandem), and its place among the chat's others as the host tells it.
 	tandem: Tandem.Record?,
+	standing: Tandem.Standing?,
 }
 
 export type Props = {
@@ -1972,44 +1973,6 @@ local function Transcript(props: Props): Node
 			find = if find_for and key then find_for(key) else nil,
 		}
 	end
-	-- Each Tandem hand-off's place among the others: the latest plan (open), one
-	-- replaced by a later plan for the same prompt, the last hand-back naming
-	-- a branch.
-	local tandem_standing = ui.computed(function(): { [string]: Tandem.Standing }
-		local out: { [string]: Tandem.Standing } = {}
-		local latest: Tandem.Standing? = nil
-		local plans: { string } = {}
-		local branches: { [string]: Tandem.Standing } = {}
-		for _, x in messages:get() do
-			if x.role == "user" and x.from_chat == nil then
-				plans = {}
-			elseif x.role == "system" and x.line == "tandem" and x.tandem then
-				local t = x.tandem :: Tandem.Record
-				local s: Tandem.Standing = {}
-				if t.leg ~= "planner" and t.text and t.text ~= "" then
-					local before = plans[#plans]
-					if before then
-						s.revised = true
-						out[before].replaced = true
-					end
-					table.insert(plans, x.id)
-					latest = s
-				elseif t.leg == "planner" and t.branch then
-					local was = branches[t.branch]
-					if was then
-						was.unmerged = nil
-					end
-					s.unmerged = true
-					branches[t.branch] = s
-				end
-				out[x.id] = s
-			end
-		end
-		if latest then
-			latest.latest = true
-		end
-		return out
-	end)
 	local function tandem_named(side: Tandem.Side?): Tandem.Named
 		local catalog = if props.catalog then props.catalog() else nil
 		local harness = side and side.harness
@@ -3903,7 +3866,7 @@ local function Transcript(props: Props): Node
 						end,
 						named = tandem_named,
 						standing = function(): Tandem.Standing
-							return tandem_standing:get()[m.id] or {}
+							return state:get().standing or {}
 						end,
 						prose = function(text: () -> string, ink: string?): Node
 							return Markdown { text = text, small = true, ink = ink, breaks = true, open = props.open_link, chat_mark = chat_mark, link_menu = props.link_menu }

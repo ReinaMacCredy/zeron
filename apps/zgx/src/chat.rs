@@ -776,6 +776,8 @@ struct View {
     subagents: Shared,
     /// The window's chat's Activity (`activity::of_row`), its latest entries'.
     activity: Option<Shared>,
+    /// The side the window's chat's last Tandem hand-off went to (`tandem_standing`).
+    tandem_leg: Option<Shared>,
     draft: Shared,
     stats: Shared,
     /// The live tok/s: on its own, so a rate moving repaints those digits and no reader of the session.
@@ -1122,6 +1124,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
         subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
         activity: Some(host.shared("chat.activity", Value::List(Rc::from([])))),
+        tandem_leg: Some(host.shared("chat.tandem_leg", Value::Nil)),
         draft: host.shared("chat.draft", draft_value("", "")),
         stats: host.shared("chat.stats", Value::Nil),
         token_rate: host.shared("chat.token_rate", Value::Nil),
@@ -1497,6 +1500,7 @@ fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
         messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Rc::from([]))),
         subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Rc::from([]))),
         activity: None,
+        tandem_leg: None,
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
         stats: host.shared(&format!("chat.lane.{slot}.stats"), Value::Nil),
         token_rate: host.shared(&format!("chat.lane.{slot}.token_rate"), Value::Nil),
@@ -4039,6 +4043,9 @@ impl View {
             if let Some(activity) = &self.activity {
                 activity.set(Value::List(Rc::from([])));
             }
+            if let Some(leg) = &self.tandem_leg {
+                leg.set(Value::Nil);
+            }
         }
         self.draft.set(draft_value("", ""));
         self.subscribe();
@@ -4070,6 +4077,9 @@ impl View {
         self.subagents.set(Value::List(Rc::from([])));
         if let Some(activity) = &self.activity {
             activity.set(Value::List(Rc::from([])));
+        }
+        if let Some(leg) = &self.tandem_leg {
+            leg.set(Value::Nil);
         }
         self.draft.set(draft_value("", ""));
         self.publish_session();
@@ -4582,6 +4592,7 @@ impl View {
         let chats = CHATS.with(Rc::clone);
         let subagents;
         let activity;
+        let tandem_leg;
         let list = {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
@@ -4660,6 +4671,7 @@ impl View {
                 list.insert(at, fork_seam(chats.chat(&source).as_ref()));
             }
             fold_continuations(&mut list, &open.id);
+            tandem_leg = tandem_standing(&mut list);
             let open = &*open;
             // (A Compare's prompt is answered in its children's chats, never here.)
             if let Some(last) = open.entries.last()
@@ -4717,6 +4729,9 @@ impl View {
         self.subagents.set(Value::List(subagents.into()));
         if let Some(shared) = &self.activity {
             shared.set(Value::List(activity.into()));
+        }
+        if let Some(shared) = &self.tandem_leg {
+            shared.set(tandem_leg.map_or(Value::Nil, |leg| Value::from(leg.as_str())));
         }
         self.messages.set(Value::List(list.into()));
         self.publish_draft();
@@ -8089,9 +8104,10 @@ fn is_prompt(row: &Value) -> bool {
 
 /// An entry each publish reads (the prompts, the compactions `compaction_wait`
 /// times): never folded, so reading it never opens one.
+// (A prompt and a Tandem divider stay whole for `tandem_standing`, which reads them on every publish.)
 fn kept_whole(entry: &Json) -> bool {
     entry["role"].as_str() == Some("user")
-        || entry["parts"].as_array().into_iter().flatten().any(|p| p["kind"].as_str() == Some("compaction"))
+        || entry["parts"].as_array().into_iter().flatten().any(|p| matches!(p["kind"].as_str(), Some("compaction" | "tandem")))
 }
 
 // The engine writes a seam entry for `ForkSideChat` but none for `ForkChat`.
@@ -8256,6 +8272,60 @@ fn fold_continuations(list: &mut [Value], chat: &str) {
         list[at] = with_fields(list[at].clone(), [("continued_on", on), ("text", Value::from(""))]);
         list[at - 1] = with_fields(list[at - 1].clone(), [("continued", continued)]);
     }
+}
+
+/// Tells each Tandem divider its place among the chat's others (`standing`): the
+/// latest plan, a plan a later one replaced for the same prompt, the last
+/// hand-back naming a branch. Answers the side the last hand-off since the person's
+/// latest prompt went to. Read here so the script never reads the transcript for either.
+fn tandem_standing(list: &mut [Value]) -> Option<String> {
+    fn word(row: &Value, key: &str) -> Option<String> {
+        match row.field(key) {
+            Some(Value::Str(s)) if !s.is_empty() => Some(s.to_string()),
+            _ => None,
+        }
+    }
+    // latest, revised, replaced, unmerged
+    let mut found: Vec<(usize, [bool; 4])> = Vec::new();
+    let mut latest = None;
+    let mut plan = None;
+    let mut leg = None;
+    let mut branches: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (at, row) in list.iter().enumerate() {
+        if matches!(row, Value::Folded(_)) {
+            continue;
+        }
+        if word(row, "role").as_deref() == Some("user") && word(row, "from_chat").is_none() {
+            plan = None;
+            leg = None;
+            continue;
+        }
+        let Some(told) = row.field("tandem").filter(|_| word(row, "line").as_deref() == Some("tandem")) else { continue };
+        leg = word(told, "leg");
+        let planner = leg.as_deref() == Some("planner");
+        let mut s = [false; 4];
+        if !planner && word(told, "text").is_some() {
+            if let Some(before) = plan.replace(found.len()) {
+                s[1] = true;
+                found[before].1[2] = true;
+            }
+            latest = Some(found.len());
+        } else if planner && let Some(branch) = word(told, "branch") {
+            if let Some(was) = branches.insert(branch, found.len()) {
+                found[was].1[3] = false;
+            }
+            s[3] = true;
+        }
+        found.push((at, s));
+    }
+    if let Some(latest) = latest {
+        found[latest].1[0] = true;
+    }
+    for (at, s) in found.into_iter().filter(|(_, s)| s.contains(&true)) {
+        let standing = Value::record(["latest", "revised", "replaced", "unmerged"].into_iter().zip(s.map(Value::Bool)));
+        list[at] = with_fields(list[at].clone(), [("standing", standing)]);
+    }
+    leg
 }
 
 fn wake_row(id: &str) -> Value {
@@ -11960,6 +12030,8 @@ mod tests {
         assert_eq!(folded.subagents, whole.subagents);
         let streaming = serde_json::json!({ "id": "e2", "role": "assistant", "status": "streaming", "parts": [] });
         assert!(!matches!(super::built_for(&streaming, &context, true).row, Some(Value::Folded(_))), "still being written");
+        let divider = serde_json::json!({ "id": "e3", "role": "system", "parts": [{ "kind": "tandem", "id": "p", "record": { "leg": "executor", "planner": { "harness": "claude-code" }, "executor": { "harness": "codex" } } }] });
+        assert!(matches!(super::built_for(&divider, &context, true).row, Some(Value::Map(_))), "a Tandem divider stays whole: the host reads it on every publish");
     }
 
     #[test]
@@ -13580,6 +13652,30 @@ mod tests {
         let mut list = vec![divider, said("u8", "Keep going.", Some("me"))];
         fold_continuations(&mut list, "me");
         assert_eq!(field(&list[1], "text"), "Keep going.", "only the hand-off's own row is the divider's");
+
+        // Each divider's place among the others, as the host tells it.
+        let hand = |id: &str, leg, branch: Option<&str>| {
+            let record = zeron_proto::tandem::TandemRecord { leg, branch: branch.map(Into::into), ..record.clone() };
+            let part = serde_json::to_value(zeron_doc::MessagePart::Tandem { id: "p".into(), record }).unwrap();
+            message(&json!({ "id": id, "role": "system", "parts": [{ "kind": "text", "id": "t0", "text": "" }, part] }), None).unwrap()
+        };
+        use zeron_proto::tandem::TandemLeg::{Executor, Planner};
+        let mut list = vec![
+            said("u1", "Fix the parser.", None),
+            hand("d1", Executor, None),
+            said(&run, "Edit the parser", Some("me")),
+            hand("d2", Planner, Some("zeron/pc/fix")),
+            hand("d3", Executor, None),
+            hand("d4", Planner, Some("zeron/pc/fix")),
+            said("u2", "And the lexer?", None),
+            hand("d5", Executor, None),
+        ];
+        assert_eq!(tandem_standing(&mut list).as_deref(), Some("executor"));
+        let standing = |row: &Value| {
+            let s = row.field("standing");
+            ["latest", "revised", "replaced", "unmerged"].into_iter().filter(|k| matches!(s.and_then(|s| s.field(k)), Some(Value::Bool(true)))).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!([1, 3, 4, 5, 7].map(|at| standing(&list[at])), ["replaced", "", "revised", "unmerged", "latest"]);
     }
 
     #[test]
@@ -15109,6 +15205,7 @@ mod tests {
                     messages: host.shared(&format!("t.{slot}.messages"), Value::Nil),
                     subagents: host.shared(&format!("t.{slot}.subagents"), Value::Nil),
                     activity: None,
+                    tandem_leg: None,
                     draft: host.shared(&format!("t.{slot}.draft"), Value::Nil),
                     stats: host.shared(&format!("t.{slot}.stats"), Value::Nil),
                     token_rate: host.shared(&format!("t.{slot}.rate"), Value::Nil),
@@ -15216,6 +15313,7 @@ mod tests {
                 messages: host.shared("t.messages", Value::Nil),
                 subagents: host.shared("t.subagents", Value::Nil),
                 activity: None,
+                tandem_leg: None,
                 draft: host.shared("t.draft", Value::Nil),
                 stats: host.shared("t.stats", Value::Nil),
                 token_rate: host.shared("t.rate", Value::Nil),
@@ -15347,6 +15445,7 @@ mod tests {
                 messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
                 subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
                 activity: None,
+                tandem_leg: None,
                 draft: app.host.shared("t.draft", draft_value("", "")),
                 rpc: RefCell::default(),
                 open: RefCell::new(Some(open)),
@@ -15404,6 +15503,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "fork".into(), entries, heard: true, ..Open::default() })),
@@ -15461,6 +15561,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(None),
@@ -15638,6 +15739,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
@@ -15683,6 +15785,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -15769,6 +15872,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -15816,6 +15920,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             stats: app.host.shared("t.stats", Value::Nil),
             token_rate: app.host.shared("t.token_rate", Value::Nil),
@@ -15871,6 +15976,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
             activity: None,
+            tandem_leg: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),

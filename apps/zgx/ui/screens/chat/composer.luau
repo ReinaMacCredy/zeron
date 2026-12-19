@@ -2017,16 +2017,7 @@ local function Composer(): Node
 				shown = tandem_offered,
 				-- (The side named by the run's last hand-off row, read back to the prompt that started it.)
 				working = function(): string?
-					local rows = store.messages:get()
-					for i = #rows, 1, -1 do
-						local r = rows[i]
-						if r.role == "system" and r.line == "tandem" then
-							return if r.tandem then r.tandem.leg else nil
-						elseif r.role == "user" and r.from_chat == nil then
-							return nil
-						end
-					end
-					return nil
+					return store.tandem_leg:get()
 				end,
 				device_look = sessions.device_look :: any,
 				home = function(): string?
