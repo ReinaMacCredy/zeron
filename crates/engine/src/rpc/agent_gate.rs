@@ -34,6 +34,11 @@
 //! connection that proved none gets the least. This bounds the tools, not a
 //! shell: an agent's shell that can read `ipc-token` and dial the port is
 //! already the person.
+//!
+//! A client outside Zeron (`zeron mcp --client`) proves the person with that
+//! full token, is scoped as an agent at the handshake, and binds a hidden chat
+//! of its own with `BindClient`. It is gated here as that chat, which is in
+//! full access: never as the person, and never with more than a chat has.
 
 use serde_json::{Value, json};
 use zeron_proto::tools::{ToolGroup, group_live};
@@ -230,7 +235,8 @@ impl EngineRpc {
         if method == methods::FETCH_WORK {
             let key = params["key"].as_str().unwrap_or_default();
             let own = chat.as_deref().is_some_and(|chat| {
-                if key.starts_with("keep:") {
+                // A chat an outside client opened carries no `createdByChatId` (it is the person's top-level chat), so the ledger is its proof too.
+                if key.starts_with("keep:") || zeron_proto::is_client_chat(chat) {
                     let folder = self
                         .workspace
                         .chat(chat)
@@ -772,6 +778,38 @@ mod tests {
         })
         .await;
         assert!(kept.is_err(), "a kept folder this chat never sent");
+
+        // A chat an outside client opened is top level, so the ledger of what its folder sent is its proof.
+        let here = tempfile::tempdir().unwrap();
+        let client = rpc.client_chat("Claude Code", here.path().to_str().unwrap()).unwrap();
+        let folder = core.workspace.chat(&client).unwrap().unwrap().cwd.unwrap();
+        crate::work::ledger_update(rpc.repos.data_dir(), |ledger| {
+            ledger.sent.insert(
+                "far-own".into(),
+                crate::work::Sent {
+                    work_id: "w".into(),
+                    device_id: "laptop".into(),
+                    device: "Laptop".into(),
+                    remote_cwd: "/far".into(),
+                    repo: folder,
+                    branch: None,
+                    tip: "t".into(),
+                    snapshot: "s".into(),
+                    tree: "t".into(),
+                    place: crate::work::Place::Project,
+                    back: None,
+                    back_tree: None,
+                },
+            )
+        })
+        .unwrap();
+        for (key, allowed) in [("far-own", true), ("far", false)] {
+            let fetched = with_caller(agent(&client), async {
+                rpc.agent_gate(methods::FETCH_WORK, json!({"key": key}))
+            })
+            .await;
+            assert_eq!(fetched.is_ok(), allowed, "{key}: {fetched:?}");
+        }
         core.sessions.shutdown().await;
     }
 

@@ -60,6 +60,11 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
             ),
             tool("read_thread", "Read the tail of a thread's transcript."),
             needs(
+                "thread_status",
+                "Find one thread by its title, project, device or harness and say how it is doing.",
+                "read_thread",
+            ),
+            needs(
                 "search_threads",
                 "Find threads, old and archived ones included, by words in their title or transcript.",
                 "read_thread",
@@ -192,6 +197,10 @@ pub const TOOL_GROUPS: &[ToolGroupInfo] = &[
             tool(
                 "orchestrator_capabilities",
                 "Harnesses, their models and availability, from the same catalog as the composer.",
+            ),
+            tool(
+                "preview_launch",
+                "Say where a new chat would run, and whether this chat's code would go with it, without starting it.",
             ),
             tool(
                 "create_chat",
@@ -821,7 +830,7 @@ mod tests {
         let mut settings = ToolSettings::default();
         settings.set_tool("interrupt_thread", false);
         settings.set_group(ToolGroup::Threads, false);
-        assert_eq!(settings.disabled(&[]).len(), 14);
+        assert_eq!(settings.disabled(&[]).len(), 15);
         settings.set_group(ToolGroup::Threads, true);
         assert_eq!(settings.disabled(&[]), BTreeSet::from(["interrupt_thread"]));
     }
@@ -915,7 +924,7 @@ mod tests {
         let count = |group, disabled: &BTreeSet<&str>| tool_group(group).received(disabled);
         let none = BTreeSet::new();
         let threads = count(ToolGroup::Threads, &none);
-        assert_eq!((threads.tools, threads.actions), (11, 4));
+        assert_eq!((threads.tools, threads.actions), (12, 4));
         let devices = count(ToolGroup::Devices, &none);
         assert_eq!((devices.tools, devices.actions), (1, 4));
         let computer = count(ToolGroup::Computer, &none).tools;

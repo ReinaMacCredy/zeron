@@ -210,6 +210,104 @@ pub struct ThreadTools {
     reports: tokio::sync::OnceCell<bool>,
     delegation: Delegation,
     cwd: Option<String>,
+    outside: bool,
+}
+
+/// Every tool a client outside Zeron (`zeron mcp --client`) is served, as its
+/// hidden chat. An allowlist, so a tool added later stays out until it is
+/// placed here or in `OUTSIDE_REFUSED`.
+pub(crate) const OUTSIDE_TOOLS: &[&str] = &[
+    "list_threads",
+    "thread_status",
+    "read_thread",
+    "search_threads",
+    "create_thread",
+    "send_message_to_thread",
+    "wait_threads",
+    "set_thread",
+    "interrupt_thread",
+    "respond_to_input",
+    "terminal",
+    "list_devices",
+    "run_on_device",
+    "fetch_work",
+    "project_actions",
+    ui_driver::TOOL,
+    ui_driver::DRIVE_TOOL,
+    "tasks",
+    "agent_profiles",
+    docs::TOOL,
+    "list_projects",
+    "orchestrator_capabilities",
+    "preview_launch",
+    plugins::CREATE_PLUGIN,
+    plugins::LIST_PLUGINS,
+    plugins::PLUGIN_STATUS,
+    plugins::INSTALL_PLUGIN,
+    plugins::UPDATE_PLUGIN,
+    plugins::DESCRIBE_ELEMENTS,
+    plugins::LIST_TEMPLATES,
+    plugins::CREATE_TEMPLATE,
+    plugins::USE_TEMPLATE,
+    plugins::TEMPLATE_STATUS,
+    plugins::DELETE_TEMPLATE,
+    plugins::DESCRIBE_APP,
+    plugins::EXPORT_TEMPLATE,
+    plugins::IMPORT_TEMPLATE,
+    themes::LIST_THEMES,
+    themes::GET_THEME,
+    themes::CREATE_THEME,
+    themes::UPDATE_THEME,
+    themes::DELETE_THEME,
+    themes::USE_THEME,
+    mcp_servers::LIST_MCP_SERVERS,
+    mcp_servers::REQUEST_MCP_CHANGE,
+    crate::tools::ZERON_DISCOVER,
+    crate::tools::ZERON_CALL,
+    "mcp_tools",
+    "mcp_call",
+];
+
+const NO_RUN: &str = "it needs a live Zeron run, and a client's chat runs no agent";
+const NOT_SEEN: &str = "it shows in the calling chat, and the person cannot see a client's chat";
+const NO_WAKE: &str = "its news wakes the calling chat, and a client's chat runs no agent";
+const NO_TASKS: &str = "it follows a chat made with create_chat, which a client does not make: use thread_status, send_message_to_thread and interrupt_thread";
+
+/// The tools a client outside Zeron is refused, each with why.
+pub(crate) const OUTSIDE_REFUSED: &[(&str, &str)] = &[
+    (zeron_proto::ADVISOR_TOOL, "it reviews the calling chat's transcript, and a client's chat has none"),
+    ("watch_threads", "its news wakes the calling chat, and a client's chat runs no agent: wait with wait_threads"),
+    ("takeover", NO_WAKE),
+    ("ask_user", "the question shows in the calling chat, and the person cannot see a client's chat: ask them yourself"),
+    ("move_thread", "it moves the calling chat's conversation, and a client's is not in Zeron"),
+    ("request_secret", NOT_SEEN),
+    ("plan", "its steps run through create_chat, which a client does not have"),
+    ("context_settings", NO_RUN),
+    ("compact", NO_RUN),
+    (html_render::PREVIEW_TOOL, NO_RUN),
+    ("html_render", NOT_SEEN),
+    (visual::TOOL, NOT_SEEN),
+    (visual::IMAGE_TOOL, NOT_SEEN),
+    ("device", NO_RUN),
+    ("create_chat", "a chat delegated by a hidden chat has no row in the sidebar: start the work with create_thread, which takes project, device, harness, model and wait"),
+    ("create_chats", "a chat delegated by a hidden chat has no row in the sidebar: start each with create_thread"),
+    ("review_changes", NO_WAKE),
+    ("resolve_findings", "it answers a review_changes review, which a client does not start"),
+    ("task_status", NO_TASKS),
+    ("cancel_task", NO_TASKS),
+    ("resume_task", NO_TASKS),
+    (REPORT_PROGRESS, "only a delegated chat reports progress"),
+];
+
+/// Why `name` is not for a client outside Zeron, or `None` when it is served.
+pub(crate) fn outside_refusal(name: &str) -> Option<String> {
+    if OUTSIDE_TOOLS.contains(&name) || plugins::is_plugin_tool_name(name) {
+        return None;
+    }
+    Some(match OUTSIDE_REFUSED.iter().find(|(tool, _)| *tool == name) {
+        Some((_, why)) => format!("{name} is not served to a client outside Zeron: {why}."),
+        None => unknown_tool(name),
+    })
 }
 
 struct ComputerCallGuard<'a> {
@@ -460,6 +558,21 @@ fn thread_tool_list() -> Value {
                     "device": { "type": "string", "description": "Only the chats that device hosts (id or name)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
                     "cursor": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "thread_status",
+            "description": "How one thread is doing, in one compact read. `thread` is its id, the start of its id, its title, or words its title holds; `device`, `project` and `harness` narrow the search or stand alone. One match returns its `state`: working, needs_input (a question or approval is pending: `needsOwner` is true and `pendingInput` is the question), ended (its turn is over, which is not proof its task is done), errored, stale (it stopped reporting mid-turn), or offline (its device is: `status`, list_threads' own word for it, and the rest are the last this device heard). With it come `last` (the newest entry's role and first 120 characters), `updatedAt` and `ageSeconds`, `statusAt` (when its device last reported), `background`, the `device` with `online` and `lastSeenAt`, the `project`, `cwd`, harness and model; `synced` false means this device's copy of another device's thread is behind, so `last` may be old. Several matches return `matches` (up to 10, newest first) and no status: call again with one `threadId`, never pick one for the person. Archived threads only with `includeArchived`.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread": { "type": "string", "description": "An id, the first characters of one (4 or more), a title, or words of a title." },
+                    "device": { "type": "string", "description": "Only threads that device hosts (id or name, see list_devices)." },
+                    "project": { "type": "string", "description": "Only threads of that project (id, folder path or name), on any device." },
+                    "harness": { "type": "string", "description": "Only threads on that harness, such as claude-code or codex." },
+                    "includeArchived": { "type": "boolean" }
                 },
                 "additionalProperties": false
             }
@@ -983,6 +1096,25 @@ fn thread_tool_list() -> Value {
             }
         },
         {
+            "name": "preview_launch",
+            "description": "Where create_thread or create_chat would run with these arguments, resolved without starting anything: no chat is made and no code is sent. For another device it asks that device, which may fetch the project's remote branches into refs of its own to answer and changes nothing else. Returns the `device` (with `online`, `takesWork` and why not), the `project`, the exact folder as `cwd`, the `harness`, `model` (null is the harness's default) and `reasoning`, whether that device's catalog lists the model (`modelChecked`, null when the catalog could not be read), and `code`: whether this chat's folder would be sent there, uncommitted changes included, or which copy it would run on instead. What a launch refuses is refused here in the same words: a device or project name that fits none or several, a device that takes no work or does not answer, a folder that does not exist. A model named here that the harness does not offer on that device is an error too, which a launch on another device does not check. A create_chat `role` route is not previewed. Call it before a launch in another project or on another device when the person named the place.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "device": { "type": "string", "description": "Id or name, from list_devices; default this device." },
+                    "project": { "type": "string", "description": "Project id, path or name, on that device." },
+                    "cwd": { "type": "string", "description": "An existing directory there." },
+                    "code": { "type": "boolean", "description": "As create_chat's: false keeps this chat's folder here." },
+                    "worktree": { "type": "boolean", "description": "As create_chat's." },
+                    "harness": { "type": "string" },
+                    "model": { "type": "string" },
+                    "reasoning": { "type": "string", "enum": REASONING_LEVELS },
+                    "profile": { "type": "string", "description": "Agent profile id." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "create_chat",
             "description": "Delegate work to a child of this chat (kind subagent, the default) on any installed harness and model (orchestrator_capabilities), on this device or another of the person's (`device`). Put the whole task in `prompt`, or pass `forward: true` when the person's last message is the task: the child gets it as they wrote it, files included, and `prompt` is then only your note. It runs in the background: this returns a taskId and chatId at once, you carry on or end your turn, your chat then reads as waiting, and Zeron wakes you with the result. Don't wait or poll. `mode: \"wait\"` blocks instead: only for something short you can't go on without. For several at once use create_chats. Harness, model, reasoning and access mode inherit unless `profile`, `target` or `harness`/`model`/`reasoning` set them; a `role` with none of them runs on its Settings > Routing route, and `access` only narrows. `stepId` runs that step of this chat's plan. `project` and `cwd` start it in another project or folder.",
             "inputSchema": chat_request.clone()
@@ -1088,7 +1220,24 @@ impl ThreadTools {
             reports: tokio::sync::OnceCell::new(),
             delegation: Delegation::from_env(),
             cwd: None,
+            outside: false,
         }
+    }
+
+    /// For a client outside Zeron (`zeron mcp --client`), speaking as the hidden chat `BindClient` gave it.
+    pub fn outside(client: RpcClient, chat_id: impl Into<String>) -> Self {
+        Self {
+            outside: true,
+            run_secret: None,
+            waits_on_background: false,
+            delegation: Delegation::Off,
+            ..Self::new(client, chat_id)
+        }
+    }
+
+    /// Resolves when the engine connection these tools use is gone.
+    pub async fn engine_closed(&self) {
+        self.client.closed().await
     }
 
     pub fn with_cwd(mut self, cwd: Option<String>) -> Self {
@@ -1278,6 +1427,11 @@ impl ThreadTools {
     async fn tools(&self) -> Value {
         let disabled = self.disabled_tools().await;
         let mut tools = tool_list();
+        if self.outside
+            && let Some(list) = tools.as_array_mut()
+        {
+            list.retain(|tool| tool["name"].as_str().is_some_and(|name| outside_refusal(name).is_none()));
+        }
         if self.waits_on_background
             && let Some(list) = tools.as_array_mut()
         {
@@ -1395,6 +1549,11 @@ impl ThreadTools {
     }
 
     pub async fn call_tool(&self, name: &str, args: Value, request_id: &Value) -> Option<Value> {
+        if self.outside
+            && let Some(refusal) = outside_refusal(name)
+        {
+            return Some(json!({ "content": [{ "type": "text", "text": refusal }], "isError": true }));
+        }
         self.ensure_bound().await;
         if let Some(secret) = self.secret()
             && ZERON_COMPUTER_TOOL_NAMES.contains(&name)
@@ -1444,6 +1603,7 @@ impl ThreadTools {
     pub async fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "list_threads" => self.list_threads(args).await,
+            "thread_status" => Box::pin(self.thread_status(args)).await,
             "read_thread" => self.read_thread(args).await,
             "search_threads" => self.search_threads(args).await,
             "create_thread" => self.create_thread(args).await,
@@ -1475,6 +1635,7 @@ impl ThreadTools {
             "device" => self.device_tool(args).await,
             "list_projects" => self.list_projects().await,
             "orchestrator_capabilities" => self.orchestrator_capabilities(args).await,
+            "preview_launch" => Box::pin(self.preview_launch(args)).await,
             "create_chat" => self.create_chat(args, 0).await,
             "create_chats" => self.create_chats(args).await,
             "review_changes" => self.review_changes(args).await,
@@ -1513,7 +1674,7 @@ impl ThreadTools {
             plugin if plugins::is_plugin_tool_name(plugin) => {
                 self.call_plugin_tool(plugin, args).await
             }
-            other => Err(format!("unknown tool: {other}")),
+            other => Err(unknown_tool(other)),
         }
     }
 
@@ -1550,7 +1711,7 @@ impl ThreadTools {
             .iter()
             .find(|chat| chat.id == self.chat_id)
             .cloned()
-            .ok_or_else(|| format!("this chat ({}) is not in the registry", self.chat_id))?;
+            .ok_or_else(|| self.unregistered())?;
         let peers = chats
             .into_iter()
             .filter(|chat| {
@@ -1569,12 +1730,19 @@ impl ThreadTools {
             .iter()
             .find(|chat| chat.id == self.chat_id)
             .cloned()
-            .ok_or_else(|| format!("this chat ({}) is not in the registry", self.chat_id))?;
+            .ok_or_else(|| self.unregistered())?;
         let threads = chats
             .into_iter()
             .filter(|chat| !zeron_proto::is_supervisor_chat(&chat.id))
             .collect();
         Ok((caller, threads))
+    }
+
+    fn unregistered(&self) -> String {
+        format!(
+            "this chat ({}) is not in the registry: `zeron mcp --chat` takes the id of a chat in Zeron's sidebar. A client that is no Zeron chat runs `zeron mcp --client <its name>`.",
+            self.chat_id
+        )
     }
 
     /// `thread_id` anywhere in the workspace, or a scope error.
@@ -1727,12 +1895,8 @@ impl ThreadTools {
         let devices: Vec<zeron_proto::Device> =
             self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
         if let Some(key) = device {
-            let id = devices
-                .iter()
-                .find(|d| d.id == key || d.name.eq_ignore_ascii_case(key))
-                .map(|d| d.id.clone())
-                .ok_or_else(|| format!("no device {key}; list_devices names them"))?;
-            peers.retain(|chat| chat.device_id == id);
+            let id = &device_of(&devices, key)?.id;
+            peers.retain(|chat| &chat.device_id == id);
         }
         peers.sort_by(|a, b| list_key(a).cmp(&list_key(b)));
         let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
@@ -1940,6 +2104,146 @@ impl ThreadTools {
         Ok(page)
     }
 
+    pub async fn thread_status(&self, args: &Value) -> Result<Value, String> {
+        let text = |key: &str| match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim())),
+            _ => Err(format!("{key} must be a nonempty string")),
+        };
+        let (key, device, project, harness) = (
+            text("thread")?,
+            text("device")?,
+            text("project")?,
+            text("harness")?,
+        );
+        if key.is_none() && device.is_none() && project.is_none() && harness.is_none() {
+            return Err("name the thread (its id, the start of its id, or its title), or narrow by device, project or harness".into());
+        }
+        let (caller, mut threads) = self.workspace_threads().await?;
+        let here = caller.device_id;
+        let devices: Vec<zeron_proto::Device> =
+            self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+        let spaces: Vec<Space> = self.snapshot(methods::WATCH_SPACES, json!({})).await?;
+        let archived = args["includeArchived"].as_bool().unwrap_or(false);
+        threads.retain(|chat| {
+            (archived || !chat.archived) && (!chat.is_system() || chat.id == self.chat_id)
+        });
+        if let Some(key) = device {
+            let id = &device_of(&devices, key)?.id;
+            threads.retain(|chat| &chat.device_id == id);
+        }
+        if let Some(key) = harness {
+            let harness: HarnessId = serde_json::from_value(json!(key))
+                .map_err(|_| format!("unknown harness {key:?}"))?;
+            threads.retain(|chat| chat.config.as_ref().is_some_and(|c| c.harness == harness));
+        }
+        if let Some(key) = project {
+            let path = key.trim_end_matches('/');
+            let ids: HashSet<&str> = spaces
+                .iter()
+                .filter(|space| {
+                    space.id == key
+                        || space.path.trim_end_matches('/') == path
+                        || space.display_name().eq_ignore_ascii_case(key)
+                })
+                .map(|space| space.id.as_str())
+                .collect();
+            if ids.is_empty() {
+                return Err(format!("no project {key} on any device"));
+            }
+            threads.retain(|chat| chat.space_id.as_deref().is_some_and(|id| ids.contains(id)));
+        }
+        let mut found = match key {
+            Some(key) => threads_named(&threads, key),
+            None => threads.iter().collect(),
+        };
+        found.sort_by(|a, b| list_key(a).cmp(&list_key(b)));
+        let sessions: Vec<Session> = self.snapshot(methods::WATCH_SESSIONS, json!({})).await?;
+        let now = Utc::now();
+        let chat = match found.as_slice() {
+            [] => {
+                return Err(format!(
+                    "no thread matches{}{}",
+                    key.map(|key| format!(" {key:?}")).unwrap_or_default(),
+                    if archived { "" } else { "; includeArchived looks at archived ones too" }
+                ));
+            }
+            [chat] => *chat,
+            many => {
+                let matches: Vec<Value> = many
+                    .iter()
+                    .take(STATUS_MATCHES)
+                    .map(|chat| {
+                        json!({
+                            "threadId": chat.id,
+                            "title": chat.title,
+                            "device": devices.iter().find(|d| d.id == chat.device_id).map(|d| &d.name),
+                            "project": project_json(&spaces, chat.space_id.as_deref())["name"],
+                            "harness": chat.config.as_ref().map(|c| c.harness),
+                            "status": status_of(&sessions, &chat.id, now),
+                            "updatedAt": stamp(updated_at(chat)),
+                        })
+                    })
+                    .collect();
+                return Ok(json!({
+                    "matches": matches,
+                    "count": many.len(),
+                    "note": "Several threads match. Call thread_status again with one threadId, or narrow with device, project or harness; do not pick one for the person.",
+                }));
+            }
+        };
+        let device = device_json(&devices, &chat.device_id, &here, now);
+        let synced = if device["local"] == false && device["online"] == true {
+            let caught_up = self
+                .call_engine(
+                    methods::CATCH_UP_CHAT,
+                    json!({ "chatId": chat.id, "timeoutMs": STATUS_CATCH_UP_MS }),
+                )
+                .await;
+            json!(caught_up.is_ok_and(|reply| reply["caughtUp"] == true))
+        } else {
+            Value::Null
+        };
+        let row = self
+            .row_of(
+                chat,
+                &sessions,
+                now,
+                zeron_proto::SETTLE_AFTER_DAYS_DEFAULT,
+                &Value::Null,
+            )
+            .await?;
+        let session = sessions.iter().find(|session| session.chat_id == chat.id);
+        let state = match row["status"].as_str().unwrap_or("idle") {
+            _ if device["online"] == false => "offline",
+            _ if session.is_some_and(|s| zeron_proto::view::session_stale(s, now)) => "stale",
+            "awaiting_input" => "needs_input",
+            "working" => "working",
+            "errored" => "errored",
+            _ => "ended",
+        };
+        Ok(json!({
+            "threadId": chat.id,
+            "title": chat.title,
+            "state": state,
+            "status": row["status"],
+            "needsOwner": !row["pendingInput"].is_null(),
+            "pendingInput": row["pendingInput"],
+            "last": { "role": row["lastRole"], "text": row["lastText"] },
+            "updatedAt": row["updatedAt"],
+            "ageSeconds": (now - updated_at(chat)).num_seconds().max(0),
+            "statusAt": session.map(|s| stamp(s.updated_at)),
+            "background": row["background"],
+            "delegationStatus": row["delegationStatus"],
+            "device": device,
+            "project": project_json(&spaces, chat.space_id.as_deref()),
+            "cwd": chat.work_path(),
+            "harness": row["harness"],
+            "model": row["model"],
+            "synced": synced,
+        }))
+    }
+
     async fn advisor(&self, args: &Value) -> Result<String, String> {
         let mut params = json!({ "chatId": self.chat_id });
         if let Some(question) = args["question"].as_str() {
@@ -2109,18 +2413,19 @@ impl ThreadTools {
         Ok(out)
     }
 
-    async fn projects(&self, caller: &Chat) -> Result<Vec<Space>, String> {
+    async fn projects(&self, device_id: &str) -> Result<Vec<Space>, String> {
         let spaces: Vec<Space> = self.snapshot(methods::WATCH_SPACES, json!({})).await?;
         Ok(spaces
             .into_iter()
-            .filter(|space| space.device_id == caller.device_id)
+            .filter(|space| space.device_id == device_id)
             .collect())
     }
 
     pub async fn list_projects(&self) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let (caller, _) = self.workspace_threads().await?;
+        let here = caller.device_id;
         let projects: Vec<Value> = self
-            .projects(&caller)
+            .projects(&here)
             .await?
             .iter()
             .map(|space| {
@@ -2157,9 +2462,20 @@ impl ThreadTools {
     }
 
     async fn models_of(&self, harness: &str) -> Result<Vec<Value>, String> {
-        let catalog = self
-            .call_engine(methods::LIST_MODELS, json!({ "harness": harness }))
-            .await?;
+        self.models_on(harness, None).await
+    }
+
+    /// A harness's models on another device, or on this one for `None`.
+    async fn models_on(
+        &self,
+        harness: &str,
+        device: Option<&zeron_proto::Device>,
+    ) -> Result<Vec<Value>, String> {
+        let mut params = json!({ "harness": harness });
+        if let Some(device) = device {
+            params["targetDeviceId"] = json!(device.id);
+        }
+        let catalog = self.call_engine(methods::LIST_MODELS, params).await?;
         Ok(catalog["models"].as_array().cloned().unwrap_or_default())
     }
 
@@ -2202,10 +2518,7 @@ impl ThreadTools {
                 .create_remote_thread(&caller, &device, args, prompt)
                 .await;
         }
-        let space_id = match args["project"].as_str() {
-            Some(key) => Some(project_of(&self.projects(&caller).await?, key)?.id.clone()),
-            None => None,
-        };
+        let space_id = self.local_project(&caller, args).await?.map(|space| space.id);
         let mut run = self.run_settings(&caller, args, args, "").await?;
         run["fromChatId"] = json!(self.chat_id);
         run["prompt"] = json!(prompt);
@@ -2599,10 +2912,7 @@ impl ThreadTools {
                 .finish_remote(started, wait, wait_timeout_ms(args))
                 .await;
         }
-        let space_id = match args["project"].as_str() {
-            Some(key) => Some(project_of(&self.projects(&caller).await?, key)?.id.clone()),
-            None => None,
-        };
+        let space_id = self.local_project(&caller, args).await?.map(|space| space.id);
         let mut run = self
             .run_settings(&caller, args, &target, "model_unavailable: ")
             .await?;
@@ -2724,7 +3034,8 @@ impl ThreadTools {
     }
 
     pub async fn list_devices(&self, args: &Value) -> Result<Value, String> {
-        let (caller, _) = self.peers().await?;
+        let (caller, _) = self.workspace_threads().await?;
+        let here = caller.device_id;
         let devices: Vec<zeron_proto::Device> =
             self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
         if let Some(key) = args["device"]
@@ -2732,12 +3043,9 @@ impl ThreadTools {
             .map(str::trim)
             .filter(|key| !key.is_empty())
         {
-            let device = devices
-                .iter()
-                .find(|d| d.id == key || d.name.eq_ignore_ascii_case(key))
-                .ok_or_else(|| format!("no device {key:?} on this account"))?;
+            let device = device_of(&devices, key)?;
             let mut params = json!({});
-            if device.id != caller.device_id {
+            if device.id != here {
                 params["targetDeviceId"] = json!(device.id);
             }
             let mut profile = self.work_call(methods::DEVICE_PROFILE, params).await?;
@@ -2748,23 +3056,14 @@ impl ThreadTools {
         let rows: Vec<Value> = devices
             .iter()
             .map(|d| {
-                let local = d.id == caller.device_id;
-                let why = if local {
-                    None
-                } else if !d.supports(zeron_proto::capabilities::DEVICE_WORK_V1) {
-                    Some("Zeron there doesn't take work from another device: a phone, or a version before device work.")
-                } else if d.supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1) {
-                    Some("The person turned accepting work off there (Settings > Devices on that device).")
-                } else {
-                    None
-                };
+                let local = d.id == here;
+                let why = if local { None } else { work_refusal(d) };
                 json!({
                     "id": d.id,
                     "name": d.name,
                     "platform": d.platform,
                     "local": local,
-                    "online": local
-                        || d.last_seen_at.is_some_and(|at| now - at <= chrono::Duration::seconds(DEVICE_ONLINE_SECS)),
+                    "online": local || is_online(d, now),
                     "takesWork": why.is_none(),
                     "why": why,
                     "version": d.version,
@@ -2905,10 +3204,7 @@ impl ThreadTools {
         };
         let devices: Vec<zeron_proto::Device> =
             self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
-        let device = devices
-            .into_iter()
-            .find(|d| d.id == key || d.name.eq_ignore_ascii_case(key))
-            .ok_or_else(|| format!("no device {key:?} on this account"))?;
+        let device = device_of(&devices, key)?.clone();
         Ok((device.id != caller.device_id).then_some(device))
     }
 
@@ -2972,15 +3268,14 @@ impl ThreadTools {
         Ok(config)
     }
 
-    async fn remote_row(
+    /// Where a chat on another device would run, from the launch's
+    /// arguments alone: nothing is asked of that device.
+    async fn remote_place(
         &self,
         caller: &Chat,
         device: &zeron_proto::Device,
         args: &Value,
-        config: &zeron_proto::ChatConfig,
-        child_kind: Option<&str>,
-        delegation: Option<Value>,
-    ) -> Result<RemoteRow, String> {
+    ) -> Result<RemotePlace, String> {
         let named = ["project", "cwd"]
             .into_iter()
             .any(|key| args[key].as_str().is_some_and(|v| !v.trim().is_empty()));
@@ -3001,7 +3296,6 @@ impl ThreadTools {
             .map(str::trim)
             .filter(|cwd| !cwd.is_empty())
             .map(str::to_string);
-        let chat_id = uuid::Uuid::new_v4().to_string();
         let able = device.supports(zeron_proto::capabilities::DEVICE_WORK_V1);
         if args["code"] == true && !able {
             return Err(format!(
@@ -3012,26 +3306,235 @@ impl ThreadTools {
         let from_here = !named && caller.work_path().is_some();
         let wanted = from_here && args["code"] != false;
         let travels = wanted && able;
-        let mut send = json!({
-            "toDeviceId": device.id,
-            "land": if travels { "job" } else { "check" },
-            "harness": config.harness,
-        });
+        Ok(RemotePlace {
+            space,
+            cwd,
+            from_here,
+            wanted,
+            travels,
+        })
+    }
+
+    fn work_offer(
+        &self,
+        device: &zeron_proto::Device,
+        harness: HarnessId,
+        land: &str,
+        from_here: bool,
+    ) -> Value {
+        let mut send = json!({ "toDeviceId": device.id, "land": land, "harness": harness });
         // Without its code, a check names that device's own copy of this
         // chat's project.
         if from_here {
             send["chatId"] = json!(self.chat_id);
         }
+        send
+    }
+
+    async fn local_project(&self, caller: &Chat, args: &Value) -> Result<Option<Space>, String> {
+        match args["project"].as_str() {
+            Some(key) => Ok(Some(
+                project_of(&self.projects(&caller.device_id).await?, key)?.clone(),
+            )),
+            None => Ok(None),
+        }
+    }
+
+    /// What create_thread or create_chat would use for `args`. It only
+    /// reads, through the functions those launches place a chat with.
+    pub async fn preview_launch(&self, args: &Value) -> Result<Value, String> {
+        let (caller, _) = self.peers().await?;
+        let target = request_target(args);
+        let remote = self.other_device(&caller, args["device"].as_str()).await?;
+        let (harness, model, reasoning) = match &remote {
+            Some(_) => {
+                let config = self.remote_config(&caller, args, &target).await?;
+                (Some(config.harness), config.model, config.reasoning)
+            }
+            None => {
+                // The launch's own check; what it leaves out, the engine takes from this chat (derived_config).
+                let run = self.run_settings(&caller, args, &target, "").await?;
+                let own = caller.config.as_ref();
+                let harness = match run["harness"].as_str() {
+                    Some(harness) => Some(
+                        serde_json::from_value::<HarnessId>(json!(harness))
+                            .map_err(|_| format!("unknown harness {harness:?}"))?,
+                    ),
+                    None => own.map(|config| config.harness),
+                };
+                let model = run["model"].as_str().map(str::to_owned).or_else(|| {
+                    own.filter(|config| Some(config.harness) == harness)
+                        .and_then(|config| config.model.clone())
+                });
+                let reasoning = match run["reasoning"].as_str() {
+                    Some(level) => Some(
+                        serde_json::from_value::<ReasoningLevel>(json!(level))
+                            .map_err(|_| format!("unknown reasoning level {level:?}"))?,
+                    ),
+                    None => own.and_then(|config| config.reasoning),
+                };
+                (harness, model, reasoning)
+            }
+        };
+        let name = harness
+            .and_then(|harness| serde_json::to_value(harness).ok())
+            .and_then(|harness| harness.as_str().map(str::to_owned));
+        let models = match &name {
+            Some(name) => self
+                .models_on(name, remote.as_ref())
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let offered = |model: &str| models.iter().any(|m| m["id"] == model);
+        if let Some(model) = target["model"].as_str().map(str::trim).filter(|m| !m.is_empty())
+            && !models.is_empty()
+            && !offered(model)
+        {
+            let ids: Vec<&str> = models.iter().filter_map(|m| m["id"].as_str()).collect();
+            return Err(format!(
+                "model {model} is not offered by {} on {}; available: {}",
+                name.as_deref().unwrap_or_default(),
+                remote.as_ref().map_or("this device", |device| device.name.as_str()),
+                ids.join(", ")
+            ));
+        }
+        let devices: Vec<zeron_proto::Device> =
+            self.snapshot(methods::WATCH_DEVICES, json!({})).await?;
+        let spaces: Vec<Space> = self.snapshot(methods::WATCH_SPACES, json!({})).await?;
+        let mut view = json!({
+            "harness": name,
+            "model": model,
+            "reasoning": reasoning,
+            "modelChecked": model.as_deref().filter(|_| !models.is_empty()).map(offered),
+        });
+        let Some(device) = remote else {
+            let space = self.local_project(&caller, args).await?;
+            let cwd = args["cwd"].as_str().map(str::trim).filter(|cwd| !cwd.is_empty());
+            if let Some(cwd) = cwd
+                && !std::path::Path::new(cwd).is_dir()
+            {
+                return Err(format!("cwd {cwd} is not a directory"));
+            }
+            // What is left out comes from this chat, as DocHost::create_thread and delegate_task fill it.
+            let space_id = space
+                .as_ref()
+                .map(|space| space.id.clone())
+                .or(caller.space_id.clone());
+            let own = caller
+                .cwd
+                .clone()
+                .or(project_json(&spaces, caller.space_id.as_deref())["path"].as_str().map(str::to_owned));
+            let folder = cwd
+                .map(str::to_owned)
+                .or(space.map(|space| space.path))
+                .or(own);
+            view["device"] = device_json(&devices, &caller.device_id, &caller.device_id, Utc::now());
+            view["project"] = project_json(&spaces, space_id.as_deref());
+            view["cwd"] = json!(folder);
+            view["code"] = json!({
+                "sent": false,
+                "note": if args["worktree"] == true {
+                    "It runs on this device, in a new git worktree of that folder's repository on its own zeron/<name> branch off the folder's last commit: uncommitted changes and untracked files are not in it."
+                } else {
+                    "It runs on this device, in that folder as it is."
+                },
+            });
+            return Ok(view);
+        };
+        if args["worktree"] == true {
+            return Err("worktree makes the child's folder on this device: drop device, or worktree".into());
+        }
+        let harness = harness.ok_or("this chat has no run settings to hand on")?;
+        let place = self.remote_place(&caller, &device, args).await?;
+        let checked = self
+            .work_call(
+                methods::SEND_WORK,
+                self.work_offer(&device, harness, "check", place.from_here),
+            )
+            .await?;
+        // As remote_row reads it: a place the launch named stands.
+        let own = |key: &str| {
+            checked[key]
+                .as_str()
+                .filter(|_| place.from_here)
+                .map(str::to_owned)
+        };
+        let space_id = own("spaceId").or(place.space.as_ref().map(|space| space.id.clone()));
+        let folder = own("path")
+            .or(place.cwd.clone())
+            .or(place.space.as_ref().map(|space| space.path.clone()));
+        view["device"] = device_json(&devices, &device.id, &caller.device_id, Utc::now());
+        view["project"] = project_json(&spaces, space_id.as_deref());
+        if place.travels {
+            view["cwd"] = Value::Null;
+            view["code"] = json!({
+                "sent": true,
+                "from": caller.work_path(),
+                "ownCopy": folder,
+                "note": format!(
+                    "This chat's folder goes to {} as it is now, uncommitted changes included, into a folder that device makes, when it is a git repository with a commit; one that is not is not sent, and the chat starts in that device's home folder. code: false runs it on that device's own copy instead.",
+                    device.name
+                ),
+            });
+        } else {
+            view["cwd"] = json!(folder);
+            view["code"] = json!({
+                "sent": false,
+                "note": match (place.wanted, folder.is_some()) {
+                    (true, _) => format!(
+                        "Zeron on {} doesn't take this chat's code (an older version, or a Cloud device), so it runs on that device's own copy of the project, which may be behind this chat's.",
+                        device.name
+                    ),
+                    (false, true) => format!("Nothing is sent: it runs in that folder on {}.", device.name),
+                    (false, false) => format!(
+                        "Nothing is sent, and {} has no copy of this chat's project: it starts in that device's home folder.",
+                        device.name
+                    ),
+                },
+            });
+        }
+        Ok(view)
+    }
+
+    async fn remote_row(
+        &self,
+        caller: &Chat,
+        device: &zeron_proto::Device,
+        args: &Value,
+        config: &zeron_proto::ChatConfig,
+        child_kind: Option<&str>,
+        delegation: Option<Value>,
+    ) -> Result<RemoteRow, String> {
+        let RemotePlace {
+            space,
+            cwd,
+            from_here,
+            wanted,
+            travels,
+        } = self.remote_place(caller, device, args).await?;
+        let chat_id = uuid::Uuid::new_v4().to_string();
+        let mut send = self.work_offer(
+            device,
+            config.harness,
+            if travels { "job" } else { "check" },
+            from_here,
+        );
         if travels {
             send["forChatId"] = json!(chat_id);
         }
         let landed = self.work_call(methods::SEND_WORK, send).await?;
-        let sent = travels && landed["path"].as_str().is_some();
-        let space_id = landed["spaceId"]
-            .as_str()
-            .map(str::to_string)
-            .or(space.as_ref().map(|space| space.id.clone()));
-        let cwd = landed["path"].as_str().map(str::to_string).or(cwd);
+        // The engine answers for this chat's own project whatever was asked
+        // (agent_gate): a place the launch named stands.
+        let own = |key: &str| {
+            landed[key]
+                .as_str()
+                .filter(|_| from_here)
+                .map(str::to_string)
+        };
+        let sent = travels && own("path").is_some();
+        let space_id = own("spaceId").or(space.as_ref().map(|space| space.id.clone()));
+        let cwd = own("path").or(cwd);
         let mut create = json!({
             "op": "createChat",
             "chatId": chat_id,
@@ -3054,7 +3557,7 @@ impl ThreadTools {
         let row = RemoteRow {
             chat_id,
             sent,
-            stale: wanted && !able,
+            stale: wanted && !travels,
             run_cwd: cwd.or(space.map(|space| space.path)),
             branch: landed["branch"].as_str().map(str::to_string),
             device: device.name.clone(),
@@ -5515,7 +6018,7 @@ impl ThreadTools {
                     Some(item) => {
                         let waiting = item["items"]
                             .as_array()
-                            .is_some_and(|rows| rows.iter().any(|row| row["fromChatId"].is_string()));
+                            .is_some_and(|rows| rows.iter().any(|row| self.outside || row["fromChatId"].is_string()));
                         if waiting {
                             let messages = self.take_messages().await?;
                             if !messages.is_empty() {
@@ -5634,6 +6137,9 @@ enum Taken {
 }
 /// How long a read waits for this device's copy of another device's thread.
 const CATCH_UP_MS: u64 = 15_000;
+/// thread_status is a quick look: it waits this long, then says the copy is behind.
+const STATUS_CATCH_UP_MS: u64 = 2_000;
+const STATUS_MATCHES: usize = 10;
 /// The newest entries a read takes from another device when its copy here
 /// has not caught up: `before` and `around` page within them.
 const REMOTE_WINDOW: usize = 2 * MAX_TAIL;
@@ -5642,6 +6148,16 @@ struct RemoteStart {
     result: Value,
     task_id: String,
     chat_id: String,
+}
+
+struct RemotePlace {
+    space: Option<Space>,
+    cwd: Option<String>,
+    from_here: bool,
+    /// This chat's folder was asked to go along.
+    wanted: bool,
+    /// And that device takes it.
+    travels: bool,
 }
 
 struct RemoteRow {
@@ -5976,6 +6492,114 @@ fn wait_timeout(args: &Value) -> Duration {
             .unwrap_or(DEFAULT_WAIT_SECS)
             .min(MAX_WAIT_SECS),
     )
+}
+
+/// The device an id or a name means. A name two devices share is refused, never guessed.
+fn device_of<'a>(
+    devices: &'a [zeron_proto::Device],
+    key: &str,
+) -> Result<&'a zeron_proto::Device, String> {
+    if let Some(device) = devices.iter().find(|d| d.id == key) {
+        return Ok(device);
+    }
+    let named: Vec<&zeron_proto::Device> = devices
+        .iter()
+        .filter(|d| d.name.eq_ignore_ascii_case(key))
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!(
+            "no device {key:?} on this account; list_devices names them"
+        )),
+        many => Err(format!(
+            "{} devices are named {key:?}; pass an id: {}",
+            many.len(),
+            many.iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn is_online(device: &zeron_proto::Device, now: DateTime<Utc>) -> bool {
+    device
+        .last_seen_at
+        .is_some_and(|at| now - at <= chrono::Duration::seconds(DEVICE_ONLINE_SECS))
+}
+
+/// Why another device takes no work from this one, if it doesn't.
+fn work_refusal(device: &zeron_proto::Device) -> Option<&'static str> {
+    if !device.supports(zeron_proto::capabilities::DEVICE_WORK_V1) {
+        Some("Zeron there doesn't take work from another device: a phone, or a version before device work.")
+    } else if device.supports(zeron_proto::capabilities::DEVICE_WORK_OFF_V1) {
+        Some("The person turned accepting work off there (Settings > Devices on that device).")
+    } else {
+        None
+    }
+}
+
+fn device_json(
+    devices: &[zeron_proto::Device],
+    id: &str,
+    here: &str,
+    now: DateTime<Utc>,
+) -> Value {
+    let device = devices.iter().find(|d| d.id == id);
+    let local = id == here;
+    let why = device.filter(|_| !local).and_then(work_refusal);
+    json!({
+        "id": id,
+        "name": device.map(|d| &d.name),
+        "local": local,
+        "online": local || device.is_some_and(|d| is_online(d, now)),
+        "lastSeenAt": device.and_then(|d| d.last_seen_at).map(stamp),
+        "takesWork": why.is_none(),
+        "why": why,
+    })
+}
+
+fn project_json(spaces: &[Space], id: Option<&str>) -> Value {
+    match id.and_then(|id| spaces.iter().find(|space| space.id == id)) {
+        Some(space) => json!({ "id": space.id, "name": space.display_name(), "path": space.path }),
+        None => Value::Null,
+    }
+}
+
+/// The threads a person's words for one may mean, by the most exact reading
+/// that finds any: its id, the start of its id, its title, words its title holds.
+fn threads_named<'a>(threads: &'a [Chat], key: &str) -> Vec<&'a Chat> {
+    if let Some(chat) = threads.iter().find(|chat| chat.id == key) {
+        return vec![chat];
+    }
+    let wanted = key.to_lowercase();
+    let title = |chat: &Chat| chat.title.as_deref().unwrap_or("").trim().to_lowercase();
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let asked = words(&wanted);
+    let readings: [&dyn Fn(&Chat) -> bool; 3] = [
+        &|chat| key.chars().count() >= 4 && chat.id.starts_with(key),
+        &|chat| title(chat) == wanted,
+        // Each word asked for starts a word of the title: "d" is not in "Thread".
+        &|chat| {
+            let held = words(&title(chat));
+            !asked.is_empty()
+                && asked
+                    .iter()
+                    .all(|word| held.iter().any(|have| have.starts_with(word.as_str())))
+        },
+    ];
+    for reading in readings {
+        let found: Vec<&Chat> = threads.iter().filter(|chat| reading(chat)).collect();
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    Vec::new()
 }
 
 fn project_of<'a>(projects: &'a [Space], key: &str) -> Result<&'a Space, String> {
@@ -6351,6 +6975,35 @@ async fn respond(request: &Value, tools: &ThreadTools) -> Option<Value> {
     })
 }
 
+/// A tool as a chat-less client's surface (`tools.rs`) names it, and as a chat's does.
+const OTHER_NAMES: &[(&str, &str)] = &[
+    ("list_chats", "list_threads"),
+    ("get_chat", "thread_status"),
+    ("read_chat", "read_thread"),
+    ("send_message", "send_message_to_thread"),
+    ("wait_for_turn", "wait_threads"),
+    ("interrupt_chat", "interrupt_thread"),
+    ("archive_chat", "set_thread"),
+];
+
+pub(crate) fn unknown_tool(name: &str) -> String {
+    let other = OTHER_NAMES.iter().find_map(|&(chatless, chat)| {
+        if chatless == name {
+            Some(chat)
+        } else if chat == name {
+            Some(chatless)
+        } else {
+            None
+        }
+    });
+    match other {
+        Some(other) => format!(
+            "unknown tool: {name}. This server calls it {other}; tools/list has every tool here and its arguments."
+        ),
+        None => format!("unknown tool: {name}; tools/list has every tool here."),
+    }
+}
+
 fn turned_off(name: &str) -> Value {
     let text = if matches!(name, "terminal" | "run_on_device")
         || ZERON_COMPUTER_TOOL_NAMES.contains(&name)
@@ -6525,6 +7178,7 @@ mod tests {
 
     const THREAD_TOOLS: [&str; 67] = [
         "list_threads",
+        "thread_status",
         "read_thread",
         "advisor",
         "search_threads",
@@ -6559,6 +7213,7 @@ mod tests {
         "device",
         "list_projects",
         "orchestrator_capabilities",
+        "preview_launch",
         "create_chat",
         "create_chats",
         "review_changes",
@@ -6839,7 +7494,9 @@ mod tests {
                         methods::SEND_WORK if params["land"] == "job" => json!({
                             "path": "/Users/r/landed", "spaceId": "s9", "branch": "feature", "device": "Studio",
                         }),
-                        methods::SEND_WORK if params["chatId"].is_string() => json!({
+                        // As the engine does: its gate names the calling chat in every
+                        // SEND_WORK, so a check answers for that chat's folder whatever was sent.
+                        methods::SEND_WORK if self.chats[0]["cwd"].is_string() => json!({
                             "path": "/Users/r/own", "spaceId": "s4", "device": "Studio",
                         }),
                         methods::SEND_WORK => json!({ "device": "Studio" }),
@@ -9895,6 +10552,155 @@ mod tests {
         );
     }
 
+    #[test]
+    fn every_thread_tool_is_placed_for_a_client_outside_zeron() {
+        for name in THREAD_TOOLS {
+            let served = OUTSIDE_TOOLS.contains(&name);
+            let refused = OUTSIDE_REFUSED.iter().any(|(tool, _)| *tool == name);
+            assert!(served != refused, "{name}: served {served}, refused {refused}");
+        }
+        for name in ["computer_screenshot", WAIT_ON_BACKGROUND, bots::BOT_MEMORY, "no_such_tool"] {
+            assert_eq!(outside_refusal(name), Some(unknown_tool(name)), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_outside_zeron_is_served_its_tools_and_refused_the_rest_by_name() {
+        let fake = Arc::new(fixture());
+        let server = Tools::new(Arc::new(Zeron::with_client(
+            memory_client(fake.clone()),
+            Origin::default(),
+        )))
+        .with_thread_tools(Arc::new(ThreadTools::outside(memory_client(fake.clone()), "a")))
+        .outside();
+        let listed = handle_request(&server, json!(1), "tools/list", json!({})).await;
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        for name in THREAD_TOOLS {
+            assert_eq!(names.contains(&name), OUTSIDE_TOOLS.contains(&name), "{name}");
+        }
+        assert!(names.iter().all(|name| OUTSIDE_TOOLS.contains(name)), "{names:?}");
+
+        let anything = json!({ "prompt": "x", "threadId": "b", "text": "x" });
+        let refused = OUTSIDE_REFUSED
+            .iter()
+            .map(|(name, why)| (*name, anything.clone(), *why))
+            .chain([
+                ("computer_screenshot", json!({}), "unknown tool"),
+                ("send_message", json!({ "chat": "b", "text": "x" }), "send_message_to_thread"),
+            ]);
+        for (name, arguments, why) in refused {
+            let reply = handle_request(
+                &server,
+                json!(2),
+                "tools/call",
+                json!({ "name": name, "arguments": arguments }),
+            )
+            .await;
+            assert_eq!(reply["result"]["isError"], true, "{name}: {reply}");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(why), "{name}: {text}");
+        }
+        let wrapped = handle_request(
+            &server,
+            json!(3),
+            "tools/call",
+            json!({ "name": crate::tools::ZERON_CALL, "arguments": { "tool": "create_chat", "arguments": { "prompt": "x" } } }),
+        )
+        .await;
+        assert!(wrapped.to_string().contains("not served to a client outside Zeron"), "{wrapped}");
+        assert!(
+            fake.calls.lock().unwrap().is_empty(),
+            "a refused tool reached the engine"
+        );
+
+        let reply = handle_request(
+            &server,
+            json!(4),
+            "tools/call",
+            json!({ "name": "thread_status", "arguments": { "thread": "thread b" } }),
+        )
+        .await;
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+
+    #[tokio::test]
+    async fn thread_status_reports_one_thread_or_lists_the_ones_that_match() {
+        let rig = rig(fixture());
+        let many = rig.tools.thread_status(&json!({ "thread": "thread" })).await.unwrap();
+        assert!(
+            many["state"].is_null() && many["count"].as_u64().unwrap() > 1,
+            "{many}"
+        );
+        for (args, state) in [
+            (json!({ "thread": "Thread b" }), "working"),
+            (json!({ "thread": "thread e" }), "stale"),
+            (json!({ "device": "Studio" }), "offline"),
+            (json!({ "thread": "Thread c", "project": "Docs" }), "ended"),
+        ] {
+            let status = rig.tools.thread_status(&args).await.unwrap();
+            assert_eq!(status["state"], state, "{args}: {status}");
+        }
+        for refused in [json!({ "thread": "Thread d" }), json!({ "thread": "no such" }), json!({})] {
+            assert!(rig.tools.thread_status(&refused).await.is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_launch_places_a_chat_without_starting_or_sending_anything() {
+        let mut fake = fixture();
+        fake.chats[0]["config"] = json!({
+            "harness": "codex", "model": "gpt-5", "sandbox": "workspace-write", "access": "auto-accept-edits"
+        });
+        fake.chats[0]["cwd"] = json!("/Users/r/app");
+        let rig = rig(fake);
+        let far = rig.tools.preview_launch(&json!({ "device": "Studio" })).await.unwrap();
+        assert_eq!(
+            (&far["device"]["id"], &far["code"]["sent"], &far["code"]["ownCopy"]),
+            (&json!("dev-b"), &json!(true), &json!("/Users/r/own")),
+            "{far}"
+        );
+        let named = rig
+            .tools
+            .preview_launch(&json!({ "device": "Studio", "project": "Far" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&named["cwd"], &named["code"]["sent"]),
+            (&json!("/Users/r/far"), &json!(false)),
+            "{named}"
+        );
+        let here = rig
+            .tools
+            .preview_launch(&json!({ "project": "Docs", "model": "gpt-5.6-luna" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&here["project"]["id"], &here["cwd"], &here["model"], &here["modelChecked"]),
+            (&json!("s2"), &json!("/Users/r/notes"), &json!("gpt-5.6-luna"), &json!(true)),
+            "{here}"
+        );
+        for refused in [
+            json!({ "device": "Nowhere" }),
+            json!({ "project": "Nope" }),
+            json!({ "model": "nope" }),
+            json!({ "cwd": "/no/such/folder" }),
+        ] {
+            assert!(rig.tools.preview_launch(&refused).await.is_err(), "{refused}");
+        }
+        let calls = rig.calls.calls.lock().unwrap();
+        assert!(
+            calls
+                .iter()
+                .all(|(method, params)| method == methods::SEND_WORK && params["land"] == "check"),
+            "{calls:?}"
+        );
+    }
+
     fn logged(fake: &Fake, method: &str) -> Vec<Value> {
         fake.calls
             .lock()
@@ -10120,7 +10926,7 @@ mod tests {
         assert_eq!(reply["result"]["isError"], true);
         assert_eq!(
             reply["result"]["content"][0]["text"],
-            "unknown tool: computer_screenshot"
+            unknown_tool("computer_screenshot")
         );
         assert!(logged(&rig.calls, methods::COMPUTER_ACTION).is_empty());
     }
@@ -10138,7 +10944,7 @@ mod tests {
             assert_eq!(reply["result"]["isError"], true, "{name}");
             assert_eq!(
                 reply["result"]["content"][0]["text"],
-                format!("unknown tool: {name}")
+                unknown_tool(name)
             );
         }
         assert!(logged(&rig.calls, methods::COMPUTER_ACTION).is_empty());

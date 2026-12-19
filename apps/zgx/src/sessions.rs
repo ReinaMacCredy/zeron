@@ -24,6 +24,8 @@
 //!     places = { pinned = { id }, sections = { { id, name, sessions = { id },
 //!                collapsed } } },
 //!     archived = { chat, … } (as `chats`, the most recently moved first),
+//!     clients = { { id, title, hidden = true } } (the chats of clients outside
+//!               Zeron, which no list shows: a message one sent names it),
 //!     places_ready,
 //!     settle_after_days,
 //!     place_failed = { n, words } | nil (a change of places the engine refused),
@@ -103,6 +105,12 @@ pub(crate) const ONLINE_SECS: i64 = 70;
 const ORCHESTRATOR: &str = "voice-orchestrator-";
 /// The Supervisor's chats (crates/proto `supervisor`): the Zeron app's own.
 const SUPERVISOR: &str = "supervisor-";
+/// The chat a client outside Zeron acts as (crates/proto `CLIENT_CHAT_PREFIX`).
+const CLIENT: &str = "outside-client-";
+
+fn system_chat(id: &str) -> bool {
+    id.starts_with(ORCHESTRATOR) || id.starts_with(SUPERVISOR) || id.starts_with(CLIENT)
+}
 
 type Outcome = &'static str;
 
@@ -518,7 +526,7 @@ enum Place {
 
 fn place_of(chat: &Json) -> Place {
     let id = chat["id"].as_str().unwrap_or_default();
-    let hidden = id.starts_with(ORCHESTRATOR) || id.starts_with(SUPERVISOR) || !chat["parentChatId"].is_null();
+    let hidden = system_chat(id) || !chat["parentChatId"].is_null();
     if chat["archived"].as_bool().unwrap_or(false) {
         return if hidden { Place::Hidden } else { Place::Gone };
     }
@@ -1881,6 +1889,7 @@ impl Sessions {
             ("chats", chats),
             ("children", children),
             ("archived", archived),
+            ("clients", self.clients()),
             (
                 "places",
                 Value::record([("pinned", ids(&places.pinned)), ("sections", Value::List(sections.into()))]),
@@ -1896,6 +1905,20 @@ impl Sessions {
         ]);
         self.show_live(now);
         value
+    }
+
+    /// The hidden chats of clients outside Zeron, by name: a message one sent is shown under it.
+    fn clients(&self) -> Value {
+        let chats = self.chats.borrow();
+        let clients = chats.as_array().into_iter().flatten().filter_map(|c| {
+            let id = c["id"].as_str().filter(|id| id.starts_with(CLIENT))?;
+            Some(Value::record([
+                ("id", Value::from(id)),
+                ("title", Value::from(c["title"].as_str().unwrap_or_default())),
+                ("hidden", Value::Bool(true)),
+            ]))
+        });
+        Value::List(clients.collect::<Vec<_>>().into())
     }
 
     fn chat_lists(&self, now: i64, known: &HashSet<&str>) -> (Value, Value, Value) {
@@ -2516,7 +2539,7 @@ fn openers(all: &[Json]) -> Openers<'_> {
         if let Some(title) = c["title"].as_str() {
             out.titles.insert(id, title);
         }
-        if !c["archived"].as_bool().unwrap_or(false) && !id.starts_with(ORCHESTRATOR) && !id.starts_with(SUPERVISOR) {
+        if !c["archived"].as_bool().unwrap_or(false) && !system_chat(id) {
             out.listed.insert(id);
         }
         if let Some(parent) = c["parentChatId"].as_str() {

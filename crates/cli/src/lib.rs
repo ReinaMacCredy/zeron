@@ -66,12 +66,19 @@ enum Command {
     /// Manage the MCP servers Zeron gives agents (Linear, Notion, your
     /// own…) through the running Zeron, as Settings → MCP does. With no
     /// subcommand, `--chat` serves that chat's thread tools over MCP stdio:
-    /// the engine spawns this next to each agent process.
+    /// the engine spawns this next to each agent process. `--client`
+    /// serves a client of your own that is no Zeron chat.
     #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Mcp {
         /// The chat whose agent is on the other end of stdio.
-        #[arg(long, required = true, hide = true)]
+        #[arg(long, required_unless_present = "client", hide = true)]
         chat: Option<String>,
+        /// Serve MCP stdio to a client that is not a Zeron chat (Claude Code
+        /// or Codex started outside Zeron), under this name: it acts as a
+        /// hidden chat of its own in full access, and what it starts and
+        /// sends shows in Zeron.
+        #[arg(long, value_name = "NAME", conflicts_with = "chat")]
+        client: Option<String>,
         /// The IPC port of the engine that spawned this server.
         #[arg(long, hide = true)]
         port: Option<u16>,
@@ -457,6 +464,14 @@ fn non_empty(text: &str) -> Result<String, String> {
     }
 }
 
+/// Who is on the other end of `zeron mcp`'s stdio.
+pub enum McpCaller {
+    /// The agent of a Zeron chat, by the chat's id.
+    Chat(String),
+    /// A client outside Zeron, by the name it gave (`--client`).
+    Client(String),
+}
+
 pub enum EngineCommand {
     Headless,
     Engine,
@@ -465,7 +480,7 @@ pub enum EngineCommand {
     Status,
     Sync,
     Quiesce,
-    Mcp { chat: String, port: Option<u16> },
+    Mcp { caller: McpCaller, port: Option<u16> },
     Hook { chat: String, port: Option<u16> },
     /// `zeron mcp <subcommand>`: the MCP servers Zeron gives agents.
     McpServers(McpCommand),
@@ -593,12 +608,15 @@ pub fn run(version: &'static str, engines: Engines) -> Launch {
             engine(EngineCommand::McpPool(full))
         }
         Some(Command::Mcp { command: Some(command), .. }) => engine(EngineCommand::McpServers(command)),
-        Some(Command::Mcp { chat: Some(chat), port, command: None }) => {
-            engine(EngineCommand::Mcp { chat, port })
+        Some(Command::Mcp { chat: Some(chat), port, command: None, .. }) => {
+            engine(EngineCommand::Mcp { caller: McpCaller::Chat(chat), port })
         }
-        Some(Command::Mcp { chat: None, command: None, .. }) => {
-            Launch::Done(Err(anyhow::anyhow!("`zeron mcp` needs a subcommand or --chat")))
+        Some(Command::Mcp { client: Some(name), port, command: None, .. }) => {
+            engine(EngineCommand::Mcp { caller: McpCaller::Client(name), port })
         }
+        Some(Command::Mcp { command: None, .. }) => Launch::Done(Err(anyhow::anyhow!(
+            "`zeron mcp` needs a subcommand, --chat or --client"
+        ))),
         Some(Command::Hook { chat, port }) => engine(EngineCommand::Hook { chat, port }),
         Some(Command::Ui(command)) => Launch::Ui(command),
         Some(Command::Triage { dry_run }) => Launch::Triage { dry_run },
@@ -818,6 +836,9 @@ mod tests {
     #[test]
     fn plain_mcp_still_serves_stdio() {
         assert_eq!(mcp(&["--chat", "c1"]).unwrap(), None);
+        assert_eq!(mcp(&["--client", "Claude Code"]).unwrap(), None);
+        assert!(mcp(&["--client"]).is_err());
+        assert!(mcp(&["--client", "Claude Code", "--chat", "c1"]).is_err());
         assert!(mcp(&[]).is_err());
         assert!(mcp(&["--chat", "c1", "list"]).is_err());
         assert!(mcp(&["--no-such-flag"]).is_err());

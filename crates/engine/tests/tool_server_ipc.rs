@@ -16,7 +16,7 @@ use zeron_proto::{
     AccessMode, AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
     SteeringMode,
 };
-use zeron_rpc::methods;
+use zeron_rpc::{RpcService, methods};
 
 const LEAD: &str = "lead";
 
@@ -354,6 +354,214 @@ async fn the_tool_server_reaches_its_tools_with_the_token_it_is_given() {
         .await
         .expect("takeover status");
     assert_eq!(status["holding"], false, "{status}");
+
+    server.abort();
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_client_outside_zeron_binds_a_hidden_chat_and_acts_as_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("device-id"), "dev-a").unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let cwd = project.path().to_str().unwrap().to_owned();
+    let envs: Arc<Mutex<Vec<Env>>> = Arc::default();
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(EnvHarness(envs.clone())));
+    let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None).unwrap();
+    core.workspace
+        .create_space("space", "dev-a", &cwd, None, false)
+        .unwrap();
+    core.workspace
+        .create_chat(LEAD, Some("space"), None, None, None)
+        .unwrap();
+    let voice = format!("{}1", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX);
+    core.workspace
+        .create_chat(&voice, None, Some("dev-a"), None, None)
+        .unwrap();
+    let port = {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let server = zeron_engine::serve_ipc(port, dir.path(), core.rpc_service())
+        .await
+        .unwrap();
+    core.sessions.set_ipc_port(port);
+    core.sessions
+        .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(dir.path()));
+    let url = format!("ws://127.0.0.1:{port}");
+    let bind = json!({ "name": "Claude Code", "cwd": cwd });
+    let refusal =
+        |result: Result<serde_json::Value, zeron_rpc::RpcError>| result.unwrap_err().to_string();
+
+    // Only a connection that dialed with the full token as a client may bind.
+    let agent = zeron_rpc::connect_ipc_as_agent(port, Some(dir.path()))
+        .await
+        .unwrap();
+    let refused = refusal(agent.call(methods::BIND_CLIENT, bind.clone()).await);
+    assert!(refused.contains("isn't open to agents"), "{refused}");
+    let app = zeron_rpc::connect_ipc(port, Some(dir.path()))
+        .await
+        .unwrap();
+    let refused = refusal(app.call(methods::BIND_CLIENT, bind.clone()).await);
+    assert!(refused.contains("dialed as a client"), "{refused}");
+
+    let client = zeron_rpc::connect_ipc_as_client(port, Some(dir.path()))
+        .await
+        .unwrap();
+    // Before it binds it is an agent that proved no chat, as any other.
+    let refused = refusal(
+        client
+            .call(
+                methods::SEND_THREAD_MESSAGE,
+                json!({ "chatId": LEAD, "fromChatId": LEAD, "text": "forged" }),
+            )
+            .await,
+    );
+    assert!(refused.contains("BindRun"), "{refused}");
+    let bound = client
+        .call(methods::BIND_CLIENT, bind.clone())
+        .await
+        .unwrap();
+    let me = bound["chatId"].as_str().unwrap().to_owned();
+    let row = core.workspace.chat(&me).unwrap().unwrap();
+    assert!(row.is_system(), "{me}");
+    assert_eq!(row.space_id.as_deref(), Some("space"));
+    assert_eq!(row.config.as_ref().unwrap().access, AccessMode::FullAccess);
+
+    // Bound, it is still an agent: nothing of the person's, no other chat, no second binding.
+    for method in [
+        methods::SET_TOOL_SETTINGS,
+        methods::ACCESS_TOKEN,
+        methods::DECIDE_PLUGIN,
+    ] {
+        let refused = refusal(client.call(method, json!({})).await);
+        assert!(
+            refused.contains("isn't open to agents"),
+            "{method}: {refused}"
+        );
+    }
+    let refused = refusal(
+        client
+            .call(
+                methods::SEND_THREAD_MESSAGE,
+                json!({ "chatId": me, "fromChatId": LEAD, "text": "as another" }),
+            )
+            .await,
+    );
+    assert!(refused.contains("speaks for thread"), "{refused}");
+    assert!(
+        client
+            .call(methods::BIND_CLIENT, bind.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .call(
+                methods::BIND_RUN,
+                json!({ "chatId": LEAD, "runSecret": "x" })
+            )
+            .await
+            .is_err()
+    );
+    let again = zeron_rpc::connect_ipc_as_client(port, Some(dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        again.call(methods::BIND_CLIENT, bind).await.unwrap()["chatId"],
+        me.as_str()
+    );
+
+    let tools = zeron_mcp::ThreadTools::outside(client, me.clone()).with_ipc_port(port);
+    let thread = tools
+        .call(
+            "create_thread",
+            &json!({ "prompt": "look at this", "title": "From outside" }),
+        )
+        .await
+        .expect("create_thread");
+    let peer = core
+        .workspace
+        .chat(thread["threadId"].as_str().expect("thread id"))
+        .unwrap()
+        .expect("the new chat's row");
+    assert_eq!(peer.created_by_chat_id, None);
+    assert!(peer.is_top_level());
+    assert_eq!(peer.space_id.as_deref(), Some("space"));
+    assert_eq!(peer.config.as_ref().unwrap().access, AccessMode::FullAccess);
+    assert!(
+        core.workspace
+            .sidebar_preferences_snapshot()
+            .sections
+            .is_empty()
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while envs.lock().unwrap().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the new chat's run never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sent = tools
+        .call(
+            "send_message_to_thread",
+            &json!({ "threadId": LEAD, "text": "hello from outside" }),
+        )
+        .await
+        .expect("send_message_to_thread");
+    assert!(sent["messageId"].is_string(), "{sent}");
+    let opened = tools
+        .call("terminal", &json!({ "action": "open", "waitMs": 0 }))
+        .await
+        .expect("terminal open");
+    assert!(opened["terminal"]["id"].is_string(), "{opened}");
+
+    // The switches in Settings and the system-chat rule hold for it as for any chat.
+    let refused = tools
+        .call("read_thread", &json!({ "threadId": voice }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("Zeron system chat"), "{refused}");
+    core.rpc_service()
+        .handle(
+            methods::SET_TOOL_SETTINGS,
+            json!({ "disabledTools": ["create_thread"] }),
+        )
+        .await
+        .unwrap();
+    let refused = tools
+        .call("create_thread", &json!({ "prompt": "again" }))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("switched off"), "{refused}");
+
+    // What reaches its chat starts no run there: it waits until the client takes it.
+    let runs = envs.lock().unwrap().len();
+    core.rpc_service()
+        .handle(
+            methods::QUEUE_MESSAGE,
+            json!({ "chatId": me, "text": "a note for the client" }),
+        )
+        .await
+        .unwrap();
+    let got = tools
+        .call(
+            "wait_threads",
+            &json!({ "mode": "message", "timeoutSeconds": 10 }),
+        )
+        .await
+        .expect("wait_threads");
+    assert_eq!(got["reason"], "message", "{got}");
+    assert!(
+        got["messages"]
+            .to_string()
+            .contains("a note for the client"),
+        "{got}"
+    );
+    assert!(core.sessions.session_status(&me).is_none());
+    assert_eq!(envs.lock().unwrap().len(), runs);
 
     server.abort();
     core.shutdown().await;

@@ -245,6 +245,8 @@ mod tests {
         chat.id = format!("{}1", crate::SUPERVISOR_CHAT_PREFIX);
         assert!(!chat.is_top_level());
         assert!(!chat.is_person_opened());
+        chat.id = format!("{}1", crate::CLIENT_CHAT_PREFIX);
+        assert!(!chat.is_top_level());
         chat.id = "ordinary".into();
         assert!(chat.is_top_level());
     }

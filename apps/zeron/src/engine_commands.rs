@@ -39,7 +39,7 @@ pub fn run_engine_command(command: EngineCommand) -> anyhow::Result<()> {
             let config = engine_config_from_env();
             runtime.block_on(ipc_cli::quiesce_cli(config.ipc_port, &config.data_dir))
         }
-        EngineCommand::Mcp { chat, port } => crate::run_mcp(chat, port),
+        EngineCommand::Mcp { caller, port } => crate::run_mcp(caller, port),
         EngineCommand::Hook { chat, port } => crate::run_hook(chat, port),
         EngineCommand::McpPool(args) => zeron_mcp::cli::run_mcp_command(&args),
         EngineCommand::Tool(args) => zeron_mcp::cli::run_tool_command(&args),

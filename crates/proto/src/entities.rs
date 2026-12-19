@@ -858,6 +858,18 @@ pub fn is_supervisor_chat(chat_id: &str) -> bool {
     chat_id.starts_with(SUPERVISOR_CHAT_PREFIX)
 }
 
+/// The chat a client outside Zeron acts as (`zeron mcp --client`): hidden, and it never runs a turn.
+pub const CLIENT_CHAT_PREFIX: &str = "outside-client-";
+
+pub fn is_client_chat(chat_id: &str) -> bool {
+    chat_id.starts_with(CLIENT_CHAT_PREFIX)
+}
+
+/// A hidden chat acting for the person: what it opens is their top-level chat, not its child.
+pub fn opens_for_person(chat_id: &str) -> bool {
+    crate::voice::is_orchestrator_chat(chat_id) || is_client_chat(chat_id)
+}
+
 impl Chat {
     pub fn live_work_tree(&self) -> Option<&ChatWorkTree> {
         self.work_tree
@@ -890,7 +902,9 @@ impl Chat {
     }
 
     pub fn is_system(&self) -> bool {
-        crate::voice::is_orchestrator_chat(&self.id) || is_supervisor_chat(&self.id)
+        crate::voice::is_orchestrator_chat(&self.id)
+            || is_supervisor_chat(&self.id)
+            || is_client_chat(&self.id)
     }
 
     pub fn has_plan(&self) -> bool {

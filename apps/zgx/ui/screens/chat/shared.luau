@@ -1656,6 +1656,16 @@ local function listed(id: string): any
 	return nil
 end
 
+-- A client outside Zeron: its chat is in no list, and a message it sent still names it.
+local function client(id: string): any
+	for _, c in sessions.now:get().clients or {} do
+		if c.id == id then
+			return c
+		end
+	end
+	return nil
+end
+
 -- Zeron's `resolve_chat_key`, as the MCP server reads a message's recipient.
 function M.resolve_chat(key: string): { id: string, title: string, mark: string? }?
 	key = string.match(key or "", "^%s*(.-)%s*$") or ""
@@ -1702,7 +1712,7 @@ function M.threads_for(session: () -> string?, home: () -> string?, live: () -> 
 	local lanes = require("@app/screens/chat/lanes") :: any
 	return {
 		child = function(id: string): any
-			return listed(id)
+			return listed(id) or client(id)
 		end,
 		children = function(): { any }
 			local id = session()

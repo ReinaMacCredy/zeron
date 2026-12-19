@@ -13,7 +13,9 @@ mod server;
 mod ws;
 
 pub use caller::{Caller, caller, with_caller};
-pub use client::{RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ws};
+pub use client::{
+    RpcClient, RpcSubscription, connect_ipc, connect_ipc_as_agent, connect_ipc_as_client, connect_ws,
+};
 pub use computer_host::ComputerHost;
 pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
@@ -159,6 +161,11 @@ pub mod methods {
     /// Every later `fromChatId` and `ownerChatId` on the connection must name that
     /// chat; an unbound connection may not send `fromChatId` at all.
     pub const BIND_RUN: &str = "BindRun";
+    /// Bind this connection to the hidden chat of a client outside Zeron, made
+    /// on first use: `{name, cwd?}` → `{chatId}`. Only a connection that dialed
+    /// with the full token and `x-zeron-client` may; it is an agent's from the
+    /// handshake on, and speaks for that chat alone.
+    pub const BIND_CLIENT: &str = "BindClient";
     /// Open a peer chat in `fromChatId`'s project, stamped `createdByChatId`,
     /// and hand it `prompt` as its first turn. Omitted run settings copy the
     /// creator's. `{fromChatId, prompt, title?, harness?, model?, reasoning?}`

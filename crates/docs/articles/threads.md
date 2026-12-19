@@ -14,6 +14,8 @@ The agent does this through the tools in the **Threads** group of [Settings > Co
 
 `list_threads` lists the chats on all your devices, newest first, with each one's project, the device it runs on, live status (idle, working, waiting for input, or errored) and the start of its newest message. A chat that waits on a question carries that question. Archived chats are left out unless the agent asks for them. The agent can narrow the list to one device, one project, one status, or the chats a given chat started or delegated.
 
+`thread_status` answers "how is that chat doing?" in one step. The agent names the chat by its title or a few words of it, by the start of its id, or by its project, device or agent, and gets back one answer: whether the chat is working, waiting for an answer (with the question), ended, failed, stopped reporting, or on a device that is offline, with the start of its newest message, how long ago that was, and where it runs. A chat whose turn ended is reported as ended, not as done: only its messages say whether the task is finished. When the words fit several chats, the agent gets the list, up to 10, and asks again with one of them instead of choosing for you. It follows the `read_thread` switch.
+
 `search_threads` finds chats by what was said in them. The agent gives it words or phrases, and it returns the chats whose title or messages (yours and the agent's replies, not its thinking or tool calls) contain any of them, each with a few matching passages. The chats matching the most words come first, then those with the most matching messages, then the newest. It looks for the words as written, ignoring case and accents (`tim lai` finds `tìm lại`), not for their meaning, so the agent passes several spellings and names the conversation would have used. When asked to, it also searches what each chat's subagents wrote. Archived chats are searched too; the chat the agent is in is not, unless it names it. Each device searches the chats it runs; while one is offline, its chats are searched in this device's copies, which may miss its latest messages, and the result names that device. The line it leaves in the chat reads **Searched threads** with the words it looked for. It follows the `read_thread` switch: with that off, it is off too.
 
 `read_thread` reads the newest messages of a chat, 30 by default and up to 200 at a time, and pages back to older ones. Given a passage from `search_threads`, it reads the messages around that passage instead, in a subagent's own transcript when the passage came from one. It leaves out the agent's thinking unless asked, and shows each tool call as one line. With `includeToolDetail` it also returns each tool call as the chat kept it: the input (file contents, edits and MCP arguments left out), whether it failed, and its kept output, a one-line summary or a command's last 10 lines. With `toolOutput` set to a command's id it reads that command's whole output instead, with secrets redacted, a piece at a time; for a chat on another device, that device must be online. Both are part of `read_thread`, so they follow its switch.
@@ -83,6 +85,27 @@ Two places hand an agent a chat to read rather than a copy of it, and the agent 
 
 - **@ mentions** of threads in the composer insert a link the agent opens. See [Commands and mentions](zeron://docs/commands-and-mentions).
 - **Hand off to project** starts a thread in a project with a link to the source chat. When the new chat's agent has `read_thread` off, it gets a text copy of the conversation instead. See [Hand off a thread](zeron://docs/handoff).
+
+## Use Zeron from an app outside it
+
+An app of your own that speaks MCP and is not a chat in Zeron, such as Claude Code or Codex started in a terminal, can work with your chats the way an agent in Zeron does, without borrowing a chat's identity. Add this server to it, with a name for the app:
+
+```
+zeron mcp --client "Claude Code"
+```
+
+Zeron gives the app a chat of its own, in full access, that you never see: it has no row in the sidebar, and no agent ever runs in it. What the app does through it shows as usual. A chat it starts with `create_thread` is an ordinary chat in your sidebar, in the project of the folder the app runs in unless it names another, and a message it sends to a chat carries the app's name. The app keeps one such chat for each name and folder on this computer, so two sessions of one app in one folder share it.
+
+The app has the tools a full-access chat has: it can find, read, start, message, stop, rename and archive chats, answer their questions, run a command on another of your devices, and use the rest of the catalog in [Agent tools](zeron://docs/agent-tools), behind the same switches in Settings. Tools that need an agent running in the calling chat, or a transcript you would see, are refused with the reason:
+
+- What shows in the calling chat: `ask_user`, `request_secret`, `html_render`, `show_visual`, `show_image`.
+- What needs a running agent there: `html_preview`, `device`, `compact`, `context_settings`, `advisor`, `move_thread`, and computer use.
+- What reports back by waking the calling chat: `watch_threads`, `takeover`, `review_changes`.
+- Delegation: `create_chat`, `create_chats`, `plan`, `task_status`, `cancel_task`, `resume_task`, `resolve_findings`. A chat delegated by a hidden chat would have no row in the sidebar, so the app starts work with `create_thread`, which takes a project, a device, an agent and a model.
+
+Nothing wakes the app. After it starts or messages a chat it waits, with `wait` on that call or with `wait_threads`, then reads the reply with `read_thread`.
+
+The app must run on the computer Zeron runs on, under your account. It proves itself with the key the Zeron app itself uses, so it gains nothing a program you run could not already do; Zeron then treats it as a chat in full access, not as you. A Zeron from before this feature refuses the connection, and when Zeron quits or restarts the server exits, so the app starts it again.
 
 ## Limits
 
