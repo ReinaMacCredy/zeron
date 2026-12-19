@@ -14,6 +14,10 @@
 //!   visuals.open { id, path, title, device?, source? }   (`ui.call`)
 //!       reads and starts it, once (again for one that failed to read).
 //!       `source` stands in for the file (a fixture's, a test's).
+//!   visuals.stream { id, source, done }                    (`ui.action`)
+//!       a `visual` fence of a reply (ds/markdown): its text so far, or
+//!       (`done`) the whole of it once it has closed. While it is written
+//!       the most of it that runs is shown, and nothing acts on it.
 //!   visuals.get id                                        (`ui.call_sync`)
 //!       { state = "loading" | "ready" | "failed", title, error?, tree? }:
 //!       the tree as plain data (nodes `{ k, p, … }`, handlers by number),
@@ -192,6 +196,8 @@ struct Entry {
     generation: u64,
     scenes: HashMap<String, (u64, Arc<zv::Scene>)>,
     shaders: HashMap<String, (u32, f64)>,
+    /// A fence still being written: how much of it was last tried.
+    writing: Option<usize>,
 }
 
 impl Entry {
@@ -213,6 +219,7 @@ impl Entry {
             generation: 0,
             scenes: HashMap::new(),
             shaders: HashMap::new(),
+            writing: None,
         }
     }
 
@@ -316,8 +323,35 @@ impl Entry {
         self.runtime.as_mut().ok_or_else(|| "not running".into())
     }
 
+    /// A fence's text so far, or all of it once it has closed. What is shown while it is written
+    /// is a cut of the script, so its controls wait: the whole script starts fresh.
+    fn stream(&mut self, id: &str, source: String, done: bool) {
+        if done {
+            if self.writing.take().is_some() || self.load != Load::Ready || self.source != source {
+                self.runtime = None;
+                self.error = None;
+                self.scenes.clear();
+                self.shaders.clear();
+                self.start(id, source, zv::Assets::default());
+            }
+            return;
+        }
+        if self.writing.is_some_and(|tried| source.len() <= tried) {
+            return;
+        }
+        self.writing = Some(source.len());
+        let seed = zv::seed_for(id);
+        if let Some((runtime, shown)) = zv::Visual::load_partial(&source, seed) {
+            self.runtime = Some(runtime);
+            (self.source, self.seed) = (shown, seed);
+            self.load = Load::Ready;
+            self.keep_awake = true;
+            self.render();
+        }
+    }
+
     fn reset(&mut self, id: &str) {
-        if self.load != Load::Ready {
+        if self.load != Load::Ready || self.writing.is_some() {
             return;
         }
         let (source, assets) = (std::mem::take(&mut self.source), std::mem::take(&mut self.assets));
@@ -334,6 +368,9 @@ impl Entry {
 
     /// A control's handler, then the view again.
     fn event(&mut self, handler: u32, arg: zv::HandlerArg) {
+        if self.writing.is_some() {
+            return;
+        }
         self.keep_awake = true;
         let runtime = match self.wake() {
             Ok(runtime) => runtime,
@@ -506,6 +543,25 @@ pub fn register(host: &ScriptHost) {
     host.async_action("visuals.open", move |arg| {
         let v = v.clone();
         async move { open(v, arg).await }
+    });
+    let v = visuals.clone();
+    host.action("visuals.stream", move |arg| {
+        let id = text(arg.field("id"));
+        if id.is_empty() {
+            return;
+        }
+        let done = arg.field("done") == Some(&Value::Bool(true));
+        let changed = {
+            let mut entries = v.entries.borrow_mut();
+            let new = !entries.contains_key(&id);
+            let e = entries.entry(id.clone()).or_insert_with(|| Entry::new(&id, String::new()));
+            let before = (e.rev, e.generation);
+            e.stream(&id, text(arg.field("source")), done);
+            new || (e.rev, e.generation) != before
+        };
+        if changed {
+            v.publish();
+        }
     });
     let v = visuals.clone();
     host.function("visuals.get", move |arg| {

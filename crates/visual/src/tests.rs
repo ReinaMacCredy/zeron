@@ -631,3 +631,27 @@ fn missing_and_broken_assets_fail_the_check_with_their_names() {
         error.message
     );
 }
+
+#[test]
+fn a_script_still_being_written_shows_the_most_of_it_that_runs() {
+    let full = r#"local s = ui.state { n = 3 }
+return function()
+  return ui.column { gap = 16,
+    ui.stat { value = "17.1 ms", label = "p95 [after]" },
+    ui.slider { label = "n", value = s.n, min = 0, max = 10, on_change = function(v) s.n = v end },
+    ui.text { "done -- not a comment" },
+  }
+end"#;
+    let shown = |cut: usize| {
+        Visual::load_partial(&full[..cut], 1).map(|(mut visual, _)| children(&visual.render().unwrap()).count())
+    };
+    assert_eq!(shown(0), None);
+    assert_eq!(shown(full.find("ui.column").unwrap() + 4), None);
+    // Cut inside a string, inside a handler, and inside a comment-looking string: each shows what came before.
+    assert_eq!(shown(full.find("[after").unwrap() + 3), Some(1));
+    assert_eq!(shown(full.find("s.n = v").unwrap() + 3), Some(2));
+    assert_eq!(shown(full.find("-- not").unwrap() + 4), Some(3));
+    assert_eq!(shown(full.len()), Some(3));
+    let (_, source) = Visual::load_partial(full, 1).unwrap();
+    assert_eq!(source, full);
+}

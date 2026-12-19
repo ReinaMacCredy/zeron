@@ -74,7 +74,7 @@ export type Props = {
 	-- Set for an agent's own reply, and only there: its `visual` fences are drawn as
 	-- visuals (ds/visual), each known by `id` and its block's number. A script's send
 	-- button speaks as the person, so anyone else's words keep theirs as code.
-	visuals: { id: string, on_send: ((text: string) -> boolean)? }?,
+	visuals: { id: string, on_send: ((text: string) -> boolean)?, live: (() -> boolean)? }?,
 }
 export type FindAt = { key: string, block: number, k: number }
 export type Find = {
@@ -312,7 +312,7 @@ type Ctx = {
 	source: (() -> string)?,
 	-- How many rendered markdown code blocks this one sits in.
 	depth: number?,
-	visuals: { id: string, on_send: ((text: string) -> boolean)? }?,
+	visuals: { id: string, on_send: ((text: string) -> boolean)?, live: (() -> boolean)? }?,
 }
 
 local orders: { [string]: { ReplyPicture.Entry } } = {}
@@ -2148,16 +2148,17 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 			ui.presence(function(): string
 				if not closed then
 					if source and Mermaid.writing(source(), text) then
-						return "writing"
+						-- (Left unclosed by a reply that has ended, it is the code it is.)
+						return if at.live == nil or at.live() then "writing" else "code"
 					end
 					closed = true
 				end
 				return "closed"
 			end, function(key: string): Node
-				if key == "writing" then
+				if key == "code" then
 					return code()
 				end
-				return Visual { id = `b:{at.id}:{n}`, source = text, code = code, on_send = at.on_send }
+				return Visual { id = `b:{at.id}:{n}`, source = text, writing = key == "writing", code = code, on_send = at.on_send }
 			end, { w_full = true, min_w = 0 }),
 		}
 	elseif b.t == "code" then

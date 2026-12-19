@@ -3,6 +3,7 @@ mod draw;
 pub mod image;
 mod model;
 mod node;
+mod partial;
 mod raster;
 mod scene;
 pub mod shader;

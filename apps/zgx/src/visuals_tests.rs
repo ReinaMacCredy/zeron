@@ -67,6 +67,29 @@ fn every_node_type_draws_with_the_design_system() {
 }
 
 #[test]
+fn a_fence_being_written_draws_what_it_has_and_acts_once_it_closes() {
+    let mut app = mount(Some("writing"));
+    let text = app.host.shared("fence_writing", zgx_script::Value::from(""));
+    let full = "Try it:\n\n```visual\nlocal s = ui.state { on = false }\nreturn function()\n  return ui.column { gap = 16,\n    ui.stat { value = \"17.1 ms\", label = \"p95 after\" },\n    ui.toggle { label = \"Show more\", value = s.on, on_change = function(v) s.on = v end },\n    s.on and ui.text { \"more shown\" } or nil,\n  }\nend\n```\n\nDone.";
+    let upto = |mark: &str| zgx_script::Value::from(&full[..full.find(mark).unwrap()]);
+    text.set(upto("ui.column"));
+    app.frames(20);
+    assert!(has(&mut app, "#visual-writing >> .visual-pending"), "{}", app.tree());
+    text.set(upto("s.on and"));
+    app.wait_until(|app| app.find("#visual-writing >> .visual >> \"17.1 ms\"").is_some());
+    assert!(!has(&mut app, "#visual-writing >> .visual-reset") && !has(&mut app, "#visual-writing >> .lang-visual"), "{}", app.tree());
+    assert!(has(&mut app, "#visual-writing >> role:switch \"Show more\""), "{}", app.tree());
+    app.click("#visual-writing >> role:switch \"Show more\"");
+    app.frames(20);
+    assert!(!has(&mut app, "\"more shown\""), "a cut of the script acts on nothing:\n{}", app.tree());
+    text.set(zgx_script::Value::from(full));
+    app.wait_until(|app| app.find("#visual-writing >> .visual-reset").is_some());
+    app.click("#visual-writing >> role:switch \"Show more\"");
+    app.wait_until(|app| app.find("#visual-writing >> \"more shown\"").is_some());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn controls_reach_the_script_and_its_view_follows() {
     let mut app = mount(Some("dashboard"));
     assert!(!has(&mut app, ".data-table"), "the table starts hidden");

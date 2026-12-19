@@ -282,6 +282,20 @@ if only == nil or only == "fence" then
 	})
 	table.insert(blocks, ui.column { id = "visual-quoted", w_full = true, Markdown { text = FENCE } })
 end
+-- A reply's fence as it is written: a test sets how much of it there is.
+local WRITING = ui.shared("fence_writing", "")
+if only == "writing" then
+	table.insert(blocks, ui.column {
+		id = "visual-writing",
+		w_full = true,
+		Markdown {
+			text = function(): string
+				return WRITING:get()
+			end,
+			visuals = { id = "writing" },
+		},
+	})
+end
 for _, v in VISUALS do
 	if only == nil or only == v.name then
 		table.insert(blocks, ui.column {

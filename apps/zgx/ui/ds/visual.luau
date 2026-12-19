@@ -65,9 +65,14 @@ export type Props = {
 	-- One written in the reply's own words (a `visual` fence, ds/markdown): it has no
 	-- title, and nothing checked it, so its code stands in for one that can't be drawn.
 	code: (() -> Node)?,
+	-- Such a fence while it is still being written: `source` is what there is of it.
+	writing: boolean?,
 }
 
 local REVS = ui.shared("visuals", {} :: { [string]: { rev: number, gen: number } })
+-- When each fence still being written was last run, and how often one may be (ms).
+local RAN: { [string]: number } = {}
+local WRITING_PACE = 100
 
 local FRAME = 33
 
@@ -1349,18 +1354,45 @@ end
 
 return ui.component(function(props: Props): Node
 	local id = props.id
-	pcall(function()
-		local promise = ui.call("visuals.open", {
-			id = id,
-			path = props.path,
-			title = props.title,
-			device = props.device,
-			source = props.source,
-		})
-		if promise then
-			promise:after(function() end, function() end)
+	if props.code then
+		local so_far = { id = id, source = props.source or "", done = props.writing ~= true }
+		if props.writing then
+			-- (Each run is the script's whole setup, so one being written runs at a pace; the
+			-- text that came in between is run by whichever of these is still here then.)
+			local here = true
+			ui.on_cleanup(function()
+				here = false
+			end)
+			local function run()
+				if here then
+					RAN[id] = ui.now()
+					pcall(ui.invoke, "visuals.stream", so_far)
+				end
+			end
+			local wait = WRITING_PACE - (ui.now() - (RAN[id] or -WRITING_PACE))
+			if wait <= 0 then
+				run()
+			else
+				ui.after(wait, run)
+			end
+		else
+			RAN[id] = nil
+			pcall(ui.invoke, "visuals.stream", so_far)
 		end
-	end)
+	else
+		pcall(function()
+			local promise = ui.call("visuals.open", {
+				id = id,
+				path = props.path,
+				title = props.title,
+				device = props.device,
+				source = props.source,
+			})
+			if promise then
+				promise:after(function() end, function() end)
+			end
+		end)
+	end
 	local rev = ui.computed(function(): number
 		local r = REVS:get()[id]
 		return if r then r.rev else -1
@@ -1472,7 +1504,7 @@ return ui.component(function(props: Props): Node
 	local resets = ui.use_state(0)
 	local resettable = ui.computed(function(): boolean
 		local s = snap:get()
-		return s.state == "ready" and s.tree ~= nil and has_control(s.tree)
+		return s.state == "ready" and s.tree ~= nil and props.writing ~= true and has_control(s.tree)
 	end)
 	local caption = props.caption or ""
 	local code = props.code
@@ -1596,9 +1628,27 @@ return ui.component(function(props: Props): Node
 	end
 	if code then
 		return ui.presence(function(): string
-			return if snap:get().state == "failed" then "code" else "visual"
+			local state = snap:get().state
+			return if state == "failed" then "code" elseif state == "ready" then "visual" else "building"
 		end, function(key: string): Node
-			return if key == "code" then code() else frame()
+			if key == "code" then
+				return code()
+			elseif key == "visual" then
+				return frame()
+			end
+			return status.looping({
+				class = "visual-pending",
+				w_full = true,
+				ui.text {
+					locale.s("ds.visual.building_untitled"),
+					literal = true,
+					text_size = "$zeron.visual.text.sm.size",
+					line_height = "$zeron.visual.text.sm.line",
+					color = "$text.tertiary",
+				},
+			}, function(el)
+				return anime.animate(el, { opacity = { 1, 0.45 }, duration = 600, ease = "inOutSine", loop = true, alternate = true })
+			end, 1200)
 		end, { w_full = true, min_w = 0 })
 	end
 	return frame()

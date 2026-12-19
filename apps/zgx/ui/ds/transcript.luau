@@ -1332,6 +1332,9 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 			group = `reply:{m.id}`,
 			visuals = {
 				id = `{m.id}:{b.id}`,
+				live = function(): boolean
+					return now().streaming == true
+				end,
 				on_send = if view and view.on_visual_send
 					then function(text: string): boolean
 						return view.on_visual_send(text, "")
