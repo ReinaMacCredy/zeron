@@ -30,7 +30,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -44,7 +44,7 @@ dependencies = [
 [[package]]
 name = "accesskit_consumer"
 version = "0.38.0"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "accesskit",
  "hashbrown 0.16.1",
@@ -67,7 +67,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.26.3"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -80,7 +80,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.22.1"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -97,7 +97,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.34.0"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2532,6 +2532,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
 
 [[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
+
+[[package]]
 name = "imbl"
 version = "7.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2544,7 +2550,7 @@ dependencies = [
  "rand_xoshiro",
  "serde_core",
  "version_check",
- "wide",
+ "wide 0.7.33",
 ]
 
 [[package]]
@@ -6691,7 +6697,7 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "29.0.4"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "android_system_properties",
  "arrayvec",
@@ -6773,6 +6779,15 @@ checksum = "0ce5da8ecb62bcd8ec8b7ea19f69a51275e91299be594ea5cc6ef7819e16cd03"
 dependencies = [
  "bytemuck",
  "safe_arch",
+]
+
+[[package]]
+name = "wide"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
@@ -7198,7 +7213,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 [[package]]
 name = "winit"
 version = "0.30.13"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "ahash",
  "android-activity",
@@ -7878,8 +7893,8 @@ dependencies = [
 
 [[package]]
 name = "zgx"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "fixed_decimal",
  "foldhash 0.2.0",
@@ -7907,8 +7922,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-3d"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "bytemuck",
  "zgx",
@@ -7917,8 +7932,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-alacritty-terminal"
-version = "0.26.8"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.26.9"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.2",
@@ -7942,8 +7957,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-arboard"
-version = "3.6.2"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "3.6.3"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "clipboard-win",
  "image",
@@ -7955,22 +7970,22 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.60.2",
  "x11rb",
 ]
 
 [[package]]
 name = "zgx-components"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "zgx",
 ]
 
 [[package]]
 name = "zgx-cosmic-text"
-version = "0.19.14"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.20.1"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -7995,8 +8010,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-desktop"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -8046,13 +8061,13 @@ dependencies = [
 
 [[package]]
 name = "zgx-ghostty-sys"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 
 [[package]]
 name = "zgx-gpu"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "ash",
  "bincode",
@@ -8093,8 +8108,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-harfrust"
-version = "0.5.4"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.5.6"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -8105,8 +8120,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-mlua"
-version = "0.12.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.12.11"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "bstr",
  "either",
@@ -8121,7 +8136,7 @@ dependencies = [
 [[package]]
 name = "zgx-mlua-sys"
 version = "0.13.2"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "cc",
  "cfg-if",
@@ -8133,12 +8148,12 @@ dependencies = [
 [[package]]
 name = "zgx-module"
 version = "0.3.0"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 
 [[package]]
 name = "zgx-resvg"
 version = "0.51.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "filtra",
  "log",
@@ -8146,14 +8161,14 @@ dependencies = [
  "rgb",
  "svgtypes",
  "tiny-skia 0.12.0",
- "wide",
+ "wide 1.8.0",
  "zgx-usvg",
 ]
 
 [[package]]
 name = "zgx-run"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "serde_json",
  "ureq 3.5.0",
@@ -8164,8 +8179,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-script"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "base64 0.22.1",
  "crc32fast",
@@ -8195,7 +8210,7 @@ dependencies = [
 [[package]]
 name = "zgx-skrifa"
 version = "0.40.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "bytemuck",
  "read-fonts",
@@ -8203,8 +8218,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-swash"
-version = "0.2.11"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.2.13"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "yazi",
  "zeno",
@@ -8213,8 +8228,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-taffy"
-version = "0.9.3"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.9.4"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "arrayvec",
  "grid",
@@ -8224,8 +8239,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-terminal"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -8241,8 +8256,8 @@ dependencies = [
 
 [[package]]
 name = "zgx-text"
-version = "0.1.10"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+version = "0.3.0"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "fontconfig-parser",
  "memchr",
@@ -8259,7 +8274,7 @@ dependencies = [
 [[package]]
 name = "zgx-usvg"
 version = "0.51.1"
-source = "git+https://github.com/zeronsh/zgx?rev=95de34156c896dfe6899dde955f17d87f79887f7#95de34156c896dfe6899dde955f17d87f79887f7"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "data-url",
  "filtra_types",
@@ -8278,7 +8293,7 @@ dependencies = [
 [[package]]
 name = "zgx-vte"
 version = "0.15.4"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "arrayvec",
  "bitflags 2.13.2",
@@ -8290,7 +8305,7 @@ dependencies = [
 [[package]]
 name = "zgx-zune-jpeg"
 version = "0.5.15"
-source = "git+https://github.com/ReinaMacCredy/zgx?rev=19721ec981350efa89a789715a713fec80c7eaaf#19721ec981350efa89a789715a713fec80c7eaaf"
+source = "git+https://github.com/ReinaMacCredy/zgx?rev=aeeb6828a7df1d9ca9f4ef4285e78160992d874d#aeeb6828a7df1d9ca9f4ef4285e78160992d874d"
 dependencies = [
  "zune-core",
 ]

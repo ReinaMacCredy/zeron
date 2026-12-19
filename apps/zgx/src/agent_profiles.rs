@@ -326,7 +326,7 @@ fn draft_of(v: &Value) -> Result<AgentProfileDraft, String> {
     let harness = s("harness").and_then(|h| harness_of(&h)).ok_or("Pick an agent for the profile.")?;
     let mut options = serde_json::Map::new();
     if let Some(Value::Map(map)) = v.field("options") {
-        for (k, choice) in map.iter() {
+        for zgx_script::Field(k, choice) in map.iter() {
             let choice = text(choice);
             if !choice.is_empty() {
                 options.insert(k.to_string(), json!(choice));

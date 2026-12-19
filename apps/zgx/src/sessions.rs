@@ -3273,7 +3273,7 @@ mod tests {
         let mut rows = HashMap::new();
         let mut working_since = |live: &HashMap<String, Session>, id: &str| {
             let chat = json!({ "id": id, "deviceId": "d", "lastMessageAt": stamp(now - 43_200), "lastSeenAt": stamp(now - 43_200) });
-            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0).field("working_since").and_then(|v| v.as_f64())
+            top_row(&mut rows, &chat, id, &known, live.get(id), at, 0, 0, None, &[], false).field("working_since").and_then(|v| v.as_f64())
         };
         let live = sessions(now - 42);
         assert_eq!(working_since(&live, "w"), Some((now - 42) as f64));

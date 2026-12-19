@@ -15482,7 +15482,6 @@ mod tests {
         use super::{CHATS, Entry, Open, Pending, View, draft_value};
         use serde_json::json;
         use std::cell::{Cell, RefCell};
-        use std::rc::Rc;
         use zgx_script::{ScriptHost, Value, testing::TestApp};
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         CHATS.with(|c| {

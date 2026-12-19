@@ -495,7 +495,7 @@ fn compose(t: &Path, id: &str) -> PathBuf {
 fn v2_settings_keeps_commands_out_of_the_hidden_panel() {
     let root = scratch("v2-settings-panel");
     let t = root.join("templates");
-    live::sync_zeron(&ui(), &t).unwrap();
+    live::sync_zeron(&ui(), &ui(), &t).unwrap();
     let mut app = mount_at(&compose(&t, "zeron-v2").join("shell_fixture.luau"), &root.join("state"));
     open(&mut app, "Fix the build");
     assert!(app.host.run_command("fixture.show_files"));
