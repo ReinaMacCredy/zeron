@@ -29,8 +29,8 @@ hero = "whats-new-0-3-34.jpg"
 [[entry.features]]
 id = "tandem"
 title = "One model plans and a second runs the plan, in one chat"
-description = "In the composer's + menu, choose Tandem under Mode. The chat's model plans and changes nothing; the model you pick under Runs on makes the changes and hands back when it is done or stuck. The two pass the work back and forth by themselves, and each change of hands is a line in the transcript that says who took over and why."
-details = "Runs on takes any model of any agent you have set up, and can run on another of your devices. A model of the chat's own agent on this device shares the chat; another agent or device works in one chat of its own, which Open on the line shows. A message you send while the plan runs goes to the planner. Plans start without approval, up to 12 hand-offs for one message. On Claude Code the planner's file edits are refused while it plans; other agents are told not to change anything."
+description = "In the composer's + menu, choose Tandem under Mode. The chat's model plans; the model you pick under Runs on carries out the plan and hands back when it is done or stuck. The two pass the work back and forth by themselves, and each change of hands is a line in the transcript that says who took over and why."
+details = "Runs on takes any model of any agent you have set up, and can run on another of your devices. A model of the chat's own agent on this device shares the chat; another agent or device works in one chat of its own, which Open on the line shows. A message you send while the plan runs goes to the planner. Plans start without approval, up to 12 hand-offs for one message."
 visual = "tandem"
 
 [[entry.features]]
