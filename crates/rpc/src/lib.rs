@@ -381,6 +381,8 @@ pub mod methods {
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
     pub const AWAIT_BACKGROUND: &str = "AwaitBackground";
+    /// `{chatId, delegated?}` → `{stopped}`: what the chat's agent said it
+    /// waits on no longer; with `delegated`, the children it waits on stopped.
     pub const STOP_WAITING: &str = "StopWaiting";
     /// `{chatId}` → `{cleared}`: the person's Clear (or Stop and clear) of
     /// the chat's Claude Code goal. Relay-forwardable, to the chat's host.

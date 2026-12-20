@@ -7070,8 +7070,16 @@ impl EngineRpc {
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
             methods::STOP_WAITING => {
+                let delegated = params["delegated"] == true;
                 let p: StopWaitingParams = parse_params(params)?;
-                let stopped = self.sessions.stop_waiting(&p.chat_id);
+                let stopped = if delegated {
+                    self.doc_host
+                        .stop_delegated(&p.chat_id)
+                        .await
+                        .map_err(|e| RpcError::Failed(e.to_string()))?
+                } else {
+                    self.sessions.stop_waiting(&p.chat_id)
+                };
                 RpcReply::value(&serde_json::json!({ "stopped": stopped }))
             }
             methods::CLEAR_GOAL => {

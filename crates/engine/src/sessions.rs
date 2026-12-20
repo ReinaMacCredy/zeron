@@ -1876,6 +1876,10 @@ impl SessionsEngine {
         self.inner.refresh_delegated(chat_id);
     }
 
+    pub(crate) fn stopped_at(&self, chat_id: &str) -> Option<chrono::DateTime<Utc>> {
+        self.inner.stopped_at(chat_id)
+    }
+
     pub(crate) fn stop_delegated(&self, chat_id: &str) -> Vec<String> {
         let Some(delegations) = self.inner.delegations.get() else {
             return Vec::new();
@@ -1885,7 +1889,7 @@ impl SessionsEngine {
             .then(|| self.inner.doc_host())
             .flatten()
             .map(|host| crate::delegation::current_turn(&host, chat_id));
-        let held = delegations.waiting_on(chat_id).is_some();
+        let held = delegations.waiting_on(chat_id, None).is_some();
         let stopped = delegations.stop_parent(chat_id, turn.as_deref());
         if held {
             lock(&self.inner.held_ends).remove(chat_id);
@@ -8070,7 +8074,20 @@ impl Inner {
     }
 
     fn delegated_waits(&self, chat_id: &str) -> Option<Vec<zeron_proto::WaitingOn>> {
-        self.delegations.get()?.waiting_on(chat_id)
+        self.delegations.get()?.waiting_on(chat_id, self.stopped_at(chat_id))
+    }
+
+    /// When a Stop ended the turn this chat rests on, if one did.
+    fn stopped_at(&self, chat_id: &str) -> Option<chrono::DateTime<Utc>> {
+        if let Some(end) = lock(&self.held_ends).get(chat_id) {
+            return (end.outcome == Some(DoneStatus::Interrupted)).then_some(end.since);
+        }
+        lock(&self.statuses)
+            .get(chat_id)
+            .filter(|row| !is_active(row))?
+            .last_turn_outcome
+            .filter(|o| o.status == DoneStatus::Interrupted && !o.resumes)
+            .map(|o| o.finished_at)
     }
 
     fn compose_waiting(

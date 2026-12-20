@@ -80,9 +80,14 @@ row in the sidebar. Nothing opens itself.
 
 ## Stop
 
-Stop on a parent (working or waiting), or archiving it, interrupts its open children wherever they run, disposes their
-results, and closes the cohort: anything that turn still tries to start is refused. A waiting parent stopped this way
-reads stopped, not finished. Each child also has its own Stop in the Subagents tray.
+Stop on a parent ends its turn and nothing else: its open children run on, here and on other devices, and wake it as
+before. A result already back at the Stop would start it again at once, so it goes with the next result, or after the
+person's next turn (`SessionsEngine::stopped_at`); with no child left running the parent reads stopped.
+
+Stop subagents on a waiting parent (`StopWaiting` with `delegated`), `cancel_task` on a parent that is itself a child, and
+archiving it interrupt its open children wherever they run, dispose their results, and close the cohort: anything that
+turn still tries to start is refused. A parent stopped this way reads stopped, not finished. Each child also has its own
+Stop in the Subagents tray.
 
 ## Reaching other chats
 

@@ -234,7 +234,7 @@ test("an approval asked shows on its row, in place", function()
 	expect(app:has('"Stop waiting"')).to_be(false)
 	app:click('"Stop subagents"')
 	app:frames(20)
-	expect(app:state("calls")).to_contain("stop:a2")
+	expect(app:state("calls")).to_contain("stop_delegated:a2")
 end)
 
 test("a section's fold goes to the host, and one folded elsewhere folds here", function()

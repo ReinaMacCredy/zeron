@@ -48,6 +48,7 @@
 --   sessions.stop(id)      its turn stopped, wherever it runs: a promise
 --   sessions.stop_waiting(id)  what its agent said it waits on no longer
 --                          holds it
+--   sessions.stop_delegated(id)  the children it waits on stopped
 --   sessions.place(places) where sessions are put by hand, as the sidebar
 --                          has them now ({ pinned, sections })
 --
@@ -518,6 +519,10 @@ end
 
 function M.stop_waiting(id: string): any
 	return ui.call("chat.stop_waiting", id)
+end
+
+function M.stop_delegated(id: string): any
+	return ui.call("chat.stop_delegated", id)
 end
 
 function M.clear_goal(id: string): any

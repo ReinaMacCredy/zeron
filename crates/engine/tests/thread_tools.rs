@@ -1489,6 +1489,16 @@ fn delegation(core: &EngineCore, chat_id: &str) -> zeron_proto::Delegation {
         .expect("a delegated chat")
 }
 
+async fn stop_subagents(core: &EngineCore, chat_id: &str) {
+    zeron_rpc::memory_client(core.rpc_service())
+        .call(
+            zeron_rpc::methods::STOP_WAITING,
+            serde_json::json!({ "chatId": chat_id, "delegated": true }),
+        )
+        .await
+        .unwrap();
+}
+
 fn queue_interrupt(core: &EngineCore, chat_id: &str) {
     core.doc_host
         .open(chat_id)
@@ -1897,7 +1907,7 @@ async fn a_child_whose_limit_resets_in_minutes_waits_on_its_own_model() {
 }
 
 #[tokio::test]
-async fn a_cancelled_or_owner_stopped_child_drops_its_pending_limit() {
+async fn a_cancelled_child_drops_its_pending_limit() {
     let rig = codex_rig_that_limits();
     let child = limited_child(&rig).await;
     rig.core
@@ -1922,13 +1932,13 @@ async fn a_cancelled_or_owner_stopped_child_drops_its_pending_limit() {
 
     let rig = codex_rig_that_limits();
     let stopped = limited_child(&rig).await;
-    queue_interrupt(&rig.core, "lead");
+    stop_subagents(&rig.core, "lead").await;
     wait_for(
         || {
             delegation(&rig.core, &stopped).status == zeron_proto::DelegationStatus::Cancelled
                 && limit_offer(&rig, &stopped).is_none()
         },
-        "the owner's Stop ends its child resting on a limit",
+        "Stop subagents ends a child resting on a limit",
     )
     .await;
     assert!(prompts_with(&rig, zeron_proto::RESUME_PROMPT).is_empty());
@@ -2425,7 +2435,7 @@ async fn a_finished_child_wakes_its_idle_owner_once_and_task_status_acknowledges
 }
 
 #[tokio::test]
-async fn an_owner_stop_stops_its_child_and_disposes_its_result() {
+async fn stop_subagents_stops_an_owners_child_and_disposes_its_result() {
     let rig = rig(Duration::from_millis(150));
     queue_human_run(&rig.core, "lead", "cmd-1", "msg-1");
     wait_for(
@@ -2447,6 +2457,9 @@ async fn an_owner_stop_stops_its_child_and_disposes_its_result() {
         .task_id;
     wait_for(|| working(&rig.core, &child), "the child's turn").await;
     queue_interrupt(&rig.core, "lead");
+    wait_for(|| !working(&rig.core, "lead"), "the owner's turn to stop").await;
+    assert!(working(&rig.core, &child), "the owner's own Stop leaves it running");
+    stop_subagents(&rig.core, "lead").await;
     wait_for(
         || !delegation(&rig.core, &child).is_running(),
         "the stop to reach the child",
@@ -2590,7 +2603,7 @@ async fn a_compare_runs_never_waking_children_and_the_next_turn_learns_the_kept_
             .model;
         assert_eq!(model.as_deref(), Some(["m1", "m2"][order]));
     }
-    assert!(rig.core.sessions.delegations().waiting_on("lead").is_none());
+    assert!(rig.core.sessions.delegations().waiting_on("lead", None).is_none());
     let asked = entries(&rig.core, "lead");
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].id, zeron_proto::compare::prompt_entry_id(&compare));
@@ -2620,7 +2633,7 @@ async fn a_compare_runs_never_waking_children_and_the_next_turn_learns_the_kept_
     );
     assert_eq!(queue_len(&rig.core, "lead"), 0);
     assert!(!working(&rig.core, "lead"));
-    assert!(rig.core.sessions.delegations().waiting_on("lead").is_none());
+    assert!(rig.core.sessions.delegations().waiting_on("lead", None).is_none());
     assert_eq!(compare_prompts(&rig, "<compare_boundary>").len(), 2);
 
     let kept = client

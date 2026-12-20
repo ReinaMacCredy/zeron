@@ -334,12 +334,12 @@ impl Delegations {
         })
     }
 
-    pub fn waiting_on(&self, parent: &str) -> Option<Vec<WaitingOn>> {
+    pub fn waiting_on(&self, parent: &str, stopped_at: Option<DateTime<Utc>>) -> Option<Vec<WaitingOn>> {
         let state = lock(&self.inner.state);
         let mut held = state
             .tasks
             .iter()
-            .filter(|t| t.parent_chat_id == parent && t.holds_parent())
+            .filter(|t| t.parent_chat_id == parent && t.holds_parent() && !settled_by(t, stopped_at))
             .peekable();
         held.peek()?;
         Some(
@@ -800,7 +800,9 @@ impl Supervisor {
             })
             .cloned()
             .collect();
-        if !results.is_empty() {
+        // A result already back when the person pressed Stop would undo it: it goes with the next one, or after their next turn.
+        let stopped_at = self.sessions.stopped_at(parent);
+        if results.iter().any(|t| !settled_by(t, stopped_at)) {
             let latest = results.iter().map(|t| t.settled_at.unwrap_or(t.updated_at)).max();
             let since = latest.map_or(timing.coalesce, |at| (Utc::now() - at).to_std().unwrap_or_default());
             if since < timing.coalesce {
@@ -926,6 +928,10 @@ impl Supervisor {
     }
 }
 
+fn settled_by(task: &DelegatedTask, at: Option<DateTime<Utc>>) -> bool {
+    at.zip(task.settled_at).is_some_and(|(at, settled)| settled <= at)
+}
+
 /// Stop a child for good, wherever it runs.
 pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
     let owner = doc_host
@@ -943,7 +949,7 @@ pub(crate) fn interrupt(doc_host: &DocHost, child: &str) {
         });
         return;
     }
-    if let Err(error) = doc_host.queue_command(child, SessionCommandPayload::Interrupt { teardown: false }) {
+    if let Err(error) = doc_host.queue_command(child, SessionCommandPayload::Interrupt { teardown: true }) {
         tracing::warn!(chat = %child, %error, "a delegated chat couldn't be stopped");
     }
 }
@@ -1182,8 +1188,8 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].task_id, task.task_id);
         assert_eq!(kept[0].mode, DelegationMode::Async);
-        assert_eq!(reopened.waiting_on("parent").unwrap()[0].child_chat_id.as_deref(), Some("a"));
-        assert!(reopened.waiting_on("other").is_none());
+        assert_eq!(reopened.waiting_on("parent", None).unwrap()[0].child_chat_id.as_deref(), Some("a"));
+        assert!(reopened.waiting_on("other", None).is_none());
     }
 
     #[test]
@@ -1195,7 +1201,7 @@ mod tests {
         assert_eq!(tasks[0].task_id, first.task_id);
         assert_eq!(tasks[0].delivery_state, DeliveryState::Disposed);
         assert!(tasks[1].is_open() && tasks[1].task_id == second.task_id);
-        assert_eq!(store.waiting_on("parent").unwrap().len(), 1);
+        assert_eq!(store.waiting_on("parent", None).unwrap().len(), 1);
     }
 
     #[test]
@@ -1207,7 +1213,7 @@ mod tests {
         let stopped = store.stop_parent("parent", Some("t1"));
         assert_eq!(stopped.len(), 1, "only what still ran is stopped");
         assert_eq!(stopped[0].child_chat_id, "a");
-        assert!(store.waiting_on("parent").is_none(), "the finished one's result is disposed too");
+        assert!(store.waiting_on("parent", None).is_none(), "the finished one's result is disposed too");
         assert!(store.register(new_task("c", "t1")).is_err());
         store.register(new_task("c", "t2")).expect("the person's next turn starts work again");
         assert_eq!(store.views("parent", &[])[0].cohort, CohortDisposition::Stopped);
@@ -1222,9 +1228,9 @@ mod tests {
         assert!(!store.acknowledge("someone", &task.task_id, None));
         assert!(!store.make_async("someone", &task.task_id));
         assert!(!store.discard("someone", &task.task_id));
-        assert!(store.waiting_on("parent").is_some());
+        assert!(store.waiting_on("parent", None).is_some());
         assert!(store.cancel("parent", &task.task_id).is_some());
-        assert!(store.waiting_on("parent").is_none());
+        assert!(store.waiting_on("parent", None).is_none());
     }
 
     #[test]

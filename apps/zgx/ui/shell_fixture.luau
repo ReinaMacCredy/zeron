@@ -948,6 +948,10 @@ files_api.reveal = function(target: any, path: string): any
 	note(`reveal:{target.space or target.chat or ""}:{target.root or ""}:{path}`)
 	return settle(nil)
 end
+stub.stop_delegated = function(id: string): any
+	note(`stop_delegated:{id}`)
+	return answer(nil)
+end
 stub.stop = function(id: string): any
 	note(`stop:{id}`)
 	local c = find(id)

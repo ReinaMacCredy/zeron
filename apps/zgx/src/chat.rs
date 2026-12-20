@@ -1339,7 +1339,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         Ok(Value::Nil)
     });
     host.async_action("chat.stop_task", move |args| async move { stop_task(args).await.map_err(String::from) });
-    host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id)).await.map_err(String::from) });
+    host.async_action("chat.stop_waiting", move |id| async move { stop_waiting(text(&id), false).await.map_err(String::from) });
+    host.async_action("chat.stop_delegated", move |id| async move { stop_waiting(text(&id), true).await.map_err(String::from) });
     host.async_action("chat.message_agent", move |args| {
         let allowed = crate::plugins::preview::refuse("chat.message_agent");
         async move {
@@ -6247,12 +6248,12 @@ async fn stop_task(args: Value) -> Result<Value, Outcome> {
     Ok(Value::Bool(answer["stopping"].as_bool() == Some(true)))
 }
 
-async fn stop_waiting(id: String) -> Result<Value, Outcome> {
+async fn stop_waiting(id: String, delegated: bool) -> Result<Value, Outcome> {
     if id.is_empty() {
         return Err("missing");
     }
     let chats = CHATS.with(Rc::clone);
-    let mut params = json!({ "chatId": id });
+    let mut params = json!({ "chatId": id, "delegated": delegated });
     if let Some(t) = chats.chat(&id).and_then(|c| chats.target(&c)) {
         params["targetDeviceId"] = json!(t);
     }

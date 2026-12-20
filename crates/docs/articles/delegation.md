@@ -69,7 +69,7 @@ If the parent is in the middle of a turn when a child settles, the result waits 
 
 When the agent needs the result before it can go on, it can wait for the child instead: up to 10 minutes by default, 30 at most. If that time runs out, the child keeps running and the parent's agent is woken when the result is ready.
 
-If you stop the parent, or archive it, its running children stop too, on every device, and their results no longer wake it.
+Stopping the parent ends its own turn only: its children keep running, on every device, and their results still wake it. A result that was already back when you pressed Stop waits for your next message, or for the next child to finish. To stop the children too, right-click the waiting parent in the sidebar and choose **Stop subagents**, or use **Stop all** (see **Stop agents** below). Archiving the parent stops its running children on every device, and their results no longer wake it.
 
 ## Delegated task chips
 

@@ -741,8 +741,8 @@ pub struct Delegation {
     pub anchor: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
-    /// The owner's turn start when it delegated; an owner Stop disposes the
-    /// wakes of exactly that turn's children.
+    /// The owner's turn start when it delegated; cancelling the owner
+    /// disposes the wakes of exactly that turn's children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_turn_started_at: Option<DateTime<Utc>>,
     pub wake: DelegationWake,

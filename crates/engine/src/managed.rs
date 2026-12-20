@@ -120,6 +120,10 @@ impl RpcService for ManagedRpc {
                     && let (Some(sessions), Some(doc_host)) = (self.sessions().await, self.doc_host().await)
                 {
                     for chat in sessions.chats_with_work() {
+                        // A stopped child's result would wake its parent into a new turn.
+                        if let Err(err) = doc_host.stop_delegated(&chat).await {
+                            tracing::warn!(chat, error = %err, "couldn't stop a chat's children as the app quit");
+                        }
                         match doc_host.queue_command(
                             &chat,
                             zeron_doc::SessionCommandPayload::Interrupt { teardown: false },

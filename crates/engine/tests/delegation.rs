@@ -563,9 +563,9 @@ async fn settled_only_waits_for_its_whole_cohort() {
 /// comes back: the parent reads stopped, never finished.
 /// The agent's own tool, end to end: \`create_chat\` starts a subagent child
 /// whose result wakes its parent once, through the delegation supervisor and
-/// no other way, and the parent's Stop ends the next child it starts.
+/// no other way, and Stop subagents ends the next child it starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
+async fn create_chat_wakes_its_parent_once_and_stop_subagents_ends_its_working_child() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
     let tools =
@@ -689,13 +689,12 @@ async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
         r.status_of(&second_child) == Some(SessionStatus::Working)
     })
     .await;
-    rig.core
-        .doc_host
-        .queue_command(
-            "parent",
-            SessionCommandPayload::Interrupt { teardown: false },
-        )
-        .unwrap();
+    rig.rpc(
+        methods::STOP_WAITING,
+        json!({ "chatId": "parent", "delegated": true }),
+    )
+    .await
+    .unwrap();
     rig.until("the second child is stopped", |r| {
         r.status_of(&second_child) == Some(SessionStatus::Idle)
     })
@@ -721,39 +720,90 @@ async fn create_chat_wakes_its_parent_once_and_a_stop_ends_its_working_child() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn stopping_the_parent_stops_its_children_and_disposes_their_results() {
+async fn a_parents_stop_ends_only_its_turn_and_its_children_still_wake_it() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path(), true);
     rig.child("a", HarnessId::Codex, &rig.core.device_id);
+    rig.child("early", HarnessId::Codex, &rig.core.device_id);
     rig.child("far", HarnessId::Codex, "other-device");
+    let stop = |rig: &Rig| {
+        rig.core
+            .doc_host
+            .queue_command("parent", SessionCommandPayload::Interrupt { teardown: false })
+            .unwrap()
+    };
+    let settled = |rig: &Rig, child: &str| {
+        rig.core
+            .sessions
+            .delegations()
+            .of_parent("parent")
+            .iter()
+            .any(|t| t.child_chat_id == child && t.status.is_settled())
+    };
+    let far_stops = |rig: &Rig| {
+        let far = rig.core.doc_host.open("far").unwrap();
+        let commands = far.doc().read_commands().unwrap();
+        commands
+            .into_iter()
+            .filter(|c| matches!(c.payload, SessionCommandPayload::Interrupt { teardown: true }))
+            .count()
+    };
     rig.parent_working().await;
     rig.delegate("a", HarnessId::Codex, "hold a", "always").await;
     rig.delegate("far", HarnessId::Codex, "hold far", "always").await;
+    rig.delegate("early", HarnessId::Codex, "quick", "always").await;
     rig.until("a works", |r| r.status_of("a") == Some(SessionStatus::Working)).await;
-    rig.parent_parked().await;
-    rig.core
-        .doc_host
-        .queue_command("parent", SessionCommandPayload::Interrupt { teardown: false })
-        .unwrap();
-    rig.until("a is stopped", |r| r.status_of("a") == Some(SessionStatus::Idle)).await;
-    let row = rig.row();
-    assert!(row.waiting.is_none());
-    assert_eq!(row.last_completed_turn, None);
-    assert_eq!(row.last_turn_outcome.map(|o| o.status), Some(DoneStatus::Interrupted));
-    let commands = rig.core.doc_host.open("far").unwrap().doc().read_commands().unwrap();
-    assert!(commands.iter().any(|c| matches!(c.payload, SessionCommandPayload::Interrupt { .. })));
-    // Late results: both "finish" now, and nobody is woken.
-    rig.core.workspace.record_session(&remote_row("far", Some("turn-1"), SessionStatus::Idle));
-    rig.stage.open("a");
+    rig.until("early is back", |r| settled(r, "early")).await;
+    stop(&rig);
+    rig.until("the parent's turn stops", |r| r.status_of("parent") == Some(SessionStatus::Idle)).await;
+    // A second press finds no turn to stop.
+    stop(&rig);
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert!(rig.wakes().is_empty());
-    for task in rig.tasks().await {
-        assert_eq!(task.task.status, DelegatedStatus::Cancelled);
-        assert_eq!(task.task.delivery_state, DeliveryState::Disposed);
-        assert_eq!(task.cohort, zeron_proto::CohortDisposition::Stopped);
-    }
+    assert_eq!(rig.status_of("a"), Some(SessionStatus::Working));
+    assert_eq!(far_stops(&rig), 0);
+    assert_eq!(rig.row().waiting.map(|w| w.on.len()), Some(2), "a and far");
+    assert!(rig.wakes().is_empty(), "what was back by the Stop doesn't undo it");
+
+    rig.stage.open("a");
+    rig.until("a's result wakes the parent", |r| r.wakes().len() == 1).await;
+    let (notice, body) = rig.wakes().remove(0);
+    let mut told: Vec<&str> = notice.tasks.iter().map(|t| t.chat_id.as_str()).collect();
+    told.sort_unstable();
+    assert_eq!(told, ["a", "early"]);
+    assert!(notice.tasks.iter().all(|t| t.status == DelegatedStatus::Completed));
+    assert!(body.contains("result a"), "{body}");
+
+    rig.until("the parent waits on far", |r| {
+        let row = r.row();
+        row.status == SessionStatus::Idle && row.waiting.is_some()
+    })
+    .await;
+    rig.rpc(methods::STOP_WAITING, json!({ "chatId": "parent", "delegated": true })).await.unwrap();
+    rig.until("nothing is waited on", |r| r.row().waiting.is_none()).await;
+    assert_eq!(far_stops(&rig), 1, "Stop subagents reaches the other device");
+    let far = rig.tasks().await.into_iter().find(|t| t.task.child_chat_id == "far").unwrap();
+    assert_eq!(far.task.status, DelegatedStatus::Cancelled);
+    assert_eq!(far.task.delivery_state, DeliveryState::Disposed);
+
+    // With nothing left running, the stopped parent reads stopped, and the
+    // result it wasn't told goes after the person's next turn.
+    rig.send("parent", HarnessId::Mock, "hold more");
+    rig.until("the parent works again", |r| r.status_of("parent") == Some(SessionStatus::Working)).await;
+    rig.delegate("early", HarnessId::Codex, "quick", "always").await;
+    rig.until("early is back again", |r| {
+        r.core.sessions.delegations().of_parent("parent").last().is_some_and(|t| t.status.is_settled())
+    })
+    .await;
+    stop(&rig);
+    rig.until("the parent reads stopped", |r| {
+        let row = r.row();
+        row.waiting.is_none() && row.last_turn_outcome.map(|o| o.status) == Some(DoneStatus::Interrupted)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(rig.wakes().len(), 1);
     rig.send("parent", HarnessId::Mock, "go on");
-    rig.finished().await;
+    rig.until("the result follows that turn", |r| r.wakes().len() == 2).await;
     rig.core.shutdown().await;
 }
 

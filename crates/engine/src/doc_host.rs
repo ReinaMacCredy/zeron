@@ -6592,11 +6592,31 @@ impl DocHost {
         }
     }
 
+    /// Call under the drain lock.
+    fn stop_children(&self, sessions: &SessionsEngine, chat_id: &str) -> bool {
+        let children = self.children_to_stop(chat_id, sessions.stop_delegated(chat_id));
+        for child in &children {
+            crate::delegation::interrupt(self, child);
+        }
+        !children.is_empty()
+    }
+
+    /// The person's "Stop subagents" on a chat that waits on them.
+    pub(crate) async fn stop_delegated(&self, chat_id: &str) -> Result<bool, EngineError> {
+        let Some(sessions) = self.sessions() else {
+            return Ok(false);
+        };
+        let handle = self.open(chat_id)?;
+        let _drain = handle.drain_lock.lock().await;
+        Ok(self.stop_children(&sessions, chat_id))
+    }
+
     /// Stop the active turn without treating the resulting Idle transition as
     /// permission to release the next queued message. The same lock used by
     /// drains closes the race between clicking Cancel and the status watcher.
-    /// A plain Stop ends only the turn: background subagents and shells
-    /// keep running and report back. A `teardown` (`cancel_task`) also ends
+    /// A plain Stop ends only the turn: background subagents, shells and the
+    /// chats it delegated keep running and report back. A `teardown`
+    /// (`cancel_task`) also ends those chats, here and on other devices, and
     /// a parked runtime still running background work, which the idle
     /// reaper spares.
     async fn interrupt_and_pause_queue(
@@ -6606,17 +6626,11 @@ impl DocHost {
         teardown: bool,
     ) -> Result<bool, EngineError> {
         let _drain = handle.drain_lock.lock().await;
-        // What it delegated stops with it, here and on other devices, whether
-        // its turn runs or ended into waiting on it.
-        let delegated =
-            self.children_to_stop(&handle.chat_id, sessions.stop_delegated(&handle.chat_id));
-        for child in &delegated {
-            crate::delegation::interrupt(self, child);
-        }
+        let delegated = teardown && self.stop_children(sessions, &handle.chat_id);
         if !sessions.turn_in_flight(&handle.chat_id)
             && !(teardown && sessions.holds_background_work(&handle.chat_id))
         {
-            return Ok(!delegated.is_empty());
+            return Ok(delegated);
         }
         handle.queue_frozen_by_recovery.store(false, Ordering::Release);
         handle.queue_paused.store(true, Ordering::Release);
@@ -8703,7 +8717,7 @@ impl DocHost {
                 let stopped = self
                     .interrupt_and_pause_queue(sessions, handle, *teardown)
                     .await?;
-                if stopped && let Some(turn) = turn {
+                if stopped && *teardown && let Some(turn) = turn {
                     self.dispose_turn_wakes(chat_id, turn).await;
                 }
                 Ok((SessionCommandStatus::Applied, None))
