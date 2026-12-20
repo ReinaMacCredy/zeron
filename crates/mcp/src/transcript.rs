@@ -102,7 +102,8 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
             MessagePart::Handoff { .. }
             | MessagePart::Classifier { .. }
             | MessagePart::Compaction { .. }
-            | MessagePart::Tandem { .. } => {}
+            | MessagePart::Tandem { .. }
+            | MessagePart::TandemStart { .. } => {}
             MessagePart::Reasoning { text, .. } => {
                 if options.include_reasoning && !text.trim().is_empty() {
                     reasoning_parts.push(text.as_str());

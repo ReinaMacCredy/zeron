@@ -38,6 +38,7 @@ local LinkNotice = require("@app/screens/chat/link_notice")
 local Moved = require("@app/screens/chat/moved")
 local Compaction = require("@ds/compaction")
 local CloudTray = require("@app/screens/chat/cloud_tray")
+local TandemTool = require("@app/screens/chat/tandem_tool")
 local Held = require("@app/screens/chat/held")
 local CloudMachine = require("@app/screens/chat/cloud_machine")
 local Where = require("@app/screens/chat/where")
@@ -885,6 +886,13 @@ local function Composer(): Node
 		local s = open()
 		return s ~= nil and (s :: any).tandem_offered == true and Bots.of_chat(s.id) == nil
 	end
+	TandemTool.follow(function(): boolean
+		return tandem_offered() and type(tandem:get()) == "table"
+	end, function(): string?
+		return session_id:get()
+	end, function(): boolean
+		return running:get()
+	end)
 	-- What each trigger lists, as the agent's settings have it: with
 	-- "Separate / commands" off, `/` lists the skills after the commands
 	-- (Zeron's composer.rs `completion_trigger`).
@@ -2017,7 +2025,19 @@ local function Composer(): Node
 				shown = tandem_offered,
 				-- (The side named by the run's last hand-off row, read back to the prompt that started it.)
 				working = function(): string?
-					return store.tandem_leg:get()
+					local n = store.tandem:get()
+					return n and n.leg
+				end,
+				now = function(): any
+					return store.tandem:get()
+				end,
+				child_works = function(id: string): boolean
+					local c = sessions.child(id)
+					return c ~= nil and (c.status == "working" or c.status == "waiting")
+				end,
+				tool_off = TandemTool.off,
+				turn_on = function()
+					TandemTool.turn_on(session_id:peek())
 				end,
 				device_look = sessions.device_look :: any,
 				home = function(): string?

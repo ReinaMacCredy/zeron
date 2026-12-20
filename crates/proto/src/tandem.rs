@@ -47,6 +47,12 @@ pub struct TandemAgent {
     pub model: Option<String>,
 }
 
+impl TandemAgent {
+    fn name(&self) -> &str {
+        self.model.as_deref().unwrap_or(&self.harness)
+    }
+}
+
 /// What a hand-off's divider carries: who takes over, and the plan or report that went with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -74,16 +80,41 @@ pub struct TandemRecord {
 impl TandemRecord {
     /// The divider's words, for readers that do not know the record.
     pub fn label(&self) -> String {
-        let name =
-            |agent: &TandemAgent| agent.model.clone().unwrap_or_else(|| agent.harness.clone());
         let (from, to) = match self.leg {
             TandemLeg::Executor => (&self.planner, &self.executor),
             TandemLeg::Planner => (&self.executor, &self.planner),
         };
         match self.why.as_deref().filter(|why| !why.is_empty()) {
-            Some(why) => format!("{} \u{2192} {} \u{b7} {why}", name(from), name(to)),
-            None => format!("{} \u{2192} {}", name(from), name(to)),
+            Some(why) => format!("{} \u{2192} {} \u{b7} {why}", from.name(), to.name()),
+            None => format!("{} \u{2192} {}", from.name(), to.name()),
         }
+    }
+}
+
+/// The line a chat shows once its planner has the mode's note: who plans, who runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TandemStart {
+    pub planner: TandemAgent,
+    pub executor: TandemAgent,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// [`HANDOFF_TOOL`] is switched off, so the planner works alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_handoff: bool,
+}
+
+impl TandemStart {
+    /// The line's words, for readers that do not know the record.
+    pub fn label(&self) -> String {
+        if self.no_handoff {
+            return "Tandem on \u{b7} cannot hand off, the tool is off".to_owned();
+        }
+        format!(
+            "Tandem on \u{b7} {} plans, {} runs",
+            self.planner.name(),
+            self.executor.name()
+        )
     }
 }
 

@@ -149,6 +149,10 @@ export type Props = {
 		value: State<any>,
 		shown: () -> boolean,
 		working: () -> string?,
+		now: (() -> ComposerTandem.Now?)?,
+		child_works: ((chat: string) -> boolean)?,
+		tool_off: (() -> boolean)?,
+		turn_on: (() -> ())?,
 		device_look: ((id: string) -> DeviceMark.Look?)?,
 		home: (() -> string?)?,
 	}?,
@@ -1612,13 +1616,17 @@ return ui.component(function(props: Props): Node
 				end
 				return (props.tandem :: any).working() or "planner"
 			end,
+			now = props.tandem.now,
+			child_works = props.tandem.child_works,
+			tool_off = props.tandem.tool_off,
+			turn_on = props.tandem.turn_on,
 			menus_below = props.menus_below,
 			shown = props.tandem.shown,
 		}
 		else nil
-	-- (While a run is live Tandem's row steps aside: the draft steers the planner.)
+	-- (Tandem's row stays through a run: it says where the pair is.)
 	local function options_room(): number
-		return if (mission_on() or compare_on() or (tandem_ui ~= nil and tandem_ui.on() and not (running and running:get()))) and not asking() then OPTIONS else 0
+		return if (mission_on() or compare_on() or (tandem_ui ~= nil and tandem_ui.on())) and not asking() then OPTIONS else 0
 	end
 	local send_lit = ui.computed(function(): number
 		return if mission_on() or compare_on() or (tandem_ui ~= nil and tandem_ui.on()) then 1 else 0

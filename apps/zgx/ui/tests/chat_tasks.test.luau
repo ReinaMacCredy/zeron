@@ -235,6 +235,7 @@ test("a Tandem hand-off: both models by name, the latest plan open, a report fol
 	for _, w in { "Opus", "GPT 6.1 Terra", "Build box", "plan revised" } do
 		expect(`{w}: {line:find(w, 1, true) ~= nil}`).to_be(`{w}: true`)
 	end
+	expect(app:tree("#h0-line")).to_contain("Tandem on · Opus plans, Sonnet runs")
 	expect(app:tree("#h3-plan")).to_contain("Fix the span offset")
 	expect(app:tree("#h1-plan")).to_contain("Replaced")
 	expect(app:tree("#h1-plan")).never.to_contain("Unquote keys")

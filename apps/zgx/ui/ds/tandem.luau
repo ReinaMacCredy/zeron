@@ -7,6 +7,7 @@
 -- under the last hand-back naming it.
 --
 --   Divider { id, m = fn, named, standing, ... }
+--   Start { id, start = fn, named, device }   the mode reaching the planner
 
 local Icon = require("@self/icon")
 local Mark = require("@self/mark")
@@ -223,6 +224,88 @@ local function line(props: Props): Node
 					props.on_open(x.chat, named)
 				end
 			end)),
+		},
+		rule(),
+	}
+end
+
+export type Start = { planner: Side?, executor: Side?, device: string?, no_handoff: boolean? }
+export type StartProps = {
+	id: string,
+	start: () -> Start,
+	named: (side: Side?) -> Named,
+	device: ((id: string) -> DeviceMark.Look?)?,
+}
+
+-- The line under the message that brought the planner its role: "Tandem on · X plans, Y runs", or that no plan can be handed over.
+function M.Start(props: StartProps): Node
+	local function r(): Start
+		return props.start()
+	end
+	local function off(): boolean
+		return r().no_handoff == true
+	end
+	-- (The names keep their own weight wherever a language puts them.)
+	local function words(): { { text: string, name: boolean } }
+		local x = r()
+		local out = { { text = locale.s("ds.transcript.tandem.start"), name = true }, { text = " · ", name = false } }
+		if off() then
+			table.insert(out, { text = locale.s("ds.transcript.tandem.start_off"), name = false })
+			return out
+		end
+		local names = { ["\1"] = props.named(x.planner).name, ["\2"] = props.named(x.executor).name }
+		for before, mark in string.gmatch(locale.s("ds.composer.mode.tandem_hint", { planner = "\1", executor = "\2" }) .. "\3", "([^\1\2\3]*)([\1\2\3])") do
+			if before ~= "" then
+				table.insert(out, { text = before, name = false })
+			end
+			if names[mark] then
+				table.insert(out, { text = names[mark], name = true })
+			end
+		end
+		return out
+	end
+	local function said(): string
+		local all = ""
+		for _, w in words() do
+			all ..= w.text
+		end
+		return all
+	end
+	local function look(): DeviceMark.Look?
+		local d = r().device
+		return if d and props.device then props.device(d) else nil
+	end
+	return ui.row {
+		id = `{props.id}-line`,
+		class = "tandem-start",
+		w_full = true,
+		gap = "$space.2",
+		items = "center",
+		selectable = false,
+		rule(),
+		ui.row {
+			role = "group",
+			label = said,
+			shrink = 1,
+			min_w = 0,
+			max_w = "82%",
+			gap = ui.raw(6, "Zeron's caption gap"),
+			items = "center",
+			overflow = "hidden",
+			text_size = "$font.size.xs",
+			color = function(): string
+				return if off() then "$zeron.tone.warning.ink" else "$text.tertiary"
+			end,
+			ui.svg { src = `code:{SWAP}`, w = 12, h = 12, shrink = 0, aria_hidden = true, tint = "currentColor" },
+			ui.presence(said, function(): Node
+				local line: { [any]: any } = { text_size = "$font.size.xs", truncate = true, min_w = 0, shrink = 1 }
+				local ink = if off() then nil else "$text.primary"
+				for _, w in words() do
+					table.insert(line, ui.span { w.text, literal = true, weight = if w.name then "$font.weight.semibold" else nil, color = if w.name then ink else nil })
+				end
+				return ui.rich(line)
+			end),
+			DeviceMark.Tag { look = look, lead = locale.s("ds.transcript.tandem.on"), text_size = "$font.size.xs", color = "$text.primary", shrink = 0 },
 		},
 		rule(),
 	}

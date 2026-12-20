@@ -532,6 +532,7 @@ do
 			table.insert(rows, { id = "ta3", role = "assistant", text = "The tokenizer already strips the quotes, so the parser must not unquote again. The real bug is the span offset.", model = "Opus" })
 			add(hand("h3", "executor", terra, "plan revised", "1. Keep the key as the tokenizer returns it\n2. Fix the span offset in `tokenizer.rs`\n3. Run `cargo test parser`", { replan_if = "a check fails twice", chat = "t1", device = "box" }, { revised = true, latest = true }))
 			add(hand("h4", "planner", terra, "checks pass", "All plan steps done on Build box. `cargo test parser` passes, 38 tests. The work is on `zeron/build-box/fix-keys`.", { chat = "t1", device = "box", branch = "zeron/build-box/fix-keys" }, { unmerged = true }))
+			table.insert(rows, 1, { id = "h0", role = "system", line = "tandem_start", text = "Tandem on", start = { planner = opus, executor = sonnet } })
 			table.insert(rows, { id = "ta4", role = "assistant", text = "Keys with spaces parse now: the bug was the span offset in `tokenizer.rs`. The work is on branch `zeron/build-box/fix-keys`, not merged into this folder.", model = "Opus" })
 			store.messages:set(rows)
 		end,
@@ -1922,6 +1923,13 @@ ui.command {
 		store.messages:push { id = "p7", role = "user", text = "Benchmarks attached.", from_chat = "dg-run", clock = "4:26 PM", at = "Sep 8, 4:26 PM", copy = "Benchmarks attached." }
 	end,
 }
+local TANDEM_OFF = ui.state("test_tandem_tool_off", false)
+stub.tandem_tool = function(_chat: string?, on: boolean?): any
+	if on then
+		TANDEM_OFF:set(false)
+	end
+	return settled(not TANDEM_OFF:peek())
+end
 -- What the threads' rows sent the host (a limit's choice).
 stub.limit = function(id: string, op: string): any
 	note(`limit:{id}:{op}`)

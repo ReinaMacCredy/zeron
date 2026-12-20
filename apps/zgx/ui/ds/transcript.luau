@@ -123,6 +123,8 @@ export type Message = {
 	-- A Tandem hand-off's record (line "tandem"; ds/tandem), and its place among the chat's others as the host tells it.
 	tandem: Tandem.Record?,
 	standing: Tandem.Standing?,
+	-- Who plans and who runs (line "tandem_start").
+	start: Tandem.Start?,
 }
 
 export type Props = {
@@ -3856,6 +3858,14 @@ local function Transcript(props: Props): Node
 					}
 					elseif m.role == "system" and m.line == "review" then (if props.review_block then props.review_block(m) else ui.div {})
 					elseif m.role == "system" and m.line == "relay" then relay_line(m, find_for)
+					elseif m.role == "system" and m.line == "tandem_start" and m.start then Tandem.Start {
+						id = m.id,
+						start = function(): Tandem.Start
+							return state:get().start or {}
+						end,
+						named = tandem_named,
+						device = props.device_look,
+					}
 					elseif m.role == "system" and m.line == "tandem" and m.tandem then Tandem.Divider {
 						id = m.id,
 						m = function(): any

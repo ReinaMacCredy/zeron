@@ -1796,18 +1796,44 @@ impl ChatDocHandle {
         record: &zeron_proto::tandem::TandemRecord,
         created_at: i64,
     ) -> Result<(), DocError> {
+        let part = MessagePart::Tandem {
+            id: format!("{message_id}-tandem"),
+            record: record.clone(),
+        };
+        self.write_labelled(message_id, record.label(), part, created_at)
+    }
+
+    pub fn write_tandem_start(
+        &self,
+        record: zeron_proto::tandem::TandemStart,
+        created_at: i64,
+    ) -> Result<(), DocError> {
+        let message_id = new_id();
+        let label = record.label();
+        let part = MessagePart::TandemStart {
+            id: format!("{message_id}-tandem"),
+            record,
+        };
+        self.write_labelled(&message_id, label, part, created_at)
+    }
+
+    /// A system entry: its words for older readers, then the part that says the same.
+    fn write_labelled(
+        &self,
+        message_id: &str,
+        label: String,
+        part: MessagePart,
+        created_at: i64,
+    ) -> Result<(), DocError> {
         self.doc.push_message(&SessionMessageEntry {
             id: message_id.to_string(),
             role: MessageRole::System,
             parts: vec![
                 MessagePart::Text {
                     id: "t0".into(),
-                    text: record.label(),
+                    text: label,
                 },
-                MessagePart::Tandem {
-                    id: format!("{message_id}-tandem"),
-                    record: record.clone(),
-                },
+                part,
             ],
             created_at,
             device_id: self.device_id.clone(),

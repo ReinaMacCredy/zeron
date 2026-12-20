@@ -462,6 +462,21 @@ impl ToolSettings {
         }
     }
 
+    /// One tool on, its group's others as they were: a group that was off as a whole stays off but for it.
+    pub fn turn_on(&mut self, name: &str) {
+        if let Some(info) = TOOL_GROUPS
+            .iter()
+            .find(|info| info.tools().iter().any(|tool| tool.name == name))
+            && !self.group_on(info.group)
+        {
+            self.set_group(info.group, true);
+            for tool in info.tools() {
+                self.set_tool(tool.name, false);
+            }
+        }
+        self.set_tool(name, true);
+    }
+
     pub fn disabled(&self, also_off: &[ToolGroup]) -> BTreeSet<&'static str> {
         let mut off = BTreeSet::new();
         let mut dependents = Vec::new();

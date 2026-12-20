@@ -505,6 +505,22 @@ async fn the_executor_hands_back_with_its_reason_and_the_planner_plans_again() {
         .await;
     rig.settled().await;
     assert!(told(3), "{:#?}", rig.stage.whole.lock().unwrap());
+
+    // The chat says so once, where the first reply begins.
+    let entries = rig.entries();
+    let said: Vec<usize> = (0..entries.len())
+        .filter(|&at| {
+            entries[at]
+                .parts
+                .iter()
+                .any(|part| matches!(part, MessagePart::TandemStart { .. }))
+        })
+        .collect();
+    assert_eq!(said, [1], "{entries:#?}");
+    assert_eq!(
+        (entries[0].role, entries[2].role),
+        (MessageRole::User, MessageRole::Assistant)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

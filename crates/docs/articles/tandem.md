@@ -15,13 +15,23 @@ You can turn it on in the middle of a chat: it holds from your next message. It 
 - **The executor** is the **Runs on** model. It makes the changes, runs the commands, and hands back when it is done or stuck, with a short report.
 - The planner then reads the report and either answers you or hands over a revised plan. One message of yours allows up to 12 hand-offs.
 
-While the executor works, the composer's placeholder says where a message goes: to the planner, which plans again.
+## Where the pair is
 
-What the planner does itself and what it hands over rests on its instructions: Zeron refuses neither model anything the chat's access allows. With `tandem_handoff` switched off in **Settings > Tools**, or by the chat's agent profile, the planner does the work itself and says that it could not hand off.
+The row over the draft says it, also while a turn runs:
+
+- **Fable 5.2 gets its role with your next message**: the mode is on, and the planner has not been told yet.
+- **Planning**, then **Fable 5.2 has its role** beside it once the planner starts to reply.
+- **Plan handed over**: it starts when this reply ends. Then **Haiku 5.5 is running the plan**, with the time it has taken.
+- **Plan finished**, or **Plan handed back** when the executor stopped early: the planner has the turn.
+- **Can't hand off: the tool is off**, with **Turn on**, when `tandem_handoff` is switched off.
+
+Rest the pointer on it for how the two share the work. While the executor works, the composer's placeholder says where a message goes: to the planner, which plans again.
+
+What the planner does itself and what it hands over rests on its instructions: Zeron refuses neither model anything the chat's access allows. With `tandem_handoff` switched off in **Settings > Tools**, or by the chat's agent profile, the planner does the work itself and says that it could not hand off. **Turn on** in the composer switches it on again, for the chat and in Settings.
 
 ## In the transcript
 
-Each change of hands is a line across the transcript: who hands to whom and why, such as "Fable 5.2 → Haiku 5.5 · plan ready", "plan revised" for a later plan, and "finished" or the executor's own reason on the way back.
+**Tandem on**, with who plans and who runs, stands over the first reply that had the mode, and again when you change the pair. Each change of hands is a line across the transcript: who hands to whom and why, such as "Fable 5.2 → Haiku 5.5 · plan ready", "plan revised" for a later plan, and "finished" or the executor's own reason on the way back.
 
 - The plan sits in a card above its hand-off line, marked **Started automatically**, or **Revised** for a later one. **Plans again if** carries what the planner asked the executor to hand back on.
 - A hand-back with a report shows it in a **Report** row.

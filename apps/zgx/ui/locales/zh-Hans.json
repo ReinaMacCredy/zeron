@@ -865,7 +865,21 @@
         "device_foot": "在其他设备上，你的分支和未保存的更改会随计划一起发过去，完成的工作以分支形式返回。",
         "note": "{planner} 制定计划并自动开始。{executor} 遇到困难时会交回。",
         "note_agent": "{executor} 在 {agent} 中运行：它只拿到计划，看不到这个对话。",
-        "note_device": "{executor} 在 {device} 上运行：你的分支随计划一起发过去，完成的工作以分支形式返回。"
+        "note_device": "{executor} 在 {device} 上运行：你的分支随计划一起发过去，完成的工作以分支形式返回。",
+        "state": {
+          "new": "{planner} 会在你的下一条消息中得知自己的角色",
+          "ready": "{planner} 已得知自己的角色",
+          "planning": "正在制定计划",
+          "has_role": "{planner} 已得知自己的角色",
+          "handed": "计划已交出",
+          "handed_next": "本次回复结束后开始",
+          "running": "{executor} 正在执行计划",
+          "finished": "计划已完成",
+          "returned": "计划已交回",
+          "has_turn": "轮到 {planner}",
+          "off": "无法交接：工具已关闭",
+          "turn_on": "开启"
+        }
       }
     },
     "markdown": {
@@ -1008,6 +1022,8 @@
         "untitled": "子代理"
       },
       "tandem": {
+        "start": "接力已开启",
+        "start_off": "无法交接，工具已关闭",
         "plan": "计划",
         "started": "已自动开始",
         "revised": "已修订",

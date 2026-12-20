@@ -117,8 +117,8 @@ export type Request = {
 M.session = ui.shared("chat.session", nil :: Session?)
 M.messages = ui.shared("chat.messages", {} :: { Message })
 M.activity = ui.shared("chat.activity", {} :: { any })
--- The side the chat's last Tandem hand-off went to ("planner", "executor"), as the host reads it off the transcript.
-M.tandem_leg = ui.shared("chat.tandem_leg", nil :: string?)
+-- Where the chat's Tandem pair is (ds/composer_tandem's Now), as the host reads it off the transcript.
+M.tandem = ui.shared("chat.tandem", nil :: any)
 M.draft = ui.shared("chat.draft", { id = "", text = "" } :: Draft)
 M.stats = ui.shared("chat.stats", nil :: any)
 M.token_rate = ui.shared("chat.token_rate", nil :: number?)
@@ -294,6 +294,11 @@ end
 
 function M.answer_secret(id: string, request: string, secret: string?): any
 	return ui.call("chat.answer_secret", { id = id, request = request, secret = secret })
+end
+
+-- Whether the chat's planner can hand a plan over (a promise); `on` turns the tool on first.
+function M.tandem_tool(chat: string?, on: boolean?): any
+	return ui.call("chat.tandem_tool", { id = chat, on = on })
 end
 
 function M.configure(id: string, patch: { [string]: any })

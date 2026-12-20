@@ -236,6 +236,12 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             tandem: Some(serde_json::to_value(record)?),
             ..Default::default()
         },
+        MessagePart::TandemStart { id, record } => DocPartJson {
+            id: id.clone(),
+            kind: "tandemStart".into(),
+            tandem: Some(serde_json::to_value(record)?),
+            ..Default::default()
+        },
         MessagePart::Tool {
             id,
             call,
@@ -470,6 +476,13 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
         },
         "tandem" => match p.tandem.and_then(|c| serde_json::from_value(c).ok()) {
             Some(record) => MessagePart::Tandem { id: p.id, record },
+            None => MessagePart::Text {
+                id: p.id,
+                text: String::new(),
+            },
+        },
+        "tandemStart" => match p.tandem.and_then(|c| serde_json::from_value(c).ok()) {
+            Some(record) => MessagePart::TandemStart { id: p.id, record },
             None => MessagePart::Text {
                 id: p.id,
                 text: String::new(),

@@ -400,6 +400,11 @@ pub enum MessagePart {
         id: String,
         record: zeron_proto::tandem::TandemRecord,
     },
+    /// Rides the system entry that says Tandem is on, its text part the label older readers show.
+    TandemStart {
+        id: String,
+        record: zeron_proto::tandem::TandemStart,
+    },
     #[serde(rename_all = "camelCase")]
     Tool {
         id: String,
@@ -504,6 +509,7 @@ impl MessagePart {
             | MessagePart::Classifier { id, .. }
             | MessagePart::Compaction { id, .. }
             | MessagePart::Tandem { id, .. }
+            | MessagePart::TandemStart { id, .. }
             | MessagePart::Tool { id, .. }
             | MessagePart::Input { id, .. }
             | MessagePart::Error { id, .. }
@@ -524,6 +530,9 @@ impl MessagePart {
                 serde_json::to_vec(record).map_or(0, |v| v.len())
             }
             MessagePart::Tandem { record, .. } => {
+                serde_json::to_vec(record).map_or(0, |v| v.len())
+            }
+            MessagePart::TandemStart { record, .. } => {
                 serde_json::to_vec(record).map_or(0, |v| v.len())
             }
             MessagePart::Tool {

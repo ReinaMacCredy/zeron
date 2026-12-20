@@ -18,7 +18,7 @@ fn open_chat() -> (TestApp, Rc<View>) {
         editing: RefCell::default(),
         subagents: app.host.shared("test.subagents", Value::Nil),
         activity: None,
-        tandem_leg: None,
+        tandem: None,
         generation: Cell::new(0),
         snapshot: Cell::new(false),
         stats: app.host.shared("test.stats", Value::Nil),

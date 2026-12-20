@@ -71,6 +71,8 @@ pub const BLOCKED: &[&str] = &[
     "chat.steer_all",
     "chat.limit",
     "chat.compact",
+    // (Turns a tool on for every chat.)
+    "chat.tandem_tool",
     "chat.mission_size",
     // (A /config write runs Claude Code and rewrites its settings file.)
     "claude_panel.set",

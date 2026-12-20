@@ -3329,6 +3329,7 @@ impl SessionsEngine {
                             return Ok(false);
                         }
                         handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+                        self.inner.note_tandem_start(chat_id, &handle, &user_id);
                         let scoped = turn.generation_scoped_stop();
                         let turn_gen = st.assign_steer_generation(scoped);
                         if scoped {
@@ -3445,6 +3446,7 @@ impl SessionsEngine {
         }
         if !idle {
             handle.write_user_message(&user_id, &request.prompt, now_ms())?;
+            self.inner.note_tandem_start(chat_id, &handle, &user_id);
         }
         let credential = self.inner.registry.run_credential(harness_id, Some(chat_id)).await;
         let binary = {
@@ -4047,6 +4049,7 @@ impl SessionsEngine {
                 return Ok(false);
             }
             handle.write_user_message(&user_id, prompt, issued_at.min(now_ms()))?;
+            self.inner.note_tandem_start(chat_id, &handle, &user_id);
             let scoped = turn.generation_scoped_stop();
             let turn_gen = st.assign_steer_generation(scoped);
             if scoped {
@@ -7026,6 +7029,52 @@ impl Inner {
         })
     }
 
+    /// Over a reply that begins, the line saying its agent has the planner's part.
+    fn write_tandem_start(&self, chat_id: &str) {
+        if let Some(start) = self.tandem.take_start(chat_id)
+            && let Some(handle) = self.doc_host().and_then(|host| host.open(chat_id).ok())
+            && let Err(err) = handle.write_tandem_start(start, now_ms())
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "tandem line write failed");
+        }
+    }
+
+    fn note_tandem_start(&self, chat_id: &str, handle: &ChatDocHandle, user_entry_id: &str) {
+        use zeron_proto::tandem::{self, TandemAgent, TandemStart};
+        if tandem::leg_of(user_entry_id).is_some() {
+            return;
+        }
+        let chat = self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten());
+        let Some((chat, pair, config)) = chat.as_ref().and_then(|chat| {
+            Some((chat, chat.tandem()?, chat.config.as_ref()?))
+        }) else {
+            self.tandem.off(chat_id);
+            return;
+        };
+        let start = TandemStart {
+            planner: TandemAgent {
+                harness: config.harness.as_str().to_owned(),
+                model: config.model.clone(),
+            },
+            executor: TandemAgent {
+                harness: pair.harness.as_str().to_owned(),
+                model: pair.model.clone(),
+            },
+            device: chat.tandem_device().map(str::to_owned),
+            no_handoff: self.tool_disabled(Some(config), tandem::HANDOFF_TOOL),
+        };
+        let said = || {
+            let entries = handle.doc().read_entries().ok()?;
+            entries.iter().rev().flat_map(|entry| &entry.parts).find_map(|part| match part {
+                MessagePart::TandemStart { record, .. } => Some(record.clone()),
+                _ => None,
+            })
+        };
+        self.tandem.starts(chat_id, start, said);
+    }
+
     fn tandem_note(
         &self,
         chat_id: &str,
@@ -9110,6 +9159,7 @@ impl Inner {
 
     fn set_pending_branch(&self, chat_id: &str, branch: SessionBranch, forked_at: Option<String>) {
         self.tandem.untell(chat_id);
+        self.tandem.reread(chat_id);
         lock(&self.pending_branches).insert(chat_id.to_string(), Some(branch.clone()));
         if forked_at.is_some() {
             lock(&self.forked_at).insert(chat_id.to_string(), forked_at.clone());
@@ -9127,6 +9177,7 @@ impl Inner {
     /// Explicit "do not resume": the next run starts a fresh harness session.
     fn tombstone_harness_session(&self, chat_id: &str, cwd: &str) {
         self.tandem.untell(chat_id);
+        self.tandem.reread(chat_id);
         lock(&self.pending_branches).insert(chat_id.to_string(), None);
         lock(&self.harness_sessions).insert(
             chat_id.to_string(),
@@ -14156,6 +14207,9 @@ async fn drive_run(
         let skip_fold = matches!(&event, AgentEvent::SessionStarted { .. }) && !folded.is_empty();
         if !skip_fold {
             fold_event_into_parts(&mut folded, &event);
+            if writer.is_none() && !folded.is_empty() {
+                inner.write_tandem_start(&chat_id);
+            }
             if let Some(ref key) = event_exec_key
                 && let AgentEvent::ToolCall { id, .. } | AgentEvent::ToolResult { id, .. } = &event
             {

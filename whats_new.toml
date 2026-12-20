@@ -18,6 +18,9 @@ text = "Tandem works when you turn it on in the middle of a chat. Before, the pl
 [[entry.improvements]]
 text = "In Tandem, the planner can now write files and run commands like the agent of any chat, and it hands a plan over only for work you asked for: a question, a review or an audit ends in its answer."
 
+[[entry.improvements]]
+text = "Tandem shows where the pair is. The row over the draft says whether the planner has its role, is planning, or has handed the plan over, how long the executor has been running it, and when it is finished. A Tandem on line in the chat marks the first reply that had the mode, and if the hand-off tool is switched off, the row says so and turns it on."
+
 [[entry]]
 version = "0.3.34"
 date = "Dec 20"

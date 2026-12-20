@@ -865,7 +865,21 @@
         "device_foot": "On another device your branch and unsaved changes go with the plan, and the work comes back as a branch.",
         "note": "{planner} plans and starts by itself. {executor} hands back when stuck.",
         "note_agent": "{executor} runs in {agent}: it gets the plan, not this chat.",
-        "note_device": "{executor} runs on {device}: your branch goes with the plan, the work comes back as a branch."
+        "note_device": "{executor} runs on {device}: your branch goes with the plan, the work comes back as a branch.",
+        "state": {
+          "new": "{planner} gets its role with your next message",
+          "ready": "{planner} has its role",
+          "planning": "Planning",
+          "has_role": "{planner} has its role",
+          "handed": "Plan handed over",
+          "handed_next": "starts when this reply ends",
+          "running": "{executor} is running the plan",
+          "finished": "Plan finished",
+          "returned": "Plan handed back",
+          "has_turn": "{planner} has the turn",
+          "off": "Can't hand off: the tool is off",
+          "turn_on": "Turn on"
+        }
       }
     },
     "markdown": {
@@ -1008,6 +1022,8 @@
         "untitled": "Subagent"
       },
       "tandem": {
+        "start": "Tandem on",
+        "start_off": "cannot hand off, the tool is off",
         "plan": "Plan",
         "started": "Started automatically",
         "revised": "Revised",

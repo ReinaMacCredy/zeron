@@ -1,7 +1,7 @@
 -- Tandem's parts in the composer: the model that runs each plan the chat's
--- own model writes (its picker, the machine it runs on, a line on how the
--- two hand over) in the options row over the draft, and the pair in the
--- footer after the chat's model, the one working now lit while a run is live.
+-- own model writes (its picker, the machine it runs on, where the pair is
+-- now) in the options row over the draft, and the pair in the footer after
+-- the chat's model, the one working now lit while a run is live.
 
 local Button = require("@self/button")
 local Dropdown = require("@self/dropdown")
@@ -9,6 +9,8 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local ModelPicker = require("@self/model_picker")
 local DeviceMark = require("@self/device_mark")
+local Tooltip = require("@self/tooltip")
+local status = require("@self/status")
 local locale = require("@self/locale")
 
 local M = {}
@@ -16,6 +18,20 @@ local M = {}
 -- The executor as the host takes it: its model "<harness>/<model>", its
 -- reasoning, and the device it runs on (nil: this one).
 export type Pair = { model: string, effort: string?, device: string? }
+-- What the transcript says of the pair (src/chat.rs `TandemNow`): `start`
+-- the last "Tandem on" line, the rest the last hand-off since the person's
+-- latest prompt: who it went to, whether the plan was done, the executor's
+-- own chat, when (seconds). `sent`: the last prompt has no reply yet;
+-- `handed`: the reply being written has handed a plan over.
+export type Now = {
+	start: { executor: { harness: string?, model: string? }?, device: string?, no_handoff: boolean? }?,
+	leg: string?,
+	finished: boolean?,
+	child: string?,
+	since: number?,
+	sent: boolean?,
+	handed: boolean?,
+}
 export type Props = {
 	value: State<any>,
 	harnesses: any,
@@ -27,6 +43,12 @@ export type Props = {
 	home: (() -> string?)?,
 	-- While a run is live, which of the two works now: "planner" or "executor".
 	working: () -> string?,
+	now: (() -> Now?)?,
+	-- Whether the executor's own chat is at work.
+	child_works: ((chat: string) -> boolean)?,
+	-- The hand-off tool is switched off for the chat, and what turns it on.
+	tool_off: (() -> boolean)?,
+	turn_on: (() -> ())?,
 	menus_below: (boolean | () -> boolean)?,
 	shown: () -> boolean,
 }
@@ -221,6 +243,132 @@ function M.parts(props: Props): Parts
 		return locale.s("ds.composer.tandem.note", { planner = name_of(props.model:get()), executor = ex })
 	end
 
+	-- Where the pair is: "new" until the planner has had its role, for this executor.
+	local function state(): string
+		local n: Now = (if props.now then props.now() else nil) or {}
+		if props.tool_off and props.tool_off() then
+			return "off"
+		end
+		local side_now = props.working()
+		local p, start = now(), n.start
+		if n.leg == "executor" and (side_now ~= nil or (n.child ~= nil and props.child_works ~= nil and props.child_works(n.child))) then
+			return "running"
+		end
+		local ex = start and start.executor
+		if p == nil or start == nil or ex == nil or start.no_handoff or (ex.model or `{ex.harness}/`) ~= p.model or start.device ~= p.device then
+			return if side_now ~= nil and n.sent then "sent" else "new"
+		end
+		if side_now ~= nil then
+			return if n.handed then "handed" else "planning"
+		end
+		if n.leg == "planner" then
+			return if n.finished then "finished" else "returned"
+		end
+		return "ready"
+	end
+	local LIVE = { running = true, sent = true, planning = true, handed = true }
+	local DETAIL = { planning = "has_role", handed = "handed_next", finished = "has_turn", returned = "has_turn" }
+	local function names(): { [string]: any }
+		return { planner = name_of(props.model:get()), executor = name_of((shown() or {} :: any).model) }
+	end
+	local function words(key: string): string
+		return locale.s(`ds.composer.tandem.state.{key}`, names())
+	end
+	local clock = ui.component(function(): Node
+		local at = ui.use_state(os.time())
+		ui.every(1000, function()
+			at:set(os.time())
+		end)
+		return ui.text {
+			function(): string
+				local n = if props.now then props.now() else nil
+				local since = n and n.since
+				return if since then `· {locale.elapsed(at:get() - since)}` else ""
+			end,
+			literal = true,
+			shrink = 0,
+		}
+	end)
+	local function state_line(): Node
+		return ui.row {
+			id = "composer-tandem-state",
+			role = "status",
+			pl = "$space.2",
+			gap = ui.raw(6, "the mockup's state line"),
+			items = "center",
+			max_w = "100%",
+			min_w = 0,
+			overflow = "hidden",
+			text_size = "$font.size.xs",
+			color = "$text.secondary",
+			tooltip = Tooltip.of(note),
+			ui.show(function(): boolean
+				return LIVE[state()] == true
+			end, status.Spinner { size = 12, ink = "$accent" }),
+			ui.show(function(): boolean
+				return state() == "finished"
+			end, status.StatusIcon { kind = "done", size = 13 }),
+			ui.show(function(): boolean
+				return not LIVE[state()] and state() ~= "finished"
+			end, ui.div {
+				w = 7,
+				h = 7,
+				shrink = 0,
+				rounded = "$radius.full",
+				aria_hidden = true,
+				bg = function(): string
+					return if state() == "off" then "$zeron.tone.warning.ink" else "$text.tertiary"
+				end,
+			}),
+			ui.text {
+				function(): string
+					local s = state()
+					return words(if s == "sent" then "planning" else s)
+				end,
+				id = "composer-tandem-state-now",
+				truncate = true,
+				min_w = 0,
+				shrink = 1,
+				color = function(): string
+					local s = state()
+					return if s == "off" then "$zeron.tone.warning.ink" elseif s == "new" or s == "ready" then "$text.secondary" else "$text.primary"
+				end,
+			},
+			ui.show(function(): boolean
+				return DETAIL[state()] ~= nil
+			end, ui.text {
+				function(): string
+					local key = DETAIL[state()]
+					return if key then `· {words(key)}` else ""
+				end,
+				literal = true,
+				truncate = true,
+				min_w = 0,
+				-- (It gives way whole before the words in front lose a letter.)
+				shrink = 1e12,
+			}),
+			ui.show(function(): boolean
+				return state() == "running"
+			end, function(): Node
+				return clock {}
+			end),
+			ui.show(function(): boolean
+				return state() == "off" and props.turn_on ~= nil
+			end, Button {
+				locale.t("ds.composer.tandem.state.turn_on"),
+				id = "composer-tandem-turn-on",
+				tone = "secondary",
+				size = "xs",
+				shrink = 0,
+				on_click = function()
+					if props.turn_on then
+						props.turn_on()
+					end
+				end,
+			}),
+		}
+	end
+
 	-- The picker's own cells, the pair's model and reasoning in them.
 	local ex_model = ui.use_state(nil :: string?)
 	local ex_effort = ui.use_state(nil :: string?)
@@ -404,16 +552,8 @@ function M.parts(props: Props): Parts
 			pointer_events = "none",
 			runs_on(),
 			device_chip(),
-			ui.text {
-				note,
-				id = "composer-tandem-note",
-				px = "$space.2",
-				shrink = 1,
-				min_w = 0,
-				truncate = true,
-				text_size = "$font.size.xs",
-				color = "$text.secondary",
-			},
+			-- (A tooltip's node takes no part in its row's flex.)
+			ui.row { grow = 1, basis = 0, min_w = 0, state_line() },
 		}
 	end
 

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use zeron_proto::tandem::{HANDOFF_TOOL, MAX_HANDOFFS, RETURN_TOOL, TandemLeg};
+use zeron_proto::tandem::{HANDOFF_TOOL, MAX_HANDOFFS, RETURN_TOOL, TandemLeg, TandemStart};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Plan {
@@ -38,6 +38,18 @@ struct Pair {
     zerons: Option<String>,
     /// The planner's full note, as its context still holds it.
     told: Option<String>,
+    shown: Shown,
+    due: Option<TandemStart>,
+}
+
+/// What the chat's transcript last said of the mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Shown {
+    /// The transcript itself tells.
+    #[default]
+    Unread,
+    Off,
+    On(TandemStart),
 }
 
 #[derive(Default)]
@@ -112,6 +124,47 @@ impl TandemRuns {
             }
             known
         })
+    }
+
+    /// A message brings the planner its part. The transcript says so once the reply begins,
+    /// unless `read`, what it said last, is the same.
+    pub fn starts(
+        &self,
+        chat_id: &str,
+        start: TandemStart,
+        read: impl FnOnce() -> Option<TandemStart>,
+    ) {
+        let said = match self.with(chat_id, |pair| pair.shown.clone()) {
+            Shown::Unread => read(),
+            Shown::Off => None,
+            Shown::On(said) => Some(said),
+        };
+        self.with(chat_id, |pair| {
+            if said.as_ref() != Some(&start) {
+                pair.due = Some(start.clone());
+            }
+            pair.shown = Shown::On(start);
+        });
+    }
+
+    /// The line the reply now beginning goes under.
+    pub fn take_start(&self, chat_id: &str) -> Option<TandemStart> {
+        self.peek(chat_id, |pair| pair.due.take()).flatten()
+    }
+
+    pub fn off(&self, chat_id: &str) {
+        self.peek(chat_id, |pair| {
+            pair.shown = Shown::Off;
+            pair.due = None;
+        });
+    }
+
+    /// The transcript was cut back.
+    pub fn reread(&self, chat_id: &str) {
+        self.peek(chat_id, |pair| {
+            pair.shown = Shown::Unread;
+            pair.due = None;
+        });
     }
 
     /// The planner's context lost its note, or it no longer holds. Whether there was one.

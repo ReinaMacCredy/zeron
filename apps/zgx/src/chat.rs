@@ -776,8 +776,8 @@ struct View {
     subagents: Shared,
     /// The window's chat's Activity (`activity::of_row`), its latest entries'.
     activity: Option<Shared>,
-    /// The side the window's chat's last Tandem hand-off went to (`tandem_standing`).
-    tandem_leg: Option<Shared>,
+    /// Where the window's chat's Tandem pair is (`TandemNow`).
+    tandem: Option<Shared>,
     draft: Shared,
     stats: Shared,
     /// The live tok/s: on its own, so a rate moving repaints those digits and no reader of the session.
@@ -1124,7 +1124,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         messages: host.shared("chat.messages", Value::List(zgx_script::List::from([]))),
         subagents: host.shared("chat.subagents", Value::List(zgx_script::List::from([]))),
         activity: Some(host.shared("chat.activity", Value::List(zgx_script::List::from([])))),
-        tandem_leg: Some(host.shared("chat.tandem_leg", Value::Nil)),
+        tandem: Some(host.shared("chat.tandem", Value::Nil)),
         draft: host.shared("chat.draft", draft_value("", "")),
         stats: host.shared("chat.stats", Value::Nil),
         token_rate: host.shared("chat.token_rate", Value::Nil),
@@ -1439,6 +1439,10 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         allowed?;
         limit_op(args).await.map_err(String::from)
     } });
+    host.async_action("chat.tandem_tool", move |args| {
+        let allowed = if args.field("on").is_some_and(Value::truthy) { crate::plugins::preview::refuse("chat.tandem_tool") } else { Ok(()) };
+        async move { allowed?; tandem_tool(args).await.map(Value::Bool) }
+    });
     host.async_action("chat.compact", move |args| { let allowed = crate::plugins::preview::refuse("chat.compact"); async move {
         allowed?;
         compact(args).await
@@ -1500,7 +1504,7 @@ fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
         messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(zgx_script::List::from([]))),
         subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(zgx_script::List::from([]))),
         activity: None,
-        tandem_leg: None,
+        tandem: None,
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
         stats: host.shared(&format!("chat.lane.{slot}.stats"), Value::Nil),
         token_rate: host.shared(&format!("chat.lane.{slot}.token_rate"), Value::Nil),
@@ -4043,8 +4047,8 @@ impl View {
             if let Some(activity) = &self.activity {
                 activity.set(Value::List(zgx_script::List::from([])));
             }
-            if let Some(leg) = &self.tandem_leg {
-                leg.set(Value::Nil);
+            if let Some(tandem) = &self.tandem {
+                tandem.set(Value::Nil);
             }
         }
         self.draft.set(draft_value("", ""));
@@ -4078,8 +4082,8 @@ impl View {
         if let Some(activity) = &self.activity {
             activity.set(Value::List(zgx_script::List::from([])));
         }
-        if let Some(leg) = &self.tandem_leg {
-            leg.set(Value::Nil);
+        if let Some(tandem) = &self.tandem {
+            tandem.set(Value::Nil);
         }
         self.draft.set(draft_value("", ""));
         self.publish_session();
@@ -4592,7 +4596,7 @@ impl View {
         let chats = CHATS.with(Rc::clone);
         let subagents;
         let activity;
-        let tandem_leg;
+        let tandem;
         let list = {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
@@ -4671,8 +4675,8 @@ impl View {
                 list.insert(at, fork_seam(chats.chat(&source).as_ref()));
             }
             fold_continuations(&mut list, &open.id);
-            tandem_leg = tandem_standing(&mut list);
             let open = &*open;
+            tandem = tandem_standing(&mut list).value(open.entries.last().and_then(|e| e.json.as_ref()));
             // (A Compare's prompt is answered in its children's chats, never here.)
             if let Some(last) = open.entries.last()
                 && open.cut.is_none()
@@ -4730,8 +4734,8 @@ impl View {
         if let Some(shared) = &self.activity {
             shared.set(Value::List(activity.into()));
         }
-        if let Some(shared) = &self.tandem_leg {
-            shared.set(tandem_leg.map_or(Value::Nil, |leg| Value::from(leg.as_str())));
+        if let Some(shared) = &self.tandem {
+            shared.set(tandem);
         }
         self.messages.set(Value::List(list.into()));
         self.publish_draft();
@@ -5990,6 +5994,43 @@ async fn limit_op(args: Value) -> Result<Value, Outcome> {
     }
     engine::get().call(method, params).await.map_err(|e| engine::outcome(&e))?;
     Ok(Value::Nil)
+}
+
+/// Whether the chat's agent can hand a plan over (Tandem's tools can be switched off for
+/// every chat, or by its agent profile); `on` turns them on first.
+async fn tandem_tool(args: Value) -> Result<bool, String> {
+    use zeron_proto::tandem::{HANDOFF_TOOL, RETURN_TOOL};
+    use zeron_proto::tools::{ToolSettingsState, ZERON_TOOL_PREFIX};
+    let chats = CHATS.with(Rc::clone);
+    let chat = args.field("id").map(text).and_then(|id| chats.chat(&id));
+    let target = chat.as_ref().and_then(|chat| chats.target(chat));
+    let sent = |mut params: Json| {
+        if let Some(t) = &target {
+            params["targetDeviceId"] = json!(t);
+        }
+        params
+    };
+    let about = || sent(chat.as_ref().map_or_else(|| json!({}), |chat| json!({ "chatId": chat["id"] })));
+    let state = |v: Json| serde_json::from_value::<ToolSettingsState>(v).map_err(|e| e.to_string());
+    let mut now = state(engine::get().call("GetToolSettings", about()).await?)?;
+    if args.field("on").is_some_and(Value::truthy) {
+        for tool in [HANDOFF_TOOL, RETURN_TOOL] {
+            now.settings.turn_on(tool);
+        }
+        engine::get().call("SetToolSettings", sent(json!(now.settings))).await?;
+        if let Some(chat) = &chat {
+            let mut config = chats.shown_config(chat["id"].as_str().unwrap_or_default(), chat);
+            if let Some(off) = config["disabledTools"].as_array_mut() {
+                let held = off.len();
+                off.retain(|t| t.as_str().and_then(|t| t.strip_prefix(ZERON_TOOL_PREFIX)).is_none_or(|t| t != HANDOFF_TOOL && t != RETURN_TOOL));
+                if off.len() != held {
+                    engine::get().call("Mutate", json!({ "op": "setChatConfig", "chatId": chat["id"], "config": config })).await?;
+                }
+            }
+        }
+        now = state(engine::get().call("GetToolSettings", about()).await?)?;
+    }
+    Ok(!now.disabled.iter().any(|tool| tool == HANDOFF_TOOL))
 }
 
 async fn compact(args: Value) -> Result<Value, String> {
@@ -8107,7 +8148,7 @@ fn is_prompt(row: &Value) -> bool {
 // (A prompt and a Tandem divider stay whole for `tandem_standing`, which reads them on every publish.)
 fn kept_whole(entry: &Json) -> bool {
     entry["role"].as_str() == Some("user")
-        || entry["parts"].as_array().into_iter().flatten().any(|p| matches!(p["kind"].as_str(), Some("compaction" | "tandem")))
+        || entry["parts"].as_array().into_iter().flatten().any(|p| matches!(p["kind"].as_str(), Some("compaction" | "tandem" | "tandemStart")))
 }
 
 // The engine writes a seam entry for `ForkSideChat` but none for `ForkChat`.
@@ -8276,9 +8317,9 @@ fn fold_continuations(list: &mut [Value], chat: &str) {
 
 /// Tells each Tandem divider its place among the chat's others (`standing`): the
 /// latest plan, a plan a later one replaced for the same prompt, the last
-/// hand-back naming a branch. Answers the side the last hand-off since the person's
-/// latest prompt went to. Read here so the script never reads the transcript for either.
-fn tandem_standing(list: &mut [Value]) -> Option<String> {
+/// hand-back naming a branch. Answers where the pair is now. Read here so the script
+/// never reads the transcript for either.
+fn tandem_standing(list: &mut [Value]) -> TandemNow {
     fn word(row: &Value, key: &str) -> Option<String> {
         match row.field(key) {
             Some(Value::Str(s)) if !s.is_empty() => Some(s.to_string()),
@@ -8289,7 +8330,7 @@ fn tandem_standing(list: &mut [Value]) -> Option<String> {
     let mut found: Vec<(usize, [bool; 4])> = Vec::new();
     let mut latest = None;
     let mut plan = None;
-    let mut leg = None;
+    let mut now = TandemNow::default();
     let mut branches: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (at, row) in list.iter().enumerate() {
         if matches!(row, Value::Folded(_)) {
@@ -8297,12 +8338,19 @@ fn tandem_standing(list: &mut [Value]) -> Option<String> {
         }
         if word(row, "role").as_deref() == Some("user") && word(row, "from_chat").is_none() {
             plan = None;
-            leg = None;
+            now = TandemNow { start: now.start, ..TandemNow::default() };
+            continue;
+        }
+        if word(row, "line").as_deref() == Some("tandem_start") {
+            now.start = row.field("start").cloned();
             continue;
         }
         let Some(told) = row.field("tandem").filter(|_| word(row, "line").as_deref() == Some("tandem")) else { continue };
-        leg = word(told, "leg");
-        let planner = leg.as_deref() == Some("planner");
+        now.leg = word(told, "leg");
+        now.finished = word(told, "why").as_deref() == Some(zeron_proto::tandem::PLAN_DONE);
+        now.child = word(told, "chat");
+        now.since = told.field("at").cloned();
+        let planner = now.leg.as_deref() == Some("planner");
         let mut s = [false; 4];
         if !planner && word(told, "text").is_some() {
             if let Some(before) = plan.replace(found.len()) {
@@ -8325,7 +8373,50 @@ fn tandem_standing(list: &mut [Value]) -> Option<String> {
         let standing = Value::record(["latest", "revised", "replaced", "unmerged"].into_iter().zip(s.map(Value::Bool)));
         list[at] = with_fields(list[at].clone(), [("standing", standing)]);
     }
-    leg
+    now
+}
+
+/// Where a chat's Tandem pair is: the last line that said who plans and who runs, and
+/// the last hand-off since the person's latest prompt.
+#[derive(Default)]
+struct TandemNow {
+    start: Option<Value>,
+    leg: Option<String>,
+    finished: bool,
+    child: Option<String>,
+    since: Option<Value>,
+}
+
+impl TandemNow {
+    /// `last`: the transcript's last entry, a prompt not answered yet or the reply so far.
+    fn value(self, last: Option<&Json>) -> Value {
+        let sent = last.is_some_and(|e| e["role"].as_str() == Some("user"));
+        let handed = last.is_some_and(handed_over);
+        if self.start.is_none() && self.leg.is_none() && !sent && !handed {
+            return Value::Nil;
+        }
+        let word = |s: Option<String>| s.map_or(Value::Nil, |s| Value::from(s.as_str()));
+        Value::record([
+            ("start", self.start.unwrap_or(Value::Nil)),
+            ("leg", word(self.leg)),
+            ("finished", Value::Bool(self.finished)),
+            ("child", word(self.child)),
+            ("since", self.since.unwrap_or(Value::Nil)),
+            ("sent", Value::Bool(sent)),
+            ("handed", Value::Bool(handed)),
+        ])
+    }
+}
+
+/// Whether the reply has handed a plan over: it starts once the turn ends.
+fn handed_over(entry: &Json) -> bool {
+    entry["role"].as_str() == Some("assistant")
+        && entry["parts"].as_array().into_iter().flatten().any(|p| {
+            p["kind"].as_str() == Some("tool")
+                && p["call"]["tool"].as_str() == Some(zeron_proto::tandem::HANDOFF_TOOL)
+                && p["resolved"].as_bool() == Some(true)
+                && p["isError"].as_bool() != Some(true)
+        })
 }
 
 fn wake_row(id: &str) -> Value {
@@ -8537,16 +8628,30 @@ fn system_row(entry: &Json, id: &str) -> Option<Value> {
         let limit_reset = words == zeron_proto::compaction::COMPACTED_AT_LIMIT_RESET;
         return row("compaction", words, None, None).map(|r| with_fields(r, [("kept", kept_value(record)), ("limit_reset", Value::Bool(limit_reset))]));
     }
+    let word = |j: &Json| j.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
+    let agent = |side: &Json| {
+        let harness = side["harness"].as_str().unwrap_or_default();
+        Value::record([
+            ("harness", Value::from(harness)),
+            ("model", side["model"].as_str().map_or(Value::Nil, |m| Value::from(format!("{harness}/{m}").as_str()))),
+        ])
+    };
+    if let Some(start) = part("tandemStart") {
+        let record = &start["record"];
+        return row("tandem_start", text, None, None).map(|r| {
+            with_fields(r, [(
+                "start",
+                Value::record([
+                    ("planner", agent(&record["planner"])),
+                    ("executor", agent(&record["executor"])),
+                    ("device", word(&record["device"])),
+                    ("no_handoff", Value::Bool(record["noHandoff"].as_bool() == Some(true))),
+                ]),
+            )])
+        });
+    }
     if let Some(tandem) = part("tandem") {
         let record = &tandem["record"];
-        let word = |j: &Json| j.as_str().filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
-        let agent = |side: &Json| {
-            let harness = side["harness"].as_str().unwrap_or_default();
-            Value::record([
-                ("harness", Value::from(harness)),
-                ("model", side["model"].as_str().map_or(Value::Nil, |m| Value::from(format!("{harness}/{m}").as_str()))),
-            ])
-        };
         return row("tandem", text, None, None).map(|r| {
             with_fields(r, [(
                 "tandem",
@@ -8560,6 +8665,7 @@ fn system_row(entry: &Json, id: &str) -> Option<Value> {
                     ("chat", word(&record["chat"])),
                     ("device", word(&record["device"])),
                     ("branch", word(&record["branch"])),
+                    ("at", entry["createdAt"].as_f64().map_or(Value::Nil, |at| Value::Num(at / 1000.))),
                 ]),
             )])
         });
@@ -13670,7 +13776,8 @@ mod tests {
             said("u2", "And the lexer?", None),
             hand("d5", Executor, None),
         ];
-        assert_eq!(tandem_standing(&mut list).as_deref(), Some("executor"));
+        let now = tandem_standing(&mut list);
+        assert_eq!((now.leg.as_deref(), now.finished, now.child.as_deref()), (Some("executor"), false, Some("kid")));
         let standing = |row: &Value| {
             let s = row.field("standing");
             ["latest", "revised", "replaced", "unmerged"].into_iter().filter(|k| matches!(s.and_then(|s| s.field(k)), Some(Value::Bool(true)))).collect::<Vec<_>>().join(" ")
@@ -15205,7 +15312,7 @@ mod tests {
                     messages: host.shared(&format!("t.{slot}.messages"), Value::Nil),
                     subagents: host.shared(&format!("t.{slot}.subagents"), Value::Nil),
                     activity: None,
-                    tandem_leg: None,
+                    tandem: None,
                     draft: host.shared(&format!("t.{slot}.draft"), Value::Nil),
                     stats: host.shared(&format!("t.{slot}.stats"), Value::Nil),
                     token_rate: host.shared(&format!("t.{slot}.rate"), Value::Nil),
@@ -15313,7 +15420,7 @@ mod tests {
                 messages: host.shared("t.messages", Value::Nil),
                 subagents: host.shared("t.subagents", Value::Nil),
                 activity: None,
-                tandem_leg: None,
+                tandem: None,
                 draft: host.shared("t.draft", Value::Nil),
                 stats: host.shared("t.stats", Value::Nil),
                 token_rate: host.shared("t.rate", Value::Nil),
@@ -15445,7 +15552,7 @@ mod tests {
                 messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
                 subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
                 activity: None,
-                tandem_leg: None,
+                tandem: None,
                 draft: app.host.shared("t.draft", draft_value("", "")),
                 rpc: RefCell::default(),
                 open: RefCell::new(Some(open)),
@@ -15502,7 +15609,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "fork".into(), entries, heard: true, ..Open::default() })),
@@ -15560,7 +15667,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(None),
@@ -15738,7 +15845,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
@@ -15784,7 +15891,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -15871,7 +15978,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
@@ -15919,7 +16026,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             stats: app.host.shared("t.stats", Value::Nil),
             token_rate: app.host.shared("t.token_rate", Value::Nil),
@@ -15975,7 +16082,7 @@ mod tests {
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
             activity: None,
-            tandem_leg: None,
+            tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
             open: RefCell::new(Some(Open { id: "c".into(), entries: held, heard: true, has_whole: true, ..Open::default() })),
