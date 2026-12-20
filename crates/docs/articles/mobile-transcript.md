@@ -11,6 +11,7 @@ Tap a session on the iPhone to open its transcript. It shows the same rows as th
 - While the agent waits on compaction, the working row says so, even on an idle chat.
 - Pages an agent renders with `html_render` show inline in the transcript; their links open outside the app. A page reads **Loading page** until it arrives; if it cannot load, it reads **Couldn't load this page.** with **Retry**.
 - On iPhone, tapping one of a page's options puts it in the composer: the chip above the field lists each group with its options, **Skip this page** closes the page for the agent, and your picks go with your next message and show as chips on it. A page the agent closed reads **Closed** and takes no picks. Select text in a page and choose **Quote in reply** to quote it.
+- Charts, tables, diagrams and quizzes an agent writes into its reply are drawn in place as the reply arrives, and take touches once they are complete. An app older than 0.3.35 shows their code.
 - A skill's name shows in violet; tap it to read its SKILL.md.
 - Tap a file in the transcript to open it. A Markdown file opens rendered, with a switch to its source; other text files open highlighted, with line numbers. Pictures, HTML, SVG and other files open in Quick Look. Android opens files the same way.
 - Messages carrying a pull request's context, or review comments, show a pill such as **PR context**; tap it to read what was attached.

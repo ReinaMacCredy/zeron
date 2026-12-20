@@ -2,6 +2,17 @@
 # must be listed in crates/docs/src/images.rs IMAGES. Order does not matter.
 
 [[entry]]
+version = "0.3.35"
+date = "Dec 20"
+
+[[entry.features]]
+id = "reply-visuals"
+title = "Charts and diagrams draw as the agent writes"
+description = "Ask for numbers, a comparison or how something works, and the chart, table or diagram appears inside the reply while it is being written, instead of after a separate step. A reply can hold several, between its paragraphs, on your computer and on your phone."
+details = "A visual can have tabs, sliders and toggles, or be a short quiz that Zeron grades in place; they respond once the visual is complete, and Reset puts it back as it started. Flows, lifecycles and how parts connect come as boxes and arrows that Zeron lays out. If a visual cannot be drawn, the reply shows its code instead. Free drawings and 3D scenes still arrive in one piece. The app on your phone needs this version too; an older one shows the code."
+visual = "reply-visual"
+
+[[entry]]
 version = "0.3.34"
 date = "Dec 20"
 hero = "whats-new-0-3-34.jpg"

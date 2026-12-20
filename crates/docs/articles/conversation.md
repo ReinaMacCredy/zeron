@@ -180,6 +180,8 @@ While the agent is idle, the × (**Dismiss**) hides the list. It comes back when
 
 An agent can publish an HTML page into the chat. See "Pages rendered in the chat" in [Browser](zeron://docs/browser).
 
-Agents can also show native visuals in a reply: stats, tables, charts, drawings, and 3D scenes. These are interactive (buttons, tabs, toggles, and sliders change what they show) and, unlike HTML pages, they render on every platform.
+Agents can also show native visuals in a reply: stats, tables, charts, diagrams, quizzes, drawings, and 3D scenes. These are interactive (buttons, tabs, toggles, and sliders change what they show) and, unlike HTML pages, they render on every platform.
+
+Stats, tables, charts, diagrams and quizzes are drawn inside the reply while the agent writes it. A line reads **Building visual…** until there is something to draw, then the visual fills in. Its tabs, sliders and toggles respond once it is complete, and **Reset** puts it back as it started. If one cannot be drawn, or the reply stops halfway through it, its code shows instead. A reply can hold several.
 
 The column to the right of the chat is covered in [The Live state column](zeron://docs/live-state).
