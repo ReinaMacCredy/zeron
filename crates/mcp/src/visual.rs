@@ -12,17 +12,16 @@ use zeron_proto::{
 
 pub const TOOL: &str = "show_visual";
 
-pub const DESCRIPTION: &str = "Show an interactive native visual in place in your reply, by default \
-and without being asked, when the reply explains how something works, compares versions or options, or \
-reports numbers: a chart for numbers to compare, a diagram for a flow, a lifecycle or how parts \
-connect, two versions drawn side by side, a tree for what sits where; also a dashboard, simulation, 3D \
-scene or shader. It replaces the markdown table of numbers, the comparison table or the ASCII drawing \
-you would have written; a short answer, code and a lookup of a few rows stay text. Write the paragraph \
-that leads to it, call this, then go on writing. A reply may hold several; its text adds only what a \
-visual doesn't say. Zeron draws the frame, the title and the caption around it. An image file goes to \
-show_image instead. The script is sandboxed Luau that returns a view function of ui.* nodes; Zeron \
-runs it first and returns the first error with its line. Read the ui API and style rules once with the \
-docs tool (action read, id show_visual).";
+pub const DESCRIPTION: &str = "Show an interactive native visual in place in your reply when a `visual` \
+block can't draw it: anything drawn freehand on a canvas (a figure, a plot the chart can't make, an \
+animation), a 3D scene or shader, buttons, inputs and dropdowns, a visual that uses image or model \
+files. A row of stats, a chart, a table, a box-and-arrow diagram, a quiz, and any of those with tabs, \
+sliders or toggles is a `visual` block written in the reply text instead, with no tool call. Write the \
+paragraph that leads to it, call this, then go on writing. A reply may hold several; its text adds only \
+what a visual doesn't say. Zeron draws the frame, the title and the caption around it. An image file \
+goes to show_image instead. The script is sandboxed Luau that returns a view function of ui.* nodes; \
+Zeron runs it first and returns the first error with its line. Read the ui API and style rules once with \
+the docs tool (action read, id show_visual).";
 
 pub const REFERENCE: &str = "\
 # show_visual
