@@ -73,7 +73,9 @@ Your own plugins are signed as yours, and re-signed and reloaded each time you s
 
 ## Reaching the network
 
-With `network`, `ui.fetch`, remote pictures and the service's `zeron.fetch` all keep to one rule. It's checked for the address you ask, each redirect, and every address a name resolves to, before anything connects.
+A service's `zeron.fetch` keeps to the rule below. It's checked for the address you ask, each redirect, and every address a name resolves to, before anything connects.
+
+Nothing holds the plugin's windows to it: `ui.fetch` and remote pictures reach any address, your network included, whatever the manifest names. Name the hosts they use all the same, because the consent sheet shows that list to the person.
 
 | Where | Reached |
 |---|---|
@@ -698,7 +700,7 @@ A plugin you wrote that shows as Unverified here (one you copied in unsigned, sa
 
 ## Trust model
 
-- A plugin you install runs with the access you grant it, and nothing more. It runs in its own sandbox, and each call it makes is checked against what you allowed.
+- Turn on only a plugin you trust. Each call it makes to Zeron (`zeron.*`) is checked against what you allowed, but its windows are not held to the manifest's network hosts, and it can reach every element of Zeron's window, the plugin settings and approvals included.
 - What you grant, it has. A plugin with `commands`, `native` or `service` runs programs as you, so it can do anything you can. Grant those only to a plugin you trust.
 - Only you allow a plugin, in Zeron's window. An agent can make and install plugins, but never allow one for you.
 - Code already running as you on your computer (for example an agent with a shell) is trusted the same as you. Zeron doesn't try to confine it.

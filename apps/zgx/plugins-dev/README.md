@@ -85,7 +85,7 @@ zeron.place {
 
 **Stable names.** These keep their names across Zeron's updates, and every template keeps them: `#sidebar`, `.session-row`, `#session-header`, `.message`, `#chat-composer`, `.file-row`, `.file-tab`, `.panel-tab`. Place by these where you can; others may move (`describe_elements` marks each).
 
-Adding (`before`, `after`) needs `ui.add`. Anything marked `hook = false` (or private) is never reachable, whatever the selector: the account and sign-out, approvals, allowing plugins, deleting files, and the like.
+Adding (`before`, `after`) needs `ui.add`. A selector reaches every element: none of Zeron's is closed to plugins, so turn on only ones you trust.
 
 **What it reads: ids, then records.** A place gives ids (`session = <id>`), and `zeron.context(name)` turns one into the record of it this plugin was allowed: fields it wasn't allowed are absent, never an error. `zeron.need(name)` is the same, except where there's none: the node draws nothing there, and Settings → Plugins says why ("Session status needs a session, but it's in the title bar").
 

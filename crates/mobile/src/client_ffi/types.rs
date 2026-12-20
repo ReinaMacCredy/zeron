@@ -982,6 +982,7 @@ impl ChatConfig {
             }
             if !config.plan {
                 config.mission = existing.mission;
+                config.tandem = existing.tandem;
             }
             config.instructions = existing.instructions;
             config.disabled_tools = existing.disabled_tools;
@@ -1258,7 +1259,12 @@ mod tests {
             access: zeron_proto::AccessMode::Supervised,
             plan: false,
             mission: None,
-            tandem: None,
+            tandem: Some(zeron_proto::ChatTandem {
+                harness: zeron_proto::HarnessId::Codex,
+                model: None,
+                reasoning: None,
+                device: None,
+            }),
         };
         let mut edit = ChatConfig::from(&existing);
         edit.reasoning = Some("high".into());
@@ -1268,6 +1274,7 @@ mod tests {
         assert_eq!(written.instructions, "Plan only.");
         assert_eq!(written.profile_id.as_deref(), Some("planner"));
         assert_eq!(written.disabled_tools, existing.disabled_tools);
+        assert_eq!(written.tandem, existing.tandem);
 
         let legacy = ChatConfig {
             profile_id: None,

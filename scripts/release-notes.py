@@ -71,6 +71,9 @@ def main():
     features = [f for f in entry['features'] if not f['id'].startswith('upstream-')] if entry else []
     fork = [f"* {feature['title']} by @{OWNER}" for feature in features]
     fork += [f"* {item['text'].rstrip('.')} by @{OWNER}" for item in (entry or {}).get('improvements', [])]
+    if not changed:
+        # The last fork release may carry the number of the upstream one merged since, so none falls between.
+        fork += [f"* {f['title']}" for f in (entry or {}).get('features', []) if f['id'].startswith('upstream-')]
     if not entry:
         print(f'::warning::{WHATS_NEW.name} has no entry for {tag[1:]}; the release body has no fork lines')
 
