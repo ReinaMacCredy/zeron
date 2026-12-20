@@ -162,26 +162,6 @@ async fn hook_cli(chat: String, ipc_port: u16) -> anyhow::Result<()> {
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
     let event: serde_json::Value = serde_json::from_str(&input)?;
-    if event.get("hook_event_name").and_then(|name| name.as_str()) == Some("PreToolUse") {
-        let client = zeron_rpc::connect_ipc_as_agent(ipc_port, Some(&paths::data_dir()))
-            .await
-            .map_err(|e| anyhow::anyhow!("could not reach the engine: {e}"))?;
-        let reply = client
-            .call(zeron_rpc::methods::TOOL_GATE, serde_json::json!({ "chatId": chat }))
-            .await
-            .map_err(|e| anyhow::anyhow!("ToolGate failed: {e}"))?;
-        if let Some(reason) = reply.get("deny").and_then(|reason| reason.as_str()) {
-            let output = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": reason,
-                }
-            });
-            println!("{output}");
-        }
-        return Ok(());
-    }
     // A subagent's tool call: it cannot compact the chat it runs under.
     if event
         .get("agent_id")

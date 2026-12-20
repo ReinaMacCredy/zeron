@@ -1792,14 +1792,14 @@ impl EngineRpc {
             .as_ref()
             .is_some_and(|hub| hub.agent_access_enabled());
         let config = chat_id.and_then(|id| self.workspace.chat_config(id));
-        let tandem = chat_id
+        let may_tandem = chat_id
             .and_then(|id| self.workspace.chat(id).ok().flatten())
-            .is_some_and(|chat| chat.tandem().is_some());
+            .is_none_or(|chat| chat.may_tandem());
         self.registry.tool_settings_state(
             devices_on,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
             config.as_ref().map(|c| c.harness),
-            tandem,
+            may_tandem,
         )
     }
 
@@ -5967,10 +5967,6 @@ impl EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.mid_turn_nudge(&p.chat_id) }))
             }
-            methods::TOOL_GATE => {
-                let p: ChatParams = parse_params(params)?;
-                RpcReply::value(&serde_json::json!({ "deny": self.sessions.tool_gate(&p.chat_id) }))
-            }
             methods::PRE_COMPACT_NOTE => {
                 let p: ChatParams = parse_params(params)?;
                 RpcReply::value(&serde_json::json!({ "text": self.sessions.pre_compact_note(&p.chat_id) }))
@@ -5991,7 +5987,7 @@ impl EngineRpc {
                 let p: TandemHandoffParams = parse_params(params)?;
                 let chat = self.workspace.chat(&p.chat_id).ok().flatten();
                 let Some(pair) = chat.as_ref().and_then(|chat| chat.tandem()) else {
-                    return Err(RpcError::Failed("Tandem mode is off in this chat.".into()));
+                    return Err(RpcError::Failed(zeron_proto::tandem::MODE_OFF.into()));
                 };
                 let plan = p.plan.trim();
                 if plan.is_empty() {
@@ -6036,6 +6032,10 @@ impl EngineRpc {
             }
             methods::TANDEM_RETURN => {
                 let p: TandemReturnParams = parse_params(params)?;
+                let chat = self.workspace.chat(&p.chat_id).ok().flatten();
+                if chat.is_none_or(|chat| chat.tandem().is_none()) {
+                    return Err(RpcError::Failed(zeron_proto::tandem::MODE_OFF.into()));
+                }
                 let trimmed = |text: Option<String>| {
                     text.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty())
                 };

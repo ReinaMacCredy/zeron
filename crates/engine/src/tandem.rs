@@ -36,6 +36,8 @@ struct Pair {
     dropped: bool,
     /// A row on its way to the agent that the person did not write.
     zerons: Option<String>,
+    /// The planner's full note, as its context still holds it.
+    told: Option<String>,
 }
 
 #[derive(Default)]
@@ -98,6 +100,23 @@ impl TandemRuns {
     /// Whether a plan was dropped since this was last asked: a newer message reached the planner first.
     pub fn take_dropped(&self, chat_id: &str) -> bool {
         self.peek(chat_id, |pair| std::mem::take(&mut pair.dropped))
+            .unwrap_or(false)
+    }
+
+    /// Whether the planner still has `note` in its context; it does from now on.
+    pub fn tell(&self, chat_id: &str, note: &str) -> bool {
+        self.with(chat_id, |pair| {
+            let known = pair.told.as_deref() == Some(note);
+            if !known {
+                pair.told = Some(note.to_owned());
+            }
+            known
+        })
+    }
+
+    /// The planner's context lost its note, or it no longer holds. Whether there was one.
+    pub fn untell(&self, chat_id: &str) -> bool {
+        self.peek(chat_id, |pair| pair.told.take().is_some())
             .unwrap_or(false)
     }
 

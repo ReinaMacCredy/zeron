@@ -14,8 +14,8 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::tandem::{TandemLeg, TandemRecord};
 use zeron_proto::{
-    AccessMode, AgentEvent, ChatConfig, ChatTandem, DoneStatus, HarnessId, Model, ReasoningLevel,
-    RunRequest, SandboxLevel, Session, SessionStatus, SteeringMode,
+    AccessMode, AgentEvent, ChatConfig, ChatTandem, Compaction, DoneStatus, HarnessId, Model,
+    ReasoningLevel, RunRequest, SandboxLevel, Session, SessionStatus, SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -95,6 +95,9 @@ impl Harness for Pair {
     }
     fn deterministic_turn_end(&self) -> bool {
         true
+    }
+    fn compaction(&self) -> Compaction {
+        Compaction::Native
     }
     fn reconfigures_in_place(&self, _live: &RunRequest, _next: &RunRequest) -> bool {
         self.in_place
@@ -407,6 +410,8 @@ async fn a_plan_runs_on_the_executor_and_the_turn_comes_back(in_place: bool) {
     assert_eq!(dividers[0].text.as_deref(), Some("edit the parser"));
     assert_eq!(dividers[0].replan_if.as_deref(), Some("a test fails twice"));
     assert_eq!(dividers[1].leg, TandemLeg::Planner);
+    rig.until("the completion", |rig| rig.completions() > 0)
+        .await;
     assert_eq!(
         rig.completions(),
         1,
@@ -486,6 +491,20 @@ async fn the_executor_hands_back_with_its_reason_and_the_planner_plans_again() {
         "{back:?}"
     );
     assert_eq!(models(&rig.stage.read()), [PLANNER, EXECUTOR, PLANNER]);
+
+    // The whole note comes once, then a line in its place until the agent's context is a new one.
+    let told = |at: usize| rig.stage.whole.lock().unwrap()[at].contains("Tandem mode is on");
+    assert!(
+        told(0) && !told(2),
+        "{:#?}",
+        rig.stage.whole.lock().unwrap()
+    );
+    rig.core.sessions.switch_harness("pair").await.unwrap();
+    rig.send("again");
+    rig.until("a fourth prompt", |rig| rig.stage.read().len() == 4)
+        .await;
+    rig.settled().await;
+    assert!(told(3), "{:#?}", rig.stage.whole.lock().unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -504,10 +523,6 @@ async fn a_message_while_the_executor_works_reaches_the_planner_sent(typed: bool
     let rig = Rig::new(dir.path(), true);
     rig.send("hold plan");
     rig.reading("hold plan").await;
-    assert!(
-        rig.core.sessions.tool_gate("pair").is_some(),
-        "the planner changes no files"
-    );
     rig.rpc(
         methods::TANDEM_HANDOFF,
         json!({ "chatId": "pair", "plan": "hold work" }),
@@ -516,11 +531,6 @@ async fn a_message_while_the_executor_works_reaches_the_planner_sent(typed: bool
     .unwrap();
     rig.stage.open("plan");
     rig.reading("hold work").await;
-    assert_eq!(
-        rig.core.sessions.tool_gate("pair"),
-        None,
-        "the executor does"
-    );
     if typed {
         rig.rpc(
             methods::QUEUE_MESSAGE,
@@ -532,10 +542,6 @@ async fn a_message_while_the_executor_works_reaches_the_planner_sent(typed: bool
         rig.steer("stop, use the other parser");
     }
     rig.reading("stop, use the other parser").await;
-    assert!(
-        rig.core.sessions.tool_gate("pair").is_some(),
-        "the person's message gave the turn back to the planner"
-    );
     rig.stage.open("work");
     rig.settled().await;
 

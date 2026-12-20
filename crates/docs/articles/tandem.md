@@ -1,4 +1,4 @@
-Tandem pairs two models in one chat: the chat's own model plans and changes nothing, and a second model runs each plan. They hand the work back and forth by themselves, so you do not switch models mid-task.
+Tandem pairs two models in one chat: the chat's own model plans, and a second model runs each plan. They hand the work back and forth by themselves, so you do not switch models mid-task.
 
 ## Turn it on
 
@@ -7,17 +7,17 @@ Tandem pairs two models in one chat: the chat's own model plans and changes noth
 3. **on** is the device that runs the plan: **This computer**, or another of your devices that takes work and has the project or can clone it.
 4. Send as usual.
 
-Tandem stays on for the chat until you turn it off with the token's **×** (**Back to One**). Turning it on turns Plan and Mission off. It is offered in chats of their own, not in side chats, a bot's chats, or the child chats an agent delegates to.
+You can turn it on in the middle of a chat: it holds from your next message. It stays on for the chat until you turn it off with the token's **×** (**Back to One**). Turning it on turns Plan and Mission off. It is offered in chats of their own, not in side chats, a bot's chats, or the child chats an agent delegates to.
 
 ## Who does what
 
-- **The planner** is the chat's model, the one on the model chip. It reads, searches and asks, writes a plan, and hands it over. The plan starts by itself: there is no approval step.
+- **The planner** is the chat's model, the one on the model chip. It reads, searches, runs commands and asks, and it can change files like the agent of any chat, such as for a probe or a small fix. Work that takes a plan it hands over once you have asked for that work; a question, a review or an audit ends in its answer. A plan starts by itself: there is no approval step.
 - **The executor** is the **Runs on** model. It makes the changes, runs the commands, and hands back when it is done or stuck, with a short report.
 - The planner then reads the report and either answers you or hands over a revised plan. One message of yours allows up to 12 hand-offs.
 
 While the executor works, the composer's placeholder says where a message goes: to the planner, which plans again.
 
-The planner is told not to change anything. On Claude Code, Zeron also refuses its file edits while it plans; with other agents, and for shell commands, this rests on the instruction alone.
+What the planner does itself and what it hands over rests on its instructions: Zeron refuses neither model anything the chat's access allows. With `tandem_handoff` switched off in **Settings > Tools**, or by the chat's agent profile, the planner does the work itself and says that it could not hand off.
 
 ## In the transcript
 

@@ -6767,7 +6767,7 @@ impl DocHost {
                 Some((chat.config.clone()?, chat.tandem()?.clone(), device, chat.branch))
             });
         let Some((config, pair, device, branch)) = pair else {
-            return Err(EngineError::Other("Tandem mode is off in this chat.".into()));
+            return Err(EngineError::Other(tandem::MODE_OFF.into()));
         };
         let revised = self.sessions().is_some_and(|sessions| sessions.tandem().revised(chat_id));
         // The folder goes to another device once, with the chat that will work in it.

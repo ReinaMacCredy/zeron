@@ -215,6 +215,12 @@ pub struct ChatTandem {
     pub device: Option<String>,
 }
 
+impl ChatTandem {
+    pub fn executor_name(&self) -> &str {
+        self.model.as_deref().unwrap_or_else(|| self.harness.display_name())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMission {
@@ -930,7 +936,12 @@ impl Chat {
         self.config
             .as_ref()
             .and_then(|config| config.tandem.as_ref())
-            .filter(|_| self.sidechat_source_chat_id.is_none() && self.delegation.is_none())
+            .filter(|_| self.may_tandem())
+    }
+
+    /// A side chat or a delegated child plans for nobody.
+    pub fn may_tandem(&self) -> bool {
+        self.sidechat_source_chat_id.is_none() && self.delegation.is_none()
     }
 
     /// The other device the Tandem executor runs on: a pair that names this chat's own names none.

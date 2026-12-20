@@ -865,7 +865,7 @@ impl HarnessRegistry {
         devices_on: bool,
         chat_disabled: &[String],
         chat_harness: Option<HarnessId>,
-        tandem: bool,
+        may_tandem: bool,
     ) -> zeron_proto::tools::ToolSettingsState {
         let also_off: &[zeron_proto::tools::ToolGroup] = if devices_on {
             &[]
@@ -877,7 +877,8 @@ impl HarnessRegistry {
         if !self.advisor_on_for(chat_harness) {
             state.disabled.push(zeron_proto::ADVISOR_TOOL.to_owned());
         }
-        if !tandem {
+        // Not by whether the mode is on: an agent keeps the tool list its session opened with.
+        if !may_tandem {
             for tool in [zeron_proto::tandem::HANDOFF_TOOL, zeron_proto::tandem::RETURN_TOOL] {
                 if !state.disabled.iter().any(|name| name == tool) {
                     state.disabled.push(tool.to_owned());

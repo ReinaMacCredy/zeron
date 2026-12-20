@@ -206,6 +206,7 @@ pub struct ThreadTools {
     advertised_plugin_tools: Mutex<Option<BTreeSet<String>>>,
     waits_on_background: bool,
     mission_lead: tokio::sync::OnceCell<bool>,
+    tandem: tokio::sync::OnceCell<bool>,
     bot_switches: tokio::sync::OnceCell<(bool, bool)>,
     reports: tokio::sync::OnceCell<bool>,
     delegation: Delegation,
@@ -444,7 +445,7 @@ fn compact_tool() -> Value {
 fn tandem_handoff_tool() -> Value {
     json!({
         "name": zeron_proto::tandem::HANDOFF_TOOL,
-        "description": "Tandem mode: hand your plan to the executor, the model that carries plans out for this chat. Call it once the plan is complete, then end your turn: the executor starts when your turn ends, and the turn comes back to you when it finishes or stops. `plan`: everything the executor needs, in order: the steps, the files, how to check each step. `replanIf`: what should make it stop and hand back instead of pressing on. A message from the person arriving first cancels it.",
+        "description": "Tandem mode: hand your plan to the executor, the model that carries plans out for this chat. Call it once the person has asked for the work and the plan is complete, then end your turn: the executor starts when your turn ends, and the turn comes back to you when it finishes or stops. `plan`: everything the executor needs, in order: the steps, the files, how to check each step. `replanIf`: what should make it stop and hand back instead of pressing on. A message from the person arriving first cancels it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -454,8 +455,7 @@ fn tandem_handoff_tool() -> Value {
             "required": ["plan"],
             "additionalProperties": false
         },
-        "annotations": { "title": "Hand off the plan", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
-        "_meta": { "anthropic/alwaysLoad": true }
+        "annotations": { "title": "Hand off the plan", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
     })
 }
 
@@ -472,8 +472,7 @@ fn tandem_return_tool() -> Value {
             "required": ["why"],
             "additionalProperties": false
         },
-        "annotations": { "title": "Hand back to the planner", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
-        "_meta": { "anthropic/alwaysLoad": true }
+        "annotations": { "title": "Hand back to the planner", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
     })
 }
 
@@ -1218,6 +1217,7 @@ impl ThreadTools {
             waits_on_background: std::env::var(zeron_proto::McpServer::WAITS_ON_BACKGROUND_ENV)
                 .is_ok_and(|value| value == "1"),
             mission_lead: tokio::sync::OnceCell::new(),
+            tandem: tokio::sync::OnceCell::new(),
             bot_switches: tokio::sync::OnceCell::new(),
             reports: tokio::sync::OnceCell::new(),
             delegation: Delegation::from_env(),
@@ -1408,6 +1408,16 @@ impl ThreadTools {
             .await
     }
 
+    /// Settled once, as `mission_lead` is.
+    async fn in_tandem(&self) -> bool {
+        *self
+            .tandem
+            .get_or_init(|| async {
+                self.peers().await.is_ok_and(|(caller, _)| caller.tandem().is_some())
+            })
+            .await
+    }
+
     // Muse's ask for an MCP tool has not been seen live: below full access one would block the child on its own report.
     async fn reports(&self) -> bool {
         self.delegation == Delegation::Child
@@ -1459,6 +1469,17 @@ impl ThreadTools {
                 tool["name"]
                     .as_str()
                     .is_some_and(|name| MISSION_TOOLS.contains(&name))
+            }) {
+                tool["_meta"]["anthropic/alwaysLoad"] = json!(true);
+            }
+        }
+        if self.in_tandem().await
+            && let Some(list) = tools.as_array_mut()
+        {
+            for tool in list.iter_mut().filter(|tool| {
+                tool["name"].as_str().is_some_and(|name| {
+                    [zeron_proto::tandem::HANDOFF_TOOL, zeron_proto::tandem::RETURN_TOOL].contains(&name)
+                })
             }) {
                 tool["_meta"]["anthropic/alwaysLoad"] = json!(true);
             }
@@ -9089,6 +9110,11 @@ mod tests {
                 assert_eq!(loaded.contains(name), lead, "{chat}: {name}");
             }
             assert!(loaded.contains(&"compact"), "{chat}");
+            let handoff = zeron_proto::tandem::HANDOFF_TOOL;
+            assert!(
+                listed.iter().any(|tool| tool["name"] == handoff) && !loaded.contains(&handoff),
+                "{chat}: listed while the mode is off, so turning it on mid-session finds it"
+            );
         }
     }
 

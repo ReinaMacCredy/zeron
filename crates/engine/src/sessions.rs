@@ -1428,14 +1428,14 @@ impl Inner {
             .is_some_and(|hub| hub.agent_access_enabled());
         let config = chat_id
             .and_then(|chat_id| self.workspace().and_then(|workspace| workspace.chat_config(chat_id)));
-        let tandem = chat_id
+        let may_tandem = chat_id
             .and_then(|chat_id| self.workspace()?.chat(chat_id).ok().flatten())
-            .is_some_and(|chat| chat.tandem().is_some());
+            .is_none_or(|chat| chat.may_tandem());
         self.registry.tool_settings_state(
             devices,
             config.as_ref().map_or(&[][..], |c| &c.disabled_tools),
             config.as_ref().map(|c| c.harness),
-            tandem,
+            may_tandem,
         )
     }
 
@@ -4483,18 +4483,6 @@ impl SessionsEngine {
         self.inner.mid_turn_nudge(chat_id)
     }
 
-    /// Why the chat's agent may not change a file now: it is the planner of a Tandem pair.
-    pub fn tool_gate(&self, chat_id: &str) -> Option<String> {
-        let chat = self.inner.workspace()?.chat(chat_id).ok().flatten()?;
-        chat.tandem()?;
-        (!self.inner.tandem.executing(chat_id)).then(|| {
-            format!(
-                "Tandem mode: you are the planner in this chat, and the planner changes no files. Put this change in the plan and call {}; the executor makes it.",
-                zeron_proto::tandem::HANDOFF_TOOL
-            )
-        })
-    }
-
     /// What a Claude Code compaction keeps, handed to it by a PreCompact hook: facts only, since
     /// the summarizer distrusts instructions the person did not give.
     pub fn pre_compact_note(&self, chat_id: &str) -> Option<String> {
@@ -6612,7 +6600,7 @@ impl Inner {
         };
         let mission = self.mission_brief(chat_id, user_entry_id);
         let tandem = (!command)
-            .then(|| self.tandem_note(chat_id, user_entry_id))
+            .then(|| self.tandem_note(chat_id, harness_id, user_entry_id))
             .flatten();
         let Some(nudge) = self.context_nudge(
             chat_id,
@@ -6633,6 +6621,7 @@ impl Inner {
     }
 
     fn restore_owed(&self, chat_id: &str, owed: Owed) {
+        self.tandem.untell(chat_id);
         if let Some(note) = owed.note {
             lock(&self.compact_owed)
                 .entry(chat_id.to_string())
@@ -6835,6 +6824,16 @@ impl Inner {
             .workspace()
             .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
         {
+            if let Some(pair) = chat.tandem() {
+                lines.push(format!(
+                    "- {}",
+                    if self.tandem.executing(chat_id) {
+                        zeron_proto::tandem::executor_reminder()
+                    } else {
+                        zeron_proto::tandem::planner_reminder(pair.executor_name())
+                    }
+                ));
+            }
             let (path, branch, dirty) = match &chat.work_tree {
                 Some(tree) => (Some(tree.path.clone()), tree.branch.clone(), tree.dirty_files),
                 None => (chat.cwd.clone(), chat.branch.clone(), 0),
@@ -6869,6 +6868,7 @@ impl Inner {
 
     /// Runs before the compaction's own record is written, so the doc's records are the earlier ones.
     fn owe_compacted_note(&self, chat_id: &str, harness_id: HarnessId, focus: Option<&str>) {
+        self.tandem.untell(chat_id);
         if harness_id == HarnessId::ClaudeCode && lock(&self.compacted_told).remove(chat_id) {
             return;
         }
@@ -7027,10 +7027,20 @@ impl Inner {
         })
     }
 
-    fn tandem_note(&self, chat_id: &str, user_entry_id: &str) -> Option<String> {
+    fn tandem_note(
+        &self,
+        chat_id: &str,
+        harness_id: HarnessId,
+        user_entry_id: &str,
+    ) -> Option<String> {
         use zeron_proto::tandem;
         let chat = self.workspace()?.chat(chat_id).ok().flatten()?;
-        let pair = chat.tandem()?;
+        let Some(pair) = chat.tandem() else {
+            return self
+                .tandem
+                .untell(chat_id)
+                .then(|| tandem::MODE_OFF.to_owned());
+        };
         if tandem::leg_of(user_entry_id) == Some(tandem::TandemLeg::Executor) {
             return Some(tandem::executor_note());
         }
@@ -7039,11 +7049,21 @@ impl Inner {
                 .config
                 .as_ref()
                 .is_some_and(|config| config.harness != pair.harness);
-        let executor = pair
-            .model
-            .clone()
-            .unwrap_or_else(|| pair.harness.display_name().to_owned());
-        let mut note = tandem::planner_note(&executor, own_chat);
+        let executor = pair.executor_name();
+        let full = if self.tool_disabled(chat.config.as_ref(), tandem::HANDOFF_TOOL) {
+            tandem::no_handoff_note(executor)
+        } else {
+            tandem::planner_note(executor, own_chat)
+        };
+        // An agent whose compactions Zeron cannot see may have lost the note at any time.
+        let seen = self
+            .resolve_for_chat(chat_id, harness_id)
+            .is_ok_and(|(harness, _)| harness.compaction() != Compaction::None);
+        let mut note = if self.tandem.tell(chat_id, &full) && seen {
+            tandem::planner_reminder(executor)
+        } else {
+            full
+        };
         if self.tandem.take_dropped(chat_id) {
             note.push_str(" The plan you handed off before this message did not run: a newer message reached you first. Hand it off again if it still fits.");
         }
@@ -9090,6 +9110,7 @@ impl Inner {
     }
 
     fn set_pending_branch(&self, chat_id: &str, branch: SessionBranch, forked_at: Option<String>) {
+        self.tandem.untell(chat_id);
         lock(&self.pending_branches).insert(chat_id.to_string(), Some(branch.clone()));
         if forked_at.is_some() {
             lock(&self.forked_at).insert(chat_id.to_string(), forked_at.clone());
@@ -9106,6 +9127,7 @@ impl Inner {
 
     /// Explicit "do not resume": the next run starts a fresh harness session.
     fn tombstone_harness_session(&self, chat_id: &str, cwd: &str) {
+        self.tandem.untell(chat_id);
         lock(&self.pending_branches).insert(chat_id.to_string(), None);
         lock(&self.harness_sessions).insert(
             chat_id.to_string(),

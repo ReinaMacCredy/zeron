@@ -12,6 +12,12 @@ description = "Ask for numbers, a comparison or how something works, and the cha
 details = "A visual can have tabs, sliders and toggles, or be a short quiz that Zeron grades in place; they respond once the visual is complete, and on your computer Reset puts it back as it started. Flows, lifecycles and how parts connect come as boxes and arrows that Zeron lays out. If a visual cannot be drawn, the reply shows its code instead. Free drawings and 3D scenes still arrive in one piece. The app on your phone needs this version too; an older one shows the code."
 visual = "reply-visual"
 
+[[entry.improvements]]
+text = "Tandem works when you turn it on in the middle of a chat. Before, the planner had no way to hand its plan over until the chat's agent started again."
+
+[[entry.improvements]]
+text = "In Tandem, the planner can now write files and run commands like the agent of any chat, and it hands a plan over only for work you asked for: a question, a review or an audit ends in its answer."
+
 [[entry]]
 version = "0.3.34"
 date = "Dec 20"

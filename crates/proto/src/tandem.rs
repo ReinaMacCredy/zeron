@@ -87,12 +87,15 @@ impl TandemRecord {
     }
 }
 
+/// What either tool answers in a chat without a pair: every chat that could have one lists them.
+pub const MODE_OFF: &str = "Tandem mode is off in this chat, so there is no executor: go on in this chat as you would without the tool.";
+
 pub const PLAN_READY: &str = "plan ready";
 /// A later plan for the same message of the person's.
 pub const PLAN_REVISED: &str = "plan revised";
 pub const PLAN_DONE: &str = "finished";
 
-/// What the planner reads with every message while the mode is on.
+/// What the planner reads once the mode is on; [`planner_reminder`] stands for it after that.
 pub fn planner_note(executor: &str, own_chat: bool) -> String {
     let sees = if own_chat {
         " It works in a chat of its own and sees only the plan, not this conversation, so the plan has to stand alone."
@@ -100,7 +103,28 @@ pub fn planner_note(executor: &str, own_chat: bool) -> String {
         ""
     };
     format!(
-        "Tandem mode is on. You are the planner; {executor} runs your plans.{sees} Read and explore as much as you need, but change nothing yourself: no file edits, no commands that write. When the work needs changes, call {HANDOFF_TOOL} with a complete plan (the steps in order, the files, how to check each step, and what should make the executor stop and hand back), then end your turn. The plan runs once your turn ends, and the turn comes back to you when the executor finishes or stops. When nothing more needs doing, answer the person without calling it."
+        "Tandem mode is on. You are the planner in this chat, and {executor} carries out the plans you hand it with the Zeron tool {HANDOFF_TOOL} (load it with your tool search if you do not see it).{sees} You read, run commands and change files yourself as in any chat, such as for a probe, a reproduction or a small fix; work that takes a plan is the executor's. To hand it over, call {HANDOFF_TOOL} with a complete plan (the steps in order, the files, how to check each step, and what should make the executor stop and hand back), then end your turn. The plan runs once your turn ends, with nobody approving it first, and the turn comes back to you when the executor finishes or stops. So a hand-off needs the person's go-ahead as an edit of your own does: a question, a review or an audit ends in your answer, and what it found waits until they ask for it. When nothing needs handing over, answer without calling it."
+    )
+}
+
+/// What the planner reads with a message while [`planner_note`] is still in its context.
+pub fn planner_reminder(executor: &str) -> String {
+    format!(
+        "Tandem mode is still on: you are the planner, and {executor} carries out what you hand over with {HANDOFF_TOOL}, once the person has asked for that work."
+    )
+}
+
+/// The executor's part, kept through a compaction in the middle of its turn.
+pub fn executor_reminder() -> String {
+    format!(
+        "Tandem mode: you are the executor of the planner's plan, not the planner. End your turn with a report when it is done, or call {RETURN_TOOL} when it does not hold."
+    )
+}
+
+/// What the planner reads when [`HANDOFF_TOOL`] is switched off for the chat.
+pub fn no_handoff_note(executor: &str) -> String {
+    format!(
+        "Tandem mode is on, but the tool {HANDOFF_TOOL} is switched off (Zeron's Settings > Tools, or this chat's agent profile), so {executor} cannot be given a plan. Work as in any chat, and tell the person once that Tandem cannot hand off until they turn the tool on."
     )
 }
 
