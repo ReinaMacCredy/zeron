@@ -6827,11 +6827,10 @@ impl Inner {
             if let Some(pair) = chat.tandem() {
                 lines.push(format!(
                     "- {}",
-                    if self.tandem.executing(chat_id) {
-                        zeron_proto::tandem::executor_reminder()
-                    } else {
-                        zeron_proto::tandem::planner_reminder(pair.executor_name())
-                    }
+                    zeron_proto::tandem::compacted_line(
+                        pair.executor_name(),
+                        self.tandem.executing(chat_id)
+                    )
                 ));
             }
             let (path, branch, dirty) = match &chat.work_tree {

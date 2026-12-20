@@ -1408,14 +1408,14 @@ impl ThreadTools {
             .await
     }
 
-    /// Settled once, as `mission_lead` is.
+    /// Settled once, as `mission_lead` is, but not by a read that failed.
     async fn in_tandem(&self) -> bool {
-        *self
-            .tandem
-            .get_or_init(|| async {
-                self.peers().await.is_ok_and(|(caller, _)| caller.tandem().is_some())
+        self.tandem
+            .get_or_try_init(|| async {
+                self.peers().await.map(|(caller, _)| caller.tandem().is_some())
             })
             .await
+            .is_ok_and(|on| *on)
     }
 
     // Muse's ask for an MCP tool has not been seen live: below full access one would block the child on its own report.

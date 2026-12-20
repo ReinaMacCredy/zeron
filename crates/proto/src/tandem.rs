@@ -114,11 +114,18 @@ pub fn planner_reminder(executor: &str) -> String {
     )
 }
 
-/// The executor's part, kept through a compaction in the middle of its turn.
-pub fn executor_reminder() -> String {
-    format!(
-        "Tandem mode: you are the executor of the planner's plan, not the planner. End your turn with a report when it is done, or call {RETURN_TOOL} when it does not hold."
-    )
+/// Whose turn a compaction interrupted, as a fact for what it keeps.
+pub fn compacted_line(executor: &str, executing: bool) -> String {
+    let turn = if executing {
+        format!(
+            "{executor}, the executor, was carrying out the planner's plan; its turn ends with a report, or with {RETURN_TOOL} when the plan does not hold"
+        )
+    } else {
+        format!(
+            "the planner had the turn; {executor} carries out what it hands over with {HANDOFF_TOOL}"
+        )
+    };
+    format!("Tandem mode was on: {turn}")
 }
 
 /// What the planner reads when [`HANDOFF_TOOL`] is switched off for the chat.
