@@ -49,6 +49,13 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
               let name = items.first(where: { $0.name == "name" })?.value,
               let fetch
         else { return }
+        open(name: name, path: path, from: vc, fetch: fetch) { [weak vc] text in
+            guard let vc else { return }
+            FileViewerController.present(title: name, path: path, text: text, from: vc)
+        }
+    }
+
+    static func open(name: String, path: String, from vc: UIViewController, fetch: @escaping (String) async throws -> Data, showText: @escaping (String) -> Void) {
         Toast.show("Opening \(name)", in: vc.view.window)
         Task { @MainActor [weak vc] in
             do {
@@ -57,7 +64,7 @@ final class FilePreviewController: QLPreviewController, QLPreviewControllerDataS
                 // Quick Look shows these as a page or a picture, as the desktop's panel does.
                 let quickLook = ["html", "htm", "svg"].contains((name as NSString).pathExtension.lowercased())
                 if !quickLook, UIImage(data: data) == nil, let text = String(data: data, encoding: .utf8) {
-                    FileViewerController.present(title: name, path: path, text: text, from: vc)
+                    showText(text)
                 } else {
                     vc.present(try FilePreviewController(name: name, data: data), animated: true)
                 }

@@ -351,14 +351,14 @@ final class FixtureSessionSource: SessionSource {
         let card = ModelCardViewController(
             state: { [weak self] in
                 let c = self?.chrome.controls ?? ComposerControls()
-                return .init(harness: c.harness, model: c.model, efforts: efforts, effort: efforts.first { reasoningLabel(level: $0) == c.effort })
+                return .init(harness: c.harness, modelId: c.model, model: c.model, efforts: efforts, effort: efforts.first { reasoningLabel(level: $0) == c.effort })
             },
             setEffort: { [weak self] e in self?.update { $0.controls.effort = reasoningLabel(level: e) } },
             toggleFast: {},
             accessMenu: { nil },
             groups: { [weak self] in
-                [.init(title: "Model", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
-                    .init(id: m, agent: "claude-code", title: m, current: self?.chrome.controls.model == m, action: .pick { [weak self] in self?.update { $0.controls.model = m } })
+                [.init(title: "Claude", harness: "claude-code", rows: ["Opus 4.5", "Sonnet 4.5", "Haiku 4.5"].map { m in
+                    .init(id: m, agent: "claude-code", title: m, action: .pick { [weak self] in self?.update { $0.controls.model = m } })
                 })]
             }
         )

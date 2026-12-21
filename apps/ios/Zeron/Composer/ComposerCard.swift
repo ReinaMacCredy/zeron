@@ -2,9 +2,9 @@ import UIKit
 
 class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
     var onClose: (() -> Void)?
-    var returnFocus: (() -> Void)?
     private var width: CGFloat = 360
     private var room: CGFloat = .greatestFiniteMagnitude
+    private(set) var isSheet = false
 
     init() {
         super.init(nibName: nil, bundle: nil)
@@ -16,10 +16,13 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
 
     var fittingHeight: CGFloat { 0 }
 
+    /// A card with a height here is a sheet; the others are popovers.
+    var sheetHeight: CGFloat? { nil }
+
     var contentWidth: CGFloat { width }
 
     func fit() {
-        guard isViewLoaded else { return }
+        guard isViewLoaded, !isSheet else { return }
         let size = CGSize(width: width, height: min(room, ceil(fittingHeight)))
         if preferredContentSize != size { preferredContentSize = size }
     }
@@ -27,6 +30,7 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
     func present(from anchor: UIView, width: CGFloat) {
         guard var host = anchor.findViewController(), let window = anchor.window else { return }
         while let next = host.presentedViewController, !next.isBeingDismissed { host = next }
+        if let sheetHeight { return presentSheet(on: host, height: sheetHeight) }
         self.width = width
         room = max(160, anchor.convert(anchor.bounds, to: window).minY - window.safeAreaInsets.top - 24)
         loadViewIfNeeded()
@@ -40,13 +44,24 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
         host.present(self, animated: false)
     }
 
+    private func presentSheet(on host: UIViewController, height: CGFloat) {
+        isSheet = true
+        modalPresentationStyle = .formSheet
+        preferredContentSize = CGSize(width: 440, height: height)
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.custom { min($0.maximumDetentValue, height) }]
+            sheet.preferredCornerRadius = 46
+        }
+        host.present(self, animated: !UIAccessibility.isReduceMotionEnabled)
+    }
+
     func adaptivePresentationStyle(for controller: UIPresentationController, traitCollection: UITraitCollection) -> UIModalPresentationStyle {
         .none
     }
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
-        guard isBeingPresented else { return }
+        guard isBeingPresented, !isSheet || UIAccessibility.isReduceMotionEnabled else { return }
         let box: UIView = presentationController?.presentedView ?? view
         if UIAccessibility.isReduceMotionEnabled {
             box.alpha = 0
@@ -66,12 +81,13 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
         if isBeingDismissed || presentingViewController == nil { onClose?() }
     }
 
-    func crossfade(_ view: UIView, _ change: @escaping () -> Void) {
-        UIView.transition(with: view, duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.22, options: [.transitionCrossDissolve, .allowUserInteraction], animations: change)
-    }
-
     func close(then next: (() -> Void)? = nil) {
-        dismiss(animated: true, completion: next)
+        guard isSheet, UIAccessibility.isReduceMotionEnabled, let box = presentationController?.presentedView else {
+            return dismiss(animated: true, completion: next)
+        }
+        UIView.animate(withDuration: 0.12) { box.alpha = 0 } completion: { _ in
+            self.dismiss(animated: false, completion: next)
+        }
     }
 
     static func pill(_ title: String, tint: UIColor, fill: UIColor) -> UIButton.Configuration {
@@ -91,6 +107,7 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
 }
 
 final class StopSlider: UIControl {
+    var rail = Palette.chip { didSet { track.backgroundColor = rail } }
     var onChange: ((Int) -> Void)?
     var onCommit: ((Int) -> Void)?
     var names: [String] = []
@@ -178,6 +195,10 @@ final class StopSlider: UIControl {
     private func center(_ i: Int) -> CGFloat {
         guard count > 1 else { return stop / 2 }
         return stop / 2 + CGFloat(i) / CGFloat(count - 1) * (bounds.width - stop)
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: 0, dy: -4).contains(point)
     }
 
     override func layoutSubviews() {

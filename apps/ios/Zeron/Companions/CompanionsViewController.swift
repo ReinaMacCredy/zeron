@@ -21,7 +21,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         case newSideChat, fork, newTerminal
     }
 
-    private enum Item: Hashable {
+    enum Item: Hashable {
         case header(Section)
         case run(String)
         case agent(String)
@@ -32,42 +32,55 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         case review
         case action(Action)
         case empty(Section)
+        case summary, calm, sideCard, search, noMatch, room
+        case ask(String)
+        case heading(Section)
+        case fold(Fold)
+        case group(String)
+        case more(Fold)
     }
 
-    private let app: AppModel
+    let app: AppModel
     let chatId: String
     var open: ((UIViewController) -> Void)?
     var openSideChat: ((String) -> Void)?
     var initialSection: Section?
     var close: (() -> Void)?
-    private var collectionView: UICollectionView!
-    private var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
+    private(set) var collectionView: UICollectionView!
+    private(set) var dataSource: UICollectionViewDiffableDataSource<Section, Item>!
     private var subagents: [SubagentRow] = []
-    private var transcripts: [String: SubagentRow] = [:]
-    private var delegated: [String: SubagentRow] = [:]
-    private var runs: [String: AgentRunRow] = [:]
-    private var runOrder: [String] = []
-    private var shells: [String: ShellRow] = [:]
-    private var shellOrder: [String] = []
+    private(set) var transcripts: [String: SubagentRow] = [:]
+    private(set) var earlier: [String] = []
+    private(set) var delegated: [String: SubagentRow] = [:]
+    private(set) var kidOrder: [String] = []
+    private(set) var runs: [String: AgentRunRow] = [:]
+    private(set) var runOrder: [String] = []
+    private(set) var shells: [String: ShellRow] = [:]
+    private(set) var shellOrder: [String] = []
     private var background = SessionChrome.Background()
-    private var review: ReviewChipView?
+    private(set) var review: ReviewChipView?
     private var reviewers: Set<String> = []
-    private var askers: [String: Asker] = [:]
-    private var held: [String: (requestId: String, at: Date)] = [:]
-    private var sides: [String: SessionRowVM] = [:]
-    private var terminals: [ObjectIdentifier: TerminalTab] = [:]
+    private(set) var askers: [String: Asker] = [:]
+    private(set) var held: [String: (requestId: String, at: Date)] = [:]
+    private(set) var sides: [String: SessionRowVM] = [:]
+    private(set) var sideOrder: [String] = []
+    private(set) var terminals: [ObjectIdentifier: TerminalTab] = [:]
+    private(set) var terminalOrder: [ObjectIdentifier] = []
     private var tokens: [AnyObject] = []
     private var ticker: Timer?
-    private var forking = false
-    private let inSheet: Bool
+    private(set) var forking = false
+    /// The first tab of a chat's pane on iPhone; the iPad inspector otherwise.
+    private let inPane: Bool
+    var pane = PaneState()
+    var harness: String? { app.row(chatId)?.harness }
     private lazy var handle: SessionHandle? = app.client.flatMap { client in
         client.session(chatId: chatId) ?? (try? client.openSession(chatId: chatId))
     }
 
-    init(app: AppModel, chatId: String, inSheet: Bool) {
+    init(app: AppModel, chatId: String, inPane: Bool) {
         self.app = app
         self.chatId = chatId
-        self.inSheet = inSheet
+        self.inPane = inPane
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -75,17 +88,11 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = inSheet ? .clear : Palette.background
+        view.backgroundColor = Palette.background
         view.accessibilityIdentifier = "activity-sheet"
         navigationItem.title = "Activity"
         navigationItem.largeTitleDisplayMode = .never
-        if inSheet {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
-                self?.dismiss(animated: true)
-            })
-        } else {
-            syncClose()
-        }
+        syncClose()
         var config = UICollectionLayoutListConfiguration(appearance: .plain)
         config.backgroundColor = .clear
         config.showsSeparators = false
@@ -96,7 +103,22 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         collectionView.delegate = self
         collectionView.accessibilityIdentifier = "companions"
         view.addSubview(collectionView)
+        if inPane {
+            collectionView.contentInset = UIEdgeInsets(top: 8, left: 0, bottom: Self.paneFoot, right: 0)
+            collectionView.keyboardDismissMode = .onDrag
+            followKeyboard()
+        }
+        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView, cellProvider: inPane ? paneCells() : inspectorCells())
+        tokens.append(app.observeSession(chatId) { [weak self] in self?.scheduleReload() })
+        tokens.append(app.observe { [weak self] in self?.scheduleReload() })
+        tokens.append(app.terminals.observe { [weak self] chat in
+            guard let self, chat == self.chatId else { return }
+            self.scheduleReload()
+        })
+        reload(animated: false)
+    }
 
+    private func inspectorCells() -> (UICollectionView, IndexPath, Item) -> UICollectionViewCell? {
         let header = UICollectionView.CellRegistration<CompanionHeaderCell, Section> { [weak self] cell, _, section in
             cell.configure(title: section.title, button: self?.headerButton(section))
         }
@@ -153,7 +175,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             bg.backgroundColor = .clear
             cell.backgroundConfiguration = bg
         }
-        dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { cv, path, item in
+        return { cv, path, item in
             switch item {
             case let .header(s): cv.dequeueConfiguredReusableCell(using: header, for: path, item: s)
             case let .run(id): cv.dequeueConfiguredReusableCell(using: run, for: path, item: id)
@@ -165,24 +187,22 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             case let .terminal(id): cv.dequeueConfiguredReusableCell(using: terminal, for: path, item: id)
             case let .action(a): cv.dequeueConfiguredReusableCell(using: action, for: path, item: a)
             case let .empty(s): cv.dequeueConfiguredReusableCell(using: empty, for: path, item: s)
+            case .summary, .calm, .sideCard, .search, .noMatch, .room, .ask, .heading, .fold, .group, .more: nil
             }
         }
-        tokens.append(app.observeSession(chatId) { [weak self] in self?.scheduleReload() })
-        tokens.append(app.observe { [weak self] in self?.scheduleReload() })
-        tokens.append(app.terminals.observe { [weak self] chat in
-            guard let self, chat == self.chatId else { return }
-            self.scheduleReload()
-        })
-        reload(animated: false)
     }
 
     var showsClose = false { didSet { if showsClose != oldValue, isViewLoaded { syncClose() } } }
 
     private func syncClose() {
-        guard !inSheet else { return }
         navigationItem.rightBarButtonItem = showsClose ? UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.close?()
         }) : nil
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if pane.stale { reload(animated: false) }
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -194,7 +214,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
         if let section = initialSection {
             initialSection = nil
-            if let path = dataSource.indexPath(for: .header(section)) {
+            if let path = (inPane ? paneAnchor(section) : .header(section)).flatMap(dataSource.indexPath) {
                 collectionView.scrollToItem(at: path, at: .top, animated: true)
             }
         }
@@ -206,6 +226,10 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     private func tick() {
+        if inPane {
+            _ = readRoster()
+            return refreshPane(animated: true)
+        }
         let shape = (runOrder, shellOrder, review == nil)
         let changed = readRoster()
         guard shape == (runOrder, shellOrder, review == nil) else { return reload() }
@@ -248,6 +272,10 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     private func scheduleReload() {
         guard !reloadScheduled else { return }
+        if inPane, navigationController?.viewIfLoaded?.window == nil {
+            pane.stale = true
+            return
+        }
         reloadScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.reloadScheduled = false
@@ -284,8 +312,18 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         let kids = subagents.filter { $0.chatId != nil }
         let oldTranscripts = transcripts
         transcripts = Dictionary(subagents.filter { $0.chatId == nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let sideRows = app.sideChats(of: chatId)
+        let sideRows: [SessionRowVM]
+        if inPane {
+            let children = app.client?.childSessions(parentId: chatId) ?? []
+            pane.stale = false
+            pane.lastActive = Dictionary(children.map { ($0.id, $0.lastActivityMs) }, uniquingKeysWith: { a, _ in a })
+            sideRows = children.filter { !$0.archived && !$0.delegated }.map(AppModel.vm)
+        } else {
+            sideRows = app.sideChats(of: chatId)
+        }
+        sideOrder = Self.unique(sideRows.map(\.id))
         let tabs = app.terminals.tabs(for: chatId)
+        terminalOrder = tabs.map(ObjectIdentifier.init)
         let oldDelegated = delegated
         delegated = Dictionary(kids.compactMap { r in r.chatId.map { ($0, r) } }, uniquingKeysWith: { a, _ in a })
         var changed = readRoster()
@@ -297,14 +335,19 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         terminals = Dictionary(tabs.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { a, _ in a })
         changed += tabs.map { .terminal(ObjectIdentifier($0)) }
         changed += transcripts.filter { oldTranscripts[$0.key] != $0.value }.map { .agent($0.key) }
-        let earlier = Self.unique(subagents.enumerated().filter { $0.element.chatId == nil && runs[$0.element.id] == nil }.sorted { a, b in
+        earlier = Self.unique(subagents.enumerated().filter { $0.element.chatId == nil && runs[$0.element.id] == nil }.sorted { a, b in
             let (ra, rb) = (a.element.state == .running, b.element.state == .running)
             return ra != rb ? ra : a.offset > b.offset
         }.map(\.element.id))
 
-        let kidIds = Self.unique(kids.compactMap(\.chatId))
-        let asking = kidIds.filter { id in delegated[id].map { $0.asks && $0.state == .running } ?? false }
-        let others = kidIds.filter { !asking.contains($0) }
+        kidOrder = Self.unique(kids.compactMap(\.chatId))
+        if inPane { refreshPane(animated: animated) } else { applyInspector(changed, tabs, sideRows, animated: animated) }
+        for case let page as ReviewReloading in navigationController?.viewControllers ?? [] { page.reload() }
+    }
+
+    private func applyInspector(_ touched: [Item], _ tabs: [TerminalTab], _ sideRows: [SessionRowVM], animated: Bool) {
+        let asking = kidOrder.filter { id in delegated[id].map { $0.asks && $0.state == .running } ?? false }
+        let others = kidOrder.filter { !asking.contains($0) }
         var s = NSDiffableDataSourceSnapshot<Section, Item>()
         func add(_ section: Section, _ items: [Item]) {
             guard !items.isEmpty else { return }
@@ -320,11 +363,9 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         add(.review, review == nil ? [] : [.review])
         add(.earlier, earlier.map(Item.agent))
         let existing = Set(s.itemIdentifiers)
-        changed = Array(Set(changed))
-        s.reconfigureItems(changed.filter { existing.contains($0) && dataSource.snapshot().indexOfItem($0) != nil })
+        s.reconfigureItems(Array(Set(touched)).filter { existing.contains($0) && dataSource.snapshot().indexOfItem($0) != nil })
         dataSource.apply(s, animatingDifferences: animated && view.window != nil)
         updateTitle()
-        for case let page as ReviewReloading in navigationController?.viewControllers ?? [] { page.reload() }
     }
 
     private func updateTitle() {
@@ -332,7 +373,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         if navigationItem.subtitle != summary.line { navigationItem.subtitle = summary.line }
     }
 
-    private func opens(_ run: AgentRunRow) -> Bool {
+    func opens(_ run: AgentRunRow) -> Bool {
         run.review != nil || run.delegated || transcripts[run.taskId]?.docId != nil
     }
 
@@ -340,7 +381,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         navigationController?.pushViewController(vc, animated: true)
     }
 
-    private func stopReview() {
+    func stopReview() {
         guard let handle else { return }
         Task { @MainActor [weak self] in
             do { try await handle.stopReview() } catch { ReviewUI.failure(error, in: self) }
@@ -348,14 +389,15 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
-    private func stopRun(_ taskId: String) {
+    func stopRun(_ taskId: String) {
         guard let handle else { return }
         BackgroundRuns.stop(handle, taskId: taskId, delegated: runs[taskId]?.delegated ?? false, present: { [weak self] in self?.present($0, animated: true) }) { [weak self] in
             self?.reload()
+            if self?.inPane == true { Toast.show("Stopped", in: self?.view.window) }
         }
     }
 
-    private final class Asker {
+    final class Asker {
         let handle: SessionHandle
         let opened: Bool
         var ask: DelegatedAsk?
@@ -401,7 +443,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
-    private func answer(_ id: String, _ answer: DelegatedAgentCell.Answer) {
+    func answer(_ id: String, _ answer: DelegatedAgentCell.Answer) {
         if case .openChat = answer { return openSideChat?(id) ?? () }
         guard let asker = askers[id], let ask = asker.ask, held[id] == nil else { return }
         let label: String = switch answer {
@@ -417,20 +459,23 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             return Toast.show("Couldn't answer it", in: view.window)
         }
         held[id] = (ask.requestId, Date())
+        if inPane { pane.answered.insert(id) }
         reconfigure(.delegated(id))
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, let h = self.held[id], h.requestId == ask.requestId else { return }
             self.held[id] = nil
+            self.pane.answered.remove(id)
             self.reconfigure(.delegated(id))
         }
     }
 
-    private func stopDelegated(_ id: String) {
+    func stopDelegated(_ id: String) {
         guard let client = app.client else { return }
         let handle = askers[id]?.handle ?? client.session(chatId: id) ?? (try? client.openSession(chatId: id))
         do {
             guard let handle else { throw CoreError.Closed }
             try handle.interrupt()
+            if inPane { Toast.show("Stopped", in: view.window) }
         } catch {
             NSLog("stop subagent failed: \(error)")
             Toast.show("Couldn't stop it", in: view.window)
@@ -443,9 +488,13 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if inPane, let item = dataSource.itemIdentifier(for: indexPath) { show(item, in: cell) }
+    }
+
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         switch dataSource.itemIdentifier(for: indexPath) {
-        case .header, .empty, nil: false
+        case .header, .empty, .summary, .calm, .search, .noMatch, .room, .heading, nil: false
         case let .run(id): runs[id].map(opens) ?? false
         case let .agent(id): transcripts[id]?.docId != nil
         default: true
@@ -456,6 +505,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         collectionView.deselectItem(at: indexPath, animated: true)
         guard let item = dataSource.itemIdentifier(for: indexPath) else { return }
         UISelectionFeedbackGenerator().selectionChanged()
+        if inPane, selectInPane(item) { return }
         switch item {
         case let .run(id):
             guard let row = runs[id] else { return }
@@ -491,7 +541,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             open?(TerminalViewController(app: app, chatId: chatId, tab: tab))
         case let .action(a):
             perform(a)
-        case .header, .empty:
+        default:
             break
         }
     }
@@ -537,6 +587,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     private func reconfigure(_ item: Item) {
+        if inPane { return refreshPane(animated: false) }
         var s = dataSource.snapshot()
         guard s.indexOfItem(item) != nil else { return }
         s.reconfigureItems([item])
@@ -561,6 +612,8 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             archive.image = UIImage(systemName: "archivebox")
             archive.backgroundColor = Palette.secondary
             return UISwipeActionsConfiguration(actions: [archive])
+        case let .ask(id):
+            return stopSwipe(.ask(id))
         default:
             return nil
         }

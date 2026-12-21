@@ -11,7 +11,7 @@
 
 mod claude;
 mod composer;
-mod files;
+pub(crate) mod files;
 mod fixtures;
 mod git;
 mod png;
@@ -953,6 +953,14 @@ impl DemoHost {
                 return Ok(demo_blob(&params));
             }
             m::GET_SESSION_STATS => return Ok(tasks::session_stats(&params)),
+            m::LIST_WORKSPACE_DIRECTORY => {
+                return Ok(files::list(params["directory"].as_str().unwrap_or_default()));
+            }
+            m::READ_WORKSPACE_FILE => {
+                if let Some(file) = files::read(params["path"].as_str().unwrap_or_default()) {
+                    return Ok(file);
+                }
+            }
             m::COMPUTER_REVOKE_DESKTOP => return self.revoke_computer(&client, &params),
             m::RESOLVE_LIMIT_OFFER | m::SET_LIMIT_RESUME => {
                 return Ok(limit_rpc(&client, method == m::SET_LIMIT_RESUME, &params));
@@ -1127,14 +1135,8 @@ impl DemoHost {
                 "description": "Review the current diff before it merges.",
                 "enabled": true,
             }]),
-            m::LIST_WORKSPACE_DIRECTORY => {
-                files::list(params["directory"].as_str().unwrap_or_default())
-            }
             m::READ_WORKSPACE_FILE => {
                 let path = params["path"].as_str().unwrap_or_default();
-                if let Some(file) = files::read(path) {
-                    return Ok(file);
-                }
                 let text = match path {
                     DEMO_SKILL_PATH => DEMO_SKILL_MD.to_owned(),
                     claude::SETTINGS_FILE => claude::settings_text(&lock(&self.claude_settings)),

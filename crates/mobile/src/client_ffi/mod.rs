@@ -485,6 +485,53 @@ impl CoreClient {
             .collect())
     }
 
+    /// A chat's folder, or a project's when `chat_id` is `None`. An empty
+    /// `directory` is the root.
+    pub async fn list_files(
+        &self,
+        device_id: String,
+        chat_id: Option<String>,
+        space_id: Option<String>,
+        directory: String,
+    ) -> CoreResult<FileFolder> {
+        let client = self.client.clone();
+        let target = zeron_proto::WorkspaceTarget {
+            chat_id,
+            space_id,
+            checkout_path: None,
+        };
+        let (entries, whole) = on_runtime(async move {
+            client
+                .workspace_folder(&device_id, target, &directory, false)
+                .await
+        })
+        .await?;
+        Ok(FileFolder {
+            entries: entries
+                .into_iter()
+                .map(|e| FileEntry {
+                    is_dir: e.kind == zeron_proto::WorkspaceEntryKind::Directory,
+                    path: e.path,
+                    name: e.name,
+                    size: e.size,
+                    ignored: e.ignored,
+                })
+                .collect(),
+            whole,
+        })
+    }
+
+    pub async fn read_project_file(
+        &self,
+        device_id: String,
+        space_id: String,
+        path: String,
+    ) -> CoreResult<Vec<u8>> {
+        let client = self.client.clone();
+        on_runtime(async move { client.read_project_file(&device_id, &space_id, &path).await })
+            .await
+    }
+
     pub async fn list_folders(
         &self,
         device_id: String,

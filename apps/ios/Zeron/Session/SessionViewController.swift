@@ -67,13 +67,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.titleView = titleView
         titleView.menu = sessionMenu(title: "", subtitle: "")
-        companionsItem = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), primaryAction: UIAction { [weak self] _ in
-            self?.showCompanions(section: nil)
+        companionsItem = UIBarButtonItem(image: UIImage(systemName: "sidebar.right"), primaryAction: UIAction { [weak self] _ in
+            self?.togglePane()
         })
         companionsItem.accessibilityLabel = "Activity"
         companionsItem.accessibilityIdentifier = "session-companions"
-        companionsItem.menuRepresentation = UIAction(title: "Activity", image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
-            self?.showCompanions(section: nil)
+        companionsItem.menuRepresentation = UIAction(title: "Activity", image: UIImage(systemName: "sidebar.right")) { [weak self] _ in
+            self?.togglePane()
         }
         let voiceBar = VoiceBarItem(app: app, host: self)
         self.voiceBar = voiceBar
@@ -503,31 +503,44 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             split.toggleCompanions(for: chatId, section: section)
             return
         }
-        let hub = CompanionsViewController(app: app, chatId: chatId, inSheet: true)
-        hub.initialSection = section
-        let nav = UINavigationController(rootViewController: hub)
-        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
-        nav.navigationBar.tintColor = Palette.text
-        if let sheet = nav.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
-            #if DEBUG
-            if ProcessInfo.processInfo.arguments.contains("-companions-large") { sheet.selectedDetentIdentifier = .large }
-            #endif
-        }
-        hub.open = { [weak self, weak nav] vc in
-            nav?.dismiss(animated: true)
-            self?.navigationController?.pushViewController(vc, animated: true)
-        }
-        hub.openSideChat = { [weak self, weak nav] id in
-            nav?.dismiss(animated: true)
-            self?.openSideChat(id)
-        }
+        openPane(.activity)
+        pane?.activity()?.initialSection = section
+    }
+
+    private var paneNav: UINavigationController?
+    private var pane: SidePaneController? { paneNav?.viewControllers.first as? SidePaneController }
+
+    private func togglePane() {
+        if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed { return showCompanions(section: nil) }
+        openPane()
+    }
+
+    /// The pane this chat opens, kept so its tabs hold their place.
+    func openPane(_ tab: SidePaneController.Tab? = nil, following interaction: UIPercentDrivenInteractiveTransition? = nil) {
+        guard presentedViewController == nil else { return }
+        let row = app.row(chatId)
+        let place = SidePaneController.Place(deviceId: row?.deviceId ?? "", projectId: row?.project?.id, chatId: chatId, cwd: row?.cwd)
+        let pane = self.pane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: source)
+        let nav = pane.nav
+        paneNav = nav
+        pane.openChat = { [weak self] id in self?.openSideChat(id) }
+        if let tab { pane.show(tab) }
+        if interaction == nil { view.endEditing(true) }
+        pane.transition.interaction = interaction
         present(nav, animated: true)
     }
 
+    func settlePane(finish: Bool) {
+        if finish { view.endEditing(true) }
+        pane?.transition.settle(finish: finish)
+    }
+
+    private var expandedSplit: SplitRootController? {
+        (splitViewController as? SplitRootController).flatMap { $0.isCollapsed ? nil : $0 }
+    }
+
     func openTerminal() {
+        guard expandedSplit != nil else { return openPane(.terminal) }
         let tabs = app.terminals.tabs(for: chatId)
         presentCompanion(TerminalViewController(app: app, chatId: chatId, tab: tabs.first(where: \.isLive)))
     }
@@ -675,6 +688,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         if args.contains("-companions") || args.contains("-companions-large") {
             showCompanions(section: nil)
+        } else if let tab = value("-pane").flatMap(SidePaneController.Tab.init) {
+            openPane(tab)
         } else if args.contains("-terminal") {
             let vc = TerminalViewController(app: app, chatId: chatId, tab: nil)
             vc.script = args.contains("-terminal-demo") ? ["git log --oneline -5", "cargo test -p zeron-veil"] : []
@@ -984,8 +999,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         present(nav, animated: true)
     }
 
-    private func openAgentTerminal(_ terminalId: String?) {
-        let nav = UINavigationController(rootViewController: AgentTerminalViewController(source: source, terminalId: terminalId))
+    private func openAgentTerminal() {
+        guard expandedSplit != nil else { return openPane(.terminal) }
+        let nav = UINavigationController(rootViewController: AgentTerminalViewController(source: source))
         if let s = nav.sheetPresentationController { s.detents = [.medium(), .large()]; s.selectedDetentIdentifier = .large; s.prefersGrabberVisible = true }
         present(nav, animated: true)
     }
@@ -1006,7 +1022,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             }
         case .files:
             composer.beginFileMention()
-        case .terminal: openAgentTerminal(nil)
+        case .terminal: openAgentTerminal()
         case .rename: renameChat()
         case .stop: source.stop()
         }
@@ -1025,6 +1041,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func openProjectActions() {
+        guard expandedSplit != nil else { return openPane(.run) }
         let actions = ProjectActionsViewController(source: source)
         actions.openTerminal = { [weak actions] id in
             actions?.navigationController?.pushViewController(AgentTerminalViewController(source: self.source, terminalId: id), animated: true)
@@ -1063,7 +1080,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         guard args[i + 1].hasPrefix("chat:"), parts.count == 2, parts[0] == chatId else { return }
         routedPanel = true
         switch parts[1] {
-        case "terminal": openAgentTerminal(nil)
+        case "terminal": openAgentTerminal()
         case "actions": openProjectActions()
         case "stop": confirmComputerStop()
         default: break
@@ -1493,7 +1510,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             companions,
             UIAction(title: pinned ? "Unpin" : "Pin", image: UIImage(systemName: pinned ? "pin.slash" : "pin")) { _ in self.app.setPinned(self.chatId, !pinned) },
             UIAction(title: "Session Info", image: UIImage(systemName: "info.circle")) { _ in self.openInfo() },
-            UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openAgentTerminal(nil) },
+            UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { _ in self.openAgentTerminal() },
             UIAction(title: "Project Actions", image: UIImage(systemName: "play.rectangle")) { _ in self.openProjectActions() },
             self.source.pullRequestMenu(),
             UIAction(title: "Copy Transcript", image: UIImage(systemName: "doc.on.doc")) { _ in

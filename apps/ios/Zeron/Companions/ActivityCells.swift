@@ -1,0 +1,811 @@
+import UIKit
+
+struct ActivityRow: Equatable {
+    enum Icon: Equatable {
+        case harness(String?)
+        case symbol(String)
+    }
+
+    enum Badge: Equatable {
+        case none, ask, working, done, failed, stopped
+    }
+
+    enum Trail: Equatable {
+        case none, chevron
+        case unfolds(open: Bool)
+        case stop(id: String)
+    }
+
+    var id: String
+    var icon: Icon
+    var badge: Badge = .none
+    var title: String
+    var count = 0
+    var mono = false
+    var alarm: String?
+    var detail: String
+    var time = ""
+    var trail = Trail.none
+    var depth = 0
+    var opens = true
+
+    var spoken: String? {
+        if case let .unfolds(open) = trail { return "\(count) done, \(open ? "expanded" : "collapsed")" }
+        return switch badge {
+        case .none: nil
+        case .ask: "Needs you"
+        case .working: "Working"
+        case .done: "Done"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        }
+    }
+
+    static func elapsed(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h"
+    }
+}
+
+struct ActivityAsk: Equatable {
+    var row: ActivityRow
+    var ask: DelegatedAsk?
+    var preview: String
+    var held: Bool
+}
+
+struct ActivityCounts: Equatable {
+    var asking = 0
+    var working = 0
+    var shells = 0
+    var failed = 0
+    var done = 0
+
+    var legend: [(count: Int, word: String)] {
+        [(asking, asking == 1 ? "needs you" : "need you"), (working, "working"), (shells, shells == 1 ? "shell" : "shells"), (failed, "failed"), (done, "done")].filter { $0.count > 0 }
+    }
+}
+
+private enum Metrics {
+    static func font(_ face: FaceRole, _ size: CGFloat) -> UIFont { Fonts.ui(face, size * TypeScale.factor) }
+    static func line(_ size: CGFloat) -> CGFloat { (size * 1.3 * TypeScale.factor).rounded(.up) }
+    static func symbol(_ name: String, _ size: CGFloat, _ weight: UIImage.SymbolWeight = .semibold) -> UIImage? {
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
+    }
+
+    static func press(_ view: UIView, _ down: Bool) {
+        let target = down && !UIAccessibility.isReduceMotionEnabled ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity
+        guard view.transform != target else { return }
+        UIView.animate(withDuration: 0.12, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) { view.transform = target }
+    }
+}
+
+final class ActivityPillButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: min(0, (bounds.width - 44) / 2), dy: min(0, (bounds.height - 44) / 2)).contains(point)
+    }
+
+    override var isHighlighted: Bool { didSet { Metrics.press(self, isHighlighted) } }
+}
+
+final class ActivityTile: UIView {
+    static let side: CGFloat = 34
+    private let mark = UIImageView()
+    private let ring = UIView()
+    private let spinner = StatusGlyph()
+    private let symbol = UIImageView()
+    private let dot = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = Palette.controlFill
+        layer.cornerRadius = 11
+        layer.cornerCurve = .continuous
+        mark.contentMode = .center
+        ring.backgroundColor = Palette.background
+        ring.layer.cornerRadius = 10
+        symbol.contentMode = .center
+        dot.backgroundColor = Palette.ask
+        dot.layer.cornerRadius = 4.5
+        spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        for v in [mark, ring] as [UIView] { addSubview(v) }
+        for v in [spinner, symbol, dot] as [UIView] { ring.addSubview(v) }
+        mark.frame = CGRect(x: 0, y: 0, width: Self.side, height: Self.side)
+        ring.frame = CGRect(x: Self.side - 14, y: Self.side - 14, width: 20, height: 20)
+        symbol.frame = ring.bounds
+        spinner.bounds = CGRect(x: 0, y: 0, width: 14, height: 18)
+        spinner.center = CGPoint(x: 10, y: 10)
+        dot.frame = CGRect(x: 5.5, y: 5.5, width: 9, height: 9)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ icon: ActivityRow.Icon, badge: ActivityRow.Badge) {
+        switch icon {
+        case let .harness(id):
+            mark.image = BrandMarks.image(for: id ?? "claude-code", side: 18)
+            mark.tintColor = Palette.text
+        case let .symbol(name):
+            mark.image = Metrics.symbol(name, 14)
+            mark.tintColor = Palette.secondary
+        }
+        ring.isHidden = badge == .none
+        dot.isHidden = badge != .ask
+        spinner.kind = badge == .working ? .spinner : .none
+        let glyph: (String, UIColor)? = switch badge {
+        case .done: ("checkmark", Palette.success)
+        case .failed: ("xmark", Palette.danger)
+        case .stopped: ("stop.fill", Palette.secondary)
+        case .none, .ask, .working: nil
+        }
+        symbol.image = glyph.flatMap { Metrics.symbol($0.0, badge == .stopped ? 8 : 9, .bold) }
+        symbol.tintColor = glyph?.1
+    }
+}
+
+final class ActivityRowView: UIView {
+    static var height: CGFloat { max(58, Metrics.line(15.5) + 1 + Metrics.line(13) + 14) }
+    static let indent: CGFloat = 22
+
+    var onStop: (() -> Void)?
+    private let tile = ActivityTile()
+    private let title = FadingLabel()
+    private let detail = FadingLabel()
+    private let time = UILabel()
+    private let stop = ActivityPillButton(type: .custom)
+    private let chevron = UIImageView(image: Metrics.symbol("chevron.right", 12))
+    private let inset: UIEdgeInsets
+    private var depth = 0
+    private var unfolded: Bool?
+
+    init(inset: UIEdgeInsets) {
+        self.inset = inset
+        super.init(frame: .zero)
+        time.textColor = Palette.secondary
+        time.textAlignment = .right
+        chevron.tintColor = Palette.tertiary
+        chevron.contentMode = .center
+        stop.setTitle("Stop", for: .normal)
+        stop.setTitleColor(Palette.text, for: .normal)
+        stop.backgroundColor = Palette.controlFill
+        stop.addAction(UIAction { [weak self] _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self?.onStop?()
+        }, for: .touchUpInside)
+        for v in [tile, title, detail, time, stop, chevron] as [UIView] { addSubview(v) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ row: ActivityRow) {
+        depth = row.depth
+        tile.configure(row.icon, badge: row.badge)
+        let titleFont = row.mono ? Metrics.font(.mono, 14) : Metrics.font(.sansMedium, 15.5)
+        let text = NSMutableAttributedString(string: row.title, attributes: [.font: titleFont, .foregroundColor: Palette.text])
+        if row.count > 1 {
+            text.append(NSAttributedString(string: " \u{00D7}\(row.count)", attributes: [.font: Metrics.font(.sans, 15.5), .foregroundColor: Palette.secondary]))
+        }
+        title.attributedText = text
+        let small = Metrics.font(.sans, 13)
+        let line = NSMutableAttributedString()
+        if let alarm = row.alarm { line.append(NSAttributedString(string: alarm, attributes: [.font: small, .foregroundColor: Palette.danger])) }
+        if !row.detail.isEmpty {
+            line.append(NSAttributedString(string: (row.alarm == nil ? "" : " \u{00B7} ") + row.detail, attributes: [.font: small, .foregroundColor: Palette.secondary]))
+        }
+        detail.attributedText = line
+        time.font = Metrics.font(.sans, 12.5)
+        time.text = row.time
+        if case let .stop(id) = row.trail {
+            stop.isHidden = false
+            stop.titleLabel?.font = Metrics.font(.sansMedium, 13.5)
+            stop.accessibilityIdentifier = id
+            stop.accessibilityLabel = "Stop \(row.title)"
+        } else {
+            stop.isHidden = true
+        }
+        turnChevron(row.trail)
+        title.accessibilityIdentifier = "\(row.id)-title"
+        title.accessibilityValue = row.spoken
+        title.accessibilityHint = row.opens ? "Opens it" : nil
+        detail.accessibilityIdentifier = "\(row.id)-line"
+        setNeedsLayout()
+    }
+
+    private func turnChevron(_ trail: ActivityRow.Trail) {
+        let open: Bool? = if case let .unfolds(open) = trail { open } else { nil }
+        chevron.isHidden = open == nil && trail != .chevron
+        let turn = { self.chevron.transform = open == true ? CGAffineTransform(rotationAngle: .pi / 2) : .identity }
+        if window != nil, let open, let unfolded, open != unfolded { ActivityMotion.run(0.24, turn) } else { turn() }
+        unfolded = open
+    }
+
+    func forget() { unfolded = nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height
+        let left = inset.left + Self.indent * CGFloat(depth)
+        tile.frame = CGRect(x: left, y: (h - ActivityTile.side) / 2, width: ActivityTile.side, height: ActivityTile.side)
+        var right = bounds.width - inset.right
+        if !stop.isHidden {
+            let size = CGSize(width: ceil(stop.titleLabel?.intrinsicContentSize.width ?? 30) + 26, height: max(32, Metrics.line(13.5) + 10))
+            stop.bounds = CGRect(origin: .zero, size: size)
+            stop.center = CGPoint(x: right - size.width / 2, y: h / 2)
+            stop.layer.cornerRadius = size.height / 2
+            right -= size.width + 13
+        }
+        if !chevron.isHidden {
+            chevron.bounds = CGRect(x: 0, y: 0, width: 15, height: 15)
+            chevron.center = CGPoint(x: right - 7.5, y: h / 2)
+            right -= 15 + 13
+        }
+        let tw = ceil(time.intrinsicContentSize.width)
+        time.frame = CGRect(x: right - tw, y: 0, width: tw, height: h)
+        if tw > 0 { right -= tw + 13 }
+        let x = left + ActivityTile.side + 13
+        let th = Metrics.line(15.5), dh = Metrics.line(13)
+        let single = detail.attributedText?.length ?? 0 == 0
+        let top = (h - th - (single ? 0 : dh + 1)) / 2
+        title.frame = CGRect(x: x, y: top, width: max(0, right - x), height: th)
+        detail.frame = single ? .zero : CGRect(x: x, y: top + th + 1, width: max(0, right - x), height: dh)
+    }
+}
+
+enum ActivityMotion {
+    static func run(_ duration: TimeInterval, _ body: @escaping () -> Void, completion: (() -> Void)? = nil) {
+        let animator = UIViewPropertyAnimator(duration: UIAccessibility.isReduceMotionEnabled ? min(duration, 0.12) : duration, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1), animations: body)
+        if let completion { animator.addCompletion { _ in completion() } }
+        animator.startAnimation()
+    }
+}
+
+class ActivityCell: UICollectionViewListCell {
+    var height: CGFloat { 0 }
+    var pressable: UIView? { nil }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundConfiguration = .clear()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attrs.size.height = height
+        return attrs
+    }
+
+    override func updateConfiguration(using state: UICellConfigurationState) {
+        super.updateConfiguration(using: state)
+        backgroundConfiguration = .clear()
+        if let pressable { Metrics.press(pressable, state.isHighlighted) }
+    }
+}
+
+final class ActivityRowCell: ActivityCell {
+    let row = ActivityRowView(inset: UIEdgeInsets(top: 0, left: 18, bottom: 0, right: 16))
+    override var height: CGFloat { ActivityRowView.height }
+    override var pressable: UIView? { row }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentView.addSubview(row)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ value: ActivityRow) {
+        row.configure(value)
+        accessibilityIdentifier = value.id
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        row.forget()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        row.bounds = contentView.bounds
+        row.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    }
+}
+
+final class ActivityAskCell: ActivityCell {
+    var onAnswer: ((DelegatedAgentCell.Answer) -> Void)?
+    private let card = UIView()
+    private let row = ActivityRowView(inset: UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14))
+    private let question = UILabel()
+    private let code = UILabel()
+    private let codeWash = UIView()
+    private var buttons: [ActivityPillButton] = []
+    private var quiet: ActivityPillButton?
+    private var shown: ActivityAsk?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.backgroundColor = Palette.ask.withAlphaComponent(0.15)
+        card.layer.cornerRadius = 22
+        card.layer.cornerCurve = .continuous
+        question.numberOfLines = 0
+        code.numberOfLines = 0
+        code.lineBreakMode = .byCharWrapping
+        code.textColor = Palette.color(.codeText)
+        codeWash.backgroundColor = Palette.controlFill
+        codeWash.layer.cornerRadius = 12
+        codeWash.layer.cornerCurve = .continuous
+        codeWash.addSubview(code)
+        contentView.addSubview(card)
+        for v in [row, question, codeWash] as [UIView] { card.addSubview(v) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var pressable: UIView? { row }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        contentView.alpha = 1
+        contentView.transform = .identity
+    }
+
+    func vanish() {
+        ActivityMotion.run(0.2) {
+            self.contentView.alpha = 0
+            if !UIAccessibility.isReduceMotionEnabled { self.contentView.transform = CGAffineTransform(scaleX: 0.97, y: 0.97) }
+        }
+    }
+
+    func configure(_ value: ActivityAsk) {
+        row.configure(value.row)
+        accessibilityIdentifier = value.row.id
+        let words = value.ask.map { $0.words ?? ($0.code == nil ? value.preview : "Run this command?") } ?? value.preview
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = (21 * TypeScale.factor).rounded()
+        style.maximumLineHeight = style.minimumLineHeight
+        question.attributedText = NSAttributedString(string: words, attributes: [.font: Metrics.font(.sans, 15), .foregroundColor: Palette.text, .paragraphStyle: style])
+        code.font = Metrics.font(.mono, 13)
+        code.text = value.ask?.code
+        codeWash.isHidden = value.ask?.code == nil
+        if shown == nil || shown?.ask != value.ask || shown?.row.id != value.row.id { rebuild(value.ask) }
+        for b in buttons {
+            b.isEnabled = !value.held
+            b.alpha = value.held ? 0.5 : 1
+        }
+        shown = value
+        setNeedsLayout()
+    }
+
+    private func rebuild(_ ask: DelegatedAsk?) {
+        buttons.forEach { $0.removeFromSuperview() }
+        quiet?.removeFromSuperview()
+        quiet = nil
+        if ask?.isApproval == true {
+            buttons = [
+                button("Allow", id: "delegated-allow", primary: true, .allow),
+                button("Deny", id: "delegated-deny", primary: false, .deny),
+            ]
+        } else {
+            buttons = (ask?.options ?? []).map { button($0, id: "delegated-option", primary: false, .option($0)) }
+            let open = button("Answer in its chat", id: "delegated-open", primary: buttons.isEmpty, .openChat)
+            if buttons.isEmpty {
+                buttons = [open]
+            } else {
+                open.backgroundColor = .clear
+                open.setTitleColor(Palette.secondary, for: .normal)
+                quiet = open
+            }
+        }
+        (buttons + [quiet].compactMap { $0 }).forEach(card.addSubview)
+    }
+
+    private func button(_ title: String, id: String, primary: Bool, _ answer: DelegatedAgentCell.Answer) -> ActivityPillButton {
+        let b = ActivityPillButton(type: .custom)
+        b.setTitle(title, for: .normal)
+        b.titleLabel?.font = Metrics.font(.sansSemibold, 15)
+        b.titleLabel?.lineBreakMode = .byTruncatingTail
+        b.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        b.setTitleColor(primary ? Palette.background : Palette.text, for: .normal)
+        b.backgroundColor = primary ? Palette.text : Palette.text.withAlphaComponent(0.13)
+        b.layer.cornerRadius = 20
+        b.accessibilityIdentifier = id
+        b.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onAnswer?(answer)
+        }, for: .touchUpInside)
+        return b
+    }
+
+    @discardableResult
+    private func arrange(width: CGFloat, apply: Bool) -> CGFloat {
+        let w = width - 28
+        var y: CGFloat = 4
+        if apply {
+            row.bounds = CGRect(x: 0, y: 0, width: w, height: ActivityRowView.height)
+            row.center = CGPoint(x: w / 2, y: y + ActivityRowView.height / 2)
+        }
+        y += ActivityRowView.height
+        let qh = ceil(question.sizeThatFits(CGSize(width: w - 32, height: .greatestFiniteMagnitude)).height)
+        if qh > 0 {
+            if apply { question.frame = CGRect(x: 16, y: y, width: w - 32, height: qh) }
+            y += qh + 12
+        }
+        if !codeWash.isHidden {
+            let ch = ceil(code.sizeThatFits(CGSize(width: w - 28 - 24, height: .greatestFiniteMagnitude)).height)
+            if apply {
+                codeWash.frame = CGRect(x: 14, y: y, width: w - 28, height: ch + 20)
+                code.frame = CGRect(x: 12, y: 10, width: w - 28 - 24, height: ch)
+            }
+            y += ch + 20 + 12
+        }
+        let inner = w - 28
+        let bh: CGFloat = max(40, Metrics.line(15) + 14)
+        let across = CGFloat(max(1, buttons.count))
+        let share = (inner - 8 * (across - 1)) / across
+        let side = buttons.count <= 3 && buttons.allSatisfy { ceil($0.titleLabel?.intrinsicContentSize.width ?? 0) + 24 <= share }
+        for (i, b) in buttons.enumerated() where apply {
+            b.bounds = CGRect(x: 0, y: 0, width: side ? share : inner, height: bh)
+            b.center = side
+                ? CGPoint(x: 14 + share / 2 + CGFloat(i) * (share + 8), y: y + bh / 2)
+                : CGPoint(x: w / 2, y: y + bh / 2 + CGFloat(i) * (bh + 8))
+            b.layer.cornerRadius = bh / 2
+        }
+        y += side ? bh : CGFloat(buttons.count) * (bh + 8) - 8
+        if let quiet {
+            if apply {
+                quiet.bounds = CGRect(x: 0, y: 0, width: inner, height: bh)
+                quiet.center = CGPoint(x: w / 2, y: y + 4 + bh / 2)
+            }
+            y += 4 + bh - 8
+        }
+        y += 14
+        if apply { card.frame = CGRect(x: 14, y: 10, width: w, height: y) }
+        return y + 12
+    }
+
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attrs.size.height = arrange(width: attrs.size.width, apply: false)
+        return attrs
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        arrange(width: contentView.bounds.width, apply: true)
+    }
+}
+
+final class ActivitySummaryCell: ActivityCell {
+    private let bars = [Palette.ask, Palette.accent, Palette.danger, Palette.success.withAlphaComponent(0.55)].map { color in
+        let v = UIView()
+        v.backgroundColor = color
+        v.layer.cornerRadius = 3.5
+        return v
+    }
+    private let legend = UILabel()
+    private var counts = ActivityCounts()
+    override var height: CGFloat { 4 + 7 + 10 + Metrics.line(13) + 6 }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        legend.adjustsFontSizeToFitWidth = true
+        legend.minimumScaleFactor = 0.75
+        for v in bars + [legend] { contentView.addSubview(v) }
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
+        accessibilityIdentifier = "activity-summary"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ next: ActivityCounts) {
+        let moves = window != nil && next != counts && counts != ActivityCounts()
+        counts = next
+        let plain: [NSAttributedString.Key: Any] = [.font: Metrics.font(.sans, 13), .foregroundColor: Palette.secondary]
+        let strong: [NSAttributedString.Key: Any] = [.font: Metrics.font(.sansSemibold, 13), .foregroundColor: Palette.text]
+        let text = NSMutableAttributedString()
+        for (i, part) in next.legend.enumerated() {
+            if i > 0 { text.append(NSAttributedString(string: " ", attributes: plain.merging([.kern: 10]) { $1 })) }
+            text.append(NSAttributedString(string: "\(part.count)", attributes: strong))
+            text.append(NSAttributedString(string: " \(part.word)", attributes: plain))
+        }
+        legend.attributedText = text
+        accessibilityLabel = next.legend.map { "\($0.count) \($0.word)" }.joined(separator: ", ")
+        if moves { ActivityMotion.run(0.28) { self.placeBars() } } else { setNeedsLayout() }
+    }
+
+    private func placeBars() {
+        let values = [counts.asking, counts.working + counts.shells, counts.failed, counts.done]
+        let total = values.reduce(0, +)
+        let shown = values.filter { $0 > 0 }.count
+        guard total > 0 else { return bars.forEach { $0.frame = .zero } }
+        let room = contentView.bounds.width - 36 - 2.5 * CGFloat(shown - 1)
+        var widths = values.map { $0 == 0 ? 0 : max(11, room * CGFloat($0) / CGFloat(total)) }
+        if let widest = widths.indices.max(by: { widths[$0] < widths[$1] }) { widths[widest] -= widths.reduce(0, +) - room }
+        var x: CGFloat = 18
+        for (bar, w) in zip(bars, widths) {
+            bar.alpha = w > 0 ? 1 : 0
+            bar.frame = CGRect(x: x, y: 4, width: w, height: 7)
+            if w > 0 { x += w + 2.5 }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        placeBars()
+        legend.frame = CGRect(x: 18, y: 21, width: contentView.bounds.width - 36, height: Metrics.line(13))
+    }
+}
+
+final class ActivityHeadingCell: ActivityCell {
+    private let title = UILabel()
+    private var add: UIButton?
+    override var height: CGFloat { 20 + Metrics.line(13.5) }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        title.textColor = Palette.secondary
+        title.accessibilityTraits = .header
+        contentView.addSubview(title)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ text: String, add button: UIButton?) {
+        title.font = Metrics.font(.sansSemibold, 13.5)
+        title.text = text
+        add?.removeFromSuperview()
+        add = button
+        if let button { contentView.addSubview(button) }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = Metrics.line(13.5), w = contentView.bounds.width
+        title.frame = CGRect(x: 18, y: 16, width: w - 80, height: h)
+        add?.frame = CGRect(x: w - 14 - 44, y: 16 + h / 2 - 20, width: 44, height: 40)
+    }
+}
+
+final class ActivityFoldCell: ActivityCell {
+    private let row = UIView()
+    private let tile = UIView()
+    private let icon = UIImageView()
+    private let title = UILabel()
+    private let chevron = UIImageView(image: Metrics.symbol("chevron.right", 13))
+    private var open: Bool?
+    private var gap: CGFloat = 0
+    override var height: CGFloat { max(54, Metrics.line(15.5) + 20) + gap }
+    override var pressable: UIView? { row }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        tile.layer.cornerRadius = 11
+        tile.layer.cornerCurve = .continuous
+        icon.contentMode = .center
+        chevron.contentMode = .center
+        chevron.tintColor = Palette.tertiary
+        contentView.addSubview(row)
+        tile.addSubview(icon)
+        for v in [tile, title, chevron] as [UIView] { row.addSubview(v) }
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        open = nil
+    }
+
+    func configure(_ fold: CompanionsViewController.Fold, count: Int, open next: Bool, gap: CGFloat) {
+        self.gap = gap
+        let failed = fold == .failed
+        icon.image = Metrics.symbol(failed ? "xmark" : "checkmark", 13, .bold)
+        icon.tintColor = failed ? Palette.danger : Palette.success
+        tile.backgroundColor = Palette.color(failed ? .dangerWash : .successTile)
+        let text = NSMutableAttributedString(string: fold.title, attributes: [.font: Metrics.font(.sansMedium, 15.5), .foregroundColor: Palette.text, .kern: 0])
+        text.append(NSAttributedString(string: " ", attributes: [.font: Metrics.font(.sans, 15.5), .kern: 9]))
+        text.append(NSAttributedString(string: "\(count)", attributes: [.font: Metrics.font(.sans, 15.5), .foregroundColor: Palette.secondary]))
+        title.attributedText = text
+        let turn = { self.chevron.transform = next ? CGAffineTransform(rotationAngle: .pi / 2) : .identity }
+        if window != nil, let open, open != next { ActivityMotion.run(0.24, turn) } else { turn() }
+        open = next
+        accessibilityIdentifier = "activity-fold-\(fold.rawValue)"
+        accessibilityLabel = "\(fold.title), \(count)"
+        accessibilityValue = next ? "Expanded" : "Collapsed"
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: contentView.bounds.height - gap)
+        row.bounds = b
+        row.center = CGPoint(x: b.midX, y: gap + b.midY)
+        tile.frame = CGRect(x: 18, y: (b.height - 34) / 2, width: 34, height: 34)
+        icon.frame = tile.bounds
+        title.frame = CGRect(x: 65, y: 0, width: b.width - 65 - 47, height: b.height)
+        chevron.bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+        chevron.center = CGPoint(x: b.width - 26, y: b.midY)
+    }
+}
+
+final class ActivitySearchCell: ActivityCell {
+    var onChange: ((String) -> Void)?
+    private let well = UIView()
+    private let glass = UIImageView(image: Metrics.symbol("magnifyingglass", 14, .medium))
+    private let field = UITextField()
+    override var height: CGFloat { 52 }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        well.backgroundColor = Palette.controlFill
+        well.layer.cornerRadius = 21
+        glass.tintColor = Palette.tertiary
+        glass.contentMode = .center
+        field.textColor = Palette.text
+        field.tintColor = Palette.accent
+        field.clearButtonMode = .whileEditing
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.returnKeyType = .search
+        field.accessibilityIdentifier = "activity-search"
+        field.addAction(UIAction { [weak self] _ in self?.onChange?(self?.field.text ?? "") }, for: .editingChanged)
+        field.addAction(UIAction { [weak self] _ in self?.field.resignFirstResponder() }, for: .editingDidEndOnExit)
+        contentView.addSubview(well)
+        well.addSubview(glass)
+        well.addSubview(field)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(count: Int, query: String) {
+        field.font = Metrics.font(.sans, 15)
+        field.attributedPlaceholder = NSAttributedString(string: "Search \(count) finished", attributes: [.font: Metrics.font(.sans, 15), .foregroundColor: Palette.tertiary])
+        if field.text != query { field.text = query }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        well.frame = CGRect(x: 14, y: 4, width: contentView.bounds.width - 28, height: 42)
+        glass.frame = CGRect(x: 14, y: 0, width: 17, height: 42)
+        field.frame = CGRect(x: 40, y: 0, width: well.bounds.width - 40 - 10, height: 42)
+    }
+}
+
+final class ActivitySideCard: ActivityCell {
+    private let card = UIView()
+    private let icon = UIImageView(image: Metrics.symbol("bubble.left", 13, .medium))
+    private let title = UILabel()
+    private let detail = FadingLabel()
+    private var add: UIButton?
+    override var height: CGFloat { 12 + 24 + Metrics.line(14) + 5 + Metrics.line(12.5) + 12 }
+    override var pressable: UIView? { card }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        card.backgroundColor = Palette.controlFill
+        card.layer.cornerRadius = 18
+        card.layer.cornerCurve = .continuous
+        icon.tintColor = Palette.text
+        icon.contentMode = .center
+        title.textColor = Palette.text
+        title.text = "Side chats"
+        detail.textColor = Palette.secondary
+        contentView.addSubview(card)
+        for v in [icon, title, detail] as [UIView] { card.addSubview(v) }
+        accessibilityIdentifier = "companion-action-newSideChat"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(busy: Bool, add button: UIButton?) {
+        title.font = Metrics.font(.sansSemibold, 14)
+        detail.font = Metrics.font(.sans, 12.5)
+        detail.text = busy ? "Forking\u{2026}" : "Ask something without derailing this chat"
+        add?.removeFromSuperview()
+        add = button
+        if let button { card.addSubview(button) }
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = contentView.bounds
+        let th = Metrics.line(14), dh = Metrics.line(12.5)
+        card.bounds = CGRect(x: 0, y: 0, width: b.width - 28, height: 24 + th + 5 + dh)
+        card.center = CGPoint(x: b.midX, y: 12 + card.bounds.height / 2)
+        icon.frame = CGRect(x: 14, y: 12, width: 16, height: th)
+        title.frame = CGRect(x: 38, y: 12, width: card.bounds.width - 38 - 50, height: th)
+        detail.frame = CGRect(x: 14, y: 12 + th + 5, width: card.bounds.width - 28 - 30, height: dh)
+        add?.frame = CGRect(x: card.bounds.width - 14 - 8.5 - 22, y: 12 + th / 2 - 22, width: 44, height: 44)
+    }
+}
+
+final class ActivityRoomCell: ActivityCell {
+    var room: CGFloat = 0
+    override var height: CGFloat { room }
+}
+
+final class ActivityMoreCell: ActivityCell {
+    private let label = UILabel()
+    override var height: CGFloat { 42 }
+    override var pressable: UIView? { label }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        label.textColor = Palette.accent
+        label.textAlignment = .center
+        contentView.addSubview(label)
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ text: String, id: String) {
+        label.font = Metrics.font(.sansMedium, 14.5)
+        label.text = text
+        accessibilityLabel = text
+        accessibilityIdentifier = id
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.bounds = contentView.bounds
+        label.center = CGPoint(x: contentView.bounds.midX, y: contentView.bounds.midY)
+    }
+}
+
+final class ActivityNoteCell: ActivityCell {
+    private let title = UILabel()
+    private let detail = UILabel()
+    private var roomy = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        title.textColor = Palette.text
+        detail.textColor = Palette.secondary
+        for l in [title, detail] {
+            l.textAlignment = .center
+            l.numberOfLines = 0
+            contentView.addSubview(l)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(title text: String?, detail words: String) {
+        roomy = text != nil
+        title.font = Metrics.font(.sansMedium, 15.5)
+        title.text = text
+        detail.font = Metrics.font(.sans, 13.5)
+        detail.text = words
+        setNeedsLayout()
+    }
+
+    @discardableResult
+    private func arrange(width: CGFloat, apply: Bool) -> CGFloat {
+        let w = width - 100
+        var y: CGFloat = roomy ? 48 : 14
+        if roomy {
+            if apply { title.frame = CGRect(x: 50, y: y, width: w, height: Metrics.line(15.5)) }
+            y += Metrics.line(15.5) + 5
+        }
+        let h = ceil(detail.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height)
+        if apply { detail.frame = CGRect(x: 50, y: y, width: w, height: h) }
+        return y + h + (roomy ? 36 : 14)
+    }
+
+    override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        attrs.size.height = arrange(width: attrs.size.width, apply: false)
+        return attrs
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        arrange(width: contentView.bounds.width, apply: true)
+    }
+}

@@ -392,7 +392,7 @@ final class SessionFlowTests: XCTestCase {
         let pill = app.buttons["home-run-in"]
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         pill.tap()
-        let sheet = app.tables["run-in-sheet"]
+        let sheet = app.collectionViews["run-in-sheet"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
         sheet.swipeUp()
         let add = sheet.cells["run-in-new-project"]
@@ -415,23 +415,25 @@ final class SessionFlowTests: XCTestCase {
         let pill = app.buttons["home-run-in"]
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         pill.tap()
-        let sheet = app.tables["run-in-sheet"]
+        let sheet = app.collectionViews["run-in-sheet"]
         let projects = sheet.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-project-'"))
         let zeron = projects.matching(NSPredicate(format: "label == 'zeron' OR label BEGINSWITH 'zeron,'"))
         XCTAssertTrue(zeron.firstMatch.waitForExistence(timeout: 5))
         XCTAssertEqual(zeron.count, 1, "one entry for both clones")
         snapshot(app, "run-in-projects")
         zeron.firstMatch.tap()
-        sheet.swipeUp()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "picking a project closes the sheet")
+        let device = app.buttons["home-device"]
+        device.tap()
         func item(_ name: String) -> XCUIElement {
-            sheet.cells.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-device-' AND label BEGINSWITH %@", name)).firstMatch
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'run-in-device-' AND label BEGINSWITH %@", name)).firstMatch
         }
         XCTAssertTrue(item("hetzner-01").waitForExistence(timeout: 5))
         XCTAssertTrue(item("MacBook Pro").exists)
-        XCTAssertFalse(item("Mac Studio").exists, "only hosts with a checkout")
+        XCTAssertEqual(item("Mac Studio").label, "Mac Studio, This project is not on it", "a host without a checkout says so")
         snapshot(app, "run-in-devices")
         item("hetzner-01").tap()
-        expectation(for: NSPredicate(format: "value == 'Current device'"), evaluatedWith: item("hetzner-01"))
+        expectation(for: NSPredicate(format: "value == 'hetzner-01'"), evaluatedWith: device)
         waitForExpectations(timeout: 5)
         XCTAssertTrue((pill.value as? String ?? "").hasPrefix("zeron"), "the project stays picked")
         snapshot(app, "picked-clone")
@@ -693,15 +695,12 @@ final class SessionFlowTests: XCTestCase {
         let control = app.buttons["composer-model"]
         XCTAssertTrue(control.waitForExistence(timeout: 5))
         control.tap()
-        let current = app.buttons["model-current"]
-        XCTAssertTrue(current.waitForExistence(timeout: 5))
-        current.tap()
-        XCTAssertTrue(app.textFields["models-search"].waitForExistence(timeout: 5), "the card turns to its Models page")
+        XCTAssertTrue(app.textFields["models-search"].waitForExistence(timeout: 5), "the sheet opens on the models")
         let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'model-row-' AND NOT identifier BEGINSWITH 'model-row-profile-'")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "models load")
         snapshot(app, "model-card-models")
         item.tap()
-        XCTAssertTrue(current.waitForExistence(timeout: 5), "a pick returns to the first page")
+        XCTAssertTrue(app.staticTexts["model-title"].exists, "a pick keeps the sheet open")
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }

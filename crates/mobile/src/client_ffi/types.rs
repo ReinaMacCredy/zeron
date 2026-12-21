@@ -1226,6 +1226,21 @@ pub struct FileMatch {
     pub is_dir: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileEntry {
+    pub path: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    pub ignored: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FileFolder {
+    pub entries: Vec<FileEntry>,
+    pub whole: bool,
+}
+
 #[uniffi::export]
 pub fn file_mention_link(path: String, is_dir: bool) -> String {
     zeron_proto::file_mentions::local_file_link(&path, is_dir)

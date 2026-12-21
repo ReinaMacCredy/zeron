@@ -160,6 +160,9 @@ final class ReviewFlowTests: XCTestCase {
         let button = app.buttons["session-companions"]
         XCTAssertTrue(button.waitForExistence(timeout: 10))
         button.tap()
+        let done = app.descendants(matching: .any)["activity-fold-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        done.tap()
         let row = app.cells["activity-run-0"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertEqual(row.staticTexts["activity-run-0-title"].label, "Review changes")

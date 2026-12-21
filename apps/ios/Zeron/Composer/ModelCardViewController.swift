@@ -12,20 +12,31 @@ enum ModelStars {
     }
 }
 
-final class ModelCardViewController: ComposerCard, UISearchTextFieldDelegate {
+final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate {
     struct Access: Equatable {
         var title: String
-        var symbol: String
+        var short: String
         var warning: Bool
     }
 
     struct State: Equatable {
         var harness = "claude-code"
+        var instance: String?
+        var modelId: String?
         var model = ""
         var efforts: [String] = []
         var effort: String?
         var fast: Bool?
         var access: Access?
+        var extend: ContextExtend?
+        var profiles: [ProfileRow] = []
+        var catalog: [ModelChoice] = []
+    }
+
+    struct Profiles {
+        var apply: (String) -> Void
+        var save: (String) -> Void
+        var detach: () -> Void
     }
 
     struct Row {
@@ -48,543 +59,787 @@ final class ModelCardViewController: ComposerCard, UISearchTextFieldDelegate {
     }
 
     struct Group {
-        var title: String?
+        var title: String
+        var harness: String
+        var instance: String?
         var rows: [Row]
+
+        var key: String { "\(harness)|\(instance ?? "")" }
     }
 
-    static func profiles(_ rows: [ProfileRow], apply: @escaping (String) -> Void, save: @escaping (String) -> Void, detach: @escaping () -> Void) -> Group {
-        let labels = profileMenuLabels()
-        let image = UIImage(systemName: "person.crop.circle")
-        var out: [Row] = rows.map { p in
-            guard p.active, let drift = p.drift else {
-                return Row(id: "profile-\(p.id)", title: p.name, detail: p.line, image: image, current: p.active, action: .pick { apply(p.id) })
-            }
-            var actions = [UIAction(title: labels.revert, image: UIImage(systemName: "arrow.uturn.backward")) { _ in apply(p.id) }]
-            if p.savable {
-                actions.append(UIAction(title: labels.save, image: UIImage(systemName: "square.and.arrow.down")) { _ in save(p.id) })
-            }
-            return Row(id: "profile-\(p.id)", title: "\(p.name) · \(labels.edited)", detail: drift, image: image, current: true, action: .menu(UIMenu(children: actions)))
-        }
-        let none = !rows.contains(where: \.active)
-        out.append(Row(id: "profile-none", title: labels.none, detail: labels.noneNote, image: UIImage(systemName: "person.crop.circle.badge.xmark"), current: none, action: .pick {
-            if !none { detach() }
-        }))
-        return Group(title: labels.title, rows: out)
+    static func vendor(_ harness: String) -> String {
+        harness == "claude-code" ? "Claude" : HarnessNames.label(harness)
     }
 
     private enum Filter: Equatable {
         case starred
-        case agent(String)
+        case all
+        case harness(String)
+        case profiles
+    }
+
+    private enum Item {
+        case head(String)
+        case row(Row)
+        case message(String)
     }
 
     private let state: () -> State
     private let setEffort: (String) -> Void
     private let toggleFast: () -> Void
+    private let setExtend: (Int) -> Void
     private let accessMenu: () -> UIMenu?
+    private let profiles: Profiles?
     private let groups: @MainActor () async -> [Group]
 
     private var shown = State()
     private var loaded: [Group]?
-    private var filter: Filter?
-    private var onList = false
+    private var loads = 0
+    private var filter = Filter.all
+    private var items: [Item] = []
 
-    private let panel = UIStackView()
-    private let current = PressButton()
+    private let titleLabel = UILabel()
+    private let search = UITextField()
+    private let tabs = FadingScrollView()
+    private let tabRow = UIStackView()
+    private var chips: [(filter: Filter, button: PillButton)] = []
+    private let table = UITableView(frame: .zero, style: .plain)
+    private let foot = UIView()
+    private let fold = UIView()
     private let effortLabel = UILabel()
-    private let mark = UIImageView()
-    private let modelLabel = UILabel()
-    private let fastButton = UIButton(type: .system)
     private let slider = StopSlider()
-    private let accessRow = UIStackView()
-    private let accessButton = UIButton(type: .system)
+    private let extendSlot = UIView()
+    private let extendButton = PillButton()
+    private let fastButton = PillButton()
+    private let accessButton = PillButton()
+    private var foldHeight: NSLayoutConstraint!
+    private var foldGap: NSLayoutConstraint!
+    private var extendGone: NSLayoutConstraint!
 
-    private let page = UIView()
-    private let filters = UIStackView()
-    private let search = UISearchTextField()
-    private let scroll = UIScrollView()
-    private let rows = UIStackView()
+    private static let surface = Palette.dynamic(0xFAFAFC, 0x1B1B1E)
+    private static let selectedFill = Palette.dynamic(0x27272C, 0xE8E8EA, alpha: 0.13)
+    private static let foldOpen: (height: CGFloat, gap: CGFloat) = (83, 1)
+    private static let foldShut: (height: CGFloat, gap: CGFloat) = (0, 9)
 
-    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, accessMenu: @escaping () -> UIMenu?, groups: @escaping @MainActor () async -> [Group]) {
+    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, setExtend: @escaping (Int) -> Void = { _ in }, accessMenu: @escaping () -> UIMenu?, profiles: Profiles? = nil, groups: @escaping @MainActor () async -> [Group]) {
         self.state = state
         self.setEffort = setEffort
         self.toggleFast = toggleFast
+        self.setExtend = setExtend
         self.accessMenu = accessMenu
+        self.profiles = profiles
         self.groups = groups
         super.init()
     }
 
+    override var sheetHeight: CGFloat? { 690 }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "model-card"
-        buildPanel()
-        buildPage()
-        page.isHidden = true
+        view.backgroundColor = Self.surface
+        buildHead()
+        buildFoot()
+        buildList()
         shown = state()
-        render()
+        render(from: nil)
+        load()
     }
 
-    override var fittingHeight: CGFloat {
-        let width = contentWidth
-        if !onList {
-            return panel.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
-        }
-        let list = rows.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
-        return 50 + 48 + list
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let inset: CGFloat = view.safeAreaLayoutGuide.layoutFrame.width < 370 ? 10 : 13
+        for button in [extendButton, fastButton, accessButton] { button.inset = inset }
     }
 
     func reload() {
         guard isViewLoaded else { return }
+        let old = shown
         let next = state()
-        guard next != shown else { return }
+        guard next != old else { return }
         shown = next
-        render()
-        fit()
+        render(from: old)
+        relist()
+        if next.harness != old.harness || next.instance != old.instance || next.catalog != old.catalog { load() }
     }
 
-    private func buildPanel() {
-        panel.axis = .vertical
-        panel.isLayoutMarginsRelativeArrangement = true
-        panel.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 13, leading: 14, bottom: 14, trailing: 14)
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(panel)
+    // MARK: Head
 
-        effortLabel.font = Fonts.ui(.sansSemibold, 17)
+    private func buildHead() {
+        let grab = UIView()
+        grab.backgroundColor = Palette.tertiary.withAlphaComponent(0.6)
+        grab.layer.cornerRadius = 2.5
+
+        titleLabel.font = Fonts.ui(.sansSemibold, TypeScale.size(17))
+        titleLabel.textColor = Palette.text
+        titleLabel.textAlignment = .center
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.accessibilityTraits = .header
+        titleLabel.accessibilityIdentifier = "model-title"
+        let close = Glass.circleButton(symbol: "xmark", size: 40, pointSize: 15, action: UIAction { [weak self] _ in self?.close() })
+        close.accessibilityLabel = "Close"
+        close.accessibilityIdentifier = "model-close"
+
+        let field = UIView()
+        field.backgroundColor = Palette.controlFill
+        field.layer.cornerRadius = 21
+        let glass = UIImageView(image: UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)))
+        glass.tintColor = Palette.tertiary
+        glass.contentMode = .center
+        search.font = Fonts.ui(.sans, TypeScale.size(15.5))
+        search.textColor = Palette.text
+        search.tintColor = Palette.accent
+        search.attributedPlaceholder = NSAttributedString(string: "Search models", attributes: [.foregroundColor: Palette.tertiary])
+        search.clearButtonMode = .whileEditing
+        search.returnKeyType = .done
+        search.autocorrectionType = .no
+        search.autocapitalizationType = .none
+        search.delegate = self
+        search.accessibilityIdentifier = "models-search"
+        search.accessibilityLabel = "Search models"
+        search.addAction(UIAction { [weak self] _ in
+            self?.relist()
+            self?.table.contentOffset = .zero
+        }, for: .editingChanged)
+
+        tabs.showsHorizontalScrollIndicator = false
+        tabs.alwaysBounceHorizontal = false
+        tabs.fadeWidth = 34
+        tabs.contentInsetAdjustmentBehavior = .never
+        tabRow.spacing = 4
+        tabRow.alignment = .center
+
+        for v in [glass, search] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            field.addSubview(v)
+        }
+        tabRow.translatesAutoresizingMaskIntoConstraints = false
+        tabs.addSubview(tabRow)
+        for v in [grab, titleLabel, close, field, tabs] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        let side = view.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([
+            grab.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            grab.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            grab.widthAnchor.constraint(equalToConstant: 46),
+            grab.heightAnchor.constraint(equalToConstant: 5),
+            close.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 40),
+            close.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -14),
+            titleLabel.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 66),
+            titleLabel.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -66),
+            field.topAnchor.constraint(equalTo: view.topAnchor, constant: 69),
+            field.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 16),
+            field.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -16),
+            field.heightAnchor.constraint(equalToConstant: 42),
+            glass.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 14),
+            glass.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+            glass.widthAnchor.constraint(equalToConstant: 18),
+            search.leadingAnchor.constraint(equalTo: glass.trailingAnchor, constant: 9),
+            search.trailingAnchor.constraint(equalTo: field.trailingAnchor, constant: -10),
+            search.topAnchor.constraint(equalTo: field.topAnchor),
+            search.bottomAnchor.constraint(equalTo: field.bottomAnchor),
+            tabs.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 6),
+            tabs.leadingAnchor.constraint(equalTo: side.leadingAnchor),
+            tabs.trailingAnchor.constraint(equalTo: side.trailingAnchor),
+            tabs.heightAnchor.constraint(equalToConstant: 44),
+            tabRow.topAnchor.constraint(equalTo: tabs.contentLayoutGuide.topAnchor),
+            tabRow.bottomAnchor.constraint(equalTo: tabs.contentLayoutGuide.bottomAnchor),
+            tabRow.leadingAnchor.constraint(equalTo: tabs.contentLayoutGuide.leadingAnchor, constant: 16),
+            tabRow.trailingAnchor.constraint(equalTo: tabs.contentLayoutGuide.trailingAnchor, constant: -16),
+            tabRow.heightAnchor.constraint(equalTo: tabs.frameLayoutGuide.heightAnchor),
+        ])
+    }
+
+    private func syncTabs() {
+        var wanted: [Filter] = [.starred, .all]
+        for group in loaded ?? [] where !wanted.contains(.harness(group.harness)) { wanted.append(.harness(group.harness)) }
+        if profiles != nil, !shown.profiles.isEmpty { wanted.append(.profiles) }
+        if !wanted.contains(filter), loaded != nil || filter == .profiles { filter = .all }
+        if wanted != chips.map(\.filter) {
+            chips.forEach { $0.button.removeFromSuperview() }
+            chips = wanted.map { f in
+                let button = PillButton()
+                button.addAction(UIAction { [weak self] _ in self?.show(f) }, for: .touchUpInside)
+                button.accessibilityIdentifier = switch f {
+                case .starred: "models-filter-starred"
+                case .all: "models-filter-all"
+                case let .harness(h): "models-filter-\(h)"
+                case .profiles: "models-filter-profiles"
+                }
+                tabRow.addArrangedSubview(button)
+                return (f, button)
+            }
+        }
+        for (f, button) in chips { style(button, f) }
+    }
+
+    private func style(_ button: PillButton, _ f: Filter) {
+        let on = f == filter
+        let (image, label): (UIImage?, String) = switch f {
+        case .starred: (Self.symbol("star", 11.5), "Starred")
+        case .all: (nil, "All")
+        case let .harness(h): (BrandMarks.image(for: h, side: 16), Self.vendor(h))
+        case .profiles: (Self.symbol("person", 14), profileMenuLabels().title)
+        }
+        button.show(image: image, title: f == .starred ? nil : label, face: on ? .sansSemibold : .sansMedium, size: 14.5, ink: on ? Palette.text : Palette.secondary, fill: on ? Self.selectedFill : .clear)
+        button.accessibilityLabel = label
+        button.accessibilityTraits = on ? [.button, .selected] : .button
+    }
+
+    private func show(_ f: Filter) {
+        guard f != filter else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        filter = f
+        UIView.transition(with: tabRow, duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.16, options: [.transitionCrossDissolve, .allowUserInteraction]) {
+            self.relist()
+        }
+        table.contentOffset = .zero
+        view.layoutIfNeeded()
+        if let button = chips.first(where: { $0.filter == f })?.button {
+            tabs.scrollRectToVisible(button.convert(button.bounds, to: tabs).insetBy(dx: -40, dy: 0), animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+    }
+
+    // MARK: Foot
+
+    private func buildFoot() {
+        let rule = UIView()
+        rule.backgroundColor = Palette.color(.tableBorder)
+
+        effortLabel.font = Fonts.ui(.sansSemibold, 19)
         effortLabel.textColor = Palette.text
-        mark.contentMode = .center
-        mark.tintColor = Palette.secondary
-        modelLabel.font = Fonts.ui(.sans, 13.5)
-        modelLabel.textColor = Palette.secondary
-        modelLabel.lineBreakMode = .byTruncatingTail
-        let chevron = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)))
-        chevron.tintColor = Palette.tertiary
-        let line = UIStackView(arrangedSubviews: [mark, modelLabel, chevron])
-        line.spacing = 5
+        let word = UILabel()
+        word.text = "effort"
+        word.font = Fonts.ui(.sans, 14)
+        word.textColor = Palette.secondary
+        let line = UIStackView(arrangedSubviews: [effortLabel, word])
+        line.spacing = 8
         line.alignment = .center
-        let id = UIStackView(arrangedSubviews: [effortLabel, line])
-        id.axis = .vertical
-        id.alignment = .leading
-        id.spacing = 1
-        id.isUserInteractionEnabled = false
-        id.translatesAutoresizingMaskIntoConstraints = false
-        current.addSubview(id)
-        current.layer.cornerRadius = 12
-        current.layer.cornerCurve = .continuous
-        current.accessibilityIdentifier = "model-current"
-        current.accessibilityHint = "Shows the models"
-        current.addAction(UIAction { [weak self] _ in self?.showList(true) }, for: .touchUpInside)
-
-        var fast = UIButton.Configuration.filled()
-        fast.baseBackgroundColor = Palette.controlFill
-        fast.background.cornerRadius = 12
-        fast.cornerStyle = .fixed
-        fast.contentInsets = .zero
-        fastButton.configuration = fast
-        fastButton.accessibilityIdentifier = "model-fast"
-        fastButton.accessibilityLabel = "Fast mode"
-        fastButton.addAction(UIAction { [weak self] _ in
-            UISelectionFeedbackGenerator().selectionChanged()
-            self?.toggleFast()
-        }, for: .touchUpInside)
-
-        let header = UIStackView(arrangedSubviews: [current, fastButton])
-        header.alignment = .center
-        header.spacing = 8
-
+        line.isAccessibilityElement = false
+        line.accessibilityElementsHidden = true
+        slider.rail = Self.selectedFill
         slider.accessibilityIdentifier = "model-effort"
         slider.accessibilityLabel = "Effort"
         slider.onChange = { [weak self] i in
             guard let self, self.shown.efforts.indices.contains(i) else { return }
             self.setEffort(self.shown.efforts[i])
         }
+        fold.clipsToBounds = true
 
-        let accessTitle = UILabel()
-        accessTitle.text = "Access"
-        accessTitle.font = Fonts.ui(.sans, 13.5)
-        accessTitle.textColor = Palette.secondary
-        var access = UIButton.Configuration.plain()
-        access.imagePadding = 6
-        access.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 4)
-        access.indicator = .popup
-        accessButton.configuration = access
-        accessButton.showsMenuAsPrimaryAction = true
+        extendSlot.clipsToBounds = true
+        extendButton.accessibilityIdentifier = "model-extend"
+        extendButton.showsMenuAsPrimaryAction = true
+        extendSlot.addSubview(extendButton)
+        fastButton.accessibilityIdentifier = "model-fast"
+        fastButton.accessibilityLabel = "Fast mode"
+        fastButton.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.toggleFast()
+        }, for: .touchUpInside)
         accessButton.accessibilityIdentifier = "model-access"
-        accessRow.addArrangedSubview(accessTitle)
-        accessRow.addArrangedSubview(UIView())
-        accessRow.addArrangedSubview(accessButton)
-        accessRow.alignment = .center
-        accessRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 0)
-        accessRow.isLayoutMarginsRelativeArrangement = true
+        accessButton.showsMenuAsPrimaryAction = true
+        let gap = UIView()
+        gap.setContentHuggingPriority(.init(1), for: .horizontal)
+        let controls = UIStackView(arrangedSubviews: [extendSlot, gap, fastButton, accessButton])
+        controls.alignment = .center
+        controls.spacing = 7
+        controls.setCustomSpacing(0, after: gap)
 
-        panel.addArrangedSubview(header)
-        panel.addArrangedSubview(slider)
-        panel.addArrangedSubview(accessRow)
-        panel.setCustomSpacing(11, after: header)
-        panel.setCustomSpacing(10, after: slider)
+        for v in [line, slider] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            fold.addSubview(v)
+        }
+        for v in [rule, fold, controls] as [UIView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            foot.addSubview(v)
+        }
+        extendButton.translatesAutoresizingMaskIntoConstraints = false
+        foot.translatesAutoresizingMaskIntoConstraints = false
+        // The menu buttons' arrows would grow with the text size while the 36 pt controls stay.
+        foot.maximumContentSizeCategory = .large
+        view.addSubview(foot)
 
+        foldHeight = fold.heightAnchor.constraint(equalToConstant: Self.foldOpen.height)
+        foldGap = controls.topAnchor.constraint(equalTo: fold.bottomAnchor, constant: Self.foldOpen.gap)
+        extendGone = extendSlot.widthAnchor.constraint(equalToConstant: 0)
+        let extendFits = extendSlot.trailingAnchor.constraint(equalTo: extendButton.trailingAnchor)
+        extendFits.priority = .defaultHigh
+        let side = foot.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            panel.topAnchor.constraint(equalTo: view.topAnchor),
-            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            id.topAnchor.constraint(equalTo: current.topAnchor, constant: 2),
-            id.bottomAnchor.constraint(equalTo: current.bottomAnchor, constant: -2),
-            id.leadingAnchor.constraint(equalTo: current.leadingAnchor, constant: 4),
-            id.trailingAnchor.constraint(lessThanOrEqualTo: current.trailingAnchor, constant: -4),
-            mark.widthAnchor.constraint(equalToConstant: 13),
-            mark.heightAnchor.constraint(equalToConstant: 13),
-            fastButton.widthAnchor.constraint(equalToConstant: 38),
-            fastButton.heightAnchor.constraint(equalToConstant: 38),
-            accessRow.heightAnchor.constraint(equalToConstant: 40),
+            foot.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            foot.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            foot.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            rule.topAnchor.constraint(equalTo: foot.topAnchor),
+            rule.leadingAnchor.constraint(equalTo: foot.leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: foot.trailingAnchor),
+            rule.heightAnchor.constraint(equalToConstant: 0.75),
+            fold.topAnchor.constraint(equalTo: foot.topAnchor, constant: 12),
+            fold.leadingAnchor.constraint(equalTo: side.leadingAnchor),
+            fold.trailingAnchor.constraint(equalTo: side.trailingAnchor),
+            foldHeight,
+            line.topAnchor.constraint(equalTo: fold.topAnchor),
+            line.leadingAnchor.constraint(equalTo: fold.leadingAnchor, constant: 18),
+            line.heightAnchor.constraint(equalToConstant: 30),
+            slider.topAnchor.constraint(equalTo: line.bottomAnchor, constant: 9),
+            slider.leadingAnchor.constraint(equalTo: fold.leadingAnchor, constant: 18),
+            slider.trailingAnchor.constraint(equalTo: fold.trailingAnchor, constant: -18),
+            foldGap,
+            controls.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 18),
+            controls.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -18),
+            controls.heightAnchor.constraint(equalToConstant: 44),
+            controls.bottomAnchor.constraint(equalTo: foot.bottomAnchor, constant: -16),
+            extendSlot.heightAnchor.constraint(equalToConstant: 44),
+            extendButton.leadingAnchor.constraint(equalTo: extendSlot.leadingAnchor),
+            extendButton.centerYAnchor.constraint(equalTo: extendSlot.centerYAnchor),
+            extendFits,
         ])
     }
 
-    private func buildPage() {
-        page.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(page)
-
-        var back = UIButton.Configuration.plain()
-        back.image = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold))
-        back.baseForegroundColor = Palette.secondary
-        back.contentInsets = .zero
-        let backButton = UIButton(configuration: back, primaryAction: UIAction { [weak self] _ in self?.showList(false) })
-        backButton.accessibilityLabel = "Back"
-        backButton.accessibilityIdentifier = "models-back"
-        let title = UILabel()
-        title.text = "Models"
-        title.font = Fonts.ui(.sansSemibold, 15.5)
-        title.textColor = Palette.text
-        title.accessibilityTraits = .header
-        filters.spacing = 2
-        let head = UIStackView(arrangedSubviews: [backButton, title, UIView(), filters])
-        head.alignment = .center
-        head.spacing = 6
-        head.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(head)
-
-        search.placeholder = "Search models…"
-        search.font = Fonts.ui(.sans, 15)
-        search.returnKeyType = .done
-        search.delegate = self
-        search.accessibilityIdentifier = "models-search"
-        search.translatesAutoresizingMaskIntoConstraints = false
-        search.addAction(UIAction { [weak self] _ in self?.rebuildList() }, for: .editingChanged)
-        page.addSubview(search)
-
-        let rule = UIView()
-        rule.backgroundColor = Palette.hairline
-        rule.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(rule)
-
-        scroll.alwaysBounceVertical = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        page.addSubview(scroll)
-        rows.axis = .vertical
-        rows.isLayoutMarginsRelativeArrangement = true
-        rows.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 6, trailing: 6)
-        rows.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(rows)
-
-        let fill = scroll.bottomAnchor.constraint(equalTo: page.bottomAnchor)
-        fill.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            page.topAnchor.constraint(equalTo: view.topAnchor),
-            page.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            page.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            page.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            head.topAnchor.constraint(equalTo: page.topAnchor),
-            head.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 10),
-            head.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -10),
-            head.heightAnchor.constraint(equalToConstant: 50),
-            backButton.widthAnchor.constraint(equalToConstant: 32),
-            backButton.heightAnchor.constraint(equalToConstant: 32),
-            search.topAnchor.constraint(equalTo: head.bottomAnchor),
-            search.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 12),
-            search.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -12),
-            search.heightAnchor.constraint(equalToConstant: 36),
-            rule.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 11.5),
-            rule.leadingAnchor.constraint(equalTo: page.leadingAnchor),
-            rule.trailingAnchor.constraint(equalTo: page.trailingAnchor),
-            rule.heightAnchor.constraint(equalToConstant: 0.5),
-            scroll.topAnchor.constraint(equalTo: rule.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: page.leadingAnchor),
-            scroll.trailingAnchor.constraint(equalTo: page.trailingAnchor),
-            fill,
-            rows.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            rows.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            rows.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            rows.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            rows.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
-        ])
-    }
-
-    private func render() {
+    private func render(from old: State?) {
         let s = shown
-        let effort = s.effort.map { reasoningLabel(level: $0) }
-        effortLabel.text = effort
-        effortLabel.isHidden = effort == nil
-        mark.image = BrandMarks.image(for: s.harness, side: 13)
-        modelLabel.text = s.model
-        current.accessibilityLabel = [s.model, effort].compactMap { $0 }.joined(separator: ", ")
+        titleLabel.text = s.model
 
+        if !s.efforts.isEmpty {
+            let effort = s.effort.map { reasoningLabel(level: $0) }
+            if effortLabel.text != effort {
+                effortLabel.text = effort
+                if old != nil { swapEffort() }
+            }
+            slider.names = s.efforts.map { reasoningLabel(level: $0) }
+            slider.configure(count: s.efforts.count, current: s.effort.flatMap { s.efforts.firstIndex(of: $0) })
+        }
+        if let extend = s.extend { showExtend(extend) }
         fastButton.isHidden = s.fast == nil
         let fast = s.fast == true
-        fastButton.configuration?.image = UIImage(systemName: fast ? "bolt.fill" : "bolt", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
-        fastButton.configuration?.baseForegroundColor = fast ? Palette.accent : Palette.tertiary
+        fastButton.show(image: Self.symbol(fast ? "bolt.fill" : "bolt", 13), title: "Fast", ink: fast ? Palette.accent : Palette.text, fill: fast ? Palette.accentSoft : Palette.controlFill)
         fastButton.accessibilityValue = fast ? "On" : "Off"
-
-        slider.isHidden = s.efforts.isEmpty
-        slider.names = s.efforts.map { reasoningLabel(level: $0) }
-        slider.configure(count: s.efforts.count, current: s.effort.flatMap { s.efforts.firstIndex(of: $0) })
-
-        accessRow.isHidden = s.access == nil
+        accessButton.isHidden = s.access == nil
         if let access = s.access {
-            let ink = access.warning ? Palette.warning : Palette.text
-            var title = AttributedString(access.title)
-            title.font = Fonts.ui(.sansMedium, 13.5)
-            title.foregroundColor = ink
-            accessButton.configuration?.attributedTitle = title
-            accessButton.configuration?.image = UIImage(systemName: access.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
-            accessButton.configuration?.baseForegroundColor = ink
+            accessButton.show(image: Self.symbol("shield", 13), title: access.short, ink: access.warning ? Palette.warning : Palette.text, fill: Palette.controlFill, menu: true)
             accessButton.accessibilityLabel = "Access: \(access.title)"
         }
         accessButton.menu = accessMenu()
+
+        let resize = {
+            let open = s.efforts.isEmpty ? Self.foldShut : Self.foldOpen
+            self.foldHeight.constant = open.height
+            self.foldGap.constant = open.gap
+            self.extendGone.isActive = s.extend == nil
+        }
+        let fade = {
+            self.fold.alpha = s.efforts.isEmpty ? 0 : 1
+            self.extendSlot.alpha = s.extend == nil ? 0 : 1
+        }
+        slider.accessibilityElementsHidden = s.efforts.isEmpty
+        guard let old, view.window != nil else {
+            resize()
+            return fade()
+        }
+        guard old.efforts.isEmpty != s.efforts.isEmpty || (old.extend == nil) != (s.extend == nil) else { return }
+        if UIAccessibility.isReduceMotionEnabled {
+            return UIView.transition(with: view, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction], animations: {
+                UIView.performWithoutAnimation {
+                    resize()
+                    fade()
+                    self.view.layoutIfNeeded()
+                }
+            })
+        }
+        view.layoutIfNeeded()
+        resize()
+        UIViewPropertyAnimator(duration: 0.28, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
+            self.view.layoutIfNeeded()
+        }.startAnimation()
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: fade)
     }
 
-    private func showList(_ on: Bool) {
-        guard on != onList else { return }
-        onList = on
-        if on { load() } else { endSearch() }
-        crossfade(view) {
-            self.panel.isHidden = on
-            self.page.isHidden = !on
+    private func swapEffort() {
+        effortLabel.alpha = 0
+        if UIAccessibility.isReduceMotionEnabled {
+            return UIView.animate(withDuration: 0.12) { self.effortLabel.alpha = 1 }
         }
-        fit()
+        effortLabel.transform = CGAffineTransform(translationX: 0, y: 5)
+        UIViewPropertyAnimator(duration: 0.2, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
+            self.effortLabel.alpha = 1
+            self.effortLabel.transform = .identity
+        }.startAnimation()
+    }
+
+    private func showExtend(_ extend: ContextExtend) {
+        let names = ["Off"] + extend.levels
+        let on = extend.level > 0
+        let value = names.indices.contains(extend.level) ? names[extend.level] : names[0]
+        extendButton.show(image: Self.symbol("arrow.left.and.right", 12), title: "Extend", value: value, ink: on ? Palette.accent : Palette.text, fill: on ? Palette.accentSoft : Palette.controlFill, menu: true)
+        extendButton.accessibilityLabel = "Agent may extend to"
+        extendButton.accessibilityValue = value
+        let children: [UIMenuElement] = extend.levels.isEmpty
+            ? [UIAction(title: "At the largest size", attributes: .disabled) { _ in }]
+            : names.enumerated().map { i, name in
+                let note = i == 0 ? "Stays at its own size, then compacts" : i == names.count - 1 ? "The whole window" : nil
+                return UIAction(title: name, subtitle: note, state: i == extend.level ? .on : .off) { [weak self] _ in self?.setExtend(i) }
+            }
+        extendButton.menu = UIMenu(title: "Agent may extend to", children: children)
+    }
+
+    private static func symbol(_ name: String, _ size: CGFloat) -> UIImage? {
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .medium))
+    }
+
+    // MARK: List
+
+    private func buildList() {
+        table.backgroundColor = .clear
+        table.separatorStyle = .none
+        table.showsVerticalScrollIndicator = false
+        table.dataSource = self
+        table.delegate = self
+        table.allowsSelection = false
+        table.sectionHeaderTopPadding = 0
+        table.contentInsetAdjustmentBehavior = .never
+        table.accessibilityIdentifier = "models-list"
+        table.register(RowCell.self, forCellReuseIdentifier: "row")
+        table.register(TextCell.self, forCellReuseIdentifier: "text")
+        table.translatesAutoresizingMaskIntoConstraints = false
+        view.insertSubview(table, at: 0)
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
+        let rest = table.bottomAnchor.constraint(equalTo: foot.topAnchor)
+        rest.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            table.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 4),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            rest,
+            table.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor),
+        ])
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        endSearch()
+        search.resignFirstResponder()
         return false
     }
 
-    private func endSearch() {
-        guard search.isFirstResponder else { return }
-        if let returnFocus { returnFocus() } else { search.resignFirstResponder() }
-    }
-
     private func load() {
-        rebuildList()
+        relist()
+        loads += 1
+        let load = loads
         Task { @MainActor [weak self] in
             guard let self else { return }
             let found = await self.groups()
-            self.loaded = found
-            self.rebuildFilters()
-            self.rebuildList()
+            guard load == self.loads else { return }
+            let order = (self.loaded ?? []).map(\.key)
+            self.loaded = found.enumerated().sorted { a, b in
+                let x = order.firstIndex(of: a.element.key) ?? order.count + a.offset
+                let y = order.firstIndex(of: b.element.key) ?? order.count + b.offset
+                return x < y
+            }.map(\.element)
+            self.relist()
         }
     }
 
-    private var agents: [String] {
-        var out: [String] = []
-        for row in (loaded ?? []).flatMap(\.rows) {
-            if let agent = row.agent, !out.contains(agent) { out.append(agent) }
+    private func relist() {
+        syncTabs()
+        items = listed()
+        table.reloadData()
+    }
+
+    private func listed() -> [Item] {
+        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        func matches(_ texts: [String?]) -> Bool {
+            query.isEmpty || texts.contains { $0?.localizedCaseInsensitiveContains(query) == true }
         }
+        let none = Item.message("No models match “\(query)”")
+        if filter == .profiles {
+            let rows = profileRows().filter { matches([$0.title, $0.detail]) }
+            return rows.isEmpty ? [.message("No profiles match “\(query)”")] : rows.map { .row($0) }
+        }
+        guard let loaded else { return [.message("Loading models…")] }
+        let stars = ModelStars.all
+        let kept: [Group] = loaded.compactMap { group in
+            if case let .harness(h) = filter, group.harness != h { return nil }
+            var out = group
+            out.rows = group.rows.filter { row in
+                if filter == .starred, row.star.map(stars.contains) != true { return false }
+                return matches([row.title, row.detail, group.title, Self.vendor(group.harness)])
+            }
+            for i in out.rows.indices where out.rows[i].agent != nil {
+                out.rows[i].current = group.harness == shown.harness && group.instance == shown.instance && out.rows[i].id == shown.modelId
+            }
+            return out.rows.isEmpty ? nil : out
+        }
+        guard !kept.isEmpty else {
+            return [filter == .starred && query.isEmpty ? .message("No starred models yet.\nTap a star to keep one here.") : query.isEmpty ? .message("No models found") : none]
+        }
+        let headed = filter == .all && query.isEmpty || Set(kept.map(\.harness)).count < kept.count
+        return kept.flatMap { (headed ? [.head($0.title)] : []) + $0.rows.map { .row($0) } }
+    }
+
+    private func profileRows() -> [Row] {
+        guard let profiles else { return [] }
+        let labels = profileMenuLabels()
+        let image = Self.symbol("person", 16)
+        var out: [Row] = shown.profiles.map { p in
+            guard p.active, let drift = p.drift else {
+                return Row(id: "profile-\(p.id)", title: p.name, detail: p.line, image: image, current: p.active, action: .pick { profiles.apply(p.id) })
+            }
+            var actions = [UIAction(title: labels.revert, image: UIImage(systemName: "arrow.uturn.backward")) { _ in profiles.apply(p.id) }]
+            if p.savable {
+                actions.append(UIAction(title: labels.save, image: UIImage(systemName: "square.and.arrow.down")) { _ in profiles.save(p.id) })
+            }
+            return Row(id: "profile-\(p.id)", title: "\(p.name) · \(labels.edited)", detail: drift, image: image, current: true, action: .menu(UIMenu(children: actions)))
+        }
+        let none = !shown.profiles.contains(where: \.active)
+        out.insert(Row(id: "profile-none", title: labels.none, detail: labels.noneNote, image: image, current: none, action: .pick {
+            if !none { profiles.detach() }
+        }), at: 0)
         return out
     }
 
-    private func rebuildFilters() {
-        if case let .agent(a)? = filter, !agents.contains(a) { filter = nil }
-        filters.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let star = UIImage(systemName: "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
-        var items: [(Filter, UIImage?, String)] = [(.starred, star, "Starred")]
-        items += agents.map { (.agent($0), BrandMarks.image(for: $0, side: 15), HarnessNames.label($0)) }
-        for (f, image, label) in items {
-            var c = UIButton.Configuration.filled()
-            c.image = image
-            c.baseForegroundColor = Palette.secondary
-            c.baseBackgroundColor = f == filter ? Palette.controlFill : .clear
-            c.background.cornerRadius = 10
-            c.cornerStyle = .fixed
-            c.contentInsets = .zero
-            let b = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
-                guard let self else { return }
-                self.filter = self.filter == f ? nil : f
-                self.rebuildFilters()
-                self.rebuildList()
-            })
-            b.accessibilityLabel = label
-            b.accessibilityTraits = f == filter ? [.button, .selected] : .button
-            if case let .agent(a) = f { b.accessibilityIdentifier = "models-filter-\(a)" } else { b.accessibilityIdentifier = "models-filter-starred" }
-            b.widthAnchor.constraint(equalToConstant: 34).isActive = true
-            b.heightAnchor.constraint(equalToConstant: 32).isActive = true
-            filters.addArrangedSubview(b)
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        switch items[indexPath.row] {
+        case .head: (35 * TypeScale.factor).rounded()
+        case .row: (48 * TypeScale.factor).rounded()
+        case .message: (120 * TypeScale.factor).rounded()
         }
     }
 
-    private func keep(_ row: Row, stars: Set<String>, query: String) -> Bool {
-        switch filter {
-        case .starred?: guard let key = row.star, stars.contains(key) else { return false }
-        case let .agent(a)?: guard row.agent == a else { return false }
-        case nil: break
-        }
-        guard !query.isEmpty else { return true }
-        return row.title.localizedCaseInsensitiveContains(query) || row.detail?.localizedCaseInsensitiveContains(query) == true
-    }
-
-    private func rebuildList() {
-        rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        guard let loaded else {
-            rows.addArrangedSubview(message("Loading models…"))
-            return fit()
-        }
-        let stars = ModelStars.all
-        let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        for group in loaded {
-            let kept = group.rows.enumerated()
-                .filter { keep($0.element, stars: stars, query: query) }
-                .sorted { a, b in
-                    let sa = a.element.star.map(stars.contains) ?? false
-                    let sb = b.element.star.map(stars.contains) ?? false
-                    return sa != sb ? sa : a.offset < b.offset
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        switch items[indexPath.row] {
+        case let .head(text), let .message(text):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "text", for: indexPath) as! TextCell
+            if case .head = items[indexPath.row] { cell.show(head: text) } else { cell.show(message: text) }
+            return cell
+        case let .row(row):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath) as! RowCell
+            cell.show(row, starred: row.star.map(ModelStars.all.contains) ?? false)
+            cell.onTap = { [weak self] in
+                switch row.action {
+                case let .pick(pick):
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    pick()
+                case let .retry(retry):
+                    Task { @MainActor in
+                        await retry()
+                        self?.load()
+                    }
+                case .menu, .none: break
                 }
-                .map(\.element)
-            guard !kept.isEmpty else { continue }
-            if let title = group.title { rows.addArrangedSubview(heading(title)) }
-            for row in kept { rows.addArrangedSubview(view(for: row, starred: row.star.map(stars.contains) ?? false)) }
-        }
-        if rows.arrangedSubviews.isEmpty {
-            rows.addArrangedSubview(message(filter == .starred && query.isEmpty ? "No starred models" : "No models found"))
-        }
-        fit()
-    }
-
-    private func heading(_ text: String) -> UIView {
-        let label = UILabel()
-        label.text = text
-        label.font = Fonts.ui(.sansMedium, 12.5)
-        label.textColor = Palette.tertiary
-        label.accessibilityTraits = .header
-        let box = UIView()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 10),
-            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -4),
-            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: box.trailingAnchor, constant: -10),
-        ])
-        return box
-    }
-
-    private func message(_ text: String) -> UIView {
-        let label = UILabel()
-        label.text = text
-        label.font = Fonts.ui(.sans, 14)
-        label.textColor = Palette.tertiary
-        label.textAlignment = .center
-        label.heightAnchor.constraint(equalToConstant: 56).isActive = true
-        return label
-    }
-
-    private func view(for row: Row, starred: Bool) -> UIView {
-        let button = PressButton()
-        button.rest = row.current ? Palette.controlFill : .clear
-        button.layer.cornerRadius = 13
-        button.layer.cornerCurve = .continuous
-        button.accessibilityIdentifier = "model-row-\(row.id)"
-        button.accessibilityLabel = row.title
-        button.accessibilityValue = row.detail
-        if row.current { button.accessibilityTraits = [.button, .selected] }
-
-        let icon = UIImageView(image: row.agent.flatMap { BrandMarks.image(for: $0, side: 16) } ?? row.image)
-        icon.contentMode = .center
-        icon.tintColor = Palette.secondary
-        let title = UILabel()
-        title.text = row.title
-        title.font = Fonts.ui(.sansMedium, 15)
-        title.textColor = Palette.text
-        title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-        title.setContentHuggingPriority(.required, for: .horizontal)
-        let detail = UILabel()
-        detail.text = row.detail
-        detail.font = Fonts.ui(.sans, 12.5)
-        detail.textColor = Palette.tertiary
-        detail.lineBreakMode = .byTruncatingTail
-        detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let tick = UIImageView(image: UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .bold)))
-        tick.tintColor = Palette.accent
-        tick.isHidden = !row.current
-        tick.setContentHuggingPriority(.required, for: .horizontal)
-        let line = UIStackView(arrangedSubviews: [icon, title, detail, tick])
-        line.spacing = 10
-        line.alignment = .center
-        line.isUserInteractionEnabled = false
-        line.translatesAutoresizingMaskIntoConstraints = false
-        button.addSubview(line)
-
-        switch row.action {
-        case let .pick(pick):
-            button.addAction(UIAction { [weak self] _ in
-                pick()
-                self?.showList(false)
-            }, for: .touchUpInside)
-        case let .retry(retry):
-            button.addAction(UIAction { [weak self] _ in
-                Task { @MainActor in
-                    await retry()
-                    self?.load()
-                }
-            }, for: .touchUpInside)
-        case let .menu(menu):
-            button.menu = menu
-            button.showsMenuAsPrimaryAction = true
-        case .none:
-            button.isEnabled = false
-            title.textColor = Palette.tertiary
-        }
-
-        let box = UIView()
-        button.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(button)
-        var end = line.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -10)
-        if let key = row.star {
-            var c = UIButton.Configuration.plain()
-            c.image = UIImage(systemName: starred ? "star.fill" : "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium))
-            c.baseForegroundColor = starred ? Palette.warning : Palette.tertiary
-            c.contentInsets = .zero
-            let star = UIButton(configuration: c, primaryAction: UIAction { [weak self] _ in
+            }
+            cell.onStar = { [weak self] in
+                guard let key = row.star else { return }
                 UISelectionFeedbackGenerator().selectionChanged()
                 ModelStars.toggle(key)
-                self?.rebuildList()
-            })
+                self?.relist()
+            }
+            return cell
+        }
+    }
+
+    private final class TextCell: UITableViewCell {
+        private let label = UILabel()
+        private var insets: [NSLayoutConstraint] = []
+        private var headed: NSLayoutConstraint!
+        private var centered: NSLayoutConstraint!
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            backgroundColor = .clear
+            label.textColor = Palette.secondary
+            label.numberOfLines = 0
+            label.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(label)
+            insets = [
+                label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                contentView.trailingAnchor.constraint(equalTo: label.trailingAnchor),
+            ]
+            NSLayoutConstraint.activate(insets)
+            headed = label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4)
+            centered = label.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 38)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        func show(head text: String) {
+            label.text = text
+            label.font = Fonts.ui(.sansSemibold, TypeScale.size(13))
+            label.textAlignment = .natural
+            label.accessibilityTraits = .header
+            insets.forEach { $0.constant = 20 }
+            centered.isActive = false
+            headed.isActive = true
+        }
+
+        func show(message text: String) {
+            label.text = text
+            label.font = Fonts.ui(.sans, TypeScale.size(15))
+            label.textAlignment = .center
+            label.accessibilityTraits = .staticText
+            insets.forEach { $0.constant = 30 }
+            headed.isActive = false
+            centered.isActive = true
+        }
+    }
+
+    private final class RowCell: UITableViewCell {
+        var onTap: () -> Void = {}
+        var onStar: () -> Void = {}
+        private let button = PressButton()
+        private let star = UIButton(type: .system)
+        private let icon = UIImageView()
+        private let title = UILabel()
+        private let detail = UILabel()
+        private let tick = UIImageView()
+        private var end: NSLayoutConstraint!
+
+        override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+            super.init(style: style, reuseIdentifier: reuseIdentifier)
+            backgroundColor = .clear
+            button.layer.cornerRadius = 16
+            button.layer.cornerCurve = .continuous
+            button.addAction(UIAction { [weak self] _ in self?.onTap() }, for: .touchUpInside)
+            star.addAction(UIAction { [weak self] _ in self?.onStar() }, for: .touchUpInside)
+            icon.contentMode = .center
+            icon.tintColor = Palette.text
+            title.lineBreakMode = .byTruncatingTail
+            title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            title.setContentHuggingPriority(.required, for: .horizontal)
+            detail.textColor = Palette.tertiary
+            detail.lineBreakMode = .byTruncatingTail
+            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            tick.image = UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+            tick.tintColor = Palette.accent
+            tick.setContentHuggingPriority(.required, for: .horizontal)
+            tick.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let line = UIStackView(arrangedSubviews: [icon, title, detail, tick])
+            line.spacing = 13
+            line.alignment = .center
+            line.isUserInteractionEnabled = false
+            line.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(line)
+            for v in [button, star] {
+                v.translatesAutoresizingMaskIntoConstraints = false
+                contentView.addSubview(v)
+            }
+            end = button.trailingAnchor.constraint(equalTo: line.trailingAnchor)
+            NSLayoutConstraint.activate([
+                button.topAnchor.constraint(equalTo: contentView.topAnchor),
+                button.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+                button.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 8),
+                button.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -8),
+                line.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 12),
+                line.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                end,
+                icon.widthAnchor.constraint(equalToConstant: 18),
+                star.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
+                star.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                star.widthAnchor.constraint(equalToConstant: 40),
+                star.heightAnchor.constraint(equalToConstant: 44),
+            ])
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        func show(_ row: Row, starred: Bool) {
+            icon.image = row.agent.flatMap { BrandMarks.image(for: $0, side: 18) } ?? row.image
+            icon.tintColor = row.agent == nil ? Palette.secondary : Palette.text
+            title.text = row.title
+            title.font = Fonts.ui(row.current ? .sansSemibold : .sansMedium, TypeScale.size(16))
+            detail.text = row.detail
+            detail.font = Fonts.ui(.sans, TypeScale.size(13))
+            tick.isHidden = !row.current
+            end.constant = row.star == nil ? 16 : 57
+
+            var dead = false
+            var menu: UIMenu?
+            switch row.action {
+            case .none: dead = true
+            case let .menu(m): menu = m
+            case .pick, .retry: break
+            }
+            button.isEnabled = !dead
+            title.textColor = dead ? Palette.tertiary : Palette.text
+            button.menu = menu
+            button.showsMenuAsPrimaryAction = menu != nil
+            button.accessibilityIdentifier = "model-row-\(row.id)"
+            button.accessibilityLabel = row.title
+            button.accessibilityValue = row.detail
+            button.accessibilityTraits = row.current ? [.button, .selected] : .button
+
+            star.isHidden = row.star == nil
+            star.setImage(UIImage(systemName: starred ? "star.fill" : "star", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)), for: .normal)
+            star.tintColor = starred ? Palette.warning : Palette.tertiary
             star.accessibilityLabel = starred ? "Remove \(row.title) from favorites" : "Add \(row.title) to favorites"
             star.accessibilityIdentifier = "model-star-\(row.id)"
-            star.translatesAutoresizingMaskIntoConstraints = false
-            box.addSubview(star)
-            NSLayoutConstraint.activate([
-                star.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -6),
-                star.centerYAnchor.constraint(equalTo: box.centerYAnchor),
-                star.widthAnchor.constraint(equalToConstant: 32),
-                star.heightAnchor.constraint(equalToConstant: 32),
-            ])
-            end = line.trailingAnchor.constraint(equalTo: star.leadingAnchor, constant: -4)
         }
-        NSLayoutConstraint.activate([
-            end,
-            box.heightAnchor.constraint(equalToConstant: 44),
-            button.trailingAnchor.constraint(equalTo: box.trailingAnchor),
-            button.topAnchor.constraint(equalTo: box.topAnchor),
-            button.bottomAnchor.constraint(equalTo: box.bottomAnchor),
-            button.leadingAnchor.constraint(equalTo: box.leadingAnchor),
-            line.leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 10),
-            line.centerYAnchor.constraint(equalTo: button.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-        ])
-        return box
     }
 }
 
-final class PressButton: UIButton {
-    var rest: UIColor = .clear { didSet { backgroundColor = rest } }
-
+private final class PressButton: UIButton {
     override var isHighlighted: Bool {
-        didSet { backgroundColor = isHighlighted ? Palette.chip : rest }
+        didSet {
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.backgroundColor = self.isHighlighted ? Palette.controlFill : .clear
+            }
+        }
+    }
+}
+
+private final class PillButton: UIButton {
+    var inset: CGFloat = 13 {
+        didSet {
+            guard inset != oldValue else { return }
+            configuration?.contentInsets.leading = inset
+            configuration?.contentInsets.trailing = inset
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        var c = UIButton.Configuration.filled()
+        c.cornerStyle = .capsule
+        c.imagePadding = 7
+        c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 13, bottom: 0, trailing: 13)
+        c.titleLineBreakMode = .byClipping
+        c.indicatorColorTransformer = UIConfigurationColorTransformer { _ in Palette.tertiary }
+        configuration = c
+        preferredMenuElementOrder = .fixed
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 43).isActive = true
+        heightAnchor.constraint(equalToConstant: 36).isActive = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(image: UIImage?, title: String?, value: String? = nil, face: FaceRole = .sansMedium, size: CGFloat = 14, ink: UIColor, fill: UIColor, menu: Bool = false) {
+        guard var c = configuration else { return }
+        var text = title.map { AttributedString($0) }
+        text?.foregroundColor = ink
+        if let value {
+            var gap = AttributedString(" ")
+            gap.uiKit.kern = 3
+            text?.append(gap)
+            var tail = AttributedString(value)
+            tail.foregroundColor = ink == Palette.text ? Palette.secondary : ink
+            text?.append(tail)
+        }
+        text?.font = Fonts.ui(face, size)
+        c.attributedTitle = text
+        c.image = image
+        c.baseForegroundColor = ink
+        c.baseBackgroundColor = fill
+        c.indicator = menu ? .popup : .none
+        configuration = c
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: min(0, (bounds.width - 44) / 2), dy: min(0, (bounds.height - 44) / 2)).contains(point)
     }
 }

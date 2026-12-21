@@ -34,6 +34,10 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         drawerPan.delegate = self
         drawerPan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(drawerPan)
+        panePan.addTarget(self, action: #selector(dragOpensPane(_:)))
+        panePan.delegate = self
+        panePan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(panePan)
 
         accessoryContent.translatesAutoresizingMaskIntoConstraints = false
         capsule.contentView.addSubview(accessoryContent)
@@ -142,30 +146,79 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     private let drawerPan = UIPanGestureRecognizer()
 
+    private let panePan = UIPanGestureRecognizer()
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan else { return true }
+        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan || gestureRecognizer === panePan else { return true }
         guard presentedViewController == nil, let nav = selectedTab?.viewController as? UINavigationController else { return false }
-        guard nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true else { return false }
-        guard gestureRecognizer === drawerPan else { return true }
-        let v = drawerPan.velocity(in: view)
-        guard v.x > 0, abs(v.x) > abs(v.y) * 1.5 else { return false }
-        var hit = view.hitTest(drawerPan.location(in: view), with: nil)
-        while let current = hit, current !== view {
-            if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell
-                || current is ShellBar || current is VisualView || current is HtmlPageView {
-                return false
-            }
-            if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1,
-               scroll.contentOffset.x > -scroll.adjustedContentInset.left + 0.5 {
-                return false
-            }
-            hit = current.superview
+        if gestureRecognizer === panePan {
+            let page = nav.topViewController
+            return (page is SessionViewController || page === home && homePlace != nil) && PaneSwipe.mayBegin(panePan, in: view, toward: .left, blocked: Self.keepsSwipe)
         }
-        return true
+        guard nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true else { return false }
+        return gestureRecognizer !== drawerPan || PaneSwipe.mayBegin(drawerPan, in: view, toward: .right, blocked: Self.keepsSwipe)
+    }
+
+    private static func keepsSwipe(_ view: UIView) -> Bool {
+        view is ComposerBar || view is UICollectionViewListCell || view is UITableViewCell || view is ShellBar
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === drawerPan && other is UIPanGestureRecognizer && other.view is UIScrollView
+        (gestureRecognizer === drawerPan || gestureRecognizer === panePan) && other is UIPanGestureRecognizer && other.view is UIScrollView
+    }
+
+    @objc private func dragOpensPane(_ pan: UIPanGestureRecognizer) {
+        let session = (selectedTab?.viewController as? UINavigationController)?.topViewController as? SessionViewController
+        let progress = min(max(-pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
+        switch pan.state {
+        case .began:
+            let interaction = UIPercentDrivenInteractiveTransition()
+            paneInteraction = interaction
+            if let session { session.openPane(following: interaction) } else { openHomePane(following: interaction) }
+        case .changed:
+            paneInteraction?.update(progress)
+        case .ended, .cancelled, .failed:
+            paneInteraction = nil
+            let finish = pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x < -500)
+            if let session { return session.settlePane(finish: finish) }
+            if finish { view.endEditing(true) }
+            homePane?.transition.settle(finish: finish)
+        default:
+            break
+        }
+    }
+
+    private weak var paneInteraction: UIPercentDrivenInteractiveTransition?
+    private var homePaneNav: UINavigationController?
+    private var homePane: SidePaneController? { homePaneNav?.viewControllers.first as? SidePaneController }
+
+    private var homePlace: SidePaneController.Place? {
+        home?.paneProject.map { SidePaneController.Place(deviceId: $0.device, projectId: $0.id) }
+    }
+
+    private func openHomePane(following interaction: UIPercentDrivenInteractiveTransition? = nil) {
+        guard presentedViewController == nil, let place = homePlace else { return }
+        let pane = homePane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: nil)
+        let nav = pane.nav
+        homePaneNav = nav
+        if interaction == nil { view.endEditing(true) }
+        pane.transition.interaction = interaction
+        present(nav, animated: true)
+    }
+
+    private lazy var homePaneItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(image: UIImage(systemName: "sidebar.right"), primaryAction: UIAction { [weak self] _ in self?.openHomePane() })
+        item.accessibilityLabel = "Git and files"
+        item.accessibilityIdentifier = "home-pane"
+        return item
+    }()
+
+    /// Home's top-right button is there only while its project has a folder on a computer.
+    func syncHomePane() {
+        guard let page = home?.navigationItem else { return }
+        let shown = page.rightBarButtonItems?.contains(homePaneItem) == true
+        guard shown != (homePlace != nil) else { return }
+        page.setRightBarButton(shown ? nil : homePaneItem, animated: view.window != nil)
     }
 
     @objc private func edgeOpensDrawer(_ pan: UIPanGestureRecognizer) {
@@ -268,6 +321,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         let nav = Self.nav(page)
         page.loadViewIfNeeded()
         page.navigationItem.leftBarButtonItems = [drawerButton()] + (page.navigationItem.leftBarButtonItems ?? [])
+        if page is NewSessionViewController { DispatchQueue.main.async { [weak self] in self?.syncHomePane() } }
         return nav
     }
 

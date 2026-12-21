@@ -8,6 +8,18 @@ const LATENCY: &str = "day,wakes,p50_ms,p95_ms\n2026-12-01,1440,12,48\n2026-12-0
 const DAYS: &str = "[\n  {\n    \"day\": \"2026-12-02\",\n    \"wakes\": 1431,\n    \"armed\": true,\n    \"note\": \"The flush timer armed on every message, so the object woke for each ping from the phone.\"\n  },\n  {\n    \"day\": \"2026-12-03\",\n    \"wakes\": 41,\n    \"armed\": false,\n    \"note\": \"Armed only while dirty.\"\n  }\n]\n";
 const CHART: &str = "reports/wake-chart.png";
 const TRACE_BYTES: u64 = 2_411_724;
+pub(crate) const PROJECT: &[&str] = &[
+    "crates/mobile/src/layout/mod.rs",
+    "crates/mobile/src/layout/markdown.rs",
+    "crates/mobile/src/layout/rows.rs",
+    "crates/text/src/layout.rs",
+    "crates/text/src/prepare.rs",
+    "crates/markdown/src/parser.rs",
+    "apps/ios/Zeron/Transcript/TranscriptListView.swift",
+    "apps/ios/Zeron/Composer/ComposerBar.swift",
+    "docs/mobile-rewrite.md",
+    "README.md",
+];
 const SOURCES: [&str; 3] = [".rs", ".swift", ".ts"];
 
 fn text(path: &str) -> Option<&str> {
@@ -15,6 +27,7 @@ fn text(path: &str) -> Option<&str> {
         "reports/hibernation-audit.md" => Some(AUDIT),
         "reports/wake-latency.csv" => Some(LATENCY),
         "reports/wake-days.json" => Some(DAYS),
+        "docs/mobile-rewrite.md" | "README.md" => Some(AUDIT),
         _ => None,
     }
 }
@@ -47,9 +60,39 @@ pub(crate) fn list(dir: &str) -> Value {
             entry("wake-trace.zip", TRACE_BYTES),
         ]
     } else {
-        Vec::new()
+        project(dir)
     };
     json!({ "checkoutId": "demo", "directory": dir, "entries": entries, "truncated": false })
+}
+
+fn project(dir: &str) -> Vec<Value> {
+    let mut seen = std::collections::BTreeSet::new();
+    let root = dir.is_empty().then_some(CHART);
+    for path in PROJECT.iter().copied().chain(root) {
+        let inside = if dir.is_empty() {
+            Some(path)
+        } else {
+            path.strip_prefix(dir).and_then(|rest| rest.strip_prefix('/'))
+        };
+        let Some(inside) = inside else { continue };
+        let (name, file) = match inside.split_once('/') {
+            Some((name, _)) => (name, false),
+            None => (inside, true),
+        };
+        seen.insert((file, name));
+    }
+    seen.into_iter()
+        .map(|(file, name)| {
+            json!({
+                "path": if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") },
+                "name": name,
+                "kind": if file { "file" } else { "directory" },
+                "size": file.then_some(1_842),
+                "ignored": false,
+                "readOnly": false,
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn read(path: &str) -> Option<Value> {

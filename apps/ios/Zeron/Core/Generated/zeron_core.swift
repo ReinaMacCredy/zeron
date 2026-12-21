@@ -1326,6 +1326,12 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func limitCard(chatId: String)  -> LimitCard?
     
+    /**
+     * A chat's folder, or a project's when `chat_id` is `None`. An empty
+     * `directory` is the root.
+     */
+    func listFiles(deviceId: String, chatId: String?, spaceId: String?, directory: String) async throws  -> FileFolder
+    
     func listFolders(deviceId: String, path: String?) async throws  -> FolderListing
     
     func listHarnesses(deviceId: String) async  -> [HarnessInfo]
@@ -1371,6 +1377,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func readAttachment(deviceId: String, path: String) async throws  -> Data
     
     func readChatFile(chatId: String, path: String) async throws  -> Data
+    
+    func readProjectFile(deviceId: String, spaceId: String, path: String) async throws  -> Data
     
     func registerPushTarget(token: String, environment: String, prefs: PushPrefs) async throws 
     
@@ -1916,6 +1924,26 @@ open func limitCard(chatId: String) -> LimitCard?  {
 })
 }
     
+    /**
+     * A chat's folder, or a project's when `chat_id` is `None`. An empty
+     * `directory` is the root.
+     */
+open func listFiles(deviceId: String, chatId: String?, spaceId: String?, directory: String)async throws  -> FileFolder  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_list_files(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterOptionString.lower(chatId),FfiConverterOptionString.lower(spaceId),FfiConverterString.lower(directory)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeFileFolder_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
 open func listFolders(deviceId: String, path: String?)async throws  -> FolderListing  {
     return
         try  await uniffiRustCallAsync(
@@ -2163,6 +2191,22 @@ open func readChatFile(chatId: String, path: String)async throws  -> Data  {
             rustFutureFunc: {
                 uniffi_zeron_mobile_fn_method_coreclient_read_chat_file(
                         self.uniffiCloneHandle(),FfiConverterString.lower(chatId),FfiConverterString.lower(path)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterData.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func readProjectFile(deviceId: String, spaceId: String, path: String)async throws  -> Data  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_read_project_file(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(spaceId),FfiConverterString.lower(path)
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
@@ -13136,6 +13180,126 @@ public func FfiConverterTypeFade_lift(_ buf: RustBuffer) throws -> Fade {
 #endif
 public func FfiConverterTypeFade_lower(_ value: Fade) -> RustBuffer {
     return FfiConverterTypeFade.lower(value)
+}
+
+
+public struct FileEntry: Equatable, Hashable {
+    public var path: String
+    public var name: String
+    public var isDir: Bool
+    public var size: UInt64?
+    public var ignored: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, name: String, isDir: Bool, size: UInt64?, ignored: Bool) {
+        self.path = path
+        self.name = name
+        self.isDir = isDir
+        self.size = size
+        self.ignored = ignored
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FileEntry: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFileEntry: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FileEntry {
+        return
+            try FileEntry(
+                path: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                isDir: FfiConverterBool.read(from: &buf), 
+                size: FfiConverterOptionUInt64.read(from: &buf), 
+                ignored: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FileEntry, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterBool.write(value.isDir, into: &buf)
+        FfiConverterOptionUInt64.write(value.size, into: &buf)
+        FfiConverterBool.write(value.ignored, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileEntry_lift(_ buf: RustBuffer) throws -> FileEntry {
+    return try FfiConverterTypeFileEntry.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileEntry_lower(_ value: FileEntry) -> RustBuffer {
+    return FfiConverterTypeFileEntry.lower(value)
+}
+
+
+public struct FileFolder: Equatable, Hashable {
+    public var entries: [FileEntry]
+    public var whole: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(entries: [FileEntry], whole: Bool) {
+        self.entries = entries
+        self.whole = whole
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FileFolder: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFileFolder: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FileFolder {
+        return
+            try FileFolder(
+                entries: FfiConverterSequenceTypeFileEntry.read(from: &buf), 
+                whole: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FileFolder, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeFileEntry.write(value.entries, into: &buf)
+        FfiConverterBool.write(value.whole, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileFolder_lift(_ buf: RustBuffer) throws -> FileFolder {
+    return try FfiConverterTypeFileFolder.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFileFolder_lower(_ value: FileFolder) -> RustBuffer {
+    return FfiConverterTypeFileFolder.lower(value)
 }
 
 
@@ -35431,6 +35595,31 @@ fileprivate struct FfiConverterSequenceTypeFade: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFileEntry: FfiConverterRustBuffer {
+    typealias SwiftType = [FileEntry]
+
+    public static func write(_ value: [FileEntry], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFileEntry.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FileEntry] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FileEntry]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFileEntry.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFileMatch: FfiConverterRustBuffer {
     typealias SwiftType = [FileMatch]
 
@@ -38989,6 +39178,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_limit_card() != 34138) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_list_files() != 30595) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_list_folders() != 12813) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -39056,6 +39248,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_read_chat_file() != 26343) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_read_project_file() != 14857) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_register_push_target() != 9960) {

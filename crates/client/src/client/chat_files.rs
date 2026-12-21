@@ -1,8 +1,9 @@
-use serde_json::json;
+use serde_json::{Value, json};
 use zeron_proto::device_paths::{drive_path, expand_home};
 use zeron_proto::{
-    FolderListing, WorkspaceDirectoryPage, WorkspaceEntryKind, WorkspaceFileText,
-    WorkspaceImageChunk, WorkspaceReadOnlyReason,
+    FolderListing, ListWorkspaceDirectoryRequest, WorkspaceDirectoryPage, WorkspaceEntry,
+    WorkspaceEntryKind, WorkspaceFileText, WorkspaceImageChunk, WorkspaceReadOnlyReason,
+    WorkspaceTarget,
 };
 use zeron_rpc::methods;
 
@@ -50,57 +51,121 @@ impl Client {
 
     pub async fn chat_folder(&self, chat_id: &str, dir: &str) -> Result<ChatFolder> {
         let (device, _) = self.chat_place(chat_id)?;
-        let mut files = Vec::new();
-        let mut cursor: Option<String> = None;
-        for page in 0..MAX_PAGES {
-            let mut params = json!({ "chatId": chat_id, "directory": dir, "includeIgnored": true });
-            if let Some(cursor) = &cursor {
-                params["cursor"] = json!(cursor);
-            }
-            let listed: WorkspaceDirectoryPage = self
-                .host_call(&device, methods::LIST_WORKSPACE_DIRECTORY, params)
-                .await?;
-            files.extend(
-                listed
-                    .entries
-                    .into_iter()
-                    .filter(|e| e.kind != WorkspaceEntryKind::Directory)
-                    .map(|e| (e.path, e.size)),
-            );
-            match listed.next_cursor {
-                Some(next) if page + 1 < MAX_PAGES => cursor = Some(next),
-                Some(_) => {
-                    return Ok(ChatFolder {
-                        files,
-                        whole: false,
-                    });
-                }
-                None => {
-                    return Ok(ChatFolder {
-                        files,
-                        whole: !listed.truncated,
-                    });
-                }
-            }
-        }
-        Ok(ChatFolder {
-            files,
-            whole: false,
-        })
+        let target = WorkspaceTarget {
+            chat_id: Some(chat_id.to_owned()),
+            space_id: None,
+            checkout_path: None,
+        };
+        let (entries, whole) = self.workspace_folder(&device, target, dir, true).await?;
+        let files = entries
+            .into_iter()
+            .filter(|e| e.kind != WorkspaceEntryKind::Directory)
+            .map(|e| (e.path, e.size))
+            .collect();
+        Ok(ChatFolder { files, whole })
     }
 
-    async fn chat_file_text(
+    /// One folder's entries, and whether that is all of them.
+    pub async fn workspace_folder(
         &self,
         device: &str,
-        chat_id: &str,
+        target: WorkspaceTarget,
+        dir: &str,
+        include_ignored: bool,
+    ) -> Result<(Vec<WorkspaceEntry>, bool)> {
+        let mut entries = Vec::new();
+        let mut request = ListWorkspaceDirectoryRequest {
+            target,
+            directory: dir.to_owned(),
+            include_ignored,
+            cursor: None,
+        };
+        for _ in 0..MAX_PAGES {
+            let listed: WorkspaceDirectoryPage = self
+                .host_call(device, methods::LIST_WORKSPACE_DIRECTORY, json!(request))
+                .await?;
+            entries.extend(listed.entries);
+            if listed.next_cursor.is_none() {
+                return Ok((entries, !listed.truncated));
+            }
+            request.cursor = listed.next_cursor;
+        }
+        Ok((entries, false))
+    }
+
+    pub async fn read_project_file(
+        &self,
+        device: &str,
+        space_id: &str,
+        path: &str,
+    ) -> Result<Vec<u8>> {
+        let target = json!({ "spaceId": space_id });
+        if picture(path) {
+            // The host reads a project picture only for the checkout it last listed.
+            let request = ListWorkspaceDirectoryRequest {
+                target: WorkspaceTarget {
+                    chat_id: None,
+                    space_id: Some(space_id.to_owned()),
+                    checkout_path: None,
+                },
+                directory: path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned(),
+                include_ignored: true,
+                cursor: None,
+            };
+            let listed: WorkspaceDirectoryPage = self
+                .host_call(device, methods::LIST_WORKSPACE_DIRECTORY, json!(request))
+                .await?;
+            let checkout = listed.checkout_id.unwrap_or_default();
+            return self
+                .workspace_picture(device, target, path, &checkout)
+                .await;
+        }
+        self.workspace_text(device, target, path)
+            .await?
+            .text
+            .map(String::into_bytes)
+            .ok_or_else(|| ClientError::Unsupported("a preview of this kind of file".into()))
+    }
+
+    async fn workspace_text(
+        &self,
+        device: &str,
+        mut params: Value,
         path: &str,
     ) -> Result<WorkspaceFileText> {
-        self.host_call(
-            device,
-            methods::READ_WORKSPACE_FILE,
-            json!({ "chatId": chat_id, "path": path }),
-        )
-        .await
+        params["path"] = json!(path);
+        self.host_call(device, methods::READ_WORKSPACE_FILE, params)
+            .await
+    }
+
+    async fn workspace_picture(
+        &self,
+        device: &str,
+        mut params: Value,
+        path: &str,
+        checkout: &str,
+    ) -> Result<Vec<u8>> {
+        params["path"] = json!(path);
+        params["expectedCheckoutId"] = json!(checkout);
+        let mut out = Vec::new();
+        loop {
+            params["offset"] = json!(out.len());
+            let chunk: WorkspaceImageChunk = self
+                .host_call(device, methods::READ_WORKSPACE_IMAGE, params.clone())
+                .await?;
+            let data = crate::live::b64::decode(&chunk.data)
+                .ok_or_else(|| ClientError::HostError("picture data is not base64".into()))?;
+            if data.is_empty() && !chunk.done {
+                return Err(ClientError::HostError(
+                    "picture read made no progress".into(),
+                ));
+            }
+            out.extend(data);
+            if chunk.done {
+                return Ok(out);
+            }
+            params["expectedContentHash"] = json!(chunk.content_hash);
+        }
     }
 
     /// A chat's file and folder as its host reads them: a Windows host's with
@@ -130,7 +195,9 @@ impl Client {
     pub async fn chat_file_size(&self, chat_id: &str, path: &str) -> Result<u64> {
         let (device, cwd) = self.chat_place(chat_id)?;
         let (_, path) = self.host_place(&device, &cwd, path).await?;
-        let file = self.chat_file_text(&device, chat_id, &path).await?;
+        let file = self
+            .workspace_text(&device, json!({ "chatId": chat_id }), &path)
+            .await?;
         if file.read_only_reason == Some(WorkspaceReadOnlyReason::NotRegularFile) {
             return Err(ClientError::NotFound(path));
         }
@@ -142,7 +209,9 @@ impl Client {
         let (cwd, file) = self.host_place(&device, &cwd, path).await?;
         let path = within(&file, cwd.trim_end_matches('/')).unwrap_or(&file);
         if !picture(path) {
-            let file = self.chat_file_text(&device, chat_id, path).await?;
+            let file = self
+                .workspace_text(&device, json!({ "chatId": chat_id }), path)
+                .await?;
             return file
                 .text
                 .map(String::into_bytes)
@@ -156,34 +225,7 @@ impl Client {
                 .as_ref()
                 .clone());
         }
-        let mut out = Vec::new();
-        let mut hash: Option<String> = None;
-        loop {
-            let chunk: WorkspaceImageChunk = self
-                .host_call(
-                    &device,
-                    methods::READ_WORKSPACE_IMAGE,
-                    json!({
-                        "chatId": chat_id,
-                        "path": path,
-                        "expectedCheckoutId": "",
-                        "offset": out.len(),
-                        "expectedContentHash": hash,
-                    }),
-                )
-                .await?;
-            let data = crate::live::b64::decode(&chunk.data)
-                .ok_or_else(|| ClientError::HostError("picture data is not base64".into()))?;
-            if data.is_empty() && !chunk.done {
-                return Err(ClientError::HostError(
-                    "picture read made no progress".into(),
-                ));
-            }
-            out.extend(data);
-            if chunk.done {
-                return Ok(out);
-            }
-            hash = Some(chunk.content_hash);
-        }
+        self.workspace_picture(&device, json!({ "chatId": chat_id }), path, "")
+            .await
     }
 }

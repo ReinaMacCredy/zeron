@@ -2148,20 +2148,8 @@ impl Client {
     ) -> Result<Vec<zeron_proto::FileSearchMatch>> {
         match self.inner.backend() {
             Backend::Demo(_) => {
-                const FILES: &[&str] = &[
-                    "crates/mobile/src/layout/mod.rs",
-                    "crates/mobile/src/layout/markdown.rs",
-                    "crates/mobile/src/layout/rows.rs",
-                    "crates/text/src/layout.rs",
-                    "crates/text/src/prepare.rs",
-                    "crates/markdown/src/parser.rs",
-                    "apps/ios/Zeron/Transcript/TranscriptListView.swift",
-                    "apps/ios/Zeron/Composer/ComposerBar.swift",
-                    "docs/mobile-rewrite.md",
-                    "README.md",
-                ];
                 let q = query.to_lowercase();
-                Ok(FILES
+                Ok(crate::demo::files::PROJECT
                     .iter()
                     .filter(|p| q.is_empty() || p.to_lowercase().contains(&q))
                     .map(|p| zeron_proto::FileSearchMatch {
