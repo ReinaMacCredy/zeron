@@ -43,13 +43,18 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     private let body = UIView()
     private let closePan = UIPanGestureRecognizer()
 
-    private(set) lazy var nav: UINavigationController = {
+    private weak var shownIn: UINavigationController?
+
+    /// What to present. The navigation controller owns the pane, so whoever keeps a pane keeps this.
+    var nav: UINavigationController {
+        if let shownIn { return shownIn }
         let nav = MainTabController.nav(self)
         nav.navigationBar.prefersLargeTitles = false
         nav.modalPresentationStyle = .custom
         nav.transitioningDelegate = transition
+        shownIn = nav
         return nav
-    }()
+    }
 
     init(app: AppModel, place: Place, source: SessionSource?) {
         self.app = app

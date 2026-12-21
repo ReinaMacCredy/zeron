@@ -189,7 +189,8 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     private weak var paneInteraction: UIPercentDrivenInteractiveTransition?
-    private var homePane: SidePaneController?
+    private var homePaneNav: UINavigationController?
+    private var homePane: SidePaneController? { homePaneNav?.viewControllers.first as? SidePaneController }
 
     private var homePlace: SidePaneController.Place? {
         home?.paneProject.map { SidePaneController.Place(deviceId: $0.device, projectId: $0.id) }
@@ -198,10 +199,11 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     private func openHomePane(following interaction: UIPercentDrivenInteractiveTransition? = nil) {
         guard presentedViewController == nil, let place = homePlace else { return }
         let pane = homePane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: nil)
-        homePane = pane
+        let nav = pane.nav
+        homePaneNav = nav
         if interaction == nil { view.endEditing(true) }
         pane.transition.interaction = interaction
-        present(pane.nav, animated: true)
+        present(nav, animated: true)
     }
 
     private lazy var homePaneItem: UIBarButtonItem = {

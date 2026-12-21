@@ -63,8 +63,7 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
         table.accessibilityIdentifier = "files"
         table.register(FileRowCell.self, forCellReuseIdentifier: FileRowCell.id)
         table.refreshControl = UIRefreshControl(frame: .zero, primaryAction: UIAction { [weak self] _ in self?.reload() })
-        table.frame = view.bounds
-        table.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        table.translatesAutoresizingMaskIntoConstraints = false
         table.tableHeaderView = searchHead()
         rows.defaultRowAnimation = .fade
         message.isHidden = true
@@ -72,6 +71,13 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
         message.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(message)
         view.addSubview(table)
+        view.keyboardLayoutGuide.usesBottomSafeArea = false
+        NSLayoutConstraint.activate([
+            table.topAnchor.constraint(equalTo: view.topAnchor),
+            table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            table.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: FilesViewController, _) in
             self.styleField()
             self.paint(animated: false)
@@ -143,6 +149,7 @@ final class FilesViewController: UIViewController, UITableViewDelegate, UITextFi
     private func reload() {
         loadLetters()
         for folder in [""] + open.sorted() where folders[folder] != .loading { load(folder, quiet: true) }
+        if !query.isEmpty { searchChanged() }
     }
 
     private func load(_ folder: String, quiet: Bool = false) {

@@ -379,7 +379,7 @@ final class GitViewController: UIViewController, UITableViewDelegate {
         parent?.navigationController?.pushViewController(FileDiffViewController(name: name, folder: folder, sides: sides), animated: true)
     }
 
-    private func enqueue(_ work: @escaping (GitCheckout) async throws -> GitTreeView) {
+    private func enqueue(syncing: Bool = false, _ work: @escaping (GitCheckout) async throws -> GitTreeView) {
         guard let checkout else { return }
         let before = queue
         queued += 1
@@ -395,7 +395,7 @@ final class GitViewController: UIViewController, UITableViewDelegate {
             if let next { self.tree = next }
             self.queued -= 1
             if self.queued == 0 { self.ticks = [:] }
-            self.sync = nil
+            if syncing { self.sync = nil }
             self.paint()
         }
     }
@@ -422,7 +422,7 @@ final class GitViewController: UIViewController, UITableViewDelegate {
         if let refusal = tree?.pullRefusal { return Toast.show(refusal, in: view.window, above: bar) }
         sync = .pull
         paint()
-        enqueue { try await $0.pull() }
+        enqueue(syncing: true) { try await $0.pull() }
     }
 
     private func confirmPush() {
@@ -434,7 +434,7 @@ final class GitViewController: UIViewController, UITableViewDelegate {
             guard let self, self.sync == nil else { return }
             self.sync = .push
             self.paint()
-            self.enqueue { try await $0.push() }
+            self.enqueue(syncing: true) { try await $0.push() }
         })
         present(alert, animated: true)
     }

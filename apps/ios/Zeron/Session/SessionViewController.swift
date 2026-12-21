@@ -507,7 +507,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         pane?.activity()?.initialSection = section
     }
 
-    private var pane: SidePaneController?
+    private var paneNav: UINavigationController?
+    private var pane: SidePaneController? { paneNav?.viewControllers.first as? SidePaneController }
 
     private func togglePane() {
         if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed { return showCompanions(section: nil) }
@@ -520,12 +521,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let row = app.row(chatId)
         let place = SidePaneController.Place(deviceId: row?.deviceId ?? "", projectId: row?.project?.id, chatId: chatId, cwd: row?.cwd)
         let pane = self.pane.flatMap { $0.place == place ? $0 : nil } ?? SidePaneController(app: app, place: place, source: source)
-        self.pane = pane
+        let nav = pane.nav
+        paneNav = nav
         pane.openChat = { [weak self] id in self?.openSideChat(id) }
         if let tab { pane.show(tab) }
         if interaction == nil { view.endEditing(true) }
         pane.transition.interaction = interaction
-        present(pane.nav, animated: true)
+        present(nav, animated: true)
     }
 
     func settlePane(finish: Bool) {

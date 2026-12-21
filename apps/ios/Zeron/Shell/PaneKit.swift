@@ -135,6 +135,12 @@ final class PaneMessage: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    // Only the button takes touches, so a page's header and list behind the message stay usable.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        return hit === self ? nil : hit
+    }
+
     func show(_ text: String, action title: String? = nil, act: (() -> Void)? = nil) {
         self.act = act
         label.font = PaneFont.ui(.sans, 15)

@@ -260,8 +260,8 @@ final class RunInSheet: PlaceSheet {
     init(content: @escaping () -> Content, onDevice: @escaping (UIView) -> Void, onBranch: @escaping (UIView) -> Void, onWorktree: @escaping (Bool) -> Void) {
         self.content = content
         super.init(title: "Run in", searchFor: "Search projects")
-        device.addAction(UIAction { [device] _ in onDevice(device) }, for: .touchUpInside)
-        branch.addAction(UIAction { [branch] _ in onBranch(branch) }, for: .touchUpInside)
+        device.addAction(UIAction { [weak device] _ in device.map(onDevice) }, for: .touchUpInside)
+        branch.addAction(UIAction { [weak branch] _ in branch.map(onBranch) }, for: .touchUpInside)
         worktree.onChange = onWorktree
         let row = UIStackView(arrangedSubviews: [device, branch])
         row.distribution = .fillEqually
