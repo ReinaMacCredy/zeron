@@ -415,6 +415,8 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     private var project: ProjectOption? { app.projectOptions.first { $0.id == draft.projectId } }
+    /// The picked project when its folder is on a computer.
+    var paneProject: ProjectOption? { runsOnCloud ? nil : project }
     private var deviceId: String { project?.device ?? draft.hostId ?? "" }
     private var offlineHost: String? {
         if let project { return project.online ? nil : project.deviceName }
@@ -449,6 +451,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
     }
 
     private func syncPlace() {
+        mainShell?.syncHomePane()
         showPlace()
         runIn?.reload()
     }

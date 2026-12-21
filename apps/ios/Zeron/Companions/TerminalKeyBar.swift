@@ -28,15 +28,20 @@ final class TerminalKeyBar: UIInputView {
     private let fade = CAGradientLayer()
     private var repeatTimer: Timer?
 
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 52), inputViewStyle: .keyboard)
+    /// Docked in a page instead of riding the keyboard.
+    private let docked: Bool
+    private var dismissButton: UIButton!
+
+    init(docked: Bool = false) {
+        self.docked = docked
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 52), inputViewStyle: docked ? .default : .keyboard)
         allowsSelfSizing = true
         translatesAutoresizingMaskIntoConstraints = false
         backgroundColor = .clear
 
         scroller.showsHorizontalScrollIndicator = false
         scroller.alwaysBounceHorizontal = true
-        scroller.contentInset = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        scroller.contentInset = UIEdgeInsets(top: 0, left: docked ? 14 : 8, bottom: 0, right: 8)
         scroller.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroller)
         stack.axis = .horizontal
@@ -48,6 +53,7 @@ final class TerminalKeyBar: UIInputView {
         let dismiss = key(symbol: "keyboard.chevron.compact.down", label: "Hide keyboard") { [weak self] in self?.onAction?(.dismiss) }
         dismiss.translatesAutoresizingMaskIntoConstraints = false
         addSubview(dismiss)
+        dismissButton = dismiss
 
         ctrlButton = key(title: "ctrl", label: "Control") { [weak self] in self?.toggle(\.ctrl) }
         altButton = key(title: "alt", label: "Option") { [weak self] in self?.toggle(\.alt) }
@@ -73,7 +79,7 @@ final class TerminalKeyBar: UIInputView {
             scroller.topAnchor.constraint(equalTo: topAnchor),
             scroller.bottomAnchor.constraint(equalTo: bottomAnchor),
             scroller.trailingAnchor.constraint(equalTo: dismiss.leadingAnchor, constant: -4),
-            dismiss.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
+            dismiss.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: docked ? -14 : -8),
             dismiss.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.leadingAnchor.constraint(equalTo: scroller.contentLayoutGuide.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: scroller.contentLayoutGuide.trailingAnchor),
@@ -109,21 +115,33 @@ final class TerminalKeyBar: UIInputView {
         }
     }
 
-    private func style(_ button: UIButton, _ latch: Latch) {
-        var c = button.configuration ?? .glass()
-        switch latch {
-        case .off:
-            c = UIButton.Configuration.glass()
-            c.baseForegroundColor = Palette.text
-        case .once:
-            c = UIButton.Configuration.prominentGlass()
-            c.baseBackgroundColor = Palette.accent.withAlphaComponent(0.75)
-            c.baseForegroundColor = .white
-        case .locked:
-            c = UIButton.Configuration.prominentGlass()
-            c.baseBackgroundColor = Palette.accent
-            c.baseForegroundColor = .white
+    func setKeyboard(shown: Bool) {
+        dismissButton.configuration?.image = Self.symbol(shown ? "keyboard.chevron.compact.down" : "keyboard")
+        dismissButton.accessibilityLabel = shown ? "Hide keyboard" : "Show keyboard"
+        dismissButton.accessibilityIdentifier = "terminal-keyboard"
+    }
+
+    private func plain(_ fill: UIColor? = nil) -> UIButton.Configuration {
+        guard docked else {
+            guard let fill else { return .glass() }
+            var c = UIButton.Configuration.prominentGlass()
+            c.baseBackgroundColor = fill
+            return c
         }
+        var c = UIButton.Configuration.filled()
+        c.baseBackgroundColor = fill ?? Palette.controlFill
+        c.cornerStyle = .fixed
+        c.background.cornerRadius = 11
+        return c
+    }
+
+    private static func symbol(_ name: String) -> UIImage? {
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+    }
+
+    private func style(_ button: UIButton, _ latch: Latch) {
+        var c = plain(latch == .off ? nil : latch == .once ? Palette.accent.withAlphaComponent(0.75) : Palette.accent)
+        c.baseForegroundColor = latch == .off ? Palette.text : .white
         c.title = button.configuration?.title
         c.titleTextAttributesTransformer = Self.titleFont
         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
@@ -138,16 +156,16 @@ final class TerminalKeyBar: UIInputView {
     }
 
     private func key(title: String? = nil, symbol: String? = nil, label: String, action: @escaping () -> Void) -> UIButton {
-        var c = UIButton.Configuration.glass()
+        var c = plain()
         c.baseForegroundColor = Palette.text
-        c.cornerStyle = .capsule
+        if !docked { c.cornerStyle = .capsule }
         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
         if let title {
             c.title = title
             c.titleTextAttributesTransformer = Self.titleFont
         }
         if let symbol {
-            c.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+            c.image = Self.symbol(symbol)
         }
         let b = UIButton(configuration: c, primaryAction: UIAction { _ in action() })
         b.accessibilityLabel = label

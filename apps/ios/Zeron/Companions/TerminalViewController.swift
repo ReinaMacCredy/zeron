@@ -5,7 +5,10 @@ final class TerminalViewController: UIViewController {
     let chatId: String
     private(set) var current: TerminalTab?
     private var terminal: TerminalView?
-    private let keys = TerminalKeyBar()
+    /// One shell inside the side pane's Terminal tab, which draws the tabs and the key bar.
+    private let embedded: Bool
+    let keys: TerminalKeyBar
+    var onCurrentChange: (() -> Void)?
     private let status = TerminalStatusPill()
     private let keyboardButton = Glass.circleButton(symbol: "keyboard", size: 48, pointSize: 18)
     private let loader = StatusGlyph(.spinner)
@@ -15,7 +18,9 @@ final class TerminalViewController: UIViewController {
 
     static let background = Palette.dynamic(0xFAFAFB, 0x090909)
 
-    init(app: AppModel, chatId: String, tab: TerminalTab?) {
+    init(app: AppModel, chatId: String, tab: TerminalTab?, embedded: Bool = false) {
+        self.embedded = embedded
+        keys = TerminalKeyBar(docked: embedded)
         self.app = app
         self.chatId = chatId
         self.current = tab
@@ -27,7 +32,7 @@ final class TerminalViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = Self.background
+        view.backgroundColor = embedded ? .clear : Self.background
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.title = "Terminal"
         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.openAnother() })
@@ -51,6 +56,7 @@ final class TerminalViewController: UIViewController {
         keyboardButton.addAction(UIAction { [weak self] _ in _ = self?.terminal?.becomeFirstResponder() }, for: .touchUpInside)
         keyboardButton.accessibilityLabel = "Show keyboard"
         keyboardButton.accessibilityIdentifier = "terminal-keyboard"
+        keyboardButton.isHidden = embedded
         view.addSubview(keyboardButton)
 
         view.keyboardLayoutGuide.usesBottomSafeArea = false
@@ -80,6 +86,7 @@ final class TerminalViewController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        guard !embedded else { return }
         if current == nil, !opening { openAnother() }
         if traitCollection.horizontalSizeClass == .compact || splitViewController == nil {
             _ = terminal?.becomeFirstResponder()
@@ -88,9 +95,10 @@ final class TerminalViewController: UIViewController {
 
     private var opening = false
 
-    private func openAnother() {
+    func openAnother() {
         guard !opening else { return }
         opening = true
+        status.isHidden = true
         loader.alpha = 1
         let cols = terminal?.grid.cols ?? TerminalViewController.guessGrid(view.bounds.size).cols
         let rows = terminal?.grid.rows ?? TerminalViewController.guessGrid(view.bounds.size).rows
@@ -151,21 +159,28 @@ final class TerminalViewController: UIViewController {
         t.modifiers = { [weak self] in self?.keys.modifiers ?? KeyModifiers(ctrl: false, alt: false, shift: false) }
         t.consumeModifiers = { [weak self] in self?.keys.consume() }
         t.onAddToMessage = { [weak self] text in self?.addToMessage(text) }
-        t.onFirstResponderChange = { [weak self] focused in self?.setKeyboardButtonVisible(!focused) }
+        t.onFirstResponderChange = { [weak self] focused in
+            self?.keys.setKeyboard(shown: focused)
+            self?.setKeyboardButtonVisible(!focused)
+        }
         view.insertSubview(t, at: 0)
+        let edge: CGFloat = embedded ? 4 : 0
         NSLayoutConstraint.activate([
-            t.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            t.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-            t.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-            t.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            t.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: edge * 2),
+            t.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: edge),
+            t.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -edge),
+            t.bottomAnchor.constraint(equalTo: embedded ? view.bottomAnchor : view.keyboardLayoutGuide.topAnchor, constant: -edge * 2),
         ])
-        t.accessory = keys
+        if !embedded { t.accessory = keys }
         terminal = t
+        shownPhase = nil
         tabToken = tab.observe { [weak self] in self?.syncState() }
         syncTitle()
         syncState()
         if wasFocused { _ = t.becomeFirstResponder() }
         setKeyboardButtonVisible(!t.isFirstResponder)
+        keys.setKeyboard(shown: t.isFirstResponder)
+        onCurrentChange?()
     }
 
     private func tabsMenu() -> UIMenu {
@@ -246,7 +261,7 @@ final class TerminalViewController: UIViewController {
         case let .key(k): terminal.press(k)
         case let .text(t): terminal.insertText(t)
         case .paste: terminal.pasteFromClipboard()
-        case .dismiss: _ = terminal.resignFirstResponder()
+        case .dismiss: _ = terminal.isFirstResponder ? terminal.resignFirstResponder() : terminal.becomeFirstResponder()
         }
     }
 
@@ -264,7 +279,7 @@ final class TerminalViewController: UIViewController {
     @objc private func biggerCommand() { terminal.map { $0.setFontSize(min(22, $0.fontSize + 1)) } }
     @objc private func smallerCommand() { terminal.map { $0.setFontSize(max(8, $0.fontSize - 1)) } }
 
-    private func menu() -> UIMenu {
+    func menu() -> UIMenu {
         UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
             guard let self, let tab = self.current else { return done([]) }
             let size = UIMenu(title: "Text Size", options: .displayInline, preferredElementSize: .small, children: [
@@ -301,7 +316,13 @@ final class TerminalViewController: UIViewController {
     }
 
     private func leave() {
-        if let nav = navigationController, nav.viewControllers.count > 1 {
+        if embedded {
+            terminal?.removeFromSuperview()
+            terminal = nil
+            current = nil
+            tabToken = nil
+            onCurrentChange?()
+        } else if let nav = navigationController, nav.viewControllers.count > 1 {
             nav.popViewController(animated: true)
         } else {
             (splitViewController as? SplitRootController)?.closeCompanion(self)
