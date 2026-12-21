@@ -44,6 +44,7 @@ struct SidebarTree {
 
     private let nested: [String: [SessionRowVM]]
     private let members: [String: [SessionRowVM]]
+    private let nests: Bool
     /// Groups drawn under the session that opened them, by group id.
     private(set) var hosted = Set<String>()
     var asking = Set<String>()
@@ -52,7 +53,9 @@ struct SidebarTree {
     var openSettled = Set<String>()
     var shows: (SessionRowVM) -> Bool = { _ in true }
 
-    init(_ page: AppModel.FrontPage) {
+    /// Activity lists every chat on its own, as before: nothing hangs under a loose row there.
+    init(_ page: AppModel.FrontPage, nests: Bool = true) {
+        self.nests = nests
         nested = page.nested
         members = page.sectionSessions
         var home: [String: String] = [:]
@@ -71,7 +74,7 @@ struct SidebarTree {
             return rooted(lead, seen)
         }
 
-        for folder in page.folders {
+        for folder in page.folders where nests {
             guard let lead = Self.lead(folder.id), folder.symbol != "pin" || home[lead] == folder.id else { continue }
             if home[lead] == folder.id || rooted(lead) { hosted.insert(folder.id) }
         }
@@ -103,7 +106,8 @@ struct SidebarTree {
 
     func loose(_ rows: [SessionRowVM]) -> [Line] {
         rows.flatMap { row -> [Line] in
-            asking.contains(row.id) && kids(row.id).isEmpty ? [] : lines(row, TreePlace())
+            if !nests { return [.row(Self.solo(row))] }
+            return asking.contains(row.id) && kids(row.id).isEmpty ? [] : lines(row, TreePlace())
         }
     }
 

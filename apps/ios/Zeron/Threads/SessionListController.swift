@@ -825,7 +825,7 @@ class SessionsViewController: SessionListController {
     }
 
     private func plantTree() {
-        var next = SidebarTree(app.frontPage)
+        var next = SidebarTree(app.frontPage, nests: !app.activityOn)
         next.closedLeads = closedLeads
         next.openSettled = openSettled
         next.folded = { [unowned self] in isCollapsed($0) }
