@@ -145,12 +145,12 @@ final class SlashCommandFlowTests: XCTestCase {
         XCTAssertEqual(input.value as? String, "/context", "kept for an online host")
         snapshot(app, "new-session-context-offline")
         app.buttons["home-run-in"].tap()
-        XCTAssertTrue(app.tables["run-in-sheet"].waitForExistence(timeout: 5))
-        let edge = app.tables["run-in-sheet"].cells.matching(NSPredicate(format: "label == 'edge' OR label BEGINSWITH 'edge,'")).firstMatch
+        let sheet = app.collectionViews["run-in-sheet"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        let edge = sheet.cells.matching(NSPredicate(format: "label == 'edge' OR label BEGINSWITH 'edge,'")).firstMatch
         XCTAssertTrue(edge.waitForExistence(timeout: 5))
         edge.tap()
-        app.navigationBars.buttons.matching(NSPredicate(format: "label ==[c] 'close'")).firstMatch.tap()
-        XCTAssertTrue(app.tables["run-in-sheet"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5), "picking a project closes the sheet")
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.buttons["card-compact"].waitForExistence(timeout: 20), "a Claude command creates the chat and answers with its card")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'You: /context'")).firstMatch.exists, "never a turn")
