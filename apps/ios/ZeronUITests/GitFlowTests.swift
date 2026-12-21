@@ -70,7 +70,7 @@ final class GitFlowTests: XCTestCase {
         snapshot(app, "git-ios-pr-activity")
 
         app = launch("git")
-        XCTAssertTrue(app.staticTexts["git-branch"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["git-checkout"].waitForExistence(timeout: 20))
         snapshot(app, "git-ios-working-tree")
 
         app = launch("git-history")
