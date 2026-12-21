@@ -329,7 +329,7 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         })
         button.tintColor = Palette.secondary
         button.frame = CGRect(x: 0, y: 0, width: 42, height: 42)
-        button.accessibilityLabel = "Close search"
+        button.accessibilityLabel = "Close"
         button.accessibilityIdentifier = "drawer-search-close"
         return button
     }
