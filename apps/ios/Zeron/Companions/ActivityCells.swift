@@ -196,7 +196,7 @@ final class ActivityRowView: UIView {
         }
         turnChevron(row.trail)
         title.accessibilityIdentifier = "\(row.id)-title"
-        title.accessibilityTraits = row.opens ? .button : .staticText
+        title.accessibilityHint = row.opens ? "Opens it" : nil
         detail.accessibilityIdentifier = "\(row.id)-line"
         setNeedsLayout()
     }
@@ -623,7 +623,6 @@ final class ActivityFoldCell: ActivityCell {
 
 final class ActivitySearchCell: ActivityCell {
     var onChange: ((String) -> Void)?
-    var onBegin: (() -> Void)?
     private let well = UIView()
     private let glass = UIImageView(image: Metrics.symbol("magnifyingglass", 14, .medium))
     private let field = UITextField()
@@ -643,7 +642,6 @@ final class ActivitySearchCell: ActivityCell {
         field.returnKeyType = .search
         field.accessibilityIdentifier = "activity-search"
         field.addAction(UIAction { [weak self] _ in self?.onChange?(self?.field.text ?? "") }, for: .editingChanged)
-        field.addAction(UIAction { [weak self] _ in self?.onBegin?() }, for: .editingDidBegin)
         field.addAction(UIAction { [weak self] _ in self?.field.resignFirstResponder() }, for: .editingDidEndOnExit)
         contentView.addSubview(well)
         well.addSubview(glass)
@@ -713,6 +711,11 @@ final class ActivitySideCard: ActivityCell {
         detail.frame = CGRect(x: 14, y: 12 + th + 5, width: card.bounds.width - 28 - 30, height: dh)
         add?.frame = CGRect(x: card.bounds.width - 14 - 8.5 - 22, y: 12 + th / 2 - 22, width: 44, height: 44)
     }
+}
+
+final class ActivityRoomCell: ActivityCell {
+    var room: CGFloat = 0
+    override var height: CGFloat { room }
 }
 
 final class ActivityMoreCell: ActivityCell {

@@ -32,7 +32,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         case review
         case action(Action)
         case empty(Section)
-        case summary, calm, sideCard, search, noMatch
+        case summary, calm, sideCard, search, noMatch, room
         case ask(String)
         case heading(Section)
         case fold(Fold)
@@ -187,7 +187,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             case let .terminal(id): cv.dequeueConfiguredReusableCell(using: terminal, for: path, item: id)
             case let .action(a): cv.dequeueConfiguredReusableCell(using: action, for: path, item: a)
             case let .empty(s): cv.dequeueConfiguredReusableCell(using: empty, for: path, item: s)
-            case .summary, .calm, .sideCard, .search, .noMatch, .ask, .heading, .fold, .group, .more: nil
+            case .summary, .calm, .sideCard, .search, .noMatch, .room, .ask, .heading, .fold, .group, .more: nil
             }
         }
     }
@@ -459,7 +459,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             return Toast.show("Couldn't answer it", in: view.window)
         }
         held[id] = (ask.requestId, Date())
-        pane.answered.insert(id)
+        if inPane { pane.answered.insert(id) }
         reconfigure(.delegated(id))
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self, let h = self.held[id], h.requestId == ask.requestId else { return }
@@ -488,9 +488,13 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
         }
     }
 
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        if inPane, let item = dataSource.itemIdentifier(for: indexPath) { show(item, in: cell) }
+    }
+
     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
         switch dataSource.itemIdentifier(for: indexPath) {
-        case .header, .empty, .summary, .calm, .search, .noMatch, .heading, nil: false
+        case .header, .empty, .summary, .calm, .search, .noMatch, .room, .heading, nil: false
         case let .run(id): runs[id].map(opens) ?? false
         case let .agent(id): transcripts[id]?.docId != nil
         default: true

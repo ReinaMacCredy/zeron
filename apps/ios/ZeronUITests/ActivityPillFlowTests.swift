@@ -27,8 +27,8 @@ final class ActivityPillFlowTests: XCTestCase {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
     }
 
-    private func subtitle(_ app: XCUIApplication, _ text: String) -> XCUIElement {
-        app.navigationBars.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
+    private func summary(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'activity-summary' AND label BEGINSWITH %@", text)).firstMatch
     }
 
     func testActivityPillOpensTheActivitySheet() {
@@ -53,7 +53,10 @@ final class ActivityPillFlowTests: XCTestCase {
         pill.tap()
         let sheet = app.collectionViews["companions"]
         XCTAssertTrue(sheet.waitForExistence(timeout: 5))
-        XCTAssertTrue(subtitle(app, "3 of 5 working").waitForExistence(timeout: 5))
+        XCTAssertTrue(summary(app, "3 working, 1 shell, 1 failed, 1 done").waitForExistence(timeout: 5))
+        XCTAssertFalse(sheet.staticTexts["activity-run-4-title"].exists, "failed work starts folded")
+        sheet.descendants(matching: .any)["activity-fold-failed"].tap()
+        XCTAssertTrue(sheet.staticTexts["activity-run-4-title"].waitForExistence(timeout: 5))
         XCTAssertEqual(sheet.staticTexts["activity-run-4-title"].label, "Reproduce the composer jump when the key…")
         XCTAssertTrue(sheet.staticTexts["activity-run-4-line"].label.hasPrefix("Failed"))
         let nested = sheet.staticTexts["activity-run-2-title"]
@@ -73,10 +76,10 @@ final class ActivityPillFlowTests: XCTestCase {
         XCTAssertTrue(sheet.staticTexts["activity-shell-0-title"].waitForNonExistence(timeout: 5))
 
         sheet.buttons["activity-run-1-stop"].tap()
-        XCTAssertTrue(subtitle(app, "2 of 5 working").waitForExistence(timeout: 5))
+        XCTAssertTrue(summary(app, "2 working").waitForExistence(timeout: 5))
         snapshot(app, "5-after-stop")
 
-        app.navigationBars.buttons.matching(NSPredicate(format: "label ==[c] 'close'")).firstMatch.tap()
+        app.buttons["side-pane-close"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
         XCTAssertTrue(pill.label.hasPrefix("2 working"), pill.label)
         XCTAssertFalse(pill.label.contains("shell"), pill.label)

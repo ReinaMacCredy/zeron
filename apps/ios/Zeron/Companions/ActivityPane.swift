@@ -19,6 +19,7 @@ extension CompanionsViewController {
         case search(count: Int)
         case more(String)
         case note(title: String?, detail: String)
+        case room(CGFloat)
     }
 
     struct PaneState {
@@ -28,6 +29,7 @@ extension CompanionsViewController {
         var limits: [Fold: Int] = [:]
         var groups: Set<String> = []
         var query = ""
+        var room: CGFloat = 0
         var lastActive: [String: Int64] = [:]
         var answered: Set<String> = []
         var leaving = false
@@ -78,7 +80,6 @@ extension CompanionsViewController {
                 self.pane.limits[.done] = nil
                 self.refreshPane(animated: false)
             }
-            cell.onBegin = { [weak self] in self?.bringToTop(.search) }
         }
         let more = UICollectionView.CellRegistration<ActivityMoreCell, Item> { [weak self] cell, _, item in
             guard case let .more(text) = self?.pane.faces[item], case let .more(fold) = item else { return }
@@ -86,6 +87,9 @@ extension CompanionsViewController {
         }
         let note = UICollectionView.CellRegistration<ActivityNoteCell, Item> { [weak self] cell, _, item in
             if case let .note(title, detail) = self?.pane.faces[item] { cell.configure(title: title, detail: detail) }
+        }
+        let room = UICollectionView.CellRegistration<ActivityRoomCell, Item> { [weak self] cell, _, item in
+            if case let .room(height) = self?.pane.faces[item] { cell.room = height }
         }
         return { [weak self] cv, path, item in
             switch self?.pane.faces[item] {
@@ -98,6 +102,7 @@ extension CompanionsViewController {
             case .search: cv.dequeueConfiguredReusableCell(using: search, for: path, item: item)
             case .more: cv.dequeueConfiguredReusableCell(using: more, for: path, item: item)
             case .note: cv.dequeueConfiguredReusableCell(using: note, for: path, item: item)
+            case .room: cv.dequeueConfiguredReusableCell(using: room, for: path, item: item)
             }
         }
     }
@@ -209,6 +214,7 @@ extension CompanionsViewController {
             if open {
                 if b.done.count > Fold.done.page || !pane.query.isEmpty { add(.search, .search(count: b.done.count)) }
                 addDone(b.done, add)
+                if pane.room > 0 { add(.room, .room(pane.room)) }
             }
         }
         return (items, faces)
@@ -345,7 +351,7 @@ extension CompanionsViewController {
             let clock = run.state == .working ? parts.popFirst() : nil
             let model = transcript.flatMap(Self.model) ?? parts.first.map(SubagentFormat.model)
             let ordinal = "activity-run-\(runOrder.firstIndex(of: id) ?? 0)"
-            var out = ActivityRow(id: ordinal, icon: .harness(run.delegated ? nil : harness), title: run.title, detail: Self.dotted([model, run.review]), depth: depth, opens: opens(run))
+            var out = ActivityRow(id: ordinal, icon: .harness(run.delegated ? app.row(id)?.harness : harness), title: run.title, detail: Self.dotted([model, run.review]), depth: depth, opens: opens(run))
             switch run.state {
             case .working:
                 out.badge = .working
@@ -408,11 +414,11 @@ extension CompanionsViewController {
 
     // MARK: Keeping it current
 
-    func refreshPane(animated: Bool) {
+    func refreshPane(animated: Bool, vanished: Bool = false) {
         guard !pane.leaving else { return }
         let next = layoutPane()
         let animates = animated && viewIfLoaded?.window != nil
-        if animates {
+        if animates, !vanished {
             let leaving = pane.items.filter { if case .ask = $0 { next.faces[$0] == nil } else { false } }
                 .compactMap { dataSource.indexPath(for: $0).flatMap(collectionView.cellForItem) as? ActivityAskCell }
             if !leaving.isEmpty {
@@ -420,7 +426,7 @@ extension CompanionsViewController {
                 leaving.forEach { $0.vanish() }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.21) { [weak self] in
                     self?.pane.leaving = false
-                    self?.refreshPane(animated: true)
+                    self?.refreshPane(animated: true, vanished: true)
                 }
                 return
             }
@@ -438,16 +444,39 @@ extension CompanionsViewController {
         if search, case let .search(count) = next.faces[.search], let path = dataSource.indexPath(for: .search) {
             (collectionView.cellForItem(at: path) as? ActivitySearchCell)?.configure(count: count, query: pane.query)
         }
-        guard moved || !changed.isEmpty else { return }
+        let reshaped = moved ? changed : changed.filter { item in
+            guard isLight(old[item], next.faces[item]) else { return true }
+            if let path = dataSource.indexPath(for: item), let cell = collectionView.cellForItem(at: path) { show(item, in: cell) }
+            return false
+        }
+        guard moved || !reshaped.isEmpty else { return }
         var s = NSDiffableDataSourceSnapshot<Section, Item>()
         s.appendSections([.agents])
         s.appendItems(next.items)
-        s.reconfigureItems(changed)
+        s.reconfigureItems(reshaped)
         guard moved, animates else { return dataSource.apply(s, animatingDifferences: false) }
         if UIAccessibility.isReduceMotionEnabled {
             UIView.transition(with: collectionView, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.dataSource.apply(s, animatingDifferences: false) }
         } else {
             ActivityMotion.run(0.28) { self.dataSource.apply(s, animatingDifferences: true) }
+        }
+    }
+
+    /// A change that keeps the row's height, so its cell takes it without a new snapshot.
+    private func isLight(_ old: Face?, _ next: Face?) -> Bool {
+        switch (old, next) {
+        case (.row, .row), (.summary, .summary): true
+        case let (.ask(a), .ask(b)): a.ask == b.ask && a.preview == b.preview
+        default: false
+        }
+    }
+
+    func show(_ item: Item, in cell: UICollectionViewCell) {
+        switch (pane.faces[item], cell) {
+        case let (.row(face), cell as ActivityRowCell): cell.configure(face)
+        case let (.ask(face), cell as ActivityAskCell): cell.configure(face)
+        case let (.summary(counts), cell as ActivitySummaryCell): cell.configure(counts)
+        default: break
         }
     }
 
@@ -528,8 +557,12 @@ extension CompanionsViewController {
 
     @objc private func keyboardMoved(_ note: Notification) {
         guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = view.window else { return }
-        let covered = max(0, view.convert(view.bounds, to: window).maxY - end.minY)
-        collectionView.contentInset.bottom = max(Self.paneFoot, covered - view.safeAreaInsets.bottom + 12)
+        let covered = view.convert(view.bounds, to: window).maxY - end.minY
+        collectionView.contentInset.bottom = max(Self.paneFoot, covered - view.safeAreaInsets.bottom)
+        // Room below the list keeps the field where it is as matches come and go.
+        pane.room = covered > 0 ? max(0, view.bounds.height - covered - 58) : 0
+        refreshPane(animated: false)
+        if covered > 0 { bringToTop(.search) }
     }
 
     static let paneFoot: CGFloat = 26
