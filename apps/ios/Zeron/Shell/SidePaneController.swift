@@ -135,7 +135,7 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     private func makePage(_ tab: Tab) -> UIViewController {
         switch (tab, place.chatId, source) {
         case let (.activity, chatId?, _):
-            let hub = CompanionsViewController(app: app, chatId: chatId, inSheet: true)
+            let hub = CompanionsViewController(app: app, chatId: chatId, inPane: true)
             hub.open = { [weak self] in self?.navigationController?.pushViewController($0, animated: true) }
             hub.openSideChat = { [weak self] id in self?.leave { $0?(id) } }
             return hub

@@ -290,7 +290,7 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
     private func companionsRoot(for chatId: String) -> CompanionsViewController {
         if inspectorChatId == chatId, let root = inspector.viewControllers.first as? CompanionsViewController { return root }
         inspectorChatId = chatId
-        let root = CompanionsViewController(app: app, chatId: chatId, inSheet: false)
+        let root = CompanionsViewController(app: app, chatId: chatId, inPane: false)
         root.close = { [weak self] in self?.hideCompanions() }
         root.showsClose = isCollapsed
         root.open = { [weak self] vc in self?.inspector.pushViewController(vc, animated: true) }
