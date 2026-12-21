@@ -323,6 +323,18 @@ pub(super) fn with_discovered_models_for(
             concrete_labels.entry(id).or_insert(label);
         }
     }
+    // A model the CLI names only through aliases ("default", "opus") reads as
+    // its family alias, not as "Default (recommended)".
+    for entry in entries {
+        if let Some(alias) = entry_text(entry, "value")
+            && is_alias(alias)
+            && !alias.starts_with("default")
+            && let Some(id) = entry_text(entry, "resolvedModel")
+            && let Some(label) = entry_text(entry, "displayName")
+        {
+            concrete_labels.entry(id).or_insert(label);
+        }
+    }
     let mut default = None;
     let mut valid = false;
     let mut reported = std::collections::HashSet::new();
