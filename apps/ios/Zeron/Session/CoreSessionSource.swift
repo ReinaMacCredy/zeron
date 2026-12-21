@@ -25,6 +25,8 @@ final class CoreSessionSource: SessionSource {
     private weak var shownContext: ContextSheetViewController?
     private weak var shownContextCard: ContextCardViewController?
     private weak var shownModel: ModelCardViewController?
+    private var profiles: [ProfileRow] = []
+    private var profilesFor: ChatConfig?
     private let reviewSheets = NSHashTable<AnyObject>.weakObjects()
 
     init(app: AppModel, client: CoreClient, handle: SessionHandle, chatId: String) {
@@ -167,6 +169,7 @@ final class CoreSessionSource: SessionSource {
         }
         shownContext?.reload()
         shownContextCard?.reload()
+        if shownModel != nil { loadProfiles() }
         shownModel?.reload()
         for case let sheet as ReviewReloading in reviewSheets.allObjects { sheet.reload() }
     }
@@ -403,10 +406,34 @@ final class CoreSessionSource: SessionSource {
                 self.setConfig { $0 = ContextExtend.pick(level, model: model, config: $0) }
             },
             accessMenu: { [weak self] in self?.accessMenu() },
+            profiles: .init(apply: { [weak self] in self?.applyProfile($0) }, save: { [weak self] in self?.saveProfile($0) }, detach: { [weak self] in
+                guard let self else { return }
+                self.reportFailure { try self.client.detachAgentProfile(chatId: self.chatId) }
+                self.profilesChanged()
+            }),
             groups: { [weak self] in await self?.modelGroups() ?? [] }
         )
         shownModel = card
+        profilesFor = nil
+        loadProfiles()
         return card
+    }
+
+    private func loadProfiles() {
+        guard let config = client.sessionConfig(chatId: chatId), config != profilesFor else { return }
+        profilesFor = config
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let rows = await self.client.profileRows(chatId: self.chatId)
+            guard self.profilesFor == config, rows != self.profiles else { return }
+            self.profiles = rows
+            self.shownModel?.reload()
+        }
+    }
+
+    private func profilesChanged() {
+        profilesFor = nil
+        refresh()
     }
 
     private func modelCardState() -> ModelCardViewController.State {
@@ -414,7 +441,7 @@ final class CoreSessionSource: SessionSource {
         let config = client.sessionConfig(chatId: chatId)
         let capabilities = handle.composer().host.capabilities
         let model = currentModel
-        var state = ModelCardViewController.State(harness: row?.harness ?? "claude-code", model: chrome.controls.model)
+        var state = ModelCardViewController.State(harness: row?.harness ?? "claude-code", instance: config?.instanceId, modelId: row?.model ?? model?.id, model: chrome.controls.model, profiles: profiles)
         state.efforts = model?.reasoningLevels ?? []
         if !state.efforts.isEmpty { state.effort = config?.reasoning ?? row?.reasoning ?? model?.defaultReasoning }
         state.fast = model.flatMap { m in config.flatMap { speedToggle(model: m, config: $0) } }
@@ -490,7 +517,12 @@ final class CoreSessionSource: SessionSource {
 
     static func accessRow(_ mode: AccessMode, plan: Bool?) -> ModelCardViewController.Access {
         let label = accessModes(offered: nil).first { $0.mode == mode }?.label ?? "Access"
-        return .init(title: plan == true ? "\(label) · Plan" : label, symbol: accessSymbol(mode), warning: mode == .fullAccess)
+        let short = switch mode {
+        case .supervised: "Ask"
+        case .autoAcceptEdits: "Edits"
+        case .fullAccess: "Full"
+        }
+        return .init(title: plan == true ? "\(label) · Plan" : label, short: plan == true ? "Plan" : short, warning: mode == .fullAccess)
     }
 
     static func accessMenu(current: AccessMode, offered: [AccessMode]?, plan: Bool?, onPlan: @escaping (Bool) -> Void, onPick: @escaping (AccessMode) -> Void) -> UIMenu {
@@ -537,16 +569,15 @@ final class CoreSessionSource: SessionSource {
         guard let row = app?.row(chatId) else { return [] }
         let harness = row.harness ?? "claude-code"
         let device = hostDevice
-        async let profileRows = client.profileRows(chatId: chatId)
         async let instances = client.listProviderInstances(deviceId: device)
         let config = client.sessionConfig(chatId: chatId)
         let current = Provider(
             harness: harness,
             instanceId: config?.instanceId,
-            label: (await instances).first { $0.id == config?.instanceId }?.label ?? row.harnessLabel ?? harness)
+            label: (await instances).first { $0.id == config?.instanceId }?.label ?? ModelCardViewController.vendor(harness))
         var providers = [current]
         if current.instanceId != nil {
-            providers.append(Provider(harness: harness, instanceId: nil, label: row.harnessLabel ?? harness))
+            providers.append(Provider(harness: harness, instanceId: nil, label: ModelCardViewController.vendor(harness)))
         }
         providers += await instances.filter { $0.id != current.instanceId }.map { Provider(harness: $0.harness, instanceId: $0.id, label: $0.label) }
         let catalogs = await withTaskGroup(of: (Int, InstanceModels).self) { group in
@@ -562,14 +593,7 @@ final class CoreSessionSource: SessionSource {
             for await (i, catalog) in group { out[i] = catalog }
             return out
         }
-        let profiles = await profileRows
         var groups: [ModelCardViewController.Group] = []
-        if !profiles.isEmpty {
-            groups.append(ModelCardViewController.profiles(profiles, apply: { [weak self] id in self?.applyProfile(id) }, save: { [weak self] id in self?.saveProfile(id) }, detach: { [weak self] in
-                guard let self else { return }
-                self.reportFailure { try self.client.detachAgentProfile(chatId: self.chatId) }
-            }))
-        }
         let labels = profileMenuLabels()
         for (i, provider) in providers.enumerated() {
             guard let catalog = catalogs[i] else { continue }
@@ -583,7 +607,7 @@ final class CoreSessionSource: SessionSource {
                 ]
             } else if i == 0 {
                 rows = catalog.models.map { m in
-                    .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, current: m.id == row.model, action: .pick { [weak self] in
+                    .init(id: m.id, agent: provider.harness, title: m.label, detail: m.description, action: .pick { [weak self] in
                         self?.pickModel(m, among: catalog.models)
                     })
                 }
@@ -594,7 +618,7 @@ final class CoreSessionSource: SessionSource {
                     })
                 }
             }
-            groups.append(.init(title: provider.label, rows: rows))
+            groups.append(.init(title: provider.label, harness: provider.harness, instance: provider.instanceId, rows: rows))
         }
         return groups
     }
@@ -605,7 +629,8 @@ final class CoreSessionSource: SessionSource {
             guard let self else { return }
             do {
                 guard let prompt = try await self.client.profileSwitchPrompt(chatId: chat, profileId: id) else {
-                    return try await self.client.applyAgentProfile(chatId: chat, profileId: id, note: nil, hint: nil)
+                    try await self.client.applyAgentProfile(chatId: chat, profileId: id, note: nil, hint: nil)
+                    return self.profilesChanged()
                 }
                 self.confirm(prompt) { [weak self] in
                     try await self?.client.applyAgentProfile(chatId: chat, profileId: id, note: prompt.note, hint: prompt.noteHint)
@@ -621,6 +646,7 @@ final class CoreSessionSource: SessionSource {
         Task { @MainActor [weak self] in
             do {
                 try await self?.client.saveChatIntoProfile(chatId: chat, profileId: id)
+                self?.profilesChanged()
             } catch {
                 self?.alert("\(error)")
             }
@@ -680,7 +706,10 @@ final class CoreSessionSource: SessionSource {
         let alert = UIAlertController(title: prompt.title, message: "\(prompt.lead).\n\n\(prompt.body)", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: prompt.cancel, style: .cancel))
         alert.addAction(UIAlertAction(title: prompt.confirm, style: .default) { _ in
-            Task { @MainActor in try? await apply() }
+            Task { @MainActor [weak self] in
+                try? await apply()
+                self?.profilesChanged()
+            }
         })
         alert.preferredAction = alert.actions.last
         onPresent?(alert)

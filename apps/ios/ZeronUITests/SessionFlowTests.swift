@@ -693,15 +693,12 @@ final class SessionFlowTests: XCTestCase {
         let control = app.buttons["composer-model"]
         XCTAssertTrue(control.waitForExistence(timeout: 5))
         control.tap()
-        let current = app.buttons["model-current"]
-        XCTAssertTrue(current.waitForExistence(timeout: 5))
-        current.tap()
-        XCTAssertTrue(app.textFields["models-search"].waitForExistence(timeout: 5), "the card turns to its Models page")
+        XCTAssertTrue(app.textFields["models-search"].waitForExistence(timeout: 5), "the sheet opens on the models")
         let item = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'model-row-' AND NOT identifier BEGINSWITH 'model-row-profile-'")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 5), "models load")
         snapshot(app, "model-card-models")
         item.tap()
-        XCTAssertTrue(current.waitForExistence(timeout: 5), "a pick returns to the first page")
+        XCTAssertTrue(app.staticTexts["model-title"].exists, "a pick keeps the sheet open")
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
     }

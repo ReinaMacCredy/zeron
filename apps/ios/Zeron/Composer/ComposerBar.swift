@@ -677,6 +677,9 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
         }
         card.present(from: anchor == .model ? modelButton : contextGauge, width: min(bounds.width + 8, 440))
+        guard card.isSheet else { return }
+        card.returnFocus = nil
+        textView.resignFirstResponder()
     }
 
     func beginFileMention() {
