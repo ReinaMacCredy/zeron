@@ -9,7 +9,7 @@ final class AgentTerminalViewController: UIViewController {
     private var poll: Task<Void, Never>?
     private let tabScroll = UIScrollView()
     private let tabStack = UIStackView()
-    private let output = UITextView()
+    private let output = AgentTerminalOutput()
     private let empty = UILabel()
     private let footer = UILabel()
 
@@ -36,13 +36,6 @@ final class AgentTerminalViewController: UIViewController {
         tabScroll.translatesAutoresizingMaskIntoConstraints = false
         tabScroll.addSubview(tabStack)
 
-        output.isEditable = false
-        output.isSelectable = true
-        output.font = Fonts.ui(.mono, 12)
-        output.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
-        output.layer.cornerRadius = 12
-        output.layer.cornerCurve = .continuous
-        output.accessibilityIdentifier = "terminal-output"
         output.translatesAutoresizingMaskIntoConstraints = false
 
         empty.text = "No terminals in this chat yet."
@@ -114,7 +107,7 @@ final class AgentTerminalViewController: UIViewController {
             guard let id = selected else { return }
             let screen = try await source.terminal(id, dark: traitCollection.userInterfaceStyle == .dark)
             guard id == selected else { return }
-            paint(screen)
+            output.paint(screen)
         } catch is CancellationError {
         } catch {
             Toast.show("Couldn't read the terminal. Try again.", in: view.window)
@@ -166,16 +159,43 @@ final class AgentTerminalViewController: UIViewController {
         case .failed: Palette.danger
         }
     }
+}
 
-    private func paint(_ screen: AgentTerminalScreen) {
-        output.backgroundColor = Self.color(screen.background)
-        let regular = Fonts.ui(.mono, 12)
+final class AgentTerminalOutput: UITextView {
+    private let inPane: Bool
+    private let size: CGFloat
+
+    /// `inPane`: the side pane draws the box around it.
+    init(inPane: Bool = false) {
+        self.inPane = inPane
+        size = inPane ? 12.5 : 12
+        super.init(frame: .zero, textContainer: nil)
+        isEditable = false
+        isSelectable = true
+        font = Fonts.ui(.mono, size)
+        accessibilityIdentifier = "terminal-output"
+        if inPane {
+            backgroundColor = .clear
+            textContainerInset = UIEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
+            textContainer.lineFragmentPadding = 0
+        } else {
+            textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
+            layer.cornerRadius = 12
+            layer.cornerCurve = .continuous
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func paint(_ screen: AgentTerminalScreen) {
+        if !inPane { backgroundColor = Self.color(screen.background) }
+        let regular = Fonts.ui(.mono, size)
         let text = NSMutableAttributedString()
         for (i, line) in screen.lines.enumerated() {
             if i > 0 { text.append(NSAttributedString(string: "\n", attributes: [.font: regular])) }
             for span in line {
                 var attrs: [NSAttributedString.Key: Any] = [
-                    .font: Self.font(bold: span.bold, italic: span.italic),
+                    .font: face(bold: span.bold, italic: span.italic),
                     .foregroundColor: Self.color(span.fg),
                 ]
                 if let bg = span.bg { attrs[.backgroundColor] = Self.color(bg) }
@@ -183,23 +203,29 @@ final class AgentTerminalViewController: UIViewController {
                 text.append(NSAttributedString(string: span.text, attributes: attrs))
             }
         }
-        let atBottom = output.contentOffset.y + output.bounds.height >= output.contentSize.height - 24
-        output.attributedText = text
+        if inPane {
+            let lines = NSMutableParagraphStyle()
+            lines.lineSpacing = 4
+            text.addAttribute(.paragraphStyle, value: lines, range: NSRange(location: 0, length: text.length))
+        }
+        guard text != attributedText else { return }
+        let atBottom = contentOffset.y + bounds.height >= contentSize.height - 24
+        attributedText = text
         if atBottom {
-            output.layoutIfNeeded()
-            output.scrollRangeToVisible(NSRange(location: text.length, length: 0))
+            layoutIfNeeded()
+            scrollRangeToVisible(NSRange(location: text.length, length: 0))
         }
     }
 
-    private static func font(bold: Bool, italic: Bool) -> UIFont {
+    private func face(bold: Bool, italic: Bool) -> UIFont {
         switch (bold, italic) {
-        case (true, _): Fonts.ui(.monoSemibold, 12)
-        case (false, true): Fonts.ui(.monoItalic, 12)
-        case (false, false): Fonts.ui(.mono, 12)
+        case (true, _): Fonts.ui(.monoSemibold, size)
+        case (false, true): Fonts.ui(.monoItalic, size)
+        case (false, false): Fonts.ui(.mono, size)
         }
     }
 
-    static func color(_ rgba: UInt32) -> UIColor {
+    private static func color(_ rgba: UInt32) -> UIColor {
         UIColor(
             red: CGFloat(rgba >> 24 & 0xFF) / 255,
             green: CGFloat(rgba >> 16 & 0xFF) / 255,

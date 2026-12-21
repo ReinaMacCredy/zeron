@@ -13,6 +13,16 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
         var projectId: String?
         var chatId: String?
         var cwd: String?
+
+        /// The checkout this place works in: `nil` is the project's main one.
+        func checkout(in options: [GitCheckoutOption]) -> String? {
+            guard let cwd = cwd.map(Self.trimmed), let main = options.first(where: { $0.path == nil }), cwd != Self.trimmed(main.detail) else { return nil }
+            return options.first { $0.path.map(Self.trimmed) == cwd }?.path ?? cwd
+        }
+
+        private static func trimmed(_ path: String) -> String {
+            path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        }
     }
 
     private static let lastTabKey = "sidePaneTab"
@@ -56,22 +66,24 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
         view.accessibilityIdentifier = "side-pane"
-        let back = Glass.circleButton(symbol: "chevron.left", size: 40, action: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        let back = Glass.circleButton(symbol: "chevron.left", action: UIAction { [weak self] _ in self?.dismiss(animated: true) })
         back.accessibilityLabel = "Close"
         back.accessibilityIdentifier = "side-pane-close"
         strip.translatesAutoresizingMaskIntoConstraints = false
         body.translatesAutoresizingMaskIntoConstraints = false
         body.clipsToBounds = true
-        for v in [body, back, strip] as [UIView] { view.addSubview(v) }
+        let wash = PaneWash(frame: view.bounds)
+        wash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        for v in [wash, body, back, strip] as [UIView] { view.addSubview(v) }
         let guide = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             back.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 14),
-            back.centerYAnchor.constraint(equalTo: strip.centerYAnchor),
-            strip.topAnchor.constraint(equalTo: guide.topAnchor, constant: 2),
+            back.topAnchor.constraint(equalTo: guide.topAnchor),
+            strip.centerYAnchor.constraint(equalTo: back.centerYAnchor),
             strip.leadingAnchor.constraint(equalTo: back.trailingAnchor, constant: 9),
             strip.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -14),
             strip.heightAnchor.constraint(equalToConstant: 40),
-            body.topAnchor.constraint(equalTo: strip.bottomAnchor, constant: 2),
+            body.topAnchor.constraint(equalTo: back.bottomAnchor),
             body.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             body.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             body.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -136,26 +148,45 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
         switch (tab, place.chatId, source) {
         case let (.activity, chatId?, _):
             let hub = CompanionsViewController(app: app, chatId: chatId, inPane: true)
-            hub.open = { [weak self] in self?.navigationController?.pushViewController($0, animated: true) }
-            hub.openSideChat = { [weak self] id in self?.leave { $0?(id) } }
+            hub.open = { [weak self] page in
+                guard let terminal = page as? TerminalViewController else {
+                    self?.navigationController?.pushViewController(page, animated: true)
+                    return
+                }
+                self?.openTerminal(terminal.current)
+            }
+            hub.openSideChat = { [weak self] id in
+                let open = self?.openChat
+                self?.dismiss(animated: true) { open?(id) }
+            }
             return hub
         case let (.run, _, source?):
-            return ProjectActionsViewController(source: source)
-        case let (.terminal, chatId?, _):
-            return TerminalViewController(app: app, chatId: chatId, tab: app.terminals.tabs(for: chatId).first(where: \.isLive))
+            let actions = ProjectActionsViewController(source: source, inPane: true)
+            actions.openTerminal = { [weak self] in self?.openTerminal(run: $0) }
+            return actions
+        case let (.terminal, chatId?, source?):
+            return PaneTerminalViewController(app: app, chatId: chatId, source: source)
         case (.files, _, _):
             return FilesViewController(app: app, place: place)
         default:
-            return GitViewController(app: app, deviceId: place.deviceId, projectId: place.projectId)
+            return GitViewController(app: app, deviceId: place.deviceId, projectId: place.projectId, place: place)
         }
     }
 
-    func activity() -> CompanionsViewController? { pages[.activity] as? CompanionsViewController }
-
-    private func leave(_ then: @escaping (((String) -> Void)?) -> Void) {
-        let open = openChat
-        dismiss(animated: true) { then(open) }
+    /// Terminal on that output: a project action's run, or one of the agent's shells.
+    func openTerminal(run id: String) {
+        show(.terminal)
+        (page(.terminal) as? PaneTerminalViewController)?.select(run: id)
     }
+
+    /// Terminal on one of the person's own shells; `nil` opens a new one.
+    private func openTerminal(_ shell: TerminalTab?) {
+        show(.terminal)
+        guard let terminals = page(.terminal) as? PaneTerminalViewController else { return }
+        if let shell { terminals.select(shell: shell) } else { terminals.openShell() }
+    }
+
+    func activity() -> CompanionsViewController? { pages[.activity] as? CompanionsViewController }
 
     override func accessibilityPerformEscape() -> Bool {
         dismiss(animated: true)
@@ -175,14 +206,12 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     @objc private func dragClosed(_ pan: UIPanGestureRecognizer) {
         let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
         switch pan.state {
-        case .began:
-            view.endEditing(true)
-            transition.interaction = UIPercentDrivenInteractiveTransition()
-            dismiss(animated: true)
-        case .changed:
-            transition.interaction?.update(progress)
+        case .began, .changed:
+            transition.drag(closing: progress)
         case .ended, .cancelled, .failed:
-            transition.settle(finish: pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x > 500))
+            let finish = pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x > 500)
+            if finish { view.endEditing(true) }
+            transition.endDrag(close: finish)
         default:
             break
         }
@@ -193,7 +222,7 @@ final class SidePaneTabs: UIView {
     private let tabs: [SidePaneController.Tab]
     private let onSelect: (SidePaneController.Tab) -> Void
     private let thumb = UIView()
-    private let row = UIStackView()
+    private let row = UIView()
     private var buttons: [UIButton] = []
     private var selected = 0
 
@@ -208,14 +237,11 @@ final class SidePaneTabs: UIView {
         thumb.layer.cornerRadius = 17
         thumb.isUserInteractionEnabled = false
         addSubview(thumb)
-        row.distribution = .fillProportionally
-        row.translatesAutoresizingMaskIntoConstraints = false
+        row.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(row)
         for tab in tabs {
             let button = UIButton(type: .custom)
             button.setTitle(tab.title, for: .normal)
-            button.titleLabel?.adjustsFontSizeToFitWidth = true
-            button.titleLabel?.minimumScaleFactor = 0.8
             button.accessibilityIdentifier = "side-pane-tab-\(tab.rawValue)"
             button.addAction(UIAction { [weak self] _ in
                 guard let self, self.tabs[self.selected] != tab else { return }
@@ -223,15 +249,10 @@ final class SidePaneTabs: UIView {
                 self.onSelect(tab)
             }, for: .touchUpInside)
             buttons.append(button)
-            row.addArrangedSubview(button)
+            row.addSubview(button)
         }
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: topAnchor),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
-        ])
         paint()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: SidePaneTabs, _) in self.setNeedsLayout() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -243,7 +264,7 @@ final class SidePaneTabs: UIView {
             paint()
             return setNeedsLayout()
         }
-        UIView.transition(with: row, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.paint() }
+        UIView.transition(with: row, duration: UIAccessibility.isReduceMotionEnabled ? 0.12 : 0.2, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.paint() }
         guard !UIAccessibility.isReduceMotionEnabled else { return setNeedsLayout() }
         UIViewPropertyAnimator(duration: 0.26, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) { self.placeThumb() }.startAnimation()
     }
@@ -251,21 +272,43 @@ final class SidePaneTabs: UIView {
     private func paint() {
         for (i, button) in buttons.enumerated() {
             let on = i == selected
-            button.titleLabel?.font = Fonts.ui(on ? .sansSemibold : .sansMedium, 14)
+            button.titleLabel?.font = Fonts.ui(on ? .sansSemibold : .sansMedium, size)
             button.setTitleColor(on ? Palette.background : Palette.secondary, for: .normal)
             button.accessibilityTraits = on ? [.button, .selected] : .button
         }
     }
 
+    private var size: CGFloat = 14
+
+    private func widths(at size: CGFloat) -> [CGFloat] {
+        let font = Fonts.ui(.sansSemibold, size)
+        return tabs.map { ceil(($0.title as NSString).size(withAttributes: [.font: font]).width) }
+    }
+
     private func placeThumb() {
         guard buttons.indices.contains(selected) else { return }
-        let slot = convert(buttons[selected].frame, from: row)
+        let slot = buttons[selected].frame
         thumb.frame = CGRect(x: slot.minX, y: 3, width: slot.width, height: bounds.height - 6)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        row.layoutIfNeeded()
+        row.frame = bounds
+        let room = bounds.width - 6
+        guard room > 0 else { return }
+        var fit = max(14, TypeScale.size(14))
+        while fit > 10, widths(at: fit).reduce(0, +) + CGFloat(tabs.count) * 12 > room { fit -= 0.5 }
+        if fit != size {
+            size = fit
+            paint()
+        }
+        let natural = widths(at: size)
+        let spare = (room - natural.reduce(0, +)) / CGFloat(tabs.count)
+        var x: CGFloat = 3
+        for (button, width) in zip(buttons, natural) {
+            button.frame = CGRect(x: x, y: 0, width: width + spare, height: bounds.height)
+            x += width + spare
+        }
         placeThumb()
     }
 }

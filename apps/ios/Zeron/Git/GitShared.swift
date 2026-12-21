@@ -26,9 +26,10 @@ extension PrGlyph {
 }
 
 enum GitText {
-    static func failure(_ error: Error, fallback: String) -> String {
+    static func failure(_ error: Error, fallback: String, host: String? = nil) -> String {
         switch error as? CoreError {
-        case let .HostError(message), let .NotFound(message), let .InvalidArgument(message), let .Unsupported(message), let .HostUnavailable(message): message
+        case .HostUnavailable: "\(host ?? "The computer") isn't reachable right now."
+        case let .HostError(message), let .NotFound(message), let .InvalidArgument(message), let .Unsupported(message): message
         default: fallback
         }
     }
@@ -51,6 +52,30 @@ enum GitText {
             out.append(NSAttributedString(string: String(part), attributes: [.foregroundColor: color, .font: font]))
         }
         return out
+    }
+
+    static func color(_ letter: String) -> UIColor {
+        switch letter {
+        case "A", "?", "U": Palette.success
+        case "D": Palette.danger
+        case "R", "C": Palette.accent
+        default: Palette.warning
+        }
+    }
+
+    static func word(_ letter: String) -> String {
+        switch letter {
+        case "A": "added"
+        case "?", "U": "new"
+        case "D": "deleted"
+        case "R": "renamed"
+        case "C": "copied"
+        default: "modified"
+        }
+    }
+
+    static func both(_ additions: UInt32, _ deletions: UInt32) -> NSAttributedString {
+        changes("+\(additions) \u{2212}\(deletions)", font: PaneFont.ui(.mono, 12.5))
     }
 
     static func delta(_ additions: UInt32, _ deletions: UInt32) -> NSAttributedString {
@@ -92,10 +117,12 @@ final class DiffLineCell: UITableViewCell {
     private let gutter = UILabel()
     private let text = UILabel()
     private let bar = UIView()
+    private var gutterWidth: NSLayoutConstraint!
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         selectionStyle = .none
+        backgroundColor = .clear
         gutter.font = Fonts.ui(.mono, 11)
         gutter.textColor = Palette.tertiary
         gutter.textAlignment = .right
@@ -106,13 +133,14 @@ final class DiffLineCell: UITableViewCell {
             v.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(v)
         }
+        gutterWidth = gutter.widthAnchor.constraint(equalToConstant: 56)
         NSLayoutConstraint.activate([
+            gutterWidth,
             bar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             bar.topAnchor.constraint(equalTo: contentView.topAnchor),
             bar.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
             bar.widthAnchor.constraint(equalToConstant: 2),
             gutter.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
-            gutter.widthAnchor.constraint(equalToConstant: 56),
             gutter.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1),
             text.leadingAnchor.constraint(equalTo: gutter.trailingAnchor, constant: 8),
             text.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -10),
@@ -123,10 +151,15 @@ final class DiffLineCell: UITableViewCell {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ line: DiffLineView) {
+    /// `page`: one file on a page of its own, with a single line number.
+    func show(_ line: DiffLineView, page: Bool = false) {
         let old = line.oldNo.map(String.init) ?? ""
         let new = line.newNo.map(String.init) ?? ""
-        gutter.text = line.kind == .meta ? "" : "\(old.padding(toLength: 4, withPad: " ", startingAt: 0)) \(new)"
+        gutter.text = line.kind == .meta ? "" : page ? (new.isEmpty ? old : new) : "\(old.padding(toLength: 4, withPad: " ", startingAt: 0)) \(new)"
+        gutter.font = Fonts.ui(.mono, page ? 12.5 : 11)
+        gutterWidth.constant = page ? 32 : 56
+        text.font = Fonts.ui(.mono, page ? 12.5 : 12)
+        bar.isHidden = page
         let sign = switch line.kind {
         case .add: "+"
         case .del: "\u{2212}"
@@ -136,10 +169,10 @@ final class DiffLineCell: UITableViewCell {
         text.textColor = line.kind == .meta ? Palette.tertiary : Palette.color(.codeText)
         switch line.kind {
         case .add:
-            contentView.backgroundColor = Palette.color(.diffAddWash)
+            contentView.backgroundColor = page ? Palette.success.withAlphaComponent(0.12) : Palette.color(.diffAddWash)
             bar.backgroundColor = Palette.color(.diffAddBar)
         case .del:
-            contentView.backgroundColor = Palette.color(.diffDelWash)
+            contentView.backgroundColor = page ? Palette.danger.withAlphaComponent(0.12) : Palette.color(.diffDelWash)
             bar.backgroundColor = Palette.color(.diffDelBar)
         default:
             contentView.backgroundColor = .clear
@@ -293,5 +326,61 @@ final class DiffSheetViewController: UITableViewController {
         }
         host.present(nav, animated: true)
         return sheet
+    }
+}
+/// One file's changes, pushed inside the side pane.
+final class FileDiffViewController: UITableViewController {
+    private let folder: String
+    private let sides: [(title: String, load: () async throws -> [DiffFileView])]
+    private var items: [DiffItem] = []
+
+    init(name: String, folder: String, sides: [(title: String, load: () async throws -> [DiffFileView])]) {
+        self.folder = folder
+        self.sides = sides
+        super.init(style: .plain)
+        title = name
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Palette.background
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.subtitle = folder
+        tableView.separatorStyle = .none
+        tableView.contentInset.top = 8
+        tableView.accessibilityIdentifier = "file-diff"
+        DiffPainter.register(tableView)
+        Task { @MainActor in
+            do {
+                for side in sides {
+                    let rows = DiffItem.rows(try await side.load()).filter {
+                        switch $0 {
+                        case .file, .hunk(_, 0, _): false
+                        default: true
+                        }
+                    }
+                    if sides.count > 1 { items.append(.notice(file: side.title, text: side.title)) }
+                    items += rows
+                }
+                if items.isEmpty { items = [.notice(file: "", text: "No changes to show.")] }
+            } catch {
+                items = [.notice(file: "", text: GitText.failure(error, fallback: "Couldn't load the diff. Try again."))]
+            }
+            tableView.reloadData()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        if case .hunk = items[indexPath.row] { 30 } else { UITableView.automaticDimension }
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = DiffPainter.cell(tableView, indexPath, items[indexPath.row])
+        if case let .line(_, _, _, line) = items[indexPath.row] { (cell as? DiffLineCell)?.show(line, page: true) }
+        return cell
     }
 }
