@@ -34,6 +34,10 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         drawerPan.delegate = self
         drawerPan.maximumNumberOfTouches = 1
         view.addGestureRecognizer(drawerPan)
+        panePan.addTarget(self, action: #selector(dragOpensPane(_:)))
+        panePan.delegate = self
+        panePan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(panePan)
 
         accessoryContent.translatesAutoresizingMaskIntoConstraints = false
         capsule.contentView.addSubview(accessoryContent)
@@ -142,31 +146,45 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
 
     private let drawerPan = UIPanGestureRecognizer()
 
+    private let panePan = UIPanGestureRecognizer()
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan else { return true }
+        guard gestureRecognizer is UIScreenEdgePanGestureRecognizer || gestureRecognizer === drawerPan || gestureRecognizer === panePan else { return true }
         guard presentedViewController == nil, let nav = selectedTab?.viewController as? UINavigationController else { return false }
-        guard nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true else { return false }
-        guard gestureRecognizer === drawerPan else { return true }
-        let v = drawerPan.velocity(in: view)
-        guard v.x > 0, abs(v.x) > abs(v.y) * 1.5 else { return false }
-        var hit = view.hitTest(drawerPan.location(in: view), with: nil)
-        while let current = hit, current !== view {
-            if current is ComposerBar || current is UISlider || current is UICollectionViewListCell || current is UITableViewCell
-                || current is ShellBar || current is VisualView || current is HtmlPageView {
-                return false
-            }
-            if let scroll = current as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1,
-               scroll.contentOffset.x > -scroll.adjustedContentInset.left + 0.5 {
-                return false
-            }
-            hit = current.superview
+        if gestureRecognizer === panePan {
+            return nav.topViewController is SessionViewController && PaneSwipe.mayBegin(panePan, in: view, toward: .left, blocked: Self.keepsSwipe)
         }
-        return true
+        guard nav.viewControllers.count == 1 || (nav.topViewController as? SessionViewController)?.opensDrawer == true else { return false }
+        return gestureRecognizer !== drawerPan || PaneSwipe.mayBegin(drawerPan, in: view, toward: .right, blocked: Self.keepsSwipe)
+    }
+
+    private static func keepsSwipe(_ view: UIView) -> Bool {
+        view is ComposerBar || view is UICollectionViewListCell || view is UITableViewCell || view is ShellBar
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        gestureRecognizer === drawerPan && other is UIPanGestureRecognizer && other.view is UIScrollView
+        (gestureRecognizer === drawerPan || gestureRecognizer === panePan) && other is UIPanGestureRecognizer && other.view is UIScrollView
     }
+
+    @objc private func dragOpensPane(_ pan: UIPanGestureRecognizer) {
+        guard let session = (selectedTab?.viewController as? UINavigationController)?.topViewController as? SessionViewController else { return }
+        let progress = min(max(-pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
+        switch pan.state {
+        case .began:
+            let interaction = UIPercentDrivenInteractiveTransition()
+            paneInteraction = interaction
+            session.openPane(following: interaction)
+        case .changed:
+            paneInteraction?.update(progress)
+        case .ended, .cancelled, .failed:
+            paneInteraction = nil
+            session.settlePane(finish: pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x < -500))
+        default:
+            break
+        }
+    }
+
+    private weak var paneInteraction: UIPercentDrivenInteractiveTransition?
 
     @objc private func edgeOpensDrawer(_ pan: UIPanGestureRecognizer) {
         let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)

@@ -398,6 +398,10 @@ final class CoreSessionSource: SessionSource {
                 guard let self, let model = self.currentModel else { return }
                 self.setConfig { $0 = toggleSpeed(model: model, config: $0) }
             },
+            setExtend: { [weak self] level in
+                guard let self, let model = self.currentModel else { return }
+                self.setConfig { $0 = ContextExtend.pick(level, model: model, config: $0) }
+            },
             accessMenu: { [weak self] in self?.accessMenu() },
             groups: { [weak self] in await self?.modelGroups() ?? [] }
         )
@@ -414,6 +418,7 @@ final class CoreSessionSource: SessionSource {
         state.efforts = model?.reasoningLevels ?? []
         if !state.efforts.isEmpty { state.effort = config?.reasoning ?? row?.reasoning ?? model?.defaultReasoning }
         state.fast = model.flatMap { m in config.flatMap { speedToggle(model: m, config: $0) } }
+        state.extend = model.flatMap { m in config.flatMap { ContextExtend(model: m, config: $0) } }
         let plan = capabilities.supportsPlan == true ? config?.plan ?? false : nil
         state.access = Self.accessRow(resolveAccess(wanted: config?.access ?? .fullAccess, offered: capabilities.accessModes), plan: plan)
         return state

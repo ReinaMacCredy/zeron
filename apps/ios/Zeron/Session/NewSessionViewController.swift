@@ -769,6 +769,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self.draft.adopt(toggleSpeed(model: info, config: self.draft.config))
                 self.refreshControls()
             },
+            setExtend: { [weak self] level in
+                guard let self, let info = self.draftModel?.info else { return }
+                self.draft.adopt(ContextExtend.pick(level, model: info, config: self.draft.config))
+                self.refreshControls()
+            },
             accessMenu: { [weak self] in self?.accessMenu() },
             groups: { [weak self] in self?.modelGroups() ?? [] }
         )
@@ -778,7 +783,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private var modelCardState: ModelCardViewController.State {
         let access = draftAccess
-        return .init(harness: draft.harness, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan))
+        return .init(harness: draft.harness, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) })
     }
 
     private func modelGroups() -> [ModelCardViewController.Group] {

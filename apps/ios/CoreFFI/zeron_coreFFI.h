@@ -563,6 +563,11 @@ int8_t uniffi_zeron_mobile_fn_method_coreclient_is_demo(uint64_t ptr, RustCallSt
 RustBuffer uniffi_zeron_mobile_fn_method_coreclient_limit_card(uint64_t ptr, RustBuffer chat_id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_FILES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_FILES
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_files(uint64_t ptr, RustBuffer device_id, RustBuffer chat_id, RustBuffer space_id, RustBuffer directory
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_FOLDERS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_LIST_FOLDERS
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_list_folders(uint64_t ptr, RustBuffer device_id, RustBuffer path
@@ -676,6 +681,11 @@ uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_attachment(uint64_t ptr, 
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_CHAT_FILE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_CHAT_FILE
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_chat_file(uint64_t ptr, RustBuffer chat_id, RustBuffer path
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_PROJECT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_READ_PROJECT_FILE
+uint64_t uniffi_zeron_mobile_fn_method_coreclient_read_project_file(uint64_t ptr, RustBuffer device_id, RustBuffer space_id, RustBuffer path
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_REGISTER_PUSH_TARGET
@@ -3841,6 +3851,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_limit_card(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_FILES
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_FILES
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_files(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_FOLDERS
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_LIST_FOLDERS
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_list_folders(void
@@ -3976,6 +3992,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_attachment(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_CHAT_FILE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_CHAT_FILE
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_chat_file(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_PROJECT_FILE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_READ_PROJECT_FILE
+uint16_t uniffi_zeron_mobile_checksum_method_coreclient_read_project_file(void
     
 );
 #endif

@@ -26,6 +26,7 @@ final class ModelCardViewController: ComposerCard, UISearchTextFieldDelegate {
         var effort: String?
         var fast: Bool?
         var access: Access?
+        var extend: ContextExtend?
     }
 
     struct Row {
@@ -80,6 +81,7 @@ final class ModelCardViewController: ComposerCard, UISearchTextFieldDelegate {
     private let state: () -> State
     private let setEffort: (String) -> Void
     private let toggleFast: () -> Void
+    private let setExtend: (Int) -> Void
     private let accessMenu: () -> UIMenu?
     private let groups: @MainActor () async -> [Group]
 
@@ -104,10 +106,11 @@ final class ModelCardViewController: ComposerCard, UISearchTextFieldDelegate {
     private let scroll = UIScrollView()
     private let rows = UIStackView()
 
-    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, accessMenu: @escaping () -> UIMenu?, groups: @escaping @MainActor () async -> [Group]) {
+    init(state: @escaping () -> State, setEffort: @escaping (String) -> Void, toggleFast: @escaping () -> Void, setExtend: @escaping (Int) -> Void = { _ in }, accessMenu: @escaping () -> UIMenu?, groups: @escaping @MainActor () async -> [Group]) {
         self.state = state
         self.setEffort = setEffort
         self.toggleFast = toggleFast
+        self.setExtend = setExtend
         self.accessMenu = accessMenu
         self.groups = groups
         super.init()
