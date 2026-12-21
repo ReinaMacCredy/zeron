@@ -2404,6 +2404,7 @@ impl EngineRpc {
             offered: &offered,
             price: &crate::model_prices::blended,
             quota: &|harness| self.sessions.quota().state(harness, now),
+            route_quota: &|harness| self.sessions.route_quota(harness, now),
             step: p.steps,
             now,
         }))
@@ -2447,7 +2448,6 @@ impl EngineRpc {
         let resolved = pinned.unwrap_or_else(|| {
             crate::routing::resolve(request, owner.as_ref(), &settings, &offered)
         });
-        let quota = self.sessions.quota().clone();
         let now = crate::now_ms();
         Ok(crate::routing::quota::gate(
             resolved,
@@ -2457,7 +2457,7 @@ impl EngineRpc {
                 step,
                 offered: &offered,
                 choice,
-                quota: &|harness| quota.state(harness, now),
+                quota: &|harness| self.sessions.route_quota(harness, now),
                 now,
             },
         ))
@@ -4439,6 +4439,8 @@ fn forwardable(method: &str) -> bool {
             | methods::SET_NATIVE_SUBAGENTS
             | methods::GET_CODE_MODE
             | methods::SET_CODE_MODE
+            | methods::GET_ACCOUNT_SWITCH
+            | methods::SET_ACCOUNT_SWITCH
             | methods::GET_ZERON_MCP_ONLY
             | methods::SET_ZERON_MCP_ONLY
             | methods::SET_HARNESS_ENABLED
@@ -5767,6 +5769,16 @@ impl EngineRpc {
                     .set_zeron_mcp_only(p.harness, p.enabled)
                     .map_err(RpcError::Failed)?;
                 RpcReply::value(&self.registry.zeron_mcp_only_settings())
+            }
+            methods::GET_ACCOUNT_SWITCH => {
+                RpcReply::value(&self.registry.account_switch_settings())
+            }
+            methods::SET_ACCOUNT_SWITCH => {
+                let p: SetHarnessEnabledParams = parse_params(params)?;
+                self.registry
+                    .set_account_switch(p.harness, p.enabled)
+                    .map_err(RpcError::Failed)?;
+                RpcReply::value(&self.registry.account_switch_settings())
             }
             methods::SET_CODE_MODE => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
@@ -9385,6 +9397,10 @@ impl EngineRpc {
                     .activate(p.harness, &p.account_id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                // Its last reading may be hours old; the fresh one reaches everyone watching.
+                if p.harness == HarnessId::Codex {
+                    tokio::spawn(async move { accounts.refresh_quota().await });
+                }
                 RpcReply::value(&snapshot)
             }
             methods::FORGET_AGENT_ACCOUNT => {

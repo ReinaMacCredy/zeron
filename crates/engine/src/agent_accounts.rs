@@ -450,6 +450,14 @@ struct UsageSnapshot {
     extra_usage: Option<AgentExtraUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codex_reset_credits: Option<CodexResetCredits>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    refused: bool,
+}
+
+/// A saved login beside the one in use, as an account switch weighs it.
+pub(crate) struct OtherAccount {
+    pub id: String,
+    pub quota: Option<crate::routing::quota::CachedQuota>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -958,17 +966,102 @@ impl AgentAccounts {
     /// The live account's last probed windows from memory: no detection, no probe.
     pub fn cached_quota(&self, harness: HarnessId) -> Option<crate::routing::quota::CachedQuota> {
         let keys = lock(&self.inner.active_keys).get(&harness).cloned()?;
-        let usage = lock(&self.inner.usage);
         keys.iter()
-            .filter_map(|key| {
-                let entry = usage.get(&usage_key(harness, key))?;
-                Some(crate::routing::quota::CachedQuota::from_windows(
-                    harness,
-                    &entry.usage.as_ref()?.windows,
-                    entry.fetched_at?,
-                ))
-            })
+            .filter_map(|key| self.cached_quota_of(harness, key))
             .max_by(|a, b| a.used_fraction.total_cmp(&b.used_fraction))
+    }
+
+    fn cached_quota_of(
+        &self,
+        harness: HarnessId,
+        account_key: &str,
+    ) -> Option<crate::routing::quota::CachedQuota> {
+        let usage = lock(&self.inner.usage);
+        let entry = usage.get(&usage_key(harness, account_key))?;
+        let read = entry.usage.as_ref()?;
+        Some(
+            crate::routing::quota::CachedQuota::from_windows(
+                harness,
+                &read.windows,
+                entry.fetched_at?,
+            )
+            .refused(read.refused),
+        )
+    }
+
+    /// The id of the login in use as last seen, from memory; all of them where a harness runs on several at once.
+    pub(crate) fn in_use(&self, harness: HarnessId) -> Option<String> {
+        let keys = lock(&self.inner.active_keys).get(&harness).cloned()?;
+        let mut ids: Vec<String> = keys.iter().map(|key| slot_id_for(harness, key)).collect();
+        ids.sort();
+        (!ids.is_empty()).then(|| ids.join(","))
+    }
+
+    /// The login a Codex started now would use, read from its own file: `codex login` changes it without Zeron.
+    pub(crate) fn live_codex(&self) -> Option<String> {
+        let key = self.detect_codex()?.account_key;
+        let id = slot_id_for(HarnessId::Codex, &key);
+        lock(&self.inner.active_keys).insert(HarnessId::Codex, [key].into_iter().collect());
+        Some(id)
+    }
+
+    /// The other logins an account switch may move to. Never an API key, which bills by the token, nor a sign-in the provider turned down.
+    pub(crate) fn others(&self, harness: HarnessId) -> Vec<OtherAccount> {
+        let in_use = self.in_use(harness);
+        self.read_slots(harness)
+            .into_iter()
+            .filter(|slot| in_use.as_deref() != Some(slot.id.as_str()))
+            .filter(|slot| slot.profile.auth_kind == AgentAuthKind::Oauth)
+            .filter(|slot| {
+                !lock(&self.inner.usage)
+                    .get(&usage_key(harness, &slot.account_key))
+                    .is_some_and(|entry| {
+                        matches!(
+                            entry.error,
+                            Some(ProbeError::Unauthorized { .. } | ProbeError::NoCredentials { .. })
+                        )
+                    })
+            })
+            .map(|slot| OtherAccount {
+                quota: self.cached_quota_of(harness, &slot.account_key),
+                id: slot.id,
+            })
+            .collect()
+    }
+
+    /// What a chat calls a saved login: Settings' name for it with the address masked, numbered where two read the same.
+    pub(crate) fn account_name(&self, harness: HarnessId, id: &str) -> String {
+        let names: Vec<(String, String)> = self
+            .read_slots(harness)
+            .into_iter()
+            .map(|slot| (slot.id, zeron_proto::account_usage::masked_email(&slot.profile.email)))
+            .collect();
+        let Some((_, name)) = names.iter().find(|(slot, _)| slot == id) else {
+            return "another account".into();
+        };
+        let same: Vec<&str> = names
+            .iter()
+            .filter(|(_, other)| other == name)
+            .map(|(slot, _)| slot.as_str())
+            .collect();
+        match same.iter().position(|slot| *slot == id) {
+            Some(at) if same.len() > 1 => format!("{name} (no. {})", at + 1),
+            _ => name.clone(),
+        }
+    }
+
+    /// Probes every login's usage, unless Settings → Privacy turned usage checks off.
+    ///
+    /// Boxed here: listing is a large future, and inlined it overflows its callers' stacks.
+    pub(crate) fn refresh_quota(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async {
+            if !crate::privacy::load(&self.inner.config.data_dir).usage_checks {
+                return;
+            }
+            if let Err(error) = self.list(true).await {
+                tracing::warn!(%error, "couldn't refresh the accounts' usage");
+            }
+        })
     }
 
     pub async fn list(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
@@ -5304,6 +5397,7 @@ impl AgentAccounts {
             })
             .ok_or_else(|| schema_error("codex", &body))?;
         snapshot.codex_reset_credits = codex_reset_credits;
+        snapshot.refused = zeron_proto::plan_usage::codex_refused(&body);
         Ok(snapshot)
     }
 
@@ -5455,6 +5549,7 @@ impl AgentAccounts {
             plan_label: None,
             extra_usage: None,
             codex_reset_credits: None,
+            refused: false,
         })
     }
 
@@ -7398,6 +7493,7 @@ fn antigravity_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot>
         windows,
         plan_label,
         codex_reset_credits: None,
+        refused: false,
     })
 }
 
@@ -7407,6 +7503,7 @@ fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
         plan_label,
         extra_usage: None,
         codex_reset_credits: None,
+        refused: false,
     })
 }
 
@@ -7420,6 +7517,7 @@ fn claude_usage_windows(body: &serde_json::Value) -> Option<UsageSnapshot> {
         plan_label,
         extra_usage: claude_extra_usage(body),
         codex_reset_credits: None,
+        refused: false,
     })
 }
 
@@ -11295,6 +11393,7 @@ mod probe_tests {
             plan_label: None,
             extra_usage: None,
             codex_reset_credits: None,
+            refused: false,
         }
     }
 

@@ -34,6 +34,8 @@ Tasks started with **Same as lead** skip routing for their steps. Code review ch
 
 ## When out of quota
 
+Codex counts as out of quota only when none of the accounts signed in on this device has any left, unless **Switch account at the limit** is off (see [Providers](zeron://docs/providers)). When a child does end up on another agent or model than it was asked for, its result opens with what was asked, what it ran on and why, so the lead sees it first.
+
 Before a routed child starts, Zeron checks the routed agent's quota from what Usage last fetched. It never fetches on its own, and usage data more than 15 minutes old counts as unknown, so the child starts as routed. When the agent is out of quota, **When the routed harness is out of quota** decides:
 
 - **Native sub-agent** (the default): a Claude Code chat runs the task as its own native sub-agent on its own model until the reset; no Zeron child opens. Other chats, a Task's steps, and chats whose native sub-agents are **Off** get a Zeron child on the chat's own model instead. When the chat's own agent is the one out of quota, the fallback list applies.

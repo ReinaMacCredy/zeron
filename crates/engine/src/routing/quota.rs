@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Deserialize;
@@ -24,6 +24,8 @@ pub struct CachedQuota {
     pub resets_at: Option<i64>,
     pub fetched_at: i64,
     pub exhausted_models: BTreeMap<String, Option<i64>>,
+    /// The provider said it refuses requests, whatever the windows read.
+    pub refused: bool,
 }
 
 impl CachedQuota {
@@ -58,7 +60,17 @@ impl CachedQuota {
             resets_at,
             fetched_at,
             exhausted_models,
+            refused: false,
         }
+    }
+
+    /// A refusal with no spent window names no reset of its own.
+    pub fn refused(mut self, refused: bool) -> Self {
+        self.refused = refused;
+        if refused && self.used_fraction < 1.0 {
+            self.resets_at = None;
+        }
+        self
     }
 }
 
@@ -105,7 +117,8 @@ pub fn merge(
     }
     match cache {
         Some(cache) => {
-            let exhausted = cache.used_fraction >= 1.0 && cache.resets_at.is_none_or(|at| at > now);
+            let exhausted = (cache.used_fraction >= 1.0 || cache.refused)
+                && cache.resets_at.is_none_or(|at| at > now);
             QuotaState {
                 known: true,
                 used_fraction: Some(cache.used_fraction),
@@ -142,10 +155,24 @@ fn fake(harness: HarnessId, now: i64) -> Option<CachedQuota> {
     })
 }
 
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Limited {
+    harness: HarnessId,
+    /// The login that met it; `None` when the run's login is unknown, which then counts for any.
+    account: Option<String>,
+    model: Option<String>,
+}
+
+impl Limited {
+    fn counts_for(&self, account: Option<&str>) -> bool {
+        self.account.is_none() || account.is_none() || self.account.as_deref() == account
+    }
+}
+
 #[derive(Default)]
 pub struct QuotaBook {
     accounts: OnceLock<AgentAccounts>,
-    limited: Mutex<HashMap<(HarnessId, Option<String>), Memo>>,
+    limited: Mutex<HashMap<Limited, Memo>>,
 }
 
 impl QuotaBook {
@@ -157,6 +184,14 @@ impl QuotaBook {
         let _ = self.accounts.set(accounts);
     }
 
+    pub(crate) fn accounts(&self) -> Option<&AgentAccounts> {
+        self.accounts.get()
+    }
+
+    fn in_use(&self, harness: HarnessId) -> Option<String> {
+        self.accounts.get()?.in_use(harness)
+    }
+
     pub fn note_limit(
         &self,
         harness: HarnessId,
@@ -164,55 +199,122 @@ impl QuotaBook {
         resets_at: Option<i64>,
         now: i64,
     ) {
-        let until = resets_at
-            .filter(|at| *at > now)
-            .unwrap_or(now + UNKNOWN_RESET_MS);
+        self.note_limit_on(harness, self.in_use(harness), model, resets_at, now);
+    }
+
+    pub fn note_limit_on(
+        &self,
+        harness: HarnessId,
+        account: Option<String>,
+        model: Option<&str>,
+        resets_at: Option<i64>,
+        now: i64,
+    ) {
+        let stated = resets_at.filter(|at| *at > now);
+        let memo = Memo {
+            until: stated.unwrap_or(now + UNKNOWN_RESET_MS),
+            // Out of credits, the windows still read half empty: a reading taken right after says nothing.
+            noted_at: stated.map_or(now + STALE_MS, |_| now),
+        };
+        let key = Limited {
+            harness,
+            account,
+            model: model.map(str::to_owned),
+        };
         self.limited
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                (harness, model.map(str::to_owned)),
-                Memo {
-                    until,
-                    noted_at: now,
-                },
-            );
+            .insert(key, memo);
     }
 
     /// A completed run on `model` shows the harness and that model's own window have room.
     pub fn clear(&self, harness: HarnessId, model: Option<&str>) {
+        self.clear_on(harness, self.in_use(harness).as_deref(), model);
+    }
+
+    pub fn clear_on(&self, harness: HarnessId, account: Option<&str>, model: Option<&str>) {
         let family = model.and_then(zeron_proto::routing::model_family);
         self.limited
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(of, scope), _| {
-                *of != harness || scope.as_deref().is_some_and(|s| Some(s) != family)
+            .retain(|of, _| {
+                of.harness != harness
+                    || !of.counts_for(account)
+                    || of.model.as_deref().is_some_and(|s| Some(s) != family)
             });
     }
 
+    /// The quota of the login `harness` runs on now.
     pub fn state(&self, harness: HarnessId, now: i64) -> QuotaState {
-        let mut limited = None;
-        let mut models = BTreeMap::new();
-        for ((_, model), memo) in self
-            .limited
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter(|((of, _), _)| *of == harness)
-        {
-            match model {
-                None => limited = Some(*memo),
-                Some(model) => {
-                    models.insert(model.clone(), *memo);
-                }
-            }
-        }
         let cache = fake(harness, now).or_else(|| {
             self.accounts
                 .get()
                 .and_then(|accounts| accounts.cached_quota(harness))
         });
+        self.state_on(harness, self.in_use(harness).as_deref(), cache, now)
+    }
+
+    fn state_on(
+        &self,
+        harness: HarnessId,
+        account: Option<&str>,
+        cache: Option<CachedQuota>,
+        now: i64,
+    ) -> QuotaState {
+        let mut limited = None;
+        let mut models = BTreeMap::new();
+        for (of, memo) in self
+            .limited
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(of, _)| of.harness == harness && of.counts_for(account))
+        {
+            match &of.model {
+                None => {
+                    limited = limited
+                        .filter(|held: &Memo| held.until >= memo.until)
+                        .or(Some(*memo));
+                }
+                Some(model) => {
+                    models.insert(model.clone(), *memo);
+                }
+            }
+        }
         merge(cache, limited, &models, now)
+    }
+
+    /// Another signed-in login of `harness` to move to: known room first, the most of it, then one with no reading.
+    pub(crate) fn next_account(
+        &self,
+        harness: HarnessId,
+        tried: &HashSet<String>,
+        now: i64,
+    ) -> Option<String> {
+        self.accounts
+            .get()?
+            .others(harness)
+            .into_iter()
+            .filter(|other| !tried.contains(&other.id))
+            .map(|other| {
+                let state = self.state_on(harness, Some(&other.id), other.quota, now);
+                (other.id, state)
+            })
+            .filter(|(_, state)| !state.exhausted)
+            .min_by(|(_, a), (_, b)| {
+                let used = |state: &QuotaState| state.used_fraction.unwrap_or(2.0);
+                used(a).total_cmp(&used(b))
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// What a route meets: a run on a spent login moves to another one that has quota, so the harness still does.
+    pub fn route_state(&self, harness: HarnessId, moves: bool, now: i64) -> QuotaState {
+        let state = self.state(harness, now);
+        if moves && state.exhausted && self.next_account(harness, &HashSet::new(), now).is_some() {
+            return QuotaState::default();
+        }
+        state
     }
 }
 
@@ -273,6 +375,7 @@ pub fn gate(resolved: Resolved, gate: &Gate) -> Gated {
     let fell_back = |reason: String| ChildRoute {
         source: ChildRoute::FELL_BACK.to_string(),
         reason: Some(reason),
+        quota: true,
         resets_at,
         ..route.clone()
     };

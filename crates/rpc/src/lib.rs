@@ -91,6 +91,8 @@ pub mod methods {
     pub const SET_NATIVE_SUBAGENTS: &str = "SetNativeSubagents";
     pub const GET_CODE_MODE: &str = "GetCodeMode";
     pub const SET_CODE_MODE: &str = "SetCodeMode";
+    pub const GET_ACCOUNT_SWITCH: &str = "GetAccountSwitch";
+    pub const SET_ACCOUNT_SWITCH: &str = "SetAccountSwitch";
     pub const GET_ZERON_MCP_ONLY: &str = "GetZeronMcpOnly";
     pub const SET_ZERON_MCP_ONLY: &str = "SetZeronMcpOnly";
     pub const SET_HARNESS_ENABLED: &str = "SetHarnessEnabled";

@@ -104,6 +104,7 @@ local engine: { [string]: any } = {
 	GetNativeSubagents = { switchable = { "claude-code" }, off = {} },
 	GetCodeMode = { supported = { "codex", "muse" }, enabled = {} },
 	GetZeronMcpOnly = { supported = { "claude-code", "codex", "pi" }, on = {} },
+	GetAccountSwitch = { supported = { "codex" }, on = { "codex" } },
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 	GetPrivacySettings = {
 		agentTelemetry = true,
@@ -401,7 +402,7 @@ local answers: { [string]: (arg: any) -> any } = {
 			elseif m == "SetAutoResumeLimits" then
 				engine.auto_resume = arg.params.enabled == true
 				return settled({ autoResume = engine.auto_resume, chats = {} })
-			elseif m == "SetZeronMcpOnly" then
+			elseif m == "SetZeronMcpOnly" or m == "SetAccountSwitch" then
 				local cur = engine[get]
 				local on = table.clone(cur.on)
 				local idx = table.find(on, arg.params.harness)

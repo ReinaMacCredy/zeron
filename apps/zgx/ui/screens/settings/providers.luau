@@ -230,6 +230,21 @@ local function load_code_modes()
 	end)
 end
 
+local account_switch = ui.state("settings_account_switch", nil :: { supported: { string }, on: { string } }?)
+
+local function load_account_switch()
+	local requested = shown_device()
+	host.call("settings.engine", { method = "GetAccountSwitch", params = engine_params({}) }):after(function(v: any)
+		if shown_device() == requested then
+			account_switch:set({ supported = v.supported or {}, on = v.on or {} })
+		end
+	end, function()
+		if shown_device() == requested then
+			account_switch:set(nil)
+		end
+	end)
+end
+
 local zeron_only = ui.state("settings_zeron_mcp_only", nil :: { supported: { string }, on: { string } }?)
 local zeron_only_device: string? = nil
 
@@ -312,6 +327,13 @@ local function card(row: State<agents.Agent>): Node
 			end
 		elseif flipped ~= said and not cloud_card then
 			agents.set_enabled(id, flipped)
+		end
+	end)
+	local switches = ui.use_state(true)
+	ui.effect(function()
+		local s = account_switch:get()
+		if s then
+			switches:set(table.find(s.on, id) ~= nil)
 		end
 	end)
 	return ds.ProviderCard.Card {
@@ -418,6 +440,23 @@ local function card(row: State<agents.Agent>): Node
 		can_add = function(): boolean
 			return (row:get() :: any).can_add ~= false
 		end,
+		account_switch = {
+			value = switches,
+			shown = function(): boolean
+				local s = account_switch:get()
+				return s ~= nil and table.find(s.supported, id) ~= nil and #row:get().accounts > 1 and not on_cloud()
+			end,
+			on_change = function(to: boolean)
+				host.call("settings.engine", { method = "SetAccountSwitch", params = engine_params({ harness = id, enabled = to }) }):after(function(v: any)
+					if v and v.supported then
+						account_switch:set({ supported = v.supported, on = v.on or {} })
+					end
+				end, function()
+					switches:set(not to)
+					toast.show { title = ui.t("settings.engine.couldnt_save"):get(), tone = "danger" }
+				end)
+			end,
+		},
 		note = function(): string?
 			return (row:get() :: any).cloud_note
 		end,
@@ -497,6 +536,7 @@ local function card(row: State<agents.Agent>): Node
 end
 
 local function cards(): Node
+	ui.effect(load_account_switch)
 	return search.anchor(
 		"agents",
 		ui.column {

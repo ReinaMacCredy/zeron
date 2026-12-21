@@ -1170,7 +1170,10 @@ impl EngineRpc {
                     && !warm_signed_out(snapshot.as_ref(), d.id, |name| {
                         std::env::var_os(name).is_some_and(|value| !value.is_empty())
                     });
+                let quota = Some(self.sessions.quota().state(d.id, crate::now_ms()))
+                    .filter(|quota| signed_in && quota.known);
                 serde_json::json!({
+                    "quota": quota,
                     "id": d.id, "name": d.name, "installed": d.installed, "signedIn": signed_in,
                 })
             })

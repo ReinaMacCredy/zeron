@@ -860,7 +860,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "list_devices",
-            "description": "The person's devices running Zeron: `id`, `name`, `platform`, `local` (this chat's own), `online` and `takesWork` (false with `why` when Zeron there is too old or the person turned accepting work off). `device` (an id or name) answers with what that one device has instead: its OS, the toolchains on its PATH with versions, each agent as installed and signed in, and the projects it keeps. Read it before sending work there with create_chat or create_thread `device`, or run_on_device.",
+            "description": "The person's devices running Zeron: `id`, `name`, `platform`, `local` (this chat's own), `online` and `takesWork` (false with `why` when Zeron there is too old or the person turned accepting work off). `device` (an id or name) answers with what that one device has instead: its OS, the toolchains on its PATH with versions, each agent as installed and signed in with the quota of its account in use there, and the projects it keeps. Read it before sending work there with create_chat or create_thread `device`, or run_on_device.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -4148,6 +4148,8 @@ impl ThreadTools {
             .await
         {
             for key in [
+                "substitution",
+                "limit",
                 "workState",
                 "summary",
                 "activity",

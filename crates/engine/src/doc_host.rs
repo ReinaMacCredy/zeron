@@ -6893,7 +6893,28 @@ impl DocHost {
         handle.publish_queue();
     }
 
-    async fn dispatch_queued(
+    /// What the agent of `chat_id` reads for a message `from` another chat sent it.
+    pub(crate) fn from_chat_prompt(&self, chat_id: &str, from: &str, prompt: String) -> String {
+        let chat = |id: &str| self.workspace().and_then(|ws| ws.chat(id).ok().flatten());
+        // The chat that delegated this one speaks as its user: agents treat a peer's words as optional.
+        if from == chat_id || chat(chat_id).is_some_and(|me| me.delegated_by() == Some(from)) {
+            return prompt;
+        }
+        let title = chat(from).and_then(|chat| chat.title);
+        thread_message_prompt(from, title.as_deref(), &prompt)
+    }
+
+    /// Boxed here: this future holds a whole turn's start, and inlined it takes its callers to the end of a worker's stack.
+    fn dispatch_queued<'a>(
+        &'a self,
+        handle: &'a Arc<ChatDocHandle>,
+        item: &'a QueuedMessage,
+        send: QueueSend,
+    ) -> futures::future::BoxFuture<'a, Result<(), EngineError>> {
+        Box::pin(self.send_queued(handle, item, send))
+    }
+
+    async fn send_queued(
         &self,
         handle: &Arc<ChatDocHandle>,
         item: &QueuedMessage,
@@ -6979,15 +7000,8 @@ impl DocHost {
                 Some(from),
             )?;
             // A step handback names every step thread it reports on; one sender line would hide the rest.
-            // The chat that delegated this one speaks as its user: agents treat a peer's words as optional.
-            let chat = |id: &str| self.workspace().and_then(|ws| ws.chat(id).ok().flatten());
-            if item.input_request.is_none()
-                && item.task_steps.is_empty()
-                && from != chat_id
-                && !chat(chat_id).is_some_and(|me| me.delegated_by() == Some(from))
-            {
-                let title = chat(from).and_then(|chat| chat.title);
-                prompt = thread_message_prompt(from, title.as_deref(), &prompt);
+            if item.input_request.is_none() && item.task_steps.is_empty() {
+                prompt = self.from_chat_prompt(chat_id, from, prompt);
             }
         }
         if !item.delegated_tasks.is_empty() {

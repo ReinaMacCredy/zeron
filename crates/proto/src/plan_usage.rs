@@ -214,6 +214,14 @@ pub fn codex(body: &serde_json::Value) -> Option<(Vec<AgentUsageWindow>, Option<
     Some((windows, codex_plan(plan)))
 }
 
+/// Codex refuses requests now, whatever the windows read: a workspace out of credits still shows them half empty.
+pub fn codex_refused(body: &serde_json::Value) -> bool {
+    let limit = &body["rate_limit"];
+    limit["allowed"] == false
+        || limit["limit_reached"] == true
+        || body["rate_limit_reached_type"]["type"].is_string()
+}
+
 pub fn codex_plan(plan: Option<&str>) -> Option<String> {
     let plan = plan?;
     let mut chars = plan.chars();

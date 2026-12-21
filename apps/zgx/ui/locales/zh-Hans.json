@@ -1324,6 +1324,8 @@
       "connect": "连接 {name} 账户",
       "add_account": "添加账户",
       "how_it_signs_in": "在 Cloud 上如何登录",
+      "account_switch": "达到限额时切换账户",
+      "account_switch_hint": "正在使用的账户达到限额时，{name} 会换到此处另一个仍有额度的账户并继续。",
       "signing_in_to": "正在登录 {name}",
       "signing_in_hint": "等待你在浏览器中完成操作。切换账户前不会更改任何内容。",
       "signing_in": "正在登录",

@@ -26,6 +26,8 @@ pub struct Inputs<'a> {
     pub offered: &'a [HarnessId],
     pub price: &'a dyn Fn(HarnessId, &str) -> Option<f64>,
     pub quota: &'a dyn Fn(HarnessId) -> QuotaState,
+    /// What the gate meets, which counts a harness's other logins; `quota` is the login in use.
+    pub route_quota: &'a dyn Fn(HarnessId) -> QuotaState,
     pub step: bool,
     pub now: i64,
 }
@@ -138,7 +140,7 @@ fn row(inputs: &Inputs, role: Role) -> Row {
             step: inputs.step,
             offered: inputs.offered,
             choice: None,
-            quota: inputs.quota,
+            quota: inputs.route_quota,
             now: inputs.now,
         },
     );
@@ -220,6 +222,7 @@ mod tests {
             offered: &offered,
             price: &price,
             quota: &|_| QuotaState::default(),
+            route_quota: &|_| QuotaState::default(),
             step: false,
             now: 0,
         });
@@ -270,6 +273,7 @@ mod tests {
                 offered: &offered,
                 price: &price,
                 quota: &quota,
+                route_quota: &quota,
                 step,
                 now: 0,
             })

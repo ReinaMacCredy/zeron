@@ -1230,6 +1230,9 @@ struct Inner {
     device_hub: Mutex<Option<Arc<crate::device_hub::DeviceHub>>>,
     resume_schedule: OnceLock<crate::resume_schedule::ResumeSchedule>,
     quota: Arc<crate::routing::quota::QuotaBook>,
+    account_moves: tokio::sync::Mutex<()>,
+    /// Per chat, the logins its turn has run out of; a turn that ends otherwise clears it.
+    accounts_tried: Mutex<HashMap<String, HashSet<String>>>,
     /// Plugins whose native MCP servers local runs get (absent in bare tests).
     plugins: OnceLock<crate::plugins::Plugins>,
     mcp_servers: OnceLock<Arc<crate::mcp_servers::McpServers>>,
@@ -1392,6 +1395,8 @@ fn spawned_text(call: &ToolCall) -> Option<&str> {
 }
 #[path = "relays.rs"]
 mod relays;
+#[path = "account_switch.rs"]
+mod account_switch;
 #[path = "warm_start.rs"]
 mod warm_start;
 pub use warm_start::WarmOutcome;
@@ -1539,7 +1544,7 @@ impl Inner {
             harness,
             owner.config.as_ref().map(crate::routing::target_of),
             &offered,
-            &|id| self.quota.state(id, now),
+            &|id| self.route_quota(id, now),
             resets_at,
             now,
         ))
@@ -1808,6 +1813,8 @@ impl SessionsEngine {
                 device_hub: Mutex::new(None),
                 resume_schedule: OnceLock::new(),
                 quota: crate::routing::quota::QuotaBook::new(),
+                account_moves: tokio::sync::Mutex::default(),
+                accounts_tried: Mutex::default(),
                 plugins: OnceLock::new(),
                 mcp_servers: OnceLock::new(),
                 warm: Mutex::new(HashMap::new()),
@@ -3446,6 +3453,7 @@ impl SessionsEngine {
             }
         };
         if !idle && revival.is_none() && !startup_retry && spawn_attempt == 0 {
+            lock(&self.inner.accounts_tried).remove(chat_id);
             self.inner.journal.clear_resume_attempts(chat_id);
         }
         if !idle {
@@ -3994,6 +4002,7 @@ impl SessionsEngine {
                     h.runtime_config.request.computer_control,
                     h.fork_history_sent.clone(),
                     h.retiring.clone(),
+                    h.credential.clone(),
                 )
             });
         let Some((
@@ -4006,10 +4015,18 @@ impl SessionsEngine {
             run_computer,
             history_sent,
             retiring,
+            credential,
         )) = target
         else {
             return Ok(SteerOutcome::NotSteerable);
         };
+        if harness_id == HarnessId::Codex
+            && self
+                .credential_changed(chat_id, harness_id, credential.as_deref())
+                .await
+        {
+            return Ok(SteerOutcome::NotSteerable);
+        }
         zeron_proto::invocation::validate_harness_invocations(prompt, harness_id)
             .map_err(EngineError::Other)?;
         let user_id = message_id.unwrap_or_else(new_id);
@@ -6153,7 +6170,7 @@ impl SessionsEngine {
                     .journal
                     .note_resume_attempt(&chat_id, now, now - RESUME_FRESH_MS);
             let continuation = (tail.reached_provider && answered_in(&entries, &user_id))
-                .then(|| revival_prompt(&prompt_text));
+                .then(|| revival_prompt(&prompt_text, CUT_BY_RESTART));
             lock(&self.inner.revivals).insert(
                 chat_id.clone(),
                 Revival {
@@ -10245,9 +10262,12 @@ fn answered_in(entries: &[SessionMessageEntry], user_id: &str) -> bool {
         })
 }
 
-fn revival_prompt(original: &str) -> String {
+const CUT_BY_RESTART: &str = "Zeron restarted";
+const CUT_BY_LIMIT: &str = "the account it ran on hit its usage limit; you are on another one now";
+
+fn revival_prompt(original: &str, cause: &str) -> String {
     format!(
-        "Your previous turn was cut off before it finished (Zeron restarted). Continue \
+        "Your previous turn was cut off before it finished ({cause}). Continue \
          where you left off. Anything you already completed, such as edits, commands or \
          commits, is done: check before repeating it. The request is below for \
          reference; if it is not in your history yet, handle it now.\n\n\
@@ -11870,7 +11890,7 @@ async fn drive_run(
             .then(|| crate::computer::activation::parse_computer_invocation(&request.prompt))
             .flatten()
         {
-            Some(task) => revival_prompt(&task),
+            Some(task) => revival_prompt(&task, CUT_BY_RESTART),
             None => continuation,
         };
     }
@@ -12361,6 +12381,8 @@ async fn drive_run(
     let mut clock = crate::turn_clock::TurnClock::new(std::time::Instant::now());
     clock.start(true, std::time::Instant::now());
     let mut turn_limit: Option<Option<i64>> = None;
+    let mut account_move: Option<account_switch::AccountMove> = None;
+    let mut stops_at_move = 0;
     // The user entry the harness is currently answering: the dispatch's
     // prompt, then each confirmed steer in turn. Anchors file under it.
     let mut current_user_id = resume_state.user_message_id.clone();
@@ -13934,6 +13956,53 @@ async fn drive_run(
             return;
         }
 
+        let compacting = || {
+            queued_compaction(&inner, &chat_id, &run_id)
+                .is_some_and(|queued| lock(&queued).as_ref().is_some_and(|q| q.started))
+        };
+        let event = match (event, turn_limit) {
+            (
+                AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result,
+                    error,
+                    session_id,
+                },
+                Some(resets_at),
+            ) if !interrupted
+                && turn_was_active
+                && resume_state.default_instance
+                && !compacting()
+                && let Some(ran_on) = inner.run_account(&chat_id, &run_id, harness_id) =>
+            {
+                // Counted now, not at the run's start: a Stop of an earlier turn doesn't stop this one.
+                stops_at_move = inner.user_stop_count(&chat_id);
+                account_move = inner
+                    .move_account(&chat_id, harness_id, ran_on, resets_at)
+                    .await;
+                // A Stop or a shutdown that came meanwhile is how this turn ends, not its limit.
+                interrupted = *cancel_rx.borrow();
+                let stopped = interrupted || inner.user_stop_count(&chat_id) != stops_at_move;
+                if stopped {
+                    account_move = None;
+                }
+                if stopped || account_move.is_some() {
+                    turn_limit = None;
+                }
+                AgentEvent::Done {
+                    status: match stopped {
+                        true => DoneStatus::Interrupted,
+                        false => DoneStatus::Errored,
+                    },
+                    result,
+                    // The note says why the turn stopped; it goes on, so it did not fail.
+                    error: error.filter(|_| !stopped && account_move.is_none()),
+                    session_id,
+                }
+            }
+            (event, _) => event,
+        };
+
         let event = match event {
             AgentEvent::Done {
                 status: status @ (DoneStatus::Interrupted | DoneStatus::Errored),
@@ -14350,9 +14419,20 @@ async fn drive_run(
         if let AgentEvent::UsageLimit { resets_at, model } = &event {
             turn_limit = Some(resets_at.or(turn_limit.flatten()));
             if resume_state.default_instance {
-                inner
-                    .quota
-                    .note_limit(harness_id, model.as_deref(), *resets_at, now_ms());
+                match inner.run_account(&chat_id, &run_id, harness_id) {
+                    Some(account) => inner.quota.note_limit_on(
+                        harness_id,
+                        Some(account),
+                        model.as_deref(),
+                        *resets_at,
+                        now_ms(),
+                    ),
+                    None => {
+                        inner
+                            .quota
+                            .note_limit(harness_id, model.as_deref(), *resets_at, now_ms())
+                    }
+                }
             }
         }
         if let AgentEvent::Done {
@@ -14380,7 +14460,17 @@ async fn drive_run(
                 })
                 .is_some();
             if *status == DoneStatus::Completed && resume_state.default_instance {
-                inner.quota.clear(harness_id, priced_model.as_deref());
+                match inner.run_account(&chat_id, &run_id, harness_id) {
+                    Some(account) => {
+                        inner
+                            .quota
+                            .clear_on(harness_id, Some(&account), priced_model.as_deref())
+                    }
+                    None => inner.quota.clear(harness_id, priced_model.as_deref()),
+                }
+            }
+            if account_move.is_none() {
+                lock(&inner.accounts_tried).remove(&chat_id);
             }
             if let Some(resets_at) = turn_limit.take()
                 && !interrupted
@@ -14890,14 +14980,17 @@ async fn drive_run(
         })
         .unwrap_or_default();
     inner.remove_run(&chat_id, &run_id);
-    inner.set_status_with_completion(
-        &chat_id,
-        final_status,
-        false,
-        final_completed_turn,
-        false,
-        final_outcome,
-    );
+    // A turn that moves to another account stays Working: no reader may take the gap for its end.
+    if account_move.is_none() {
+        inner.set_status_with_completion(
+            &chat_id,
+            final_status,
+            false,
+            final_completed_turn,
+            false,
+            final_outcome,
+        );
+    }
     inner.computer_turn_ended(&chat_id, run_computer.end_turn());
     // A Stop cancels the messages it found waiting; one accepted after it
     // began is still the user's next message and must run.
@@ -14911,6 +15004,20 @@ async fn drive_run(
     } else {
         orphans
     };
+    if let Some(moved) = &account_move {
+        let engine = SessionsEngine {
+            inner: inner.clone(),
+        };
+        moved.write_note(&engine, &chat_id);
+        // Messages that came in meanwhile go out below and carry the turn on themselves.
+        if orphans.is_empty() {
+            let chat = chat_id.clone();
+            let user_id = last_user_entry(doc_ref).unwrap_or(current_user_id);
+            tokio::spawn(async move {
+                engine.carry_on(&chat, harness_id, &user_id, stops_at_move).await;
+            });
+        }
+    }
     if !orphans.is_empty() {
         let engine = SessionsEngine {
             inner: inner.clone(),
@@ -17617,7 +17724,7 @@ mod tests {
 
     #[test]
     fn revival_prompt_carries_the_request_for_a_session_that_started_over() {
-        let nudge = revival_prompt("refactor the parser");
+        let nudge = revival_prompt("refactor the parser", CUT_BY_RESTART);
         assert!(nudge.contains("Continue where you left off"));
         assert!(nudge.contains("check before repeating it"));
         assert!(nudge.contains("if it is not in your history yet, handle it now"));

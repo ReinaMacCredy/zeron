@@ -184,6 +184,7 @@ export type CardProps = {
 	key_request_seen: (() -> ())?,
 	note: (() -> string?)?,
 	can_add: (() -> boolean)?,
+	account_switch: { value: State<boolean>, shown: () -> boolean, on_change: (on: boolean) -> () }?,
 }
 
 export type LoginMethod = {
@@ -1351,8 +1352,20 @@ function M.Card(c: CardProps): Node
 	local function adds(): boolean
 		return c.can_add == nil or c.can_add()
 	end
+	local by_itself = c.account_switch
+	local switches = if by_itself
+		then ui.show(by_itself.shown, ui.column {
+			w_full = true,
+			rule(),
+			Settings.Row {
+				label = locale.t("ds.provider_card.account_switch"),
+				description = locale.t("ds.provider_card.account_switch_hint", { name = provider.name }),
+				control = Switch { value = by_itself.value, on_change = by_itself.on_change, label = locale.t("ds.provider_card.account_switch") :: any },
+			},
+		})
+		else nil
 	return Settings.Group {
-		ui.column { w_full = true, head, note, list },
+		ui.column { w_full = true, head, note, list, switches },
 		ui.show(adds, ui.presence(kind, foot, { w_full = true })),
 	}
 end

@@ -853,6 +853,9 @@ impl Supervisor {
                     .map(|t| (t.child_chat_id.clone(), t.status))
                     .collect();
                 let mut body = results_body(&tasks, &open);
+                if let Some(moved) = self.doc_host.substitution_notes(&settled) {
+                    body = format!("{moved}\n\n{body}");
+                }
                 if let Some(notes) = self.doc_host.handback_notes(&settled) {
                     body.push_str("\n\n");
                     body.push_str(&notes);

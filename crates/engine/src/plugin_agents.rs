@@ -39,7 +39,11 @@ impl AgentHost for EngineAgentHost {
         let (accounts, voice) = (self.accounts.clone(), self.sessions.voice_manager());
         Box::pin(async move {
             voice.retire();
-            accounts.activate(harness, &account).await.map_err(|e| e.to_string())
+            let switched = accounts.activate(harness, &account).await.map_err(|e| e.to_string());
+            if switched.is_ok() && harness == HarnessId::Codex {
+                tokio::spawn(async move { accounts.refresh_quota().await });
+            }
+            switched
         })
     }
 

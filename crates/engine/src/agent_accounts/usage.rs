@@ -602,6 +602,7 @@ pub(super) fn grok_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnaps
         plan_label: None,
         extra_usage: None,
         codex_reset_credits: None,
+        refused: false,
     })
 }
 
@@ -650,6 +651,7 @@ pub(super) fn devin_usage_snapshot(
             plan_label,
             extra_usage: None,
             codex_reset_credits: None,
+            refused: false,
         },
         identity,
     ))
@@ -760,6 +762,7 @@ pub(super) fn copilot_usage_snapshot(body: &serde_json::Value) -> Option<UsageSn
         plan_label,
         extra_usage: None,
         codex_reset_credits: None,
+        refused: false,
     })
 }
 
@@ -790,6 +793,7 @@ pub(super) fn nous_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnaps
         plan_label,
         extra_usage: None,
         codex_reset_credits: None,
+        refused: false,
     })
 }
 

@@ -95,6 +95,8 @@ struct HarnessPrefsFile {
     /// Harnesses the user turned Code Mode on for.
     code_mode_on: Vec<HarnessId>,
     zeron_mcp_only_on: Vec<HarnessId>,
+    /// Harnesses that stay on the login in use when it runs out.
+    account_switch_off: Vec<HarnessId>,
     #[serde(skip_serializing)]
     enabled: Option<Vec<HarnessId>>,
 }
@@ -198,6 +200,14 @@ pub struct ZeronMcpOnlySettings {
 pub struct CodeModeSettings {
     pub supported: Vec<HarnessId>,
     pub enabled: Vec<HarnessId>,
+}
+
+/// Harnesses that move to another signed-in account when the one in use hits its limit.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AccountSwitchSettings {
+    pub supported: Vec<HarnessId>,
+    pub on: Vec<HarnessId>,
 }
 
 type Factory = Box<dyn Fn() -> Result<Arc<dyn Harness>, HarnessError> + Send + Sync>;
@@ -1039,6 +1049,35 @@ impl HarnessRegistry {
                 (true, false) => prefs.code_mode_on.push(id),
                 (false, true) => prefs.code_mode_on.retain(|h| *h != id),
                 _ => return Ok(()),
+            }
+        }
+        self.persist_prefs();
+        Ok(())
+    }
+
+    pub fn account_switch(&self, id: HarnessId) -> bool {
+        id == HarnessId::Codex && !self.prefs().account_switch_off.contains(&id)
+    }
+
+    pub fn account_switch_settings(&self) -> AccountSwitchSettings {
+        AccountSwitchSettings {
+            supported: vec![HarnessId::Codex],
+            on: [HarnessId::Codex]
+                .into_iter()
+                .filter(|id| self.account_switch(*id))
+                .collect(),
+        }
+    }
+
+    pub fn set_account_switch(&self, id: HarnessId, on: bool) -> Result<(), String> {
+        if id != HarnessId::Codex {
+            return Err(format!("{} can't switch accounts by itself", id.display_name()));
+        }
+        {
+            let mut prefs = self.prefs();
+            prefs.account_switch_off.retain(|h| *h != id);
+            if !on {
+                prefs.account_switch_off.push(id);
             }
         }
         self.persist_prefs();

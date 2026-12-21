@@ -683,6 +683,16 @@ pub struct ChildRoute {
         deserialize_with = "lenient_option"
     )]
     pub table: Option<RouteTarget>,
+    /// What the child ran on when its limit moved it to another harness mid-run.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_option"
+    )]
+    pub asked: Option<RouteTarget>,
+    /// The child left its route because of a spent quota.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

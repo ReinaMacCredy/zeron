@@ -84,6 +84,11 @@ pub struct TaskView {
     pub title: Option<String>,
     pub harness: Option<HarnessId>,
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substitution: Option<Substitution>,
+    /// Held on a usage limit: what comes next, and when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
     pub status: &'static str,
     pub work_state: &'static str,
     pub summary: Option<String>,
@@ -107,6 +112,55 @@ pub struct TaskView {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+}
+
+/// A child on another agent than the one asked for, because of a quota.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Substitution {
+    pub asked_harness: HarnessId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_model: Option<String>,
+    pub ran_on_harness: HarnessId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ran_on_model: Option<String>,
+    pub quota_switch: bool,
+    pub message: String,
+}
+
+fn substitution(child: &Chat) -> Option<Substitution> {
+    let route = child
+        .delegation
+        .as_ref()?
+        .route
+        .as_ref()
+        .filter(|route| route.source == zeron_proto::ChildRoute::FELL_BACK)?;
+    let config = child.config.as_ref()?;
+    let asked = route.asked.as_ref().or(route.table.as_ref())?;
+    let same_model = asked.model.is_none() || asked.model == config.model;
+    if asked.harness == config.harness && same_model {
+        return None;
+    }
+    let named = |harness: HarnessId, model: Option<&String>| {
+        model.map_or_else(
+            || harness.display_name().to_string(),
+            |model| format!("{} ({model})", harness.display_name()),
+        )
+    };
+    let asked_for = named(asked.harness, asked.model.as_ref());
+    Some(Substitution {
+        asked_harness: asked.harness,
+        asked_model: asked.model.clone(),
+        ran_on_harness: config.harness,
+        ran_on_model: config.model.clone(),
+        quota_switch: route.quota,
+        message: format!(
+            "NOT RUN ON {}: this task was for {asked_for} and Zeron moved it to {}. Reason: {}.",
+            asked.harness.display_name().to_uppercase(),
+            named(config.harness, config.model.as_ref()),
+            route.reason.as_deref().unwrap_or("it was not available")
+        ),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -903,6 +957,7 @@ impl DocHost {
             return Ok(());
         };
         let from = config.harness;
+        let left = crate::routing::target_of(&config);
         if to.harness != from {
             config.model = None;
         }
@@ -931,6 +986,13 @@ impl DocHost {
                 "{} hit its usage limit mid-run",
                 from.display_name()
             )),
+            quota: true,
+            asked: route
+                .as_ref()
+                // The lead's own pick is what it asked for, not the table it overrode.
+                .filter(|route| route.source != zeron_proto::ChildRoute::CHOSEN_BY_AGENT)
+                .and_then(|route| route.asked.clone().or_else(|| route.table.clone()))
+                .or(Some(left.clone())),
             ..route.unwrap_or_default()
         };
         workspace.update_chat_delegation(chat_id, |delegation| {
@@ -1282,6 +1344,22 @@ impl DocHost {
             .is_some_and(|workspace| marked_step_threads(workspace).contains(chat_id))
     }
 
+    /// Which of these children ran on another agent than asked, for the top of their results.
+    pub(crate) fn substitution_notes(
+        &self,
+        settled: &[(String, zeron_proto::DelegatedStatus)],
+    ) -> Option<String> {
+        let chats = self.workspace()?.read_chats().ok()?;
+        let lines: Vec<String> = settled
+            .iter()
+            .filter_map(|(child, _)| {
+                let moved = substitution(chats.iter().find(|chat| &chat.id == child)?)?;
+                Some(format!("{child}: {}", moved.message))
+            })
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     pub(crate) fn handback_notes(
         &self,
         settled: &[(String, zeron_proto::DelegatedStatus)],
@@ -1578,7 +1656,15 @@ impl DocHost {
         } else {
             "working"
         };
-        let summary = (!delegation.is_running()).then(|| self.result_of(child, &delegation));
+        let substitution = substitution(child);
+        let summary = (!delegation.is_running()).then(|| {
+            let result = self.result_of(child, &delegation);
+            match &substitution {
+                Some(moved) => format!("{}\n\n{result}", moved.message),
+                None => result,
+            }
+        });
+        let limit = self.limit_note(child).filter(|_| delegation.is_running());
         let now = Utc::now();
         let age = |at: chrono::DateTime<Utc>| (now - at).num_seconds().max(0);
         let live = (work_state == "working")
@@ -1630,6 +1716,8 @@ impl DocHost {
             title: child.title.clone(),
             harness: child.config.as_ref().map(|c| c.harness),
             model: child.config.as_ref().and_then(|c| c.model.clone()),
+            substitution,
+            limit,
             status,
             work_state,
             summary,
@@ -1641,6 +1729,33 @@ impl DocHost {
             findings,
             next,
         }
+    }
+
+    fn limit_note(&self, child: &Chat) -> Option<String> {
+        let schedule = self.sessions()?.resume_schedule()?.snapshot();
+        let held = schedule.chats.iter().find(|held| held.chat_id == child.id)?;
+        let name = child.config.as_ref()?.harness.display_name();
+        let clock = crate::routing::quota::clock;
+        let next = match (&held.offer, held.resets_at.filter(|_| held.auto)) {
+            (Some(offer), reset) => match (&offer.to, offer.act_at) {
+                (Some(to), Some(at)) if offer.preselect == zeron_proto::OfferChoice::Switch => {
+                    format!(
+                        "it moves to {}{} in {} s unless the person decides otherwise",
+                        to.harness.display_name(),
+                        to.model.as_ref().map_or_else(String::new, |model| format!(" ({model})")),
+                        ((at - now_ms()).max(0) + 999) / 1000
+                    )
+                }
+                (_, None) => "it waits for the person to choose what happens next".into(),
+                (_, Some(_)) => reset.map_or_else(
+                    || "nothing resumes it by itself".into(),
+                    |at| format!("it resumes after {}", clock(at)),
+                ),
+            },
+            (None, Some(at)) => format!("it resumes after {}", clock(at)),
+            (None, None) => "nothing resumes it by itself".into(),
+        };
+        Some(format!("{name} hit its usage limit: {next}."))
     }
 
     fn child_entries(&self, chat_id: &str) -> Option<Vec<SessionMessageEntry>> {
@@ -1706,9 +1821,11 @@ impl DocHost {
                     result: delegation
                         .map(|d| result_from(entries.as_deref(), d))
                         .unwrap_or_default(),
-                    notes: facts
-                        .map(|facts| facts.line())
+                    notes: child
+                        .and_then(substitution)
+                        .map(|moved| moved.message)
                         .into_iter()
+                        .chain(facts.map(|facts| facts.line()))
                         .chain(held)
                         .chain(self.pane_note(id, delegation))
                         .collect(),

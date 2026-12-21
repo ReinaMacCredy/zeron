@@ -35,6 +35,21 @@ pub fn used_fraction(account: &AgentAccount) -> Option<f32> {
         .reduce(f32::max)
 }
 
+/// An account's email as chats, tool results and logs may show it: enough to tell two apart, never the address.
+pub fn masked_email(email: &str) -> String {
+    let Some((name, domain)) = email.rsplit_once('@') else {
+        return email.to_owned();
+    };
+    let letters: Vec<char> = name.chars().collect();
+    let (head, tail) = if letters.len() > 5 { (2, 2) } else { (1, 0) };
+    let part = |range: &[char]| range.iter().collect::<String>();
+    format!(
+        "{}…{}@{domain}",
+        part(&letters[..head.min(letters.len())]),
+        part(&letters[letters.len() - tail..])
+    )
+}
+
 pub fn active_account(
     snapshot: &AgentAccountsSnapshot,
     harness: HarnessId,

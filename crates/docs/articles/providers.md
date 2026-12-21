@@ -28,6 +28,8 @@ Each account shows how much of its plan it has used, as a percent, in up to two 
 
 The account in use is marked **In use**. Click another account to switch to it, or use its **…** menu for **Switch to this account** and **Remove account**.
 
+With two or more Codex accounts signed in on a device, **Switch account at the limit** sits under the list, on by default. When the account in use reaches its session or weekly limit, or its workspace runs out of credits, Zeron makes another account that still has quota the one in use and runs the turn again on it, each account at most once a turn. A line in the chat names both, with their addresses shortened. An API key is never picked, since it bills by use, nor an account that needs signing in again. When no account has quota, the limit is handled as before: auto-resume, or [Routing](zeron://docs/routing) for a delegated child. The switch is per device, and a run already going keeps the account it started on.
+
 > Hermes manages its own credential pool and rotates through it. Accounts added here go through `hermes auth add`; remove one with `hermes auth remove`. Zeron lists Hermes accounts but does not switch or remove them.
 
 **Auto-resume after usage limits** continues a thread that stopped on a usage limit once the limit resets.

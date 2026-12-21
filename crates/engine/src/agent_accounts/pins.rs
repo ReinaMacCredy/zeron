@@ -231,6 +231,11 @@ impl crate::registry::RunEnvironment for PinRunEnvironment {
         if harness == HarnessId::ClaudeCode && let Some(slot) = self.0.claude_key() {
             return Some(slot.id);
         }
+        // A running Codex keeps the login it started with, so a session parked before a switch must not take the next turn.
+        if harness == HarnessId::Codex {
+            let accounts = self.0.clone();
+            return tokio::task::spawn_blocking(move || accounts.live_codex()).await.ok().flatten();
+        }
         MuseRunEnvironment(self.0.clone()).credential(harness, chat_id).await
     }
 

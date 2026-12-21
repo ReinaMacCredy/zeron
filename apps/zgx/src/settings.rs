@@ -118,6 +118,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetAutoResumeLimits",
     "GetCodeMode",
     "SetCodeMode",
+    "GetAccountSwitch",
+    "SetAccountSwitch",
     "GetZeronMcpOnly",
     "SetZeronMcpOnly",
     "GetBackgroundSettings",
