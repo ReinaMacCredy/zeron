@@ -480,7 +480,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func showPlace(late: Bool = false) {
         var place = runInPlace
-        if !late, let shown = shownPlace, draft.branch == nil, let key = refsKey, refsLoading == key, currentRefs == nil {
+        if !late, let shown = shownPlace, shown.place.project == place.project, draft.branch == nil, let key = refsKey, refsLoading == key, currentRefs == nil {
             place.branch = shown.place.branch.map { .init(name: $0.name, worktree: place.branch?.worktree == true) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 guard let self, self.refsLoading == key else { return }

@@ -197,6 +197,10 @@ final class HomeHeadline: UIView {
         return into.isHidden ? Self.row : Self.row * 2
     }
 
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: -4, right: 0)).contains(point)
+    }
+
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: height(for: bounds.width > 0 ? bounds.width : 340))
     }
@@ -262,6 +266,10 @@ final class PlaceLine: UIView {
     }
 
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: Self.height) }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: 0, dy: -4).contains(point)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
