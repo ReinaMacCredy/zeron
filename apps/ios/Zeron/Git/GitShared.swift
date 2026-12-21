@@ -122,6 +122,7 @@ final class DiffLineCell: UITableViewCell {
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         selectionStyle = .none
+        backgroundColor = .clear
         gutter.font = Fonts.ui(.mono, 11)
         gutter.textColor = Palette.tertiary
         gutter.textAlignment = .right
@@ -354,7 +355,12 @@ final class FileDiffViewController: UITableViewController {
         Task { @MainActor in
             do {
                 for side in sides {
-                    let rows = DiffItem.rows(try await side.load()).filter { if case .file = $0 { false } else { true } }
+                    let rows = DiffItem.rows(try await side.load()).filter {
+                        switch $0 {
+                        case .file, .hunk(_, 0, _): false
+                        default: true
+                        }
+                    }
                     if sides.count > 1 { items.append(.notice(file: side.title, text: side.title)) }
                     items += rows
                 }
@@ -367,6 +373,10 @@ final class FileDiffViewController: UITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+        if case .hunk = items[indexPath.row] { 30 } else { UITableView.automaticDimension }
+    }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = DiffPainter.cell(tableView, indexPath, items[indexPath.row])

@@ -59,14 +59,16 @@ final class TerminalViewController: UIViewController {
         keyboardButton.isHidden = embedded
         view.addSubview(keyboardButton)
 
-        view.keyboardLayoutGuide.usesBottomSafeArea = false
+        // The side pane's box already ends above the keyboard; a keyboard guide in here would pull it down again.
+        let floor = embedded ? view.bottomAnchor : view.keyboardLayoutGuide.topAnchor
+        if !embedded { view.keyboardLayoutGuide.usesBottomSafeArea = false }
         NSLayoutConstraint.activate([
             loader.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             loader.centerYAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerYAnchor, constant: -40),
             loader.widthAnchor.constraint(equalToConstant: 12),
             loader.heightAnchor.constraint(equalToConstant: 12),
             status.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            status.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            status.bottomAnchor.constraint(lessThanOrEqualTo: floor, constant: -12),
             status.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
             keyboardButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             keyboardButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),

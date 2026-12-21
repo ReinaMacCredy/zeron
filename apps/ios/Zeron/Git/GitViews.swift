@@ -21,6 +21,8 @@ final class GitHead: UIView {
         banner.numberOfLines = 0
         banner.accessibilityIdentifier = "git-agent-banner"
         files.accessibilityIdentifier = "git-summary"
+        files.adjustsFontSizeToFitWidth = true
+        files.minimumScaleFactor = 0.7
         ahead.textColor = Palette.secondary
         ahead.accessibilityIdentifier = "git-ahead"
         all.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -47,7 +49,7 @@ final class GitHead: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         let trailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14)
-        trailing.priority = .defaultHigh
+        trailing.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
             chips.heightAnchor.constraint(equalToConstant: 38),
             summary.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
@@ -445,7 +447,7 @@ final class GitHistoryCell: UITableViewCell {
         graphWidth.constant = CGFloat(max(1, min(lanes, 6))) * GitGraphView.lane
         subject.text = row.subject
         subject.textColor = Palette.text
-        when.text = row.when
+        when.text = row.when.replacingOccurrences(of: " ago", with: "")
         meta.isHidden = false
         selectionStyle = .default
         let m = NSMutableAttributedString(string: row.shortSha, attributes: [.font: PaneFont.ui(.mono, 12.5), .foregroundColor: Palette.secondary])

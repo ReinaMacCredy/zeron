@@ -262,6 +262,8 @@ final class PaneTerminalViewController: UIViewController {
         strip.layoutIfNeeded()
         strip.updateFade()
         guard let chip else { return }
-        strip.scrollRectToVisible(chip.frame.insetBy(dx: -40, dy: 0), animated: view.window != nil && !UIAccessibility.isReduceMotionEnabled)
+        let end = max(-14, strip.contentSize.width + 14 - strip.bounds.width)
+        let x = min(max(chip.frame.midX - strip.bounds.width / 2, -14), end)
+        strip.setContentOffset(CGPoint(x: x, y: 0), animated: view.window != nil && !UIAccessibility.isReduceMotionEnabled)
     }
 }

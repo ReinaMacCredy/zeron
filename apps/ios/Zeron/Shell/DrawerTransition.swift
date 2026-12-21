@@ -19,7 +19,64 @@ final class DrawerTransition: NSObject, UIViewControllerTransitioningDelegate {
     }
 
     func presentationController(forPresented presented: UIViewController, presenting: UIViewController?, source: UIViewController) -> UIPresentationController? {
-        DrawerPresentation(presentedViewController: presented, presenting: presenting)
+        let presentation = DrawerPresentation(presentedViewController: presented, presenting: presenting)
+        self.presentation = presentation
+        return presentation
+    }
+
+    private weak var presentation: DrawerPresentation?
+    private var unblur: UIViewPropertyAnimator?
+
+    /// A close drag follows the finger by hand and dismisses only once it lets go past the line:
+    /// a cancelled interactive dismissal leaves every glass view in the window unlit.
+    func drag(closing progress: CGFloat) {
+        guard let presentation, let drawer = presentation.presentedView else { return }
+        let p = min(max(progress, 0), 1)
+        let away: CGFloat = side == .left ? 1 : -1
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        if unblur == nil, !reduce {
+            let unblur = UIViewPropertyAnimator(duration: 1, curve: .linear) { presentation.blur.effect = nil }
+            unblur.pausesOnCompletion = true
+            unblur.pauseAnimation()
+            self.unblur = unblur
+        }
+        unblur?.fractionComplete = p
+        drawer.alpha = 1 - p
+        presentation.shade.alpha = 1 - min(1, p / (0.28 / 0.36))
+        guard !reduce else { return }
+        drawer.transform = CGAffineTransform(translationX: -44 * away * p, y: 0)
+        presentation.presentingViewController.view.transform = CGAffineTransform(translationX: 36 * away * (1 - p), y: 0)
+    }
+
+    func endDrag(close: Bool) {
+        guard let presentation, let drawer = presentation.presentedView else { return }
+        let unblur = self.unblur
+        self.unblur = nil
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        let page = presentation.presentingViewController.view
+        let settle = UIViewPropertyAnimator(duration: reduce ? 0.12 : 0.28, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
+            drawer.alpha = close ? 0 : 1
+            presentation.shade.alpha = close ? 0 : 1
+            if !reduce {
+                let away: CGFloat = self.side == .left ? 1 : -1
+                drawer.transform = close ? CGAffineTransform(translationX: -44 * away, y: 0) : .identity
+                page?.transform = close ? .identity : CGAffineTransform(translationX: 36 * away, y: 0)
+            }
+        }
+        if let unblur {
+            unblur.isReversed = !close
+            unblur.continueAnimation(withTimingParameters: UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)), durationFactor: 0.28)
+        }
+        settle.addCompletion { _ in
+            unblur?.stopAnimation(true)
+            presentation.blur.effect = close || reduce ? nil : UIBlurEffect(style: .regular)
+            if close {
+                presentation.presentedViewController.dismiss(animated: false)
+            } else {
+                page?.transform = .identity
+            }
+        }
+        settle.startAnimation()
     }
 
     func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> UIViewControllerAnimatedTransitioning? {
@@ -138,9 +195,22 @@ private final class DrawerAnimator: NSObject, UIViewControllerAnimatedTransition
             let done = !ctx.transitionWasCancelled
             if !opening, done { drawer?.removeFromSuperview() }
             ctx.completeTransition(done)
+            if !opening, !done { drawer.map(Self.relight) }
         }
         self.animator = animator
         return animator
+    }
+
+    /// Glass that faded with the drawer stays gone after a cancelled close until its effect is set anew.
+    private static func relight(_ drawer: UIView) {
+        var lit: [(UIVisualEffectView, UIVisualEffect)] = []
+        func collect(_ view: UIView) {
+            if let glass = view as? UIVisualEffectView, let effect = glass.effect { lit.append((glass, effect)) }
+            view.subviews.forEach(collect)
+        }
+        collect(drawer)
+        lit.forEach { $0.0.effect = nil }
+        DispatchQueue.main.async { lit.forEach { $0.0.effect = $0.1 } }
     }
 
     func animationEnded(_ transitionCompleted: Bool) {

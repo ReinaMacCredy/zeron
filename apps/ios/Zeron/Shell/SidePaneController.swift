@@ -206,15 +206,12 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
     @objc private func dragClosed(_ pan: UIPanGestureRecognizer) {
         let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
         switch pan.state {
-        case .began:
-            transition.interaction = UIPercentDrivenInteractiveTransition()
-            dismiss(animated: true)
-        case .changed:
-            transition.interaction?.update(progress)
+        case .began, .changed:
+            transition.drag(closing: progress)
         case .ended, .cancelled, .failed:
             let finish = pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x > 500)
             if finish { view.endEditing(true) }
-            transition.settle(finish: finish)
+            transition.endDrag(close: finish)
         default:
             break
         }
