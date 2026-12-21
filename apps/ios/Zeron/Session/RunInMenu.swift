@@ -17,6 +17,7 @@ final class RunInMenu: UIView {
     private let clip = UIView()
     private let scroll = UIScrollView()
     private let header = UILabel()
+    private let keyboardEdge = UIView()
     private var rows: [MenuRow] = []
     private var fitted: CGSize = .zero
     private var closing = false
@@ -48,6 +49,13 @@ final class RunInMenu: UIView {
         clip.layer.cornerCurve = .continuous
         clip.layer.borderWidth = 0.75
         clip.clipsToBounds = true
+        keyboardEdge.translatesAutoresizingMaskIntoConstraints = false
+        keyboardEdge.isUserInteractionEnabled = false
+        addSubview(keyboardEdge)
+        NSLayoutConstraint.activate([
+            keyboardEdge.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            keyboardEdge.leadingAnchor.constraint(equalTo: leadingAnchor),
+        ])
         addSubview(panel)
         panel.addSubview(clip)
         clip.addSubview(scroll)
@@ -90,7 +98,6 @@ final class RunInMenu: UIView {
     }
 
     private func place() {
-        guard let window else { return }
         fitted = bounds.size
         let pad: CGFloat = 6, edge: CGFloat = 12, gap: CGFloat = 8
         let spot = anchor.convert(anchor.bounds, to: self)
@@ -103,10 +110,10 @@ final class RunInMenu: UIView {
             y += row.height
         }
         let full = y + pad
-        let keys = window.keyboardLayoutGuide.layoutFrame.minY
+        let keys = keyboardEdge.frame.minY
         let floor = keys < bounds.height - safeAreaInsets.bottom - 1 ? keys - edge : bounds.height - 22
         let below = floor - spot.maxY - gap
-        let above = spot.minY - gap - safeAreaInsets.top - edge
+        let above = spot.minY - gap - safeAreaInsets.top
         let up = full > below && above > below
         let height = min(full, max(120, up ? above : below))
         let wanted = spot.midX > bounds.midX && spot.maxX - width > edge ? spot.maxX - width : spot.minX

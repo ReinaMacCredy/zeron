@@ -478,8 +478,16 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         placeMenu?.reload()
     }
 
-    private func showPlace() {
-        let place = runInPlace
+    private func showPlace(late: Bool = false) {
+        var place = runInPlace
+        if !late, let shown = shownPlace, draft.branch == nil, let key = refsKey, refsLoading == key, currentRefs == nil {
+            place.branch = shown.place.branch.map { .init(name: $0.name, worktree: place.branch?.worktree == true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.refsLoading == key else { return }
+                self.showPlace(late: true)
+                self.runIn?.reload()
+            }
+        }
         let line = bot != nil || tight || place.project == nil
         guard shownPlace.map({ $0.place != place || $0.line != line }) ?? true else { return }
         let animated = shownPlace?.line == line && view.window != nil
@@ -730,7 +738,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             },
             projects: projects,
             actions: actions,
-            place: runInPlace,
+            place: shownPlace?.place ?? runInPlace,
             worktree: project?.git == true && !runsOnCloud ? draft.worktree : nil
         )
     }
@@ -821,8 +829,9 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private func branchItems(worktree: Bool) -> [RunInMenu.Item] {
         let (rows, empty) = branchRows
-        var shown = Array(rows.prefix(5))
-        if let picked = rows.first(where: \.checked), !shown.contains(where: { $0.id == picked.id }) { shown = [picked] + shown.prefix(4) }
+        let most = composer.textView.isFirstResponder ? 3 : 5
+        var shown = Array(rows.prefix(most))
+        if let picked = rows.first(where: \.checked), !shown.contains(where: { $0.id == picked.id }) { shown = [picked] + shown.prefix(most - 1) }
         var items = shown.map { RunInMenu.Item(id: $0.id, title: $0.title, image: $0.image, checked: $0.checked, pick: $0.pick) }
         if currentRefs?.isEmpty ?? true { items.append(RunInMenu.Item(id: "run-in-branches-loading", title: empty, enabled: false)) }
         if worktree, !runsOnCloud {

@@ -32,6 +32,8 @@ class PlaceSheet: UIViewController, UICollectionViewDelegate, UITextFieldDelegat
     private var entries: [Item: Entry] = [:]
     private var closing = false
     private let rule = UIView()
+    // Active only while typing: the guide rises inside a sheet that slides off screen and would squash the list.
+    private var clearsKeyboard: NSLayoutConstraint?
 
     var query: String { (search.text ?? "").trimmingCharacters(in: .whitespaces) }
 
@@ -95,7 +97,7 @@ class PlaceSheet: UIViewController, UICollectionViewDelegate, UITextFieldDelegat
         list.translatesAutoresizingMaskIntoConstraints = false
         makeSource()
 
-        rule.backgroundColor = Palette.hairline
+        rule.backgroundColor = Palette.dynamic(0xE0E0E5, 0x2A2A2E)
         rule.translatesAutoresizingMaskIntoConstraints = false
         rule.isHidden = foot.arrangedSubviews.isEmpty
         foot.axis = .vertical
@@ -105,6 +107,7 @@ class PlaceSheet: UIViewController, UICollectionViewDelegate, UITextFieldDelegat
         for v in [name, close, field, list, foot, rule] as [UIView] { view.addSubview(v) }
 
         view.keyboardLayoutGuide.usesBottomSafeArea = false
+        clearsKeyboard = list.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor)
         let rest = list.bottomAnchor.constraint(equalTo: foot.topAnchor)
         rest.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -127,7 +130,6 @@ class PlaceSheet: UIViewController, UICollectionViewDelegate, UITextFieldDelegat
             list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             rest,
-            list.bottomAnchor.constraint(lessThanOrEqualTo: view.keyboardLayoutGuide.topAnchor),
             foot.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
             foot.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
             foot.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
@@ -143,6 +145,15 @@ class PlaceSheet: UIViewController, UICollectionViewDelegate, UITextFieldDelegat
         super.viewDidDisappear(animated)
         if isBeingDismissed || presentingViewController == nil { onClose?() }
     }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        clearsKeyboard?.isActive = false
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { clearsKeyboard?.isActive = true }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { clearsKeyboard?.isActive = false }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
@@ -211,7 +222,7 @@ class PlaceSheet: UIViewController, UICollectionViewDelegate, UITextFieldDelegat
             if self.headers[section] != nil {
                 let head = NSCollectionLayoutBoundarySupplementaryItem(layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(TypeScale.size(17) + (index == 0 ? 11 : 19))), elementKind: UICollectionView.elementKindSectionHeader, alignment: .top)
                 out.boundarySupplementaryItems = [head]
-                out.supplementaryContentInsetsReference = .none
+                out.supplementaryContentInsetsReference = .safeArea
             }
             return out
         }
