@@ -2,7 +2,6 @@ import UIKit
 
 class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
     var onClose: (() -> Void)?
-    var returnFocus: (() -> Void)?
     private var width: CGFloat = 360
     private var room: CGFloat = .greatestFiniteMagnitude
     private(set) var isSheet = false
@@ -17,7 +16,7 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
 
     var fittingHeight: CGFloat { 0 }
 
-    /// A card with a height here is a bottom sheet on iPhone; the others are popovers there too.
+    /// A card with a height here is a sheet; the others are popovers.
     var sheetHeight: CGFloat? { nil }
 
     var contentWidth: CGFloat { width }
@@ -31,9 +30,7 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
     func present(from anchor: UIView, width: CGFloat) {
         guard var host = anchor.findViewController(), let window = anchor.window else { return }
         while let next = host.presentedViewController, !next.isBeingDismissed { host = next }
-        if let sheetHeight, host.traitCollection.horizontalSizeClass == .compact || host.traitCollection.verticalSizeClass == .compact {
-            return presentSheet(on: host, height: sheetHeight)
-        }
+        if let sheetHeight { return presentSheet(on: host, height: sheetHeight) }
         self.width = width
         room = max(160, anchor.convert(anchor.bounds, to: window).minY - window.safeAreaInsets.top - 24)
         loadViewIfNeeded()
@@ -49,7 +46,8 @@ class ComposerCard: UIViewController, UIPopoverPresentationControllerDelegate {
 
     private func presentSheet(on host: UIViewController, height: CGFloat) {
         isSheet = true
-        modalPresentationStyle = .pageSheet
+        modalPresentationStyle = .formSheet
+        preferredContentSize = CGSize(width: 440, height: height)
         if let sheet = sheetPresentationController {
             sheet.detents = [.custom { min($0.maximumDetentValue, height) }]
             sheet.preferredCornerRadius = 46

@@ -664,7 +664,6 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         guard shownCard == nil else { return }
         let refocus = textView.isFirstResponder
         shownCard = card
-        if refocus { card.returnFocus = { [weak self] in self?.textView.becomeFirstResponder() } }
         card.onClose = { [weak self] in
             guard let self else { return }
             self.shownCard = nil
@@ -677,9 +676,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
         }
         card.present(from: anchor == .model ? modelButton : contextGauge, width: min(bounds.width + 8, 440))
-        guard card.isSheet else { return }
-        card.returnFocus = nil
-        textView.resignFirstResponder()
+        if card.isSheet { textView.resignFirstResponder() }
     }
 
     func beginFileMention() {

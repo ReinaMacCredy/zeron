@@ -134,18 +134,22 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
 
     override var sheetHeight: CGFloat? { 690 }
 
-    override var fittingHeight: CGFloat { 620 }
-
     override func viewDidLoad() {
         super.viewDidLoad()
         view.accessibilityIdentifier = "model-card"
-        if isSheet { view.backgroundColor = Self.surface }
+        view.backgroundColor = Self.surface
         buildHead()
         buildFoot()
         buildList()
         shown = state()
         render(from: nil)
         load()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let inset: CGFloat = view.safeAreaLayoutGuide.layoutFrame.width < 370 ? 10 : 13
+        for button in [extendButton, fastButton, accessButton] { button.inset = inset }
     }
 
     func reload() {
@@ -165,7 +169,6 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         let grab = UIView()
         grab.backgroundColor = Palette.tertiary.withAlphaComponent(0.6)
         grab.layer.cornerRadius = 2.5
-        grab.isHidden = !isSheet
 
         titleLabel.font = Fonts.ui(.sansSemibold, TypeScale.size(17))
         titleLabel.textColor = Palette.text
@@ -202,6 +205,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         tabs.showsHorizontalScrollIndicator = false
         tabs.alwaysBounceHorizontal = false
         tabs.fadeWidth = 34
+        tabs.contentInsetAdjustmentBehavior = .never
         tabRow.spacing = 4
         tabRow.alignment = .center
 
@@ -215,19 +219,20 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
+        let side = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             grab.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             grab.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             grab.widthAnchor.constraint(equalToConstant: 46),
             grab.heightAnchor.constraint(equalToConstant: 5),
             close.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 40),
-            close.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            close.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -14),
             titleLabel.centerYAnchor.constraint(equalTo: close.centerYAnchor),
-            titleLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 66),
-            titleLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -66),
+            titleLabel.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 66),
+            titleLabel.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -66),
             field.topAnchor.constraint(equalTo: view.topAnchor, constant: 69),
-            field.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-            field.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            field.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 16),
+            field.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -16),
             field.heightAnchor.constraint(equalToConstant: 42),
             glass.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 14),
             glass.centerYAnchor.constraint(equalTo: field.centerYAnchor),
@@ -237,8 +242,8 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             search.topAnchor.constraint(equalTo: field.topAnchor),
             search.bottomAnchor.constraint(equalTo: field.bottomAnchor),
             tabs.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 6),
-            tabs.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            tabs.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tabs.leadingAnchor.constraint(equalTo: side.leadingAnchor),
+            tabs.trailingAnchor.constraint(equalTo: side.trailingAnchor),
             tabs.heightAnchor.constraint(equalToConstant: 44),
             tabRow.topAnchor.constraint(equalTo: tabs.contentLayoutGuide.topAnchor),
             tabRow.bottomAnchor.constraint(equalTo: tabs.contentLayoutGuide.bottomAnchor),
@@ -353,6 +358,8 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         }
         extendButton.translatesAutoresizingMaskIntoConstraints = false
         foot.translatesAutoresizingMaskIntoConstraints = false
+        // The menu buttons' arrows would grow with the text size while the 36 pt controls stay.
+        foot.maximumContentSizeCategory = .large
         view.addSubview(foot)
 
         foldHeight = fold.heightAnchor.constraint(equalToConstant: Self.foldOpen.height)
@@ -360,6 +367,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
         extendGone = extendSlot.widthAnchor.constraint(equalToConstant: 0)
         let extendFits = extendSlot.trailingAnchor.constraint(equalTo: extendButton.trailingAnchor)
         extendFits.priority = .defaultHigh
+        let side = foot.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             foot.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             foot.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -369,8 +377,8 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             rule.trailingAnchor.constraint(equalTo: foot.trailingAnchor),
             rule.heightAnchor.constraint(equalToConstant: 0.75),
             fold.topAnchor.constraint(equalTo: foot.topAnchor, constant: 12),
-            fold.leadingAnchor.constraint(equalTo: foot.leadingAnchor),
-            fold.trailingAnchor.constraint(equalTo: foot.trailingAnchor),
+            fold.leadingAnchor.constraint(equalTo: side.leadingAnchor),
+            fold.trailingAnchor.constraint(equalTo: side.trailingAnchor),
             foldHeight,
             line.topAnchor.constraint(equalTo: fold.topAnchor),
             line.leadingAnchor.constraint(equalTo: fold.leadingAnchor, constant: 18),
@@ -379,8 +387,8 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
             slider.leadingAnchor.constraint(equalTo: fold.leadingAnchor, constant: 18),
             slider.trailingAnchor.constraint(equalTo: fold.trailingAnchor, constant: -18),
             foldGap,
-            controls.leadingAnchor.constraint(equalTo: foot.leadingAnchor, constant: 18),
-            controls.trailingAnchor.constraint(equalTo: foot.trailingAnchor, constant: -18),
+            controls.leadingAnchor.constraint(equalTo: side.leadingAnchor, constant: 18),
+            controls.trailingAnchor.constraint(equalTo: side.trailingAnchor, constant: -18),
             controls.heightAnchor.constraint(equalToConstant: 44),
             controls.bottomAnchor.constraint(equalTo: foot.bottomAnchor, constant: -16),
             extendSlot.heightAnchor.constraint(equalToConstant: 44),
@@ -509,7 +517,7 @@ final class ModelCardViewController: ComposerCard, UITextFieldDelegate, UITableV
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        if let returnFocus { returnFocus() } else { search.resignFirstResponder() }
+        search.resignFirstResponder()
         return false
     }
 
@@ -783,6 +791,14 @@ private final class PressButton: UIButton {
 }
 
 private final class PillButton: UIButton {
+    var inset: CGFloat = 13 {
+        didSet {
+            guard inset != oldValue else { return }
+            configuration?.contentInsets.leading = inset
+            configuration?.contentInsets.trailing = inset
+        }
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         var c = UIButton.Configuration.filled()
