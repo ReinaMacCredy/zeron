@@ -121,7 +121,7 @@ final class SlashCommandFlowTests: XCTestCase {
         let model = row(app, "/model")
         XCTAssertTrue(model.waitForExistence(timeout: 5))
         model.tap()
-        XCTAssertTrue(app.buttons["model-current"].waitForExistence(timeout: 5), "the model card opens")
+        XCTAssertTrue(app.staticTexts["model-title"].waitForExistence(timeout: 5), "the model sheet opens")
         snapshot(app, "slash-model-menu")
         XCTAssertEqual(input.value as? String ?? "", "", "the trigger is consumed")
     }

@@ -775,6 +775,11 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
                 self.refreshControls()
             },
             accessMenu: { [weak self] in self?.accessMenu() },
+            profiles: .init(apply: { [weak self] in self?.applyProfile($0) }, save: { [weak self] in self?.saveProfile($0) }, detach: { [weak self] in
+                guard let self, let config = try? detachDraftProfile(config: self.draft.config) else { return }
+                self.draft.adopt(config)
+                self.refreshControls()
+            }),
             groups: { [weak self] in self?.modelGroups() ?? [] }
         )
         shownModel = card
@@ -783,24 +788,17 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
 
     private var modelCardState: ModelCardViewController.State {
         let access = draftAccess
-        return .init(harness: draft.harness, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) })
+        return .init(harness: draft.harness, modelId: draftModel?.id, model: draftModelLabel, efforts: draftModel?.efforts ?? [], effort: draftEffort, fast: draftFast, access: CoreSessionSource.accessRow(access.current, plan: access.plan), extend: draftModel.flatMap { ContextExtend(model: $0.info, config: draft.config) }, profiles: profiles, catalog: models)
     }
 
     private func modelGroups() -> [ModelCardViewController.Group] {
         var groups: [ModelCardViewController.Group] = []
-        if !profiles.isEmpty {
-            groups.append(ModelCardViewController.profiles(profiles, apply: { [weak self] id in self?.applyProfile(id) }, save: { [weak self] id in self?.saveProfile(id) }, detach: { [weak self] in
-                guard let self, let config = try? detachDraftProfile(config: self.draft.config) else { return }
-                self.draft.adopt(config)
-                self.refreshControls()
-            }))
-        }
-        let current = draftModel
-        let byHarness = Dictionary(grouping: models, by: \.harness)
-        for h in byHarness.keys.sorted() {
-            guard let list = byHarness[h], let first = list.first else { continue }
-            groups.append(.init(title: first.harnessLabel, rows: list.map { m in
-                .init(id: m.id, agent: h, title: m.label, detail: m.detail, current: m == current, action: .pick { [weak self] in
+        var harnesses: [String] = []
+        for m in models where !harnesses.contains(m.harness) { harnesses.append(m.harness) }
+        for h in harnesses {
+            let list = models.filter { $0.harness == h }
+            groups.append(.init(title: ModelCardViewController.vendor(h), harness: h, rows: list.map { m in
+                .init(id: m.id, agent: h, title: m.label, detail: m.detail, action: .pick { [weak self] in
                     self?.draft.harness = m.harness
                     self?.draft.model = m.id
                     self?.draft.effort = nil
