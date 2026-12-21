@@ -481,10 +481,10 @@ extension CompanionsViewController {
     }
 
     private func bringToTop(_ item: Item) {
-        guard !UIAccessibility.isReduceMotionEnabled, let path = dataSource.indexPath(for: item), let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+        guard let path = dataSource.indexPath(for: item), let frame = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
         let inset = collectionView.adjustedContentInset
         let end = max(-inset.top, collectionView.contentSize.height + inset.bottom - collectionView.bounds.height)
-        collectionView.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(end, frame.minY - 6))), animated: true)
+        collectionView.setContentOffset(CGPoint(x: 0, y: max(-inset.top, min(end, frame.minY - 6))), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     func selectInPane(_ item: Item) -> Bool {

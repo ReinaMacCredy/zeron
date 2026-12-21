@@ -29,7 +29,17 @@ struct ActivityRow: Equatable {
     var depth = 0
     var opens = true
 
-    var line: String { [alarm, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " \u{00B7} ") }
+    var spoken: String? {
+        if case let .unfolds(open) = trail { return "\(count) done, \(open ? "expanded" : "collapsed")" }
+        return switch badge {
+        case .none: nil
+        case .ask: "Needs you"
+        case .working: "Working"
+        case .done: "Done"
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        }
+    }
 
     static func elapsed(_ seconds: Int) -> String {
         let s = max(0, seconds)
@@ -196,6 +206,7 @@ final class ActivityRowView: UIView {
         }
         turnChevron(row.trail)
         title.accessibilityIdentifier = "\(row.id)-title"
+        title.accessibilityValue = row.spoken
         title.accessibilityHint = row.opens ? "Opens it" : nil
         detail.accessibilityIdentifier = "\(row.id)-line"
         setNeedsLayout()
