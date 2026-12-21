@@ -2,8 +2,8 @@ use serde_json::{Value, json};
 use zeron_proto::device_paths::{drive_path, expand_home};
 use zeron_proto::{
     FolderListing, ListWorkspaceDirectoryRequest, WorkspaceDirectoryPage, WorkspaceEntry,
-    WorkspaceEntryKind, WorkspaceFileText, WorkspaceImageChunk,
-    WorkspaceReadOnlyReason, WorkspaceTarget,
+    WorkspaceEntryKind, WorkspaceFileText, WorkspaceImageChunk, WorkspaceReadOnlyReason,
+    WorkspaceTarget,
 };
 use zeron_rpc::methods;
 
@@ -101,7 +101,24 @@ impl Client {
     ) -> Result<Vec<u8>> {
         let target = json!({ "spaceId": space_id });
         if picture(path) {
-            return self.workspace_picture(device, target, path).await;
+            // The host reads a project picture only for the checkout it last listed.
+            let request = ListWorkspaceDirectoryRequest {
+                target: WorkspaceTarget {
+                    chat_id: None,
+                    space_id: Some(space_id.to_owned()),
+                    checkout_path: None,
+                },
+                directory: path.rsplit_once('/').map_or("", |(dir, _)| dir).to_owned(),
+                include_ignored: true,
+                cursor: None,
+            };
+            let listed: WorkspaceDirectoryPage = self
+                .host_call(device, methods::LIST_WORKSPACE_DIRECTORY, json!(request))
+                .await?;
+            let checkout = listed.checkout_id.unwrap_or_default();
+            return self
+                .workspace_picture(device, target, path, &checkout)
+                .await;
         }
         self.workspace_text(device, target, path)
             .await?
@@ -126,9 +143,10 @@ impl Client {
         device: &str,
         mut params: Value,
         path: &str,
+        checkout: &str,
     ) -> Result<Vec<u8>> {
         params["path"] = json!(path);
-        params["expectedCheckoutId"] = json!("");
+        params["expectedCheckoutId"] = json!(checkout);
         let mut out = Vec::new();
         loop {
             params["offset"] = json!(out.len());
@@ -207,7 +225,7 @@ impl Client {
                 .as_ref()
                 .clone());
         }
-        self.workspace_picture(&device, json!({ "chatId": chat_id }), path)
+        self.workspace_picture(&device, json!({ "chatId": chat_id }), path, "")
             .await
     }
 }
