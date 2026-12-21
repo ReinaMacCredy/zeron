@@ -21,8 +21,7 @@ final class GitHead: UIView {
         banner.numberOfLines = 0
         banner.accessibilityIdentifier = "git-agent-banner"
         files.accessibilityIdentifier = "git-summary"
-        files.adjustsFontSizeToFitWidth = true
-        files.minimumScaleFactor = 0.7
+        files.numberOfLines = 0
         ahead.textColor = Palette.secondary
         ahead.accessibilityIdentifier = "git-ahead"
         all.titleLabel?.adjustsFontSizeToFitWidth = true
