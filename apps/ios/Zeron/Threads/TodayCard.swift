@@ -1,9 +1,9 @@
 import UIKit
 
 enum TodayText {
-    static func headline(_ page: TodayPage, size: CGFloat) -> NSAttributedString {
+    static func headline(_ page: TodayPage, size: CGFloat, summary: FaceRole = .sans) -> NSAttributedString {
         let out = NSMutableAttributedString(string: page.greeting + ". ", attributes: [.font: Fonts.ui(.sansSemibold, size), .foregroundColor: Palette.text])
-        out.append(NSAttributedString(string: page.summary, attributes: [.font: Fonts.ui(.sans, size), .foregroundColor: Palette.secondary]))
+        out.append(NSAttributedString(string: page.summary, attributes: [.font: Fonts.ui(summary, size), .foregroundColor: Palette.secondary]))
         return out
     }
 

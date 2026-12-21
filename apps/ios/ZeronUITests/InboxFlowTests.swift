@@ -71,6 +71,7 @@ final class InboxFlowTests: XCTestCase {
         XCTAssertTrue((deploy.label).hasSuffix("Settled"))
         XCTAssertTrue(app.cells["session-chat-old-mac"].exists)
         scrollTo(deploy, in: list)
+        if deploy.frame.maxY > list.frame.maxY - 130 { drag(list, from: 0.6, to: 0.3) }
         snapshot(app, "settled-shelf")
         deploy.swipeRight()
         let unsettle = app.buttons["Unsettle"]

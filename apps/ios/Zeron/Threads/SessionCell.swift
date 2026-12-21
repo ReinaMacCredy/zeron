@@ -39,6 +39,8 @@ struct SessionRowVM: Hashable {
     var depth = 0
     /// A row of a sidebar group, on the group's rail.
     var railed = false
+    /// The row's place in the drawer's groups; nil elsewhere.
+    var tree: TreePlace?
     var childCount = 0
     var childrenOpen = false
     /// Waiting on background work that will wake its agent (drawn as
@@ -66,6 +68,7 @@ final class SessionCell: UICollectionViewListCell {
     /// Settled rows draw slim: the title line only.
     static var settledHeight: CGFloat { (40 * TypeScale.factor).rounded() }
     static let indent: CGFloat = 22
+    static var slimHeight: CGFloat { (42 * TypeScale.factor).rounded() }
 
     private let harness = UIImageView()
     private let disclosure = UIButton(type: .system)
@@ -78,6 +81,8 @@ final class SessionCell: UICollectionViewListCell {
     private let prBadge = PRBadgeView()
     private let more = UILabel()
     private let rail = UIView()
+    private let tree = TreeLineView()
+    private let chip = CountChip()
     private var vm: SessionRowVM?
     private var instanceIcon: UIImage?
     private var draft = false
@@ -93,7 +98,8 @@ final class SessionCell: UICollectionViewListCell {
         disclosure.addAction(UIAction { [weak self] _ in self?.onToggleChildren?() }, for: .touchUpInside)
         more.textAlignment = .right
         rail.backgroundColor = Palette.tertiary.withAlphaComponent(0.35)
-        for v in [rail, harness, title, meta, time, status, prBadge, disclosure, more] as [UIView] { contentView.addSubview(v) }
+        chip.addAction(UIAction { [weak self] _ in self?.onToggleChildren?() }, for: .touchUpInside)
+        for v in [rail, tree, harness, title, meta, time, status, prBadge, disclosure, more, chip] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -105,16 +111,82 @@ final class SessionCell: UICollectionViewListCell {
     required init?(coder: NSCoder) { fatalError() }
 
     override func updateConfiguration(using state: UICellConfigurationState) {
+        backgroundConfiguration = Self.background(state, current: isCurrent)
+    }
+
+    static func background(_ state: UICellConfigurationState, current: Bool) -> UIBackgroundConfiguration {
         var bg = UIBackgroundConfiguration.listCell().updated(for: state)
-        bg.backgroundColor = state.isHighlighted || state.isSelected ? Palette.controlFill : isCurrent ? Palette.rowActive : .clear
+        bg.backgroundColor = state.isHighlighted || state.isSelected ? Palette.controlFill : current ? Palette.rowActive : .clear
         bg.cornerRadius = 16
         bg.backgroundInsets = NSDirectionalEdgeInsets(top: 1, leading: 8, bottom: 1, trailing: 8)
-        backgroundConfiguration = bg
+        return bg
     }
 
     override func preferredLayoutAttributesFitting(_ attrs: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
-        attrs.size.height = vm?.settled == true ? Self.settledHeight : Self.height
+        if let tree = vm?.tree {
+            attrs.size.height = treeHeight(tree)
+        } else {
+            attrs.size.height = vm?.settled == true ? Self.settledHeight : Self.height
+        }
         return attrs
+    }
+
+    private func treeHeight(_ tree: TreePlace) -> CGFloat {
+        slim(tree) ? Self.slimHeight : ((2 * metaMid(tree) - 25) * TypeScale.factor).rounded()
+    }
+
+    /// One line: a session under its lead, or a settled one.
+    private func slim(_ tree: TreePlace) -> Bool { tree.slim || (vm?.settled == true && tree.group == nil) }
+
+    /// A chip or badge makes the second line taller.
+    private func metaMid(_ tree: TreePlace) -> CGFloat { tree.group != nil ? 45 : vm?.prNumber != nil ? 44 : 43 }
+
+    typealias Corner = (word: String, color: UIColor, glyph: StatusGlyph.Kind)
+
+    /// The drawer's words and tones for a row's state.
+    static func treeCorner(_ vm: SessionRowVM) -> Corner? {
+        guard let c = corner(vm) else { return nil }
+        if vm.expired || vm.sendFailed || vm.backgroundRing != nil && vm.status != .working && !vm.unseen { return c }
+        switch vm.status {
+        case .working: return (c.word, Palette.accent, c.glyph)
+        case .awaiting: return ("Needs you", Palette.ask, .dot(Palette.ask))
+        case .errored: return (c.word, Palette.danger, .dot(Palette.danger))
+        case .completed: return (c.word, Palette.success, vm.backgroundRing == nil ? .check(Palette.success) : c.glyph)
+        case .woke, .idle: return c
+        }
+    }
+
+    /// What a folded group says for the rows it hides.
+    static func summary(_ g: TreePlace.Group) -> Corner? {
+        if g.needs > 0 { return ("\(g.needs) \(g.needs == 1 ? "needs" : "need") you", Palette.ask, .dot(Palette.ask)) }
+        if g.working > 0 { return ("\(g.working) working", Palette.accent, .spinner) }
+        if g.done > 0 { return ("\(g.done) done", Palette.success, .check(Palette.success)) }
+        return nil
+    }
+
+    static func show(_ corner: Corner?, in word: UILabel, _ glyph: StatusGlyph) {
+        word.isHidden = corner == nil
+        word.text = corner?.word
+        word.textColor = corner?.color
+        word.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+        glyph.kind = corner?.glyph ?? .none
+        glyph.isHidden = corner == nil
+    }
+
+    /// Lays the word and its glyph out to end at `right`; returns their leading edge.
+    static func place(_ word: UILabel, _ glyph: StatusGlyph, right: CGFloat, midY: CGFloat) -> CGFloat {
+        guard !word.isHidden else { return right }
+        let w = ceil(word.sizeThatFits(CGSize(width: 160, height: 40)).width)
+        let h = (22 * TypeScale.factor).rounded()
+        word.frame = CGRect(x: right - w, y: (midY - h / 2).rounded(), width: w, height: h)
+        guard !glyph.isHidden else { return word.frame.minX }
+        let side: CGFloat = switch glyph.kind {
+        case .dot, .ring: 8
+        case .spinner: 9
+        default: 13
+        }
+        glyph.frame = CGRect(x: word.frame.minX - 6 - side, y: midY - 6.5, width: side, height: 13)
+        return glyph.frame.minX
     }
 
     static func corner(_ vm: SessionRowVM) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind)? {
@@ -138,10 +210,11 @@ final class SessionCell: UICollectionViewListCell {
     }
 
     func configure(_ vm: SessionRowVM, instanceIcon: UIImage? = nil, draft: Bool = false) {
+        let animated = self.vm?.id == vm.id && window != nil
         self.vm = vm
         self.instanceIcon = instanceIcon
         self.draft = draft
-        harness.image = BrandMarks.stack(vm.marks.isEmpty ? [vm.harness ?? "claude-code"] : vm.marks, side: Self.markSide, tint: Palette.text.resolvedColor(with: traitCollection), current: instanceIcon)
+        harness.image = BrandMarks.stack(vm.marks.isEmpty ? [vm.harness ?? "claude-code"] : vm.marks, side: vm.tree?.slim == true ? 16 : Self.markSide, tint: Palette.text.resolvedColor(with: traitCollection), current: instanceIcon)
         title.text = vm.title
         title.font = Fonts.ui(vm.unseen ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
         title.textColor = vm.unseen || vm.status != .idle ? Palette.text : Palette.text.withAlphaComponent(0.88)
@@ -150,9 +223,7 @@ final class SessionCell: UICollectionViewListCell {
         let tile = NSTextAttachment(image: ProjectTile.image(name: vm.hasProject ? vm.projectName : "Home", colorIndex: vm.colorIndex, side: tileSide))
         tile.bounds = CGRect(x: 0, y: (metaFont.xHeight - tileSide) / 2, width: tileSide, height: tileSide)
         let metaText = NSMutableAttributedString()
-        if draft, let pen = UIImage(systemName: "square.and.pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: TypeScale.size(11.5), weight: .semibold))?.withTintColor(Palette.warning.resolvedColor(with: traitCollection), renderingMode: .alwaysOriginal) {
-            let mark = NSTextAttachment(image: pen)
-            mark.bounds = CGRect(x: 0, y: (metaFont.capHeight - pen.size.height) / 2, width: pen.size.width, height: pen.size.height)
+        if draft, let mark = Self.draftMark(metaFont, traits: traitCollection) {
             metaText.append(NSAttributedString(attachment: mark))
             metaText.append(NSAttributedString(string: "  ", attributes: [.font: metaFont]))
         }
@@ -202,13 +273,65 @@ final class SessionCell: UICollectionViewListCell {
             status.kind = .none
             status.isHidden = true
         }
-        accessibilityLabel = [vm.title, vm.projectName, draft ? "Draft" : nil, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel, vm.settled ? "Settled" : nil].compactMap { $0 }.joined(separator: ", ")
-        accessibilityIdentifier = "session-\(vm.id)"
+        clipsToBounds = vm.tree != nil
+        if let place = vm.tree { configure(place, vm, draft: draft, animated: animated) } else { tree.isHidden = true; chip.isHidden = true }
+        accessibilityLabel = [vm.title, vm.projectName, draft ? "Draft" : nil, corner == nil ? nil : time.text, prBadge.isHidden ? nil : prBadge.accessibilityLabel, vm.settled ? "Settled" : nil].compactMap { $0 }.joined(separator: ", ")
+        accessibilityIdentifier = vm.tree?.repeated == true ? "member-\(vm.id)" : "session-\(vm.id)"
         setNeedsLayout()
+    }
+
+    private func configure(_ place: TreePlace, _ vm: SessionRowVM, draft: Bool, animated: Bool) {
+        let slim = slim(place)
+        let own = Self.treeCorner(vm)
+        let quiet = own == nil && !vm.unseen && place.group == nil
+        rail.isHidden = true
+        disclosure.isHidden = true
+        meta.isHidden = slim
+        more.isHidden = more.isHidden || slim
+        if slim {
+            title.font = Fonts.ui(quiet ? .sans : .sansMedium, TypeScale.size(15))
+            title.textColor = quiet ? Palette.secondary : Palette.text
+        } else {
+            title.font = Fonts.ui(quiet ? .sansMedium : .sansSemibold, TypeScale.size(16.5))
+            title.textColor = Palette.text
+        }
+        let folded = place.group.flatMap { $0.open ? nil : Self.summary($0) }
+        if let corner = folded ?? own {
+            Self.show(corner, in: time, status)
+        } else {
+            time.textColor = Palette.secondary
+        }
+        if slim, draft { title.attributedText = Self.drafted(vm.title, font: title.font, traits: traitCollection) }
+        chip.isHidden = place.group == nil
+        if let group = place.group {
+            chip.show(group.count, open: group.open, animated: animated)
+            chip.accessibilityIdentifier = "session-children-\(vm.id)"
+            chip.accessibilityLabel = group.open ? "Hide \(group.count) sessions" : "Show \(group.count) sessions"
+        }
+        tree.show(place, mid: slim ? Self.slimHeight / 2 : (20 * TypeScale.factor).rounded(), stemTop: ((slim ? 34 : 36) * TypeScale.factor).rounded(), animated: animated)
+    }
+
+    private static func drafted(_ title: String, font: UIFont, traits: UITraitCollection) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        if let pen = draftMark(font, traits: traits) {
+            out.append(NSAttributedString(attachment: pen))
+            out.append(NSAttributedString(string: " "))
+        }
+        out.append(NSAttributedString(string: title))
+        out.addAttribute(.font, value: font, range: NSRange(location: 0, length: out.length))
+        return out
+    }
+
+    private static func draftMark(_ font: UIFont, traits: UITraitCollection) -> NSTextAttachment? {
+        guard let pen = UIImage(systemName: "square.and.pencil", withConfiguration: UIImage.SymbolConfiguration(pointSize: TypeScale.size(11.5), weight: .semibold))?.withTintColor(Palette.warning.resolvedColor(with: traits), renderingMode: .alwaysOriginal) else { return nil }
+        let mark = NSTextAttachment(image: pen)
+        mark.bounds = CGRect(x: 0, y: (font.capHeight - pen.size.height) / 2, width: pen.size.width, height: pen.size.height)
+        return mark
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let place = vm?.tree { return layout(place) }
         let b = contentView.bounds
         let railed = vm?.railed == true
         let left: CGFloat = 20 + CGFloat((vm?.depth ?? 0) + (railed ? 1 : 0)) * Self.indent
@@ -248,6 +371,47 @@ final class SessionCell: UICollectionViewListCell {
             metaRight = more.frame.minX - 10
         }
         meta.frame = CGRect(x: x, y: metaY, width: max(0, metaRight - x), height: metaH)
+    }
+
+    private func layout(_ place: TreePlace) {
+        // Its full height even while a fold squeezes the cell.
+        let b = CGRect(x: 0, y: 0, width: contentView.bounds.width, height: treeHeight(place))
+        let k = TypeScale.factor
+        tree.frame = b
+        let slim = slim(place)
+        let mid = slim ? b.height / 2 : (20 * k).rounded()
+        let mark: CGFloat = place.slim ? 16 : 20
+        let markWidth = max(mark, harness.image?.size.width ?? mark)
+        harness.frame = CGRect(x: place.left, y: mid - mark / 2, width: markWidth, height: mark)
+        let x = place.left + markWidth + (place.slim ? 11 : 13)
+        let right = b.width - 18
+        let chipSize = chip.isHidden ? .zero : chip.intrinsicContentSize
+        var edge = right
+        if slim, !chip.isHidden {
+            chip.frame = CGRect(x: right - chipSize.width, y: (mid - chipSize.height / 2).rounded(), width: chipSize.width, height: chipSize.height)
+            edge = chip.frame.minX - 9
+        }
+        edge = Self.place(time, status, right: edge, midY: mid)
+        if slim, !prBadge.isHidden {
+            let size = prBadge.intrinsicContentSize
+            prBadge.frame = CGRect(x: edge - 9 - size.width, y: (mid - size.height / 2).rounded(), width: size.width, height: size.height)
+            edge = prBadge.frame.minX
+        }
+        let h = (22 * k).rounded()
+        title.frame = CGRect(x: x, y: (mid - h / 2).rounded(), width: max(0, edge - 9 - x), height: h)
+        guard !slim else { return }
+        let metaMid = (metaMid(place) * k).rounded()
+        edge = right
+        if !chip.isHidden {
+            chip.frame = CGRect(x: right - chipSize.width, y: (metaMid - chipSize.height / 2).rounded(), width: chipSize.width, height: chipSize.height)
+            edge = chip.frame.minX - 7
+        }
+        for (view, size) in [(prBadge as UIView, prBadge.intrinsicContentSize), (more, more.sizeThatFits(CGSize(width: 120, height: 30)))] where !view.isHidden {
+            view.frame = CGRect(x: edge - ceil(size.width), y: (metaMid - size.height / 2).rounded(), width: ceil(size.width), height: size.height)
+            edge = view.frame.minX - 7
+        }
+        let metaH = (18 * k).rounded()
+        meta.frame = CGRect(x: x, y: metaMid - metaH / 2, width: max(0, edge - x), height: metaH)
     }
 
     static let markSide: CGFloat = 20
