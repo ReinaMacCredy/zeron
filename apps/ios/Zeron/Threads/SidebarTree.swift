@@ -460,6 +460,7 @@ final class GroupHeadCell: UICollectionViewListCell {
         chip.show(group.count, open: group.open, animated: animated)
         var place = TreePlace()
         place.group = group
+        place.group?.open = group.open && group.count > 0
         tree.show(place, mid: 0, stemTop: 35, animated: animated)
         accessibilityIdentifier = "section-\(id)"
         accessibilityLabel = ["\(name), \(group.count)", note?.word].compactMap { $0 }.joined(separator: ", ")
