@@ -95,7 +95,7 @@ const LISTED_MODELS: usize = 8;
 const UNAVAILABLE_HARNESS: &str = "Harness is not installed or is switched off.";
 
 const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as waiting and Zeron wakes you with the results in one message; don't wait for them or poll. Work with your own child chats. Start a standalone chat (`create_thread`), or act on a chat that isn't your child (`peer: true`), only when the person asks or there is no other way. Another of the person's devices can do the work: `list_devices` says what each has, `create_chat` with `device` runs a child there on this chat's code, and `run_on_device` runs one command there.";
-const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, and don't message the other chat to report. If you have `report_progress`, it leaves that chat a short note while you work: at a milestone, not at every step, and with `wake: true` only when it must know before you finish. Ask a question only if you can't go on.";
+const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by itself, so make that reply complete, with what matters first: a long reply reaches that chat cut short, and it reads the rest with read_thread. Don't message the other chat to report. If you have `report_progress`, it leaves that chat a short note while you work: at a milestone, not at every step, and with `wake: true` only when it must know before you finish. Ask a question only if you can't go on.";
 
 impl Delegation {
     pub fn instructions(self) -> Option<&'static str> {
@@ -1025,7 +1025,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "html_preview",
-            "description": "Lay out an HTML page in Zeron's own web engine and get a PNG screenshot, `contentHeight` at this width, and its console output (log to uncaught exceptions; console.log your own checks). Check a page with it before html_render. Pass `html`, `path` to an .html file in this thread's folder, or `url` of a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1]) to check it before showing it with html_render `url`. `tree` adds the page's elements as app_inspect tree lines (refs w1-<n>). `rect` or `select` crops the screenshot. `steps` act on the page in app_inspect syntax through the DOM (isTrusted false), with a screenshot and tree after each; a failed step stops the rest. Needs the Zeron app open on this machine. Pages follow html_render's rules.",
+            "description": "Lay out an HTML page in Zeron's own web engine and get a PNG screenshot, `contentHeight` at this width, and its console output (log to uncaught exceptions; console.log your own checks). Check a page with it before html_render. Pass `html`, `path` to an .html file in this thread's folder, or `url` of a local dev server you are running (http(s) on localhost, 127.0.0.1 or [::1]) to check it before showing it with html_render `url`. `tree` adds the page's elements as text lines (refs w1-<n>). `rect` or `select` crops the screenshot. `steps` act on the page through the DOM (isTrusted false), naming an element by `ref` from the tree or a `select` such as `Button \"Send\"`, with a screenshot and tree after each; a failed step stops the rest. Needs the Zeron app open on this machine. Pages follow html_render's rules.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1034,9 +1034,9 @@ fn thread_tool_list() -> Value {
                     "url": { "type": "string", "maxLength": html_render::MAX_URL_BYTES, "description": "A running local dev server's page, such as http://localhost:5173/." },
                     "tree": { "type": "boolean" },
                     "rect": { "type": "object", "properties": { "x": { "type": "number", "minimum": 0 }, "y": { "type": "number", "minimum": 0 }, "w": { "type": "number", "minimum": 1 }, "h": { "type": "number", "minimum": 1 } }, "required": ["x", "y", "w", "h"], "additionalProperties": false, "description": "CSS pixels from the page's top-left." },
-                    "select": { "type": "string", "description": "app_inspect selector, such as `Button \"Save\"`." },
+                    "select": { "type": "string", "description": "Selector: a role with a name, such as `Button \"Save\"`." },
                     "nth": { "type": "integer", "minimum": 0, "description": "Which match of `select`, 0-based." },
-                    "steps": { "type": "array", "maxItems": html_render::MAX_PREVIEW_STEPS, "items": { "type": "object", "properties": { "action": { "type": "string", "enum": ["click", "type", "key", "wait"] } }, "required": ["action"] }, "description": "In order: {action:\"click\", select|ref, nth?}, {action:\"type\", text, select|ref?}, {action:\"key\", keys:\"enter\"}, {action:\"wait\", for:\"ms\", ms} or for:\"select\"|\"text\"|\"gone\" as in ui_driver wait." },
+                    "steps": { "type": "array", "maxItems": html_render::MAX_PREVIEW_STEPS, "items": { "type": "object", "properties": { "action": { "type": "string", "enum": ["click", "type", "key", "wait"] } }, "required": ["action"] }, "description": "In order: {action:\"click\", select|ref, nth?}, {action:\"type\", text, select|ref?}, {action:\"key\", keys:\"enter\"}, {action:\"wait\", for:\"ms\", ms} or for:\"select\" (needs select or ref), \"text\" (needs text) or \"gone\" (any of them), each with timeoutMs?." },
                     "width": { "type": "integer", "minimum": html_render::MIN_PREVIEW_WIDTH, "maximum": html_render::MAX_PREVIEW_WIDTH, "description": format!("CSS pixels; default {}, the reply column; about 390 for phones.", html_render::COLUMN_WIDTH) },
                     "appearance": { "type": "string", "enum": ["dark", "light"] }
                 },
@@ -6464,7 +6464,7 @@ fn applied_profile(
     Ok(config)
 }
 
-const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Review code on a different harness than the one that wrote it. Avoid a harness near its quota. Do not split one chain of dependent steps that fits in one context. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
+const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Avoid a harness near its quota. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
 
 fn listed_models<'a>(models: &'a [Value], pinned: &[&str], terms: &[String]) -> Vec<&'a Value> {
     if !terms.is_empty() {

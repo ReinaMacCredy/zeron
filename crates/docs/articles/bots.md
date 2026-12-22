@@ -58,18 +58,18 @@ Each turn, Zeron tells the Bot's chat its name, that it is a Bot, whether Memory
 
 ## How a Bot works
 
-Zeron tells a Bot to run a job by its shape, and to say in one line which shape it sees before it starts.
+Zeron tells a Bot when handing work to a child chat pays and leaves the choice to the Bot.
 
 - **One connected job.** The Bot does it itself, in its own chat: a fix, a change in one area, research or an audit of one thing, and parts that share files or build on each other. While it works that chat is busy, so a message you send it waits in the queue or steers the turn.
 - **Parts that touch different files and need nothing from each other.** One child chat per part, each told which paths are its own, run like a [Mission](zeron://docs/mission): the Bot writes a plan first, runs each part as a step on its own thread, checks each result and marks the step done, so the plan shows what is left. When a few quick edits finish all of it, the Bot does them itself instead.
-- **A design you ask for and will build on, with nothing to check it against**, such as an architecture or a visual design. Three children on different models propose one answer each, three fresh children rank the proposals without knowing who wrote which, and the Bot merges the best ideas into the winner.
+- **A design you ask for and will build on, with nothing to check it against**, such as an architecture or a visual design. When the design is worth the cost, children on different models propose answers and the Bot merges the best ideas.
 - **A job you name a model for**, however small, and any job you tell it to hand over, goes to a child. A job you tell it to do itself, it does itself.
 
-When a command scores the job, such as tests, an eval or a benchmark, the Bot tries it itself first. If its second version still fails the command, or misses the target you set, three children do the same job at once, each in its own [worktree](zeron://docs/delegation); the Bot runs the command on each, keeps the best and merges its branch into its folder in place of its own attempt.
+When a command scores the job, such as tests, an eval or a benchmark, the Bot tries it itself first. If its attempts stall short of the command or the target you set, several children can do the same job at once, each in its own [worktree](zeron://docs/delegation); the Bot runs the command on each, keeps the best and merges its branch into its folder in place of its own attempt.
 
-After a change that is more than a small fix and that no test proves, a fresh child on another agent reads the result, changes nothing, and checks it against what you asked. After a large change, one across several areas or some hundreds of lines, four fresh children review it at once, each with one job: correctness, security, edge cases, simplicity. The Bot fixes what they find and runs at most one more round.
+When no test proves a change that is more than a small fix, a fresh child on another agent can read the result against what you asked, changing nothing.
 
-Which shape a job has is the Bot's call, and a smaller model leans toward doing the job itself. Name the way you want, such as "run this as best of three" or "have three models propose", and the Bot runs it that way.
+How a job runs is the Bot's call. Name the way you want, such as "run this as best of three" or "have three models propose", and the Bot runs it that way.
 
 A child runs on the agent and model you name, or else the one whose [model note](zeron://docs/routing) fits the job. When your message is itself the task, the Bot [forwards it](zeron://docs/delegation) as you wrote it, files included, instead of rewriting it. It tells you in a line what it handed over and to which model.
 
