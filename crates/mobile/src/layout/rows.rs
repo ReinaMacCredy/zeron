@@ -247,6 +247,8 @@ pub(crate) struct RowBuilder {
     pub(crate) blob_clock: u64,
     pub(crate) chat_id: Option<String>,
     named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
+    linked: HashMap<String, (Arc<SessionMessageEntry>, Vec<String>)>,
+    chip_room: f32,
     pub(crate) known: super::files::Known,
     file_scope: Option<Arc<super::files::FileScope>>,
     file_entries: HashSet<String>,
@@ -295,11 +297,17 @@ impl RowBuilder {
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
         let mentions = (!input.mentions.is_empty()).then(|| input.mentions.clone());
+        if self.chip_room != ctx.chip_room {
+            self.chip_room = ctx.chip_room;
+            self.entries.clear();
+            self.pending.clear();
+        }
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
             let named = self.names(entry, &input.mentions);
-            let sig = self.entry_sig(entry, first, prev_role, input, named);
+            let links_sig = self.links_sig(entry, input.workspace.as_deref(), named);
+            let sig = self.entry_sig(entry, first, prev_role, input, named) ^ links_sig;
             let reuse = self
                 .entries
                 .get(&entry.id)
@@ -317,9 +325,11 @@ impl RowBuilder {
                 None => {
                     ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
+                    ctx.links_sig = links_sig;
                     let folded = ctx.mentions.as_ref().and_then(|m| m.folded(entry));
                     let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut live_parts);
                     ctx.mentions = None;
+                    ctx.links_sig = 0;
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
@@ -338,6 +348,7 @@ impl RowBuilder {
         }
         self.entries.retain(|id, _| live_entries.contains(id.as_str()));
         self.named.retain(|id, _| live_entries.contains(id.as_str()));
+        self.linked.retain(|id, _| live_entries.contains(id.as_str()));
         self.parts.retain(|id, _| live_parts.contains(id));
         self.thoughts.retain(|id, _| live_parts.contains(id));
 
@@ -421,6 +432,30 @@ impl RowBuilder {
         let named = entry.parts.iter().any(|p| matches!(p, MessagePart::Text { text, .. } if m.may_name(text)));
         self.named.insert(entry.id.clone(), (entry.clone(), m.names_sig(), named));
         named
+    }
+
+    /// The marks and the room of the entry's chips; 0 for an entry with none.
+    fn links_sig(&mut self, entry: &Arc<SessionMessageEntry>, workspace: Option<&WorkspaceSnapshot>, named: bool) -> u64 {
+        use std::hash::{Hash, Hasher};
+        if self.linked.get(&entry.id).is_none_or(|(seen, _)| !Arc::ptr_eq(seen, entry)) {
+            let mut ids = Vec::new();
+            for part in &entry.parts {
+                if let MessagePart::Text { text, .. } = part {
+                    super::mentions::linked_ids(text, &mut ids);
+                }
+            }
+            self.linked.insert(entry.id.clone(), (entry.clone(), ids));
+        }
+        let ids = &self.linked[&entry.id].1;
+        if ids.is_empty() && !named {
+            return 0;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.chip_room.to_bits().hash(&mut h);
+        for id in ids {
+            super::mentions::chat_mark(workspace, id).hash(&mut h);
+        }
+        h.finish()
     }
 
     fn entry_sig(&self, entry: &SessionMessageEntry, first: bool, prev: Option<MessageRole>, input: &TranscriptInput, named: bool) -> u64 {
@@ -925,7 +960,7 @@ impl RowBuilder {
             blocks: Vec::new(),
         });
         let mentions = ctx.mentions.clone().filter(|m| m.may_name(text));
-        let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1);
+        let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1) ^ ctx.links_sig;
         let scope = self.file_scope.clone().filter(|_| !streaming);
         let files_same = scope.is_some() == state.files.is_some() && state.files.is_none_or(|rev| rev == u64::MAX || rev == self.known.rev);
         if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same {
@@ -1115,7 +1150,7 @@ impl RowBuilder {
             })
             .collect();
         let trimmed = parsed.text.trim();
-        let tree = user_chips(trimmed, &previews).is_empty().then(|| zeron_markdown::parser::user_markdown(trimmed)).flatten();
+        let tree = user_chips(trimmed, &previews, None).iter().all(|chip| chip.chat).then(|| zeron_markdown::parser::user_markdown(trimmed)).flatten();
         ctx.math_area = 0.0;
         let md = tree.map_or_else(Vec::new, |tree| tree.blocks.iter().map(|top| prepare_block(ctx, &top.block, 0, false)).collect());
         let text = prepare_user_text(ctx, trimmed, style, lh, &previews);
@@ -1214,6 +1249,9 @@ struct UserChip {
     label: String,
     icon: String,
     open: Option<String>,
+    chat: bool,
+    /// The chip read aloud, and as the plain text it stands for.
+    says: String,
 }
 
 /// The link an image or pasted text opens: the host attachment ref,
@@ -1241,24 +1279,38 @@ fn preview_link(reference: &str) -> Option<String> {
 /// files and folders (`zeron-file:`), skills and commands (`zeron-invoke:`),
 /// and attachments (`zeron-image:` / `zeron-attachment:`), in text order.
 /// `previews` pairs chip numbers with the preview links of their uploads.
-fn user_chips(body: &str, previews: &[(u32, bool, String)]) -> Vec<UserChip> {
+fn user_chips(body: &str, previews: &[(u32, bool, String)], workspace: Option<&WorkspaceSnapshot>) -> Vec<UserChip> {
     let mut chips: Vec<UserChip> = zeron_proto::file_mentions::file_mention_links(body)
         .into_iter()
         .map(|link| UserChip {
             icon: if link.is_dir { "fileicon-folders-folder".to_owned() } else { file_icon_asset(&link.path) },
             range: link.range,
+            says: format!("@{}", link.basename),
             label: link.basename,
             open: None,
+            chat: false,
         })
         .collect();
+    chips.extend(zeron_proto::chat_mentions::chat_mention_links(body).into_iter().map(|link| UserChip {
+        range: link.range,
+        icon: super::mentions::chat_mark(workspace, &link.chat_id),
+        open: Some(super::strip::chat_link(&link.chat_id)),
+        says: format!("{}, thread", link.title),
+        label: link.title,
+        chat: true,
+    }));
     chips.extend(zeron_proto::invocation::invocation_links(body).into_iter().map(|(range, invocation)| UserChip {
         range,
+        says: format!("{}{}", invocation.prefix(), invocation.name()),
         label: invocation.name().to_owned(),
         icon: if invocation.prefix() == '/' { "command" } else { "wand.and.stars" }.to_owned(),
         open: None,
+        chat: false,
     }));
     chips.extend(zeron_proto::attachment_mentions::attachment_mentions(body).into_iter().map(|mention| UserChip {
         range: mention.range,
+        chat: false,
+        says: mention.label.clone(),
         icon: if mention.is_image || zeron_proto::attachment_mentions::is_image_path(&mention.label) {
             "photo".to_owned()
         } else {
@@ -1285,10 +1337,24 @@ fn user_chips(body: &str, previews: &[(u32, bool, String)]) -> Vec<UserChip> {
     chips
 }
 
+pub(crate) struct DraftChip {
+    pub range: std::ops::Range<usize>,
+    pub label: String,
+    pub icon: String,
+    pub says: String,
+}
+
+pub(crate) fn draft_chips(text: &str, workspace: &WorkspaceSnapshot) -> Vec<DraftChip> {
+    user_chips(text, &[], Some(workspace))
+        .into_iter()
+        .map(|chip| DraftChip { range: chip.range, label: chip.label, icon: chip.icon, says: chip.says })
+        .collect()
+}
+
 /// User prompt text with its canonical links shown as atomic chips: the
 /// desktop's soft pill with an icon well, the label in the body font.
 fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, lh: f32, previews: &[(u32, bool, String)]) -> PText {
-    let chips = user_chips(body, previews);
+    let chips = user_chips(body, previews, ctx.workspace.as_deref());
     if chips.is_empty() {
         return prepare_plain(ctx, body, style, lh, ColorRole::Text, WhiteSpace::PreWrap);
     }
@@ -1328,7 +1394,8 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
             links.push(url);
             (links.len() - 1) as u16
         });
-        if let Some(span) = push(&mut text, &chip.label, chip_pad, true, link) {
+        let label = super::markdown::chip_label(ctx, &chip.label, style, chip_pad.0 + chip_pad.1);
+        if let Some(span) = push(&mut text, &label, chip_pad, true, link) {
             badges.push((span, chip.icon, None));
         }
         at = chip.range.end;

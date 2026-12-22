@@ -1385,6 +1385,25 @@ fn agents(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     ]
 }
 
+fn thread_links(host: &str, now: i64) -> Vec<SessionMessageEntry> {
+    vec![
+        user(
+            "m1",
+            now - 300_000,
+            "Ask [Changelog draft](zeron-chat:chat-hermes) and [Build iOS App Install](zeron-chat:chat-lead-ios) how far they are.",
+        ),
+        assistant(
+            "m2",
+            host,
+            now - 280_000,
+            vec![text(
+                "t0",
+                "The iOS part is with [Build iOS App Install](zeron-chat:chat-lead-ios), and [Bench the layout pass](zeron-chat:chat-pi) or [Audit the parser](zeron-chat:chat-release-audit) comes next.\n\n[Changelog draft](zeron-chat:chat-hermes)\n\n## Waiting on [Android bindings](zeron-chat:chat-antigravity)\n\n- **Now: [Transcript scroll pinning](zeron-chat:chat-ios-scroll)**\n- Later: [Rebuild every surface of the phone app on one set of shared parts, measured before and after](zeron-chat:chat-cjk)\n\n| Thread | State |\n| --- | --- |\n| [Draft the launch post](zeron-chat:chat-blog) | waiting |\n| [Slim rows](zeron-chat:chat-shelf-2) | done |\n\n[An old spike](zeron-chat:chat-long-gone) was deleted.",
+            )],
+        ),
+    ]
+}
+
 fn delegate(
     id: &str,
     task: &str,
@@ -1859,6 +1878,7 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         ),
         "chat-seams" => seams(host, now),
         "chat-shelf-4" => shelf(host, now),
+        "chat-shelf-1" => thread_links(host, now),
         _ => Vec::new(),
     }
 }

@@ -37,6 +37,7 @@ use zeron_text::WidthCache;
 use display::{DisplayBuilder, MathFace, RowDisplay};
 use markdown::{Ctx, MathFailures, MathSettings, Px};
 pub use html::html_render_document;
+pub(crate) use rows::draft_chips;
 pub use rows::{PendingUser, RowKind, TranscriptInput};
 use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
 pub use style::{FaceRole, StyleDesc};
@@ -606,7 +607,7 @@ fn session_input(
     }
 }
 
-struct SubagentInput(Mutex<Sender<Msg>>);
+struct SubagentInput(Mutex<Sender<Msg>>, std::sync::Weak<crate::client_ffi::CoreClient>);
 
 impl zeron_client::SubagentSink for SubagentInput {
     fn transcript(&self, entries: Vec<Arc<SessionMessageEntry>>) {
@@ -617,6 +618,7 @@ impl zeron_client::SubagentSink for SubagentInput {
             working: live,
             working_since_ms: None,
             streaming: live,
+            workspace: self.1.upgrade().map(|client| client.client().workspace()),
             ..Default::default()
         };
         let _ = self.0.lock().unwrap().send(Msg::Input(input));
@@ -710,7 +712,7 @@ impl TranscriptView {
         doc_id: String,
         frozen: bool,
     ) -> bool {
-        let sink = Arc::new(SubagentInput(Mutex::new(self.tx.lock().unwrap().clone())));
+        let sink = Arc::new(SubagentInput(Mutex::new(self.tx.lock().unwrap().clone()), Arc::downgrade(&client)));
         let follow = crate::client_ffi::companions::follow_subagent(&client, &chat_id, &doc_id, frozen, sink);
         let attached = follow.is_some();
         *self.subagent.lock().unwrap() = follow;
@@ -1003,6 +1005,7 @@ impl Worker {
 
     pub(crate) fn pass(&mut self) -> Arc<LayoutFrame> {
         let started = Instant::now();
+        let chip_room = rows::column_width(Px(self.typo.scale), self.width) * 0.78;
         let placed: Vec<Placed> = {
             let mut ctx = Ctx {
                 typo: &mut self.typo,
@@ -1013,6 +1016,9 @@ impl Worker {
                 math_area: 0.0,
                 mentions: None,
                 named: false,
+                workspace: self.input.workspace.clone(),
+                chip_room,
+                links_sig: 0,
             };
             self.builder.build(&mut ctx, &self.input)
         };

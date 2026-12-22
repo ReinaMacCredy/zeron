@@ -14,6 +14,30 @@ pub(crate) struct Ctx<'a> {
     pub math_area: f32,
     pub mentions: Option<Arc<super::mentions::Mentions>>,
     pub named: bool,
+    pub workspace: Option<Arc<zeron_client::WorkspaceSnapshot>>,
+    /// The widest a chip may be: past it its title ends in an ellipsis.
+    pub chip_room: f32,
+    /// How the chats the entry links to stand, for the rows kept by their text alone.
+    pub links_sig: u64,
+}
+
+pub(crate) fn chip_label(ctx: &mut Ctx, title: &str, style: Resolved, pads: f32) -> String {
+    let room = if ctx.in_table { ctx.chip_room.min(ctx.typo.px(TABLE_COLUMN)) } else { ctx.chip_room } - pads;
+    if room <= 0.0 {
+        return title.to_owned();
+    }
+    let options = PrepareOptions { white_space: WhiteSpace::Pre, ..PrepareOptions::default() };
+    let mut fits = |text: &str| {
+        let spans = [Span::new(0..text.len(), style.id)];
+        zeron_text::prepare(&ctx.typo.book, ctx.cache, text, &spans, &options).max_content_width() <= room
+    };
+    if title.is_empty() || fits(title) {
+        return title.to_owned();
+    }
+    let ends: Vec<usize> = title.char_indices().map(|(at, _)| at).collect();
+    let cut = |n: usize| format!("{}\u{2026}", title[..ends[n]].trim_end());
+    let kept = ends.partition_point(|&end| end == 0 || fits(&format!("{}\u{2026}", title[..end].trim_end())));
+    cut(kept.saturating_sub(1).max(1).min(ends.len() - 1))
 }
 
 #[derive(Default)]
@@ -113,6 +137,8 @@ impl MathFailures {
         self.keys.len()
     }
 }
+
+const TABLE_COLUMN: f32 = 240.0;
 
 const MATH_SOURCE_BLOCK_MAX: usize = 512;
 
@@ -298,9 +324,11 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
     let mut links: Vec<String> = Vec::new();
     let mut math = Vec::new();
     let mut badges = Vec::new();
-    let mentions = if kind == TextKind::Body { ctx.mentions.clone() } else { None };
-    let named = mentions.as_ref().filter(|_| ctx.named).and_then(|m| m.named(runs));
+    let mentions = ctx.mentions.clone();
+    let named = mentions.as_ref().filter(|_| ctx.named && kind == TextKind::Body).and_then(|m| m.named(runs));
     let runs = named.as_deref().unwrap_or(runs);
+    let whole = super::mentions::joined_links(runs);
+    let runs = whole.as_deref().unwrap_or(runs);
     let badge_pad = (1.0 + (chip_h - 2.0) + ctx.typo.px(5.0), ctx.typo.px(6.0));
     let (dot, dot_gap) = (ctx.typo.px(7.0), ctx.typo.px(5.0));
     for run in runs {
@@ -318,10 +346,18 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
         if content.is_empty() {
             continue;
         }
-        let badge = link.as_deref().and_then(|url| mentions.as_ref()?.badge(url));
+        let badge = link.as_deref().and_then(|url| {
+            mentions.as_ref().and_then(|m| m.badge(url, ctx.workspace.as_deref())).or_else(|| {
+                let id = super::mentions::linked_chat(url)?;
+                Some((content.clone(), super::strip::chat_link(id), super::mentions::chat_mark(ctx.workspace.as_deref(), id), None))
+            })
+        });
         let (content, link) = match &badge {
-            Some((label, url, ..)) => (label.clone(), Some(url.clone())),
-            None => (content, link),
+            Some((title, url, _, end)) => {
+                let pads = badge_pad.0 + badge_pad.1 + if end.is_some() { dot + dot_gap } else { 0.0 };
+                (chip_label(ctx, title, body, pads), Some(url.clone()))
+            }
+            None => (content, link.filter(|url| !super::mentions::private_link(url))),
         };
         let link = link.map(|url| {
             let ix = links.iter().position(|l| *l == url).unwrap_or_else(|| {
@@ -368,6 +404,7 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
                 Span {
                     pad_start: badge_pad.0,
                     pad_end: badge_pad.1 + if end.is_some() { dot + dot_gap } else { 0.0 },
+                    atomic: true,
                     ..Span::new(start..text.len(), style.id)
                 }
             }
@@ -574,7 +611,7 @@ fn prepare_table(
     }
     ctx.in_table = outer;
     let ncols = cells.iter().map(Vec::len).max().unwrap_or(0);
-    let cap = ctx.typo.px(240.0);
+    let cap = ctx.typo.px(TABLE_COLUMN);
     let formula_cap = ctx.typo.px(1200.0);
     let widest_box = |t: &PText| {
         let spans = t.p.spans();

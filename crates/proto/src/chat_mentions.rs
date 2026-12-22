@@ -16,7 +16,7 @@ pub struct ChatMentionLink {
 }
 
 /// Chat ids are opaque but plain: never a path, query or markup.
-pub(crate) fn valid_chat_id(id: &str) -> bool {
+pub fn valid_chat_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
