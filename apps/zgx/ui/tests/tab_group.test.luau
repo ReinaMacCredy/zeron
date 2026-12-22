@@ -49,7 +49,12 @@ local function shell(): any
 	return app
 end
 
+-- (The sidebar lists a lead's chats under it once it is open.)
 local function open(app: any, title: string)
+	if not app:has(`#shell-sidebar >> role:button "{title}"`) then
+		app:click('#shell-sidebar >> role:button "2 chats under this one"')
+		app:frames(30)
+	end
 	app:click(`#shell-sidebar >> role:button "{title}"`)
 	app:frames(30)
 end

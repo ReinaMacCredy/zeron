@@ -12,7 +12,6 @@ local function project_editor(): any
 end
 local auth = require("@account/auth")
 local status = require("@ds/status")
-local Pills = require("@app/screens/chat/pills")
 local route = require("@app/screens/shell/route")
 local rail = require("@app/screens/shell/rail")
 local view = require("@app/screens/shell/view")
@@ -34,34 +33,28 @@ export type Props = {
 }
 
 local shared = {
-	compact = ui.persist("shell_sidebar_compact", false),
 	inbox = ui.persist("shell_sidebar_inbox", false),
 	active_first = ui.persist("shell_sidebar_active_first", false),
-	-- (One list, "Sessions", as Zeron's; by project is a view option.)
-	-- How it groups, as levels in order (`{ "project", "device" }`: by
-	-- project, then device; none, one list). By project, then device, until
-	-- changed. Kept as one choice before ("project"): read and kept as its
-	-- levels from now (below).
-	organize = ui.persist("shell_sidebar_organize", { "project", "device" } :: any),
+	-- How it groups what stands in none of your groups, as levels in order
+	-- (`{ "project", "device" }`: by project, then device; none, one list,
+	-- until chosen). Kept as one choice before ("project"): read and kept as
+	-- its levels from now (below).
+	organize = ui.persist("shell_sidebar_organize", {} :: any),
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
 	details = {
-		branch = ui.persist("shell_sidebar_show_branch", true),
-		pr = ui.persist("shell_sidebar_show_pr", true),
-		harness = ui.persist("shell_sidebar_show_harness", true),
-		project_icon = ui.persist("shell_sidebar_show_project_icon", true),
-		location = ui.persist("shell_sidebar_show_location", true),
 		-- (Zeron's "Show archived": off until asked for.)
 		archived = ui.persist("shell_sidebar_show_archived", true),
 		-- (Zeron's project filter over the list: off until asked for.)
 		project_filter = ui.persist("shell_sidebar_show_project_filter", true),
 		working = ui.persist("shell_sidebar_show_working", false),
+		pr = ui.persist("shell_sidebar_show_pr", false),
 		-- The projects with none but archived sessions, folded into one row
 		-- at the projects' end: listed there (closed until it's opened), or
 		-- not at all (until asked for).
 		empty_projects = ui.persist("shell_sidebar_show_empty_projects", false),
-		keep_active = ui.persist("shell_sidebar_keep_active", true),
+		keep_active = ui.persist("shell_sidebar_keep_active", false),
 	},
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	project = ui.persist("shell_sidebar_project", nil :: string?),
@@ -422,6 +415,11 @@ local function settled_at(c: any, status: string?, days: number, at: number): nu
 	end
 	return if activity and activity < at - days * 86400 then activity else nil
 end
+-- Marked done by hand, and nothing said there since.
+local function put_down(c: any): boolean
+	local settle = c.settle
+	return settle ~= nil and settle.settled == true and (c.last_message == nil or c.last_message <= settle.at)
+end
 local inbox_marks: { [string]: { working: boolean, since: number? } } = {}
 local function inbox_place(c: any, status: string?, days: number, working_shelf: boolean, at: number): (string, number)
 	local working = status == "working"
@@ -619,7 +617,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			-- (Its side chats working count as its subagents do, as its
 			-- lanes' badge counts them: screens/chat/lanes.)
 			subagents = (c.running_subagents or 0) + (c.working_side_chats or 0),
-			fan = Pills.foreign(Pills.fan_of(c.id, room.fan), room),
 			started = room.started,
 			ring = if tasks and (tasks.held and status == "working" or status == nil or status == "done" or goal_waits) then tasks.agents + tasks.shells + tasks.others else nil,
 			work_label = if tasks and tasks.held and status == "working" then work_words(tasks) else nil,
@@ -633,6 +630,8 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 			remote = now.here ~= nil and c.device ~= now.here,
 			created_by = room.created_by,
 			delegated = if delegates.is(c.id) then true else nil,
+			lead = if delegates.group(c.id) ~= c.id then delegates.group(c.id) else nil,
+			settled = if put_down(room) then true else nil,
 			over = if asking == nil and delegates.over(c) then true else nil,
 			unsent = unsent[c.id] == true,
 			shelf = shelf :: any,
@@ -979,7 +978,6 @@ ui.effect(function()
 		details[name] = (st :: any):get()
 	end
 	local v = {
-		compact = shared.compact:get(),
 		organize = ds_session_row.levels(shared.organize:get()),
 		sort = shared.sort:get(),
 		details = details,
@@ -1098,13 +1096,21 @@ local function can_place(what: string): boolean
 	end
 	return true
 end
+-- The chat a group the engine made ("opened:<chat>") is of: the rest there stand under it, no group of yours.
+local function under(section: string): string?
+	return string.match(section, "^opened:(.+)$")
+end
+-- Whether `id` is pinned with section `s`: not one under its lead there.
+local function pins_with(s: any, id: string): boolean
+	return table.find(s.sessions, id) ~= nil and (under(s.id) or id) == id
+end
 local function pin_all(ids: { string }, on: boolean)
 	local p = plain(shared.places:peek())
 	local loose: { string } = {}
 	for _, id in ids do
 		local held = false
 		for _, s in p.sections do
-			if table.find(s.sessions, id) then
+			if pins_with(s, id) then
 				held = true
 				s.pinned = on
 			end
@@ -1121,7 +1127,7 @@ local function pinned_in(p: sessions.Places, id: string): boolean
 		return true
 	end
 	for _, s in p.sections do
-		if s.pinned and table.find(s.sessions, id) then
+		if s.pinned and pins_with(s, id) then
 			return true
 		end
 	end
@@ -1154,15 +1160,42 @@ ui.effect(function()
 		end
 	end
 end)
-function M.settle(id: string, settled: boolean)
-	sessions.settle(id, settled):after(function() end, function()
-		ds.toast.show { title = locale.s("shell.sidebar.notice.syncing"), tone = "danger" }
-	end)
+function M.settle(ids: { string }, settled: boolean)
+	if #ids == 0 then
+		return
+	end
+	local told = false
+	for _, id in ids do
+		sessions.settle(id, settled):after(function() end, function()
+			if not told then
+				told = true
+				ds.toast.show { title = locale.s("shell.sidebar.notice.syncing"), tone = "danger" }
+			end
+		end)
+		local c = chat(id)
+		if settled and c and c.status == "done" then
+			sessions.seen(id)
+		end
+	end
+	if settled then
+		ds.toast.show {
+			title = locale.s("shell.sidebar.notice.marked_done", { n = #ids }),
+			duration = 6000,
+			action = { label = locale.s("shell.updates.undo"), run = "sidebar.unsettle", value = { ids = ids } },
+		}
+	end
 end
+ds.toast.action("sidebar.unsettle", function(was: { ids: { string } })
+	M.settle(was.ids, false)
+end)
 
 local function sections_menu(ids: { string }): { any }
 	local into: { any } = { { heading = locale.s("shell.sidebar.menu.sections") } }
 	for _, s in shared.places:peek().sections do
+		local lead = under(s.id)
+		if lead and chat(lead) then
+			continue
+		end
 		local here = all_in(ids, s.sessions)
 		table.insert(into, {
 			label = s.name,
@@ -1445,6 +1478,10 @@ local function menu_of(wanted: { string }): { any }?
 	for _, id in ids do
 		pinned = pinned and pinned_in(shared.places:peek(), id)
 	end
+	local all_down = true
+	for _, c in chats do
+		all_down = all_down and if shared.inbox:peek() then is_settled(c) else put_down(c)
+	end
 	local all: { any } = {
 		one ~= nil and {
 			label = locale.s("common.rename"),
@@ -1473,11 +1510,11 @@ local function menu_of(wanted: { string }): { any }?
 				end
 			end,
 		},
-		one ~= nil and not side and shared.inbox:peek() and {
-			label = locale.s(if is_settled(one) then "shell.sidebar.menu.unsettle" else "shell.sidebar.menu.settle"),
-			icon = if is_settled(one) then "lucide-undo-2" else "lucide-circle-check",
+		not side and {
+			label = locale.s(if all_down then "shell.sidebar.menu.unsettle" else "shell.sidebar.menu.settle"),
+			icon = if all_down then "lucide-undo-2" else "lucide-circle-check",
 			on_select = function()
-				M.settle(ids[1], not is_settled(one))
+				M.settle(ids, not all_down)
 			end,
 		},
 		one ~= nil and {
@@ -1889,6 +1926,8 @@ local function rename_dialog(): Node
 	}
 end
 
+-- The group each unsent chat was asked for in, by its draft's key: it goes there as it starts.
+local draft_groups: { [string]: string? } = {}
 M.Sidebar = ui.component(function(props: Props): Node
 	if not props.island then
 		M.card:set(nil)
@@ -1896,20 +1935,8 @@ M.Sidebar = ui.component(function(props: Props): Node
 	local card = not props.island and props.card ~= false
 	local head = if props.island
 		then nil
-		else ui.row {
-			shrink = 0,
-			items = "center",
-			project_filter(),
-			ds.IconButton {
-				icon = "lucide-folder-plus",
-				label = locale.t("ds.sidebar.new_project"),
-				tooltip = locale.s("ds.sidebar.new_project"),
-				tone = "quiet",
-				on_click = add_a_project,
-			},
-		}
+		else project_filter()
 	local bar = ds.Sidebar {
-		compact = shared.compact,
 		inbox = shared.inbox,
 		active_first = shared.active_first,
 		on_pin = M.pin,
@@ -1922,21 +1949,17 @@ M.Sidebar = ui.component(function(props: Props): Node
 				rename_open:set(true)
 			end
 		end,
-		on_archive_all = function(asked: { string })
-			local ids: { string } = {}
-			for _, c in sessions.now:peek().chats do
-				if table.find(asked, c.id) then
-					table.insert(ids, c.id)
+		on_archive = M.archive_done,
+		on_threads = function(id: string)
+			route.open_session(id)
+			-- (The chat brings its own panel, open or shut, as it shows: this after it.)
+			ui.after(0, function()
+				local panel: any = boundary.load("@app/screens/panel")
+				if panel then
+					panel.open_threads(id)
 				end
-			end
-			if table.find(ids, route.current:peek().session or "") then
-				route.new_chat()
-			end
-			sessions.archive_all(ids, function(n: number)
-				ds.toast.show { title = locale.s("shell.sidebar.notice.archive_failed", { n = n }), tone = "danger" }
 			end)
 		end,
-		on_archive_done = M.archive_done,
 		on_group_read = function(ids: { string })
 			for _, id in ids do
 				sessions.seen(id)
@@ -1960,14 +1983,14 @@ M.Sidebar = ui.component(function(props: Props): Node
 		drafts = M.drafts,
 		on_draft = route.open_draft,
 		on_discard_draft = M.discard_draft,
-		search_label = function(): string
+		title = function(): string
 			local only = only_project()
 			for _, p in sessions.now:get().projects do
 				if p.id == only then
-					return locale.s("ds.sidebar.search_in", { name = p.name })
+					return p.name
 				end
 			end
-			return locale.s("ds.sidebar.search")
+			return locale.s("ds.sidebar.chats")
 		end,
 		head = head,
 		can_place = can_place,
@@ -2021,21 +2044,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		no_new_row = not props.island,
 		-- (A device's "+", inside a project's group: on that device too.)
-		on_new = function(project: string?, device: string?)
+		on_new = function(project: string?, device: string?, group: string?)
 			route.new_chat(if device then project else checkout_here(project), if device then device_named(device, project) else nil)
-		end,
-		on_archive = M.archive,
-		fan_view = function(s: any, cur: () -> any): Node
-			return Pills.Fan {
-				name = `sidebar-fan-{s.id}`,
-				chat = s.id,
-				size = 16,
-				bare = true,
-				tiles = function(): { any }
-					return cur().fan or {}
-				end,
-				place = { side = "right", align = "start", offset = 8 },
-			}
+			draft_groups[route.draft:peek()] = group
 		end,
 		archived = shelf,
 		known = function(): { ds.SidebarProject }
@@ -2048,9 +2059,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 		pages = rail.sidebar_pages,
 		on_page = function(page: any)
 			route.plugin_page(page.plugin, page.id)
-		end,
-		on_search = function()
-			view.palette:set(true)
 		end,
 		menu = menu,
 		marked = if props.island then nil else shared.marked,
@@ -2240,6 +2248,13 @@ do
 			local all = table.clone(draft_left:peek())
 			all[was_key] = was
 			draft_left:set(all)
+			local group, now_open = draft_groups[was_key], route.chat:peek().session
+			if group and now_open and route.started == now_open then
+				draft_groups[was_key] = nil
+				put({ now_open }, group)
+			elseif group and not draft_key().has_words(was_key) then
+				draft_groups[was_key] = nil
+			end
 		end
 		was_home, was_key, was = at_home, key, now
 		if at_home then

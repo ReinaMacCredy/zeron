@@ -35,6 +35,7 @@ local dialog = require("@ds/dialog")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local refocus = require("@app/screens/shell/refocus")
+local updates = require("@app/screens/shell/updates")
 
 local M = {}
 
@@ -428,7 +429,7 @@ function M.View(props: { panel: boolean? }?): Node
 								table.insert(out, { heading = group_of(page.group) })
 							end
 							last = page.group
-							table.insert(out, { value = id, label = title_of(id, page.title), icon = page.icon, class = "settings-nav-row" })
+							table.insert(out, { value = id, label = title_of(id, page.title), icon = page.icon, class = "settings-nav-row", dot = if id == "about" and updates.waiting() then true else nil })
 						end
 					end
 					add_extras()

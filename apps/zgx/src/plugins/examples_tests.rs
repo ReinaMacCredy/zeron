@@ -297,6 +297,7 @@ pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
         host
     });
     app.ui.scene.borrow_mut().resize(1200., 800.);
+    app.host.set_state("shell_sidebar_show_pr", zgx_script::Value::Bool(true)).unwrap();
     app.frames(30);
     (app, heard)
 }
@@ -406,7 +407,7 @@ fn github_shows_each_session_s_pull_request_beside_its_title() {
     github.borrow_mut()["branches"]["fix/build"] = branch_pr(1264, "OPEN", json!({}));
     let badge = "#shell-sidebar >> .session-row >> .github-pr-badge";
     assert!(refresh_until(&mut app, |app| app.target(badge).is_ok()), "{}", app.tree());
-    let show_pr = "screens/shell/sidebar.luau::shell_sidebar_show_pr";
+    let show_pr = "shell_sidebar_show_pr";
     app.host.set_state(show_pr, zgx_script::Value::Bool(false)).unwrap();
     assert!(app.wait_until(|app| app.find(badge).is_none()), "{}", app.tree());
     app.host.set_state(show_pr, zgx_script::Value::Bool(true)).unwrap();

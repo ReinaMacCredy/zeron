@@ -8,9 +8,6 @@ seen:set({
 	organize = table.concat(options.organize:peek() or {}, ","),
 	sort = options.sort:peek(),
 	empty_projects = options.details.empty_projects:peek(),
-	compact = options.compact:peek(),
 	archived = options.details.archived:peek(),
-	harness = options.details.harness:peek(),
-	project_icon = options.details.project_icon:peek(),
 })
 return ui.div { id = "sidebar-defaults" }

@@ -2,32 +2,27 @@ Every chat is a session in the sidebar. The sidebar shows what each agent is doi
 
 ## Status
 
-Each row shows the session's status in its top-right corner:
+Each chat is one line: a mark, the title, and how long ago it was active. The mark is the agent's until the chat has something to say:
 
-| Status | Meaning |
+| Mark | Meaning |
 | --- | --- |
-| **Working** (blue, with a timer) | The agent is running. |
-| **Asking** | The agent is waiting for you: a question or an approval. With several questions it counts them, such as **Asking 1/2**. |
-| **Plan ready** | The agent wrote a plan that waits for your approval. |
-| **Failed** | The run ended with an error, or your message was never delivered. |
-| **Done** | The run finished. |
-| **Queued** (amber) | Your message is waiting to be delivered. |
-| **Expired** | A side chat older than 24 hours. |
+| Turning ring | The agent is running. |
+| Question | The agent is waiting for you: a question, an approval or a plan. |
+| Red mark | The run ended with an error, or your message was never delivered. |
+| Green dot, title in bold | The run finished and you have not looked at it yet. |
+| Amber pen | The chat has unsent text in its composer. |
 
-An idle session shows how long ago it was active instead. While the agent runs background work, **Working** gives way to a count such as "2 subagents · 1 shell". **Done** and **Asking** titles stay bright until you open them.
+A chat that waits on you or failed has a second line that says why.
 
-A card row carries more than the title:
-
-- Above the title, the location: the project, or the device for a chat without one (when **Show > Location** is on).
-- Below the title, the branch, after a worktree icon when the chat runs in a worktree, then the chat's changes such as **+7 −1** once Review has counted them. A side chat, a fork, or a chat that another chat opened has no row of its own, outside a group, while the chat it came from is listed, even when that chat is itself listed beside another: it is listed in that chat's **Live state** column under **Beside this thread**, and opens as a tab in its right pane. When it does have a row, a chat that another chat opened shows "↳" and the name of the chat that opened it instead (see [Agents and other threads](zeron://docs/threads)).
-- On the right of that line: the pull request badge, a bot icon with the number of subagents, and a monitor icon when the chat runs on another device.
-- An amber pen and a faint amber wash mean the chat has unsent text in its composer.
+A chat that handed work to other chats shows how many, with an arrow. Click the arrow to list them under it. A chat on another device wears that device's mark.
 
 ## Row actions
 
-Hover a row to get its quick buttons: **Pin chat** and **Archive session**, plus **Settle** in Inbox mode. Hover longer and a card shows the session's project, device, branch, agent and model, which chat opened it, how many subagents are running, and any pull request. **Compact** rows have neither the **Pin chat** button nor the card: hovering shows only the archive button in place of the time.
+Hover a finished chat for **Mark done** and **Archive**. Mark done says you are through with it: its title fades and it stays where it is. A chat that is working or waiting on you has neither button.
 
-Right-click a row for the full menu: **Rename**, **Add plan** (on a chat of this computer that has no plan yet), **Pin** or **Unpin**, **Settle** or **Unsettle** (in Inbox mode, on a row that is not pinned, not in a group, and not working or waiting on you), **Archive**, **Copy**, **Continue on another device…** (with more than one device in the workspace; see [Hand off a thread](zeron://docs/handoff)), and **Delete…**, which removes the session for good after you confirm. A Task lead's row also has **Collapse step threads** or **Expand step threads**. A chat that another chat opened gets only **Rename** and **Delete…**, plus **Add plan** when it is not a side chat.
+Hover longer and a card shows the chat's project, device, branch, agent and model, which chat opened it, how many subagents are running, and any pull request.
+
+Right-click a row for the full menu: **Rename**, **Pin** or **Unpin**, **Archive**, **Mark done** or **Not done**, **Copy**, **Move to** (a group), **Continue on another device…** (with more than one device in the workspace; see [Hand off a thread](zeron://docs/handoff)), and **Delete…**, which removes the session for good after you confirm. A side chat has no **Pin**, **Mark done** or **Move to**.
 
 **Copy** has:
 
@@ -36,11 +31,9 @@ Right-click a row for the full menu: **Rename**, **Add plan** (on a chat of this
 - **Codex conversation link**: for Codex chats, a link that opens the conversation in the Codex app.
 - **Harness session ID**: the agent's own session ID.
 
-## Step threads
+## Chats a chat handed work to
 
-The threads a chat hands work to, the steps of its plan included, have no sidebar row of their own while that chat has one. They are listed in that chat's **Threads** tab; see [Mission](zeron://docs/mission).
-
-Hover the lead and click the chevron at its left edge, Tab to the chevron and press Space, or use the right-click menu, to fold the steps away. A collapsed lead keeps the chevron showing and sums up its steps, for example **4 · 1 running**: the number of steps, then the most pressing of asking you, failed, or running. When a step needs you, an attention dot appears on the lead. Opening a step, from the Task's page or a link, unfolds its lead again. If you fold a lead while one of its steps is open, the lead row stays shaded to show it holds the open chat. Zeron remembers which leads you collapsed.
+A chat that delegates work, the steps of its plan included, keeps those chats under it, folded until you click the arrow at the end of its row. The list shows the ones that need you, are working or finished last, and the last line opens the rest in that chat's **Threads**; see [Mission](zeron://docs/mission). Zeron archives a finished one by itself once the chat that asked for it has read its report.
 
 ## Renaming
 
@@ -48,7 +41,7 @@ Double-click a row, or choose **Rename**. Type the new title, then press Enter o
 
 ## Pinning
 
-Pinned sessions sit in a **Pinned** group at the top. Pin from the hover button or the right-click menu, or drag a row into the group. Drag pinned rows to reorder them, or drag one out to unpin it. You can pin up to 200 sessions. The **Pinned** header shows the count; click it to collapse the group.
+Pinned sessions sit in a **Pinned** group at the top. Pin from the right-click menu, or drag a row into the group. Drag pinned rows to reorder them, or drag one out to unpin it. You can pin up to 200 sessions. The **Pinned** header shows the count; click it to collapse the group.
 
 ## Archiving
 
@@ -58,15 +51,14 @@ Archive with the hover button, the right-click menu, or Cmd+Shift+A for the open
 
 ## Finding and grouping
 
-**Search** at the top of the sidebar opens the [command palette](zeron://docs/command-palette), which searches every thread, archived ones included. Hold Cmd to see number hints on the first nine rows, and press Cmd+1 to Cmd+9 to open one.
+**Search** in the app rail opens the [command palette](zeron://docs/command-palette), which searches every thread, archived ones included. Hold Cmd to see number hints on the first nine rows, and press Cmd+1 to Cmd+9 to open one.
 
 The **…** button at the sidebar's top edge (**Sidebar view options**) changes the layout:
 
-- **Organize**: **By device**, **By project**, **None**, or **Inbox**. The default, **None**, lists every session under one **Sessions** header; collapsing that header also takes its rows out of Cmd+1 to Cmd+9. **By device** puts this device's group first. **By project** gives each repository one group, even when it is checked out on several devices, and puts sessions without a project in **Chats** at the top.
+- **Organize**: **By device**, **By project**, **None**, or **Inbox**. The default, **None**, lists every session under one **Sessions** header, or, once you have groups, those in none of them under **Not in a group**. Collapsing a header also takes its rows out of Cmd+1 to Cmd+9. **By device** puts this device's group first. **By project** gives each repository one group, even when it is checked out on several devices, and puts sessions without a project in **Chats** at the top.
 - **Sort**: **Last updated** (the default) or **Created**. **Active first** is a separate check that combines with either and lifts every session showing a status (**Working**, **Asking**, **Failed**, or **Done**) above idle ones; it is off by default.
-- **Show**: checkmarks for **Branch**, **Pull request**, **Harness**, **Project icon**, **Location**, **Project filter**, **Working**, and **Archived**. All are on by default except **Working**, which only applies in Inbox mode. Turning off **Pull request** also stops Zeron from looking up pull requests.
-- **Compact**: one-line rows with a status glyph instead of cards. Off by default.
-- **Create Group**: a named group you fill yourself, from any project. See Groups below.
+- **Show**: checkmarks for **Pull request** (each chat's pull request number; off by default), **Active when collapsed** (a folded group keeps showing its chats at work; off by default), **Project filter**, **Working** (Inbox mode only), **Archived** and **Empty projects**.
+- **New group**: a named group you fill yourself, from any project. See Groups below.
 
 ![Sidebar view options](sidebar-view-options.jpg)
 
@@ -78,26 +70,17 @@ The filter button in the sidebar header (tooltip **Filter by project**) opens a 
 
 ## Groups
 
-Groups keep related sessions together, whatever project or device each belongs to: the iOS checks and the server work of one change, say. They sit under Pinned and Drafts, above the rest of your sessions, the group with the most recently active session first: a group follows its newest session. A group's header has a tree icon, a count, and its sessions hang off a line drawn down from it.
+Groups keep related sessions together, whatever project or device each belongs to: the iOS checks and the server work of one change, say. Each group is a block of its own, under Pinned and Drafts, in the order you put them; chats in none of them are listed last, under **Not in a group**.
 
-1. Open **Sidebar view options** and click **Create Group**.
-2. In the **New group** dialog, type a name (**Group name**, up to 120 characters) and click **Create group**.
-3. Drag sessions onto the group's header or into it. An empty group says "Drop sessions here". Drag a session out to take it out of the group.
+1. Click **New group** in the sidebar's header, or in **Sidebar view options**.
+2. Type its name and press Enter.
+3. Drag sessions onto the group's header or into it. An empty group says "Drop chats here". Drag a session out to take it out of the group.
 
-A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to collapse the group; a collapsed group still shows a session that is working, has failed or needs you, and on the desktop the session you have open and each chat that has a group of its own. A session you opened yourself also stays while it reads **Done**, but the **Done** of a chat an agent delegated is only counted: the header shows a green check with how many have finished and not been looked at, beside the number of sessions in the group.
+A session is in one group at most. Sessions in a group keep the order you put them in, not activity order. Click the header to fold the group. A folded group shows its most pressing state: a chat that asks you, one that failed, one at work, or one that is done and not read.
 
-Hover the header for its buttons, which take the place of the two counts:
+Hover the header for **New chat in this group**, **Mark done** (every finished chat in it) and **Archive** (every finished chat in it, never one that is working, failed or asking, with **Undo**).
 
-- The check (**Mark all read**) clears **Done** from every session in the group. It shows while there is one.
-- The archive button (**Archive done**) archives the delegated chats that are finished, looked at or not. It leaves the chat that delegated them, and any that is working, has failed or needs you. A notice reads how many it archived, with **Undo** to bring them back.
-
-Click its **…** (**Group options**), or right-click the header, for:
-
-- **Pin group** or **Unpin group**: move the whole group into **Pinned**, or back.
-- **Edit group**: rename it, then **Save**.
-- **Mark all read** and **Archive done**: the two buttons above, each with its count, while there is something for it to do.
-- **Archive all**: archive every session in it.
-- **Delete**: remove the group. Its sessions go back to the regular list.
+Right-click the header for **Rename**, **Move to top**, **Mark all read** and **Ungroup**, which removes the group and keeps its chats.
 
 Pinning a session in a group pins its group: the group moves into **Pinned** with all its sessions, and unpinning any of them takes the group out again. A pinned session you drag into a group pins that group; a session you drag out of its group into **Pinned** leaves the group and is pinned on its own. Pinned groups sit at the top of **Pinned**; drag a pinned group's header to reorder them.
 
@@ -111,10 +94,10 @@ Groups and pins follow your account in a synced workspace, and stay on this devi
 
 ## Inbox shelves
 
-With **Organize** set to **Inbox**, the list splits into shelves: **Inbox** for open sessions, **Working** for running ones (when **Show > Working** is on), and **Settled** for sessions you are done with. Click a shelf's header to collapse it. A session with no activity for three days settles on its own; choose **Settle** from the hover button or right-click menu to do it now. Sessions that are working or waiting for you never settle. On a settled row, the hover button **Un-settle** takes the place of Archive and brings it back to **Inbox**.
+With **Organize** set to **Inbox**, the list splits into shelves: **Inbox** for open sessions, **Working** for running ones (when **Show > Working** is on), and **Marked done** for sessions you are done with. Click a shelf's header to collapse it. A session with no activity for three days goes there on its own; choose **Mark done** from the hover button or right-click menu to do it now. Sessions that are working or waiting for you never do. On a row that is marked done, **Not done** in the right-click menu brings it back to **Inbox**.
 
-![Sidebar in Inbox mode with the Working and Settled shelves open](sidebar-inbox-shelves.jpg)
+![Sidebar in Inbox mode with the Marked done shelf open](sidebar-inbox-shelves.jpg)
 
-**Settled** rows are slim one-liners: the shelf shows ten, then a "Show N more" row loads 25 at a time. The **Archived** group is hidden in this mode.
+The **Marked done** shelf shows ten, then a "Show N more" row loads 25 at a time. The **Archived** group is hidden in this mode.
 
 > Unsent drafts wait in a **Drafts** group under Pinned. See [Start a new chat](zeron://docs/new-chat).

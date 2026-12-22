@@ -68,11 +68,11 @@ pub const TABLE: &[(&str, Home)] = &[
     ("sidebarSort", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_sort"])),
     ("sidebarActiveFirst", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_active_first"])),
     ("sidebarWorkingShelf", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_working"])),
-    ("sidebarShowProjectLabel", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_location"])),
-    ("sidebarCompact", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_compact"])),
-    ("sidebarShowProjectIcon", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_project_icon"])),
-    ("sidebarShowHarness", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_harness"])),
-    ("sidebarShowBranch", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_branch"])),
+    ("sidebarShowProjectLabel", Home::None("a row says its title alone here; its card says where it runs")),
+    ("sidebarCompact", Home::None("one row height here")),
+    ("sidebarShowProjectIcon", Home::None("no project icon on a row here")),
+    ("sidebarShowHarness", Home::None("no agent icon on a row here")),
+    ("sidebarShowBranch", Home::None("no branch on a row here; its card says it")),
     ("sidebarShowPullRequest", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_pr"])),
     ("sidebarShowProjectFilter", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_project_filter"])),
     ("sidebarShowArchived", Home::Persist(&["screens/shell/sidebar.luau::shell_sidebar_show_archived"])),
@@ -220,17 +220,12 @@ fn same(a: &Json, b: &Json) -> bool {
 
 /// The scripts' defaults (`ui.persist(name, default)`), as JSON.
 const DEFAULTS: &[(&str, &str)] = &[
-    ("screens/shell/sidebar.luau::shell_sidebar_compact", "false"),
     ("screens/shell/sidebar.luau::shell_sidebar_inbox", "false"),
     ("screens/shell/sidebar.luau::shell_sidebar_active_first", "false"),
     ("screens/shell/sidebar.luau::shell_sidebar_organize", "[]"),
     ("screens/shell/sidebar.luau::shell_sidebar_sort", "\"updated\""),
     ("screens/shell/sidebar.luau::shell_sidebar_width", "272"),
-    ("screens/shell/sidebar.luau::shell_sidebar_show_branch", "true"),
-    ("screens/shell/sidebar.luau::shell_sidebar_show_pr", "true"),
-    ("screens/shell/sidebar.luau::shell_sidebar_show_harness", "true"),
-    ("screens/shell/sidebar.luau::shell_sidebar_show_project_icon", "true"),
-    ("screens/shell/sidebar.luau::shell_sidebar_show_location", "true"),
+    ("screens/shell/sidebar.luau::shell_sidebar_show_pr", "false"),
     ("screens/shell/sidebar.luau::shell_sidebar_show_archived", "true"),
     ("screens/shell/sidebar.luau::shell_sidebar_show_project_filter", "true"),
     ("screens/shell/sidebar.luau::shell_sidebar_show_working", "false"),
@@ -1344,7 +1339,7 @@ mod tests {
         // Yours: kept. This app's default: the other's value replaces it.
         put("screens/shell/sidebar.luau::shell_sidebar_sort", "\"updated\"");
         put("ds/look.luau::accent", "\"green\"");
-        put("screens/shell/sidebar.luau::shell_sidebar_compact", "false");
+        put("screens/shell/sidebar.luau::shell_sidebar_active_first", "false");
         put("screens/settings/prefs.luau::settings_conversation_width", "660");
         // One of the frame's own: the frame is left whole.
         put("screens/shell/appearance.luau::shell_frame_shade", "0.7");
@@ -1352,7 +1347,7 @@ mod tests {
         let s = |k: &str| state(&app, k).unwrap();
         assert_eq!(s("screens/shell/sidebar.luau::shell_sidebar_sort"), json!("created"), "this app's default gives way");
         assert_eq!(s("ds/look.luau::accent"), json!("green"));
-        assert_eq!(s("screens/shell/sidebar.luau::shell_sidebar_compact"), json!(true));
+        assert_eq!(s("screens/shell/sidebar.luau::shell_sidebar_active_first"), json!(true));
         assert_eq!(s("screens/settings/prefs.luau::settings_conversation_width"), json!(912.0));
         assert_eq!(s("screens/shell/appearance.luau::shell_frame_shade"), json!(0.7));
         assert!(state(&app, "screens/shell/appearance.luau::shell_frame_style").is_none());
@@ -1372,10 +1367,10 @@ mod tests {
         let (_dir, data, app) = dirs("v0.2.132.json");
         assert!(migrate(&data, &app).is_ok());
         assert!(app.join(MARKER).is_file());
-        std::fs::write(data.join("ui-settings.json"), r#"{ "sidebarCompact": false, "accent": { "preset": "blue" } }"#).unwrap();
+        std::fs::write(data.join("ui-settings.json"), r#"{ "sidebarActiveFirst": false, "accent": { "preset": "blue" } }"#).unwrap();
         std::fs::remove_file(app.join("script-state/app.luau").join(file_of("ds/look.luau::accent"))).unwrap();
         assert_eq!(migrate(&data, &app).unwrap_err(), Refused::Done);
-        assert_eq!(state(&app, "screens/shell/sidebar.luau::shell_sidebar_compact"), Some(json!(true)));
+        assert_eq!(state(&app, "screens/shell/sidebar.luau::shell_sidebar_active_first"), Some(json!(true)));
         assert_eq!(state(&app, "ds/look.luau::accent"), None);
         assert_eq!(said(&data, &app, &Err(Refused::Done)), None, "nothing said once it has run");
     }
@@ -1389,9 +1384,9 @@ mod tests {
         let line = said(&data, &app, &result).unwrap();
         assert!(line.contains("ui-settings.json can't be read") && line.contains("nothing carried"), "{line}");
         // Mended, it's carried.
-        std::fs::write(data.join("ui-settings.json"), r#"{ "sidebarCompact": true }"#).unwrap();
+        std::fs::write(data.join("ui-settings.json"), r#"{ "sidebarActiveFirst": true }"#).unwrap();
         migrate(&data, &app).unwrap();
-        assert_eq!(state(&app, "screens/shell/sidebar.luau::shell_sidebar_compact"), Some(json!(true)));
+        assert_eq!(state(&app, "screens/shell/sidebar.luau::shell_sidebar_active_first"), Some(json!(true)));
     }
 
     #[test]

@@ -79,15 +79,10 @@ local function box(app: any, sel: string): (number, number, number, number)
 end
 
 -- A jump's keys take the corner's place, as wide as they need: Ctrl+1 is
--- wider than ⌘1 or a time, and the subagents pill gives way, as Zeron's;
--- within the row, at the sidebar's width and narrowed.
-test("a jump's keys take the corner's width, the pill giving way to them", function()
+-- wider than ⌘1 or a time; within the row, at the sidebar's width and narrowed.
+test("a jump's keys take the corner's width", function()
 	local app = open()
-	app:command("subagents_3")
-	app:frames(30)
 	local row = `{SIDE} >> role:button "Fix the build"`
-	local pill = `{row} >> "3 subagents running"`
-	expect(app:has(pill)).to_be(true)
 	for _, width in { 0, 242 } do
 		if width > 0 then
 			app:set_state("shell_sidebar_width", width)
@@ -97,7 +92,6 @@ test("a jump's keys take the corner's width, the pill giving way to them", funct
 		app:frames(4)
 		expect(wears(app, "Fix the build")).to_be(keys(1))
 		local hx, _, hw = box(app, `{row} >> "{keys(1)}"`)
-		expect(app:has(pill)).to_be(false)
 		local rx, _, rw = box(app, row)
 		expect(hx + hw <= rx + rw).to_be(true)
 		hold(app, false)

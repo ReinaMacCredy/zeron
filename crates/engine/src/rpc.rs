@@ -1312,6 +1312,8 @@ enum MutateParams {
     #[serde(rename_all = "camelCase")]
     SetChatArchived { chat_id: String, archived: bool },
     #[serde(rename_all = "camelCase")]
+    KeepChat { chat_id: String, reason: String },
+    #[serde(rename_all = "camelCase")]
     SetChatSettled { chat_id: String, settled: bool },
     /// Change one pin without replacing another device's edits.
     #[serde(rename_all = "camelCase")]
@@ -3849,6 +3851,107 @@ impl EngineRpc {
             .ok_or(VoiceRejection::Unsupported)
     }
 
+    async fn mutate_reply(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let p: MutateParams = parse_params(params)?;
+        if let MutateParams::PlanSteps {
+            chat_id,
+            steps,
+            overview,
+            resources,
+            from_chat_id,
+        } = p
+        {
+            let images_moved = self
+                .plan_steps(
+                    &chat_id,
+                    steps,
+                    overview,
+                    resources,
+                    from_chat_id.as_deref(),
+                )?;
+            return RpcReply::value(&serde_json::json!({
+                "ok": true,
+                "chat": self.workspace.chat(&chat_id).map_err(|e| RpcError::Failed(e.to_string()))?,
+                "steps": self.workspace.steps_of(&chat_id),
+                "imagesMoved": images_moved,
+            }));
+        }
+        if let MutateParams::CreateChat {
+            chat_id,
+            space_id,
+            device_id,
+            config,
+            branch,
+            cwd,
+            created_by_chat_id,
+            child_kind,
+            cloud,
+            cloud_reach,
+            ..
+        } = &p
+            && let Some(host) = Box::pin(self.cloud_chat_host(
+                chat_id,
+                space_id.as_deref(),
+                device_id.as_deref(),
+                created_by_chat_id.as_deref(),
+                *child_kind,
+                branch.as_deref().filter(|b| !b.is_empty()),
+                *cloud,
+                cloud_reach.filter(|_| zeron_rpc::caller().is_local()),
+                config.as_ref(),
+            ))
+            .await?
+        {
+            if host.row_written {
+                return RpcReply::value(&serde_json::json!({
+                    "ok": true, "deviceId": host.device_id, "cwd": host.cwd,
+                }));
+            }
+            let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
+            let cwd = host.cwd.clone().or_else(|| cwd.clone());
+            self.workspace
+                .create_chat_hosted(
+                    chat_id,
+                    space_id.as_deref(),
+                    device_id.as_deref(),
+                    Some(&host.device_id),
+                    config.clone(),
+                    cwd.clone(),
+                    created_by_chat_id.as_deref(),
+                )
+                .map_err(failed)?;
+            if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
+                self.workspace
+                    .set_chat_branch(chat_id, branch)
+                    .map_err(failed)?;
+            }
+            return RpcReply::value(&serde_json::json!({
+                "ok": true, "deviceId": host.device_id, "cwd": cwd,
+            }));
+        }
+        let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
+        let created = match &p {
+            MutateParams::CreateChat { chat_id, .. } => Some(chat_id.clone()),
+            _ => None,
+        };
+        self.mutate(p).await?;
+        if let Some(chat_id) = created
+            && let Ok(Some(chat)) = self.workspace.chat(&chat_id)
+        {
+            // The caller's first send needs the host before the chat list
+            // catches up, or its files are uploaded to the wrong device.
+            return RpcReply::value(&serde_json::json!({
+                "ok": true, "deviceId": chat.device_id, "cwd": chat.cwd,
+            }));
+        }
+        if sidebar_pins {
+            return RpcReply::value(&serde_json::json!({
+                "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),
+            }));
+        }
+        RpcReply::value(&serde_json::json!({ "ok": true }))
+    }
+
     async fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
@@ -4055,9 +4158,21 @@ impl EngineRpc {
                     .map_err(failed)
                     .map(drop)
             }
-            MutateParams::SetChatArchived { chat_id, archived } => self
+            MutateParams::SetChatArchived { chat_id, archived } => {
+                if !archived {
+                    // Brought back: its owner's next turn must not put it away again.
+                    self.workspace
+                        .update_chat_delegation(&chat_id, |d| std::mem::take(&mut d.auto_archive))
+                        .map_err(failed)?;
+                }
+                self.workspace
+                    .set_chat_archived(&chat_id, archived)
+                    .map_err(failed)
+                    .map(drop)
+            }
+            MutateParams::KeepChat { chat_id, reason } => self
                 .workspace
-                .set_chat_archived(&chat_id, archived)
+                .keep_chat(&chat_id, &reason)
                 .map_err(failed)
                 .map(drop),
             MutateParams::SetChatSettled { chat_id, settled } => self
@@ -5627,6 +5742,9 @@ impl RpcService for EngineRpc {
             return self.forward(&target, method, params).await;
         }
         // dispatch's debug frame is about 1.5 MB: a call dialing another device under it overflowed a 2 MB tokio worker on Linux.
+        if method == methods::MUTATE {
+            return Box::pin(self.mutate_reply(params)).await;
+        }
         if crate::plugins::handles(method) {
             let Some(plugins) = self.plugins.clone() else {
                 return Err(RpcError::Failed("Plugins aren't available here".into()));
@@ -7754,106 +7872,6 @@ impl EngineRpc {
                 let schedule = self.resume_schedule()?;
                 schedule.set_auto_resume(p.enabled);
                 RpcReply::value(&schedule.snapshot())
-            }
-            methods::MUTATE => {
-                let p: MutateParams = parse_params(params)?;
-                if let MutateParams::PlanSteps {
-                    chat_id,
-                    steps,
-                    overview,
-                    resources,
-                    from_chat_id,
-                } = p
-                {
-                    let images_moved = self
-                        .plan_steps(
-                            &chat_id,
-                            steps,
-                            overview,
-                            resources,
-                            from_chat_id.as_deref(),
-                        )?;
-                    return RpcReply::value(&serde_json::json!({
-                        "ok": true,
-                        "chat": self.workspace.chat(&chat_id).map_err(|e| RpcError::Failed(e.to_string()))?,
-                        "steps": self.workspace.steps_of(&chat_id),
-                        "imagesMoved": images_moved,
-                    }));
-                }
-                if let MutateParams::CreateChat {
-                    chat_id,
-                    space_id,
-                    device_id,
-                    config,
-                    branch,
-                    cwd,
-                    created_by_chat_id,
-                    child_kind,
-                    cloud,
-                    cloud_reach,
-                    ..
-                } = &p
-                    && let Some(host) = Box::pin(self.cloud_chat_host(
-                        chat_id,
-                        space_id.as_deref(),
-                        device_id.as_deref(),
-                        created_by_chat_id.as_deref(),
-                        *child_kind,
-                        branch.as_deref().filter(|b| !b.is_empty()),
-                        *cloud,
-                        cloud_reach.filter(|_| zeron_rpc::caller().is_local()),
-                        config.as_ref(),
-                    ))
-                    .await?
-                {
-                    if host.row_written {
-                        return RpcReply::value(&serde_json::json!({
-                            "ok": true, "deviceId": host.device_id, "cwd": host.cwd,
-                        }));
-                    }
-                    let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
-                    let cwd = host.cwd.clone().or_else(|| cwd.clone());
-                    self.workspace
-                        .create_chat_hosted(
-                            chat_id,
-                            space_id.as_deref(),
-                            device_id.as_deref(),
-                            Some(&host.device_id),
-                            config.clone(),
-                            cwd.clone(),
-                            created_by_chat_id.as_deref(),
-                        )
-                        .map_err(failed)?;
-                    if let Some(branch) = branch.as_deref().filter(|b| !b.is_empty()) {
-                        self.workspace
-                            .set_chat_branch(chat_id, branch)
-                            .map_err(failed)?;
-                    }
-                    return RpcReply::value(&serde_json::json!({
-                        "ok": true, "deviceId": host.device_id, "cwd": cwd,
-                    }));
-                }
-                let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
-                let created = match &p {
-                    MutateParams::CreateChat { chat_id, .. } => Some(chat_id.clone()),
-                    _ => None,
-                };
-                self.mutate(p).await?;
-                if let Some(chat_id) = created
-                    && let Ok(Some(chat)) = self.workspace.chat(&chat_id)
-                {
-                    // The caller's first send needs the host before the chat list
-                    // catches up, or its files are uploaded to the wrong device.
-                    return RpcReply::value(&serde_json::json!({
-                        "ok": true, "deviceId": chat.device_id, "cwd": chat.cwd,
-                    }));
-                }
-                if sidebar_pins {
-                    return RpcReply::value(&serde_json::json!({
-                        "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),
-                    }));
-                }
-                RpcReply::value(&serde_json::json!({ "ok": true }))
             }
             methods::WATCH_CHECKOUT_DIFFS => {
                 let interest = params

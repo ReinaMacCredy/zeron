@@ -6,7 +6,6 @@ local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
 local art = require("@app/screens/shell/art")
-local updates = require("@app/screens/shell/updates")
 local live_pill = require("@app/screens/shell/live_pill")
 
 export type Props = {
@@ -70,23 +69,6 @@ return function(props: Props): Node
 		id = "titlebar-actions",
 		items = "center",
 		gap = "$zeron.island.gap",
-		-- The Review built-in's button (screens/chat/review), the chat's own.
-		-- (Loaded as a chat first shows, off the shell's mount.)
-		ui.presence(function(): string?
-			return if route.current:get().name == "session" then "review" else nil
-		end, function(_k: string): Node
-			local review: any = boundary.load("@app/screens/chat/review")
-			if not review then
-				return ui.div {}
-			end
-			return review.Button {
-				chat = function(): string?
-					local s = route.session:get()
-					return if s then s.id else nil
-				end,
-				size = size,
-			}
-		end),
 		-- The session's details (its lanes: side chats and subagents), as
 		-- Zeron's titlebar toggle: its count while any run, open or not.
 		ui.show(
@@ -149,31 +131,7 @@ return function(props: Props): Node
 				),
 			}
 		),
-		ui.show(function(): boolean
-			return route.chat:get().name == "session" and boundary.load("@app/screens/chat/threads") ~= nil
-		end, ds.IconButton {
-			id = "titlebar-threads",
-			label = ui.t("shell.title_bar.threads"),
-			tooltip_side = "bottom",
-			w = size,
-			h = size,
-			tone = "bar",
-			lit = function(): boolean
-				local threads: any = boundary.load("@app/screens/chat/threads")
-				local s = route.session:get()
-				return threads ~= nil and s ~= nil and threads.shown(s.id)
-			end,
-			on_click = function()
-				local threads: any = boundary.load("@app/screens/chat/threads")
-				local s = route.session:peek()
-				if threads and s then
-					threads.toggle(s.id)
-				end
-			end,
-			ds.Icon { name = "chat-round-line", size = 16 },
-		}),
 		ui.show(live_pill.shown, live_pill.Button {}),
-		ui.show(updates.shown, updates.Button {}),
 		ui.show(
 			function(): boolean
 				local name = if props.panel_on_home == true then route.chat:get().name else route.current:get().name
