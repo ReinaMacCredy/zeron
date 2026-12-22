@@ -486,6 +486,7 @@ async fn host_session(
         on_connected();
     }
     let outbox = Outbox::new();
+    let _session = outbox::Session(outbox.clone());
     let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(1);
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(1);
     let feed = async {

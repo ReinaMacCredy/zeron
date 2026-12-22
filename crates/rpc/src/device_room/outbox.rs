@@ -245,6 +245,17 @@ impl Outbox {
     }
 }
 
+/// Held by the host's session, however it ends: with it goes all that waits, and whoever waits for room.
+/// Those tasks hold the outbox themselves, so nothing else would ever wake them.
+pub(super) struct Session(pub(super) Arc<Outbox>);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        *lock(&self.0.state) = State::default();
+        self.0.moved.send_replace(());
+    }
+}
+
 /// The request a stream item answers, read off the frame as [`crate::ServerFrame`] writes it.
 pub(super) fn item_of(text: &str) -> Option<u64> {
     let rest = text.strip_prefix("{\"id\":")?;
@@ -257,7 +268,54 @@ pub(super) fn item_of(text: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::{RpcError, RpcReply, RpcService};
+
+    struct Answers;
+
+    #[async_trait::async_trait]
+    impl RpcService for Answers {
+        async fn handle(&self, _: &str, _: serde_json::Value) -> Result<RpcReply, RpcError> {
+            Ok(RpcReply::Value(serde_json::json!("done")))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_frees_the_answers_it_never_sent() {
+        let outbox = Outbox::new();
+        let session = Session(outbox.clone());
+        let conn = super::super::make_virtual_conn(
+            Arc::new(Answers),
+            "c1".into(),
+            None,
+            true,
+            outbox.clone(),
+        );
+        for id in 0..WAITING_MAX * 3 {
+            let call = serde_json::json!({ "id": id, "method": "Echo", "params": {} });
+            conn.in_tx.send(call.to_string()).await.unwrap();
+        }
+        let waiting = || lock(&outbox.state).lanes["c1"].small.len();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while waiting() < WAITING_MAX {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a full lane");
+
+        let kept = Arc::downgrade(&outbox);
+        drop((conn, session, outbox));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while kept.strong_count() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a task still waits for room in it");
+    }
 
     #[tokio::test]
     async fn a_device_that_floods_echoes_keeps_one_waiting_and_starves_nobody() {
