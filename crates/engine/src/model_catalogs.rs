@@ -9,7 +9,7 @@ use zeron_harness::{
 };
 use zeron_proto::Model;
 
-const SCHEMA: u32 = 3;
+const SCHEMA: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
