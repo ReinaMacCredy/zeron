@@ -2,7 +2,7 @@ import CoreImage.CIFilterBuiltins
 import UIKit
 
 /// Home, the Bot and More: large rows over the head of the list that gather into a pill as it scrolls.
-/// A spring follows the scroll offset, so a coarse or fast scroll still reads as one movement.
+/// They keep to the scroll offset frame by frame, so the list never runs over them; a spring carries only a jump.
 final class DrawerNavView: UIView {
     struct Entry: Equatable {
         let id: String
@@ -22,16 +22,18 @@ final class DrawerNavView: UIView {
     private static let damping: CGFloat = 0.88
 
     var onSelect: ((String) -> Void)?
-    /// The spring's place along the travel, for whatever else moves with it.
+    /// The place along the travel, for whatever else moves with it.
     var onMove: ((CGFloat) -> Void)?
     var top: CGFloat = 0 { didSet { if top != oldValue { place() } } }
 
     private let pill = Glass.surface()
     private var entries: [Entry] = []
     private var items: [DrawerNavItem] = []
-    private var x: CGFloat = 0
-    private var v: CGFloat = 0
     private var goal: CGFloat = 0
+    /// What a jump still has to cover, and its speed.
+    private var off: CGFloat = 0
+    private var v: CGFloat = 0
+    private var x: CGFloat { goal + off }
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
     private var docked = false
@@ -69,13 +71,23 @@ final class DrawerNavView: UIView {
     }
 
     /// `s` is how far the list has scrolled from its top.
-    func follow(_ s: CGFloat, animated: Bool = true) {
+    func follow(_ s: CGFloat) {
+        let next = min(s, Self.travel)
+        if UIAccessibility.isReduceMotionEnabled { return step(to: s) }
+        guard next != goal else { return }
+        goal = next
+        if link == nil { place() }
+    }
+
+    func jump(to s: CGFloat, animated: Bool) {
+        let from = x
         goal = min(s, Self.travel)
         if UIAccessibility.isReduceMotionEnabled { return step(to: s) }
         guard animated, window != nil else { return land() }
-        guard link == nil, x != goal else { return }
+        off = from - goal
+        guard link == nil, off != 0 else { return }
         let link = CADisplayLink(target: LinkTarget(self), selector: #selector(LinkTarget.tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         last = CACurrentMediaTime()
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -84,7 +96,7 @@ final class DrawerNavView: UIView {
     private func land() {
         link?.invalidate()
         link = nil
-        x = goal
+        off = 0
         v = 0
         place()
     }
@@ -93,9 +105,10 @@ final class DrawerNavView: UIView {
     private func step(to s: CGFloat) {
         link?.invalidate()
         link = nil
+        off = 0
         v = 0
         let on = s > 40
-        x = on ? Self.travel : min(0, s)
+        goal = on ? Self.travel : min(0, s)
         guard on != docked, window != nil else {
             docked = on
             return place()
@@ -109,10 +122,10 @@ final class DrawerNavView: UIView {
         let h = min(0.04, max(0, now - last)) / 4
         last = now
         for _ in 0..<4 {
-            v += (Self.omega * Self.omega * (goal - x) - 2 * Self.damping * Self.omega * v) * h
-            x += v * h
+            v += (-Self.omega * Self.omega * off - 2 * Self.damping * Self.omega * v) * h
+            off += v * h
         }
-        if abs(goal - x) < 0.15, abs(v) < 3 { return land() }
+        if abs(off) < 0.15, abs(v) < 3 { return land() }
         place()
     }
 

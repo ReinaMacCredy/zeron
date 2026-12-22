@@ -64,6 +64,8 @@
 	<string>Take photos to attach to messages.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Terminals connect straight to your computer on the same network, so typing shows up without a round trip through the cloud.</string>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

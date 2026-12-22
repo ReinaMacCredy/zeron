@@ -66,10 +66,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         config.showsSeparators = false
         config.leadingSwipeActionsConfigurationProvider = { [weak self] path in self?.leadingSwipe(path) }
         config.trailingSwipeActionsConfigurationProvider = { [weak self] path in self?.trailingSwipe(path) }
-        let layout = treed
-            ? FoldingListLayout { _, environment in NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment) }
-            : UICollectionViewCompositionalLayout.list(using: config)
-        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: UICollectionViewCompositionalLayout.list(using: config))
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = .clear
         collectionView.delegate = self
@@ -334,23 +331,22 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         folders = nextFolders
         let present = Set(snapshot.itemIdentifiers)
         snapshot.reconfigureItems(changed.filter { present.contains($0) })
-        let animated = animated && view.window != nil
-        guard animated, let layout = collectionView.collectionViewLayout as? FoldingListLayout, layout.folding else {
-            return dataSource.apply(snapshot, animatingDifferences: animated)
-        }
-        let reduce = UIAccessibility.isReduceMotionEnabled
-        UIViewPropertyAnimator(duration: reduce ? 0.12 : 0.28, controlPoint1: CGPoint(x: 0.2, y: 0.8), controlPoint2: CGPoint(x: 0.2, y: 1)) {
-            self.dataSource.apply(snapshot, animatingDifferences: true) { [weak layout] in layout?.finish() }
-        }.startAnimation()
+        dataSource.apply(snapshot, animatingDifferences: animated && view.window != nil)
     }
 
-    /// Reloads for a fold the person tapped.
-    private func refold() {
+    /// Alive as long as it moves.
+    private weak var fold: ListFold?
+
+    /// Reloads for a fold the person tapped, moving from the row that holds it; a crossfade without one.
+    fileprivate func refold(_ head: Item?) {
         UISelectionFeedbackGenerator().selectionChanged()
-        let layout = collectionView.collectionViewLayout as? FoldingListLayout
-        layout?.folding = true
-        reload(animated: true)
-        layout?.folding = false
+        fold?.finish()
+        let next = UIAccessibility.isReduceMotionEnabled ? nil : head.flatMap { ListFold(collectionView, dataSource, head: $0) }
+        reload(animated: false)
+        collectionView.layoutIfNeeded()
+        guard let next else { return UIView.transition(with: collectionView, duration: 0.12, options: [.transitionCrossDissolve, .allowUserInteraction]) {} }
+        fold = next
+        next.play()
     }
 
     func listDidScroll(_ scrollView: UIScrollView) {}
@@ -390,8 +386,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     func toggleSection(_ id: String) {
+        let header = Item.header(id)
         setCollapsed(id, !isCollapsed(id))
-        refold()
+        refold(dataSource.indexPath(for: header) == nil ? SidebarTree.lead(id).map(Item.session) : header)
     }
 
     func isCollapsed(_ id: String) -> Bool {
@@ -414,7 +411,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     func toggleChildren(_ id: String) {
         if closedLeads.remove(id) == nil { closedLeads.insert(id) }
         UserDefaults.standard.set(Array(closedLeads), forKey: "closedLeads")
-        refold()
+        refold(.session(id))
     }
 
     /// Groups whose settled sessions show. Local to this phone; folded by default.
@@ -423,7 +420,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     private func toggleSettled(_ key: String) {
         if openSettled.remove(key) == nil { openSettled.insert(key) }
         UserDefaults.standard.set(Array(openSettled), forKey: "openSettled")
-        refold()
+        refold(.settled(key))
     }
 
     /// Each lead followed by its step threads and opened chats, one level in.
@@ -1148,7 +1145,8 @@ class SessionsViewController: SessionListController {
                 UIAction(title: "Collapse All", image: UIImage(systemName: "rectangle.compress.vertical")) { [weak self] _ in
                     guard let self else { return }
                     let ids = self.app.frontPage.folders.map(\.id) + self.app.frontPage.groups.map(\.id)
-                    for id in ids where !self.collapsed.contains(id) { self.toggleSection(id) }
+                    for id in ids where !self.isCollapsed(id) { self.setCollapsed(id, true) }
+                    self.refold(nil)
                 },
                 UIAction(title: "Archived", image: UIImage(systemName: "archivebox")) { [weak self] _ in
                     guard let self else { return }
