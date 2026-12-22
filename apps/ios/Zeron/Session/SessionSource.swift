@@ -127,6 +127,8 @@ protocol SessionSource: AnyObject {
     func reattach()
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
+    /// Only these words: what the person has staged for their own message stays.
+    func sendAlone(text: String, mode: DeliveryMode) -> Bool
     func stop()
     func answer(requestId: String, answers: [(questionId: String, labels: [String])])
     func answerConsent(requestId: String, questionId: String, answer: String)
@@ -261,6 +263,10 @@ final class FixtureSessionSource: SessionSource {
         change(&chrome)
         if chrome != old { onChange?() }
         shownModel?.reload()
+    }
+
+    func sendAlone(text: String, mode: DeliveryMode) -> Bool {
+        send(text: text, images: [], mode: mode)
     }
 
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {

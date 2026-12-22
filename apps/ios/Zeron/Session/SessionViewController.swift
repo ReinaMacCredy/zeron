@@ -1196,7 +1196,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         let running = shown.running
         let steers = running && composer.canSteer && composer.preferredDelivery == .steer
-        guard source.send(text: text, images: [], mode: steers ? .steer : .queue) else {
+        guard source.sendAlone(text: text, mode: steers ? .steer : .queue) else {
             Toast.show("Couldn't send. Try again.", in: view.window, above: bottom)
             return false
         }

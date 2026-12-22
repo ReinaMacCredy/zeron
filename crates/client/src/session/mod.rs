@@ -1646,13 +1646,27 @@ impl SessionHandle {
     }
 
     pub fn send(&self, request: SendRequest) -> Result<SendOutcome> {
+        let staged = self.composer().staged_comments.clone();
+        self.send_carrying(request, staged)
+    }
+
+    /// A message that isn't the person's draft (a visual's button): the comments they staged stay
+    /// for the one they write.
+    pub fn send_alone(&self, request: SendRequest) -> Result<SendOutcome> {
+        self.send_carrying(request, Vec::new())
+    }
+
+    fn send_carrying(
+        &self,
+        request: SendRequest,
+        staged: Vec<zeron_proto::comments::ReviewComment>,
+    ) -> Result<SendOutcome> {
         let client = self.core.client()?;
         let chat = client
             .workspace
             .chat(&self.core.chat_id)
             .ok_or_else(|| ClientError::NotFound(self.core.chat_id.clone()))?;
         let composer = self.composer();
-        let staged = composer.staged_comments.clone();
         if request.text.trim().is_empty() && request.attachments.is_empty() && staged.is_empty() {
             return Err(ClientError::InvalidArgument("empty message".into()));
         }
