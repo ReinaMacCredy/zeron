@@ -601,6 +601,17 @@ impl SessionHandle {
         Ok(self.inner.send(request.into())?.into())
     }
 
+    /// Sends only this: comments staged for the person's own message stay staged.
+    pub fn send_alone(&self, text: String, busy: BusyPolicy) -> CoreResult<SendOutcome> {
+        let request = SendRequest {
+            text,
+            attachments: Vec::new(),
+            worktree: None,
+            busy,
+        };
+        Ok(self.inner.send_alone(request.into())?.into())
+    }
+
     pub fn interrupt(&self) -> CoreResult<()> {
         Ok(self.inner.interrupt()?)
     }

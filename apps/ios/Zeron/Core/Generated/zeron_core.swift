@@ -5987,6 +5987,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func send(request: SendRequest) throws  -> SendOutcome
     
+    /**
+     * Sends only this: comments staged for the person's own message stay staged.
+     */
+    func sendAlone(text: String, busy: BusyPolicy) throws  -> SendOutcome
+    
     func sendQueuedNow(id: String) async throws  -> Bool
     
     func setViewAttached(attached: Bool) 
@@ -6771,6 +6776,20 @@ open func send(request: SendRequest)throws  -> SendOutcome  {
     uniffi_zeron_mobile_fn_method_sessionhandle_send(
             self.uniffiCloneHandle(),
         FfiConverterTypeSendRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sends only this: comments staged for the person's own message stay staged.
+     */
+open func sendAlone(text: String, busy: BusyPolicy)throws  -> SendOutcome  {
+    return try  FfiConverterTypeSendOutcome_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_send_alone(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterTypeBusyPolicy_lower(busy),uniffiCallStatus
     )
 })
 }
@@ -7604,6 +7623,11 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
     
     func setViewport(width: Float, textScale: Float) 
     
+    /**
+     * The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+     */
+    func setVisualMenus(menus: Bool) 
+    
     func setVisualSource(client: CoreClient, deviceId: String, pixelScale: Float) 
     
     func toggle(key: UInt64) 
@@ -7786,6 +7810,18 @@ open func setViewport(width: Float, textScale: Float)  {try! rustCall() {
             self.uniffiCloneHandle(),
         FfiConverterFloat.lower(width),
         FfiConverterFloat.lower(textScale),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+     */
+open func setVisualMenus(menus: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_transcriptview_set_visual_menus(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(menus),uniffiCallStatus
     )
 }
 }
@@ -8096,6 +8132,8 @@ public protocol VisualListener: AnyObject, Sendable {
     
     func frame(frame: SurfaceFrame) 
     
+    func send(message: VisualMessage) 
+    
 }
 open class VisualListenerImpl: VisualListener, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -8168,6 +8206,15 @@ open func frame(frame: SurfaceFrame)  {try! rustCall() {
 }
 }
     
+open func send(message: VisualMessage)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visuallistener_send(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeVisualMessage_lower(message),uniffiCallStatus
+    )
+}
+}
+    
 
     
 }
@@ -8233,6 +8280,30 @@ fileprivate struct UniffiCallbackInterfaceVisualListener {
                 }
                 return uniffiObj.frame(
                      frame: try FfiConverterTypeSurfaceFrame_lift(frame)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        send: { (
+            uniffiHandle: UInt64,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVisualListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.send(
+                     message: try FfiConverterTypeVisualMessage_lift(message)
                 )
             }
 
@@ -8329,15 +8400,31 @@ public protocol VisualSessionProtocol: AnyObject, Sendable {
     
     func attach(listener: VisualListener, dark: Bool, reduceMotion: Bool) 
     
+    func choose(control: UInt64, index: UInt32) 
+    
     func detach() 
     
     func pointer(surface: UInt64, phase: PointerPhase, x: Float, y: Float) 
     
+    /**
+     * Whether the chat took the message `VisualListener::send` gave.
+     */
+    func sent(message: UInt64, taken: Bool) 
+    
     func setAppearance(dark: Bool) 
+    
+    /**
+     * Whether this chat takes a message from it; without it what sends is drawn off.
+     */
+    func setCanSend(can: Bool) 
     
     func slide(control: UInt64, fraction: Float) 
     
+    func submit(control: UInt64) 
+    
     func title()  -> String
+    
+    func typeText(control: UInt64, text: String) 
     
 }
 open class VisualSession: VisualSessionProtocol, @unchecked Sendable {
@@ -8413,6 +8500,16 @@ open func attach(listener: VisualListener, dark: Bool, reduceMotion: Bool)  {try
 }
 }
     
+open func choose(control: UInt64, index: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_choose(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(control),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
+}
+    
 open func detach()  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_visualsession_detach(
@@ -8433,11 +8530,36 @@ open func pointer(surface: UInt64, phase: PointerPhase, x: Float, y: Float)  {tr
 }
 }
     
+    /**
+     * Whether the chat took the message `VisualListener::send` gave.
+     */
+open func sent(message: UInt64, taken: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_sent(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(message),
+        FfiConverterBool.lower(taken),uniffiCallStatus
+    )
+}
+}
+    
 open func setAppearance(dark: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_visualsession_set_appearance(
             self.uniffiCloneHandle(),
         FfiConverterBool.lower(dark),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether this chat takes a message from it; without it what sends is drawn off.
+     */
+open func setCanSend(can: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_set_can_send(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(can),uniffiCallStatus
     )
 }
 }
@@ -8452,6 +8574,15 @@ open func slide(control: UInt64, fraction: Float)  {try! rustCall() {
 }
 }
     
+open func submit(control: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_submit(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(control),uniffiCallStatus
+    )
+}
+}
+    
 open func title() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -8459,6 +8590,16 @@ open func title() -> String  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+open func typeText(control: UInt64, text: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_type_text(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(control),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
 }
     
 
@@ -24864,10 +25005,11 @@ public struct VisualControl: Equatable, Hashable {
     public var w: Float
     public var h: Float
     public var label: String
+    public var enabled: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: UInt64, kind: ControlKind, x: Float, y: Float, w: Float, h: Float, label: String) {
+    public init(id: UInt64, kind: ControlKind, x: Float, y: Float, w: Float, h: Float, label: String, enabled: Bool) {
         self.id = id
         self.kind = kind
         self.x = x
@@ -24875,6 +25017,7 @@ public struct VisualControl: Equatable, Hashable {
         self.w = w
         self.h = h
         self.label = label
+        self.enabled = enabled
     }
 
     
@@ -24899,7 +25042,8 @@ public struct FfiConverterTypeVisualControl: FfiConverterRustBuffer {
                 y: FfiConverterFloat.read(from: &buf), 
                 w: FfiConverterFloat.read(from: &buf), 
                 h: FfiConverterFloat.read(from: &buf), 
-                label: FfiConverterString.read(from: &buf)
+                label: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -24911,6 +25055,7 @@ public struct FfiConverterTypeVisualControl: FfiConverterRustBuffer {
         FfiConverterFloat.write(value.w, into: &buf)
         FfiConverterFloat.write(value.h, into: &buf)
         FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
     }
 }
 
@@ -24938,11 +25083,26 @@ public struct VisualDisplay: Equatable, Hashable {
     public var paint: VisualPaint
     public var surfaces: [VisualSurface]
     public var controls: [VisualControl]
+    public var reading: [VisualReading]
     public var styles: [StyleDesc]
+    /**
+     * The line shown while it is made: it breathes.
+     */
+    public var building: Bool
+    /**
+     * The field a send with nothing typed goes back to.
+     */
+    public var focus: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(revision: UInt64, width: Float, height: Float, dark: Bool, paint: VisualPaint, surfaces: [VisualSurface], controls: [VisualControl], styles: [StyleDesc]) {
+    public init(revision: UInt64, width: Float, height: Float, dark: Bool, paint: VisualPaint, surfaces: [VisualSurface], controls: [VisualControl], reading: [VisualReading], styles: [StyleDesc], 
+        /**
+         * The line shown while it is made: it breathes.
+         */building: Bool, 
+        /**
+         * The field a send with nothing typed goes back to.
+         */focus: UInt64?) {
         self.revision = revision
         self.width = width
         self.height = height
@@ -24950,7 +25110,10 @@ public struct VisualDisplay: Equatable, Hashable {
         self.paint = paint
         self.surfaces = surfaces
         self.controls = controls
+        self.reading = reading
         self.styles = styles
+        self.building = building
+        self.focus = focus
     }
 
     
@@ -24976,7 +25139,10 @@ public struct FfiConverterTypeVisualDisplay: FfiConverterRustBuffer {
                 paint: FfiConverterTypeVisualPaint.read(from: &buf), 
                 surfaces: FfiConverterSequenceTypeVisualSurface.read(from: &buf), 
                 controls: FfiConverterSequenceTypeVisualControl.read(from: &buf), 
-                styles: FfiConverterSequenceTypeStyleDesc.read(from: &buf)
+                reading: FfiConverterSequenceTypeVisualReading.read(from: &buf), 
+                styles: FfiConverterSequenceTypeStyleDesc.read(from: &buf), 
+                building: FfiConverterBool.read(from: &buf), 
+                focus: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -24988,7 +25154,10 @@ public struct FfiConverterTypeVisualDisplay: FfiConverterRustBuffer {
         FfiConverterTypeVisualPaint.write(value.paint, into: &buf)
         FfiConverterSequenceTypeVisualSurface.write(value.surfaces, into: &buf)
         FfiConverterSequenceTypeVisualControl.write(value.controls, into: &buf)
+        FfiConverterSequenceTypeVisualReading.write(value.reading, into: &buf)
         FfiConverterSequenceTypeStyleDesc.write(value.styles, into: &buf)
+        FfiConverterBool.write(value.building, into: &buf)
+        FfiConverterOptionUInt64.write(value.focus, into: &buf)
     }
 }
 
@@ -25005,6 +25174,63 @@ public func FfiConverterTypeVisualDisplay_lift(_ buf: RustBuffer) throws -> Visu
 #endif
 public func FfiConverterTypeVisualDisplay_lower(_ value: VisualDisplay) -> RustBuffer {
     return FfiConverterTypeVisualDisplay.lower(value)
+}
+
+
+/**
+ * A message the person's press sends: `VisualSession::sent` answers it.
+ */
+public struct VisualMessage: Equatable, Hashable {
+    public var id: UInt64
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: UInt64, text: String) {
+        self.id = id
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension VisualMessage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVisualMessage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VisualMessage {
+        return
+            try VisualMessage(
+                id: FfiConverterUInt64.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VisualMessage, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.id, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualMessage_lift(_ buf: RustBuffer) throws -> VisualMessage {
+    return try FfiConverterTypeVisualMessage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualMessage_lower(_ value: VisualMessage) -> RustBuffer {
+    return FfiConverterTypeVisualMessage.lower(value)
 }
 
 
@@ -27248,6 +27474,26 @@ public enum ControlKind: Equatable, Hashable {
     case link(url: String
     )
     case tap
+    /**
+     * A quiz's option.
+     */
+    case choice(chosen: Bool
+    )
+    case fold(`open`: Bool
+    )
+    /**
+     * A text field in the box drawn for it. Its `value` stands in for what is typed only when
+     * `revision` moves: the script's own change.
+     */
+    case input(value: String, placeholder: String, textSize: Float, revision: UInt32
+    )
+    case select(options: [String], selected: UInt32?, shown: String
+    )
+    /**
+     * Why a visual can't be shown: `message` is to copy, `reason` to read.
+     */
+    case problem(message: String, reason: String?
+    )
 
 
 
@@ -27285,6 +27531,21 @@ public struct FfiConverterTypeControlKind: FfiConverterRustBuffer {
         )
         
         case 6: return .tap
+        
+        case 7: return .choice(chosen: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 8: return .fold(open: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 9: return .input(value: try FfiConverterString.read(from: &buf), placeholder: try FfiConverterString.read(from: &buf), textSize: try FfiConverterFloat.read(from: &buf), revision: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 10: return .select(options: try FfiConverterSequenceString.read(from: &buf), selected: try FfiConverterOptionUInt32.read(from: &buf), shown: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .problem(message: try FfiConverterString.read(from: &buf), reason: try FfiConverterOptionString.read(from: &buf)
+        )
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -27329,6 +27590,37 @@ public struct FfiConverterTypeControlKind: FfiConverterRustBuffer {
         case .tap:
             writeInt(&buf, Int32(6))
         
+        
+        case let .choice(chosen):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(chosen, into: &buf)
+            
+        
+        case let .fold(`open`):
+            writeInt(&buf, Int32(8))
+            FfiConverterBool.write(`open`, into: &buf)
+            
+        
+        case let .input(value,placeholder,textSize,revision):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(value, into: &buf)
+            FfiConverterString.write(placeholder, into: &buf)
+            FfiConverterFloat.write(textSize, into: &buf)
+            FfiConverterUInt32.write(revision, into: &buf)
+            
+        
+        case let .select(options,selected,shown):
+            writeInt(&buf, Int32(10))
+            FfiConverterSequenceString.write(options, into: &buf)
+            FfiConverterOptionUInt32.write(selected, into: &buf)
+            FfiConverterString.write(shown, into: &buf)
+            
+        
+        case let .problem(message,reason):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(message, into: &buf)
+            FfiConverterOptionString.write(reason, into: &buf)
+            
         }
     }
 }
@@ -32103,6 +32395,85 @@ public func FfiConverterTypeUsageLevel_lift(_ buf: RustBuffer) throws -> UsageLe
 #endif
 public func FfiConverterTypeUsageLevel_lower(_ value: UsageLevel) -> RustBuffer {
     return FfiConverterTypeUsageLevel.lower(value)
+}
+
+
+
+/**
+ * What VoiceOver goes through: the painted texts, and the controls among them.
+ */
+
+public enum VisualReading: Equatable, Hashable {
+    
+    case text(text: String, x: Float, y: Float, w: Float, h: Float
+    )
+    case control(id: UInt64
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VisualReading: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVisualReading: FfiConverterRustBuffer {
+    typealias SwiftType = VisualReading
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VisualReading {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(text: try FfiConverterString.read(from: &buf), x: try FfiConverterFloat.read(from: &buf), y: try FfiConverterFloat.read(from: &buf), w: try FfiConverterFloat.read(from: &buf), h: try FfiConverterFloat.read(from: &buf)
+        )
+        
+        case 2: return .control(id: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VisualReading, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(text,x,y,w,h):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            FfiConverterFloat.write(x, into: &buf)
+            FfiConverterFloat.write(y, into: &buf)
+            FfiConverterFloat.write(w, into: &buf)
+            FfiConverterFloat.write(h, into: &buf)
+            
+        
+        case let .control(id):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(id, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualReading_lift(_ buf: RustBuffer) throws -> VisualReading {
+    return try FfiConverterTypeVisualReading.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualReading_lower(_ value: VisualReading) -> RustBuffer {
+    return FfiConverterTypeVisualReading.lower(value)
 }
 
 
@@ -38198,6 +38569,31 @@ fileprivate struct FfiConverterSequenceTypeTreeStatus: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeVisualReading: FfiConverterRustBuffer {
+    typealias SwiftType = [VisualReading]
+
+    public static func write(_ value: [VisualReading], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVisualReading.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VisualReading] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VisualReading]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVisualReading.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeVisualShape: FfiConverterRustBuffer {
     typealias SwiftType = [VisualShape]
 
@@ -40230,6 +40626,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send() != 45162) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_alone() != 38712) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now() != 29268) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40353,6 +40752,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_viewport() != 43528) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_menus() != 59478) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_source() != 5858) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40455,10 +40857,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_visuallistener_frame() != 6525) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_visuallistener_send() != 24837) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_visualsession_activate() != 12632) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_visualsession_attach() != 28354) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_choose() != 3877) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_visualsession_detach() != 24599) {
@@ -40467,13 +40875,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_visualsession_pointer() != 28063) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_sent() != 42920) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_visualsession_set_appearance() != 2236) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_set_can_send() != 6367) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_visualsession_slide() != 44625) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_submit() != 39934) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_visualsession_title() != 12743) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_type_text() != 6708) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_constructor_captionfader_new() != 15591) {

@@ -672,6 +672,35 @@ impl RowBuilder {
                         rows.push(Placed { core: Arc::new(core), gap });
                     }
                 }
+                // While the reply streams, a visual being made is its line, then the visual: no tool row between.
+                MessagePart::Tool { id, call, is_error: false, resolved, .. }
+                    if streaming
+                        && let Some(title) = show_visual_title(call)
+                        && let made = entry.parts[pi + 1..].iter().any(|p| matches!(p, MessagePart::Visual { .. }))
+                        && (made || !resolved) =>
+                {
+                    flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                    if made {
+                        continue;
+                    }
+                    let key = format!("{}#{id}-building", entry.id);
+                    let slot_id = format!("s:{key}:{title}");
+                    let slot = self
+                        .visual_slots
+                        .entry(slot_id.clone())
+                        .or_insert_with(|| crate::visual::VisualSlot::building(&slot_id, title))
+                        .clone();
+                    let core = RowCore {
+                        key: row_key(&key),
+                        version: next_version(),
+                        kind: RowKind::Visual,
+                        entry_id: Arc::from(entry.id.as_str()),
+                        content: Content::Visual(slot),
+                        copy_text: String::new(),
+                    };
+                    let gap = gap_for(&rows, false);
+                    rows.push(Placed { core: Arc::new(core), gap });
+                }
                 MessagePart::Tool { id, call, html_render, .. } => {
                     let genus = Genus::of(call);
                     let genus_flip = tools.iter().any(|p| match p {
@@ -738,12 +767,12 @@ impl RowBuilder {
                             });
                             rows.push(Placed { core, gap });
                         }
-                        MessagePart::Visual { id, path, title, .. } => {
+                        MessagePart::Visual { id, path, title, caption } => {
                             let gap = gap_for(&rows, false);
                             let slot = self
                                 .visual_slots
                                 .entry(id.clone())
-                                .or_insert_with(|| crate::visual::VisualSlot::new(id, path, title))
+                                .or_insert_with(|| crate::visual::VisualSlot::new(id, path, title, caption.as_deref()))
                                 .clone();
                             let core = Arc::new(RowCore {
                                 key: row_key(&format!("{}#{}", entry.id, id)),
@@ -900,7 +929,7 @@ impl RowBuilder {
             return None;
         }
         let id = format!("b:{pkey}:{bi}");
-        let slot = self.visual_slots.entry(id.clone()).or_insert_with(|| crate::visual::VisualSlot::new(&id, "", "Visual")).clone();
+        let slot = self.visual_slots.entry(id.clone()).or_insert_with(|| crate::visual::VisualSlot::fence(&id)).clone();
         slot.write(code, closed).then(|| {
             Arc::new(RowCore {
                 key: code_row.key,
@@ -1094,12 +1123,22 @@ impl RowBuilder {
             Some(forward) => (Some(sender_caption(ctx, "Forwarded by", &forward.by, workspace)), forward.message),
             None => (sender, content),
         };
+        let (body, from_visual) = crate::visual::label::split(content);
+        let sender = from_visual.map(|title| visual_caption(ctx, title)).or(sender);
         // Shared parser: strips the image trailer *and* hidden Appshot context.
         let mut parsed = zeron_client::attachments::parse_user_message(content);
         let (rest, badges) = zeron_proto::badges::split(&parsed.text);
         // Picks on an agent's page read as chips; the open pages' note is the agent's alone.
         let (rest, picked) = zeron_proto::html_render::extract_picks(&rest);
-        parsed.text = rest;
+        let (badges, picked) = if from_visual.is_some() {
+            // An agent wrote these words: they show as written and attach nothing.
+            parsed.text = body.to_owned();
+            parsed.images.clear();
+            Default::default()
+        } else {
+            parsed.text = rest;
+            (badges, picked)
+        };
         let (size, lh) = TYPE.body;
         let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
         let lh = ctx.typo.px(lh);
@@ -1196,6 +1235,17 @@ impl RowBuilder {
         }
     }
 
+}
+
+/// The title a `show_visual` call gives, empty while it is still coming.
+fn show_visual_title(call: &zeron_proto::ToolCall) -> Option<&str> {
+    use zeron_proto::ToolCall;
+    let input = match call {
+        ToolCall::Mcp { server, tool, input } if server == "zeron" && tool == "show_visual" => input,
+        ToolCall::Unknown { name, input } if matches!(name.as_str(), "zeron_show_visual" | "mcp__zeron__show_visual" | "zeron/show_visual") => input,
+        _ => return None,
+    };
+    Some(input.as_ref().and_then(|i| i.get("title")?.as_str()).map_or("", str::trim))
 }
 
 fn badge_icon(kind: zeron_proto::badges::BadgeKind) -> &'static str {
@@ -1560,6 +1610,27 @@ fn recipient_chat(key: &str, workspace: Option<&WorkspaceSnapshot>) -> (String, 
 fn sender_caption(ctx: &mut Ctx, lead: &str, sender: &zeron_proto::agent_messages::AgentSender, workspace: Option<&WorkspaceSnapshot>) -> PText {
     let (title, harness, known) = sender_chat(sender, workspace);
     chat_caption(ctx, lead, &title, harness.as_deref(), known.then_some(sender.chat_id.as_str()))
+}
+
+fn visual_caption(ctx: &mut Ctx, title: &str) -> PText {
+    let (size, lh) = TYPE.small;
+    let style = ctx.typo.style(Family::Sans, Weight::Regular, false, size);
+    let lh = ctx.typo.px(lh);
+    let pad = ctx.typo.px(14.0) + 4.0;
+    let text = format!("\u{2060}From {}", seams::single_line(title));
+    let span = zeron_text::Span { range: 0..text.len(), style: style.id, pad_start: pad, pad_end: 0.0, atomic: false, inline_box: None };
+    let options = zeron_text::PrepareOptions { white_space: WhiteSpace::Pre, ..Default::default() };
+    PText {
+        p: zeron_text::prepare(&ctx.typo.book, ctx.cache, &text, &[span], &options),
+        lh,
+        base: super::style::baseline(lh, style),
+        paints: vec![super::markdown::SpanPaint { color: ColorRole::TextTertiary, decoration: super::display::Decoration::None, link: None, chip: false }],
+        links: Vec::new(),
+        chip: (0.0, 0.0),
+        badges: Vec::new(),
+        marks: vec![(0, "arrow.uturn.backward".to_owned())],
+        math: Vec::new(),
+    }
 }
 
 fn chat_caption(ctx: &mut Ctx, lead: &str, title: &str, harness: Option<&str>, open: Option<&str>) -> PText {

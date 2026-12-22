@@ -467,6 +467,8 @@ impl DemoHost {
     fn reply_for(&self, prompt: &str) -> Vec<Step> {
         if prompt.contains("?ask") {
             transcripts::asking()
+        } else if prompt.contains("?visual") {
+            transcripts::drawing()
         } else {
             transcripts::reply(prompt, self.options.long_reply)
         }
@@ -788,6 +790,10 @@ impl DemoHost {
                     if let Some(MessagePart::Tool { resolved, .. }) = parts.last_mut() {
                         *resolved = true;
                     }
+                    sync(&parts, &mut written, &mut index);
+                }
+                Step::Part(part) => {
+                    parts.push(part);
                     sync(&parts, &mut written, &mut index);
                 }
                 Step::Question(questions) => {
