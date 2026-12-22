@@ -1862,7 +1862,8 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
     }
     let h = place_text(t, x, y, width, Some(out));
     let limit = y + max_lines as f32 * t.lh;
-    if h > max_lines as f32 * t.lh {
+    // The height is summed from `y`, so a text that just fits can come out a hair over.
+    if h > max_lines as f32 * t.lh + 0.5 {
         out.runs.truncate(runs_before + out.runs[runs_before..].iter().take_while(|r: &&TextRun| r.baseline < limit).count());
         out.links.retain(|l| l.y < limit);
         out.fade(x, limit - t.lh, width, t.lh, FadeEdge::Bottom);
