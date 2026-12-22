@@ -243,15 +243,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         placeholderLabel.font = font
         placeholderLabel.textColor = Palette.tertiary
         placeholderLabel.text = placeholder
-        placeholderLabel.isUserInteractionEnabled = false
         placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
         placeholderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        placeholderLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(acceptPrediction)))
         placeholderLabel.accessibilityIdentifier = "composer-placeholder"
         content.addSubview(placeholderLabel)
 
         var badge = UIButton.Configuration.filled()
-        badge.title = "Accept"
+        badge.title = "space"
         badge.baseBackgroundColor = Palette.chip
         badge.baseForegroundColor = Palette.secondary
         badge.cornerStyle = .capsule
@@ -263,10 +261,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         }
         acceptBadge.configuration = badge
         acceptBadge.isHidden = true
+        acceptBadge.isUserInteractionEnabled = false
         acceptBadge.accessibilityIdentifier = "composer-accept-prediction"
         acceptBadge.translatesAutoresizingMaskIntoConstraints = false
         acceptBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        acceptBadge.addTarget(self, action: #selector(acceptPrediction), for: .touchUpInside)
         content.addSubview(acceptBadge)
 
         toolbar.translatesAutoresizingMaskIntoConstraints = false
@@ -1010,6 +1008,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     // MARK: Text
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        if text == " ", textView.text.isEmpty, let ghost {
+            self.text = ghost
+            return false
+        }
         guard images.count < 8, pastesAsFile(pasted: text, draft: textView.text) else { return true }
         images.append(.pastedText(text, name: nextPastedTextName(staged: images.map(\.name))))
         return false
@@ -1044,18 +1046,21 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textHeight.constant = preview ? max(minHeight, fitting) : min(max(minHeight, fitting), maxHeight)
     }
 
-    private func refreshPlaceholder() {
-        let ghost = closed ? nil : predictionPlaceholder(prediction: prediction, text: textView.text)
-        placeholderLabel.text = ghost ?? placeholder
-        placeholderLabel.isHidden = !textView.text.isEmpty
-        placeholderLabel.isUserInteractionEnabled = ghost != nil
-        acceptBadge.isHidden = ghost == nil
+    private var ghost: String? {
+        closed ? nil : predictionPlaceholder(prediction: prediction, text: textView.text)
     }
 
-    @objc private func acceptPrediction() {
-        guard let prediction else { return }
-        text = prediction
-        textView.becomeFirstResponder()
+    private func refreshPlaceholder() {
+        let ghost = ghost
+        placeholderLabel.text = ghost ?? placeholder
+        placeholderLabel.isHidden = !textView.text.isEmpty
+        acceptBadge.isHidden = ghost == nil
+        textView.accessibilityCustomActions = ghost.map { ghost in
+            [UIAccessibilityCustomAction(name: "Use suggestion") { [weak self] _ in
+                self?.text = ghost
+                return true
+            }]
+        }
     }
 
     private func textChanged() {

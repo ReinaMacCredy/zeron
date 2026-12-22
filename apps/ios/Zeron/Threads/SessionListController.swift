@@ -519,16 +519,16 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 wake.backgroundColor = .systemOrange
                 return UISwipeActionsConfiguration(actions: underWay ? [wake] : [archive, wake])
             }
-            let sleep = UIContextualAction(style: .normal, title: "Sleep") { [weak self] _, view, done in
-                self?.presentSleepSheet(id, from: view)
+            let sleep = UIContextualAction(style: .normal, title: "Sleep") { [weak self] _, _, done in
+                self?.presentSleepSheet(id, at: path)
                 done(true)
             }
             sleep.image = UIImage(systemName: "moon.fill")
             sleep.backgroundColor = .systemIndigo
             return UISwipeActionsConfiguration(actions: underWay ? [sleep] : [archive, sleep])
         }
-        let move = UIContextualAction(style: .normal, title: "Move") { [weak self] _, view, done in
-            self?.presentMoveMenu(id, from: view)
+        let move = UIContextualAction(style: .normal, title: "Move") { [weak self] _, _, done in
+            self?.presentMoveMenu(id, at: path)
             done(true)
         }
         move.image = UIImage(systemName: "folder.fill")
@@ -593,14 +593,22 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         return UIMenu(title: "Sleep", image: UIImage(systemName: "moon"), children: times)
     }
 
-    func presentSleepSheet(_ id: String, from view: UIView) {
+    /// The swipe's own button slides away as its row closes, so a sheet points at the row's end.
+    private func anchor(_ sheet: UIAlertController, at path: IndexPath) {
+        guard let row = collectionView.layoutAttributesForItem(at: path)?.frame else { return }
+        sheet.popoverPresentationController?.sourceView = collectionView
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: collectionView.bounds.maxX - 48, y: row.minY, width: 28, height: row.height)
+        sheet.popoverPresentationController?.permittedArrowDirections = [.up, .down]
+    }
+
+    private func presentSleepSheet(_ id: String, at path: IndexPath) {
         let sheet = UIAlertController(title: "Sleep Until", message: nil, preferredStyle: .actionSheet)
         for p in ActivityList.presets(now: Date()) {
             sheet.addAction(UIAlertAction(title: "\(p.title) · \(p.detail)", style: .default) { [weak self] _ in self?.app.sleep(id, until: p.until) })
         }
         sheet.addAction(UIAlertAction(title: "Custom…", style: .default) { [weak self] _ in self?.presentCustomSleep(id) })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = view
+        anchor(sheet, at: path)
         present(sheet, animated: true)
     }
 
@@ -628,14 +636,14 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         return UIMenu(title: "Move to Group", image: UIImage(systemName: "folder"), children: items)
     }
 
-    private func presentMoveMenu(_ id: String, from view: UIView) {
+    private func presentMoveMenu(_ id: String, at path: IndexPath) {
         let sheet = UIAlertController(title: "Move to Group", message: nil, preferredStyle: .actionSheet)
         for f in app.frontPage.folders where f.id != "pinned" {
             sheet.addAction(UIAlertAction(title: f.name, style: .default) { [weak self] _ in self?.app.move(id, toSection: f.id) })
         }
         sheet.addAction(UIAlertAction(title: "No Group", style: .default) { [weak self] _ in self?.app.move(id, toSection: nil) })
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = view
+        anchor(sheet, at: path)
         present(sheet, animated: true)
     }
 

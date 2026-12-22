@@ -51,8 +51,8 @@ zeron app frames '{"n":5}' --target "Beta Dev 61"
 ```
 
 The full command guide is `docs/agents/inspect.md` in the zgx repository. Not on zgx until a port
-needs them: `clock`, `compare`, `audit`, `track`, scenario files. The rest of this page is the gpui
-app's.
+needs them: `clock`, `compare`, `audit`, `track`, scenario files. Apart from "Launching a Dev bundle
+to drive", the rest of this page describes the removed gpui app.
 
 
 Every headed Zeron process has an in-process UI driver. It reads the window as text, acts on
@@ -189,11 +189,12 @@ another drive in the same app to finish, then fails with `another drive is still
 
 ## Launching a Dev bundle to drive
 
+This section is current: it describes the zgx app.
+
 ### `launch` and `quit` (first choice)
 
-`zeron app launch` (or `app_drive` with `"action":"launch"`) picks a free Dev number, builds
-and opens that bundle with `scripts/run-macos-dev.sh`, and returns once the new bundle's driver
-is live:
+`zeron app launch` (or `app_drive` with `"action":"launch"`) picks a free Dev number, builds the
+engine and the app with `scripts/run-zgx-dev.sh`, starts them, and returns once the app is live:
 
 ```sh
 target/debug/zeron app launch --mock
@@ -201,85 +202,76 @@ target/debug/zeron app launch --mock
 ```
 
 ```json
-{"label":"Zeron Dev 63","pid":69436,"port":49863,"root":"<target>/macos-dev63","log":"<target>/macos-dev63/launch.log","bundleId":"sh.zeron.app.dev63"}
+{"label":"Zeron Beta Dev 63","pid":69436,"port":49863,"root":"<target>/zgx-dev63","log":"<target>/zgx-dev63/launch.log"}
 ```
 
 | Arg | Default | Use |
 |---|---|---|
 | `n` (`--n N`) | the lowest free number | Dev number, 60-99; 80 is never picked on its own, since the scenario launcher uses port 49880 |
-| `mock` (`--mock`) | false | sets `ZERON_HARNESS=mock` for the bundle |
-| `name` (`--name <app>`) | `Zeron Dev <N>` | the `.app` name, which becomes the driver label |
+| `mock` (`--mock`) | false | sets `ZERON_HARNESS=mock` |
+| `name` (`--name <app>`) | `Zeron Beta Dev <N>` | the label `--target` finds it by |
 | `appArgs` (after `--`) | none | an array of strings passed to the app |
 
-- Number N gives port `49800+N`, bundle id `sh.zeron.app.dev<N>` and root
-  `<target>/macos-dev<N>`, where `<target>` is `CARGO_TARGET_DIR` or the checkout's `target`.
-  The checkout is the nearest folder above the current one (the CLI's, or `zeron mcp`'s for the
-  tool) that holds `scripts/run-macos-dev.sh`; outside one, `launch` errors.
-- A number is taken when its port is the calling chat's engine, a live driver app has that
-  label, port or a bundle under that root, a process runs from that root, or something listens
-  on the port. An explicit taken `n` errors with `Zeron Dev <N> is not free: <why>`; with none
-  free, `every Dev number from 60 to 99 is in use`.
+`--zgx` is accepted and changes nothing: there is no other app to launch.
+
+- Number N gives port `49800+N` and root `<target>/zgx-dev<N>`, where `<target>` is
+  `CARGO_TARGET_DIR` or the checkout's `target`. The checkout is the nearest folder above the
+  current one (the CLI's, or `zeron mcp`'s for the tool) that holds `scripts/run-zgx-dev.sh`;
+  outside one, `launch` errors.
+- A number is taken when its port is the calling chat's engine, a live app has that port or runs
+  from that root, a process runs from that root, or something listens on the port. An explicit
+  taken `n` errors with `Zeron Dev <N> is not free: <why>`; with none free,
+  `every Dev number from 60 to 99 is in use`.
 - The script's output goes to `<root>/launch.log`. While it builds, the client prints
   `launch: building and opening <name> (port <port>); log <path>` and then a progress line
   every 15 s to stderr. It waits up to 30 min. A script that exits first fails the call with the
   last 40 log lines.
 - The script runs with the caller's environment. `launch` sets `ZERON_DEV_ROOT`,
-  `ZERON_DEV_APP_NAME`, `ZERON_DEV_BUNDLE_ID` and `ZERON_DEV_IPC_PORT` from N and drops
-  `ZERON_DEV_DATA_DIR`, so the data lives in `<root>/data`. The other variables in the table
-  below, `ZERON_DEV_PROFILE` among them, and the passthrough list reach the script as set, so
-  `ZERON_DEV_PROFILE=release zeron app launch` launches a release Dev bundle.
+  `ZERON_DEV_APP_NAME` and `ZERON_DEV_IPC_PORT` from N; the data lives in `<root>/data`.
 
-`zeron app quit --target "Zeron Dev 63"` (or `"action":"quit"` with a `target`) asks the bundle to
-quit through its bundle id and waits up to 20 s for its descriptor to go:
-`{"quit":"Zeron Dev 63","pid":48233,"bundleId":"sh.zeron.app.dev63"}`. It refuses the app on
-port 27654 or under `/Applications` (`` `quit` never quits ... it hosts the running sessions ``),
-an app outside a bundle, and any bundle whose id is the release `sh.zeron.app`.
+`zeron app quit --target "Zeron Beta Dev 63"` (or `"action":"quit"` with a `target`) sends SIGTERM to
+the app, waits up to 20 s for it to go, then stops the engine named in `<root>/data/engine.lock`:
+`{"quit":"Zeron Beta Dev 63","pid":48233,"engine":48201}`. It refuses an app on port 27654, under
+`/Applications` or on the release data folder (`` `quit` never quits ... it hosts the running
+sessions ``).
 
 ### The script by hand
 
-`scripts/run-macos-dev.sh` builds `zeron`, assembles and signs an isolated bundle, and opens it
-through LaunchServices with `open -W`, which blocks until the app quits. Run it in the
-background and poll `zeron app list` until the label shows up (the first build can take minutes).
+`scripts/run-zgx-dev.sh` builds the engine (debug) and the app, then runs the app in the
+foreground until it quits. Run it in the background and poll `zeron app list` until the label shows
+up (the first build can take minutes).
 
 | Variable | Default | Use |
 |---|---|---|
-| `ZERON_DEV_ROOT` | `target/macos-dev` | bundle folder; relative paths resolve against the checkout root |
-| `ZERON_DEV_APP_NAME` | `Zeron Dev` | `.app` name, which becomes the driver label |
-| `ZERON_DEV_BUNDLE_ID` | `sh.zeron.app.dev` | LaunchServices and TCC identity |
-| `ZERON_DEV_IPC_PORT` | `49777` | the bundle's own engine port |
-| `ZERON_DEV_DATA_DIR` | `$ZERON_DEV_ROOT/data` | the bundle's own data (settings, chats, logs) |
-| `ZERON_DEV_BUILD_ONLY=1` | unset | build and sign, do not launch |
-| `ZERON_DEV_PROFILE` | `debug` | `release` builds and bundles the release profile, which is observe-only: use it to check a release build's tree, audit or frame timing |
+| `ZERON_DEV_ROOT` | `target/zgx-dev` | the Dev's folder: engine copy, `data` and `home`; relative paths resolve against the checkout root |
+| `ZERON_DEV_APP_NAME` | `Zeron Beta Dev` | the label |
+| `ZERON_DEV_IPC_PORT` | `49799` | the Dev's own engine port |
+| `ZERON_DEV_PROFILE` | `release` | `debug` builds the app that reads the development switches (`apps/zgx/src/dev.rs`) |
+| `ZERON_HARNESS=mock` | unset | the mock harness; `ZERON_MOCK_DELAY_MS` (300) paces it |
 
-Passed through to the app when set: every `ZERON_MOCK_*`, `ZERON_HARNESS`, `ZERON_FAKE_QUOTA`,
-`ZERON_MOTION_SCALE`, `ZERON_OPEN_ROUTE`, `ZERON_UPDATE_PREVIEW`, `CODEX_EXECUTABLE`, and the
-`ZERON_CUA_*` probes.
-`ZERON_AUTO_UPDATE` is not passed, so an upstream release never replaces a Dev bundle.
 Arguments after the script go to the app.
 
 ```sh
-# In a worktree, build into its own target dir (AGENTS.md).
-export CARGO_TARGET_DIR="$PWD/target"
-lsof -nP -iTCP:49787 -sTCP:LISTEN          # must print nothing
-mkdir -p target/macos-dev7
-ZERON_DEV_ROOT=target/macos-dev7 ZERON_DEV_APP_NAME="Zeron Dev 7" \
-ZERON_DEV_BUNDLE_ID=sh.zeron.app.dev7 ZERON_DEV_IPC_PORT=49787 ZERON_HARNESS=mock \
-  scripts/run-macos-dev.sh > target/macos-dev7/launch.log 2>&1 &
-target/debug/zeron app list                 # repeat until "Zeron Dev 7" is listed
-target/debug/zeron app state --target "Zeron Dev 7"
-osascript -e 'tell application id "sh.zeron.app.dev7" to quit'   # prints -128, still quits
+lsof -nP -iTCP:49862 -sTCP:LISTEN          # must print nothing
+mkdir -p target/zgx-dev62
+ZERON_DEV_ROOT=target/zgx-dev62 ZERON_DEV_APP_NAME="Zeron Beta Dev 62" \
+ZERON_DEV_IPC_PORT=49862 ZERON_HARNESS=mock \
+  scripts/run-zgx-dev.sh > target/zgx-dev62/launch.log 2>&1 &
+target/debug/zeron app list                 # repeat until "Zeron Beta Dev 62" is listed
+target/debug/zeron app state --target "Zeron Beta Dev 62"
+target/debug/zeron app quit --target "Zeron Beta Dev 62"
 ```
 
 Rules:
 
-- Give every bundle its own root, name, bundle id and port. Other Dev bundles (another thread's
-  `macos-dev82`, say) may be running, and the script refuses to rebuild a bundle that is
-  already running.
+- Give every Dev its own root, name and port: other threads' Dev apps may be running.
+- In a worktree whose `target` is on the RAM disk the script refuses to build; run
+  `scripts/seed-worktree-target.sh --ssd` first.
 - Never drive `/Applications/Zeron.app` and never use port 27654, which is the stable app's
   engine.
 - `ZERON_HARNESS=mock` makes the mock harness the default for chats without a harness config
   and shows it in the pickers, so a test spends no model quota.
-- When you finish a worktree, move `target/macos-dev<N>` to `~/.Trash` (AGENTS.md merge gate).
+- When you finish a worktree, move `target/zgx-dev<N>` to the Trash (AGENTS.md merge gate).
 
 ## Action reference
 
@@ -961,8 +953,7 @@ The lead then checks the claims against the excerpts and snapshots, not against 
 - `snapshot` reads the window's own pixels on macOS, through `PrintWindow` on Windows, and
   through X11 on Linux. Under Wayland it errors (`` `snapshot` cannot read window pixels under
   Wayland ... ``); run Zeron under X11 or Xwayland (unset `WAYLAND_DISPLAY`).
-- `launch` and `quit` run `scripts/run-macos-dev.sh`, `open`, `plutil` and `osascript`, so they
-  work on macOS only.
+- `launch` runs `scripts/run-zgx-dev.sh`, which clones with `cp -c`, so it works on macOS only.
 - A release build records `view`, `elementId` and `source` only while the driver's lease forces
   its tree; every driver read forces it, but a tree that VoiceOver alone keeps on has none.
 - Each connection is served by one thread and runs its requests in order. The CLI and the tool

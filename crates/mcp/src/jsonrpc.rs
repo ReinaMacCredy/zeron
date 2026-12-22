@@ -37,7 +37,7 @@ waiting and Zeron wakes you with the results in one message; don't wait for them
 chats. Start a standalone chat, or act on a chat that isn't your child (`peer: true`), only when the person asks or \
 there is no other way.";
 const DELEGATE: &str = "Another chat delegated this work to you: your final reply goes back to it as your result, by \
-itself, so make that reply complete, and don't message the other chat to report. Ask a question only if you can't go on.";
+itself, so make that reply complete, with what matters first: a long reply reaches that chat cut short, and it reads the rest with read_thread. Don't message the other chat to report. Ask a question only if you can't go on.";
 
 const SIDE_CHATS_ONLY: &str = "\n\n\
 Your own subagent tools are turned off in Zeron's settings: where you would start a \
