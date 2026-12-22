@@ -83,9 +83,9 @@ local function build(clock: K.Clock): Node
 			bg = "$zeron.menu.solid",
 			shadow = "$shadow.md",
 			opacity = menu,
+			choice("chat-round-line", "Open thread"),
 			choice("user-rounded", "Take it over", true),
 			choice("stop", "Stop"),
-			choice("lucide-archive", "Archive"),
 		}),
 	}
 end
