@@ -5962,7 +5962,9 @@ impl EngineRpc {
                     .borrow()
                     .entries
                     .clone();
-                let transcript = crate::advisor::transcript(&entries, &self.sessions.journaled_tools(&p.chat_id));
+                let wanted = crate::advisor::tool_ids(entries.iter().map(|entry| &**entry));
+                let journal = self.sessions.journaled_tools(&p.chat_id, wanted, usize::MAX);
+                let transcript = crate::advisor::transcript(&entries, &journal);
                 let cwd = self.workspace.chat(&p.chat_id).ok().flatten().and_then(|chat| chat.cwd);
                 let advice = crate::advisor::consult(&self.registry, harness, cwd.as_deref(), &transcript, p.question.as_deref())
                     .await

@@ -16,7 +16,7 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
     AgentEvent, Compaction, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SandboxLevel,
-    SessionStatus, SteeringMode,
+    SessionStatus, SteeringMode, ToolCall,
 };
 
 /// Answers every prompt after `step_delay`, recording what it was asked and,
@@ -108,6 +108,7 @@ impl Harness for RecordingHarness {
             3_600_000
         };
         let compacting = request.prompt.starts_with("/compact");
+        let uses_tools = request.prompt.ends_with("USE TOOLS");
         let reply = if request.prompt.contains("FOLLOW-UP") {
             "Because the handle outlives the request."
         } else {
@@ -131,7 +132,33 @@ impl Harness for RecordingHarness {
                     session_id: Some("hs-rec".into()),
                 },
             ];
-            let script = if compacting {
+            let script = if uses_tools {
+                let tool = |id: &str, call: ToolCall, output: &str| {
+                    [
+                        AgentEvent::ToolCall { id: id.into(), call },
+                        AgentEvent::ToolResult {
+                            id: id.into(),
+                            is_error: false,
+                            output: Some(output.into()),
+                            diff: None,
+                            preview_paths: Vec::new(),
+                            image_payloads: Vec::new(),
+                            exit_code: None,
+                        },
+                    ]
+                };
+                let typed = ToolCall::Mcp {
+                    server: "zeron".into(),
+                    tool: "computer_type_text".into(),
+                    input: None,
+                };
+                let read = ToolCall::ReadFile { path: "calc.py".into() };
+                let mut with = vec![script[0].clone()];
+                with.extend(tool("typed", typed, "hunter2"));
+                with.extend(tool("read", read, "return a - b"));
+                with.extend_from_slice(&script[1..]);
+                with
+            } else if compacting {
                 vec![
                     script[0].clone(),
                     AgentEvent::Compacted {
@@ -231,8 +258,10 @@ fn rig_on(harness: Arc<dyn Harness>) -> Rig {
     registry.register(harness);
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
         .expect("engine core assembles");
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
     core.workspace
-        .create_space("space-tt", "dev-a", "/tmp", None, false)
+        .create_space("space-tt", "dev-a", &project.to_string_lossy(), None, false)
         .expect("space");
     core.workspace
         .create_chat("lead", Some("space-tt"), None, None, None)
@@ -2754,6 +2783,12 @@ async fn a_failed_compare_child_runs_its_request_again_on_retry() {
     use zeron_proto::compare::methods::{RETRY_COMPARE, START_COMPARE};
     let rig = rig(Duration::from_millis(150));
     let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    queue_run(&rig.core, "lead", "run-0", "msg-0", "Fix calc.py and USE TOOLS");
+    wait_for(
+        || entries(&rig.core, "lead").len() == 2 && idle(&rig.core, "lead"),
+        "the source chat's turn",
+    )
+    .await;
     let started = client
         .call(
             START_COMPARE,
@@ -2788,7 +2823,15 @@ async fn a_failed_compare_child_runs_its_request_again_on_retry() {
         .filter(|entry| entry.role == MessageRole::User)
         .count();
     assert_eq!(asked, 2, "the request ran again in the same chat");
-    assert_eq!(entries(&rig.core, "lead").len(), 1);
+    assert_eq!(entries(&rig.core, "lead").len(), 3);
+    let told = compare_prompts(&rig, "<compare_context>");
+    assert_eq!(told.len(), 3, "both agents, and the retry");
+    for prompt in &told {
+        assert!(prompt.contains("User: Fix calc.py"), "{prompt}");
+        assert!(prompt.contains("return a - b"), "a tool's result: {prompt}");
+        assert!(prompt.contains("Assistant: noted"), "{prompt}");
+        assert!(!prompt.contains("hunter2"), "what was typed stays out");
+    }
     rig.core.shutdown().await;
 }
 

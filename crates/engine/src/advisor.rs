@@ -2,7 +2,7 @@
 //! Code has its own). The advisor reads the calling chat's whole transcript
 //! and answers in one tool-less turn on the model Settings names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,6 +71,17 @@ fn withheld(call: &ToolCall) -> bool {
             if server == "zeron" && zeron_proto::delegation::is_withheld_cli_tool_name(tool))
 }
 
+pub(crate) fn tool_ids<'a>(entries: impl IntoIterator<Item = &'a SessionMessageEntry>) -> HashSet<&'a str> {
+    entries
+        .into_iter()
+        .flat_map(|entry| &entry.parts)
+        .filter_map(|part| match part {
+            MessagePart::Tool { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Secrets out, the way a command's kept output is redacted.
 fn redacted(call: &ToolCall, text: &str) -> Option<String> {
     match call {
@@ -79,6 +90,74 @@ fn redacted(call: &ToolCall, text: &str) -> Option<String> {
             Some(zeron_proto::redact::redact_command_output(text)).filter(|t| !t.trim().is_empty())
         }
     }
+}
+
+/// A tool part's call, output and diff, the last two cut to `cap` bytes each; none for other parts.
+pub(crate) fn tool_block(part: &MessagePart, journal: &JournaledTools, cap: usize) -> Option<String> {
+    let MessagePart::Tool {
+        id,
+        call,
+        is_error,
+        resolved,
+        output,
+        output_bytes,
+        exit_code,
+        subagent_tail,
+        privacy_suppressed,
+        ..
+    } = part
+    else {
+        return None;
+    };
+    let journaled = journal
+        .get(id)
+        .filter(|_| !*privacy_suppressed && !withheld(call));
+    let (output, diff) = match journaled {
+        Some((kept, diff)) => (kept.as_ref().or(output.as_ref()), diff.as_ref()),
+        None => (output.as_ref(), None),
+    };
+    let mut tool = format!(
+        "[tool call] {}",
+        zeron_proto::redact::redact_command_output(
+            &serde_json::to_string(call).unwrap_or_default()
+        )
+    );
+    let status = match (exit_code, is_error) {
+        (Some(code), _) => format!(", exit {code}"),
+        (None, true) => ", failed".into(),
+        (None, false) => String::new(),
+    };
+    match output.and_then(|o| redacted(call, o.trim())) {
+        Some(text) => {
+            let text = clip_middle(&text, cap);
+            tool.push_str(&format!("\n[tool output{status}] {text}"));
+        }
+        _ if !resolved => tool.push_str("\n[still running]"),
+        _ if diff.is_some() => {}
+        _ => tool.push_str(&match output_bytes {
+            Some(bytes) => format!("\n[tool output{status}: not kept, {bytes} bytes]"),
+            None => format!("\n[tool output{status}: not kept]"),
+        }),
+    }
+    if let Some(diff) = diff {
+        let unified = similar::TextDiff::from_lines(
+            diff.old_text.as_deref().unwrap_or_default(),
+            diff.new_text.as_str(),
+        )
+        .unified_diff()
+        .context_radius(3)
+        .to_string();
+        let unified = zeron_proto::redact::redact_command_output(&unified);
+        tool.push_str(&format!(
+            "\n[diff of {}] {}",
+            diff.path,
+            clip_middle(&unified, cap)
+        ));
+    }
+    if let Some(tail) = subagent_tail.as_deref().filter(|t| !t.trim().is_empty()) {
+        tool.push_str(&format!("\n[subagent's latest words] {}", tail.trim()));
+    }
+    Some(tool)
 }
 
 /// An entry's parts, one block each, the first under the entry's role.
@@ -110,68 +189,10 @@ fn render(entry: &SessionMessageEntry, journal: &JournaledTools) -> Vec<String> 
                     .map_or("(none yet)".into(), |a| serde_json::to_string(a)
                         .unwrap_or_default()),
             ),
-            MessagePart::Tool {
-                id,
-                call,
-                is_error,
-                resolved,
-                output,
-                output_bytes,
-                exit_code,
-                subagent_tail,
-                privacy_suppressed,
-                ..
-            } => {
-                let journaled = journal
-                    .get(id)
-                    .filter(|_| !*privacy_suppressed && !withheld(call));
-                let (output, diff) = match journaled {
-                    Some((kept, diff)) => (kept.as_ref().or(output.as_ref()), diff.as_ref()),
-                    None => (output.as_ref(), None),
-                };
-                let mut tool = format!(
-                    "[tool call] {}",
-                    zeron_proto::redact::redact_command_output(
-                        &serde_json::to_string(call).unwrap_or_default()
-                    )
-                );
-                let status = match (exit_code, is_error) {
-                    (Some(code), _) => format!(", exit {code}"),
-                    (None, true) => ", failed".into(),
-                    (None, false) => String::new(),
-                };
-                match output.and_then(|o| redacted(call, o.trim())) {
-                    Some(text) => {
-                        let text = clip_middle(&text, TOOL_OUTPUT_CAP);
-                        tool.push_str(&format!("\n[tool output{status}] {text}"));
-                    }
-                    _ if !resolved => tool.push_str("\n[still running]"),
-                    _ if diff.is_some() => {}
-                    _ => tool.push_str(&match output_bytes {
-                        Some(bytes) => format!("\n[tool output{status}: not kept, {bytes} bytes]"),
-                        None => format!("\n[tool output{status}: not kept]"),
-                    }),
-                }
-                if let Some(diff) = diff {
-                    let unified = similar::TextDiff::from_lines(
-                        diff.old_text.as_deref().unwrap_or_default(),
-                        diff.new_text.as_str(),
-                    )
-                    .unified_diff()
-                    .context_radius(3)
-                    .to_string();
-                    let unified = zeron_proto::redact::redact_command_output(&unified);
-                    tool.push_str(&format!(
-                        "\n[diff of {}] {}",
-                        diff.path,
-                        clip_middle(&unified, TOOL_OUTPUT_CAP)
-                    ));
-                }
-                if let Some(tail) = subagent_tail.as_deref().filter(|t| !t.trim().is_empty()) {
-                    tool.push_str(&format!("\n[subagent's latest words] {}", tail.trim()));
-                }
-                tool
-            }
+            MessagePart::Tool { .. } => match tool_block(part, journal, TOOL_OUTPUT_CAP) {
+                Some(block) => block,
+                None => continue,
+            },
             _ => continue,
         };
         blocks.push(line);
