@@ -713,6 +713,8 @@ pub struct ChatDocHandle {
     command_drain_lock: tokio::sync::Mutex<()>,
     steered_rows: Mutex<Vec<String>>,
     held_sends: Mutex<HashMap<String, zeron_proto::RunRequest>>,
+    /// The turn (by its start) a row waiting for its files was asked to interrupt. In memory: a restart ends that turn.
+    interrupts: Mutex<HashMap<String, Option<i64>>>,
     /// Handback rows wait out a settle window so children finishing close together join one row.
     held_handbacks: Mutex<HashMap<String, std::time::Instant>>,
     /// The latest Stop command that has acted. A prompt sent before it that
@@ -2899,6 +2901,7 @@ impl DocHost {
             command_drain_lock: tokio::sync::Mutex::new(()),
             steered_rows: Mutex::new(Vec::new()),
             held_sends: Mutex::new(HashMap::new()),
+            interrupts: Mutex::new(HashMap::new()),
             held_handbacks: Mutex::new(HashMap::new()),
             stopped_by: Mutex::new(None),
             queue_paused: AtomicBool::new(recovered_queue_pending),
@@ -6358,6 +6361,9 @@ impl DocHost {
         if !handle.doc.set_queued_send_now(id, Some(how))? {
             return Ok(false);
         }
+        if how == QueueSendNow::Interrupt {
+            lock(&handle.interrupts).insert(id.to_string(), self.turn_running(&handle.chat_id));
+        }
         handle.doc.set_queued_awaiting_files(id, true)?;
         let ahead = {
             let steered = lock(&handle.steered_rows);
@@ -6374,6 +6380,26 @@ impl DocHost {
         handle.publish_queue();
         self.arm_attachment_wait(handle);
         Ok(true)
+    }
+
+    fn turn_running(&self, chat_id: &str) -> Option<i64> {
+        self.sessions()
+            .filter(|sessions| sessions.turn_in_flight(chat_id))
+            .and_then(|sessions| sessions.turn_started_ms(chat_id))
+    }
+
+    /// An interrupt belongs to the turn it was asked in: with another one
+    /// running, the row is only next.
+    fn interrupt_outlived(&self, handle: &Arc<ChatDocHandle>, id: &str) -> bool {
+        let Some(running) = self.turn_running(&handle.chat_id) else {
+            return false;
+        };
+        if lock(&handle.interrupts).get(id).copied().flatten() == Some(running) {
+            return false;
+        }
+        let _ = handle.doc.set_queued_send_now(id, None);
+        handle.publish_queue();
+        true
     }
 
     pub(crate) fn sends_once_files_land(&self, chat_id: &str, id: &str) -> bool {
@@ -6393,6 +6419,7 @@ impl DocHost {
         let Ok(queue) = handle.doc.read_queue() else {
             return;
         };
+        lock(&handle.interrupts).retain(|id, _| queue.iter().any(|row| row.id == *id));
         let mut landed = Vec::new();
         for row in queue {
             let missing = self.missing_row_attachments(&row);
@@ -6405,6 +6432,9 @@ impl DocHost {
             let Some(how) = row.send_now else {
                 continue;
             };
+            if how == QueueSendNow::Interrupt && self.interrupt_outlived(handle, &row.id) {
+                continue;
+            }
             if missing.is_empty() {
                 landed.push((row.id, how));
                 continue;
@@ -6417,6 +6447,10 @@ impl DocHost {
             self.arm_attachment_wait(handle);
         }
         for (id, how) in landed {
+            // Again: the row before this one may have begun a turn.
+            if how == QueueSendNow::Interrupt && self.interrupt_outlived(handle, &id) {
+                continue;
+            }
             let sent = match how {
                 QueueSendNow::Steer => self.steer_with_row(handle, &id).await,
                 QueueSendNow::Interrupt => self.interrupt_with_row(handle, &id).await,
@@ -7705,7 +7739,9 @@ impl DocHost {
                 if zeron_rpc::upload_acks_fresh(last_sent, now_ms()) {
                     Ok(())
                 } else {
-                    Err(Transient("the host may have dropped the first chunks".into()))
+                    Err(Transient(
+                        "the host may have dropped the first chunks".into(),
+                    ))
                 }
             };
             loop {

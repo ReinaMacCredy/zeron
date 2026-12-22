@@ -372,6 +372,41 @@ async fn a_row_sent_now_interrupts_once_its_bytes_land() {
 }
 
 #[tokio::test]
+async fn an_interrupt_that_waited_out_its_turn_spares_the_next_one() {
+    let rig = rig();
+    running(&rig).await;
+    let photo = queue(&rig, "look at this", vec![UPLOADING.to_string()]);
+    send_now(&rig, zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW, &photo).await;
+    // Another chat's message, as this device's own would wait behind the photo.
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let mut other = QueuedMessage::new("other", "hold: the next turn", "another-device");
+    other.hold_for_turn_end = true;
+    handle.doc().push_queued(&other).unwrap();
+    rig.ledger.release.notify_one();
+    wait_for(
+        || read_for(&rig, "hold: the next turn").is_some(),
+        "the next turn to begin",
+    )
+    .await;
+    wait_for(
+        || rows(&rig)[0].send_now.is_none(),
+        "the wish to end with its turn",
+    )
+    .await;
+    land(&rig).await;
+    wait_for(|| !rows(&rig)[0].awaiting_files, "the photo to land").await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        read_for(&rig, "look at this").is_none(),
+        "that turn goes on"
+    );
+    assert_eq!(status(&rig.core), Some(SessionStatus::Working));
+    rig.ledger.release.notify_one();
+    wait_for(|| read_for(&rig, "look at this").is_some(), "it goes next").await;
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_edit_or_a_stop_takes_back_a_send_now_that_waits() {
     let rig = rig();
     running(&rig).await;
