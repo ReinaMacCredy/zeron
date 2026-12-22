@@ -700,10 +700,12 @@ final class AppModel {
         attempt("pin") { pinned ? try client?.pinSession(chatId: id) : try client?.unpinSession(chatId: id) }
     }
 
-    func archive(_ id: String) {
-        attempt("archive") { try client?.archiveSession(chatId: id) }
+    func archive(_ ids: String...) { archive(ids) }
+
+    func archive(_ ids: [String]) {
+        for id in ids { attempt("archive") { try client?.archiveSession(chatId: id) } }
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        Toast.show("Archived", action: "Undo", in: window) { [weak self] in self?.unarchive(id) }
+        Toast.show("Archived", action: "Undo", in: window) { [weak self] in ids.forEach { self?.unarchive($0) } }
     }
     func unarchive(_ id: String) { attempt("unarchive") { try client?.unarchiveSession(chatId: id) } }
 
@@ -807,12 +809,11 @@ final class AppModel {
     private static var failsNextAnswer = ProcessInfo.processInfo.arguments.contains("-fail-answer")
     #endif
 
-    // MARK: Companions (side chats, subagents)
+    // MARK: Companions (threads, subagents)
 
-    /// A session's side chats, newest first (the chats its agent delegated
-    /// to are its subagents, not side chats).
-    func sideChats(of chatId: String) -> [SessionRowVM] {
-        (client?.childSessions(parentId: chatId) ?? []).filter { !$0.archived && !$0.delegated }.map(Self.vm)
+    /// A chat's threads, sorted and worded by the core: the same list on every device.
+    func threads(of chatId: String) -> ThreadList {
+        client?.threadsOf(chatId: chatId) ?? ThreadList(groups: [], archived: 0)
     }
 
     func sessionSubagents(_ chatId: String) -> [SubagentRow] {

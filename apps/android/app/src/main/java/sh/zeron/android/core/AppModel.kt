@@ -527,9 +527,11 @@ class AppModel(private val app: Application) {
         if (pinned) c.pinSession(id) else c.unpinSession(id)
     }
 
-    fun archive(id: String) {
-        attempt("archive") { _client.value?.archiveSession(id) }
-        toast("Archived", "Undo") { unarchive(id) }
+    fun archive(id: String) = archive(listOf(id))
+
+    fun archive(ids: List<String>) {
+        for (id in ids) attempt("archive") { _client.value?.archiveSession(id) }
+        toast("Archived", "Undo") { ids.forEach { unarchive(it) } }
     }
 
     fun unarchive(id: String) = attempt("unarchive") { _client.value?.unarchiveSession(id) }
@@ -573,8 +575,8 @@ class AppModel(private val app: Application) {
 
     val terminals = TerminalStore(app) { _client.value }
 
-    fun sideChats(chatId: String): List<SessionRow> =
-        sh.zeron.android.ui.sideChatsOf(_client.value?.childSessions(chatId).orEmpty())
+    fun threads(chatId: String): uniffi.zeron_core.ThreadList =
+        _client.value?.threadsOf(chatId) ?: uniffi.zeron_core.ThreadList(emptyList(), 0u)
 
     fun interruptChat(chatId: String) {
         val client = _client.value ?: return

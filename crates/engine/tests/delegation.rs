@@ -877,11 +877,10 @@ async fn a_watched_thread_on_another_device_that_asks_wakes_its_watcher_here_onc
             duration_ms: None,
         })
         .unwrap();
-    rig.until("the watcher here is woken", |r| woken(r) > 0).await;
-    let once = woken(&rig);
+    rig.until("the watcher here is woken", |r| woken(r) == 1).await;
     rig.core.workspace.record_session(&remote_row("far", None, SessionStatus::AwaitingInput));
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert_eq!(woken(&rig), once, "one wake per question");
+    assert_eq!(woken(&rig), 1, "one wake per question");
     assert!(rig.stage.prompts.lock().unwrap().iter().any(|p| p.starts_with("Watched thread far (")));
     rig.core.shutdown().await;
 }

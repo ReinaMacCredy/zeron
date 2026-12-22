@@ -7,6 +7,7 @@
 //! re-derivation (staleness, presence expiry, send grace) never re-decodes.
 
 mod tasks;
+mod threads;
 mod today;
 mod view;
 
@@ -20,6 +21,7 @@ use zeron_proto::{
     LimitResumes, Session, SidebarPreferences, TodayRuns,
 };
 
+pub use threads::{ThreadGroup, ThreadLine, ThreadList, ThreadMark};
 pub use tasks::{ContextChat, HostRef, OutlineRow, TaskDetail, TaskDraft, TaskRow, TasksPage};
 pub(crate) use tasks::{
     detail as task_detail, outline as task_outline, outline_docs as task_outline_docs,
@@ -257,6 +259,12 @@ impl WorkspaceStore {
 
     pub(crate) fn drop_host_sessions(&self, device_id: &str) -> bool {
         lock(&self.host_sessions).remove(device_id).is_some()
+    }
+
+    pub(crate) fn threads_of(&self, lead: &str) -> ThreadList {
+        let (state, _) = self.state();
+        let steps = lock(&self.doc).read_task_steps().unwrap_or_default();
+        threads::list(lead, &state, &steps, &self.snapshot(), chrono::Utc::now())
     }
 
     pub(crate) fn snapshot(&self) -> Arc<WorkspaceSnapshot> {

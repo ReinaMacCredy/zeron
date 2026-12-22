@@ -90,6 +90,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
+use zeron_proto::threads::{Links, WorksFor};
 use zeron_proto::{ChatIndicator, SeenMarks, Session, SleepState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -538,15 +539,10 @@ fn place_of(chat: &Json) -> Place {
     }
 }
 
-// Mirrors crates/engine rpc.rs `chat_descendants`, not `parentChatId`, which also links opened threads.
+// As crates/engine rpc.rs `chat_descendants`.
 fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
     let on_cloud = |c: &Json| c["deviceId"].as_str().unwrap_or_default().starts_with("cloud-");
-    let marked = |c: &Json| matches!(c["childKind"].as_str(), Some("side" | "subagent"));
-    let owned_by = |c: &Json, parent: &str| {
-        c["delegation"]["delegatedByChatId"].as_str() == Some(parent)
-            || c["sidechatSourceChatId"].as_str() == Some(parent)
-            || (c["createdByChatId"].as_str() == Some(parent) && (c["forkedFromChatId"].is_string() || marked(c)))
-    };
+    let owned_by = |c: &Json, parent: &str| Links::of_row(c).relation().is_some_and(|r| r.from == parent && r.goes_with);
     let root_cloud = chats.iter().find(|c| c["id"].as_str() == Some(root)).is_some_and(on_cloud);
     let (mut subagents, mut sides) = (0, 0);
     let mut seen: HashSet<&str> = HashSet::from([root]);
@@ -555,15 +551,11 @@ fn deleted_with(chats: &[Json], root: &str) -> (u32, u32) {
         for c in chats {
             let Some(id) = c["id"].as_str() else { continue };
             let cloud = on_cloud(c);
-            let goes = if cloud {
-                parent_cloud && (owned_by(c, parent) || c["createdByChatId"].as_str() == Some(parent))
-            } else {
-                owned_by(c, parent)
-            };
+            let goes = owned_by(c, parent) && (parent_cloud || !cloud);
             if !goes || !seen.insert(id) {
                 continue;
             }
-            if c["delegation"].is_object() || c["childKind"].as_str() == Some("subagent") {
+            if Links::of_row(c).relation().is_some_and(|r| r.works_for == WorksFor::Lead) {
                 subagents += 1;
             } else {
                 sides += 1;
@@ -788,11 +780,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
     let created = c["createdAt"].as_str().and_then(unix_seconds).unwrap_or(0);
     let updated = c["lastMessageAt"].as_str().and_then(unix_seconds).unwrap_or(created);
     let opt = |v: Option<&str>| v.filter(|s| !s.is_empty()).map_or(Value::Nil, Value::from);
-    let title = c["title"]
-        .as_str()
-        .filter(|t| !t.trim().is_empty())
-        .or(c["lastMessagePreview"].as_str().filter(|t| !t.trim().is_empty()))
-        .unwrap_or("New side chat");
+    let title = c["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("New session");
     let value = Value::record([
         ("id", Value::from(id)),
         ("parent", Value::from(parent)),
@@ -818,6 +806,7 @@ fn child_row(rows: &mut HashMap<String, Row>, c: &Json, id: &str, parent: &str, 
         ("child_kind", opt(c["childKind"].as_str().filter(|kind| *kind != "side"))),
         ("side", Value::Bool(c["childKind"].as_str() == Some("side"))),
         ("kind", Value::from(child_kind(c))),
+        ("yours", Value::Bool(Links::of_row(c).relation().is_some_and(|r| r.works_for == WorksFor::Person))),
         ("model", opt(c["config"]["model"].as_str())),
         ("reasoning", opt(c["config"]["reasoning"].as_str())),
         ("mark", brand_mark(harness, c["config"]["model"].as_str()).map_or(Value::Nil, |g| Value::from(g.as_str()))),
@@ -3420,9 +3409,9 @@ mod tests {
         let kids = v.field("children").unwrap().field("p").unwrap().list();
         let kid_ids: Vec<String> = kids.iter().filter_map(|c| c.field("id").map(crate::auth::text)).collect();
         assert_eq!(kid_ids, vec!["b", "a"]);
-        assert_eq!(kids[1].field("title").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
+        assert_eq!(kids[1].field("title").map(crate::auth::text).as_deref(), Some("New session"));
         assert_eq!(kids[1].field("preview").map(crate::auth::text).as_deref(), Some("Looking at the tests"));
-        assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New side chat"));
+        assert_eq!(kids[0].field("title").map(crate::auth::text).as_deref(), Some("New session"));
         assert_eq!(kids[1].field("status").map(crate::auth::text).as_deref(), Some("working"));
         assert_eq!(kids[1].field("parent").map(crate::auth::text).as_deref(), Some("p"));
         assert_eq!(kids[1].field("child_kind").map(crate::auth::text).as_deref(), Some("subagent"));

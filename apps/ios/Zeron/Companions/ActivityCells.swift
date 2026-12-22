@@ -7,7 +7,7 @@ struct ActivityRow: Equatable {
     }
 
     enum Badge: Equatable {
-        case none, ask, working, done, failed, stopped
+        case none, ask, working, done, failed, stopped, unseen
     }
 
     enum Trail: Equatable {
@@ -30,7 +30,7 @@ struct ActivityRow: Equatable {
     var opens = true
 
     var spoken: String? {
-        if case let .unfolds(open) = trail { return "\(count) done, \(open ? "expanded" : "collapsed")" }
+        if case let .unfolds(open) = trail { return "\(count), \(open ? "expanded" : "collapsed")" }
         return switch badge {
         case .none: nil
         case .ask: "Needs you"
@@ -38,6 +38,7 @@ struct ActivityRow: Equatable {
         case .done: "Done"
         case .failed: "Failed"
         case .stopped: "Stopped"
+        case .unseen: "New"
         }
     }
 
@@ -63,6 +64,18 @@ struct ActivityCounts: Equatable {
 
     enum Kind: String {
         case asking, working, shells, failed, done
+    }
+
+    /// Where a thread counts; the person's own count only when they ask.
+    static func kind(of line: ThreadLine) -> Kind? {
+        switch line.mark {
+        case .asks: .asking
+        case _ where line.yours: nil
+        case .working: .working
+        case .failed: .failed
+        case .done: .done
+        case .planned, .unseen, .quiet: nil
+        }
     }
 
     struct Part: Equatable {
@@ -123,7 +136,6 @@ final class ActivityTile: UIView {
         ring.backgroundColor = Palette.background
         ring.layer.cornerRadius = 10
         symbol.contentMode = .center
-        dot.backgroundColor = Palette.ask
         dot.layer.cornerRadius = 4.5
         spinner.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
         for v in [mark, ring] as [UIView] { addSubview(v) }
@@ -148,13 +160,14 @@ final class ActivityTile: UIView {
             mark.tintColor = Palette.secondary
         }
         ring.isHidden = badge == .none
-        dot.isHidden = badge != .ask
+        dot.isHidden = badge != .ask && badge != .unseen
+        dot.backgroundColor = badge == .unseen ? Palette.success : Palette.ask
         spinner.kind = badge == .working ? .spinner : .none
         let glyph: (String, UIColor)? = switch badge {
         case .done: ("checkmark", Palette.success)
         case .failed: ("xmark", Palette.danger)
         case .stopped: ("stop.fill", Palette.secondary)
-        case .none, .ask, .working: nil
+        case .none, .ask, .working, .unseen: nil
         }
         symbol.image = glyph.flatMap { Metrics.symbol($0.0, badge == .stopped ? 8 : 9, .bold) }
         symbol.tintColor = glyph?.1
@@ -330,7 +343,7 @@ final class ActivityRowCell: ActivityCell {
 }
 
 final class ActivityAskCell: ActivityCell {
-    var onAnswer: ((DelegatedAgentCell.Answer) -> Void)?
+    var onAnswer: ((DelegatedAsk.Answer) -> Void)?
     private let card = UIView()
     private let row = ActivityRowView(inset: UIEdgeInsets(top: 0, left: 14, bottom: 0, right: 14))
     private let question = UILabel()
@@ -417,7 +430,7 @@ final class ActivityAskCell: ActivityCell {
         (buttons + [quiet].compactMap { $0 }).forEach(card.addSubview)
     }
 
-    private func button(_ title: String, id: String, primary: Bool, _ answer: DelegatedAgentCell.Answer) -> ActivityPillButton {
+    private func button(_ title: String, id: String, primary: Bool, _ answer: DelegatedAsk.Answer) -> ActivityPillButton {
         let b = ActivityPillButton(type: .custom)
         b.setTitle(title, for: .normal)
         b.titleLabel?.font = Metrics.font(.sansSemibold, 15)
@@ -724,6 +737,7 @@ final class ActivitySearchCell: ActivityCell {
     private let glass = UIImageView(image: Metrics.symbol("magnifyingglass", 14, .medium))
     private let field = UITextField()
     override var height: CGFloat { 52 }
+    var typing: Bool { field.isFirstResponder }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -761,7 +775,7 @@ final class ActivitySearchCell: ActivityCell {
     }
 }
 
-final class ActivitySideCard: ActivityCell {
+final class ActivityYoursCard: ActivityCell {
     private let card = UIView()
     private let icon = UIImageView(image: Metrics.symbol("bubble.left", 13, .medium))
     private let title = UILabel()
@@ -778,11 +792,11 @@ final class ActivitySideCard: ActivityCell {
         icon.tintColor = Palette.text
         icon.contentMode = .center
         title.textColor = Palette.text
-        title.text = "Side chats"
+        title.text = "Your threads"
         detail.textColor = Palette.secondary
         contentView.addSubview(card)
         for v in [icon, title, detail] as [UIView] { card.addSubview(v) }
-        accessibilityIdentifier = "companion-action-newSideChat"
+        accessibilityIdentifier = "companion-new-thread"
     }
 
     required init?(coder: NSCoder) { fatalError() }

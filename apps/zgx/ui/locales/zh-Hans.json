@@ -5815,7 +5815,8 @@
         "working": "进行中",
         "planned": "已计划",
         "stopped": "已停止",
-        "watching": "关注中"
+        "watching": "关注中",
+        "yours": "你的线程"
       },
       "menu": {
         "open": "打开线程",
@@ -5872,6 +5873,14 @@
         "card": "Plan {number}, {done} of {total} done",
         "carry": "添加到当前计划",
         "carry_label": "将 {title} 添加到当前计划"
+      },
+      "new": "从此聊天新建线程",
+      "in_sidebar": "{from} · 在侧边栏中",
+      "from": {
+        "reads": "读取此聊天",
+        "fork": "此聊天的分叉",
+        "opened": "由智能体打开",
+        "started": "在此开始"
       }
     },
     "config_panel": {
@@ -6208,7 +6217,7 @@
       "run_named": "运行 {name}",
       "import": "导入",
       "import_named": "导入 {name}",
-      "side_chats": "侧边对话",
+      "side_chats": "你的线程",
       "subagents": "子代理",
       "open_side": "打开侧边对话 {title}",
       "open_subagent": "打开子代理 {title}",

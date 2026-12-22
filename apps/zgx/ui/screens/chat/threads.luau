@@ -33,13 +33,11 @@ local routes = ui.state("chat_threads_routes", nil :: any)
 local ROLES = { "worker", "design", "validator", "research", "general" }
 
 -- The list's groups in their order, and those whose rows can go to Archived.
-local ORDER = { "waiting", "review", "stopped", "working", "planned", "watching" }
+local ORDER = { "waiting", "review", "stopped", "working", "planned", "watching", "yours" }
 local GOES: { [string]: boolean } = { review = true, stopped = true }
 local CAP = 20
 local KID_CAP = 10
 local ARCHIVED_CAP = 50
-local BATCH_MIN = 3
-local BATCH_SPAN = 3600
 local LINE_H = 26
 local INDENT = 33
 M.MENU_MAX = 6
@@ -52,25 +50,10 @@ function M.rows(chat: string?): { any }
 	return if entry and entry.rows then entry.rows else {}
 end
 
--- The row's group in the list, or nil for one listed in Archived.
+-- The row's group in the list, or nil for one listed in Archived. The core says it, as it lists the rows
+-- (`zeron_proto::threads`): every app shows the same list, so no grouping is worked out here.
 function M.group_of(r: any): string?
-	local st = r.state
-	if r.archived then
-		return nil
-	elseif st == "waitingOnYou" then
-		return if r.cut_off then "stopped" else "waiting"
-	elseif st == "working" then
-		return "working"
-	elseif st == "done" or st == "skipped" or st == "cancelled" then
-		return nil
-	elseif r.kind == "peer" then
-		return "watching"
-	elseif st == "readyForReview" then
-		return if r.reading then "working" else "review"
-	elseif st == "failed" then
-		return "stopped"
-	end
-	return "planned"
+	return r.group
 end
 
 function M.question(chat: string?): string?
@@ -662,6 +645,15 @@ function M.state_icon(st: string, size: number): Node
 		return ui.div { shrink = 0, color = "$text.tertiary", Icon { name = "close-circle", size = size } }
 	elseif st == "planned" then
 		return ui.div { shrink = 0, color = "$text.tertiary", Icon { name = "status-working", size = size } }
+	elseif st == "unseen" or st == "seen" then
+		return ui.div {
+			shrink = 0,
+			w = size,
+			h = size,
+			items = "center",
+			justify = "center",
+			ui.div { w = 8, h = 8, rounded = "$radius.full", bg = if st == "unseen" then "$success" else nil, border = if st == "seen" then 1.4 else nil, border_color = if st == "seen" then "$text.tertiary" else nil },
+		}
 	end
 	return ui.div { shrink = 0, color = "$text.tertiary", Icon { name = "status-done", size = size } }
 end
@@ -738,93 +730,33 @@ local function pick(chat: string, keys: { string }, on: boolean)
 	set_mode(chat, { picked = mine })
 end
 
-local function stem_of(title: string): string?
-	local base = string.gsub(title, "%s*%b()%s*$", "")
-	local s = string.gsub(base, "%s*#?%d+%s*$", "")
-	return if s ~= base and s ~= "" then s else nil
-end
-
-local function batch_of(r: any): string?
-	local g = M.group_of(r)
-	return if r.kind ~= "peer" and (g == "review" or g == "stopped" or g == "working") then stem_of(r.title or "") else nil
-end
-
-local function newest(rows: { any }): number?
-	local at: number? = nil
-	for _, r in rows do
-		if r.updated and (not at or r.updated > at) then
-			at = r.updated
-		end
-	end
-	return at
-end
-
 type Item = { key: string, group: string, title: string, rows: { any }, gone: { any }, batch: boolean, at: number? }
 
 local function build_items(entry: any): { [string]: { Item } }
-	local batches: { [string]: { rows: { any }, gone: { any }, first: number } } = {}
-	for _, r in entry.rows do
-		local stem = batch_of(r)
-		if stem then
-			local b = batches[stem] or { rows = {}, gone = {}, first = math.huge }
-			batches[stem] = b
-			table.insert(b.rows, r)
-			b.first = math.min(b.first, r.created or r.updated or 0)
+	local rows: { [string]: any } = {}
+	for _, list in { entry.rows, entry.yours or {} } do
+		for _, r in list do
+			rows[M.key_of(r)] = r
 		end
 	end
-	local function put_by(title: string, created: number?, gone: any)
-		local b = batches[stem_of(title) or ""]
-		if b and (created or 0) >= b.first - BATCH_SPAN then
-			table.insert(b.gone, gone)
-		end
-	end
-	for _, r in entry.rows do
-		if r.state == "done" and not r.archived then
-			put_by(r.title or "", r.created or r.updated, r)
-		end
-	end
+	local gone: { [string]: any } = {}
 	for _, a in entry.archived or {} do
-		put_by(a.title, a.created, a)
+		gone[a.chat] = a
 	end
 	local by: { [string]: { Item } } = {}
-	local seen: { [string]: boolean } = {}
-	local function add(item: Item)
-		by[item.group] = by[item.group] or {}
-		table.insert(by[item.group], item)
-	end
-	for _, r in entry.rows do
-		local g, stem = M.group_of(r), batch_of(r)
-		local b = if stem then batches[stem] else nil
-		if stem and b and #b.rows + #b.gone >= BATCH_MIN then
-			if not seen[stem] then
-				seen[stem] = true
-				local has: { [string]: boolean } = {}
-				for _, m in b.rows do
-					has[M.group_of(m) :: string] = true
-				end
-				add({
-					key = `batch:{stem}`,
-					group = if has.working then "working" elseif has.stopped then "stopped" else "review",
-					title = stem,
-					rows = b.rows,
-					gone = b.gone,
-					batch = true,
-					at = newest(b.rows),
-				})
+	for _, section in entry.sections or {} do
+		local list: { Item } = {}
+		for _, it in section.items do
+			local item: Item = { key = it.key, group = section.group, title = it.title, rows = {}, gone = {}, batch = it.batch, at = it.at }
+			for _, k in it.rows do
+				table.insert(item.rows, rows[k])
 			end
-		elseif g then
-			add({ key = M.key_of(r), group = g, title = r.title or "", rows = { r }, gone = {}, batch = false, at = r.updated })
+			for _, k in it.gone do
+				table.insert(item.gone, rows[k] or gone[k])
+			end
+			table.insert(list, item)
 		end
-	end
-	for _, g in { "review", "stopped" } do
-		if by[g] then
-			table.sort(by[g], function(a: Item, b: Item): boolean
-				if a.at ~= b.at then
-					return (a.at or 0) > (b.at or 0)
-				end
-				return a.key < b.key
-			end)
-		end
+		by[section.group] = list
 	end
 	return by
 end
@@ -903,12 +835,17 @@ local function all_picked(chat: string, list: { Item }): boolean
 	return #list > 0
 end
 
+-- One that can go to Archived now: the person's own goes too, once it isn't at work.
+local function leaves(it: Item): boolean
+	return GOES[it.group] == true or (it.group == "yours" and it.rows[1].state ~= "working")
+end
+
 local function put_away(chat: string, list: { Item })
 	local chats: { string } = {}
 	local steps: { string } = {}
 	for _, it in list do
 		for _, r in it.rows do
-			if r.chat and GOES[M.group_of(r) or ""] then
+			if r.chat and (GOES[M.group_of(r) or ""] or leaves(it)) then
 				table.insert(chats, r.chat)
 				if r.step and r.state == "readyForReview" then
 					table.insert(steps, r.step)
@@ -952,6 +889,9 @@ local function sentence(it: Item): string
 		local line = r.line or ""
 		if it.group == "waiting" then
 			return M.question(r.chat) or line
+		elseif it.group == "yours" then
+			local from = locale.s(`chat.threads.from.{r.origin}`)
+			return if r.in_sidebar then locale.s("chat.threads.in_sidebar", { from = from }) else from
 		elseif it.group == "watching" then
 			return tag_of(r) or ""
 		elseif r.reading then
@@ -1004,6 +944,10 @@ local function time_of(it: Item): string
 end
 
 local function glyph_of(it: Item): string
+	if it.group == "yours" then
+		local st = it.rows[1].state
+		return if st == "working" or st == "failed" then st elseif it.rows[1].unseen then "unseen" else "seen"
+	end
 	if it.group == "working" and not it.rows[1].reading then
 		return if not it.batch and Transcript.quiet(it.rows[1]) then "quiet" else "working"
 	elseif it.group == "stopped" then
@@ -1139,7 +1083,7 @@ local function entries(ctx: Ctx, it: Item): { any }
 			end)
 		end
 	end
-	if GOES[it.group] then
+	if leaves(it) then
 		add(out, locale.s("common.archive"), "lucide-archive", function()
 			put_away(ctx.session, { it })
 		end)
@@ -1239,7 +1183,7 @@ local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): No
 				text_size = ui.raw(12, "the mockup's row"),
 				color = "$text.tertiary",
 				opacity = function(): number
-					return if hovered:get() and goes() and not selecting(chat) then 0 else 1
+					return if hovered:get() and leaves(now()) and not selecting(chat) then 0 else 1
 				end,
 			},
 		},
@@ -1393,7 +1337,7 @@ local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): No
 			right = ui.raw(4, "the mockup's row"),
 			top = ui.raw(5, "the mockup's row"),
 			ui.show(function(): boolean
-				return hovered:get() and goes() and not selecting(chat)
+				return hovered:get() and leaves(now()) and not selecting(chat)
 			end, function(): Node
 				return IconButton {
 					id = `threads-archive-{dk}`,
@@ -1497,6 +1441,17 @@ local GroupTitle = ui.component(function(props: { chat: string, group: string, f
 					put_away(chat, list)
 				end
 			end,
+		})
+	end
+	if group == "yours" then
+		table.insert(title, ui.row {
+			gap = "$zeron.space.hair",
+			IconButton { id = "threads-new", icon = "plus", label = locale.s("chat.threads.new"), tooltip = locale.s("chat.threads.new"), size = "sm", tone = "quiet", on_click = function()
+				lanes.new_side_chat(chat)
+			end },
+			IconButton { id = "threads-fork", icon = "git-branch", label = locale.s("panel.empty.fork"), tooltip = locale.s("panel.empty.fork"), size = "sm", tone = "quiet", on_click = function()
+				lanes.fork(chat)
+			end },
 		})
 	end
 	return ui.row(title)

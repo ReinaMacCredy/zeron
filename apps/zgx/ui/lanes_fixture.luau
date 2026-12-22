@@ -604,6 +604,9 @@ do
 		end,
 	}
 	local published = ui.shared("chat.threads", {} :: any)
+	local function publish_threads(all: any)
+		published:set(require("@app/threads_listed").leads(all))
+	end
 	ui.command { id = "threads_refuse", title = "The engine refuses a plan edit", run = function()
 		refuse = true
 	end }
@@ -613,7 +616,7 @@ do
 		entry.plan = table.clone(entry.plan)
 		entry.plan.pending = true
 		all["chat-1"] = entry
-		published:set(all)
+		publish_threads(all)
 	end }
 	ui.command { id = "threads_ask", title = "dg-ask's question is pending", run = function()
 		ui.shared("chat.waiting", {} :: any):set({
@@ -628,7 +631,7 @@ do
 			table.insert(children, c)
 		end
 		publish()
-		published:set({ ["chat-1"] = { plan = { overview = "Four changes", pending = false, order = { "s1", "s2", "s5", "s6" }, progress = { done = 0, total = 3 } }, rows = {
+		publish_threads({ ["chat-1"] = { plan = { overview = "Four changes", pending = false, order = { "s1", "s2", "s5", "s6" }, progress = { done = 0, total = 3 } }, rows = {
 			{ key = "step:s1", kind = "owned", read_only = false, chat = "dg-review", step = "s1", number = 1, title = "Add CSV export to orders", spec = "Export orders as CSV", role = "worker", locked = true, state = "readyForReview", line = "PR is ready for review", mark = "claude", model = "sonnet", updated = NOW - 2400 },
 			{ key = "owned:dg-ask", kind = "owned", read_only = false, chat = "dg-ask", step = "s2", number = 2, title = "Add rate limiting to checkout", spec = "Limit checkout requests", role = "worker", locked = true, state = "waitingOnYou", line = "Where should the rate limiter keep its counts?", mark = "claude", updated = NOW - 780 },
 			{ key = "owned:dg-fail", kind = "owned", read_only = false, chat = "dg-fail", title = "Fix flaky cart total test", state = "failed", line = "The suite would not start", mark = "openai", updated = NOW - 660 },
@@ -661,7 +664,7 @@ do
 		for i = 1, 3 do
 			add(`m-old-{i}`, `Translate guides: verify batch 9{i}`, "cancelled", 14400 + i)
 		end
-		published:set({ ["chat-1"] = { rows = rows } })
+		publish_threads({ ["chat-1"] = { rows = rows } })
 	end }
 	ui.command { id = "threads_away", title = "Finished threads are archived; one is kept, one is being read", run = function()
 		local all = table.clone(published:peek())
@@ -682,7 +685,7 @@ do
 			{ chat = "dg-older", title = "Check the old links", at = os.time() - 3 * 86400, created = NOW - 90000, settled = false },
 		}
 		all["chat-1"] = entry
-		published:set(all)
+		publish_threads(all)
 	end }
 	ui.command { id = "threads_open", title = "Open chat-1's Threads tab", run = function()
 		Threads.open("chat-1")
@@ -696,7 +699,7 @@ do
 		end
 		entry.rows = rows
 		all["chat-1"] = entry
-		published:set(all)
+		publish_threads(all)
 	end
 	ui.command { id = "threads_move", title = "Step 5 starts; step 2 fails", run = function()
 		patch_rows(function(r: any): any?
@@ -764,7 +767,7 @@ do
 			} },
 		}
 		all["chat-1"] = entry
-		published:set(all)
+		publish_threads(all)
 	end }
 	ui.command { id = "threads_long", title = "chat-1's plan grows to eleven steps", run = function()
 		local all = table.clone(published:peek())
@@ -777,7 +780,7 @@ do
 			table.insert(entry.rows, { key = `step:n{i}`, kind = "step", read_only = false, step = `n{i}`, number = 4 + i, title = `Later step {i}`, spec = "", role = "worker", state = "planned" })
 		end
 		all["chat-1"] = entry
-		published:set(all)
+		publish_threads(all)
 	end }
 	ui.command { id = "threads_extras", title = "Rows carry attempts, turn facts and a quiet spell", run = function()
 		patch_rows(function(r: any): any?

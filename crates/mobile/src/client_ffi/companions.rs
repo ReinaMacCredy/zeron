@@ -81,6 +81,92 @@ impl CoreClient {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ThreadMark {
+    Asks,
+    Done,
+    Failed,
+    Working,
+    Planned,
+    Unseen,
+    Quiet,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ThreadLine {
+    pub key: String,
+    pub chat_id: Option<String>,
+    pub title: String,
+    pub line: String,
+    pub mark: ThreadMark,
+    pub at_ms: Option<i64>,
+    /// The person leads it; the rest work for this chat.
+    pub yours: bool,
+    pub can_stop: bool,
+    pub can_archive: bool,
+    /// A batch's own threads; empty for a thread.
+    pub batch: Vec<ThreadLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ThreadGroup {
+    pub title: String,
+    /// The person's own threads: a new one starts here.
+    pub yours: bool,
+    pub lines: Vec<ThreadLine>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ThreadList {
+    pub groups: Vec<ThreadGroup>,
+    pub archived: u32,
+}
+
+impl From<zc::ThreadLine> for ThreadLine {
+    fn from(l: zc::ThreadLine) -> Self {
+        Self {
+            key: l.key,
+            chat_id: l.chat_id,
+            title: l.title,
+            line: l.line,
+            mark: match l.mark {
+                zc::ThreadMark::Asks => ThreadMark::Asks,
+                zc::ThreadMark::Done => ThreadMark::Done,
+                zc::ThreadMark::Failed => ThreadMark::Failed,
+                zc::ThreadMark::Working => ThreadMark::Working,
+                zc::ThreadMark::Planned => ThreadMark::Planned,
+                zc::ThreadMark::Unseen => ThreadMark::Unseen,
+                zc::ThreadMark::Quiet => ThreadMark::Quiet,
+            },
+            at_ms: l.at_ms,
+            yours: l.yours,
+            can_stop: l.can_stop,
+            can_archive: l.can_archive,
+            batch: l.batch.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[uniffi::export]
+impl CoreClient {
+    /// The threads of a chat: sections, order and words, as every app shows them.
+    pub fn threads_of(&self, chat_id: String) -> ThreadList {
+        let list = self.client.threads_of(&chat_id);
+        ThreadList {
+            groups: list
+                .groups
+                .into_iter()
+                .map(|g| ThreadGroup {
+                    title: g.title.to_owned(),
+                    yours: g.section == zeron_proto::threads::ThreadSection::Yours,
+                    lines: g.lines.into_iter().map(Into::into).collect(),
+                })
+                .collect(),
+            archived: list.archived,
+        }
+    }
+}
+
 pub(crate) struct SubagentFollow(#[allow(dead_code)] pub(crate) zc::SubagentWatch);
 
 pub(crate) fn follow_subagent(

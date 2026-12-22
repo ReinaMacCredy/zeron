@@ -6,23 +6,23 @@ struct ActivitySummary: Equatable {
     var total = 0
     var shells = 0
     var terminals = 0
-    var sideChats = 0
+    var yours = 0
     var review = false
 
     init() {}
 
-    init(children: [SubagentRow], background: SessionChrome.Background, terminals: Int, sideChats: Int) {
-        let chats = children.filter { $0.chatId != nil }
-        asking = children.filter { $0.asks && $0.state == .running }.count
-        working = background.working + chats.filter { $0.state == .running && !$0.asks }.count
-        total = background.agents + chats.count
+    init(threads: ThreadList, background: SessionChrome.Background, terminals: Int) {
+        let kinds = threads.lines.compactMap(ActivityCounts.kind)
+        asking = kinds.filter { $0 == .asking }.count
+        working = background.working + kinds.filter { $0 == .working }.count
+        total = background.agents + kinds.count
         shells = background.shells
         self.terminals = terminals
-        self.sideChats = sideChats
+        yours = threads.lines.filter(\.yours).count
         review = background.review
     }
 
-    var isEmpty: Bool { total == 0 && shells == 0 && terminals == 0 && sideChats == 0 && !review && asking == 0 }
+    var isEmpty: Bool { total == 0 && shells == 0 && terminals == 0 && yours == 0 && !review && asking == 0 }
 
     var title: String {
         asking > 0 ? "\(asking) need\(asking == 1 ? "s" : "") you" : working > 0 ? "\(working) working" : "Activity"
@@ -33,7 +33,7 @@ struct ActivitySummary: Equatable {
             asking > 0 && working > 0 ? "\(working) working" : nil,
             shells > 0 ? Self.count(shells, "shell") : nil,
             terminals > 0 ? Self.count(terminals, "terminal") : nil,
-            sideChats > 0 ? Self.count(sideChats, "side chat") : nil,
+            yours > 0 ? Self.count(yours, "thread") : nil,
             review ? "review" : nil,
         ].compactMap { $0 }
     }
@@ -54,6 +54,11 @@ struct ActivitySummary: Equatable {
     private static func count(_ n: Int, _ noun: String) -> String {
         "\(n) \(noun)\(n == 1 ? "" : "s")"
     }
+}
+
+extension ThreadList {
+    /// Every thread, a batch's own ones in its place.
+    var lines: [ThreadLine] { groups.flatMap(\.lines).flatMap { $0.batch.isEmpty ? [$0] : $0.batch } }
 }
 
 final class ActivityPill: UIControl {

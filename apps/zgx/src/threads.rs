@@ -7,6 +7,7 @@ use std::{
 use serde_json::{Value as Json, json};
 use zeron_proto::route_preview;
 use zeron_proto::routing::Preview;
+use zeron_proto::threads::{self, GoneThread, Origin, RowOf, ThreadItem, ThreadRow, ThreadSection, WorksFor};
 use zeron_proto::{Chat, ChatIndicator, RouteTarget, Session, TaskStep, ThreadState};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
@@ -44,6 +45,8 @@ struct Lead {
     steps: Vec<(String, String)>,
     states: Vec<ThreadState>,
     rows: Vec<Row>,
+    yours: Vec<Row>,
+    sections: Vec<(ThreadSection, Vec<ThreadItem>)>,
     unstarted: Option<(String, Vec<&'static str>)>,
     number: u32,
     closed: Vec<Closed>,
@@ -106,6 +109,33 @@ struct Row {
     archived: bool,
     cut_off: bool,
     reading: bool,
+    origin: Option<(Origin, bool)>,
+    unseen: bool,
+}
+
+impl Row {
+    /// As the Luau list's `key_of`.
+    fn list_key(&self) -> String {
+        self.step.as_ref().map_or_else(|| self.key.clone(), |step| format!("step:{step}"))
+    }
+
+    fn listed(&self) -> ThreadRow {
+        ThreadRow {
+            key: self.list_key(),
+            title: self.title.clone(),
+            of: match self.kind {
+                "yours" => RowOf::Person,
+                "peer" => RowOf::Watched,
+                _ => RowOf::Lead,
+            },
+            state: self.state,
+            cut_off: self.cut_off,
+            reading: self.reading,
+            archived: self.archived,
+            created: self.created,
+            updated: self.updated,
+        }
+    }
 }
 
 const ARCHIVED_SHOWN: usize = 300;
@@ -150,7 +180,6 @@ fn first_line(text: Option<&str>) -> Option<String> {
 
 fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<(&TaskStep, usize)>) -> Row {
     let config = chat.config.as_ref();
-    let title = chat.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     Row {
         key: format!("{kind}:{}", chat.id),
         kind,
@@ -158,12 +187,12 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         step: step.map(|(s, _)| s.id.clone()),
         number: step.map(|(_, n)| n),
         plan: step.map(|(s, _)| s.plan),
-        title: title.or_else(|| step.map(|(s, _)| s.title.clone())).unwrap_or_else(|| chat.display_title()),
+        title: threads::row_title(chat, step.map(|(s, _)| s)),
         step_title: step.map(|(s, _)| s.title.clone()),
         state,
         harness: config.map(|c| c.harness.as_str().to_owned()),
         model: config.and_then(|c| c.model.clone()),
-        line: first_line(chat.last_message_preview.as_deref()),
+        line: first_line(threads::said(chat, state)),
         role: step.and_then(|(s, _)| s.role.clone()),
         target: step.and_then(|(s, _)| s.target.clone()),
         routed: None,
@@ -183,17 +212,9 @@ fn thread_row(chat: &Chat, kind: &'static str, state: ThreadState, step: Option<
         archived: chat.archived,
         cut_off: false,
         reading: false,
+        origin: None,
+        unseen: false,
     }
-}
-
-/// The engine archives a finished child when the lead's turn ends, a moment
-/// after the lead itself reads idle: `LAG` covers that gap and the wake's own.
-fn reading(chat: &Chat, lead: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> bool {
-    const LAG: chrono::Duration = chrono::Duration::seconds(30);
-    let Some((d, lead)) = chat.delegation.as_ref().zip(lead) else { return false };
-    let Some(done) = d.completed_at.filter(|_| d.auto_archive && d.kept.is_none() && d.status == zeron_proto::DelegationStatus::Completed && d.delivery != Some(zeron_proto::DelegationDelivery::Disposed)) else { return false };
-    crate::sessions::turn_running(lead)
-        || lead.last_turn_outcome.is_none_or(|o| o.status == zeron_proto::DoneStatus::Completed && now - o.finished_at.max(done) < LAG)
 }
 
 fn background(chat: &Chat, session: Option<&Session>, now: chrono::DateTime<chrono::Utc>) -> Vec<String> {
@@ -222,6 +243,14 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             leads.insert(owner);
             wanted.insert(id);
         }
+        if c["archived"].as_bool() != Some(true) {
+            for link in ["createdByChatId", "sidechatSourceChatId", "forkedFromChatId"] {
+                if let Some(from) = c[link].as_str() {
+                    leads.insert(from);
+                    wanted.insert(id);
+                }
+            }
+        }
         if c["plan"].is_object() || c["planPending"].as_bool() == Some(true) {
             leads.insert(id);
         }
@@ -237,11 +266,16 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
     let indicator = |c: &Chat| indicator(c, (i.live)(&c.id).as_ref(), i.now);
     let mut children: HashMap<&str, Vec<&Chat>> = HashMap::new();
     let mut put_away: HashMap<&str, Vec<&Chat>> = HashMap::new();
+    let mut yours: HashMap<&str, Vec<&Chat>> = HashMap::new();
     for c in chats.values() {
-        if let Some(owner) = c.delegated_by() {
-            let to = if c.archived { &mut put_away } else { &mut children };
-            to.entry(owner).or_default().push(c);
-        }
+        let Some(relation) = c.relation_in(i.steps) else { continue };
+        let to = match relation.works_for {
+            WorksFor::Lead if c.archived => &mut put_away,
+            WorksFor::Lead => &mut children,
+            WorksFor::Person if c.archived || c.sidechat_expired(i.now) => continue,
+            WorksFor::Person => &mut yours,
+        };
+        to.entry(relation.from).or_default().push(c);
     }
     let mut out = HashMap::new();
     for lead_id in leads {
@@ -251,13 +285,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         let thread_of = |s: &TaskStep| s.chat_id.as_deref().and_then(|id| chats.get(id));
         let states_of = |plan: &[&TaskStep]| -> Vec<ThreadState> { plan.iter().map(|s| zeron_proto::step_state(s, thread_of(s), thread_of(s).map(indicator))).collect() };
         let rows_of = |plan: &[&TaskStep], states: &[ThreadState], targets: &mut dyn Iterator<Item = Option<RouteTarget>>| -> Vec<Row> {
-            let mut shows: HashMap<&str, usize> = HashMap::new();
-            for (ix, s) in plan.iter().enumerate() {
-                let Some(t) = thread_of(s) else { continue };
-                if shows.get(t.id.as_str()).is_none_or(|&at| plan[at].outcome.is_some()) {
-                    shows.insert(&t.id, ix);
-                }
-            }
+            let shows = threads::shown_at(plan);
             let mut rows = Vec::new();
             for (ix, s) in plan.iter().enumerate() {
                 match thread_of(s) {
@@ -306,6 +334,8 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                             archived: false,
                             cut_off: false,
                             reading: false,
+                            origin: None,
+                            unseen: false,
                         });
                     }
                 }
@@ -346,7 +376,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                 }
             })
             .collect();
-        let stepped: HashSet<&str> = all.iter().flat_map(|s| s.chat_id.iter().chain(&s.earlier)).map(String::as_str).collect();
+        let stepped = threads::stepped(&all);
         let mut own: Vec<&Chat> = children.get(lead_id).into_iter().flatten().copied().filter(|c| !stepped.contains(c.id.as_str())).collect();
         own.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
         rows.extend(own.into_iter().map(|c| thread_row(c, "owned", zeron_proto::chat_state(c, indicator(c)), None)));
@@ -361,8 +391,7 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
         for row in rows.iter_mut() {
             let Some(c) = row.chat.as_deref().and_then(|id| chats.get(id)) else { continue };
             row.branch = c.live_work_tree().filter(|w| lead.live_work_tree().is_none_or(|own| own.path != w.path)).and_then(|w| w.branch.clone());
-            row.cut_off = row.state == ThreadState::WaitingOnYou && indicator(c) != ChatIndicator::AwaitingInput;
-            row.reading = row.state == ThreadState::ReadyForReview && reading(c, lead_session.as_ref(), i.now);
+            (row.cut_off, row.reading) = threads::standing(c, row.state, indicator(c), lead_session.as_ref(), i.now);
         }
         let mut gone: Vec<Archived> = Vec::new();
         let away = put_away.get(lead_id).map(Vec::as_slice).unwrap_or_default();
@@ -371,6 +400,16 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
             gone.sort_by(|a, b| (b.at, &a.chat).cmp(&(a.at, &b.chat)));
             gone.truncate(ARCHIVED_SHOWN);
         }
+        let own = yours.get(lead_id).into_iter().flatten().map(|c| Row {
+            origin: c.relation().map(|r| (r.origin(), r.goes_with)),
+            unseen: zeron_proto::view::has_unseen_activity(c, (i.live)(&c.id).as_ref()),
+            ..thread_row(c, "yours", zeron_proto::chat_state(c, indicator(c)), None)
+        });
+        let mut own: Vec<Row> = own.collect();
+        own.sort_by(|a, b| (b.updated, &a.key).cmp(&(a.updated, &b.key)));
+        let listed: Vec<ThreadRow> = rows.iter().chain(&own).map(Row::listed).collect();
+        let put_away: Vec<GoneThread> = gone.iter().map(|a| GoneThread { key: a.chat.clone(), title: a.title.clone(), created: a.created }).collect();
+        let sections = threads::arrange(&listed, &put_away);
         let roles = route_preview::preview_roles(&unstarted);
         out.insert(
             lead_id.to_owned(),
@@ -382,6 +421,8 @@ fn join(i: &Inputs) -> HashMap<String, Lead> {
                 steps: plan.iter().map(|s| (s.id.clone(), s.title.clone())).collect(),
                 states,
                 rows,
+                yours: own,
+                sections,
                 unstarted: (!roles.is_empty() && !same_agents).then_some((key, roles)),
                 number: lead.plan_number(),
                 closed,
@@ -431,6 +472,10 @@ fn row_value(r: &Row) -> Value {
         ("archived", Value::Bool(r.archived)),
         ("cut_off", Value::Bool(r.cut_off)),
         ("reading", Value::Bool(r.reading)),
+        ("group", r.listed().section().map_or(Value::Nil, |s| Value::from(group(s)))),
+        ("origin", r.origin.map_or(Value::Nil, |(origin, _)| Value::from(origin_word(origin)))),
+        ("unseen", Value::Bool(r.unseen)),
+        ("in_sidebar", Value::Bool(r.origin.is_some_and(|(_, goes_with)| !goes_with))),
         ("turn", r.turn.map_or(Value::Nil, |t| {
             let mut facts = vec![("ms", Value::from(t.ms as f64)), ("tools", Value::from(t.tools as f64)), ("failed", Value::from(t.failed as f64))];
             if t.no_text {
@@ -440,6 +485,41 @@ fn row_value(r: &Row) -> Value {
         })),
         ("earlier", if r.earlier.is_empty() { Value::Nil } else { Value::List(r.earlier.iter().map(|(id, title)| Value::record([("id", Value::from(id.as_str())), ("title", Value::from(title.as_str()))])).collect()) }),
     ])
+}
+
+fn group(section: ThreadSection) -> &'static str {
+    match section {
+        ThreadSection::WaitingOnYou => "waiting",
+        ThreadSection::ReadyForReview => "review",
+        ThreadSection::Stopped => "stopped",
+        ThreadSection::Working => "working",
+        ThreadSection::Planned => "planned",
+        ThreadSection::Watching => "watching",
+        ThreadSection::Yours => "yours",
+    }
+}
+
+fn origin_word(origin: Origin) -> &'static str {
+    match origin {
+        Origin::ReadsThisChat => "reads",
+        Origin::ForkOfThisChat => "fork",
+        Origin::OpenedByTheAgent => "opened",
+        Origin::StartedHere => "started",
+    }
+}
+
+fn section_value((section, items): &(ThreadSection, Vec<ThreadItem>)) -> Value {
+    let items = items.iter().map(|item| {
+        Value::record([
+            ("key", Value::from(item.key.as_str())),
+            ("title", Value::from(item.title.as_str())),
+            ("rows", Value::List(item.rows.iter().map(|k| Value::from(k.as_str())).collect())),
+            ("gone", Value::List(item.gone.iter().map(|k| Value::from(k.as_str())).collect())),
+            ("batch", Value::Bool(item.batch)),
+            ("at", item.at.map_or(Value::Nil, |at| Value::from(at as f64))),
+        ])
+    });
+    Value::record([("group", Value::from(group(*section))), ("items", Value::List(items.collect()))])
 }
 
 fn strings_value(list: &[String]) -> Value {
@@ -500,6 +580,8 @@ fn lead_value(lead: &Lead) -> Value {
     Value::record([
         ("plan", plan),
         ("rows", Value::List(lead.rows.iter().map(row_value).collect())),
+        ("yours", Value::List(lead.yours.iter().map(row_value).collect())),
+        ("sections", Value::List(lead.sections.iter().map(section_value).collect())),
         ("archived_count", Value::from(lead.archived_count as f64)),
         ("archived", Value::List(lead.archived.iter().map(|a| {
             Value::record([

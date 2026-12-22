@@ -29,9 +29,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private var drawerItem: UIBarButtonItem?
     private var leadItem: UIBarButtonItem?
     private var companionTokens: [AnyObject] = []
-    private var subagents: [SubagentRow] = []
+    private var threads = ThreadList(groups: [], archived: 0)
     private var terminalCount = 0
-    private var sideChatCount = 0
     var isCompanion = false
     let embedded: Bool
     var placeholder: String? { didSet { if isViewLoaded, placeholder != oldValue { render(animated: false) } } }
@@ -307,7 +306,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottom.spacing = 8
         bottom.alignment = .fill
         bottom.translatesAutoresizingMaskIntoConstraints = false
-        activity.addAction(UIAction { [weak self] _ in self?.showCompanions(section: nil) }, for: .touchUpInside)
+        activity.addAction(UIAction { [weak self] _ in self?.showCompanions() }, for: .touchUpInside)
         queuePill.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             self.queueOpen.toggle()
@@ -450,9 +449,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func syncCompanions(animated: Bool = true) {
-        subagents = app.sessionSubagents(chatId)
+        threads = app.threads(of: chatId)
         terminalCount = app.terminals.tabs(for: chatId).count
-        sideChatCount = parentId == nil ? app.sideChats(of: chatId).count : 0
         syncLeftItems()
         if view.window != nil, navigationController?.topViewController === self { setPopGestures(enabled: drawerItem == nil && leadItem == nil) }
         syncTitle()
@@ -461,7 +459,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private var activitySummary: ActivitySummary {
-        ActivitySummary(children: subagents, background: shown.background, terminals: terminalCount, sideChats: sideChatCount)
+        ActivitySummary(threads: threads, background: shown.background, terminals: terminalCount)
     }
 
     private func syncActivity(_ summary: ActivitySummary) {
@@ -525,26 +523,25 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     func openSideChat(_ id: String) {
         if embedded { return router?.openSession(id) ?? () }
         guard let vc = SessionViewController(app: app, chatId: id) else {
-            return Toast.show("Couldn't open the side chat", in: view.window)
+            return Toast.show("Couldn't open the thread", in: view.window)
         }
         vc.isCompanion = true
         presentCompanion(vc)
     }
 
-    func showCompanions(section: CompanionsViewController.Section?) {
+    func showCompanions() {
         if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed {
-            split.toggleCompanions(for: chatId, section: section)
+            split.toggleCompanions(for: chatId)
             return
         }
         openPane(.activity)
-        pane?.activity()?.initialSection = section
     }
 
     private var paneNav: UINavigationController?
     private var pane: SidePaneController? { paneNav?.viewControllers.first as? SidePaneController }
 
     private func togglePane() {
-        if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed { return showCompanions(section: nil) }
+        if !isCompanion, let split = splitViewController as? SplitRootController, !split.isCollapsed { return showCompanions() }
         openPane()
     }
 
@@ -586,7 +583,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     @objc private func terminalCommand() { openTerminal() }
-    @objc private func companionsCommand() { showCompanions(section: nil) }
+    @objc private func companionsCommand() { showCompanions() }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -721,7 +718,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         }
         if args.contains("-companions") || args.contains("-companions-large") {
-            showCompanions(section: nil)
+            showCompanions()
         } else if let tab = value("-pane").flatMap(SidePaneController.Tab.init) {
             openPane(tab)
         } else if args.contains("-terminal") {
@@ -1577,11 +1574,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let pinned = vm?.pinned ?? false
         let isSide = self.parentId != nil
         let companions = UIMenu(options: .displayInline, children: [
-            UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { _ in
+            UIAction(title: "New Thread From This Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { _ in
                 guard let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
                 self.openSideChat(id)
             },
-            UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
+            UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { _ in self.fork() },
         ])
         let stop = self.still.receiving
             ? [UIAction(title: "Stop Computer Use", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { _ in self.confirmComputerStop() }]
@@ -1621,7 +1618,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let summary = activitySummary
         guard !summary.isEmpty else { return nil }
         return UIAction(title: "Activity", subtitle: summary.line, image: UIImage(systemName: "square.stack.3d.up")) { [weak self] _ in
-            self?.showCompanions(section: nil)
+            self?.showCompanions()
         }
     }
 

@@ -1503,6 +1503,11 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func forkSideChat(sourceId: String) async throws  -> String
     
+    /**
+     * The threads of a chat: sections, order and words, as every app shows them.
+     */
+    func threadsOf(chatId: String)  -> ThreadList
+    
     func applyAgentProfile(chatId: String, profileId: String, note: String?, hint: String?) async throws 
     
     func applyDraftProfile(deviceId: String, config: ChatConfig, profileId: String) async throws  -> ChatConfig
@@ -3004,6 +3009,19 @@ open func forkSideChat(sourceId: String)async throws  -> String  {
             liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+    /**
+     * The threads of a chat: sections, order and words, as every app shows them.
+     */
+open func threadsOf(chatId: String) -> ThreadList  {
+    return try!  FfiConverterTypeThreadList_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_threads_of(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(chatId),uniffiCallStatus
+    )
+})
 }
     
 open func applyAgentProfile(chatId: String, profileId: String, note: String?, hint: String?)async throws   {
@@ -23810,6 +23828,222 @@ public func FfiConverterTypeTextRun_lower(_ value: TextRun) -> RustBuffer {
 }
 
 
+public struct ThreadGroup: Equatable, Hashable {
+    public var title: String
+    /**
+     * The person's own threads: a new one starts here.
+     */
+    public var yours: Bool
+    public var lines: [ThreadLine]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(title: String, 
+        /**
+         * The person's own threads: a new one starts here.
+         */yours: Bool, lines: [ThreadLine]) {
+        self.title = title
+        self.yours = yours
+        self.lines = lines
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ThreadGroup: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadGroup: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadGroup {
+        return
+            try ThreadGroup(
+                title: FfiConverterString.read(from: &buf), 
+                yours: FfiConverterBool.read(from: &buf), 
+                lines: FfiConverterSequenceTypeThreadLine.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ThreadGroup, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.yours, into: &buf)
+        FfiConverterSequenceTypeThreadLine.write(value.lines, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadGroup_lift(_ buf: RustBuffer) throws -> ThreadGroup {
+    return try FfiConverterTypeThreadGroup.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadGroup_lower(_ value: ThreadGroup) -> RustBuffer {
+    return FfiConverterTypeThreadGroup.lower(value)
+}
+
+
+public struct ThreadLine: Equatable, Hashable {
+    public var key: String
+    public var chatId: String?
+    public var title: String
+    public var line: String
+    public var mark: ThreadMark
+    public var atMs: Int64?
+    /**
+     * The person leads it; the rest work for this chat.
+     */
+    public var yours: Bool
+    public var canStop: Bool
+    public var canArchive: Bool
+    /**
+     * A batch's own threads; empty for a thread.
+     */
+    public var batch: [ThreadLine]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: String, chatId: String?, title: String, line: String, mark: ThreadMark, atMs: Int64?, 
+        /**
+         * The person leads it; the rest work for this chat.
+         */yours: Bool, canStop: Bool, canArchive: Bool, 
+        /**
+         * A batch's own threads; empty for a thread.
+         */batch: [ThreadLine]) {
+        self.key = key
+        self.chatId = chatId
+        self.title = title
+        self.line = line
+        self.mark = mark
+        self.atMs = atMs
+        self.yours = yours
+        self.canStop = canStop
+        self.canArchive = canArchive
+        self.batch = batch
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ThreadLine: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadLine: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadLine {
+        return
+            try ThreadLine(
+                key: FfiConverterString.read(from: &buf), 
+                chatId: FfiConverterOptionString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                line: FfiConverterString.read(from: &buf), 
+                mark: FfiConverterTypeThreadMark.read(from: &buf), 
+                atMs: FfiConverterOptionInt64.read(from: &buf), 
+                yours: FfiConverterBool.read(from: &buf), 
+                canStop: FfiConverterBool.read(from: &buf), 
+                canArchive: FfiConverterBool.read(from: &buf), 
+                batch: FfiConverterSequenceTypeThreadLine.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ThreadLine, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.key, into: &buf)
+        FfiConverterOptionString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterString.write(value.line, into: &buf)
+        FfiConverterTypeThreadMark.write(value.mark, into: &buf)
+        FfiConverterOptionInt64.write(value.atMs, into: &buf)
+        FfiConverterBool.write(value.yours, into: &buf)
+        FfiConverterBool.write(value.canStop, into: &buf)
+        FfiConverterBool.write(value.canArchive, into: &buf)
+        FfiConverterSequenceTypeThreadLine.write(value.batch, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadLine_lift(_ buf: RustBuffer) throws -> ThreadLine {
+    return try FfiConverterTypeThreadLine.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadLine_lower(_ value: ThreadLine) -> RustBuffer {
+    return FfiConverterTypeThreadLine.lower(value)
+}
+
+
+public struct ThreadList: Equatable, Hashable {
+    public var groups: [ThreadGroup]
+    public var archived: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(groups: [ThreadGroup], archived: UInt32) {
+        self.groups = groups
+        self.archived = archived
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ThreadList: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadList: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadList {
+        return
+            try ThreadList(
+                groups: FfiConverterSequenceTypeThreadGroup.read(from: &buf), 
+                archived: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ThreadList, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeThreadGroup.write(value.groups, into: &buf)
+        FfiConverterUInt32.write(value.archived, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadList_lift(_ buf: RustBuffer) throws -> ThreadList {
+    return try FfiConverterTypeThreadList.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadList_lower(_ value: ThreadList) -> RustBuffer {
+    return FfiConverterTypeThreadList.lower(value)
+}
+
+
 public struct ThreadMention: Equatable, Hashable {
     public var chatId: String
     public var title: String
@@ -32161,6 +32395,107 @@ public func FfiConverterTypeTerminalPhase_lower(_ value: TerminalPhase) -> RustB
 
 
 
+public enum ThreadMark: Equatable, Hashable {
+    
+    case asks
+    case done
+    case failed
+    case working
+    case planned
+    case unseen
+    case quiet
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension ThreadMark: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeThreadMark: FfiConverterRustBuffer {
+    typealias SwiftType = ThreadMark
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ThreadMark {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .asks
+        
+        case 2: return .done
+        
+        case 3: return .failed
+        
+        case 4: return .working
+        
+        case 5: return .planned
+        
+        case 6: return .unseen
+        
+        case 7: return .quiet
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: ThreadMark, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .asks:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .failed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .working:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .planned:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .unseen:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .quiet:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadMark_lift(_ buf: RustBuffer) throws -> ThreadMark {
+    return try FfiConverterTypeThreadMark.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeThreadMark_lower(_ value: ThreadMark) -> RustBuffer {
+    return FfiConverterTypeThreadMark.lower(value)
+}
+
+
+
+
 public enum TodayPart: Equatable, Hashable {
     
     case text(text: String
@@ -38371,6 +38706,56 @@ fileprivate struct FfiConverterSequenceTypeTextRun: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeThreadGroup: FfiConverterRustBuffer {
+    typealias SwiftType = [ThreadGroup]
+
+    public static func write(_ value: [ThreadGroup], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeThreadGroup.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ThreadGroup] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ThreadGroup]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeThreadGroup.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeThreadLine: FfiConverterRustBuffer {
+    typealias SwiftType = [ThreadLine]
+
+    public static func write(_ value: [ThreadLine], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeThreadLine.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ThreadLine] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ThreadLine]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeThreadLine.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeThreadMention: FfiConverterRustBuffer {
     typealias SwiftType = [ThreadMention]
 
@@ -40426,6 +40811,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_fork_side_chat() != 15979) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_threads_of() != 47368) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_apply_agent_profile() != 2556) {

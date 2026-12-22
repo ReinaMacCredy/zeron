@@ -5815,7 +5815,8 @@
         "working": "Working",
         "planned": "Planned",
         "stopped": "Stopped",
-        "watching": "Watching"
+        "watching": "Watching",
+        "yours": "Your threads"
       },
       "menu": {
         "open": "Open thread",
@@ -5872,6 +5873,14 @@
         "card": "Plan {number}, {done} of {total} done",
         "carry": "Add to current plan",
         "carry_label": "Add {title} to the current plan"
+      },
+      "new": "New thread from this chat",
+      "in_sidebar": "{from} · in the sidebar",
+      "from": {
+        "reads": "Reads this chat",
+        "fork": "Fork of this chat",
+        "opened": "Opened by the agent",
+        "started": "Started here"
       }
     },
     "config_panel": {
@@ -6208,7 +6217,7 @@
       "run_named": "Run {name}",
       "import": "Import",
       "import_named": "Import {name}",
-      "side_chats": "Side chats",
+      "side_chats": "Your threads",
       "subagents": "Subagents",
       "open_side": "Open side chat {title}",
       "open_subagent": "Open subagent {title}",

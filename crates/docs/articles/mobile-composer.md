@@ -48,11 +48,11 @@ Touch and hold the send button for **While the agent works**: **Queue for next t
 
 Queued messages wait in a list above the composer. Tap the arrow on one to send it now, or open its **…** menu to **Edit**, **Move Up**, **Move Down**, or **Remove** it. If another device is editing that message, or it was just sent, the phone says **Can't edit right now**.
 
-## Agents, side chats and hand-offs
+## Threads, agents and hand-offs
 
 The session's **…** menu has:
 
-- **Agents**: the subagents and background shells this chat started, with their status. **Stop** ends one; a shell shows its live output. Session rows also name background work, for example "1 shell" in place of **Working**.
+- **Activity**: the same list of threads as [on the desktop](zeron://docs/mission), in the same order: **Waiting on you**, **Ready for review**, **Stopped**, **Working**, then your terminals and **Your threads**. Chats this one only watches show on the computer only. Answer a question in its row, tap **Stop** to end a thread, or swipe a finished one to archive it. The turn's own subagents and background shells stand under **Agents in this turn**; a shell shows its live output. **+** on **Your threads** starts a new thread from this chat or forks it. Session rows also name background work, for example "1 shell" in place of **Working**.
 - **New sidechat**: a [side chat](zeron://docs/side-chat) that reads this chat without changing it. Sidechats expire after 24 hours. `/btw` and `/sidechat` start one too.
 - **Hand off thread**: continue in this thread with another agent and model, in a new thread, hand it to a project, or continue on another device with the chat's code. See [Hand off a thread](zeron://docs/handoff).
 

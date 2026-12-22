@@ -87,6 +87,7 @@ pub mod source_control;
 pub mod stats_view;
 pub mod tandem;
 pub mod task_mentions;
+pub mod threads;
 pub mod today;
 pub mod tool_words;
 pub mod tools;

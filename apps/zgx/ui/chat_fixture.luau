@@ -961,13 +961,13 @@ do
 			end
 		end,
 	}
-	local function mirror(state_name: string, shared_name: string, empty: any)
+	local function mirror(state_name: string, shared_name: string, empty: any, as: ((any) -> any)?)
 		local given = ui.state(state_name, nil :: any)
 		local shared = ui.shared(shared_name, empty)
 		ui.effect(function()
 			local v = given:get()
 			if v ~= nil then
-				shared:set(v)
+				shared:set(if as then as(v) else v)
 			end
 		end)
 	end
@@ -975,7 +975,7 @@ do
 	mirror("test_waiting", "chat.waiting", {})
 	mirror("test_shell_output", "chat.shell_output", {})
 	mirror("test_usage", "chat.roster_usage", {})
-	mirror("test_threads", "chat.threads", {})
+	mirror("test_threads", "chat.threads", {}, require("@app/threads_listed").leads)
 	;(require("@app/screens/chat/lanes") :: any).watch = function(slot: string, id: string?)
 		note(`lane_watch:{slot}:{id or ""}`)
 	end
