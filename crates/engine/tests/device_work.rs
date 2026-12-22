@@ -96,6 +96,16 @@ impl Harness for Recorder {
     }
 }
 
+struct AsAgent(Arc<dyn zeron_rpc::RpcService>);
+
+#[async_trait]
+impl zeron_rpc::RpcService for AsAgent {
+    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<zeron_rpc::RpcReply, zeron_rpc::RpcError> {
+        let agent = zeron_rpc::Caller::Agent { chat: Some("parent".into()) };
+        zeron_rpc::with_caller(agent, self.0.handle(method, params)).await
+    }
+}
+
 struct Engine {
     core: EngineCore,
     client: RpcClient,
@@ -516,8 +526,9 @@ async fn a_command_left_on_another_device_wakes_its_chat_once_even_past_a_restar
         _tmp,
     } = a_project_only_one_device_has().await;
     let (tools, parent_ends) = a_parent_in_a_turn(&a, &here).await;
+    let as_agent = zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(Arc::new(AsAgent(a.core.rpc_service()))), "parent");
     let leave = |command: &str| json!({ "device": "dev-b", "command": command, "background": true, "wake": true });
-    let started = tools
+    let started = as_agent
         .call("run_on_device", &leave("sleep 3; echo built"))
         .await
         .expect("a command on b");
@@ -539,6 +550,7 @@ async fn a_command_left_on_another_device_wakes_its_chat_once_even_past_a_restar
     )
     .await;
 
+    // No agent's call: the command has no row on the chat, as after a lost connection.
     tools
         .call("run_on_device", &leave("sleep 6; echo again"))
         .await
@@ -547,11 +559,32 @@ async fn a_command_left_on_another_device_wakes_its_chat_once_even_past_a_restar
     let (data, rooms) = (a.core.repos.data_dir().to_owned(), a.rooms.clone());
     assert_eq!(a.runs.lock().unwrap().len(), 2, "one end wakes once");
     a.core.shutdown().await;
-    drop((tools, a));
+    drop((tools, as_agent, a));
     let a = engine(&data, "dev-a", &rooms, &_registry.url());
     wait_for(|| a.runs.lock().unwrap().len() == 1, "the restarted engine to wake the chat").await;
     let wake = a.runs.lock().unwrap()[0].1.clone();
     assert!(wake.contains("\nagain\n</result>"), "{wake}");
+
+    let tools = zeron_mcp::ThreadTools::new(zeron_rpc::memory_client(a.core.rpc_service()), "parent");
+    wait_for(
+        || a.core.workspace.read_devices().unwrap_or_default().iter().any(|d| d.id == "dev-b"),
+        "a to see b again",
+    )
+    .await;
+    tools
+        .call("run_on_device", &leave("sleep 30"))
+        .await
+        .expect("a command that b's restart ends");
+    wait_for(|| !waits_on(&a.core).is_empty(), "the chat to wait a third time").await;
+    let there = b.core.repos.data_dir().to_owned();
+    a.core.shutdown().await;
+    b.core.shutdown().await;
+    drop((tools, a, b));
+    let b = engine(&there, "dev-b", &rooms, &_registry.url());
+    let a = engine(&data, "dev-a", &rooms, &_registry.url());
+    wait_for(|| a.runs.lock().unwrap().len() == 1, "a wake for a command b no longer knows").await;
+    let wake = a.runs.lock().unwrap()[0].1.clone();
+    assert!(wake.contains("status=\"lost: Zeron restarted"), "{wake}");
 
     a.core.shutdown().await;
     b.core.shutdown().await;
