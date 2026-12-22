@@ -149,11 +149,22 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             guard let self else { return }
             (self.view.window?.rootViewController as? AppRouter)?.openPullRequest(url: url, deviceId: self.app.row(self.chatId)?.deviceId)
         }
-        list.onQuote = { [weak self] text in
+        list.onQuote = { [weak self] quote in
             guard let self else { return }
-            self.composer.quotes.append(text)
+            if self.dock.shown == .question { self.setAskFolded(true) }
+            if let had = self.composer.quotes.first(where: { $0.same(as: quote) }) {
+                self.list.reveal(had)
+            } else {
+                self.list.hold(quote)
+                self.composer.quotes.append(quote)
+            }
             self.composer.becomeFirstResponder()
         }
+        composer.onQuotesChange = { [weak self] in
+            guard let self else { return }
+            self.list.quotes = self.composer.quotes
+        }
+        composer.onQuoteOpen = { [weak self] quote in self?.list.reveal(quote) }
         view.addSubview(list)
         still.translatesAutoresizingMaskIntoConstraints = false
         still.fetch = { [weak self] in await self?.source.computerStill() }
@@ -1203,6 +1214,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             list.contentInset.bottom = inset
             list.verticalScrollIndicatorInsets.bottom = inset
             if following { list.contentOffset.y = list.maxOffsetY }
+            list.keepHeld()
         }
     }
 
@@ -1379,6 +1391,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         composer.closed = c.closed
         composer.prediction = editingQueueId == nil ? c.prediction : nil
         composer.controls = c.controls
+        composer.speaker = app.row(chatId)?.harnessLabel ?? "The agent"
         composer.comments = c.comments
         composer.accessMenu = { [weak self] in self?.source.accessMenu() }
         if c.queue.isEmpty { queueOpen = false }
