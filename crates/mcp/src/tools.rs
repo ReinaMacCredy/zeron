@@ -1803,7 +1803,7 @@ impl Tools {
         {
             let origin = self.zeron.resolve_chat(origin).await?;
             anyhow::ensure!(
-                !works_for_a_lead(&origin),
+                is_the_persons(&origin),
                 "A delegated chat can't create chats of its own. Do the work in this chat, or ask the chat that started you."
             );
             if let Some(config) = &origin.config {
@@ -1815,7 +1815,7 @@ impl Tools {
         if let Some(parent) = parent_chat_id.as_deref() {
             let parent = self.zeron.resolve_chat(parent).await?;
             anyhow::ensure!(
-                !works_for_a_lead(&parent),
+                is_the_persons(&parent),
                 "{} is itself a delegated chat: only the person's own chats have chats under them.",
                 parent.title.as_deref().unwrap_or(&parent.id)
             );
@@ -2689,8 +2689,8 @@ impl Tools {
     }
 }
 
-fn works_for_a_lead(chat: &Chat) -> bool {
-    chat.relation().is_some_and(|relation| relation.works_for == zeron_proto::threads::WorksFor::Lead)
+fn is_the_persons(chat: &Chat) -> bool {
+    chat.relation().is_none_or(|relation| relation.is_the_persons())
 }
 
 fn default_harness(harnesses: &[HarnessInfo]) -> anyhow::Result<HarnessId> {
@@ -2801,7 +2801,6 @@ mod tests {
                         "id": "chat-beta-2", "deviceId": if self.beta_remote { "dev-remote" } else { "dev-local" }, "title": "Beta",
                         "parentChatId": self.beta_parent,
                         "createdByChatId": self.beta_parent,
-                        "childKind": self.beta_parent.as_ref().map(|_| "subagent"),
                         "archived": false, "spaceId": "space-1",
                         "createdAt": "2026-09-02T00:00:00Z"
                     }
@@ -2813,7 +2812,7 @@ mod tests {
                         ] {
                             chats.as_array_mut().unwrap().push(json!({
                                 "id": id, "deviceId": "dev-local", "title": title,
-                                "parentChatId": parent, "createdByChatId": parent, "childKind": "subagent", "archived": false, "spaceId": "space-1",
+                                "parentChatId": parent, "createdByChatId": parent, "archived": false, "spaceId": "space-1",
                                 "createdAt": "2026-09-03T00:00:00Z"
                             }));
                         }
@@ -3817,13 +3816,19 @@ mod tests {
         let world = Arc::new(World {
             beta_parent: Some("chat-alpha-1".into()),
             deep: true,
+            extra_chats: vec![json!({
+                "id": "chat-aside", "deviceId": "dev-local", "title": "Aside", "archived": false,
+                "spaceId": "space-1", "sidechatSourceChatId": "chat-alpha-1", "createdAt": "2026-09-04T00:00:00Z"
+            })],
             ..Default::default()
         });
-        let created = tools(world.clone(), origin("chat-alpha-1"))
-            .call("create_chat", json!({}))
-            .await
-            .unwrap();
-        assert_eq!(created["parentChatId"], "chat-alpha-1");
+        for from in ["chat-alpha-1", "chat-aside"] {
+            let created = tools(world.clone(), origin(from))
+                .call("create_chat", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(created["parentChatId"], from);
+        }
         for (from, args) in [
             ("chat-beta-2", json!({})),
             ("chat-beta-2", json!({"kind":"chat"})),

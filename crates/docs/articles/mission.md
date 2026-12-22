@@ -25,7 +25,7 @@ A row of options opens above the composer's controls while Mission is on:
 
 Mission stays on for the chat until you turn it off, and each chat has its own. A `/` command you type is not a mission turn. Messages the lead gets from its threads, and the note it gets when you approve or edit the plan, never ask for a new plan.
 
-Mission and **Plan** are modes of their own, so one turns the other off: Plan is the agent's native read-only planning, Mission is Zeron's plan with steps on threads. Mission is not offered where a chat cannot lead: a thread that works for another chat, and a chat whose `plan` or `create_chat` tool is off.
+Mission and **Plan** are modes of their own, so one turns the other off: Plan is the agent's native read-only planning, Mission is Zeron's plan with steps on threads. Mission is not offered where a chat cannot lead: a thread an agent opened or delegated, and a chat whose `plan` or `create_chat` tool is off.
 
 ## The Threads tab
 

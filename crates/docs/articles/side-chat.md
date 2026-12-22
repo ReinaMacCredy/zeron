@@ -14,7 +14,7 @@ You need an existing chat first. A thread can open threads of its own.
 
 The thread is named after its first question (**New thread** until you send one) and has its own composer, so the main composer keeps your draft. The Threads tab lists it under **Your threads**. See [Mission](zeron://docs/mission).
 
-It runs in the same project and branch with the same agent and model as its chat, but in its own session. It receives a copy of the chat's conversation as reference. It is told to answer your question rather than continue the chat's task, and not to change files or git unless you ask it to. When you ask for more than an answer it works like any other chat: it can plan, delegate, and run a mission.
+It runs in the same project and branch with the same agent and model as its chat, but in its own session. It receives a copy of the chat's conversation as reference. It is told to answer your question rather than continue the chat's task, and not to change files or git unless you ask it to. When you ask for more than an answer it works like any other chat of yours: it can plan, delegate, and run a mission.
 
 Images or appshots you attached in the main composer move into the thread when you send `/btw` with a question.
 
@@ -28,7 +28,7 @@ The **…** menu of a row in the Threads tab changes whom the thread works for. 
 | --- | --- | --- |
 | **Take it over** | A thread your chat's agent delegated | It works for you from now on, and its current turn goes on. The agent is told once, so it stops waiting for the result. The row moves to **Your threads** and reads **Taken over from the lead**. |
 | **Keep in the sidebar** | A thread of yours | It gets a row in the sidebar, under the chat it came from, and stays when the chat it came from is deleted. **Take out of the sidebar** undoes it. |
-| **Hand to this chat** | A thread of yours with at least one message | It works for the chat it came from. The agent there gets its answer when the thread is done, or at once when it already is. |
+| **Hand to this chat** | A thread of yours with at least one message | It works for the chat it came from. The agent there gets its answer when the thread is done, or at once when it already is. A thread you started stays under **Ready for review** until you archive it. |
 
 Reviews, Compare answers and Tandem threads cannot be taken over.
 

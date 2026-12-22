@@ -1568,7 +1568,8 @@ impl DocHost {
                 pane_facts: None,
                 compare: None,
                 tandem: false,
-                auto_archive: true,
+                // (One the person started stays until they put it away.)
+                auto_archive: child.relation().is_some_and(|relation| relation.by_agent),
                 kept: None,
                 handed: true,
             };

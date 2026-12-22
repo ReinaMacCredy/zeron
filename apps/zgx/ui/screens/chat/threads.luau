@@ -1079,22 +1079,19 @@ local function entries(ctx: Ctx, it: Item): { any }
 		add(out, locale.s("chat.threads.menu.open"), "chat-round-line", function()
 			open_row(ctx, row)
 		end)
-		if not row.read_only and (row.state == "working" or row.state == "waitingOnYou") then
-			add(out, locale.s("chat.threads.menu.stop"), "stop", function()
-				settled(sessions.stop(row.chat))
-			end)
-		end
-	end
-	if not it.batch and row.chat then
 		for _, change in row.changes or {} do
-			local at = if change == "takeOver" and #out > 1 then #out else #out + 1
-			table.insert(out, at, { label = locale.s(`chat.threads.menu.{change}`), icon = CHANGE_ICONS[change], on_select = function()
+			add(out, locale.s(`chat.threads.menu.{change}`), CHANGE_ICONS[change], function()
 				if change == "keep" then
 					local req: any = require
 					req("@app/screens/shell/sidebar").unfold(ctx.session)
 				end
 				call("threads.change", { chat = row.chat, change = change })
-			end })
+			end)
+		end
+		if not row.read_only and (row.state == "working" or row.state == "waitingOnYou") then
+			add(out, locale.s("chat.threads.menu.stop"), "stop", function()
+				settled(sessions.stop(row.chat))
+			end)
 		end
 	end
 	if leaves(it) then
