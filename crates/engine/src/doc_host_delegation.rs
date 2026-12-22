@@ -3211,6 +3211,9 @@ impl DocHost {
                 continue;
             };
             let owner = &d.delegated_by_chat_id;
+            let ended = sessions
+                .session_status(owner)
+                .and_then(|session| turn_ended_at(&session));
             let handed = if step_run_by(&steps, &chat.id).is_some() {
                 marked.contains(&chat.id)
             } else if supervised(chat) {
@@ -3219,7 +3222,11 @@ impl DocHost {
                     .of_parent(owner)
                     .iter()
                     .rfind(|task| task.child_chat_id == chat.id)
-                    .is_some_and(|task| task.delivery_state == DeliveryState::Acknowledged)
+                    .is_some_and(|task| {
+                        // The turn before the wake ended after the child did too.
+                        task.delivery_state == DeliveryState::Acknowledged
+                            && ended.is_some_and(|ended| ended > task.updated_at)
+                    })
             } else {
                 matches!(
                     d.delivery,
@@ -3228,10 +3235,7 @@ impl DocHost {
             };
             let read = self.is_host(owner)
                 && !sessions.turn_in_flight(owner)
-                && sessions
-                    .session_status(owner)
-                    .and_then(|session| turn_ended_at(&session))
-                    .is_some_and(|ended| d.completed_at.is_some_and(|done| ended > done));
+                && ended.is_some_and(|ended| d.completed_at.is_some_and(|done| ended > done));
             if !handed
                 || !read
                 || sessions.turn_in_flight(&chat.id)
