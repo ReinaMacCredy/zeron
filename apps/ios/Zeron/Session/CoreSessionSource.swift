@@ -139,10 +139,8 @@ final class CoreSessionSource: SessionSource {
         next.uploadProgress = c.transferProgress
         next.prediction = c.prediction
         // Working state is shown at the transcript tail (layout engine), not here.
-        if let input = c.openInput {
-            next.questions = (input.requestId, input.questions.map {
-                SessionChrome.Question(id: $0.id, header: $0.header, text: $0.question, options: $0.options, multiSelect: $0.multiSelect, prefill: $0.prefill, multiline: $0.multiline, secret: $0.secret)
-            })
+        if let input = c.openInput, !input.answered {
+            next.ask = .init(id: input.requestId, questions: input.questions.map(SessionChrome.Question.init), approval: input.approval)
         }
         next.queue = c.queue.map { q in
             let gate: String? = switch q.gate {
@@ -295,8 +293,10 @@ final class CoreSessionSource: SessionSource {
         try? handle.interrupt()
     }
 
-    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
-        try? handle.respondInput(requestId: requestId, answers: answers.map { UserInputAnswer(questionId: $0.questionId, labels: $0.labels) })
+    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool {
+        guard app?.answer(chatId: chatId, requestId: requestId, answers) == true else { return false }
+        refresh()
+        return true
     }
 
     func answerConsent(requestId: String, questionId: String, answer: String) {

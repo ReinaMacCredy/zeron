@@ -26,6 +26,13 @@ struct SessionChrome: Equatable {
         var secret: Bool = false
     }
 
+    /// What the agent waits on, by request: the same question asked again is another request.
+    struct Ask: Equatable {
+        let id: String
+        let questions: [Question]
+        var approval: ApprovalOptions? = nil
+    }
+
     var uploadProgress: Double?
 
     struct QueuedItem: Equatable {
@@ -49,7 +56,7 @@ struct SessionChrome: Equatable {
     var placeholder = "Message"
     var controls = ComposerControls()
     var banner: Banner = .none
-    var questions: (requestId: String, items: [Question])?
+    var ask: Ask?
     var queue: [QueuedItem] = []
     var error: String?
     var limitPill: LimitPill?
@@ -110,8 +117,7 @@ struct SessionChrome: Equatable {
     static func == (a: SessionChrome, b: SessionChrome) -> Bool {
         a.title == b.title && a.subtitle == b.subtitle && a.hostName == b.hostName && a.running == b.running && a.canSteer == b.canSteer
             && a.placeholder == b.placeholder && a.controls == b.controls && a.banner == b.banner
-            && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
-            && a.queue == b.queue && a.error == b.error && a.limitPill == b.limitPill && a.prediction == b.prediction
+            && a.ask == b.ask && a.queue == b.queue && a.error == b.error && a.limitPill == b.limitPill && a.prediction == b.prediction
             && a.comments == b.comments && a.background == b.background && a.emptyNotice == b.emptyNotice
             && a.move == b.move && a.moveChatId == b.moveChatId && a.closed == b.closed && a.pickPages == b.pickPages
     }
@@ -128,7 +134,8 @@ protocol SessionSource: AnyObject {
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool
     func stop()
-    func answer(requestId: String, answers: [(questionId: String, labels: [String])])
+    /// False when it could not be sent; the question stays open.
+    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool
     func answerConsent(requestId: String, questionId: String, answer: String)
     func computerStill() async -> (sequence: UInt64, image: UIImage)?
     func computerStop() async throws -> Bool
@@ -214,6 +221,12 @@ extension SessionSource {
     func openChanges(from host: UIViewController, title: String) {}
     func removeStagedComment(_ id: String) {}
     func clearStagedComments() {}
+}
+
+extension SessionChrome.Question {
+    init(_ q: UserInputQuestion) {
+        self.init(id: q.id, header: q.header, text: q.question, options: q.options, multiSelect: q.multiSelect, prefill: q.prefill, multiline: q.multiline, secret: q.secret)
+    }
 }
 
 enum QueueAction {
@@ -318,8 +331,9 @@ final class FixtureSessionSource: SessionSource {
         }
     }
 
-    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) {
-        update { $0.questions = nil }
+    func answer(requestId: String, answers: [(questionId: String, labels: [String])]) -> Bool {
+        update { $0.ask = nil }
+        return true
     }
 
     func answerConsent(requestId: String, questionId: String, answer: String) {}

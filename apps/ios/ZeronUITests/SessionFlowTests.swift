@@ -75,17 +75,38 @@ final class SessionFlowTests: XCTestCase {
     }
 
     func testQuestionPanelAnswersAndResumes() {
-        let app = launch(["-route", "chat:chat-deploy"])
+        let app = launch(["-route", "chat:chat-deploy", "-fail-answer"])
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.tap()
-        input.typeText("Pick a tone for the post ?ask")
+        input.typeText("Pick a tone for the post ?ask-twice")
         app.buttons["composer-send"].tap()
         let option = app.buttons["question-option-0"]
-        XCTAssertTrue(option.waitForExistence(timeout: 20))
+        let send = app.buttons["question-next"]
+        let open = NSPredicate(format: "exists == true AND hittable == true AND selected == false")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: open, evaluatedWith: option)], timeout: 20), .completed)
         snapshot(app, "question")
+        XCTAssertFalse(send.isEnabled, "nothing is picked yet")
         option.tap()
+        XCTAssertTrue(option.isSelected)
+        app.buttons["question-fold"].tap()
+        let bar = app.buttons["question-answer"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.isHittable, "the composer is there while the question is folded")
+        snapshot(app, "question-folded")
+        bar.tap()
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        XCTAssertTrue(option.isSelected, "the pick outlives folding")
+        send.tap()
+        sleep(1)
+        XCTAssertTrue(option.isHittable, "an answer that did not go out leaves the question open")
+        send.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: open, evaluatedWith: option)], timeout: 20), .completed, "the same question asked again is open again")
+        snapshot(app, "question-again")
+        option.tap()
+        send.tap()
         XCTAssertTrue(input.waitForExistence(timeout: 10), "composer returns after answering")
+        XCTAssertTrue(option.waitForNonExistence(timeout: 5))
     }
 
     func testQueueWhileWorking() {

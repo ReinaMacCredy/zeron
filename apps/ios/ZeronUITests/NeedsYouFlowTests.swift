@@ -57,6 +57,7 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         snapshot(app, "question")
         first.tap()
+        app.buttons["question-next"].tap()
         let harness = app.buttons["question-option-1"]
         XCTAssertTrue(harness.waitForExistence(timeout: 5))
         harness.tap()
@@ -109,6 +110,7 @@ final class NeedsYouFlowTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         snapshot(app, "step-question")
         first.tap()
+        app.buttons["question-next"].tap()
         XCTAssertTrue(step.waitForNonExistence(timeout: 10))
         snapshot(app, "step-question-answered")
     }

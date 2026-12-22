@@ -16,6 +16,7 @@ enum Palette {
     static let hairline = dynamic(0xE2E2E6, 0x1E1E22)
     static let accent = dynamic(0x5B43E8, 0x8B7CF6)
     static let controlFill = dynamic(0x27272C, 0xE8E8EA, alpha: 0.075)
+    static let controlFillStrong = dual(UIColor(hex: 0x27272C, alpha: 0.12), UIColor(hex: 0xE8E8EA, alpha: 0.13))
     static let accentSoft = dynamic(0x5B43E8, 0x8B7CF6, alpha: 0.12)
     static let ask = dynamic(0xC2478F, 0xF08BC2)
     static let danger = dynamic(0xDC2626, 0xF87171)
