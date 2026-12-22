@@ -45,7 +45,9 @@ pub fn script_counts(commands: usize, tools: usize) -> String {
 pub fn device_read<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
     let reads = tool == "run_on_device"
         && !input["command"].is_string()
-        && ["wake", "stop"].iter().all(|flag| input[flag].as_bool() != Some(true));
+        && ["wake", "stop"]
+            .iter()
+            .all(|flag| input[flag].as_bool() != Some(true));
     input["commandId"].as_str().filter(|_| reads)
 }
 
