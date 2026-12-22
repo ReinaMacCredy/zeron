@@ -16,7 +16,7 @@ use crate::{lock, now_ms};
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Only ever shrink it: a retry under a larger slice leaves an earlier try's higher seqs staged on the host.
-const UPLOAD_SLICE_BYTES: usize = 120_000;
+const UPLOAD_SLICE_BYTES: usize = 60_000;
 const UPLOAD_PARALLEL: usize = 4;
 const UPLOAD_WIDEN_AFTER: usize = 8;
 const UPLOAD_SLICE_TRIES: u32 = 3;
@@ -40,18 +40,33 @@ pub(crate) fn deadline(method: &str) -> Duration {
     }
 }
 
+/// The slices of one upload the host has, kept across its retries: it stages them until the commit.
+pub(crate) type Landed = Mutex<HashSet<usize>>;
+
 /// After a failure one slice at a time, widening again over clean slices: one missed deadline drops the link under every slice in flight.
-async fn send_slices<F, Fut>(total: usize, send: F, landed: impl Fn(usize)) -> Result<()>
+async fn send_slices<F, Fut>(
+    total: usize,
+    have: &Landed,
+    send: F,
+    landed: impl Fn(usize),
+) -> Result<()>
 where
     F: Fn(usize) -> Fut,
     Fut: std::future::Future<Output = Result<Value>>,
 {
     use futures::stream::{FuturesUnordered, StreamExt};
 
-    let mut waiting: std::collections::VecDeque<usize> = (0..total).collect();
+    let mut waiting: std::collections::VecDeque<usize> = {
+        let have = lock(have);
+        (0..total).filter(|seq| !have.contains(seq)).collect()
+    };
+    let mut done = total - waiting.len();
+    if done > 0 {
+        landed(done);
+    }
     let mut flying = FuturesUnordered::new();
-    let mut window = UPLOAD_PARALLEL;
-    let (mut failures, mut clean, mut done) = (0, 0, 0);
+    let mut window = if done > 0 { 1 } else { UPLOAD_PARALLEL };
+    let (mut failures, mut clean) = (0, 0);
     loop {
         while flying.len() < window {
             let Some(seq) = waiting.pop_front() else {
@@ -65,6 +80,7 @@ where
         };
         match result {
             Ok(_) => {
+                lock(have).insert(seq);
                 done += 1;
                 landed(done);
                 failures = 0;
@@ -83,6 +99,7 @@ where
                     while let Some((seq, result)) = flying.next().await {
                         match result {
                             Ok(_) => {
+                                lock(have).insert(seq);
                                 done += 1;
                                 landed(done);
                             }
@@ -387,6 +404,7 @@ impl Relay {
         upload_id: &str,
         file_name: &str,
         data: &[u8],
+        landed: &Landed,
         progress: Option<ProgressFn>,
     ) -> Result<String> {
         let slices: Vec<&[u8]> = if data.is_empty() {
@@ -403,6 +421,7 @@ impl Relay {
         report(0);
         send_slices(
             total,
+            landed,
             |seq| {
                 let params = json!({ "uploadId": upload_id, "seq": seq, "data": b64::encode(slices[seq]) });
                 async move { self.call(device_id, methods::UPLOAD_CHUNK, params).await }
@@ -416,7 +435,13 @@ impl Relay {
                 methods::UPLOAD_COMMIT,
                 json!({ "uploadId": upload_id, "fileName": file_name }),
             )
-            .await?;
+            .await
+            // Refused, the host may have let the staged slices go: all of them again.
+            .inspect_err(|err| {
+                if matches!(err, ClientError::HostError(_)) {
+                    lock(landed).clear();
+                }
+            })?;
         if let Some(progress) = &progress {
             progress(1.0);
         }
@@ -803,9 +828,11 @@ mod tests {
                 }
             }
         };
-        send_slices(7, send, |done| landed.borrow_mut().push(done))
-            .await
-            .unwrap();
+        send_slices(7, &Landed::default(), send, |done| {
+            landed.borrow_mut().push(done)
+        })
+        .await
+        .unwrap();
         let (mut together, alone) = (sent.borrow()[..4].to_vec(), sent.borrow()[4..].to_vec());
         together.sort_unstable();
         assert_eq!(together, [0, 1, 2, 3]);
@@ -820,15 +847,42 @@ mod tests {
             tries.set(tries.get() + 1);
             async { Err(ClientError::HostUnavailable("timed out".into())) }
         };
-        assert!(send_slices(1, gone, |_| {}).await.is_err());
+        let have = Landed::default();
+        assert!(send_slices(1, &have, gone, |_| {}).await.is_err());
         assert_eq!(tries.get(), 1 + UPLOAD_SLICE_TRIES as usize);
         tries.set(0);
         let refused = |_| {
             tries.set(tries.get() + 1);
             async { Err(ClientError::HostError("too large".into())) }
         };
-        assert!(send_slices(4, refused, |_| {}).await.is_err());
+        assert!(send_slices(4, &have, refused, |_| {}).await.is_err());
         assert_eq!(tries.get(), UPLOAD_PARALLEL);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_tried_again_sends_only_what_the_host_lacks() {
+        let have = Landed::default();
+        let (sent, link_up) = (RefCell::new(Vec::new()), Cell::new(false));
+        let send = |seq: usize| {
+            sent.borrow_mut().push(seq);
+            let lands = link_up.get() || seq < 3;
+            async move {
+                if lands {
+                    Ok(Value::Null)
+                } else {
+                    Err(ClientError::HostUnavailable("timed out".into()))
+                }
+            }
+        };
+        assert!(send_slices(6, &have, send, |_| {}).await.is_err());
+        sent.borrow_mut().clear();
+        link_up.set(true);
+        let landed = RefCell::new(Vec::new());
+        send_slices(6, &have, send, |done| landed.borrow_mut().push(done))
+            .await
+            .unwrap();
+        assert_eq!(*sent.borrow(), [3, 4, 5]);
+        assert_eq!(*landed.borrow(), [3, 4, 5, 6], "its progress goes on from there");
     }
 
     fn page(len: u32) -> Vec<u8> {
