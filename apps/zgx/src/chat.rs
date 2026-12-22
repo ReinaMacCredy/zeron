@@ -6708,6 +6708,10 @@ async fn upload_as(
     };
     let mut seq = 0u64;
     let mut total_read = 0u64;
+    let wall = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as i64);
+    let mut last_sent = wall();
+    // Asleep between two slices, past the host's staging: an older host commits what is left.
+    let still_staged = |last_sent: i64| if zeron_rpc::upload_acks_fresh(last_sent, wall()) { Ok(()) } else { Err("failed") };
     loop {
         let (returned_file, read_so_far, chunk) = off_thread(move || {
             let chunk = read_upload_chunk(
@@ -6728,6 +6732,7 @@ async fn upload_as(
             None if seq == 0 => String::new(),
             None => break,
         };
+        let sent = wall();
         engine::get()
             .call(
                 "UploadChunk",
@@ -6735,14 +6740,17 @@ async fn upload_as(
             )
             .await
             .map_err(|e| engine::outcome(&e))?;
+        still_staged(last_sent)?;
+        last_sent = sent;
         seq += 1;
         if eof {
             break;
         }
     }
+    still_staged(last_sent)?;
     let file_name = base_name(name);
     let committed = engine::get()
-        .call("UploadCommit", routed(json!({ "uploadId": upload_id, "fileName": file_name })))
+        .call("UploadCommit", routed(json!({ "uploadId": upload_id, "fileName": file_name, "chunks": seq, "bytes": total_read })))
         .await
         .map_err(|e| engine::outcome(&e))?;
     committed["path"].as_str().map(Into::into).ok_or("failed")
