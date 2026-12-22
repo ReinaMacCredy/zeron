@@ -8,7 +8,7 @@ final class Toast: UIView {
     static func show(_ text: String, action: String? = nil, in window: UIWindow?, atTop: Bool = false, above bar: UIView? = nil, handler: (() -> Void)? = nil) {
         guard let window else { return }
         current?.dismiss(animated: false)
-        let toast = Toast(text: text, action: action, handler: handler)
+        let toast = Toast(text: text, action: action, width: window.bounds.width, handler: handler)
         toast.translatesAutoresizingMaskIntoConstraints = false
         window.addSubview(toast)
         let gap: CGFloat = 12
@@ -46,7 +46,7 @@ final class Toast: UIView {
         return top
     }
 
-    private init(text: String, action: String?, handler: (() -> Void)?) {
+    private init(text: String, action: String?, width: CGFloat, handler: (() -> Void)?) {
         super.init(frame: .zero)
         glass.translatesAutoresizingMaskIntoConstraints = false
         addSubview(glass)
@@ -58,6 +58,8 @@ final class Toast: UIView {
         let stack = UIStackView(arrangedSubviews: [label])
         stack.spacing = 14
         stack.alignment = .center
+        // Left to itself, Auto Layout wraps a two-line label at the width of the button beside it.
+        var room = width - 48 - 20 - (action == nil ? 20 : 10)
         if let action {
             var c = UIButton.Configuration.filled()
             c.title = action
@@ -78,7 +80,9 @@ final class Toast: UIView {
             b.setContentHuggingPriority(.required, for: .horizontal)
             b.setContentCompressionResistancePriority(.required, for: .horizontal)
             stack.addArrangedSubview(b)
+            room -= stack.spacing + b.intrinsicContentSize.width
         }
+        label.preferredMaxLayoutWidth = room
         stack.translatesAutoresizingMaskIntoConstraints = false
         glass.contentView.addSubview(stack)
         NSLayoutConstraint.activate([
