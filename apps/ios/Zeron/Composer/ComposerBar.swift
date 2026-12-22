@@ -1038,13 +1038,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             self.text = ghost
             return false
         }
-        guard images.count < 8, pastesAsFile(pasted: text, draft: textView.text) else { return !pastesChips(text, in: range) }
+        guard images.count < 8, pastesAsFile(pasted: text, draft: self.text) else { return !pastesChips(text, in: range) }
         images.append(.pastedText(text, name: nextPastedTextName(staged: images.map(\.name))))
         return false
     }
 
     private func pastesChips(_ text: String, in range: NSRange) -> Bool {
-        guard text.contains("](zeron-") else { return false }
+        guard text.contains("zeron-") else { return false }
         let words = chipped(text)
         guard ChipText.hasChips(words) else { return false }
         replaceWords(range, with: words)
