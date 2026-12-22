@@ -593,6 +593,11 @@ final class CoreSessionSource: SessionSource {
             for await (i, catalog) in group { out[i] = catalog }
             return out
         }
+        // The chat may have opened before its host's agent updated and gained models.
+        if current.instanceId == nil, modelsKey == "\(device)|\(harness)", let fresh = catalogs[0]?.models, !fresh.isEmpty, fresh != models {
+            models = fresh
+            refresh()
+        }
         var groups: [ModelCardViewController.Group] = []
         let labels = profileMenuLabels()
         for (i, provider) in providers.enumerated() {
