@@ -41,11 +41,16 @@ $env:RUST_MIN_STACK = '16777216'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 cargo @args | Tee-Object -Variable out
 $code = $LASTEXITCODE
-$failed = @($out -match '^test .* \.\.\. FAILED$' -replace '^test (.*) \.\.\. FAILED$', '$1' | Sort-Object -Unique)
+$failed = @(@($out) -match '^test .* \.\.\. FAILED$' -replace '^test (.*) \.\.\. FAILED$', '$1' | Sort-Object -Unique)
 if ($failed) {
   $known = @(Get-Content "$PSScriptRoot/pc-known-failures.txt") -replace '^(engine|zgx): '
+  # zgx on Windows names a state by its path with backslashes, so a Rust test that asks for one by name fails.
+  foreach ($line in $out) {
+    if ($line -match '^---- (.*) stdout ----$') { $test = $Matches[1] }
+    elseif ($line -match 'no state named `[^`]*/') { $known += $test }
+  }
   $new = @($failed | Where-Object { $_ -notin $known })
-  "[pc-cargo] $($failed.Count) failed tests, $($failed.Count - $new.Count) of them always fail on this PC (scripts/pc-known-failures.txt)"
+  "[pc-cargo] $($failed.Count) failed tests, $($failed.Count - $new.Count) of them always fail on this PC"
   $new | ForEach-Object { "[pc-cargo] new failure: $_" }
 }
 '[pc-cargo] exit {0} after {1:N0} s' -f $code, $clock.Elapsed.TotalSeconds

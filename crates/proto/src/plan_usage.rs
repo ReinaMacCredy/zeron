@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 
+use crate::routing::QuotaLimit;
 use crate::{AgentUsageWindow, HarnessId};
 
 pub fn from_reply(
@@ -120,11 +121,47 @@ pub fn claude_gateway(body: &serde_json::Value) -> Option<(Vec<AgentUsageWindow>
     Some((windows, Some(plan)))
 }
 
-/// The model family whose own weekly limit a usage window is; `None` for a window every model draws on.
-pub fn window_model(harness: HarnessId, label: &str) -> Option<&'static str> {
-    (harness == HarnessId::ClaudeCode)
-        .then(|| crate::routing::model_family(label))
-        .flatten()
+/// A usage window as a limit on the models it binds: Claude's per-model weeks, Antigravity's model groups.
+pub fn limit(harness: HarnessId, window: &AgentUsageWindow) -> QuotaLimit {
+    let label = window.label.as_str();
+    let (models, span) = match harness {
+        HarnessId::ClaudeCode => match crate::routing::model_family(label) {
+            Some(family) => (Some(family), "week"),
+            None => (None, label),
+        },
+        HarnessId::Antigravity => [
+            crate::ANTIGRAVITY_USAGE_GEMINI,
+            crate::ANTIGRAVITY_USAGE_OTHER,
+        ]
+        .into_iter()
+        .find_map(|group| Some((Some(group), label.strip_prefix(group)?.trim())))
+        .or_else(|| {
+            label
+                .rsplit_once(' ')
+                .map(|(group, span)| (Some(group), span))
+        })
+        .unwrap_or((None, label)),
+        _ => (None, label),
+    };
+    QuotaLimit {
+        models: models.map(str::to_ascii_lowercase),
+        window: span.to_ascii_lowercase(),
+        used_fraction: f64::from(window.used_fraction),
+        resets_at: window.resets_at.map(|at| at.timestamp_millis()),
+    }
+}
+
+/// The group in [`limit`] that `model` draws on, for a limit the provider reports without naming one.
+pub fn limit_group(harness: HarnessId, model: &str) -> Option<String> {
+    match harness {
+        HarnessId::ClaudeCode => crate::routing::model_family(model).map(str::to_owned),
+        HarnessId::Antigravity => {
+            let model = model.to_ascii_lowercase();
+            let (rank, group) = antigravity_group(&model);
+            (rank < 2).then(|| group.to_ascii_lowercase())
+        }
+        _ => None,
+    }
 }
 
 /// Claude's `/api/oauth/usage`: the 5-hour session and weekly buckets, each

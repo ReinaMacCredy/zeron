@@ -547,6 +547,15 @@ fn service_tier(request: &RunRequest) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The window a request sets; Codex caps it at the model's own and compacts at 90% of it.
+fn context_window(request: &RunRequest) -> Option<u64> {
+    request
+        .model_options
+        .get(zeron_proto::model_options::CODEX_CONTEXT)
+        .and_then(Value::as_str)
+        .and_then(zeron_proto::model_options::context_size_tokens)
+}
+
 fn collaboration_mode(plan: bool, model: &str, effort: Option<&str>) -> Value {
     json!({
         "mode": if plan { "plan" } else { "default" },
@@ -846,9 +855,9 @@ impl Harness for CodexHarness {
     /// that way (an omitted parameter keeps the previous value). The
     /// access mode, the computer grant and a branch cut are fixed when
     /// the thread starts.
-    /// Code Mode and "Only Zeron's MCP servers" are `thread/start` /
-    /// `thread/resume` config overrides, so switching either starts a fresh
-    /// thread.
+    /// Code Mode, the context window and "Only Zeron's MCP servers" are
+    /// `thread/start` / `thread/resume` config overrides, so switching one
+    /// starts a fresh thread.
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
             && live.auto_approve == next.auto_approve
@@ -857,6 +866,7 @@ impl Harness for CodexHarness {
             && (next.branch.is_none() || next.branch == live.branch)
             && live.code_mode == next.code_mode
             && live.zeron_mcp_only == next.zeron_mcp_only
+            && context_window(live) == context_window(next)
             && (next.model.is_some() || live.model.is_none())
             && (to_effort(next.reasoning).is_some() || to_effort(live.reasoning).is_none())
             && (service_tier(next).is_some() || service_tier(live).is_none())
@@ -1479,6 +1489,15 @@ fn thread_params(
             .as_object_mut()
             .expect("config overrides are an object")
             .insert("features.code_mode".into(), true.into());
+    }
+    if one_shot.is_none()
+        && let Some(window) = context_window(request)
+    {
+        p.entry("config")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .expect("config overrides are an object")
+            .insert("model_context_window".into(), window.into());
     }
     p.insert("cwd".into(), Value::String(request.cwd.clone()));
     p.insert("approvalPolicy".into(), approval_policy.into());

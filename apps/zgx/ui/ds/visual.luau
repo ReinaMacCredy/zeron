@@ -25,9 +25,9 @@
 --
 -- Colours are the script's words for our tokens (ds/visual_ink), so a
 -- visual follows the theme and any template. Its input goes back to the
--- script's handlers (`visuals.event`), and it is drawn again only when its
--- own tree changes shape: values, labels and colours follow in place, so a
--- slider being dragged keeps its drag while the script renders under it.
+-- script's handlers (`visuals.event`), and a node is built again only when
+-- its own make changes: values, labels, colours and what it holds follow in
+-- place, so a tab keeps its focus while the view under it is swapped.
 -- A send goes to `on_send` only from the person's own press or Enter, never from anything the script runs.
 -- A script that fails, or runs past its budget, shows one quiet line, as a
 -- picture that can't be shown does (its message only behind a secondary
@@ -63,6 +63,8 @@ export type Props = {
 	device: string?,
 	source: string?,
 	on_send: ((text: string) -> boolean)?,
+	-- What's about to change round a pressed control (`of`, or `within` once that's gone) leaves it where it is on screen (`grows` false: nothing changes yet but the focus).
+	hold: ((of: Ref, within: Ref, grows: boolean) -> ())?,
 	-- One written in the reply's own words (a `visual` fence, ds/markdown): it has no
 	-- title, and nothing checked it, so its code stands in for one that can't be drawn.
 	code: (() -> Node)?,
@@ -74,6 +76,8 @@ local REVS = ui.shared("visuals", {} :: { [string]: { rev: number, gen: number }
 -- When each fence still being written was last run, and how often one may be (ms).
 local RAN: { [string]: number } = {}
 local WRITING_PACE = 100
+-- How long after a press the script's next view is still its answer to it (ms): one that comes later moves as it likes.
+local ANSWER_MS = 1000
 
 local FRAME = 33
 
@@ -139,6 +143,9 @@ local FOLLOWS = {
 	open = true,
 	toggle = true,
 	submit = true,
+	children = true,
+	id = true,
+	p = true,
 }
 
 local function signature(v: any, out: { string })
@@ -175,19 +182,39 @@ local function signature(v: any, out: { string })
 			table.insert(out, if s.color then "c" else "-")
 		end
 	end
+	-- (Rust draws a surface by its path. What keeps its state here, no handler of the script's told of it, is another once its label is.)
+	if v.k == "scene" or v.k == "shader" then
+		table.insert(out, v.p)
+	elseif (v.k == "disclosure" and v.toggle == nil) or (v.k == "input" and v.change == nil) then
+		table.insert(out, v.label or "")
+	end
 	table.insert(out, "}")
 end
 
-local function index(node: any, into: { [string]: any })
-	into[node.p] = node
-	for _, child in node.children or {} do
-		index(child, into)
-	end
-	for _, row in node.rows or {} do
-		for _, cell in row do
-			index(cell, into)
+-- A node is known by its place among its siblings of a kind, not among them all: a line that comes or goes beside a control leaves it the control it was.
+local function index(node: any, id: string, into: { [string]: any }): any
+	local own = table.clone(node)
+	own.id = id
+	if node.children then
+		local seen: { [string]: number } = {}
+		own.children = {}
+		for i, child in node.children do
+			local nth = (seen[child.k] or 0) + 1
+			seen[child.k] = nth
+			own.children[i] = index(child, `{id}/{child.k}{nth}`, into)
 		end
 	end
+	if node.rows then
+		own.rows = {}
+		for r, row in node.rows do
+			own.rows[r] = {}
+			for c, cell in row do
+				own.rows[r][c] = index(cell, `{id}/{r}.{c}`, into)
+			end
+		end
+	end
+	into[id] = own
+	return own
 end
 
 type Ctx = {
@@ -196,7 +223,10 @@ type Ctx = {
 	at: (path: string) -> () -> any,
 	peek: (path: string) -> any,
 	gen: () -> number,
-	event: (handler: number?, arg: any?) -> (),
+	event: (id: string, handler: number?, arg: any?) -> (),
+	-- A control's box, and what's about to change round it leaving it where it is on screen.
+	box: (id: string) -> Ref,
+	hold: (id: string) -> (),
 	drew: (error: string?) -> (),
 	saved: (key: string) -> any,
 	save: (key: string, value: any) -> (),
@@ -210,7 +240,7 @@ local build: (n: any, ctx: Ctx, parent: string) -> Node
 local ALIGN_TEXT = { start = "start", center = "center", ["end"] = "right" }
 
 local function text(n: any, ctx: Ctx): Node
-	local get = ctx.at(n.p)
+	local get = ctx.at(n.id)
 	local size, line = ink.size(n.size)
 	local props: { [any]: any } = {
 		literal = true,
@@ -273,7 +303,7 @@ local function synced(get: () -> any, peek: () -> any, ctx: Ctx, initial: any): 
 		local v = value:get()
 		local now = peek()
 		if now and v ~= now.value then
-			ctx.event(now.change, v)
+			ctx.event(now.id, now.change, v)
 		end
 	end)
 	return value
@@ -281,8 +311,8 @@ end
 
 local Tabs = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get, peek = ctx.at(n.p), function()
-		return ctx.peek(n.p)
+	local get, peek = ctx.at(n.id), function()
+		return ctx.peek(n.id)
 	end
 	local value = synced(get, peek, ctx, n.value)
 	local options = {}
@@ -301,8 +331,8 @@ end)
 
 local Toggle = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get, peek = ctx.at(n.p), function()
-		return ctx.peek(n.p)
+	local get, peek = ctx.at(n.id), function()
+		return ctx.peek(n.id)
 	end
 	local value = synced(get, peek, ctx, n.value == true)
 	local function label(): string
@@ -331,8 +361,8 @@ end)
 
 local VisualSlider = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get, peek = ctx.at(n.p), function()
-		return ctx.peek(n.p)
+	local get, peek = ctx.at(n.id), function()
+		return ctx.peek(n.id)
 	end
 	local value = synced(get, peek, ctx, n.value)
 	local function label(): string
@@ -378,9 +408,9 @@ end
 
 local VisualInput = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get = ctx.at(n.p)
+	local get = ctx.at(n.id)
 	local function peek(): any
-		return ctx.peek(n.p)
+		return ctx.peek(n.id)
 	end
 	local key = `input:{n.key or n.p}`
 	local value = ui.use_state(n.value or "")
@@ -399,7 +429,7 @@ local VisualInput = ui.component(function(props: { n: any, ctx: Ctx }): Node
 		local v = value:get()
 		local now = peek()
 		if now and now.change and v ~= now.value then
-			ctx.event(now.change, v)
+			ctx.event(n.id, now.change, v)
 		end
 	end)
 	local field = ui.ref()
@@ -413,7 +443,7 @@ local VisualInput = ui.component(function(props: { n: any, ctx: Ctx }): Node
 		end
 		local typed = value:peek()
 		if now.submit then
-			ctx.event(now.submit, typed)
+			ctx.event(n.id, now.submit, typed)
 		end
 		if now.send == nil or ctx.sent(key) then
 			return
@@ -489,8 +519,8 @@ end)
 
 local VisualSelect = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get, peek = ctx.at(n.p), function()
-		return ctx.peek(n.p)
+	local get, peek = ctx.at(n.id), function()
+		return ctx.peek(n.id)
 	end
 	local value = synced(get, peek, ctx, n.value)
 	local function options(): { any }
@@ -566,9 +596,9 @@ local function ghost(props: { class: string, label: string | () -> string, icon:
 	}
 end
 
-local Disclosure = ui.component(function(props: { n: any, ctx: Ctx, kids: { Node } }): Node
+local Disclosure = ui.component(function(props: { n: any, ctx: Ctx, body: Node }): Node
 	local n, ctx = props.n, props.ctx
-	local get = ctx.at(n.p)
+	local get = ctx.at(n.id)
 	local open = ui.use_state(n.open == true)
 	local seen = n.open == true
 	ui.effect(function()
@@ -599,16 +629,17 @@ local Disclosure = ui.component(function(props: { n: any, ctx: Ctx, kids: { Node
 			},
 			on_click = function()
 				local v = not open:peek()
+				ctx.hold(n.id)
 				open:set(v)
-				local now = ctx.peek(n.p)
+				local now = ctx.peek(n.id)
 				if now and now.toggle then
-					ctx.event(now.toggle, v)
+					ctx.event(n.id, now.toggle, v)
 				end
 			end,
 		},
 		ui.show(function(): boolean
 			return open:get()
-		end, ui.column { class = "visual-disclosure-body", w_full = true, min_w = 0, gap = "$space.2", props.kids }),
+		end, props.body),
 	}
 end)
 
@@ -704,7 +735,7 @@ end
 
 local Canvas = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get = ctx.at(n.p)
+	local get = ctx.at(n.id)
 	local pointer = ui.use_state(nil :: any)
 	local held = false
 	local reads_pointer = false
@@ -766,10 +797,10 @@ local Canvas = ui.component(function(props: { n: any, ctx: Ctx }): Node
 		end,
 		on_click = if n.click
 			then function(e: any)
-				local now = ctx.peek(n.p)
+				local now = ctx.peek(n.id)
 				if now and now.click then
 					local p = pointer:peek()
-					ctx.event(now.click, { x = e.local_x or (p and p.x) or 0, y = e.local_y or (p and p.y) or 0 })
+					ctx.event(n.id, now.click, { x = e.local_x or (p and p.x) or 0, y = e.local_y or (p and p.y) or 0 })
 				end
 			end
 			else nil,
@@ -778,7 +809,7 @@ end)
 
 local Surface = ui.component(function(props: { n: any, ctx: Ctx }): Node
 	local n, ctx = props.n, props.ctx
-	local get = ctx.at(n.p)
+	local get = ctx.at(n.id)
 	local box = ui.ref()
 	local src = ui.use_state("")
 	local labels = ui.use_state({} :: { any })
@@ -807,7 +838,7 @@ local Surface = ui.component(function(props: { n: any, ctx: Ctx }): Node
 		if not visible:peek() then
 			return
 		end
-		local now = ctx.peek(n.p)
+		local now = ctx.peek(n.id)
 		local w = box.width or 0
 		if not now or w <= 0 then
 			return
@@ -1041,7 +1072,7 @@ local function chart_table(get: () -> any): Node
 	}
 end
 
-local ChartData = ui.component(function(props: { get: () -> any }): Node
+local ChartData = ui.component(function(props: { get: () -> any, hold: () -> () }): Node
 	local open = ui.use_state(false)
 	return ui.column {
 		class = "visual-chart-data",
@@ -1059,6 +1090,7 @@ local ChartData = ui.component(function(props: { get: () -> any }): Node
 				Icon { name = "chevron-right", size = 13 },
 			},
 			on_click = function()
+				props.hold()
 				open:toggle()
 			end,
 		},
@@ -1092,7 +1124,10 @@ end)
 local ITEMS = { start = "start", center = "center", ["end"] = "end" }
 local JUSTIFY = { start = "start", center = "center", ["end"] = "end", between = "between" }
 
-local function place(props: { [any]: any }, n: any, parent: string)
+local function place(props: { [any]: any }, n: any, parent: string, ctx: Ctx)
+	if CONTROLS[n.k] or n.click then
+		props.ref = ctx.box(n.id)
+	end
 	if n.w then
 		props.w = raw(n.w, "a visual's width for this, as its script asks")
 		props.shrink = 0
@@ -1107,12 +1142,41 @@ local function place(props: { [any]: any }, n: any, parent: string)
 	return props
 end
 
+-- Nodes in a box styled by `props`, each kept while it's of one make: what's pressed changes round its control, which stays with its focus.
+local function kids(list: () -> { any }, ctx: Ctx, parent: string, props: { [any]: any }): Node
+	props.key = function(item: any): string
+		return item.key
+	end
+	return ui.each(ui.computed(function(): { any }
+		local out = {}
+		for _, node in list() do
+			local key = { node.id }
+			signature(node, key)
+			table.insert(out, { id = node.id, key = table.concat(key, " ") })
+		end
+		return out
+	end), function(item: any): Node
+		-- (A node this can't draw stays in its place, said so: what's round it goes on.)
+		local ok, built = pcall(build, ctx.peek(item.id), ctx, parent)
+		if ok then
+			return if parent == "grid" then ui.column { min_w = 0, built } else built
+		end
+		return problem(function(): string
+			return tostring(built)
+		end)
+	end, props)
+end
+
+local function children(n: any, ctx: Ctx): () -> { any }
+	local get = ctx.at(n.id)
+	return function(): { any }
+		local now = get()
+		return now and now.children or {}
+	end
+end
+
 local function stack(n: any, ctx: Ctx, parent: string): Node
 	local row = n.k == "row"
-	local kids: { Node } = {}
-	for _, child in n.children or {} do
-		table.insert(kids, build(child, ctx, n.k))
-	end
 	local props: { [any]: any } = {
 		class = if row then "visual-row" else "visual-column",
 		w_full = parent ~= "row",
@@ -1121,7 +1185,7 @@ local function stack(n: any, ctx: Ctx, parent: string): Node
 		items = if row then (ITEMS[n.align] or "start") elseif n.align == "start" then nil else ITEMS[n.align],
 		justify = JUSTIFY[n.justify],
 		flex_wrap = row and n.wrap or nil,
-		kids,
+		direction = n.k,
 	}
 	if n.hover or n.click then
 		local h = ui.theme.get("space.2")
@@ -1138,21 +1202,20 @@ local function stack(n: any, ctx: Ctx, parent: string): Node
 			props.role = "button"
 			props.focusable = true
 			props.on_click = function()
-				local now = ctx.peek(n.p)
-				ctx.event(now and now.click)
+				local now = ctx.peek(n.id)
+				ctx.event(n.id, now and now.click)
 			end
 			props.on_key = function(e: any): boolean
 				if e.key == "Enter" or e.key == " " then
-					local now = ctx.peek(n.p)
-					ctx.event(now and now.click)
+					local now = ctx.peek(n.id)
+					ctx.event(n.id, now and now.click)
 					return true
 				end
 				return false
 			end
 		end
 	end
-	place(props, n, parent)
-	return if row then ui.row(props) else ui.column(props)
+	return kids(children(n, ctx), ctx, n.k, place(props, n, parent, ctx))
 end
 
 build = function(n: any, ctx: Ctx, parent: string): Node
@@ -1160,15 +1223,11 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 	if k == "column" or k == "row" then
 		return stack(n, ctx, parent)
 	elseif k == "grid" then
-		local kids: { Node } = {}
-		for _, child in n.children or {} do
-			table.insert(kids, ui.column { min_w = 0, build(child, ctx, "grid") })
-		end
-		return ui.grid(place({ class = "visual-grid", w_full = true, cols = n.columns, gap = raw(n.gap, "a visual's gap, as its script asks"), kids }, n, parent))
+		return kids(children(n, ctx), ctx, "grid", place({ class = "visual-grid", w_full = true, grid = true, cols = n.columns, gap = raw(n.gap, "a visual's gap, as its script asks") }, n, parent, ctx))
 	elseif k == "text" then
 		local node = text(n, ctx)
 		if parent == "row" and (n.w or n.grow) then
-			return ui.column(place({ min_w = 0, node }, n, parent))
+			return ui.column(place({ min_w = 0, node }, n, parent, ctx))
 		end
 		return node
 	elseif k == "rule" then
@@ -1180,7 +1239,7 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 		local s = raw(n.size, "a visual's room, as its script asks")
 		return ui.div { w = s, h = s, shrink = 0 }
 	elseif k == "stat" then
-		local get = ctx.at(n.p)
+		local get = ctx.at(n.id)
 		local function field(name: string): () -> any
 			return function(): any
 				local now = get()
@@ -1198,7 +1257,7 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 					return if now and now.tone then ink.paint(now.tone) else nil
 				end,
 			},
-		}, n, parent))
+		}, n, parent, ctx))
 	elseif k == "table" then
 		local count = 0
 		for _, row in n.rows or {} do
@@ -1221,22 +1280,27 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 					return build(cell, ctx, "cell")
 				end,
 			},
-		}, n, parent))
+		}, n, parent, ctx))
 	elseif k == "chart" then
-		local get = ctx.at(n.p)
+		local get = ctx.at(n.id)
 		return ui.column(place({
 			w_full = parent ~= "row",
 			min_w = 0,
 			gap = "$space.2",
 			Chart { data = get, height = n.h, label = ctx.title() },
-			ChartData { get = get },
-		}, n, parent))
+			ChartData {
+				get = get,
+				hold = function()
+					ctx.hold(n.id)
+				end,
+			},
+		}, n, parent, ctx))
 	elseif k == "canvas" then
-		return ui.column(place({ w_full = parent ~= "row", min_w = 0, Canvas { n = n, ctx = ctx } }, n, parent))
+		return ui.column(place({ w_full = parent ~= "row", min_w = 0, Canvas { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "scene" or k == "shader" then
-		return ui.column(place({ w_full = parent ~= "row", min_w = 0, Surface { n = n, ctx = ctx } }, n, parent))
+		return ui.column(place({ w_full = parent ~= "row", min_w = 0, Surface { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "button" and n.send ~= nil then
-		local get = ctx.at(n.p)
+		local get = ctx.at(n.id)
 		local key = `button:{n.send}`
 		return Button(place({
 			class = "visual-send-button",
@@ -1246,12 +1310,12 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 				return ctx.sent(key) or not ctx.can_send
 			end,
 			on_click = function()
-				local now = ctx.peek(n.p)
+				local now = ctx.peek(n.id)
 				if not now or ctx.sent(key) then
 					return
 				end
 				if now.click then
-					ctx.event(now.click)
+					ctx.event(n.id, now.click)
 				end
 				ctx.send(key, now.send)
 			end,
@@ -1265,15 +1329,15 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 				end,
 				literal = true,
 			},
-		}, n, parent))
+		}, n, parent, ctx))
 	elseif k == "button" then
-		local get = ctx.at(n.p)
+		local get = ctx.at(n.id)
 		return Button(place({
 			tone = if n.primary then "primary" else "secondary",
 			size = "sm",
 			on_click = function()
-				local now = ctx.peek(n.p)
-				ctx.event(now and now.click)
+				local now = ctx.peek(n.id)
+				ctx.event(n.id, now and now.click)
 			end,
 			ui.text {
 				function(): string
@@ -1282,19 +1346,15 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 				end,
 				literal = true,
 			},
-		}, n, parent))
+		}, n, parent, ctx))
 	elseif k == "tabs" then
-		return ui.row(place({ min_w = 0, Tabs { n = n, ctx = ctx } }, n, parent))
+		return ui.row(place({ min_w = 0, Tabs { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "input" then
-		return ui.column(place({ w_full = parent ~= "row", min_w = 0, VisualInput { n = n, ctx = ctx } }, n, parent))
+		return ui.column(place({ w_full = parent ~= "row", min_w = 0, VisualInput { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "select" then
-		return ui.row(place({ min_w = 0, VisualSelect { n = n, ctx = ctx } }, n, parent))
+		return ui.row(place({ min_w = 0, VisualSelect { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "disclosure" then
-		local kids: { Node } = {}
-		for _, child in n.children or {} do
-			table.insert(kids, build(child, ctx, "column"))
-		end
-		return ui.column(place({ w_full = parent ~= "row", min_w = 0, Disclosure { n = n, ctx = ctx, kids = kids } }, n, parent))
+		return ui.column(place({ w_full = parent ~= "row", min_w = 0, Disclosure { n = n, ctx = ctx, body = kids(children(n, ctx), ctx, "column", { class = "visual-disclosure-body", w_full = true, min_w = 0, gap = "$space.2" }) } }, n, parent, ctx))
 	elseif k == "quiz" then
 		local key = `quiz:{n.key or n.p}`
 		return ui.column(place({
@@ -1309,19 +1369,22 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 				save = function(value: any)
 					ctx.save(key, value)
 				end,
+				hold = function()
+					ctx.hold(n.id)
+				end,
 				on_send = if ctx.can_send
 					then function(text: string): boolean
 						return ctx.send(nil, text)
 					end
 					else nil,
 			},
-		}, n, parent))
+		}, n, parent, ctx))
 	elseif k == "toggle" then
-		return ui.row(place({ min_w = 0, Toggle { n = n, ctx = ctx } }, n, parent))
+		return ui.row(place({ min_w = 0, Toggle { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "slider" then
-		return ui.column(place({ w_full = parent ~= "row", min_w = 0, VisualSlider { n = n, ctx = ctx } }, n, parent))
+		return ui.column(place({ w_full = parent ~= "row", min_w = 0, VisualSlider { n = n, ctx = ctx } }, n, parent, ctx))
 	elseif k == "link" then
-		local get = ctx.at(n.p)
+		local get = ctx.at(n.id)
 		return ui.text(place({
 			function(): string
 				local now = get()
@@ -1336,19 +1399,19 @@ build = function(n: any, ctx: Ctx, parent: string): Node
 			color = "$accent",
 			hover = { color = "$accent.hover" },
 			on_click = function()
-				local now = ctx.peek(n.p)
+				local now = ctx.peek(n.id)
 				if now and now.url then
 					Links.open(now.url)
 				end
 			end,
 			context_menu = function(e: PointerEvent): { Node }?
-				local now = ctx.peek(n.p)
+				local now = ctx.peek(n.id)
 				if now and type(now.url) == "string" and Links.web(now.url) then
 					return Links.menu_for(now.url)(e)
 				end
 				return nil
 			end,
-		}, n, parent))
+		}, n, parent, ctx))
 	end
 	return ui.div {}
 end
@@ -1398,6 +1461,37 @@ return ui.component(function(props: Props): Node
 		local r = REVS:get()[id]
 		return if r then r.rev else -1
 	end)
+	local whole = ui.ref()
+	local boxes: { [string]: Ref } = {}
+	local function box(control: string): Ref
+		local r = boxes[control] or ui.ref()
+		boxes[control] = r
+		return r
+	end
+	-- The control last used, "" for the visual itself: what the script makes of it comes in later, with the view's next `rev`.
+	local pressed, pressed_at = "", 0
+	local function press(control: string)
+		pressed, pressed_at = control, ui.now()
+	end
+	local function keep()
+		if props.hold then
+			props.hold(boxes[pressed] or whole, whole, true)
+		end
+	end
+	local function hold(control: string)
+		press(control)
+		keep()
+	end
+	local held_rev = rev:peek()
+	ui.effect(function()
+		local now = rev:get()
+		if now ~= held_rev then
+			held_rev = now
+			if ui.now() - pressed_at < ANSWER_MS then
+				keep()
+			end
+		end
+	end)
 	local gen = ui.computed(function(): number
 		local r = REVS:get()[id]
 		return if r then r.gen else -1
@@ -1411,18 +1505,12 @@ return ui.component(function(props: Props): Node
 		local into = {}
 		local tree = snap:get().tree
 		if tree then
-			index(tree, into)
+			index(tree, "", into)
 		end
 		return into
 	end)
 	local shape = ui.computed(function(): string
-		local s = snap:get()
-		if s.state ~= "ready" or not s.tree then
-			return s.state or "loading"
-		end
-		local out = { "ready" }
-		signature(s.tree, out)
-		return table.concat(out, " ")
+		return snap:get().state or "loading"
 	end)
 	local drew = ui.use_state("")
 	local function saved(key: string): any
@@ -1461,11 +1549,14 @@ return ui.component(function(props: Props): Node
 		gen = function(): number
 			return gen:get()
 		end,
-		event = function(handler: number?, arg: any?)
+		event = function(control: string, handler: number?, arg: any?)
 			if type(handler) == "number" then
+				press(control)
 				pcall(ui.invoke, "visuals.event", { id = id, h = handler, arg = arg })
 			end
 		end,
+		box = box,
+		hold = hold,
 		drew = function(error: string?)
 			local message = error or ""
 			if drew:peek() ~= message then
@@ -1511,6 +1602,7 @@ return ui.component(function(props: Props): Node
 	local code = props.code
 	local function frame(): Node
 	return ui.column {
+		ref = whole,
 		class = "visual",
 		role = "group",
 		label = title(),
@@ -1521,6 +1613,12 @@ return ui.component(function(props: Props): Node
 		pt = ui.raw(11, "the visual's frame, as the design's"),
 		px = ui.raw(14, "the visual's frame, as the design's"),
 		pb = ui.raw(12, "the visual's frame, as the design's"),
+		-- (A press focuses its control, which a list brings clear of its edges: out from under the pointer, its click lost.)
+		on_press = function()
+			if props.hold then
+				props.hold(whole, whole, false)
+			end
+		end,
 		ui.show(function(): boolean
 			return code == nil or resettable:get()
 		end, ui.row {
@@ -1552,6 +1650,7 @@ return ui.component(function(props: Props): Node
 					label = locale.s("ds.visual.reset"),
 					icon = Icon { name = "refresh", size = 13 },
 					on_click = function()
+						hold("")
 						pcall(ui.invoke, "visuals.reset", id)
 						drew:set("")
 						sent:set({})
@@ -1591,19 +1690,9 @@ return ui.component(function(props: Props): Node
 						return snap:get().error or ""
 					end)
 				end
-				local tree = snap:peek().tree
-				if not tree then
-					return ui.div {}
-				end
-				-- (A tree this can't draw stays in its place, said so: the
-				-- transcript round it goes on.)
-				local ok, built = pcall(build, tree, ctx, "root")
-				if ok then
-					return built
-				end
-				return problem(function(): string
-					return tostring(built)
-				end)
+				return kids(function(): { any }
+					return { nodes:get()[""] }
+				end, ctx, "root", { w_full = true, min_w = 0 })
 			end, { w_full = true }),
 			ui.show(
 				function(): boolean

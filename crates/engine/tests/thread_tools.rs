@@ -628,6 +628,7 @@ async fn create_thread_never_copies_the_creators_profile_and_applies_the_one_ask
     let reviewer = create(zeron_engine::doc_host::ProfileParams {
         access: Some(zeron_proto::AccessMode::Supervised),
         model_options: Some(options("slow")),
+        context: None,
         instructions: Some("Review only.".into()),
         profile_id: Some("reviewer".into()),
         disabled_tools: vec!["WebFetch".into()],
