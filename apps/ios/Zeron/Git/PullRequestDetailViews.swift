@@ -258,7 +258,7 @@ final class PrActivityCell: UITableViewCell {
     private let state = PrText.label(Fonts.ui(.sans, 13), Palette.secondary)
     private let when = PrText.label(Fonts.ui(.sans, 13), Palette.secondary)
     private let place = PrText.label(Fonts.ui(.mono, 11.5), Palette.secondary)
-    private let body = PrText.label(Fonts.ui(.sans, 14.5), Palette.text, lines: 0)
+    private let body = PrText.reader()
     private let box = PrCard()
     private let foot = UIStackView()
 

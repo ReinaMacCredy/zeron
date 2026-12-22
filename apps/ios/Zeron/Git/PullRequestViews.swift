@@ -43,6 +43,18 @@ enum PrText {
         return view
     }
 
+    /// Text whose links open.
+    static func reader() -> UITextView {
+        let text = UITextView()
+        text.isEditable = false
+        text.isScrollEnabled = false
+        text.backgroundColor = .clear
+        text.textContainerInset = .zero
+        text.textContainer.lineFragmentPadding = 0
+        text.linkTextAttributes = [.foregroundColor: Palette.accent]
+        return text
+    }
+
     static func mark(_ side: CGFloat, tint: UIColor) -> UIImageView {
         let view = icon(nil, 0, tint: tint)
         view.image = PRIcon.image(side: side)
@@ -51,7 +63,8 @@ enum PrText {
 
     /// A pull request's own words: headings, lists, code and links, read line by line.
     static func body(_ text: String, size: CGFloat) -> NSAttributedString {
-        let clean = text.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
+        // Comments go, but not the ones shown as code.
+        let clean = text.replacingOccurrences(of: "(```[\\s\\S]*?```|`[^`\\n]*`)|<!--[\\s\\S]*?-->", with: "$1", options: .regularExpression)
             .replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let out = NSMutableAttributedString()
@@ -96,7 +109,8 @@ enum PrText {
             } else if intent.contains(.stronglyEmphasized) {
                 attrs[.font] = Fonts.ui(.sansSemibold, size)
             }
-            if let link = run.link { attrs[.link] = link }
+            // Anyone can write a pull request: no link may start another app.
+            if let link = run.link, ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") { attrs[.link] = link }
             out.append(NSAttributedString(string: String(parsed[run.range].characters), attributes: attrs))
         }
         return out

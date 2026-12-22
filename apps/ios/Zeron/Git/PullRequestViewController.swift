@@ -231,13 +231,7 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         views.append(("Agent", agentCard(d)))
         let body = d.body.trimmingCharacters(in: .whitespacesAndNewlines)
         if !body.isEmpty {
-            let text = UITextView()
-            text.isEditable = false
-            text.isScrollEnabled = false
-            text.backgroundColor = .clear
-            text.textContainerInset = .zero
-            text.textContainer.lineFragmentPadding = 0
-            text.linkTextAttributes = [.foregroundColor: Palette.accent]
+            let text = PrText.reader()
             text.attributedText = PrText.body(body, size: 15)
             text.heightAnchor.constraint(equalToConstant: ceil(text.sizeThatFits(CGSize(width: max(1, table.bounds.width - 32), height: .greatestFiniteMagnitude)).height)).isActive = true
             text.accessibilityIdentifier = "pr-body"
@@ -301,25 +295,37 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
         if total == 0 {
             card.add(PrCardRow(icon: PrText.icon("minus.circle", 17, tint: Palette.tertiary), title: d.checksEmpty ?? "No checks", identifier: "pr-checks"))
         } else {
-            let tone: PrTone = failed > 0 ? .danger : running > 0 ? .warning : .positive
-            let title = failed > 0 ? "\(failed) of \(total) checks failing" : running > 0 ? "Checks running" : "All checks passed"
-            let row = PrCardRow(icon: PrText.icon(tone.checkSymbol, 17, tint: tone.color), title: title, value: failed > 0 ? "\(passed) passed" : "\(total - running) of \(total)", folds: true, identifier: "pr-checks", tap: {})
+            // The core's own verdict: a cancelled check reads as neutral by itself and still fails the run.
+            let tone = d.ci.tone
+            let title = switch tone {
+            case .danger: failed > 0 ? "\(failed) of \(total) checks failing" : "Checks failing"
+            case .warning: "Checks running"
+            case .positive: "All checks passed"
+            case .muted, .merged: "Checks: \(d.ci.label.lowercased())"
+            }
+            let value = switch tone {
+            case .danger: "\(passed) passed"
+            case .warning: "\(total - running) of \(total)"
+            case .positive, .muted, .merged: "\(total)"
+            }
+            let row = PrCardRow(icon: PrText.icon(tone.checkSymbol ?? "minus.circle", 17, tint: tone.color), title: title, value: value, folds: true, identifier: "pr-checks", tap: {})
             fold("checks", card, row, d.checks.map { check in
-                let url = check.url.flatMap(URL.init(string:))
+                let url = check.url.flatMap(URL.init(string:)).flatMap { ["http", "https"].contains($0.scheme?.lowercased() ?? "") ? $0 : nil }
                 return PrCardRow(icon: PrText.icon(check.chip.tone.checkSymbol ?? "minus.circle", 13, tint: check.chip.tone.color), title: check.name, value: check.chip.label, inner: true, identifier: "pr-check-\(check.name)", tap: url.map { url in { UIApplication.shared.open(url) } })
             })
         }
 
-        let judged = Set(d.verdicts.map(\.login))
-        let waiting = controls?.reviewers.filter { $0.requested && !judged.contains($0.login) } ?? []
-        let people = d.verdicts.count + waiting.count
+        let waiting = controls?.reviewers.filter(\.requested) ?? []
+        let asked = Set(waiting.map(\.login))
+        let verdicts = d.verdicts.filter { !asked.contains($0.login) }
+        let people = verdicts.count + waiting.count
         let triage = controls?.canTriage == true && d.isOpen
         let tone = d.review?.tone ?? .muted
         let eye = PrText.icon("eye", 16, tint: d.review?.label == "Awaiting review" ? Palette.secondary : tone.color)
         let title = d.review?.label ?? (people == 0 ? "No reviews yet" : "Awaiting review")
         let row = PrCardRow(icon: eye, title: title, value: people == 0 ? nil : "\(people) reviewer\(people == 1 ? "" : "s")", folds: people > 0 || triage, identifier: "pr-reviewers", tap: people > 0 || triage ? {} : nil)
         if people > 0 || triage {
-            var rows: [UIView] = d.verdicts.map { PrCardRow(icon: PrAvatar($0.login, side: 24), title: $0.login, value: $0.chip.label, tone: $0.chip.tone.color, inner: true) }
+            var rows: [UIView] = verdicts.map { PrCardRow(icon: PrAvatar($0.login, side: 24), title: $0.login, value: $0.chip.label, tone: $0.chip.tone.color, inner: true) }
             rows += waiting.map { PrCardRow(icon: PrAvatar($0.login, side: 24), title: $0.login, value: "Waiting", inner: true) }
             if triage {
                 rows.append(PrCardRow(icon: PrText.icon("plus", 13, .semibold, tint: Palette.accent), title: "Request a review", inner: true, identifier: "pr-request-review") { [weak self] in self?.pickReviewers() })
@@ -344,8 +350,8 @@ final class PullRequestViewController: UIViewController, UITableViewDataSource, 
                 nil
             } else if draft {
                 "This pull request is still a draft."
-            } else if failed > 0 {
-                failed == 1 ? "A check is failing." : "\(failed) checks are failing."
+            } else if d.ci.tone == .danger {
+                failed == 1 ? "A check is failing." : failed > 1 ? "\(failed) checks are failing." : "Checks are failing."
             } else {
                 d.blockers.first.map { $0 + "." }
             }
