@@ -123,6 +123,8 @@ final class CoreSessionSource: SessionSource {
             if row?.isCloud != true {
                 next.banner = .failed("\(c.host.name ?? "Host") is offline — will send when it's back")
             }
+        } else if c.sendState == .sending, c.transferStalled {
+            next.banner = .working(since: nil, word: "\(c.host.name ?? "Host") isn't answering, still trying")
         } else if c.sendState == .sending {
             next.banner = .sending(progress: c.transferProgress)
         } else if app?.connectivity?.state == .offline {
