@@ -52,7 +52,7 @@ worktree.
     For a visual proof that has to precede the merge, first run
     `scripts/seed-worktree-target.sh --ssd`, which replaces the links with
     clones of the main checkout's targets on disk. Whole suites and the app
-    build run once, on `main`, in the merge gate.
+    build run once, in the merge gate.
 - Visual proofs run in an isolated Dev app on its own engine, port and data
   (`scripts/run-zgx-dev.sh`, which `zeron app launch --zgx` runs), never in
   `/Applications/Zeron.app`, which hosts the running sessions. Pick an `N` no other bundle uses and set
@@ -106,37 +106,55 @@ from the main checkout; `scripts/heavy uninstall` turns all of it off.
   PC. It syncs the chat's own folder, not a worktree, and the PC scripts it
   runs (`./scripts/pc-cargo.ps1`, `./scripts/pc-zgx-ui.ps1`) take the same turn.
 
-## Finishing a worktree: merge gate, then clean up
+## Finishing a worktree: hand the branch to "Build & merge"
 
-When the work is verified, run this gate from the main checkout and act on it
-in the same hand-off, without waiting to be asked:
+One thread, titled `Build & merge`, runs the whole suites and merges for every
+thread, several branches at a time (Reina, 2026-12-23, on trial). Everyone else:
 
-1. `git status --short` in the main checkout. Compare the tracked modified
-   files against `git diff --name-only main...<branch>`. Any overlap means a
-   peer is mid-edit in a file you touched: stop, report, leave the merge to
-   Reina.
-2. No overlap: `git merge --no-edit <branch>`. A conflict means abort
-   (`git merge --abort`), report, stop.
-3. Merge landed: from the main checkout run the filtered tests of the modules
-   you changed (`cargo test -p <crate> --lib <filter>`; for `apps/zgx`,
-   `cargo test --no-fail-fast` there plus `scripts/pc-run.sh ui`). They run on
-   the PC. Then compile on this Mac what the PC cannot:
-   `ZERON_MAC='merge gate' cargo check -p <crate>` for each crate you touched,
-   and any Unix-only test file you changed. Run them as separate commands, not
-   as one script inside `lockf` or `scripts/heavy`, which would hold the Mac
-   while the PC works. A new failure means revert the merge commit and report.
-4. Green: `git worktree remove --force .maestro/worktree/<slug>` and
+1. Commit in your worktree. Run `cargo check` and the filtered tests of what you
+   changed. Never a whole suite: no unfiltered `cargo test` in `apps/zgx` or on
+   `zeron-engine`, no `scripts/pc-run.sh ui` without a file filter.
+2. Hand it in: find the thread by its title with `list_threads` and send it a
+   message (`send_message_to_thread` with `peer: true`; Reina approved it for
+   this) with the branch and commit, what Reina asked for in her words, the
+   checks you ran, screenshots of anything visible, and whether iOS, Android or
+   macOS-only code changed. Then end your turn: its answer wakes you.
+3. Returned: fix it in the same worktree and hand it in again.
+4. Merged: `git worktree remove --force .maestro/worktree/<slug>` and
    `git branch -d <branch>`. Quit your Dev app and move its
    `ZERON_DEV_ROOT` folder to `~/.Trash` (the dcg guard blocks recursive
    deletes; `mv` is the sanctioned path). A worktree Zeron made for your
    chat (under `~/.zeron/worktrees/`) stays, with its branch: Zeron
    recreates it at the chat's next turn if it is gone, and its cleanup is
-   Reina's call.
-5. Report the merge commit, the check you ran, and that the running app still
+   Reina's call. Report the merge commit, and that the running app still
    carries the old code until Reina rebuilds.
 
-Branches the gate refused stay in their worktree; say so in the hand-off so
-the next session does not mistake them for abandoned.
+A commit made straight on `main` needs no branch: run its filtered tests and
+send its hash the same way. It is tested with the next batch.
+
+If no such thread exists, tell Reina instead of merging.
+
+### The gate, run by "Build & merge" alone
+
+1. In `.maestro/worktree/batch`, on a branch `batch/<date>-<n>` cut from
+   `main`, merge every branch handed in (`git merge --no-ff --no-edit`).
+2. Run once, on that batch, the suites its changes can affect: the filtered
+   tests of the changed modules, `cargo test --no-fail-fast` in `apps/zgx`,
+   `scripts/pc-run.sh ui`. On this Mac, what the PC cannot compile:
+   `ZERON_MAC='merge gate' cargo check -p <crate>` for each changed crate, the
+   changed Unix-only test files, and iOS when it changed. Run them as separate
+   commands, not as one script inside `lockf` or `scripts/heavy`, which would
+   hold the Mac while the PC works.
+3. Red: rerun the failed test once, then find the branch it comes from. Fix a
+   conflict, a compile error or a test that pins the old words yourself; send a
+   fault in the logic back to its thread with the log, and go on without it.
+4. Something visible changed: build the app once, compare it with what Reina
+   asked for, show her, and merge after her yes. Nothing visible: merge.
+5. In the main checkout, compare `git status --short` with the files of the
+   batch. An overlap means a peer is mid-edit: ask that peer, never overwrite.
+   Otherwise `git merge --ff-only batch/<date>-<n>`. If `main` moved meanwhile,
+   merge it into the batch and rerun only what the new commits touch.
+6. Tell each thread merged or returned, and Reina once for the whole batch.
 
 ## Tests
 
