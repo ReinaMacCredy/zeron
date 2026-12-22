@@ -75,7 +75,6 @@ use crate::engine::{
     rpc::{Rpc, Watch},
 };
 
-mod activity;
 mod code_links;
 mod pills;
 mod review;
@@ -317,7 +316,6 @@ struct Built {
     subagents: Option<Rc<[Value]>>,
     folded: usize,
     aside: Option<Rc<Aside>>,
-    activity: Option<Value>,
 }
 
 struct Aside {
@@ -494,12 +492,10 @@ pub(crate) fn reply_functions(host: &ScriptHost) {
 }
 
 #[cfg(test)]
-pub(crate) fn rows_as_opened(entries: &[Json], model: Option<&str>) -> (Vec<Value>, Vec<Value>, Vec<Rc<dyn std::any::Any>>) {
+pub(crate) fn rows_as_opened(entries: &[Json], model: Option<&str>) -> (Vec<Value>, Vec<Rc<dyn std::any::Any>>) {
     let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into), cwd: None });
     let whole_from = entries.len().saturating_sub(WHOLE_TAIL);
-    let activity_from = entries.len().saturating_sub(activity::ENTRIES);
     let mut held: Vec<Rc<dyn std::any::Any>> = Vec::new();
-    let mut facts = Vec::new();
     let rows = entries
         .iter()
         .enumerate()
@@ -508,18 +504,10 @@ pub(crate) fn rows_as_opened(entries: &[Json], model: Option<&str>) -> (Vec<Valu
             if let Some(aside) = built.aside {
                 held.push(aside);
             }
-            if at >= activity_from && built.row.is_some() {
-                facts.extend(built.activity);
-            }
             built.row
         })
         .collect();
-    (rows, facts, held)
-}
-
-#[cfg(test)]
-pub(crate) fn activity_of_row(row: &Value) -> Option<Value> {
-    activity::of_row(row)
+    (rows, held)
 }
 
 #[cfg(test)]
@@ -533,7 +521,6 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
     let RowContext { doc, device, model, .. } = &**context;
     let row = built_entry(entry, doc, device.as_deref(), model.as_deref());
     let subagents = row.as_ref().and_then(subagents_in);
-    let activity = row.as_ref().and_then(activity::of_row);
     let (row, aside) = match row {
         Some(row) if !fold => {
             let (row, aside) = set_aside(row);
@@ -559,7 +546,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
         },
         row => row,
     };
-    Built { row, subagents, folded, aside, activity }
+    Built { row, subagents, folded, aside }
 }
 
 struct Folding {
@@ -573,8 +560,6 @@ struct FoldedOff {
     subagents: Vec<SubagentOff>,
     sum: u64,
     todo: Option<Json>,
-    /// `activity::of_row`'s, as JSON: a value can't cross threads.
-    activity: Option<String>,
 }
 
 struct SubagentOff {
@@ -626,29 +611,24 @@ fn names_subagent(entry: &Json) -> bool {
     entry["parts"].as_array().into_iter().flatten().any(|part| part["subagentRef"].as_str().is_some_and(|name| !name.is_empty()))
 }
 
-fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>, activity: bool) -> FoldedOff {
+fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>) -> FoldedOff {
     let plain = plainly_has_row(entry) && !names_subagent(entry);
     let row = (!plain).then(|| built_entry(entry, doc, device, model)).flatten();
     let subagents = row.as_ref().and_then(subagents_in).map_or(Vec::new(), |found| found.iter().filter_map(SubagentOff::of).collect());
-    let activity = (activity && entry["role"].as_str() == Some("assistant"))
-        .then(|| row.clone().or_else(|| built_entry(entry, doc, device, model)))
-        .flatten()
-        .and_then(|row| activity::of_row(&row))
-        .map(|facts| facts.to_json());
     let bytes = (plain || row.is_some()).then(|| serde_json::to_vec(entry).ok()).flatten().map(|bytes| compressed(&bytes));
-    FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned(), activity }
+    FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned() }
 }
 
 const FOLDED_AT_ONCE: usize = 64;
 
-/// `entries` folded off this thread, Activity's read of each from `activity_from` on.
-fn folding(entries: Vec<(usize, String, Json)>, context: &RowContext, activity_from: usize) -> Folding {
+/// `entries` folded off this thread.
+fn folding(entries: Vec<(usize, String, Json)>, context: &RowContext) -> Folding {
     let (sender, results) = std::sync::mpsc::channel();
     let (doc, device, model) = (context.doc.clone(), context.device.clone(), context.model.clone());
     let spawned = std::thread::Builder::new().name("zeron-fold".into()).spawn(move || {
         let mut batch = Vec::with_capacity(FOLDED_AT_ONCE);
         for (at, id, entry) in entries {
-            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref(), at >= activity_from));
+            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref()));
             if batch.len() == FOLDED_AT_ONCE {
                 if sender.send(std::mem::take(&mut batch)).is_err() {
                     return;
@@ -775,8 +755,6 @@ struct View {
     session: Shared,
     messages: Shared,
     subagents: Shared,
-    /// The window's chat's Activity (`activity::of_row`), its latest entries'.
-    activity: Option<Shared>,
     /// Where the window's chat's Tandem pair is (`TandemNow`).
     tandem: Option<Shared>,
     draft: Shared,
@@ -1124,7 +1102,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(zgx_script::List::from([]))),
         subagents: host.shared("chat.subagents", Value::List(zgx_script::List::from([]))),
-        activity: Some(host.shared("chat.activity", Value::List(zgx_script::List::from([])))),
         tandem: Some(host.shared("chat.tandem", Value::Nil)),
         draft: host.shared("chat.draft", draft_value("", "")),
         stats: host.shared("chat.stats", Value::Nil),
@@ -1505,7 +1482,6 @@ fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
         session: host.shared(&format!("chat.lane.{slot}.session"), Value::Nil),
         messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(zgx_script::List::from([]))),
         subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(zgx_script::List::from([]))),
-        activity: None,
         tandem: None,
         draft: host.shared(&format!("chat.lane.{slot}.draft"), draft_value("", "")),
         stats: host.shared(&format!("chat.lane.{slot}.stats"), Value::Nil),
@@ -4046,9 +4022,6 @@ impl View {
         } else {
             self.messages.set(Value::List(zgx_script::List::from([])));
             self.subagents.set(Value::List(zgx_script::List::from([])));
-            if let Some(activity) = &self.activity {
-                activity.set(Value::List(zgx_script::List::from([])));
-            }
             if let Some(tandem) = &self.tandem {
                 tandem.set(Value::Nil);
             }
@@ -4081,9 +4054,6 @@ impl View {
         *self.open.borrow_mut() = Some(Open { id: id.clone(), ..Open::default() });
         self.messages.set(Value::List(zgx_script::List::from([])));
         self.subagents.set(Value::List(zgx_script::List::from([])));
-        if let Some(activity) = &self.activity {
-            activity.set(Value::List(zgx_script::List::from([])));
-        }
         if let Some(tandem) = &self.tandem {
             tandem.set(Value::Nil);
         }
@@ -4548,7 +4518,7 @@ impl View {
                 .filter_map(|(at, e)| Some((at, e.id.to_string(), e.json.take()?)))
                 .collect();
             if !off.is_empty() {
-                open.folding = Some(folding(off, &context, entries.len().saturating_sub(activity::ENTRIES)));
+                open.folding = Some(folding(off, &context));
             }
         }
         while let Some(folding) = &open.folding {
@@ -4597,7 +4567,6 @@ impl View {
     fn publish_messages(&self) {
         let chats = CHATS.with(Rc::clone);
         let subagents;
-        let activity;
         let tandem;
         let list = {
             let mut slot = self.open.borrow_mut();
@@ -4614,8 +4583,6 @@ impl View {
                 *cut = None;
             }
             let mut list: Vec<Value> = Vec::with_capacity(entries.len());
-            let activity_from = entries.len().saturating_sub(activity::ENTRIES);
-            let mut facts: Vec<Value> = Vec::new();
             let mut seen = Subagents::default();
             let mut seam = None;
             // The latest prompt and when it was sent (seconds).
@@ -4628,9 +4595,6 @@ impl View {
                 if e.id.is_empty() {
                     if let Some(row) = e.json.as_ref().and_then(|json| message(json, context.model.as_deref())) {
                         seen.row(&row);
-                        if at >= activity_from {
-                            facts.extend(activity::of_row(&row));
-                        }
                         list.push(row);
                     }
                     continue;
@@ -4659,9 +4623,6 @@ impl View {
                     seen.row(row);
                 }
                 relay_to = e.json.as_ref().and_then(relay_agent);
-                if at >= activity_from && row.row.is_some() {
-                    facts.extend(row.activity.clone());
-                }
                 list.extend(row.row.map(|row| from_its_send(shown_as(row, aliases), &e.id, prompt.as_ref())));
                 seen.add(row.subagents.as_deref());
                 if e.fork_import {
@@ -4721,7 +4682,6 @@ impl View {
                 // (A queue row on its way already shows in the queue; failed, it shows here with its retry.)
                 for row in pending.iter().filter(|p| !(p.row && p.waiting == "sending")).map(|p| shown_as(p.value(), &open.shown_as)) {
                     seen.row(&row);
-                    facts.extend(activity::of_row(&row));
                     list.push(row);
                 }
             }
@@ -4729,13 +4689,9 @@ impl View {
             review::place(&open.id, &mut list);
             chats.apply_pending_switches(&open.id, &mut list);
             subagents = seen.rows();
-            activity = facts;
             list
         };
         self.subagents.set(Value::List(subagents.into()));
-        if let Some(shared) = &self.activity {
-            shared.set(Value::List(activity.into()));
-        }
         if let Some(shared) = &self.tandem {
             shared.set(tandem);
         }
@@ -7721,7 +7677,7 @@ fn latest_todo<'a>(newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a J
 }
 
 fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
-    let FoldedOff { at, id, bytes, subagents, sum, todo, activity } = folded;
+    let FoldedOff { at, id, bytes, subagents, sum, todo } = folded;
     let Open { entries, built, older_todo, .. } = open;
     let found = entries.get(at).filter(|e| *e.id == *id).map(|_| at).or_else(|| entries.iter().position(|e| *e.id == *id));
     let Some(place) = found else { return };
@@ -7738,8 +7694,7 @@ fn settle_off(open: &mut Open, folded: FoldedOff, context: &Rc<RowContext>) {
     let folded = bytes.as_ref().map_or(0, |bytes| bytes.len());
     let row = bytes.map(|bytes| Value::folded(entry.id.clone(), FoldedEntry { bytes, context: context.clone() }));
     let subagents = (!subagents.is_empty()).then(|| subagents.iter().map(SubagentOff::value).collect());
-    let activity = activity.and_then(|json| Value::from_json(&json));
-    built.insert(entry.id.clone(), Built { row, subagents, folded, aside: None, activity });
+    built.insert(entry.id.clone(), Built { row, subagents, folded, aside: None });
 }
 
 fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) {
@@ -9015,12 +8970,6 @@ fn line_block(part: &Json, streaming: bool) -> Option<Value> {
                 InputOutcome::Answered(lines) => ("answered", lines.iter().map(said).collect::<Vec<_>>().join(" · "), lines.iter().map(row).collect()),
             };
             let mut fields = vec![("text", Value::from(text.as_str())), ("outcome", Value::from(outcome)), ("answers", Value::List(lines.into()))];
-            if let Some(ms) = part["askedAtMs"].as_f64() {
-                fields.push(("asked", Value::Num(ms / 1000.)));
-            }
-            if let [q] = questions.as_slice() {
-                fields.push(("question_text", Value::from(q.question.as_str())));
-            }
             let quick = matches!(questions.as_slice(), [q] if q.quick && !q.multi_select);
             let reply = answers.as_deref().and_then(|a| a.first()).map(|a| a.labels.join(", ")).filter(|r| !r.trim().is_empty());
             if quick && outcome == "answered" && let Some(reply) = reply {
@@ -10472,9 +10421,6 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
     }
     if part["isError"].as_bool() == Some(true) {
         fields.push(("failed", Value::Bool(true)));
-    }
-    if let Some(ms) = part["calledAtMs"].as_f64() {
-        fields.push(("called", Value::Num(ms / 1000.)));
     }
     if zeron_tool(&part["call"]) == Some("plan") && part["call"]["input"]["action"].as_str() == Some("write") {
         fields.push(("plan", Value::from("write")));
@@ -11998,7 +11944,7 @@ mod tests {
         });
         let context = Rc::new(super::RowContext { doc: "chat".into(), device: None, model: Some("Opus".into()), cwd: None });
         let here = super::built_for(&entry, &context, true);
-        let folding = super::folding(vec![(0, "e1".into(), entry.clone())], &context, 0);
+        let folding = super::folding(vec![(0, "e1".into(), entry.clone())], &context);
         let folded = folding.results.recv().unwrap().pop().unwrap();
         let mut open = super::Open { entries: vec![super::Entry::new(entry.clone())], ..super::Open::default() };
         open.entries[0].json = None;
@@ -12006,11 +11952,6 @@ mod tests {
         let there = open.built.get("e1").expect("kept");
         assert_eq!(there.row.as_ref().unwrap().to_json(), here.row.as_ref().unwrap().to_json());
         assert_eq!(there.subagents.as_ref().map(|s| s[0].to_json()), here.subagents.as_ref().map(|s| s[0].to_json()));
-        let activity = there.activity.as_ref().expect("Activity's read of it").to_json();
-        assert_eq!(Some(&activity), here.activity.as_ref().map(Value::to_json).as_ref());
-        for kind in ["\"edit\"", "\"test\"", "\"agent\""] {
-            assert!(activity.contains(kind), "{kind} in {activity}");
-        }
         assert_eq!(open.entries[0].sum, super::sum_of(&entry));
     }
 
@@ -15255,7 +15196,6 @@ mod tests {
                     session: host.shared(&format!("t.{slot}.session"), Value::Nil),
                     messages: host.shared(&format!("t.{slot}.messages"), Value::Nil),
                     subagents: host.shared(&format!("t.{slot}.subagents"), Value::Nil),
-                    activity: None,
                     tandem: None,
                     draft: host.shared(&format!("t.{slot}.draft"), Value::Nil),
                     stats: host.shared(&format!("t.{slot}.stats"), Value::Nil),
@@ -15363,7 +15303,6 @@ mod tests {
                 session: host.shared("t.session", Value::Nil),
                 messages: host.shared("t.messages", Value::Nil),
                 subagents: host.shared("t.subagents", Value::Nil),
-                activity: None,
                 tandem: None,
                 draft: host.shared("t.draft", Value::Nil),
                 stats: host.shared("t.stats", Value::Nil),
@@ -15495,7 +15434,6 @@ mod tests {
                 session: app.host.shared("t.session", Value::Nil),
                 messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
                 subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-                activity: None,
                 tandem: None,
                 draft: app.host.shared("t.draft", draft_value("", "")),
                 rpc: RefCell::default(),
@@ -15552,7 +15490,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
@@ -15610,7 +15547,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
@@ -15788,7 +15724,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
@@ -15834,7 +15769,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
@@ -15921,7 +15855,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),
@@ -15969,7 +15902,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             stats: app.host.shared("t.stats", Value::Nil),
@@ -16025,7 +15957,6 @@ mod tests {
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(zgx_script::List::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(zgx_script::List::from([]))),
-            activity: None,
             tandem: None,
             draft: app.host.shared("t.draft", draft_value("", "")),
             rpc: RefCell::default(),

@@ -75,7 +75,7 @@ fn opened(steps: usize) -> (TestApp, u64, usize, u64, Held) {
 }
 
 // Prompts and replies, each reply editing a file and running the tests among
-// reads: a long chat as the window folds it, and what Activity reads of it.
+// reads: a long chat as the window folds it.
 fn long_chat(turns: usize) -> Vec<Json> {
     let at = 1_794_000_000_000_i64;
     let mut entries = Vec::with_capacity(turns * 2);
@@ -94,9 +94,9 @@ fn long_chat(turns: usize) -> Vec<Json> {
 }
 
 #[test]
-fn activity_on_a_long_chat_reads_none_of_its_transcript() {
+fn a_long_chat_streaming_with_the_card_open_hands_the_scripts_little() {
     let entries = long_chat(400);
-    let (rows, facts, _held) = crate::chat::rows_as_opened(&entries, Some("Opus"));
+    let (rows, _held) = crate::chat::rows_as_opened(&entries, Some("Opus"));
     let fixture = ui().join("memory_fixture.luau");
     let mut app = TestApp::with_spare_time(move |runtime| {
         let host = ScriptHost::new(runtime, fixture);
@@ -112,37 +112,25 @@ fn activity_on_a_long_chat_reads_none_of_its_transcript() {
     app.frames(60);
     app.host.set_state("chat.session", Value::record([("id", Value::from("a3")), ("state", Value::from("working")), ("harness", Value::from("claude-code"))])).unwrap();
     let messages = app.host.shared("chat.messages", Value::Nil);
-    let activity = app.host.shared("chat.activity", Value::Nil);
     messages.set(Value::List(rows.clone().into()));
-    activity.set(Value::List(facts.clone().into()));
     app.frames(30);
     let converted = zgx_script::values_converted();
-    app.click("#chat-card-view-activity");
-    app.frames(60);
-    assert!(app.tree().contains("ran the tests"), "the log lists the latest turns");
-    // A reply streaming in, seen from Activity and then from Threads.
     let mut last = entries.last().unwrap().clone();
     last["status"] = json!("streaming");
     for i in 0..10 {
-        if i == 5 {
-            app.click("#chat-card-view-threads");
-            app.frames(30);
-        }
         last["parts"].as_array_mut().unwrap().push(json!({ "id": format!("s{i}"), "kind": "text", "text": "more" }));
         let (row, _aside) = crate::chat::built_as_shown(&last, Some("Opus"));
         let row = row.unwrap();
-        let (mut now_rows, mut now_facts) = (rows.clone(), facts.clone());
-        now_facts.pop();
-        now_facts.extend(crate::chat::activity_of_row(&row));
+        let mut now_rows = rows.clone();
         *now_rows.last_mut().unwrap() = row;
         messages.set(Value::List(now_rows.into()));
-        activity.set(Value::List(now_facts.into()));
         app.spend_spare_time();
         app.frames(3);
     }
     assert_eq!(app.error(), None);
     let converted = zgx_script::values_converted() - converted;
-    assert!(converted < 20_000, "Activity and ten streamed changes handed the scripts {converted} values");
+    eprintln!("ten streamed changes with the card open: {converted} values");
+    assert!(converted < 20_000, "ten streamed changes handed the scripts {converted} values");
 }
 
 #[test]

@@ -45,3 +45,7 @@ If a note changed on disk while you edited it, **Reload** shows the new text and
 Zeron changes notes only in Claude's own project memory, a project's `memory` folder under `projects` in Claude's config folder (`~/.claude` unless Claude is set to use another). When the folder Claude reports is somewhere else, the dialog shows its notes and says they can't be changed here. Memory is for Claude Code chats only; other agents have no **Memory** row.
 
 [Bots](zeron://docs/bots) have a Memory of their own, kept by Zeron, which this dialog does not show.
+
+## Threads in the card
+
+Under its rows the card lists the threads this chat started, under **Threads**, with how many run on the right, such as **2 running**. With none it reads **No threads yet**.
