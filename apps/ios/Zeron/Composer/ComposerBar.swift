@@ -261,6 +261,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         textView.accessibilityIdentifier = "composer-input"
         textView.translatesAutoresizingMaskIntoConstraints = false
         textView.keyboardDismissMode = .interactive
+        textView.inlinePredictionType = .yes
         content.addSubview(textView)
 
         placeholderLabel.font = font

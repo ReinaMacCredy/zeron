@@ -91,8 +91,12 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         list.collectionView.backgroundView = nil
         list.collectionView.topEdgeEffect.isHidden = true
         list.collectionView.showsVerticalScrollIndicator = false
-        list.additionalSafeAreaInsets.bottom = 62
+        // The last row stops above the fade, not under it.
+        list.additionalSafeAreaInsets.bottom = 90
         list.follower = self
+        listHeight = list.collectionView.observe(\.contentSize) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.layoutTail() }
+        }
         setContentScrollView(list.collectionView, for: .top)
         // A drag that starts on the rows over the list still scrolls it.
         view.addGestureRecognizer(list.collectionView.panGestureRecognizer)
@@ -190,7 +194,18 @@ final class DrawerViewController: UIViewController, UIGestureRecognizerDelegate,
         return bar.convert(CGPoint.zero, to: view).y
     }
 
+    private var listHeight: NSKeyValueObservation?
+
+    /// A short list still scrolls as far as the rows take to gather into the pill, so it can rest there.
+    private func layoutTail() {
+        guard let cv = list.collectionView else { return }
+        let need = cv.bounds.height + DrawerNavView.travel - pillTop - DrawerNavView.room - list.view.safeAreaInsets.bottom - cv.contentSize.height
+        let tail = searching ? 0 : max(0, need.rounded(.up))
+        if cv.contentInset.bottom != tail { cv.contentInset.bottom = tail }
+    }
+
     private func layoutInset() {
+        layoutTail()
         guard let cv = list.collectionView else { return }
         let inset = pillTop + (searching ? 115 : DrawerNavView.room) - view.safeAreaInsets.top
         guard cv.contentInset.top != inset else { return }
@@ -560,7 +575,8 @@ extension DrawerViewController: UIScrollViewDelegate {
         let at = min(max(0, s), end)
         let moved = at - lastScroll
         lastScroll = at
-        if at < 8 || at > end - 6 { return showFoot(true) }
+        // With a tail there is nothing under the foot to uncover.
+        if at < 8 || at > end - 6 || scrollView.contentInset.bottom > 0 { return showFoot(true) }
         guard !settling else { return }
         if moved > 0 {
             down += moved
