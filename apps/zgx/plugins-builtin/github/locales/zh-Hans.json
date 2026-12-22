@@ -307,5 +307,16 @@
       "failing": "检查未通过",
       "running": "检查运行中"
     }
+  },
+  "git_page": {
+    "mine": "我的",
+    "to_review": "待审查",
+    "all": "全部打开",
+    "new": "新建拉取请求",
+    "none": "没有打开的拉取请求",
+    "none_to_review": "没有人在等你审查",
+    "open_pr": "打开拉取请求 #{number}",
+    "create_pr": "创建拉取请求",
+    "more": "GitHub 上还有 {n} 个"
   }
 }

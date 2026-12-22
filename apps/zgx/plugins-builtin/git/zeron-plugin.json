@@ -2,7 +2,7 @@
   "id": "git",
   "name": "Git",
   "version": "1.0.0",
-  "description": "A chat's changes and history, on the device its checkout is on: stage, discard, commit, push and switch branches, as git does.",
+  "description": "A chat's changes and history, and a page with a project's commit graph: stage, commit, push, merge and switch branches on the device the checkout is on, as git does.",
   "icon": "icon.svg",
   "entry": "init.luau",
   "service": "service.luau",
@@ -15,7 +15,11 @@
     "commands",
     "clipboard",
     "compose",
-    "source_control.ai"
+    "source_control.ai",
+    "pages.add",
+    "navigate",
+    "messages.send",
+    "links.open"
   ],
   "commands": [
     "git"

@@ -87,7 +87,19 @@ zeron.place {
 	after = GitSlot.build,
 }
 
-require("./git_history")(zeron, pulls)
+local commits = require("./git_history")(zeron, pulls)
+
+local GitPage = require("./git_page")(zeron, pulls, Viewer, commits)
+zeron.place {
+	at = "slot:git.page.pulls",
+	fill = true,
+	after = GitPage.section,
+}
+zeron.place {
+	at = "slot:git.page.pull",
+	fill = true,
+	after = GitPage.pull,
+}
 
 zeron.place {
 	at = "slot:zeron.panel.details",

@@ -274,7 +274,7 @@ return function(props: Props): Node
 				absolute = true,
 				left = 0,
 				right = 0,
-				top = TITLE_H - INSET,
+				top = 0,
 				bottom = 0,
 				ui.presence(function(): string
 					local c = route.current:get()

@@ -22,6 +22,7 @@ export type Props = {
 	size: Button.Size?,
 	disabled: (boolean | () -> boolean)?,
 	menu_label: (string | Message)?,
+	w_full: boolean?,
 }
 
 local RADIUS: { [Button.Size]: string } = { xs = "$radius.lg", sm = "$radius.md", md = "$radius.lg", lg = "$radius.lg" }
@@ -50,6 +51,7 @@ return ui.component(function(props: Props): Node
 		on_click = props.on_click,
 		focus = ring,
 		rounded = 0,
+		grow = if props.w_full then 1 else nil,
 	}
 	for _, c in ipairs(props :: any) do
 		table.insert(face, c)
@@ -97,7 +99,9 @@ return ui.component(function(props: Props): Node
 		}, item.description ~= nil), i, lit, els)))
 	end
 	return ui.row {
-		shrink = 0,
+		shrink = if props.w_full then 1 else 0,
+		grow = if props.w_full then 1 else nil,
+		min_w = 0,
 		items = "center",
 		rounded = RADIUS[size],
 		overflow = "hidden",
