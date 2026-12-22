@@ -1,5 +1,7 @@
 local tokens = require("@ds/mention_tokens")
 local FileIcon = require("@ds/file_icons")
+local Mark = require("@ds/mark")
+local look = require("@ds/look")
 local SVGS: { [string]: string } = require("@ds/icon_svgs")
 
 local M = {}
@@ -10,8 +12,11 @@ local TRAIL = string.rep(NB, 2)
 local TASK_MAX = 32
 
 -- (`pasted`: a long paste carried as a file, gpui's `[Pasted text N.txt](zeron-attachment:N)`, shown as its first line.)
-export type Kind = "skill" | "command" | "task" | "pasted" | "pick" | "image" | "file"
+export type Kind = "skill" | "command" | "task" | "pasted" | "pick" | "image" | "file" | "chat"
 export type Ref = { kind: Kind, link: string, task: string?, code: string?, thumb: string? }
+
+-- A chat's agent mark by its id, as the sent message's chip has it (set by screens/chat/shared).
+M.chat_mark = nil :: ((id: string) -> string?)?
 
 local shared: State<{ [string]: { [string]: Ref } }>? = nil
 -- (Made on first use, not at load: a plugin's markdown requires this module for `humanize` alone, and a plugin may not hold app state.)
@@ -85,6 +90,32 @@ function M.set_thumb(key: string, shown: string, thumb: string)
 	end
 end
 
+-- The chips `text` holds, for a draft kept across launches (the map itself isn't).
+function M.kept(key: string, text: string): { [string]: Ref }?
+	local out: { [string]: Ref } = {}
+	for _, at in M.spans(key, text) do
+		local ref = table.clone(at.ref)
+		ref.thumb = nil
+		out[at.shown] = ref
+	end
+	return if next(out) ~= nil then out else nil
+end
+
+function M.bring_back(key: string, kept: any)
+	if type(kept) ~= "table" then
+		return
+	end
+	local map = table.clone(map_of(key))
+	for shown, ref in kept do
+		if map[shown] == nil and type(ref) == "table" and type(ref.link) == "string" then
+			map[shown] = ref
+		end
+	end
+	local all = table.clone(maps():peek())
+	all[key] = map
+	maps():set(all)
+end
+
 function M.clear(key: string)
 	if maps():peek()[key] then
 		local all = table.clone(maps():peek())
@@ -135,12 +166,15 @@ local function labels(map: { [string]: Ref }): { string }
 	return out
 end
 
-function M.encode(key: string, text: string): string
+function M.encode(key: string, text: string, only: Kind?): string
 	local map = map_of(key)
 	if next(map) == nil or not string.find(text, NB, 1, true) then
 		return text
 	end
 	for _, shown in labels(map) do
+		if only and map[shown].kind ~= only then
+			continue
+		end
 		local out: { string } = {}
 		local at = 1
 		while true do
@@ -196,6 +230,8 @@ function M.decode(key: string, raw: string): string
 				shown = M.add(key, { kind = if trigger == "$" then "skill" else "command", name = string.sub(label, 2), link = link })
 			elseif scheme == "task" then
 				shown = M.add(key, { kind = "task", name = label, link = link, task = target })
+			elseif scheme == "chat" and target ~= "" then
+				shown = M.add(key, { kind = "chat", name = label, link = link })
 			elseif scheme == "attachment" and string.match(label, "^Pasted text %d+%.txt$") then
 				shown = M.add(key, { kind = "pasted", name = label, link = link })
 			elseif scheme == "file" then
@@ -255,6 +291,10 @@ function M.highlight(key_of: () -> string): (line: string, state: number) -> ({ 
 			if at.ref.kind == "pasted" or at.ref.kind == "image" or at.ref.kind == "file" then
 				continue
 			end
+			if at.ref.kind == "chat" then
+				table.insert(spans, 1, { at.from, at.to, "$text.primary", weight = 400 } :: any)
+				continue
+			end
 			if at.ref.kind == "pick" then
 				local from = at.from + #NB
 				table.insert(spans, 1, { from, from + #(at.ref.code or "") - 1, "$text.primary", weight = 600 } :: any)
@@ -271,6 +311,28 @@ end
 
 function M.pick_wash(): string
 	return ((require("@ds/html_picks") :: any).ink() :: string) .. "29"
+end
+
+-- (An editor's chip draws an SVG alone, and Mark's own file for this one is a PNG.)
+local CHIP_MARKS: { [string]: string } = { antigravity = "assets/icons/antigravity-mark.svg" }
+
+local CHAT_RADIUS = look.corner(function(): number
+	return 5
+end)
+
+local function chat_chip(ref: Ref): { [string]: any }
+	local id = string.match(ref.link, "%]%(zeron%-chat:([^%)%s]+)%)$")
+	local mark = if id and M.chat_mark then M.chat_mark(id) else nil
+	local drawn = Mark.chip_icon(mark, 14, 3)
+	return {
+		bg = "$zeron.chip.bg",
+		radius = CHAT_RADIUS(),
+		inset = 1,
+		icon = if drawn then CHIP_MARKS[mark :: string] or drawn.src else "assets/icons/ui/side-chat.svg",
+		icon_color = if not drawn then "$zeron.chip.glyph" elseif drawn.tint then "$text.primary" else nil,
+		icon_size = if drawn then 14 else 13,
+		icon_x = 3,
+	}
 end
 
 local TASK_MARKS = {
@@ -299,6 +361,10 @@ function M.chips(key_of: () -> string, value: State<string>, line: number, colum
 			if at.ref.kind == "task" then
 				local mark = TASK_MARKS[(column_of and at.ref.task and column_of(at.ref.task)) or "todo"] or TASK_MARKS.todo
 				table.insert(out, { from = at.from, to = at.to, icon = src(mark[1]), icon_color = mark[2], icon_size = 14, icon_x = 3.4 })
+			elseif at.ref.kind == "chat" then
+				local chip = chat_chip(at.ref)
+				chip.from, chip.to = at.from, at.to
+				table.insert(out, chip)
 			elseif at.ref.kind == "pick" then
 				table.insert(out, { from = at.from, to = at.to, bg = M.pick_wash(), radius = 5, inset = 1.5 })
 			elseif at.ref.kind == "pasted" or at.ref.kind == "image" or at.ref.kind == "file" then
