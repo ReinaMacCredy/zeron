@@ -52,6 +52,8 @@ use crate::{lock, now_ms, read, write};
 
 const REFRESH_FRAME: std::time::Duration = std::time::Duration::from_millis(16);
 const LOAD_PATIENCE_MS: i64 = 20_000;
+/// Longer than a slice takes on a slow signal, and shorter than anyone watches a number stand still.
+const TRANSFER_STALLED_MS: i64 = 12_000;
 
 impl Drop for SessionCore {
     fn drop(&mut self) {
@@ -168,6 +170,8 @@ struct CoreState {
     pending: Vec<PendingSend>,
     grace_started: HashMap<String, i64>,
     upload_beat: i64,
+    /// When the share of the files that has landed last changed.
+    upload_moved: i64,
     queue_actions_pending: HashSet<String>,
     queue_error: Option<String>,
     last_submitted: Option<String>,
@@ -269,6 +273,7 @@ impl SessionCore {
                 pending: Vec::new(),
                 grace_started: HashMap::new(),
                 upload_beat: 0,
+                upload_moved: 0,
                 queue_actions_pending: HashSet::new(),
                 queue_error: None,
                 last_submitted: None,
@@ -741,6 +746,8 @@ impl SessionCore {
             transfer_progress: st.transfer_progress,
             open_input: open_input(st.tracker.entries()),
             queue_error: st.queue_error.clone(),
+            transfer_stalled: st.transfer_progress.is_some()
+                && now_ms() - st.upload_moved >= TRANSFER_STALLED_MS,
             last_submitted_message_id: st.last_submitted.clone(),
             context_usage: st.context_usage,
             limit: client.workspace.limit(&self.chat_id),
@@ -811,6 +818,9 @@ impl SessionCore {
             }
             st.transfer_progress = progress;
         });
+            if progress != st.transfer_progress {
+                st.upload_moved = now_ms();
+            }
     }
 
     fn last_entry_id(&self) -> Option<String> {
@@ -1011,6 +1021,7 @@ fn empty_composer(chat_id: &str) -> ComposerState {
         send_state: None,
         delivery_degraded: false,
         room: RoomState::default(),
+        transfer_stalled: false,
         transfer_progress: None,
         open_input: None,
         queue_error: None,
@@ -2670,6 +2681,11 @@ mod setup_placeholder_tests {
                     fork_import: Default::default(),
                     from_chat_id: Default::default(),
                 }),
+                if let Some(live) = client.live() {
+                    for upload_id in &uploads {
+                        live.escorts.send_again(&client, upload_id);
+                    }
+                }
                 echo: Some(LocalEcho { state: pending.state, sent_at_ms: 1_000 }),
                 append: None,
             }),
@@ -2696,6 +2712,7 @@ mod setup_placeholder_tests {
     }
 
     #[test]
+            upload_moved: 0,
     fn a_chat_on_a_machine_that_is_up_shows_no_placeholder() {
         let mut st = state_with_pending_send();
         assert!(!refresh_setup_placeholder(&mut st, MachineWait::Up));

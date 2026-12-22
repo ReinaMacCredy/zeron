@@ -302,6 +302,8 @@ pub struct ComposerState {
     pub delivery_degraded: bool,
     pub room: RoomState,
     pub transfer_progress: Option<f64>,
+    /// None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+    pub transfer_stalled: bool,
     pub open_input: Option<InputRequest>,
     pub queue_error: Option<String>,
     pub last_submitted_message_id: Option<String>,
@@ -397,6 +399,7 @@ impl From<&zc::ComposerState> for ComposerState {
                 degraded: c.room.degraded,
             },
             transfer_progress: c.transfer_progress,
+            transfer_stalled: c.transfer_stalled,
             open_input: c.open_input.as_ref().map(Into::into),
             queue_error: c.queue_error.clone(),
             last_submitted_message_id: c.last_submitted_message_id.clone(),

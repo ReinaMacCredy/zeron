@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::client::ClientInner;
 use crate::{lock, now_ms};
 
+/// As long as a host waits for them; past it a hand retry starts over with the bytes still here.
 const ESCORT_MAX_MS: i64 = 15 * 60_000;
-const BACKOFF_BASE: Duration = Duration::from_secs(2);
-const BACKOFF_CAP: Duration = Duration::from_secs(30);
+const STASH_KEPT_MS: i64 = zeron_doc::COMMAND_DEFAULT_TTL_MS;
+const BACKOFF_BASE: Duration = Duration::from_secs(1);
+const BACKOFF_CAP: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -252,9 +254,12 @@ async fn run(
             return;
         };
         let core = inner.session_core(&meta.chat_id);
-        if now_ms() - meta.created_at_ms > ESCORT_MAX_MS {
+        let age = now_ms() - meta.created_at_ms;
+        if age > ESCORT_MAX_MS {
             tracing::warn!(upload = %upload_id, chat = %meta.chat_id, "attachment escort expired");
-            live.escorts.remove(upload_id);
+            if age > STASH_KEPT_MS {
+                live.escorts.remove(upload_id);
+            }
             let left = live.escorts.settle(&meta.chat_id, upload_id, false);
             if let Some(core) = &core {
                 core.set_transfer_progress(left);
@@ -305,9 +310,13 @@ async fn run(
             }
         }
         drop(inner);
-        if !super::wait_backoff(&cancel, backoff).await {
-            return;
+        tokio::select! {
+            waited = super::wait_backoff(&cancel, backoff) => if !waited {
+                return;
+            },
+            _ = link_ups.changed() => {}
         }
         backoff = (backoff * 2).min(BACKOFF_CAP);
     }
 }
+        let mut link_ups = live.relay.link_ups();

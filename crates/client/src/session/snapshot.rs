@@ -318,6 +318,8 @@ pub struct ComposerState {
     pub transfer_progress: Option<f64>,
     pub open_input: Option<InputRequest>,
     pub queue_error: Option<String>,
+    /// None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+    pub transfer_stalled: bool,
     pub last_submitted_message_id: Option<String>,
     pub context_usage: Option<ContextUsage>,
     pub limit: Option<zeron_proto::LimitResume>,

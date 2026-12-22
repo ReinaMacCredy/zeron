@@ -880,6 +880,7 @@ pub struct LinkCache {
     revoked: AtomicBool,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
     linked: Arc<tokio::sync::Notify>,
+    dialed: watch::Sender<u64>,
     dial_state: Mutex<HashMap<String, DialState>>,
     dial_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
@@ -897,6 +898,7 @@ impl LinkCache {
             revoked: AtomicBool::new(false),
             links: Mutex::new(HashMap::new()),
             linked: Arc::new(tokio::sync::Notify::new()),
+            dialed: watch::channel(0).0,
             dial_state: Mutex::new(HashMap::new()),
             dial_locks: Mutex::new(HashMap::new()),
         });
@@ -998,6 +1000,7 @@ impl LinkCache {
                     links.insert(device_id.to_string(), link.clone());
                     drop(links);
                     self.linked.notify_one();
+                    self.dialed.send_modify(|links| *links = links.wrapping_add(1));
                     self.spawn_evictor(device_id.to_string(), &link);
                     tracing::info!(device = %device_id, "peer: connected via device room");
                     return Ok(link.client());
@@ -1032,6 +1035,11 @@ impl LinkCache {
                 !idle
             });
         }
+    }
+
+    /// Changes each time a link comes up, for whoever waits to try again.
+    pub fn link_ups(&self) -> watch::Receiver<u64> {
+        self.dialed.subscribe()
     }
 
     /// The network changed under the links: one that stays silent is replaced in seconds, not at its next deadline.

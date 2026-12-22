@@ -347,6 +347,8 @@ struct DocHostInner {
     held_kick: tokio::sync::Notify,
     held_status: watch::Sender<Vec<zeron_proto::HeldSendStatus>>,
     store_looks: Mutex<HashMap<String, attachment_store::StoreLook>>,
+    /// How far each upload to another device got, for its retry: the next chunk and when the last was sent.
+    push_reached: Mutex<HashMap<String, (u64, i64)>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2067,6 +2069,7 @@ impl DocHost {
                 held_kick: tokio::sync::Notify::new(),
                 held_status: watch::channel(Vec::new()).0,
                 store_looks: Mutex::new(HashMap::new()),
+                push_reached: Mutex::new(HashMap::new()),
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
@@ -7358,6 +7361,7 @@ impl DocHost {
         &self,
         chat: &str,
         transfers: &[crate::uploads::AttachmentTransfer],
+        let mut delivered = HashSet::new();
     ) -> bool {
         let mut wake = zeron_sync::wake::subscribe();
         let mut online = zeron_sync::wake::subscribe_online();
@@ -7367,7 +7371,7 @@ impl DocHost {
             let Some(target) = self.remote_host_for(chat) else {
                 return true;
             };
-            match self.push_attachments(&target, transfers).await {
+            match self.push_attachments(&target, transfers, &mut delivered).await {
                 Ok(()) => {
                     tracing::info!(chat = %chat, device = %target,
                         count = transfers.len(), "queued attachments delivered");
@@ -7668,6 +7672,7 @@ impl DocHost {
         lock(&self.inner.executing).remove(&entry.id);
         result
     }
+        delivered: &mut HashSet<String>,
 
     async fn push_attachments(
         &self,
@@ -7681,6 +7686,9 @@ impl DocHost {
         let Some(uploads) = self.inner.uploads.get() else {
             return Err(Permanent("uploads not wired".into()));
         };
+            if delivered.contains(&transfer.upload_id) {
+                continue;
+            }
         let client = links
             .client(target)
             .await
@@ -7691,15 +7699,26 @@ impl DocHost {
                 .await
                 .map_err(|e| Permanent(format!("staged attachment missing: {e}")))?;
             let total = bytes.len() as u64;
-            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, 0, total);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let reached = |to: Option<(u64, i64)>| {
+                let mut reached = lock(&self.inner.push_reached);
+                match to {
+                    Some(to) => reached.insert(transfer.upload_id.clone(), to),
+                    None => reached.remove(&transfer.upload_id),
+                };
+            };
+            let (mut seq, mut last_sent) = lock(&self.inner.push_reached)
+                .get(&transfer.upload_id)
+                .copied()
+                .filter(|(_, sent)| zeron_rpc::upload_acks_fresh(*sent, now_ms()))
+                .unwrap_or((0, now_ms()));
+            let mut start = (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
+            let done = ((start as u64) * 3 / 4).min(total);
+            self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
             let _progress = TransferProgressGuard {
                 host: self,
                 upload_id: &transfer.upload_id,
             };
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let mut start = 0usize;
-            let mut seq = 0u64;
-            let mut last_sent = now_ms();
             // This device may sleep between two slices, past the host's staging: an older host commits what is left.
             let still_staged = |last_sent: i64| {
                 if zeron_rpc::upload_acks_fresh(last_sent, now_ms()) {
@@ -7708,7 +7727,7 @@ impl DocHost {
                     Err(Transient("the host may have dropped the first chunks".into()))
                 }
             };
-            loop {
+            while seq == 0 || start < b64.len() {
                 let end = (start + TRANSFER_CHUNK_B64).min(b64.len());
                 let params = serde_json::json!({
                     "uploadId": transfer.upload_id, "seq": seq, "data": &b64[start..end],
@@ -7735,9 +7754,7 @@ impl DocHost {
                 seq += 1;
                 let done = ((start as u64) * 3 / 4).min(total);
                 self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
-                if start >= b64.len() {
-                    break;
-                }
+                reached(Some((seq, last_sent)));
             }
             still_staged(last_sent)?;
             let params = serde_json::json!({
@@ -7746,6 +7763,7 @@ impl DocHost {
             });
             let call = client.call(zeron_rpc::methods::UPLOAD_COMMIT, params);
             match tokio::time::timeout(TRANSFER_COMMIT_TIMEOUT, call).await {
+                    reached(None);
                 Err(_) => {
                     links.invalidate(target);
                     return Err(Transient("commit timed out; peer link suspect".into()));
@@ -7757,10 +7775,13 @@ impl DocHost {
                     links.invalidate(target);
                     return Err(Transient(format!("commit failed: {err}")));
                 }
-                Ok(Ok(reply)) if reply["missing"].is_array() => {
-                    return Err(Transient("the host lost some of the chunks".into()));
+                Ok(Ok(reply)) => {
+                    reached(None);
+                    if reply["missing"].is_array() {
+                        return Err(Transient("the host lost some of the chunks".into()));
+                    }
+                    delivered.insert(transfer.upload_id.clone());
                 }
-                Ok(Ok(_)) => {}
             }
         }
         Ok(())
