@@ -7760,6 +7760,7 @@ impl DocHost {
                 .copied()
                 .filter(|(_, sent)| zeron_rpc::upload_acks_fresh(*sent, now_ms()))
                 .unwrap_or((0, now_ms()));
+            let resumed = seq > 0;
             let mut start = (seq as usize * TRANSFER_CHUNK_B64).min(b64.len());
             let done = ((start as u64) * 3 / 4).min(total);
             self.transfer_progress_set(&transfer.upload_id, &transfer.file_name, done, total);
@@ -7819,6 +7820,11 @@ impl DocHost {
                 }
                 Ok(Err(zeron_rpc::RpcError::Failed(err))) => {
                     reached(None);
+                    // An older host no longer has what an earlier try sent, perhaps because that try's
+                    // commit went through and only its answer was lost. All of it again settles both.
+                    if resumed {
+                        return Err(Transient(format!("host refused a resumed commit: {err}")));
+                    }
                     return Err(Permanent(format!("host refused commit: {err}")));
                 }
                 Ok(Err(err)) => {
