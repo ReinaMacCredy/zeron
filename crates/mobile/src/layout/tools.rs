@@ -1268,6 +1268,10 @@ impl RowBuilder {
                     )
                 });
                 let open = !agents && skill.is_none() && self.detail_open.get(&dkey).copied().unwrap_or(false);
+                if open {
+                    let refs = blob_refs(self.chat_id.as_deref(), part);
+                    self.blob_rows.extend(refs.into_iter().flatten().map(|r| (r, dkey)));
+                }
                 let mut body = Vec::new();
                 if open && let Some(c) = &computer {
                     body.extend(lines_block(ctx, st, &computer_call_rows(c.tool, c.args).join("\n"), Some(CALL_WRAP_COLS)));

@@ -75,6 +75,33 @@ impl From<ToolOutput> for Whole {
     }
 }
 
+impl Whole {
+    /// About what it holds in memory.
+    pub fn bytes(&self) -> usize {
+        let root = match &self.shape {
+            Shape::Tree(root) => value_bytes(root),
+            _ => 0,
+        };
+        self.text.len() + root + self.input.as_ref().map_or(0, value_bytes)
+    }
+}
+
+fn value_bytes(value: &Value) -> usize {
+    /// A map's entry: the key, the value and its hash, with its slot in the index. Room is made for 4 at first.
+    const ENTRY: usize = std::mem::size_of::<(String, Value, u64)>() + 10;
+    std::mem::size_of::<Value>()
+        + match value {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.iter().map(value_bytes).sum(),
+            Value::Object(fields) => {
+                let room = fields.len().next_power_of_two().max(4) * ENTRY;
+                let beyond = |value| value_bytes(value) - std::mem::size_of::<Value>();
+                room + fields.iter().map(|(key, value)| key.len() + beyond(value)).sum::<usize>()
+            }
+            _ => 0,
+        }
+}
+
 fn reads_like_prose(text: &str) -> bool {
     if text.trim_start().starts_with(['{', '[', '<']) {
         return false;

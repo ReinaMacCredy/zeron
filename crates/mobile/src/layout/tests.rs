@@ -2636,3 +2636,39 @@ fn an_opened_mcp_call_asks_its_host_and_shows_the_result_when_it_lands() {
         }
     }
 }
+
+#[test]
+fn closed_mcp_rows_keep_their_results_only_up_to_a_budget() {
+    let ids: Vec<String> = (0..24).map(|i| format!("k{i}")).collect();
+    let parts = ids.iter().map(|id| {
+        let call = serde_json::json!({ "kind": "mcp", "server": "linear", "tool": "list_issues" });
+        serde_json::from_value(serde_json::json!({ "kind": "tool", "id": id, "resolved": true, "call": call })).unwrap()
+    });
+    let mut w = worker(393.0);
+    let mut entry = (*message("m", MessageRole::Assistant, parts.collect())).clone();
+    entry.status = Some(MessageStatus::Streaming);
+    w.input = TranscriptInput { entries: vec![Arc::new(entry)], chat_id: Some("c".into()), streaming: true, ..Default::default() };
+    let (tx, asked) = mpsc::channel();
+    w.fetch = Some(Box::new(move |key| tx.send(key).unwrap()));
+    let press = |w: &mut Worker, id: &str, open: bool| {
+        w.builder.detail_open.insert(rows::row_key(&format!("m#g0/{id}")), open);
+        w.builder.invalidate(rows::row_key("m#g0"));
+        w.builder.trim_blobs();
+        w.pass();
+        asked.try_iter().collect::<Vec<String>>()
+    };
+    let held = |w: &Worker, id: &str| w.builder.blobs.contains_key(&mcp::whole_ref("c", id, None));
+    let text = format!("[{}]", vec![r#"{"a":1}"#; 8000].join(","));
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(press(&mut w, id, true).len(), 1, "{id} is asked for as it opens");
+        let output = zeron_client::ToolOutput { text: text.clone(), trimmed: false, input: None };
+        w.builder.blobs.get_mut(&mcp::whole_ref("c", id, None)).unwrap().0 = rows::Blob::Whole(Arc::new(output.into()));
+        // The first stays open.
+        if i > 0 {
+            assert!(press(&mut w, id, false).is_empty(), "a dropped result isn't asked for while closed");
+        }
+    }
+    assert!(held(&w, "k0") && held(&w, "k23") && !held(&w, "k1"));
+    assert!(ids.iter().filter(|id| held(&w, id)).count() < 6);
+    assert_eq!(press(&mut w, "k1", true).len(), 1, "and comes again when its row opens");
+}

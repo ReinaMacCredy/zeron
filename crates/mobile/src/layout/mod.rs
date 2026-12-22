@@ -919,6 +919,7 @@ impl Worker {
                     Msg::Math(math) => dirty |= self.set_math(math),
                     Msg::ToggleDetail { row, detail, open } => {
                         self.builder.detail_open.insert(detail, !open);
+                        self.builder.trim_blobs();
                         self.builder.invalidate(row);
                         dirty = true;
                     }
@@ -944,6 +945,7 @@ impl Worker {
                     Msg::Blob(blob_ref, blob) => {
                         if let Some((state, _)) = self.builder.blobs.get_mut(&blob_ref) {
                             *state = blob;
+                            self.builder.trim_blobs();
                             dirty = true;
                         }
                     }

@@ -245,6 +245,8 @@ pub(crate) struct RowBuilder {
     pub html_slots: HashMap<String, Arc<super::html::HtmlSlot>>,
     pub(crate) blobs: HashMap<String, (Blob, u64)>,
     pub(crate) blob_clock: u64,
+    /// The row each blob was fetched for, by its key in `detail_open`.
+    pub(crate) blob_rows: HashMap<String, u64>,
     /// Results its open rows need and nobody has asked the host for.
     pub(crate) wants: Vec<String>,
     pub(crate) chat_id: Option<String>,
@@ -262,7 +264,19 @@ pub(crate) enum Blob {
     Failed(super::mcp::Miss),
 }
 
+/// What closed rows may keep of their results. Parsed, a 64 KiB one is 1 to
+/// 4 MB; a dropped one is asked for again as its row opens.
+const CLOSED_BLOB_BYTES: usize = 8 << 20;
+
 impl Blob {
+    fn bytes(&self) -> usize {
+        match self {
+            Blob::Loading | Blob::Failed(_) => 0,
+            Blob::Ready(text) => text.len(),
+            Blob::Whole(whole) => whole.bytes(),
+        }
+    }
+
     fn tag(&self) -> u64 {
         match self {
             Blob::Loading => 1,
@@ -292,6 +306,7 @@ impl RowBuilder {
         if self.chat_id != input.chat_id {
             self.chat_id = input.chat_id.clone();
             self.blobs.clear();
+            self.blob_rows.clear();
         }
         self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
@@ -403,6 +418,22 @@ impl RowBuilder {
             out.push(Placed { core, gap: Gap::Reply });
         }
         out
+    }
+
+    /// Drops the closed rows' results past their budget, the oldest first.
+    pub(crate) fn trim_blobs(&mut self) {
+        let open = |r: &String| self.blob_rows.get(r).is_some_and(|row| self.detail_open.get(row) == Some(&true));
+        let mut closed: Vec<(u64, usize, String)> =
+            self.blobs.iter().filter(|(r, (blob, _))| blob.bytes() > 0 && !open(r)).map(|(r, (blob, order))| (*order, blob.bytes(), r.clone())).collect();
+        closed.sort_unstable_by_key(|(order, ..)| std::cmp::Reverse(*order));
+        let mut kept = 0;
+        for (_, bytes, r) in closed {
+            kept += bytes;
+            if kept > CLOSED_BLOB_BYTES {
+                self.blobs.remove(&r);
+                self.blob_rows.remove(&r);
+            }
+        }
     }
 
     pub fn invalidate(&mut self, key: u64) {
