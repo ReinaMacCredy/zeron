@@ -217,8 +217,8 @@ final class SessionActivityController {
     private static func lines(_ ask: SessionActivityAsk) -> Int {
         let font = Fonts.ui(ask.command ? .monoMedium : .sansMedium, ask.command ? 12.5 : 13.5)
         let screen = UIScreen.main.bounds
-        // The screen less the card's margins and padding, and a little less than that.
-        let width = min(screen.width, screen.height) - 60
+        // The island is the narrower of the two, 58.5 pt less than the screen, and the rest is room for error.
+        let width = (UIDevice.current.userInterfaceIdiom == .pad ? 375 : min(screen.width, screen.height)) - 64
         let box = (ask.shown as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin, attributes: [.font: font], context: nil)
         return Int((box.height / font.lineHeight).rounded())
     }

@@ -39,12 +39,24 @@ const MAX_ROWS = 5;
 const str = (v: FieldValue | undefined): string | undefined => (typeof v === "string" ? v : undefined);
 const num = (v: FieldValue | undefined): number | undefined => (typeof v === "number" ? v : undefined);
 
+/** By bytes as well as letters: APNs drops a payload over 4 KB. */
+const clip = (text: string, letters: number): string => {
+  let out = "";
+  let bytes = 0;
+  for (const letter of [...text].slice(0, letters)) {
+    bytes += new TextEncoder().encode(letter).length;
+    if (bytes > letters * 2) break;
+    out += letter;
+  }
+  return out;
+};
+
 export const stepOf = (preview: string | undefined): string | undefined => {
   const line = preview
     ?.split(/\r?\n/)
     .map((l) => l.trim())
     .find((l) => l !== "");
-  return line === undefined ? undefined : [...line].slice(0, 80).join("");
+  return line === undefined ? undefined : clip(line, 80);
 };
 
 const agentOf = (chat: Row): string | undefined => {
@@ -79,14 +91,14 @@ export const liveRows = (
     const deviceId = str(c.fields.deviceId);
     const startedAt = num(session.fields.startedAt);
     const branch = str(c.fields.branch);
-    const title = [...(str(c.fields.title)?.trim() || "New session")].slice(0, 80).join("");
+    const title = clip(str(c.fields.title)?.trim() || "New session", 80);
     const step = stepOf(str(c.fields.lastMessagePreview));
     const agent = agentOf(c);
     out.push({
       id: session.id,
       title,
-      project: projectName(spaceId ? space(spaceId) : undefined, deviceId ? device(deviceId) : undefined),
-      ...(branch ? { branch } : {}),
+      project: clip(projectName(spaceId ? space(spaceId) : undefined, deviceId ? device(deviceId) : undefined), 40),
+      ...(branch ? { branch: clip(branch, 40) } : {}),
       state: indicator === "awaiting" ? "asking" : "working",
       ...(startedAt !== undefined ? { since: startedAt / 1000 } : {}),
       ...(step && step !== title ? { step } : {}),
