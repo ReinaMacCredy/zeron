@@ -16,6 +16,7 @@ use super::cards::{Card, consent_row, denied_row, foreground_question, foregroun
 use super::display::{ColorRole, DisplayBuilder, FadeEdge, LinkHit, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
 use super::markdown::geom::PARA_GAP;
+use super::mentions::Drawn;
 use super::markdown::{Ctx, PBlock, PText, Px, place, place_stack, place_text, prepare_block, prepare_plain};
 use super::seams::{self, Chats};
 use super::strip::{Strip, place_strip};
@@ -215,6 +216,8 @@ struct PartState {
     mentions: u64,
     files: Option<u64>,
     blocks: Vec<(Arc<TopBlock>, Arc<RowCore>)>,
+    drawn: Vec<Drawn>,
+    chip_room: f32,
 }
 
 enum FilePlan {
@@ -227,6 +230,7 @@ struct EntryState {
     entry: Arc<SessionMessageEntry>,
     sig: u64,
     rows: Vec<Placed>,
+    drawn: Drawn,
 }
 
 #[derive(Default)]
@@ -234,7 +238,7 @@ pub(crate) struct RowBuilder {
     parts: HashMap<String, PartState>,
     pub(crate) thoughts: HashMap<String, ThoughtState>,
     entries: HashMap<String, EntryState>,
-    pending: HashMap<String, (String, Arc<RowCore>)>,
+    pending: HashMap<String, (String, Arc<RowCore>, Drawn)>,
     working: Option<Arc<RowCore>>,
     pub expanded: HashSet<u64>,
     pub collapsed: HashSet<u64>,
@@ -251,6 +255,7 @@ pub(crate) struct RowBuilder {
     pub(crate) wants: Vec<String>,
     pub(crate) chat_id: Option<String>,
     named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
+    chip_room: f32,
     pub(crate) known: super::files::Known,
     file_scope: Option<Arc<super::files::FileScope>>,
     file_entries: HashSet<String>,
@@ -314,6 +319,11 @@ impl RowBuilder {
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
         let mentions = (!input.mentions.is_empty()).then(|| input.mentions.clone());
+        if self.chip_room != ctx.chip_room {
+            self.chip_room = ctx.chip_room;
+            self.entries.clear();
+            self.pending.clear();
+        }
         for entry in &input.entries {
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
@@ -322,7 +332,7 @@ impl RowBuilder {
             let reuse = self
                 .entries
                 .get(&entry.id)
-                .filter(|s| Arc::ptr_eq(&s.entry, entry) && s.sig == sig)
+                .filter(|s| Arc::ptr_eq(&s.entry, entry) && s.sig == sig && s.drawn.current(input.workspace.as_deref()))
                 .map(|s| s.rows.clone());
             let rows = match reuse {
                 Some(rows) => {
@@ -336,6 +346,7 @@ impl RowBuilder {
                 None => {
                     ctx.mentions = mentions.clone().filter(|_| entry.role == MessageRole::Assistant);
                     ctx.named = entry.status != Some(MessageStatus::Streaming);
+                    ctx.drawn = Drawn::default();
                     let folded = ctx.mentions.as_ref().and_then(|m| m.folded(entry));
                     let rows = self.entry_rows(ctx, folded.as_ref().unwrap_or(entry), first, prev_role, input, &mut live_parts);
                     ctx.mentions = None;
@@ -345,6 +356,7 @@ impl RowBuilder {
                             entry: entry.clone(),
                             sig,
                             rows: rows.clone(),
+                            drawn: std::mem::take(&mut ctx.drawn),
                         },
                     );
                     rows
@@ -370,11 +382,11 @@ impl RowBuilder {
             let cached = self
                 .pending
                 .get(&p.id)
-                .filter(|(text, _)| *text == p.text)
-                .map(|(_, row)| row.clone());
+                .filter(|(text, _, drawn)| *text == p.text && drawn.current(input.workspace.as_deref()))
+                .map(|(_, row, _)| row.clone());
             let core = cached.unwrap_or_else(|| {
                 let row = Arc::new(self.user_row(ctx, &p.id, &p.text, true, None));
-                self.pending.insert(p.id.clone(), (p.text.clone(), row.clone()));
+                self.pending.insert(p.id.clone(), (p.text.clone(), row.clone(), std::mem::take(&mut ctx.drawn)));
                 row
             });
             out.push(Placed { core, gap });
@@ -438,7 +450,7 @@ impl RowBuilder {
 
     pub fn invalidate(&mut self, key: u64) {
         self.entries.retain(|_, s| !s.rows.iter().any(|p| p.core.key == key));
-        self.pending.retain(|_, (_, row)| row.key != key);
+        self.pending.retain(|_, (_, row, _)| row.key != key);
     }
 
     /// Context outside the entry that changes its rows: gaps, answers on
@@ -999,12 +1011,17 @@ impl RowBuilder {
             mentions: 0,
             files: None,
             blocks: Vec::new(),
+            drawn: Vec::new(),
+            chip_room: 0.0,
         });
         let mentions = ctx.mentions.clone().filter(|m| m.may_name(text));
         let msig = mentions.as_ref().map_or(0, |m| m.sig() ^ (ctx.named as u64) << 1);
+        let same_room = state.chip_room == ctx.chip_room;
+        let stands = |drawn: &Drawn, ctx: &Ctx| (same_room || !drawn.chips) && drawn.current(ctx.workspace.as_deref());
         let scope = self.file_scope.clone().filter(|_| !streaming);
         let files_same = scope.is_some() == state.files.is_some() && state.files.is_none_or(|rev| rev == u64::MAX || rev == self.known.rev);
-        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same {
+        if state.source_len == text.len() && state.source_hash == hash && state.streaming == streaming && state.mentions == msig && files_same && state.drawn.iter().all(|d| stands(d, ctx)) {
+            state.drawn.iter().for_each(|d| ctx.drawn.add(d));
             return state.blocks.clone();
         }
         let same = state.mentions == msig;
@@ -1057,6 +1074,8 @@ impl RowBuilder {
             }
         }
         let mut next = Vec::with_capacity(tree.blocks.len());
+        let mut all_drawn = Vec::with_capacity(tree.blocks.len());
+        let outer = std::mem::take(&mut ctx.drawn);
         for (bi, block) in tree.blocks.iter().enumerate() {
             let copy = text.get(block.range.clone()).unwrap_or("").trim_end();
             let plan = plans.get(bi).unwrap_or(&FilePlan::Words);
@@ -1070,7 +1089,11 @@ impl RowBuilder {
                     (FilePlan::Words, content) => !matches!(content, Content::Files(_) | Content::Merged),
                     _ => false,
                 })
+                .filter(|_| state.drawn.get(bi).is_some_and(|d| stands(d, ctx)))
                 .map(|(_, core)| core.clone());
+            if reuse.is_some() {
+                ctx.drawn.clone_from(&state.drawn[bi]);
+            }
             let card = match (&mentions, &block.block) {
                 (Some(m), Block::Paragraph { runs }) if ctx.named => m.card_target(runs).map(|target| (m.clone(), target)),
                 _ => None,
@@ -1109,7 +1132,12 @@ impl RowBuilder {
                 })
             });
             next.push((block.clone(), core));
+            all_drawn.push(std::mem::take(&mut ctx.drawn));
         }
+        ctx.drawn = outer;
+        all_drawn.iter().for_each(|d| ctx.drawn.add(d));
+        state.drawn = all_drawn;
+        state.chip_room = ctx.chip_room;
         state.blocks = next.clone();
         next
     }
@@ -1201,7 +1229,7 @@ impl RowBuilder {
             })
             .collect();
         let trimmed = parsed.text.trim();
-        let tree = user_chips(trimmed, &previews).is_empty().then(|| zeron_markdown::parser::user_markdown(trimmed)).flatten();
+        let tree = user_chips(trimmed, &previews, None).iter().all(|chip| chip.chat.is_some()).then(|| zeron_markdown::parser::user_markdown(trimmed)).flatten();
         ctx.math_area = 0.0;
         let md = tree.map_or_else(Vec::new, |tree| tree.blocks.iter().map(|top| prepare_block(ctx, &top.block, 0, false)).collect());
         let text = prepare_user_text(ctx, trimmed, style, lh, &previews);
@@ -1311,6 +1339,9 @@ struct UserChip {
     label: String,
     icon: String,
     open: Option<String>,
+    chat: Option<String>,
+    /// The chip read aloud, and as the plain text it stands for.
+    says: String,
 }
 
 /// The link an image or pasted text opens: the host attachment ref,
@@ -1338,24 +1369,38 @@ fn preview_link(reference: &str) -> Option<String> {
 /// files and folders (`zeron-file:`), skills and commands (`zeron-invoke:`),
 /// and attachments (`zeron-image:` / `zeron-attachment:`), in text order.
 /// `previews` pairs chip numbers with the preview links of their uploads.
-fn user_chips(body: &str, previews: &[(u32, bool, String)]) -> Vec<UserChip> {
+fn user_chips(body: &str, previews: &[(u32, bool, String)], workspace: Option<&WorkspaceSnapshot>) -> Vec<UserChip> {
     let mut chips: Vec<UserChip> = zeron_proto::file_mentions::file_mention_links(body)
         .into_iter()
         .map(|link| UserChip {
             icon: if link.is_dir { "fileicon-folders-folder".to_owned() } else { file_icon_asset(&link.path) },
             range: link.range,
+            says: format!("@{}", link.basename),
             label: link.basename,
             open: None,
+            chat: None,
         })
         .collect();
+    chips.extend(zeron_proto::chat_mentions::chat_links(body).into_iter().map(|link| UserChip {
+        range: link.range,
+        icon: super::mentions::chat_mark(workspace, &link.chat_id),
+        open: Some(super::strip::chat_link(&link.chat_id)),
+        says: format!("{}, thread", link.title),
+        label: link.title,
+        chat: Some(link.chat_id),
+    }));
     chips.extend(zeron_proto::invocation::invocation_links(body).into_iter().map(|(range, invocation)| UserChip {
         range,
+        says: format!("{}{}", invocation.prefix(), invocation.name()),
         label: invocation.name().to_owned(),
         icon: if invocation.prefix() == '/' { "command" } else { "wand.and.stars" }.to_owned(),
         open: None,
+        chat: None,
     }));
     chips.extend(zeron_proto::attachment_mentions::attachment_mentions(body).into_iter().map(|mention| UserChip {
         range: mention.range,
+        chat: None,
+        says: mention.label.clone(),
         icon: if mention.is_image || zeron_proto::attachment_mentions::is_image_path(&mention.label) {
             "photo".to_owned()
         } else {
@@ -1382,10 +1427,24 @@ fn user_chips(body: &str, previews: &[(u32, bool, String)]) -> Vec<UserChip> {
     chips
 }
 
+pub(crate) struct DraftChip {
+    pub range: std::ops::Range<usize>,
+    pub label: String,
+    pub icon: String,
+    pub says: String,
+}
+
+pub(crate) fn draft_chips(text: &str, workspace: &WorkspaceSnapshot) -> Vec<DraftChip> {
+    user_chips(text, &[], Some(workspace))
+        .into_iter()
+        .map(|chip| DraftChip { range: chip.range, label: chip.label, icon: chip.icon, says: chip.says })
+        .collect()
+}
+
 /// User prompt text with its canonical links shown as atomic chips: the
 /// desktop's soft pill with an icon well, the label in the body font.
 fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, lh: f32, previews: &[(u32, bool, String)]) -> PText {
-    let chips = user_chips(body, previews);
+    let chips = user_chips(body, previews, ctx.workspace.as_deref());
     if chips.is_empty() {
         return prepare_plain(ctx, body, style, lh, ColorRole::Text, WhiteSpace::PreWrap);
     }
@@ -1425,7 +1484,11 @@ fn prepare_user_text(ctx: &mut Ctx, body: &str, style: super::style::Resolved, l
             links.push(url);
             (links.len() - 1) as u16
         });
-        if let Some(span) = push(&mut text, &chip.label, chip_pad, true, link) {
+        if let Some(id) = chip.chat {
+            ctx.drawn.marks.push((id, chip.icon.clone()));
+        }
+        let label = super::markdown::chip_label(ctx, &chip.label, style, chip_pad.0 + chip_pad.1);
+        if let Some(span) = push(&mut text, &label, chip_pad, true, link) {
             badges.push((span, chip.icon, None));
         }
         at = chip.range.end;

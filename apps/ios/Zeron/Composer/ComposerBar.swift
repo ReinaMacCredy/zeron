@@ -143,16 +143,20 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     var onPicksSent: (() -> Void)?
     private var hasPicks: Bool { (picks?.drafted ?? 0) > 0 }
 
+    /// The chips in a draft's words; set it before the words.
+    var chipSource: ((String) -> [ComposerChip])?
+
     var text: String {
-        get { textView.text }
+        get { ChipText.plain(textView.textStorage) }
         set {
-            textView.text = newValue
+            textView.attributedText = chipped(newValue)
+            resetTyping()
             textChanged()
             updateMode(animated: false)
         }
     }
 
-    let textView = UITextView()
+    let textView = ChipTextView()
     private let glass = Glass.surface(interactive: false, radius: 25)
     private let placeholderLabel = UILabel()
     private let acceptBadge = UIButton(type: .system)
@@ -182,7 +186,6 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     private(set) var isCard = false
     private var currentAction: Action = .send
     var isQueueing: Bool { currentAction == .queue }
-    private var mentions = MentionIndex()
     private let suggestions = MentionSuggestions()
     private var suggestionsShown = false
     private var mentionQuery: (range: NSRange, query: String)?
@@ -243,6 +246,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         attachButton.accessibilityIdentifier = "composer-attach"
         attachButton.translatesAutoresizingMaskIntoConstraints = false
         attachButton.addAction(UIAction { [weak self] _ in self?.toggleAttachCard() }, for: .touchUpInside)
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: ComposerBar, _) in self.refreshChips(redraw: true) }
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChangeFrame), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         content.addSubview(attachButton)
 
@@ -522,8 +526,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
             if let command = entry.workspaceCommand {
                 UISelectionFeedbackGenerator().selectionChanged()
-                textView.text = (textView.text as NSString).replacingCharacters(in: q.range, with: "")
-                textView.selectedRange = NSRange(location: q.range.location, length: 0)
+                replaceWords(q.range, with: NSAttributedString())
                 mentionQuery = nil
                 setSuggestionsVisible(false)
                 textChanged()
@@ -532,38 +535,45 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             }
         }
         UISelectionFeedbackGenerator().selectionChanged()
-        let token: String
+        let link: String
         switch pick {
-        case .file(let file): token = mentions.token(for: file) + " "
-        case .thread(let thread): token = mentions.token(for: thread) + " "
-        case .invocation(let entry): token = mentions.token(for: entry) + " "
+        case .file(let file): link = fileMentionLink(path: file.path, isDir: file.isDir)
+        case .thread(let thread): link = thread.link
+        case .invocation(let entry): link = entry.link ?? entry.insert
         }
-        let ns = textView.text as NSString
-        textView.text = ns.replacingCharacters(in: q.range, with: token)
-        textView.selectedRange = NSRange(location: q.range.location + (token as NSString).length, length: 0)
+        replaceWords(q.range, with: chipped(link + " "))
         mentionQuery = nil
         setSuggestionsVisible(false)
         textChanged()
     }
 
-    private func styleMentions() {
-        guard !mentions.tokens.isEmpty, textView.markedTextRange == nil else { return }
-        let selected = textView.selectedRange
-        let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Palette.text]
-        let styled = NSMutableAttributedString(string: textView.text, attributes: base)
-        let ns = textView.text as NSString
-        for token in mentions.tokens.keys {
-            var search = NSRange(location: 0, length: ns.length)
-            while true {
-                let r = ns.range(of: token, options: [], range: search)
-                if r.location == NSNotFound { break }
-                styled.addAttributes([.foregroundColor: Palette.accent, .font: Fonts.ui(.sansMedium, font.pointSize)], range: r)
-                search = NSRange(location: r.upperBound, length: ns.length - r.upperBound)
-            }
+    /// The words with their private links drawn as chips.
+    func chipped(_ text: String) -> NSAttributedString {
+        ChipText.attributed(text, chips: chipSource?(text) ?? [], font: font, traits: traitCollection)
+    }
+
+    private func resetTyping() {
+        textView.typingAttributes = [.font: font, .foregroundColor: Palette.text]
+    }
+
+    /// An edit the keyboard's undo takes back in one step.
+    private func replaceWords(_ range: NSRange, with words: NSAttributedString) {
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+              let end = textView.position(from: start, offset: range.length),
+              let target = textView.textRange(from: start, to: end) else { return }
+        textView.replace(target, withAttributedText: words)
+        textView.selectedRange = NSRange(location: range.location + words.length, length: 0)
+        resetTyping()
+    }
+
+    /// Chips drawn again: a thread's agent became known, or the colors changed.
+    func refreshChips(redraw: Bool = false) {
+        guard textView.markedTextRange == nil else { return }
+        let storage = textView.textStorage
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard let old = value as? ChipAttachment, let chip = chipSource?(old.chip.link).first, redraw || chip.icon != old.chip.icon else { return }
+            storage.addAttribute(.attachment, value: ChipAttachment(chip: chip, font: font, traits: traitCollection), range: range)
         }
-        textView.attributedText = styled
-        textView.selectedRange = selected
-        textView.typingAttributes = base
     }
 
     @discardableResult
@@ -711,7 +721,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     private func beginQuery(_ prefix: String) {
-        let text = textView.text ?? ""
+        let text = text
         let gap = text.isEmpty || text.hasSuffix(" ") || text.hasSuffix("\n") ? "" : " "
         self.text = text + gap + prefix
         textView.selectedRange = NSRange(location: (textView.text as NSString).length, length: 0)
@@ -1028,14 +1038,27 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             self.text = ghost
             return false
         }
-        guard images.count < 8, pastesAsFile(pasted: text, draft: textView.text) else { return true }
+        guard images.count < 8, pastesAsFile(pasted: text, draft: self.text) else { return !pastesChips(text, in: range) }
         images.append(.pastedText(text, name: nextPastedTextName(staged: images.map(\.name))))
         return false
     }
 
+    private func pastesChips(_ text: String, in range: NSRange) -> Bool {
+        guard text.contains("zeron-") else { return false }
+        let words = chipped(text)
+        guard ChipText.hasChips(words) else { return false }
+        replaceWords(range, with: words)
+        // (Refused, a paste puts the caret back where it was.)
+        let caret = textView.selectedRange
+        DispatchQueue.main.async { [weak self] in
+            if self?.textView.textStorage.length ?? 0 >= caret.location { self?.textView.selectedRange = caret }
+        }
+        textChanged()
+        return true
+    }
+
     func textViewDidChange(_ textView: UITextView) {
         textChanged()
-        styleMentions()
         updateMentionQuery()
     }
 
@@ -1197,15 +1220,14 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
             return
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        let words = mentions.encode(textView.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = withQuotes(text: composePicks?(words) ?? words, quotes: quotes.map(\.text))
         let staged = images
         let result = onSend?(body, staged, mode) ?? .sent
         guard result != .kept else { return }
         setSuggestionsVisible(false)
         guard result == .sent else { return }
-        mentions.reset()
-        textView.text = ""
+        text = ""
         images = []
         quotes = []
         onPicksSent?()

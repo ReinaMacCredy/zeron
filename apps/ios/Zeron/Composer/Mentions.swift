@@ -1,42 +1,7 @@
 import UIKit
 
-/// `@` mentions: the composer shows `@name` tokens; on send they become the
-/// canonical links the host resolves (`zeron-file:` files, `zeron-chat:` threads).
-struct MentionIndex {
-    private(set) var tokens: [String: String] = [:]
-
-    mutating func token(for file: FileMatch) -> String {
-        let link = fileMentionLink(path: file.path, isDir: file.isDir)
-        let parts = file.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).split(separator: "/")
-        var token = "@" + (parts.last.map(String.init) ?? file.path)
-        if let existing = tokens[token], existing != link, parts.count > 1 {
-            token = "@" + parts.suffix(2).joined(separator: "/")
-        }
-        tokens[token] = link
-        return token
-    }
-
-    mutating func token(for thread: ThreadMention) -> String {
-        let token = "@" + thread.title
-        tokens[token] = thread.link
-        return token
-    }
-
-    func encode(_ text: String) -> String {
-        var out = text
-        for (token, link) in tokens.sorted(by: { $0.key.count > $1.key.count }) where out.contains(token) {
-            out = out.replacingOccurrences(of: token, with: link)
-        }
-        return out
-    }
-
-    mutating func token(for entry: InvocationEntry) -> String {
-        if let link = entry.link { tokens[entry.insert] = link }
-        return entry.insert
-    }
-
-    mutating func reset() { tokens.removeAll() }
-
+/// The `@`, `$` or `/` query at the caret.
+enum MentionIndex {
     /// A second `/` makes it a path, and `$5` or `$HOME` is not a skill.
     static func invocationQuery(in text: String, cursor: Int) -> (range: NSRange, query: String, skill: Bool)? {
         for (prefix, skill) in [(UInt16(36) /* $ */, true), (UInt16(47) /* / */, false)] {
