@@ -24,6 +24,7 @@ local Draft = require("@ds/draft_text")
 local prefs = require("@app/screens/settings/prefs")
 local Invocations = require("@app/screens/chat/invocations")
 local store = require("@app/screens/chat/store")
+local tasks = require("@app/screens/tasks/store")
 local ZeronCommands = require("@app/screens/chat/zeron_commands")
 
 local M = {}
@@ -59,11 +60,12 @@ export type Bind = {
 }
 
 -- `@`'s sections, in their order: the chat's files, its folders, other
--- chats, what the draft carries.
+-- chats, tasks, what the draft carries.
 local SECTIONS = {
 	{ id = "files", key = "chat.composer.mention_sections.files" },
 	{ id = "folders", key = "chat.composer.mention_sections.folders" },
 	{ id = "chats", key = "chat.composer.mention_sections.chats" },
+	{ id = "tasks", key = "chat.composer.mention_sections.tasks" },
 	{ id = "attachments", key = "chat.composer.mention_sections.attachments" },
 }
 
@@ -143,6 +145,28 @@ function M.bind(b: Bind): { [string]: any }
 		end
 		return out
 	end
+	local function project(): string?
+		local here = if b.chat then b.chat() else nil
+		for _, c in (sessions.now:get() or {}).chats or {} do
+			if c.id == here then
+				return c.project
+			end
+		end
+		local target = b.target()
+		return if target then (target :: any).space else nil
+	end
+	local at_query = ui.computed(function(): string
+		local t = Draft.end_token(b.text)
+		return if t and t.trigger == "@" then t.query else ""
+	end)
+	local function task_rows(): { any }
+		local rows = tasks.mentions(at_query:get(), project())
+		for _, row in rows do
+			row.section = "tasks"
+			row.value = word(row.label)
+		end
+		return rows
+	end
 	local function attachments(): { any }
 		local out = {}
 		local carried: { any } = (if b.cargo then b.cargo() else nil) or {}
@@ -173,20 +197,29 @@ function M.bind(b: Bind): { [string]: any }
 	local lists = ui.computed(function(): any
 		local base = sources:get()
 		local given = if type(base) == "table" then table.clone(base) else { ["/"] = {}, ["$"] = {} }
-		-- `@`: the files found, the folders, then the other chats, then what's carried.
+		-- `@`: the files found, the folders, then the other chats, the tasks, then what's carried.
+		-- (`@task …`: the tasks alone.)
 		local at = {}
-		for _, f in given["@"] or {} do
-			local item = table.clone(f)
-			item.section = if f.dir then "folders" else "files"
-			table.insert(at, item)
-		end
-		if at_typed:get() then
-			for _, c in chats() do
-				table.insert(at, c)
+		local typed = at_typed:get() and not b.task
+		if typed and string.lower(string.sub(at_query:get(), 1, 5)) == "task " then
+			at = task_rows()
+		else
+			for _, f in given["@"] or {} do
+				local item = table.clone(f)
+				item.section = if f.dir then "folders" else "files"
+				table.insert(at, item)
 			end
-		end
-		for _, a in attachments() do
-			table.insert(at, a)
+			if typed then
+				for _, c in chats() do
+					table.insert(at, c)
+				end
+				for _, t in task_rows() do
+					table.insert(at, t)
+				end
+			end
+			for _, a in attachments() do
+				table.insert(at, a)
+			end
 		end
 		given["@"] = at
 		local catalog = Invocations.catalog(invocation_key())

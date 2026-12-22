@@ -9,8 +9,6 @@ local Invocations = require("@app/screens/chat/invocations")
 local M = {}
 
 local TASK_LIMIT, TASK_IDLE_LIMIT, DEPENDS_MAX = 8, 5, 20
-local TASK_COLUMNS = { todo = "tasks.column.todo", working = "tasks.column.working", needs = "tasks.column.needs", done = "tasks.column.done" }
-local TASK_GLYPHS = { todo = "check-circle", working = "refresh", needs = "danger-triangle", done = "check" }
 
 function M.depends(words: string): { string }
 	local known = store.parts:peek().by_id
@@ -24,48 +22,8 @@ function M.depends(words: string): { string }
 end
 
 local function task_rows(query: string): { any }
-	local scoped = string.lower(string.sub(query, 1, 5)) == "task "
-	local q = string.lower(string.match(if scoped then string.sub(query, 6) else query, "^%s*(.-)%s*$") or "")
-	local p = store.parts:get()
-	local found: { store.Task } = {}
-	local function take(list: { store.Task })
-		for _, t in list do
-			if q == "" or string.find(string.lower(store.title_of(t)), q, 1, true) then
-				table.insert(found, t)
-			end
-		end
-	end
-	take(p.open)
-	local limit = TASK_IDLE_LIMIT
-	if q ~= "" or scoped then
-		take(p.done)
-		limit = TASK_LIMIT
-	end
-	local out: { any } = {}
-	for i, t in found do
-		if i > limit then
-			break
-		end
-		local title = store.title_of(t)
-		local column = store.state(t).column
-		local where = store.project_name(t.project) or locale.s("tasks.no_project")
-		table.insert(out, {
-			value = `task:{t.id}`,
-			key = `task-{t.id}`,
-			task = t.id,
-			label = title,
-			detail = if column == "todo" then where else `{locale.s(TASK_COLUMNS[column])} · {where}`,
-			icon = TASK_GLYPHS[column],
-			link = `[{(string.gsub(title, "([%[%]\\])", "\\%1"))}](zeron-task:{t.id})`,
-			searched = true,
-		})
-	end
-	return out
-end
-
-local function column_of(id: string): string?
-	local t = store.parts:peek().by_id[id]
-	return if t then store.state(t).column else nil
+	local found = store.mentions(query)
+	return table.move(found, 1, math.min(#found, if query == "" then TASK_IDLE_LIMIT else TASK_LIMIT), 1, {})
 end
 
 function M.shown(key: string, raw: string): string
@@ -130,7 +88,7 @@ function M.use(opts: Opts)
 		props.ref = opts.field
 		props.value = opts.text
 		props.highlight = references.highlight(opts.refs)
-		props.chips = references.chips(opts.refs, opts.text, opts.line, column_of)
+		props.chips = references.chips(opts.refs, opts.text, opts.line)
 		props.active_descendant = m.descendant
 		props.on_caret = function(line: number, column: number, anchor: number, focus: number)
 			unit.on_caret(line, column, anchor, focus)

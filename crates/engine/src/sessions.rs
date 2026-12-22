@@ -3172,9 +3172,11 @@ impl SessionsEngine {
             });
             request.plan = false;
             if leg == Some(zeron_proto::tandem::TandemLeg::Executor) {
-                request.model = pair.model.clone();
                 request.reasoning = pair.reasoning;
-                request.model_options = Default::default();
+                if request.model != pair.model {
+                    request.model = pair.model.clone();
+                    request.model_options = Default::default();
+                }
             }
             leg
         });

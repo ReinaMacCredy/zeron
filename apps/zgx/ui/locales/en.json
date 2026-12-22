@@ -1595,6 +1595,7 @@
         "files": "No files",
         "folders": "No folders",
         "chats": "No other chats",
+        "tasks": "No tasks",
         "attachments": "Nothing attached to this message"
       },
       "none": {
@@ -1602,9 +1603,10 @@
         "files": "No files match “{q}”",
         "folders": "No folders match “{q}”",
         "chats": "No chats match “{q}”",
+        "tasks": "No tasks match “{q}”",
         "attachments": "No attachments match “{q}”"
       },
-      "placeholder": "Search files, chats, attachments"
+      "placeholder": "Search files, chats, tasks, attachments"
     },
     "pasted_text": {
       "viewer": "Pasted text",
@@ -5546,6 +5548,7 @@
         "files": "Files",
         "folders": "Folders",
         "chats": "Chats",
+        "tasks": "Tasks",
         "attachments": "Attachments"
       },
       "attachment_kind": {
@@ -6962,6 +6965,7 @@
   "tasks": {
     "title": "Tasks",
     "untitled": "Untitled task",
+    "gone": "This task is no longer in your list",
     "nothing": "Nothing to do",
     "to_do_count": "{n} to do",
     "view": "Tasks view",

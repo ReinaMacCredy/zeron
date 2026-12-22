@@ -146,7 +146,7 @@ function M.parts(props: Props): Parts
 	local function first(): Pair?
 		local planner = model_row(props.model:get())
 		local last = LAST:get()
-		if last and model_row(last.model) and not (planner and pair_model(planner) == last.model) then
+		if last and model_row(last.model) then
 			local p = table.clone(last)
 			-- (Its device, while still somewhere to send the plan.)
 			local fits = false
@@ -444,23 +444,9 @@ function M.parts(props: Props): Parts
 				committed = function(): boolean
 					return true
 				end,
-				-- (The chat's own model plans: it can't run the plan too.)
-				take = function(value: string): boolean
-					local planner = model_row(props.model:peek())
-					return planner ~= nil and planner.value == value
-				end,
 			},
 		}
 	end
-
-	-- The chat's own model plans: made the executor's too, the executor moves to the one Tandem would start on.
-	ui.effect(function()
-		local planner, p = model_row(props.model:get()), now()
-		if planner and p and pair_model(planner) == p.model then
-			local other = first()
-			props.value:set(if other then { model = other.model, effort = other.effort, device = p.device } else false)
-		end
-	end)
 
 	local device_pick = ui.use_state(nil :: string?)
 	ui.effect(function()

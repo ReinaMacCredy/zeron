@@ -1595,6 +1595,7 @@
         "files": "没有文件",
         "folders": "没有文件夹",
         "chats": "没有其他对话",
+        "tasks": "没有任务",
         "attachments": "这条消息没有附件"
       },
       "none": {
@@ -1602,9 +1603,10 @@
         "files": "没有与“{q}”匹配的文件",
         "folders": "没有与“{q}”匹配的文件夹",
         "chats": "没有与“{q}”匹配的对话",
+        "tasks": "没有与“{q}”匹配的任务",
         "attachments": "没有与“{q}”匹配的附件"
       },
-      "placeholder": "搜索文件、对话和附件"
+      "placeholder": "搜索文件、对话、任务和附件"
     },
     "pasted_text": {
       "viewer": "粘贴的文本",
@@ -5546,6 +5548,7 @@
         "files": "文件",
         "folders": "文件夹",
         "chats": "对话",
+        "tasks": "任务",
         "attachments": "附件"
       },
       "attachment_kind": {
@@ -6962,6 +6965,7 @@
   "tasks": {
     "title": "任务",
     "untitled": "未命名任务",
+    "gone": "这个任务已不在你的列表中",
     "nothing": "没有待办",
     "to_do_count": "{n} 项待办",
     "view": "任务视图",

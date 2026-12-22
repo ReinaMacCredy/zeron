@@ -1,6 +1,7 @@
 -- A chat's links' context menus where they aren't the web's (ds/markdown's
 -- `link_menu`; ds/links makes the entries):
 --   a chat mentioned   Open, Copy link (its Zeron link, `zeron://open/…`)
+--   a task mentioned   Open
 --   a file in its folder   Open, Reveal in Finder (the chat on this Mac),
 --                          Copy path (its whole path, on the chat's device)
 --   a file outside it      Open (read only), Copy path
@@ -13,6 +14,7 @@
 local ds = require("@ds")
 local Links = require("@ds/links")
 local FileLinks = require("@app/screens/chat/file_links")
+local OwnLinks = require("@app/screens/chat/own_links")
 local sessions = require("@account/sessions")
 local files = require("@app/screens/files/api")
 
@@ -73,7 +75,15 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 				end,
 			}
 		end
-		if Links.web(target) or (chat and selected) then
+		local task = OwnLinks.task(target)
+		if task and not selected then
+			return Links.chat {
+				open = function()
+					open(target)
+				end,
+			}
+		end
+		if Links.web(target) or ((chat or task) and selected) then
 			return nil
 		end
 		local s = session()

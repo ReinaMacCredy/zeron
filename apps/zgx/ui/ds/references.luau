@@ -17,6 +17,8 @@ export type Ref = { kind: Kind, link: string, task: string?, code: string?, thum
 
 -- A chat's agent mark by its id, as the sent message's chip has it (set by screens/chat/shared).
 M.chat_mark = nil :: ((id: string) -> string?)?
+-- A task's column by its id, for its chip's status circle (set by screens/tasks/store).
+M.task_column = nil :: ((id: string) -> string?)?
 
 local shared: State<{ [string]: { [string]: Ref } }>? = nil
 -- (Made on first use, not at load: a plugin's markdown requires this module for `humanize` alone, and a plugin may not hold app state.)
@@ -352,14 +354,14 @@ function M.lowered(name: string, size: number, dy: number): string
 	return "code:" .. (string.gsub(svg, 'viewBox="0 0 24 24"', string.format('viewBox="0 %.2f 24 24"', -dy * 24 / size), 1))
 end
 
-function M.chips(key_of: () -> string, value: State<string>, line: number, column_of: ((id: string) -> string?)?): () -> { any }
+function M.chips(key_of: () -> string, value: State<string>, line: number): () -> { any }
 	local size = math.min(14, line - 3 - 6)
 	return function(): { any }
 		maps():get()
 		local out = {}
 		for _, at in M.spans(key_of(), value:get()) do
 			if at.ref.kind == "task" then
-				local mark = TASK_MARKS[(column_of and at.ref.task and column_of(at.ref.task)) or "todo"] or TASK_MARKS.todo
+				local mark = TASK_MARKS[(M.task_column and at.ref.task and M.task_column(at.ref.task)) or "todo"] or TASK_MARKS.todo
 				table.insert(out, { from = at.from, to = at.to, icon = src(mark[1]), icon_color = mark[2], icon_size = 14, icon_x = 3.4 })
 			elseif at.ref.kind == "chat" then
 				local chip = chat_chip(at.ref)

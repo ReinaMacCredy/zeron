@@ -16,6 +16,7 @@ local FileLinks = require("@app/screens/chat/file_links")
 local RowProps = require("@app/screens/chat/row_props")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
+local OwnLinks = require("@app/screens/chat/own_links")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
 local Builtins = require("@app/screens/plugins/builtins")
@@ -100,11 +101,9 @@ local function Session(id: Id?): Node
 	local which = resolve(id :: any)
 	-- A file a reply links or a prompt mentions: opened in the session's
 	-- panel (one outside its folder by its whole path, read only); a chat
-	-- mentioned, that chat.
+	-- mentioned, that chat, and a task its card.
 	local function open_link(target: string)
-		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
-		if chat then
-			route.open_session(chat)
+		if OwnLinks.open(target) then
 			return
 		end
 		local s = store.session:peek()

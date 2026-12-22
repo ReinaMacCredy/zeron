@@ -12,6 +12,7 @@ local SelectionMenu = require("@ds/selection_menu")
 local RowProps = require("@app/screens/chat/row_props")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkMenu = require("@app/screens/chat/link_menu")
+local OwnLinks = require("@app/screens/chat/own_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local boundary = require("@app/screens/shell/boundary")
 local sessions = require("@account/sessions")
@@ -606,10 +607,7 @@ local Detail = ui.component(function(props: { runs: any, run_id: string, clock: 
 		return RowProps.folder(first.doc, view.session:peek())
 	end
 	local function open_link(target: string)
-		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
-		if other then
-			on_done()
-			route.open_session(other)
+		if OwnLinks.open(target, on_done) then
 			return
 		end
 		local s = folder()
