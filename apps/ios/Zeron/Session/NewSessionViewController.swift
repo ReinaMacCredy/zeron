@@ -327,6 +327,14 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
             models = Self.modelCache[device]?.models ?? Self.catalogModels()
         }
         refreshControls()
+        fetchModels()
+    }
+
+    /// Asked again each time the picker opens: this screen outlives a host's catalog,
+    /// which gains models when its agent updates.
+    private func fetchModels() {
+        guard let device = modelsDevice else { return }
+        let cloud = device == Self.cloudModelsKey
         Task { [weak self] in
             guard let self else { return }
             let fresh = cloud ? (harnesses: [], models: await self.app.cloudModels()) : await self.app.models(for: device)
@@ -914,6 +922,7 @@ final class NewSessionViewController: UIViewController, UIGestureRecognizerDeleg
         )
         shownModel = card
         composer.showCard(card, from: .model)
+        fetchModels()
     }
 
     private var modelCardState: ModelCardViewController.State {
