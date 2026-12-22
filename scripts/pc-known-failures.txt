@@ -4,7 +4,6 @@
 #   engine: cargo test -p zeron-engine --lib
 #   zgx: cargo test --bin zeron-zgx, in apps/zgx
 #   luau: apps/zgx/ui/tests, let through by scripts/pc-zgx-ui.ps1
-engine: commands::windows_tests::powershell_commands_time_out_and_stop_with_all_they_started
 engine: instruction_drafts::tests::only_regular_top_level_files_are_gathered_in_order_and_capped
 engine: plugins::tests::plugins_entry_with_context_stays_bound_to_published_snapshot_root_and_epoch
 engine: plugins::tests::plugins_round22_journal_scrub_root_swap_probe_resign_and_reinstall_rollback

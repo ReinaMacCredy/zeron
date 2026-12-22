@@ -763,6 +763,17 @@ async fn a_message_before_the_agent_compaction_cancels_it() {
     let first = request().await.expect("request compact");
     assert_eq!(first["replaced"], false);
     assert_eq!(request().await.expect("again")["replaced"], true);
+    let told = core.sessions.compacted_note(CHAT).expect("the CLI compacts on its own");
+    assert!(
+        told.starts_with("Your queued compaction was cancelled: the chat compacted on its own before it ran.")
+            && told.contains("Its continueWith was: wait for task X, then merge\n\nThis chat's context was just compacted"),
+        "{told}"
+    );
+    assert_eq!(
+        core.sessions.session_status(CHAT).and_then(|s| s.compact_plan),
+        None
+    );
+    assert_eq!(request().await.expect("asked anew")["replaced"], false);
     core.doc_host
         .queue_message(CHAT, "task X is done, merge it now", Vec::new())
         .expect("the person writes");
