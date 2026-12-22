@@ -86,6 +86,9 @@ final class SessionCell: UICollectionViewListCell {
     private var vm: SessionRowVM?
     private var instanceIcon: UIImage?
     private var draft = false
+    private(set) var rowActions: RowActionsView?
+    /// How far the row stands aside for its actions.
+    private(set) var slid: CGFloat = 0
     var isCurrent = false { didSet { if isCurrent != oldValue { setNeedsUpdateConfiguration() } } }
 
     override init(frame: CGRect) {
@@ -329,8 +332,54 @@ final class SessionCell: UICollectionViewListCell {
         return mark
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        slide(to: 0, armed: false, animated: false)
+    }
+
+    func offer(_ actions: RowActionsView) {
+        rowActions?.removeFromSuperview()
+        rowActions = actions
+        actions.frame = bounds
+        actions.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(actions)
+        actions.layoutIfNeeded()
+    }
+
+    /// Moves what the row draws and leaves its frame alone, so a list update cannot undo the slide.
+    func slide(to x: CGFloat, armed: Bool, animated: Bool) {
+        guard slid != x || rowActions != nil else { return }
+        let layer = contentView.layer
+        let shown = (layer.presentation() ?? layer).sublayerTransform
+        slid = x
+        layer.removeAnimation(forKey: "slide")
+        layer.sublayerTransform = CATransform3DMakeTranslation(x, 0, 0)
+        let actions = rowActions
+        let clear = { [weak self] in
+            guard x == 0, self?.rowActions === actions, self?.slid == 0 else { return }
+            actions?.removeFromSuperview()
+            self?.rowActions = nil
+        }
+        guard animated else {
+            actions?.show(x, armed: armed)
+            return clear()
+        }
+        let reduce = UIAccessibility.isReduceMotionEnabled
+        let move = CABasicAnimation(keyPath: "sublayerTransform")
+        move.fromValue = NSValue(caTransform3D: shown)
+        move.duration = reduce ? 0.12 : 0.32
+        move.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.85, 0.25, 1)
+        layer.add(move, forKey: "slide")
+        let settle = UIViewPropertyAnimator(duration: move.duration, controlPoint1: CGPoint(x: 0.2, y: 0.85), controlPoint2: CGPoint(x: 0.25, y: 1)) {
+            actions?.show(x, armed: armed)
+        }
+        settle.addCompletion { _ in clear() }
+        settle.startAnimation()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if let rowActions, subviews.last !== rowActions { bringSubviewToFront(rowActions) }
         if let place = vm?.tree { return layout(place) }
         let b = contentView.bounds
         let railed = vm?.railed == true

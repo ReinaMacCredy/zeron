@@ -345,7 +345,7 @@ final class SessionFlowTests: XCTestCase {
             list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
                 .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: .default, thenHoldForDuration: 0.1)
         }
-        cell.swipeLeft()
+        cell.swipeRight()
         app.buttons["Archive"].tap()
         let undo = app.buttons["toast-action"]
         XCTAssertTrue(undo.waitForExistence(timeout: 3))
