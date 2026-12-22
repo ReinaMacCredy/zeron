@@ -20,6 +20,7 @@ mod settings;
 mod tasks;
 mod terminals;
 mod terminal;
+mod tools;
 mod transcripts;
 mod pages;
 mod visuals;
@@ -316,7 +317,10 @@ impl DemoHost {
         else {
             return;
         };
-        if !last.is_streaming() || lock(&self.turns).contains_key(&core.chat_id) {
+        if !last.is_streaming()
+            || core.chat_id == tools::CHAT
+            || lock(&self.turns).contains_key(&core.chat_id)
+        {
             return;
         }
         let steps = vec![Step::Text(transcripts::VEIL_LIVE_REST.to_owned())];
@@ -952,6 +956,7 @@ impl DemoHost {
             {
                 return Ok(demo_blob(&params));
             }
+            m::READ_TOOL_OUTPUT => return tools::output(device_id, &params),
             m::GET_SESSION_STATS => return Ok(tasks::session_stats(&params)),
             m::LIST_WORKSPACE_DIRECTORY => {
                 return Ok(files::list(params["directory"].as_str().unwrap_or_default()));
