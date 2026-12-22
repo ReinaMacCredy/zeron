@@ -4,11 +4,17 @@ import UIKit
 final class VisualView: UIView {
     let session: VisualSession
     var openURL: ((URL) -> Void)?
+    /// Takes a message the person's press sends; false when the chat didn't take it.
+    var onSend: ((String) -> Bool)? {
+        didSet { session.setCanSend(can: onSend != nil) }
+    }
+    /// A field of it took or let go of the keyboard; `room` is what to keep in view.
+    var onEditing: ((_ room: (() -> CGRect)?) -> Void)?
 
     private let sink: VisualSink
     private let base = CALayer()
     private var surfaces: [UInt64: VisualSurfaceView] = [:]
-    private var controls: [UInt64: VisualControlView] = [:]
+    private var controls: [UInt64: any VisualControlPart] = [:]
     private(set) var display: VisualDisplay?
     private var attached = false
     private var foreground = UIApplication.shared.applicationState != .background
@@ -71,6 +77,49 @@ final class VisualView: UIView {
         }
     }
 
+    fileprivate func send(_ message: VisualMessage) {
+        session.sent(message: message.id, taken: onSend?(message.text) ?? false)
+    }
+
+    /// The line it shows while it is made breathes, as the desktop's.
+    private func breathe(_ on: Bool) {
+        guard on, !UIAccessibility.isReduceMotionEnabled else { return base.removeAnimation(forKey: "building") }
+        guard base.animation(forKey: "building") == nil else { return }
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.45
+        pulse.duration = 0.6
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        pulse.isRemovedOnCompletion = false
+        base.add(pulse, forKey: "building")
+    }
+
+    /// The field and the button that sends it, when that sits right under it.
+    private func room(for field: UIView?) -> CGRect {
+        guard let field else { return .null }
+        let under = field.frame.insetBy(dx: 0, dy: -12)
+        return controls.values
+            .filter { $0 is VisualControlView && $0.frame.minY > field.frame.maxY && $0.frame.intersects(under) }
+            .reduce(field.frame) { $0.union($1.frame) }
+    }
+
+    private func part(for c: VisualControl) -> any VisualControlPart {
+        if let live = controls[c.id], live.draws(c.kind) { return live }
+        controls[c.id]?.removeFromSuperview()
+        let made: any VisualControlPart = switch c.kind {
+        case .input: VisualFieldView(id: c.id, session: session) { [weak self] field in
+            self?.onEditing?(field.map { field in { [weak self, weak field] in self?.room(for: field) ?? .null } })
+        }
+        case .select, .problem: VisualMenuView(id: c.id, session: session)
+        default: VisualControlView(id: c.id, session: session)
+        }
+        addSubview(made)
+        controls[c.id] = made
+        return made
+    }
+
     fileprivate func apply(_ d: VisualDisplay, image: CGImage?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -78,6 +127,7 @@ final class VisualView: UIView {
         display = d
         base.frame = CGRect(x: 0, y: 0, width: CGFloat(d.width), height: CGFloat(d.height))
         base.contents = image
+        breathe(d.building)
 
         var liveSurfaces = Set<UInt64>()
         for s in d.surfaces {
@@ -99,12 +149,7 @@ final class VisualView: UIView {
         var liveControls = Set<UInt64>()
         for c in d.controls {
             liveControls.insert(c.id)
-            let view = controls[c.id] ?? {
-                let v = VisualControlView(id: c.id, session: session)
-                addSubview(v)
-                controls[c.id] = v
-                return v
-            }()
+            let view = part(for: c)
             view.frame = CGRect(x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.w), height: CGFloat(c.h))
             view.configure(c, openURL: { [weak self] url in self?.openURL?(url) })
         }
@@ -115,6 +160,7 @@ final class VisualView: UIView {
         for c in d.controls {
             if let view = controls[c.id] { bringSubviewToFront(view) }
         }
+        if let focus = d.focus { controls[focus]?.becomeFirstResponder() }
     }
 
     fileprivate func apply(frame id: UInt64, image: CGImage?, paint: CGImage?) {
@@ -170,6 +216,12 @@ private final class VisualSink: VisualListener, @unchecked Sendable {
         pendingFrames[frame.surface] = (image, paint)
         schedule()
         lock.unlock()
+    }
+
+    func send(message: VisualMessage) {
+        DispatchQueue.main.async { [self] in
+            view?.send(message)
+        }
     }
 
     private func schedule() {
@@ -380,7 +432,13 @@ private final class VisualSurfaceView: UIView, UIGestureRecognizerDelegate {
     }
 }
 
-private final class VisualControlView: UIControl {
+/// One of a visual's controls, over what the core drew for it.
+protocol VisualControlPart: UIView {
+    func draws(_ kind: ControlKind) -> Bool
+    func configure(_ c: VisualControl, openURL: @escaping (URL) -> Void)
+}
+
+private final class VisualControlView: UIControl, VisualControlPart {
     let id: UInt64
     private weak var session: VisualSession?
     private var kind: ControlKind = .tap
@@ -401,9 +459,17 @@ private final class VisualControlView: UIControl {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    func draws(_ kind: ControlKind) -> Bool {
+        switch kind {
+        case .input, .select, .problem: false
+        default: true
+        }
+    }
+
     func configure(_ c: VisualControl, openURL: @escaping (URL) -> Void) {
         kind = c.kind
         self.openURL = openURL
+        isEnabled = c.enabled
         accessibilityLabel = c.label
         accessibilityValue = nil
         switch c.kind {
@@ -419,10 +485,19 @@ private final class VisualControlView: UIControl {
             accessibilityValue = shown
         case .link:
             accessibilityTraits = .link
+        case let .choice(chosen):
+            accessibilityTraits = chosen ? [.button, .selected] : .button
+        case let .fold(open):
+            accessibilityTraits = .button
+            accessibilityValue = open ? "Expanded" : "Collapsed"
+        case .input, .select, .problem:
+            break
         }
+        if !c.enabled { accessibilityTraits.insert(.notEnabled) }
         let radius: CGFloat = switch c.kind {
-        case .tap: 6
+        case .tap, .fold: 6
         case .button, .tab: 8
+        case .choice: 10
         default: 0
         }
         wash.cornerRadius = radius
@@ -455,14 +530,14 @@ private final class VisualControlView: UIControl {
 
     private func activated() {
         switch kind {
-        case .button, .tap:
+        case .button, .tap, .fold:
             session?.activate(control: id)
-        case .tab, .toggle:
+        case .tab, .toggle, .choice:
             UISelectionFeedbackGenerator().selectionChanged()
             session?.activate(control: id)
         case let .link(url):
             if let url = URL(string: url) { openURL?(url) }
-        case .slider:
+        case .slider, .input, .select, .problem:
             break
         }
     }

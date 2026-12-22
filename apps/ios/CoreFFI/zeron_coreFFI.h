@@ -327,6 +327,13 @@ typedef void (*UniffiCallbackInterfaceVisualListenerMethod1)(uint64_t, RustBuffe
     );
 
 #endif
+#ifndef UNIFFI_FFIDEF_CALLBACK_INTERFACE_VISUAL_LISTENER_METHOD2
+#define UNIFFI_FFIDEF_CALLBACK_INTERFACE_VISUAL_LISTENER_METHOD2
+typedef void (*UniffiCallbackInterfaceVisualListenerMethod2)(uint64_t, RustBuffer, void* _Nonnull, 
+        RustCallStatus *_Nonnull uniffiCallStatus
+    );
+
+#endif
 #ifndef UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CLIENT_LISTENER
 #define UNIFFI_FFIDEF_V_TABLE_CALLBACK_INTERFACE_CLIENT_LISTENER
 typedef struct UniffiVTableCallbackInterfaceClientListener {
@@ -400,6 +407,7 @@ typedef struct UniffiVTableCallbackInterfaceVisualListener {
     UniffiCallbackInterfaceClone _Nonnull uniffiClone;
     UniffiCallbackInterfaceVisualListenerMethod0 _Nonnull display;
     UniffiCallbackInterfaceVisualListenerMethod1 _Nonnull frame;
+    UniffiCallbackInterfaceVisualListenerMethod2 _Nonnull send;
 } UniffiVTableCallbackInterfaceVisualListener;
 
 #endif
@@ -2453,6 +2461,11 @@ void uniffi_zeron_mobile_fn_method_visuallistener_display(uint64_t ptr, RustBuff
 void uniffi_zeron_mobile_fn_method_visuallistener_frame(uint64_t ptr, RustBuffer frame, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALLISTENER_SEND
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALLISTENER_SEND
+void uniffi_zeron_mobile_fn_method_visuallistener_send(uint64_t ptr, RustBuffer message, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_VISUALSESSION
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_CLONE_VISUALSESSION
 uint64_t uniffi_zeron_mobile_fn_clone_visualsession(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -2473,6 +2486,11 @@ void uniffi_zeron_mobile_fn_method_visualsession_activate(uint64_t ptr, uint64_t
 void uniffi_zeron_mobile_fn_method_visualsession_attach(uint64_t ptr, uint64_t listener, int8_t dark, int8_t reduce_motion, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_CHOOSE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_CHOOSE
+void uniffi_zeron_mobile_fn_method_visualsession_choose(uint64_t ptr, uint64_t control, uint32_t index, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_DETACH
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_DETACH
 void uniffi_zeron_mobile_fn_method_visualsession_detach(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -2483,9 +2501,19 @@ void uniffi_zeron_mobile_fn_method_visualsession_detach(uint64_t ptr, RustCallSt
 void uniffi_zeron_mobile_fn_method_visualsession_pointer(uint64_t ptr, uint64_t surface, RustBuffer phase, float x, float y, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SENT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SENT
+void uniffi_zeron_mobile_fn_method_visualsession_sent(uint64_t ptr, uint64_t message, int8_t taken, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SET_APPEARANCE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SET_APPEARANCE
 void uniffi_zeron_mobile_fn_method_visualsession_set_appearance(uint64_t ptr, int8_t dark, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SET_CAN_SEND
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SET_CAN_SEND
+void uniffi_zeron_mobile_fn_method_visualsession_set_can_send(uint64_t ptr, int8_t can, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SLIDE
@@ -2493,9 +2521,19 @@ void uniffi_zeron_mobile_fn_method_visualsession_set_appearance(uint64_t ptr, in
 void uniffi_zeron_mobile_fn_method_visualsession_slide(uint64_t ptr, uint64_t control, float fraction, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SUBMIT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_SUBMIT
+void uniffi_zeron_mobile_fn_method_visualsession_submit(uint64_t ptr, uint64_t control, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_TITLE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_TITLE
 RustBuffer uniffi_zeron_mobile_fn_method_visualsession_title(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_TYPE_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_VISUALSESSION_TYPE_TEXT
+void uniffi_zeron_mobile_fn_method_visualsession_type_text(uint64_t ptr, uint64_t control, RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_CORE_VERSION
@@ -5843,6 +5881,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_visuallistener_frame(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALLISTENER_SEND
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALLISTENER_SEND
+uint16_t uniffi_zeron_mobile_checksum_method_visuallistener_send(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_ACTIVATE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_ACTIVATE
 uint16_t uniffi_zeron_mobile_checksum_method_visualsession_activate(void
@@ -5852,6 +5896,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_visualsession_activate(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_ATTACH
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_ATTACH
 uint16_t uniffi_zeron_mobile_checksum_method_visualsession_attach(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_CHOOSE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_CHOOSE
+uint16_t uniffi_zeron_mobile_checksum_method_visualsession_choose(void
     
 );
 #endif
@@ -5867,9 +5917,21 @@ uint16_t uniffi_zeron_mobile_checksum_method_visualsession_pointer(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SENT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SENT
+uint16_t uniffi_zeron_mobile_checksum_method_visualsession_sent(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SET_APPEARANCE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SET_APPEARANCE
 uint16_t uniffi_zeron_mobile_checksum_method_visualsession_set_appearance(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SET_CAN_SEND
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SET_CAN_SEND
+uint16_t uniffi_zeron_mobile_checksum_method_visualsession_set_can_send(void
     
 );
 #endif
@@ -5879,9 +5941,21 @@ uint16_t uniffi_zeron_mobile_checksum_method_visualsession_slide(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SUBMIT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_SUBMIT
+uint16_t uniffi_zeron_mobile_checksum_method_visualsession_submit(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_TITLE
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_TITLE
 uint16_t uniffi_zeron_mobile_checksum_method_visualsession_title(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_TYPE_TEXT
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_VISUALSESSION_TYPE_TEXT
+uint16_t uniffi_zeron_mobile_checksum_method_visualsession_type_text(void
     
 );
 #endif

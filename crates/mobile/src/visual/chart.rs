@@ -74,7 +74,7 @@ fn value_range(chart: &Chart) -> (f64, f64) {
     (chart.y_min.unwrap_or(lo), chart.y_max.unwrap_or(hi))
 }
 
-fn categories(chart: &Chart) -> usize {
+pub(crate) fn categories(chart: &Chart) -> usize {
     chart
         .series
         .iter()
@@ -530,21 +530,43 @@ fn paint_plot(
                     palette.border_strong,
                 );
             }
-            let base = vy(0.0f64.clamp(plan.lo, plan.hi));
+            let stacked = chart.stacked && chart.kind == ChartKind::Area;
+            let mut under = vec![
+                if stacked {
+                    0.0
+                } else {
+                    0.0f64.clamp(plan.lo, plan.hi)
+                };
+                n
+            ];
             for series in &chart.series {
                 let color = palette.color(series.color);
+                let tops: Vec<Option<f64>> = series
+                    .values
+                    .iter()
+                    .zip(&under)
+                    .map(|(v, under)| v.map(|v| if stacked { under + v } else { v }))
+                    .collect();
                 let mut runs: Vec<Vec<[f32; 2]>> = vec![Vec::new()];
-                for (i, v) in series.values.iter().enumerate() {
-                    match v {
-                        Some(v) => runs.last_mut().expect("a run").push([x_at(i), vy(*v)]),
-                        None => runs.push(Vec::new()),
+                let mut floors: Vec<Vec<[f32; 2]>> = vec![Vec::new()];
+                for (i, top) in tops.iter().enumerate() {
+                    match top {
+                        Some(top) => {
+                            runs.last_mut().expect("a run").push([x_at(i), vy(*top)]);
+                            floors
+                                .last_mut()
+                                .expect("a run")
+                                .push([x_at(i), vy(under[i])]);
+                        }
+                        None => {
+                            runs.push(Vec::new());
+                            floors.push(Vec::new());
+                        }
                     }
                 }
-                for run in runs.iter().filter(|r| !r.is_empty()) {
+                for (run, floor) in runs.iter().zip(&floors).filter(|(r, _)| !r.is_empty()) {
                     if chart.kind == ChartKind::Area && run.len() > 1 {
-                        let mut area = run.clone();
-                        area.push([run[run.len() - 1][0], base]);
-                        area.push([run[0][0], base]);
+                        let area = run.iter().chain(floor.iter().rev()).copied();
                         out.fill(area, color.alpha(0.22));
                     }
                     if run.len() == 1 {
@@ -554,9 +576,14 @@ fn paint_plot(
                     }
                 }
                 if let Some(i) = hover.category
-                    && let Some(Some(v)) = series.values.get(i)
+                    && let Some(Some(top)) = tops.get(i)
                 {
-                    out.dot([x_at(i), vy(*v)], 3.5, color);
+                    out.dot([x_at(i), vy(*top)], 3.5, color);
+                }
+                if stacked {
+                    for (under, top) in under.iter_mut().zip(&tops) {
+                        *under = top.unwrap_or(*under);
+                    }
                 }
             }
             for (i, label) in chart.x.iter().enumerate().take(n) {

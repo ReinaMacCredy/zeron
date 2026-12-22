@@ -133,7 +133,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         // Hidden while following (the runway glide and tail spring travel).
         list.onDistanceFromBottom = { [weak self] d in
             guard let self else { return }
-            self.setJumpVisible(d > 140 && !self.list.following)
+            self.setJumpVisible(d > 140 && !self.list.following && !self.list.editsVisual)
         }
         list.onCardAction = { [weak self] action in self?.perform(action) }
         list.branchBlocked = { [weak self] rewind in await self?.source.branchBlocked(rewind: rewind) }
@@ -149,6 +149,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             self.composer.quotes.append(text)
             self.composer.becomeFirstResponder()
         }
+        list.onVisualSend = { [weak self] text in self?.sendFromVisual(text) ?? false }
         view.addSubview(list)
         still.translatesAutoresizingMaskIntoConstraints = false
         still.fetch = { [weak self] in await self?.source.computerStill() }
@@ -1181,6 +1182,28 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             list.verticalScrollIndicatorInsets.bottom = inset
             if following { list.contentOffset.y = list.maxOffsetY }
         }
+    }
+
+    /// As the desktop: refused while the agent waits on an answer, else sent as the composer's own words are.
+    private func sendFromVisual(_ text: String) -> Bool {
+        if shown.questions != nil, !shown.running {
+            Toast.show("Answer the agent's question first: that wasn't sent.", in: view.window, above: bottom)
+            return false
+        }
+        guard !cloudOutOfCredits else {
+            notice.nudge()
+            return false
+        }
+        let running = shown.running
+        let steers = running && composer.canSteer && composer.preferredDelivery == .steer
+        guard source.send(text: text, images: [], mode: steers ? .steer : .queue) else {
+            Toast.show("Couldn't send. Try again.", in: view.window, above: bottom)
+            return false
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        view.endEditing(true)
+        if running, !steers { list.expectQueuedTurn() } else { list.beginOwnTurn() }
+        return true
     }
 
     private var editingQueueId: String?

@@ -1,9 +1,16 @@
 mod chart;
+mod glyph;
+mod held;
+pub(crate) mod label;
 mod layout;
 mod paint;
 pub(crate) mod palette;
+mod quiz;
+mod sheet;
+mod store;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -14,9 +21,11 @@ use zeron_visual::{DrawCmd, HandlerArg, HandlerId, Node, Visual};
 
 use crate::layout::style::Typography;
 use crate::layout::{StyleDesc, TextSystem};
-use layout::{Action, ActionArg, Laid, SurfaceNode, SurfaceSpec};
+use held::{Held, Sent};
+use layout::{Action, ActionArg, Body, Field, Laid, Sheet, SurfaceNode, SurfaceSpec};
 use paint::{Face, Paint, TextCtx};
 use palette::Palette;
+use store::Stored;
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, uniffi::Record)]
 pub struct Rgba {
@@ -107,6 +116,31 @@ pub enum ControlKind {
         url: String,
     },
     Tap,
+    /// A quiz's option.
+    Choice {
+        chosen: bool,
+    },
+    Fold {
+        open: bool,
+    },
+    /// A text field in the box drawn for it. Its `value` stands in for what is typed only when
+    /// `revision` moves: the script's own change.
+    Input {
+        value: String,
+        placeholder: String,
+        text_size: f32,
+        revision: u32,
+    },
+    Select {
+        options: Vec<String>,
+        selected: Option<u32>,
+        shown: String,
+    },
+    /// Why a visual can't be shown: `message` is to copy, `reason` to read.
+    Problem {
+        message: String,
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -118,6 +152,14 @@ pub struct VisualControl {
     pub w: f32,
     pub h: f32,
     pub label: String,
+    pub enabled: bool,
+}
+
+/// A message the person's press sends: `VisualSession::sent` answers it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct VisualMessage {
+    pub id: u64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -130,6 +172,10 @@ pub struct VisualDisplay {
     pub surfaces: Vec<VisualSurface>,
     pub controls: Vec<VisualControl>,
     pub styles: Vec<StyleDesc>,
+    /// The line shown while it is made: it breathes.
+    pub building: bool,
+    /// The field a send with nothing typed goes back to.
+    pub focus: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -159,6 +205,7 @@ pub enum PointerPhase {
 pub trait VisualListener: Send + Sync {
     fn display(&self, display: VisualDisplay);
     fn frame(&self, frame: SurfaceFrame);
+    fn send(&self, message: VisualMessage);
 }
 
 /// The script of a reply's `visual` fence, as far as it is written.
@@ -169,21 +216,55 @@ struct Written {
     loads: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Sent,
+    Fence,
+    /// A `show_visual` call still running: its line, no script.
+    Building,
+}
+
 pub(crate) struct VisualSlot {
     pub id: String,
-    pub path: String,
-    pub title: String,
+    path: String,
+    title: String,
+    caption: Option<String>,
+    kind: Kind,
     written: Mutex<Option<Written>>,
     measured: Mutex<Option<(f32, f32)>>,
     epoch: AtomicU64,
 }
 
 impl VisualSlot {
-    pub fn new(id: &str, path: &str, title: &str) -> Arc<Self> {
+    pub fn new(id: &str, path: &str, title: &str, caption: Option<&str>) -> Arc<Self> {
+        let title = if title.trim().is_empty() {
+            "Visual"
+        } else {
+            title
+        };
+        Self::make(id, path, title, caption, Kind::Sent)
+    }
+
+    pub fn fence(id: &str) -> Arc<Self> {
+        Self::make(id, "", "Visual", None, Kind::Fence)
+    }
+
+    pub fn building(id: &str, title: &str) -> Arc<Self> {
+        let title = if title.trim().is_empty() {
+            "visual"
+        } else {
+            title
+        };
+        Self::make(id, "", title, None, Kind::Building)
+    }
+
+    fn make(id: &str, path: &str, title: &str, caption: Option<&str>, kind: Kind) -> Arc<Self> {
         Arc::new(Self {
             id: id.to_owned(),
             path: path.to_owned(),
             title: title.to_owned(),
+            caption: caption.map(str::to_owned),
+            kind,
             written: Mutex::new(None),
             measured: Mutex::new(None),
             epoch: AtomicU64::new(0),
@@ -242,6 +323,8 @@ type Fetch = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 struct Source {
     fetch: Fetch,
     pixel_scale: f32,
+    /// Where visuals keep their state; nowhere in a test.
+    store: Option<PathBuf>,
 }
 
 pub(crate) struct VisualHub {
@@ -264,6 +347,7 @@ impl VisualHub {
     }
 
     pub fn set_source(&self, client: zeron_client::Client, device: String, pixel_scale: f32) {
+        let store = Some(client.config().data_dir.join("visuals"));
         let fetch: Fetch = Arc::new(move |path: &str| {
             let (client, device, path) = (client.clone(), device.clone(), path.to_owned());
             block_on(zeron_client::runtime::run(async move {
@@ -272,12 +356,20 @@ impl VisualHub {
             .ok()
             .map(|bytes| bytes.as_ref().clone())
         });
-        *self.source.lock().unwrap() = Some(Source { fetch, pixel_scale });
+        *self.source.lock().unwrap() = Some(Source {
+            fetch,
+            pixel_scale,
+            store,
+        });
     }
 
     #[cfg(test)]
     pub(crate) fn set_fetch(&self, fetch: Fetch, pixel_scale: f32) {
-        *self.source.lock().unwrap() = Some(Source { fetch, pixel_scale });
+        *self.source.lock().unwrap() = Some(Source {
+            fetch,
+            pixel_scale,
+            store: None,
+        });
     }
 
     pub fn ensure(&self, slot: &Arc<VisualSlot>, row_key: u64, width: f32, text_scale: f32) {
@@ -357,6 +449,22 @@ enum Cmd {
         control: u64,
         fraction: f32,
     },
+    Choose {
+        control: u64,
+        index: u32,
+    },
+    Type {
+        control: u64,
+        text: String,
+    },
+    Submit {
+        control: u64,
+    },
+    CanSend(bool),
+    Sent {
+        message: u64,
+        taken: bool,
+    },
     Shutdown,
 }
 
@@ -427,6 +535,28 @@ impl VisualSession {
         self.send(Cmd::Slide { control, fraction });
     }
 
+    pub fn choose(&self, control: u64, index: u32) {
+        self.send(Cmd::Choose { control, index });
+    }
+
+    pub fn type_text(&self, control: u64, text: String) {
+        self.send(Cmd::Type { control, text });
+    }
+
+    pub fn submit(&self, control: u64) {
+        self.send(Cmd::Submit { control });
+    }
+
+    /// Whether this chat takes a message from it; without it what sends is drawn off.
+    pub fn set_can_send(&self, can: bool) {
+        self.send(Cmd::CanSend(can));
+    }
+
+    /// Whether the chat took the message `VisualListener::send` gave.
+    pub fn sent(&self, message: u64, taken: bool) {
+        self.send(Cmd::Sent { message, taken });
+    }
+
     pub fn title(&self) -> String {
         self.title.clone()
     }
@@ -439,6 +569,12 @@ enum Load {
     Loading,
     Ready,
     Failed(String),
+}
+
+#[derive(Clone)]
+struct Script {
+    source: Arc<str>,
+    assets: zeron_visual::Assets,
 }
 
 struct Orbit {
@@ -537,6 +673,12 @@ struct Worker {
     retry: Option<(Instant, u32)>,
     /// The fence script last tried, and whether its fence had closed.
     wrote: Option<(Arc<str>, bool)>,
+    script: Option<Script>,
+    held: Held,
+    stored: Stored,
+    sending: Vec<(u64, Sent)>,
+    messages: u64,
+    focus: Option<u64>,
 }
 
 impl Worker {
@@ -548,6 +690,9 @@ impl Worker {
         source: Source,
         changed: Arc<dyn Fn(u64) + Send + Sync>,
     ) -> Self {
+        let stored = Stored::read(source.store.as_deref(), &slot.id);
+        let mut held = Held::default();
+        held.restore(&stored.app);
         Self {
             rx,
             slot,
@@ -574,6 +719,12 @@ impl Worker {
             last_frame: Instant::now(),
             retry: None,
             wrote: None,
+            script: None,
+            held,
+            stored,
+            sending: Vec::new(),
+            messages: 0,
+            focus: None,
         }
     }
 
@@ -618,7 +769,13 @@ impl Worker {
             match cmd {
                 Cmd::Shutdown => return false,
                 Cmd::Written => written = true,
-                Cmd::Pointer { .. } | Cmd::Activate { .. } | Cmd::Slide { .. } if inert => {}
+                Cmd::Pointer { .. }
+                | Cmd::Activate { .. }
+                | Cmd::Slide { .. }
+                | Cmd::Choose { .. }
+                | Cmd::Type { .. }
+                | Cmd::Submit { .. }
+                    if inert => {}
                 Cmd::Layout { width, scale } => {
                     if (width - self.width).abs() > 0.01
                         || (scale - self.scale).abs() > f32::EPSILON
@@ -627,8 +784,17 @@ impl Worker {
                             self.typo.scale = scale;
                             self.cache = WidthCache::new();
                         }
+                        let rescaled = (scale - self.scale).abs() > f32::EPSILON;
                         self.width = width;
                         self.scale = scale;
+                        if rescaled
+                            && self
+                                .script
+                                .as_ref()
+                                .is_some_and(|s| s.source.contains("diagram"))
+                        {
+                            self.start();
+                        }
                         relayout = true;
                     }
                 }
@@ -677,6 +843,45 @@ impl Worker {
                         self.relayout();
                     }
                 }
+                Cmd::Choose { control, index } => {
+                    if let Some(Action::Choose(handler, values)) = self.action(control)
+                        && let Some(value) = values.get(index as usize)
+                    {
+                        self.dispatch(handler, HandlerArg::Text(value.clone()));
+                        self.relayout();
+                    }
+                }
+                Cmd::Type { control, text } => {
+                    if let Some(Action::Field(field)) = self.action(control) {
+                        self.held.type_in(&field.key, text.clone());
+                        if let Some(handler) = field.on_change {
+                            self.dispatch(handler, HandlerArg::Text(text));
+                            self.relayout();
+                        }
+                    }
+                }
+                Cmd::Submit { control } => {
+                    if let Some(Action::Field(field)) = self.action(control) {
+                        self.submit(control, field);
+                        self.relayout();
+                    }
+                }
+                Cmd::CanSend(can) => {
+                    if self.held.can_send != can {
+                        self.held.can_send = can;
+                        relayout = true;
+                    }
+                }
+                Cmd::Sent { message, taken } => {
+                    let at = self.sending.iter().position(|(id, _)| *id == message);
+                    if let Some((_, sent)) = at.map(|at| self.sending.remove(at))
+                        && taken
+                    {
+                        self.held.settle(sent);
+                        self.save();
+                        self.relayout();
+                    }
+                }
             }
         }
         if written && self.load_written() {
@@ -702,21 +907,16 @@ impl Worker {
             return false;
         }
         self.wrote = Some((written.source.clone(), written.closed));
+        if written.closed {
+            self.script = Some(Script {
+                source: written.source,
+                assets: Default::default(),
+            });
+            self.start();
+            return true;
+        }
         let seed = zeron_visual::seed_for(&self.slot.id);
-        let visual = if written.closed {
-            match Visual::load(&written.source, seed) {
-                Ok(visual) => Some(visual),
-                Err(error) => {
-                    self.visual = None;
-                    self.tree = None;
-                    self.load = Load::Failed(format!("Visual failed: {error}"));
-                    return true;
-                }
-            }
-        } else {
-            Visual::load_partial(&written.source, seed).map(|(visual, _)| visual)
-        };
-        let Some(visual) = visual else {
+        let Some((visual, _)) = Visual::load_partial_at(&written.source, seed, self.scale) else {
             return false;
         };
         self.visual = Some(visual);
@@ -728,7 +928,97 @@ impl Worker {
         true
     }
 
+    /// Runs the script from its top, with what it keeps.
+    fn start(&mut self) {
+        let Some(script) = self.script.clone() else {
+            return;
+        };
+        self.surfaces.clear();
+        self.error = None;
+        let seed = zeron_visual::seed_for(&self.slot.id);
+        match Visual::load_at(&script.source, seed, &self.stored.keep, self.scale) {
+            Ok(visual) => {
+                self.visual = Some(visual.with_assets(script.assets));
+                self.load = Load::Ready;
+                self.rerender();
+            }
+            Err(error) => {
+                self.visual = None;
+                self.tree = None;
+                self.load = Load::Failed(error.message);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.held.reset();
+        self.stored = Stored::default();
+        self.stored
+            .write(self.source.store.as_deref(), &self.slot.id);
+        self.sending.clear();
+        self.start();
+    }
+
+    fn save(&mut self) {
+        let app = self.held.app();
+        if app != self.stored.app {
+            self.stored.app = app;
+            self.stored
+                .write(self.source.store.as_deref(), &self.slot.id);
+        }
+    }
+
+    fn keep(&mut self) {
+        let Some(visual) = self.visual.as_ref() else {
+            return;
+        };
+        match visual.kept_json() {
+            Ok(json) => {
+                if self.stored.keep(json) {
+                    self.stored
+                        .write(self.source.store.as_deref(), &self.slot.id);
+                }
+            }
+            Err(error) => self.error = Some(error.message),
+        }
+    }
+
+    fn send_message(&mut self, text: &str, sent: Sent) {
+        if !self.held.can_send || self.sending.iter().any(|(_, going)| *going == sent) {
+            return;
+        }
+        let Some(listener) = self.listener.clone() else {
+            return;
+        };
+        self.messages += 1;
+        self.sending.push((self.messages, sent));
+        listener.send(VisualMessage {
+            id: self.messages,
+            text: label::labelled(text, &self.slot.title),
+        });
+    }
+
+    /// The field's Return, or the button beside it.
+    fn submit(&mut self, control: u64, field: Field) {
+        let typed = self.held.text(&field.key).to_owned();
+        if let Some(handler) = field.on_submit {
+            self.dispatch(handler, HandlerArg::Text(typed.clone()));
+        }
+        let Some((before, sent)) = field.send else {
+            return;
+        };
+        let words = typed.trim();
+        if words.is_empty() {
+            self.focus = Some(control);
+        } else {
+            self.send_message(&format!("{before}{words}"), sent);
+        }
+    }
+
     fn load(&mut self) {
+        if self.slot.kind == Kind::Building {
+            return;
+        }
         if self.slot.written().is_some() {
             self.load_written();
             return;
@@ -741,7 +1031,7 @@ impl Worker {
             let tries = self.retry.map_or(0, |(_, tries)| tries) + 1;
             let wait = Duration::from_secs([2, 5, 15, 30][(tries as usize - 1).min(3)]);
             self.retry = Some((Instant::now() + wait, tries));
-            self.load = Load::Failed("Visual unavailable".into());
+            self.load = Load::Failed("Its file couldn't be read from its computer.".into());
             return;
         };
         self.retry = None;
@@ -761,15 +1051,11 @@ impl Worker {
                 }
             }
         }
-        let seed = zeron_visual::seed_for(&self.slot.id);
-        match Visual::load(&script, seed) {
-            Ok(visual) => {
-                self.visual = Some(visual.with_assets(zeron_visual::Assets::new(files)));
-                self.load = Load::Ready;
-                self.rerender();
-            }
-            Err(error) => self.load = Load::Failed(format!("Visual failed: {error}")),
-        }
+        self.script = Some(Script {
+            source: Arc::from(script),
+            assets: zeron_visual::Assets::new(files),
+        });
+        self.start();
     }
 
     fn rerender(&mut self) {
@@ -791,73 +1077,60 @@ impl Worker {
             return false;
         };
         match visual.call(handler, arg) {
-            Ok(()) => self.rerender(),
+            Ok(()) => {
+                self.rerender();
+                self.keep();
+            }
             Err(error) => self.error = Some(error.message),
         }
         true
     }
 
-    fn status(&mut self, message: &str, color: Rgba, laid: &mut Laid, y: f32) -> f32 {
-        let mut ctx = TextCtx {
-            typo: &mut self.typo,
-            cache: &mut self.cache,
-        };
-        let para = ctx.line(
-            message,
-            Face::new(zeron_visual::TextSize::Sm, zeron_visual::Weight::Regular),
-            color,
-        );
-        laid.paint.para(
-            &mut ctx,
-            &para,
-            0.0,
-            y,
-            self.width,
-            zeron_visual::Align::Start,
-            false,
-        )
+    fn building(&self) -> bool {
+        let made = matches!(self.load, Load::Failed(_)) || self.tree.is_some();
+        self.slot.kind != Kind::Sent && !made
     }
 
     fn relayout(&mut self) {
         if self.width <= 0.0 {
             return;
         }
-        let mut laid = match (&self.load, &self.tree) {
-            (Load::Ready, Some(tree)) => {
-                let mut ctx = TextCtx {
-                    typo: &mut self.typo,
-                    cache: &mut self.cache,
-                };
-                layout::lay_out(&mut ctx, &self.palette, tree, self.width)
-            }
-            (Load::Failed(message), _) => {
-                let (message, color) = (message.clone(), self.palette.muted);
-                let mut laid = Laid::default();
-                laid.height = self.status(&message, color, &mut laid, 0.0);
-                laid
-            }
-            _ => {
-                let color = self.palette.faint;
-                let mut laid = Laid::default();
-                let waiting = if self.wrote.is_some() {
-                    "Building visual…"
-                } else {
-                    "Loading visual…"
-                };
-                laid.height = self.status(waiting, color, &mut laid, 0.0);
-                laid
-            }
+        let building = self.building();
+        let mut ctx = TextCtx {
+            typo: &mut self.typo,
+            cache: &mut self.cache,
         };
-        if let Some(error) = self.error.clone() {
-            let top = if laid.height > 0.0 {
-                laid.height + 8.0
-            } else {
-                0.0
+        let laid = if building {
+            layout::lay_out_line(
+                &mut ctx,
+                &match self.slot.kind {
+                    Kind::Building => format!("Building {}…", self.slot.title),
+                    _ => "Building visual…".to_owned(),
+                },
+                self.palette.faint,
+                self.width,
+            )
+        } else {
+            let writing = matches!(self.wrote, Some((_, false)));
+            let (body, stopped) = match (&self.load, &self.tree) {
+                (Load::Failed(why), _) => (Body::Failed(why), None),
+                (Load::Ready, Some(tree)) => (Body::Tree(tree), self.error.as_deref()),
+                (Load::Ready, None) => (
+                    Body::Failed(self.error.as_deref().unwrap_or_default()),
+                    None,
+                ),
+                (Load::Loading, _) => (Body::Loading, None),
             };
-            let color = self.palette.danger;
-            laid.height =
-                top + self.status(&format!("Visual error: {error}"), color, &mut laid, top);
-        }
+            let sent = self.slot.kind == Kind::Sent;
+            let sheet = Sheet {
+                title: sent.then_some(self.slot.title.as_str()),
+                caption: self.slot.caption.as_deref(),
+                reset: !writing && matches!(body, Body::Tree(tree) if layout::has_control(tree)),
+                body,
+                stopped,
+            };
+            layout::lay_out_sheet(&mut ctx, &self.palette, &mut self.held, &sheet, self.width)
+        };
         let mut surfaces = HashMap::with_capacity(laid.surfaces.len());
         for spec in &laid.surfaces {
             let state = match self.surfaces.remove(&spec.id) {
@@ -889,6 +1162,8 @@ impl Worker {
             revision: self.revision,
             width: self.width,
             height: self.laid.height.ceil(),
+            building: self.building(),
+            focus: self.focus,
             dark: self.palette.dark,
             paint: self.laid.paint.snapshot(),
             surfaces: self
@@ -931,6 +1206,7 @@ impl Worker {
             self.display_dirty = false;
             self.revision += 1;
             listener.display(self.display());
+            self.focus = None;
         }
         for frame in frames {
             listener.frame(frame);
@@ -1134,38 +1410,37 @@ impl Worker {
             [c.r, c.g, c.b, c.a]
         };
         let pixel_scale = self.source.pixel_scale.min(MAX_GPU_SCALE);
-        let (image, hints, labels) =
-            match zeron_visual_gpu::render_scene(
-                scene,
-                camera,
-                w,
-                h,
-                pixel_scale,
-                &rgba,
-                &mut state.scene_gpu,
-            ) {
-                Some(frame) => {
-                    let (hints, labels) = scene.annotations(camera, w, h);
-                    (
-                        image_of(frame.width, frame.height, frame.bgra),
-                        hints,
-                        labels,
-                    )
-                }
-                None => {
-                    let quality = if self.moving(state) || orbit.drag.is_some() {
-                        zeron_visual::Quality::Draft
-                    } else {
-                        zeron_visual::Quality::Final
-                    };
-                    let raster = scene.render(camera, w, h, pixel_scale, quality, &rgba);
-                    (
-                        image_of(raster.width, raster.height, raster.bgra),
-                        raster.hints,
-                        raster.labels,
-                    )
-                }
-            };
+        let (image, hints, labels) = match zeron_visual_gpu::render_scene(
+            scene,
+            camera,
+            w,
+            h,
+            pixel_scale,
+            &rgba,
+            &mut state.scene_gpu,
+        ) {
+            Some(frame) => {
+                let (hints, labels) = scene.annotations(camera, w, h);
+                (
+                    image_of(frame.width, frame.height, frame.bgra),
+                    hints,
+                    labels,
+                )
+            }
+            None => {
+                let quality = if self.moving(state) || orbit.drag.is_some() {
+                    zeron_visual::Quality::Draft
+                } else {
+                    zeron_visual::Quality::Final
+                };
+                let raster = scene.render(camera, w, h, pixel_scale, quality, &rgba);
+                (
+                    image_of(raster.width, raster.height, raster.bgra),
+                    raster.hints,
+                    raster.labels,
+                )
+            }
+        };
         state.hints = hints;
         let mut ctx = TextCtx {
             typo: &mut self.typo,
@@ -1382,11 +1657,17 @@ impl Worker {
             .cloned()
     }
 
+    fn action(&self, id: u64) -> Option<Action> {
+        self.control(id)
+            .filter(|c| c.control.enabled)
+            .map(|c| c.action)
+    }
+
     fn activate(&mut self, id: u64) -> bool {
-        let Some(control) = self.control(id) else {
+        let Some(action) = self.action(id) else {
             return false;
         };
-        match control.action {
+        match action {
             Action::Call(handler, ActionArg::None) => self.dispatch(handler, HandlerArg::None),
             Action::Call(handler, ActionArg::Bool(value)) => {
                 self.dispatch(handler, HandlerArg::Bool(value))
@@ -1394,7 +1675,52 @@ impl Worker {
             Action::Call(handler, ActionArg::Text(value)) => {
                 self.dispatch(handler, HandlerArg::Text(value))
             }
-            Action::Call(_, ActionArg::Slider { .. }) | Action::Link => false,
+            Action::Fold {
+                key,
+                open,
+                on_toggle,
+            } => {
+                self.held.fold(&key, open);
+                if let Some(handler) = on_toggle {
+                    self.dispatch(handler, HandlerArg::Bool(open));
+                }
+                true
+            }
+            Action::Data(key) => {
+                if !self.held.data.remove(&key) {
+                    self.held.data.insert(key);
+                }
+                true
+            }
+            Action::Quiz(key, step) => {
+                if self.held.quizzes.entry(key).or_default().step(&step) {
+                    self.save();
+                }
+                true
+            }
+            Action::Send {
+                text,
+                on_click,
+                sent,
+            } => {
+                if let Some(handler) = on_click {
+                    self.dispatch(handler, HandlerArg::None);
+                }
+                self.send_message(&text, sent);
+                true
+            }
+            Action::Submit(control, field) => {
+                self.submit(control, field);
+                true
+            }
+            Action::Reset => {
+                self.reset();
+                true
+            }
+            Action::Call(_, ActionArg::Slider { .. })
+            | Action::Choose(..)
+            | Action::Field(_)
+            | Action::None => false,
         }
     }
 
