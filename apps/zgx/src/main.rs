@@ -2019,7 +2019,6 @@ return ui.text { "file_tree_ok" }
             "the open list's headers stay as their sessions come and go",
             "the view menu: both levels on at once, None off; their handles reorder the tree, dragged or with ⌥↑ ⌥↓",
             "a group folds and opens in one motion: the rows under it never pass their place and don't move once there",
-            "on the shelf it has its project's icon, and keeps it brought back",
             "Appearance: an interface font picked from this computer's is the window's at once, and kept",
             "Your agents changes in place, the page holding its scroll",
         ] {

@@ -554,7 +554,7 @@ fn cmd_clicked_sessions_are_picked_one_by_one() {
 #[test]
 fn a_shift_click_skips_what_is_folded_away() {
     let mut app = mount();
-    app.host.set_state("screens/shell/sidebar.luau::shell_sidebar_keep_active", zgx_script::Value::Bool(true)).unwrap();
+    app.host.set_state("shell_sidebar_keep_active", zgx_script::Value::Bool(true)).unwrap();
     app.click("#sidebar >> role:button \"Answer the review\"");
     app.frames(20);
     app.click("#sidebar >> role:button \"Atlas\"");

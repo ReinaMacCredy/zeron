@@ -394,7 +394,7 @@ fn command_digits_jump_to_the_sidebars_sessions_in_order() {
     let was = w.route();
     w.press(&format!("cmd+{}", rows.len() + 1));
     assert_eq!(w.route(), was, "a digit with no row does nothing");
-    w.app.host.set_state("screens/shell/sidebar.luau::shell_sidebar_keep_active", zgx_script::Value::Bool(true)).unwrap();
+    w.app.host.set_state("shell_sidebar_keep_active", zgx_script::Value::Bool(true)).unwrap();
     w.app.click("#sidebar >> role:button \"Atlas\"");
     w.app.frames(40);
     w.press("cmd+1");
