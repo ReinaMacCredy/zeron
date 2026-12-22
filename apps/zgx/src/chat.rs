@@ -65,6 +65,7 @@ use std::{
 };
 
 use serde_json::{Value as Json, json};
+use zeron_proto::tool_words;
 use zgx_desktop::WindowContext;
 use zgx_script::{List, ScriptHost, Shared, Str, Value};
 
@@ -9925,45 +9926,14 @@ fn zeron_tool(call: &Json) -> Option<&str> {
     }
 }
 
-const SAID_TOOLS: &[&str] = &["plan", "read_thread", "search_threads", "send_message_to_thread", "task_cancel", "cancel_task", "resume_task", "task_status", "report_progress"];
-
 type MarkedStep = Option<(String, String)>;
 
-/// (The doc keeps these tools' short ids, crates/doc `zeron_badge`; an older doc's are read from a whole-JSON output.)
 fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
     let call = &part["call"];
-    let input = &call["input"];
     let output: Json = part["output"].as_str().and_then(|o| serde_json::from_str(o).ok()).unwrap_or_default();
-    let arg = |k: &str| input[k].as_str().or(output[k].as_str()).filter(|v| !v.is_empty());
-    let title = |k: &str| arg(k).and_then(|id| CHATS.with(|c| c.chats.borrow().get(id).and_then(|chat| chat["title"].as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned)));
-    let marked = || arg("stepId").map(|step| (step.to_owned(), arg("state").unwrap_or_default().to_owned()));
-    let (verb, target, step) = match zeron_tool(call).unwrap_or_default() {
-        "plan" => match input["action"].as_str() {
-            Some("write") => {
-                let steps = input["stepCount"].as_u64().map(|n| n as usize).or(input["steps"].as_array().or(output["steps"].as_array()).map(Vec::len));
-                ("Wrote the plan", steps.map(|n| if n == 1 { "1 step".to_owned() } else { format!("{n} steps") }), None)
-            }
-            Some("step") => (
-                match arg("state") {
-                    Some("done") => "Marked step done",
-                    Some("skipped") => "Marked step skipped",
-                    Some("open") => "Reopened step",
-                    _ => "Marked step",
-                },
-                None,
-                marked(),
-            ),
-            _ => ("Read the plan", None, None),
-        },
-        "read_thread" => ("Read thread", title("threadId"), None),
-        "search_threads" => ("Searched threads", arg("terms").map(str::to_owned), None),
-        "send_message_to_thread" => ("Messaged thread", title("threadId"), None),
-        "task_cancel" | "cancel_task" => ("Stopped task", title("taskId").or_else(|| title("task")), None),
-        "resume_task" => ("Resumed task", title("taskId").or_else(|| title("task")), None),
-        "report_progress" => ("Reported", arg("note").map(str::to_owned), None),
-        _ => ("Checked task", title("taskId").or_else(|| title("task")), None),
-    };
-    (verb.to_owned(), target, step)
+    let title = |id: &str| CHATS.with(|c| c.chats.borrow().get(id).and_then(|chat| chat["title"].as_str()).map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned));
+    let said = tool_words::zeron_said(zeron_tool(call).unwrap_or_default(), &call["input"], &output, title);
+    (said.verb.to_owned(), said.target, said.step)
 }
 
 #[derive(PartialEq)]
@@ -9993,23 +9963,8 @@ fn script_of(part: &Json) -> Option<(&str, Option<&str>)> {
     Some((script["message"].as_str()?, script["run"].as_str()))
 }
 
-/// How many parts from the first run in its script (1 for a part in none).
-/// Scripts sent together share a message: a named script ends where
-/// another named one starts.
 fn script_len(parts: &[&Json]) -> usize {
-    let Some((message, mut run)) = parts.first().and_then(|p| script_of(p)) else {
-        return 1;
-    };
-    1 + parts[1..]
-        .iter()
-        .take_while(|p| match script_of(p) {
-            Some((m, r)) if m == message && (r.is_none() || run.is_none() || r == run) => {
-                run = run.or(r);
-                true
-            }
-            _ => false,
-        })
-        .count()
+    tool_words::script_len(parts.iter().map(|p| script_of(p)))
 }
 
 /// One Code Mode script (Code Mode A): its description, its calls' counts,
@@ -10021,22 +9976,14 @@ fn script_row(parts: &[&Json], tools: Vec<Value>, live: bool) -> Value {
         .find_map(|p| p["script"]["label"].as_str().filter(|l| !l.trim().is_empty()))
         .unwrap_or("Script");
     let commands = parts.iter().filter(|p| p["call"]["kind"] == "exec").count();
-    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    let counts: Vec<String> = [
-        (commands, plural(commands, "command", "commands")),
-        (parts.len() - commands, plural(parts.len() - commands, "tool", "tools")),
-    ]
-    .into_iter()
-    .filter(|(n, _)| *n > 0)
-    .map(|(_, text)| text)
-    .collect();
+    let counts = tool_words::script_counts(commands, parts.len() - commands);
     let failures = parts.iter().filter(|p| p["isError"].as_bool() == Some(true)).count();
     Value::record([
         ("id", Value::from(format!("s:{first}").as_str())),
         ("kind", Value::from("script")),
         ("verb", Value::from("")),
         ("target", Value::from(label.trim())),
-        ("counts", Value::from(counts.join(" · ").as_str())),
+        ("counts", Value::from(counts.as_str())),
         ("failures", Value::Num(failures as f64)),
         ("live", Value::Bool(live)),
         ("tools", Value::List(tools.into())),
@@ -10411,7 +10358,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
             let parsed = || parsed_once.get_or_init(|| serde_json::from_value(call.clone()).ok()).as_ref();
             match call["kind"].as_str().unwrap_or_default() {
                 _ if zeron_proto::is_advisor_call(call) => ("advisor", "Advisor".into(), call["input"]["question"].as_str().map(Into::into)),
-                "exec" => ("exec", "Ran".into(), s("command").map(|c| short_command(&c))),
+                "exec" => ("exec", "Ran".into(), s("command").map(|c| tool_words::short_command(&c))),
                 "readFile" => ("read", "Read".into(), s("path").map(|p| base(&p))),
                 "writeFile" => ("write", "Wrote".into(), s("path").map(|p| base(&p))),
                 "editFile" => ("edit", "Edited".into(), s("path").map(|p| base(&p))),
@@ -10431,7 +10378,7 @@ fn tool_row(part: &Json, live: bool) -> Option<Value> {
                 _ if is_thread_link(part) => ("thread", "Started thread".into(), call["input"]["title"].as_str().map(Into::into)),
                 // (The doc keeps a delegate's `title` and `stepId` alone: crates/doc `zeron_badge`.)
                 _ if is_delegate(part) => ("delegate", "Delegated".into(), call["input"]["title"].as_str().or(call["input"]["task"].as_str()).map(Into::into)),
-                _ if zeron_tool(call).is_some_and(|t| SAID_TOOLS.contains(&t)) => {
+                _ if zeron_tool(call).is_some_and(|t| tool_words::SAID_TOOLS.contains(&t)) => {
                     let (verb, target, step) = zeron_said(part);
                     marked = step;
                     ("mcp", verb, target)
@@ -10675,69 +10622,6 @@ fn call_text(part: &Json) -> Option<String> {
         lines.push(format!("… {more} more lines"));
     }
     Some(lines.join("\n"))
-}
-
-/// A command's row label: no leading `cd <dir> &&`, and an absolute path
-/// shown by its name. Three segments or more, so a sed `'/re/d'` stays.
-fn short_command(command: &str) -> String {
-    let text = command.trim();
-    let rest = strip_cd(text).unwrap_or(text);
-    let mut out = String::with_capacity(rest.len());
-    let mut last = 0;
-    for (start, end) in shell_words(rest) {
-        if let Some(name) = path_name(&rest[start..end]) {
-            out.push_str(&rest[last..start]);
-            out.push_str(name);
-            last = end;
-        }
-    }
-    out.push_str(&rest[last..]);
-    if out.trim().is_empty() { text.to_owned() } else { out }
-}
-
-fn strip_cd(text: &str) -> Option<&str> {
-    let after = text.strip_prefix("cd").filter(|a| a.starts_with(char::is_whitespace))?;
-    let (_, end) = *shell_words(after).first()?;
-    let rest = after[end..].trim_start().strip_prefix("&&")?.trim_start();
-    (!rest.is_empty()).then_some(rest)
-}
-
-/// Where a shell line's words are: split at blanks and operators outside quotes.
-fn shell_words(text: &str) -> Vec<(usize, usize)> {
-    let mut spans = Vec::new();
-    let (mut start, mut quote) = (None, None);
-    for (i, c) in text.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c.is_whitespace() || ";|&()<>".contains(c) => {
-                if let Some(s) = start.take() {
-                    spans.push((s, i));
-                }
-            }
-            None => {
-                start.get_or_insert(i);
-                if c == '\'' || c == '"' {
-                    quote = Some(c);
-                }
-            }
-        }
-    }
-    if let Some(s) = start {
-        spans.push((s, text.len()));
-    }
-    spans
-}
-
-fn path_name(word: &str) -> Option<&str> {
-    let quoted = ['\'', '"'].iter().find_map(|q| word.strip_prefix(*q)?.strip_suffix(*q));
-    let path = quoted.unwrap_or(word);
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+@~".contains(c) || (quoted.is_some() && c == ' ');
-    if !(path.starts_with('/') || path.starts_with("~/")) || !path.chars().all(plain) {
-        return None;
-    }
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    (segments.len() >= 3).then(|| segments[segments.len() - 1])
 }
 
 fn is_redacted_placeholder(command: &str) -> bool {
