@@ -1085,8 +1085,7 @@ impl Worker {
     }
 
     fn building(&self) -> bool {
-        let made = matches!(self.load, Load::Failed(_)) || self.tree.is_some();
-        self.slot.kind != Kind::Sent && !made
+        self.slot.kind != Kind::Sent && matches!(self.load, Load::Loading)
     }
 
     fn relayout(&mut self) {
