@@ -5,7 +5,7 @@ struct DraftHandoff {
     let sceneFrame: CGRect
     let composer: UIView
     let composerFrame: CGRect
-    let text: String
+    let text: NSAttributedString
     let textFrame: CGRect
 
     @MainActor
@@ -22,7 +22,7 @@ struct DraftHandoff {
         composer.alpha = 0
         let scene = image(of: host, afterScreenUpdates: true)
         let sceneFrame = host.convert(host.bounds, to: window)
-        return DraftHandoff(scene: scene, sceneFrame: sceneFrame, composer: composerSnap, composerFrame: composerFrame, text: text, textFrame: textFrame)
+        return DraftHandoff(scene: scene, sceneFrame: sceneFrame, composer: composerSnap, composerFrame: composerFrame, text: composer.chipped(text), textFrame: textFrame)
     }
 }
 
@@ -55,7 +55,7 @@ enum DraftHandoffAnimator {
             v.isUserInteractionEnabled = false
             window.addSubview(v)
         }
-        if h.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { bubble.isHidden = true }
+        if h.text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { bubble.isHidden = true }
         window.layoutIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             animate(h, bubble: bubble, session: session, window: window, reduce: reduce, completion: completion)
@@ -158,18 +158,16 @@ private final class BubbleFlight: UIView {
     private let fill = UIView()
     static let pad = UIEdgeInsets(top: 10, left: 15, bottom: 10, right: 15)
 
-    init(text: String) {
+    init(text: NSAttributedString) {
         super.init(frame: .zero)
         fill.backgroundColor = Palette.userBubble
         fill.layer.cornerRadius = 20
         fill.layer.cornerCurve = .continuous
         fill.alpha = 0
         addSubview(fill)
-        label.text = text
+        label.attributedText = text
         label.numberOfLines = 0
         label.lineBreakMode = .byClipping
-        label.font = Fonts.ui(.sans, UIFontMetrics(forTextStyle: .body).scaledValue(for: 16.5))
-        label.textColor = Palette.text
         addSubview(label)
     }
 

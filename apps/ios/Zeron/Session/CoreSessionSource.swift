@@ -148,7 +148,7 @@ final class CoreSessionSource: SessionSource {
             case .reviewRequired?: "Needs review"
             case nil: q.actionPending ? "Updating" : nil
             }
-            return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
+            return SessionChrome.QueuedItem(id: q.id, text: ChipText.named(q.visibleText, chips: client.composerChips(text: q.visibleText)), thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }
         next.error = pickFailure ?? c.queueError
         next.pickPages = handle.pickPages()

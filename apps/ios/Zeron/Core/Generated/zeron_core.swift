@@ -1509,6 +1509,8 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func cancelMove(chatId: String) async throws 
     
+    func composerChips(text: String)  -> [ComposerChip]
+    
     func continueInNewThread(sourceChatId: String, harness: String?, model: String?, targetSpaceId: String?) async throws  -> String
     
     func createSidechat(sourceChatId: String) async throws  -> String
@@ -3045,6 +3047,16 @@ open func cancelMove(chatId: String)async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
+}
+    
+open func composerChips(text: String) -> [ComposerChip]  {
+    return try!  FfiConverterSequenceTypeComposerChip.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_composer_chips(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+})
 }
     
 open func continueInNewThread(sourceChatId: String, harness: String?, model: String?, targetSpaceId: String?)async throws  -> String  {
@@ -11254,6 +11266,79 @@ public func FfiConverterTypeCompactSectionView_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeCompactSectionView_lower(_ value: CompactSectionView) -> RustBuffer {
     return FfiConverterTypeCompactSectionView.lower(value)
+}
+
+
+/**
+ * A private link in a draft, drawn as the chip the sent message shows. Offsets are UTF-16.
+ */
+public struct ComposerChip: Equatable, Hashable {
+    public var start: UInt32
+    public var len: UInt32
+    public var link: String
+    public var label: String
+    public var icon: String
+    public var says: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(start: UInt32, len: UInt32, link: String, label: String, icon: String, says: String) {
+        self.start = start
+        self.len = len
+        self.link = link
+        self.label = label
+        self.icon = icon
+        self.says = says
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ComposerChip: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeComposerChip: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ComposerChip {
+        return
+            try ComposerChip(
+                start: FfiConverterUInt32.read(from: &buf), 
+                len: FfiConverterUInt32.read(from: &buf), 
+                link: FfiConverterString.read(from: &buf), 
+                label: FfiConverterString.read(from: &buf), 
+                icon: FfiConverterString.read(from: &buf), 
+                says: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ComposerChip, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.start, into: &buf)
+        FfiConverterUInt32.write(value.len, into: &buf)
+        FfiConverterString.write(value.link, into: &buf)
+        FfiConverterString.write(value.label, into: &buf)
+        FfiConverterString.write(value.icon, into: &buf)
+        FfiConverterString.write(value.says, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeComposerChip_lift(_ buf: RustBuffer) throws -> ComposerChip {
+    return try FfiConverterTypeComposerChip.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeComposerChip_lower(_ value: ComposerChip) -> RustBuffer {
+    return FfiConverterTypeComposerChip.lower(value)
 }
 
 
@@ -35268,6 +35353,31 @@ fileprivate struct FfiConverterSequenceTypeCloudSessionInfo: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeComposerChip: FfiConverterRustBuffer {
+    typealias SwiftType = [ComposerChip]
+
+    public static func write(_ value: [ComposerChip], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeComposerChip.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ComposerChip] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ComposerChip]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeComposerChip.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeConfigFilterChip: FfiConverterRustBuffer {
     typealias SwiftType = [ConfigFilterChip]
 
@@ -39532,6 +39642,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_cancel_move() != 37249) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_composer_chips() != 57325) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_continue_in_new_thread() != 58949) {

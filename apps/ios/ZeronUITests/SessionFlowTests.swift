@@ -355,6 +355,70 @@ final class SessionFlowTests: XCTestCase {
         }
     }
 
+    func testThreadMentionIsOneChipInTheDraft() {
+        let app = launch(["-route", "chat:chat-deploy"])
+        let input = app.textViews["composer-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        let value = { input.value as? String ?? "" }
+        let settles = { (format: String, text: String) in
+            XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value " + format + " %@", text), object: input)], timeout: 5) == .completed
+        }
+        input.tap()
+        input.typeText("Hỏi @changelog")
+        let thread = { app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mention-thread-' AND label CONTAINS %@", $0)).firstMatch }
+        XCTAssertTrue(thread("Changelog draft").waitForExistence(timeout: 5))
+        thread("Changelog draft").tap()
+        let chip = "Hỏi Changelog draft, thread "
+        XCTAssertEqual(value(), chip)
+        input.typeText("now")
+        snapshot(app, "chip-typed")
+        XCTAssertEqual(value(), chip + "now")
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5))
+        XCTAssertEqual(value(), "Hỏi ", "one delete takes the chip")
+        // (The simulator drops the first chords after typed text, plain words too.)
+        for _ in 0..<5 where !value().contains("Changelog") {
+            input.typeKey("z", modifierFlags: .command)
+            sleep(1)
+        }
+        XCTAssertTrue(settles("==", chip + "now"), "undo brings it back: \(value())")
+        snapshot(app, "chip-undone")
+
+        input.typeKey("a", modifierFlags: .command)
+        input.typeKey("x", modifierFlags: .command)
+        XCTAssertTrue(settles("==", ""), "cut: \(value())")
+        input.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(settles("BEGINSWITH", "Hỏi Changelog draft, thread"), "the link pasted back is a chip: \(value())")
+        input.typeText(" with @picker")
+        XCTAssertTrue(thread("Model picker").waitForExistence(timeout: 5))
+        thread("Model picker").tap()
+        XCTAssertEqual(value(), chip + "now with Model picker catalog sync, thread ", "typed on after the paste")
+        snapshot(app, "chip-two")
+        let long = "Dựng lại mọi màn hình của app điện thoại 🌏 trên cùng một bộ phần dùng chung"
+        UIPasteboard.general.string = "[\(long)](zeron-chat:chat-long-gone)"
+        input.typeKey("v", modifierFlags: .command)
+        XCTAssertTrue(settles("ENDSWITH", "\(long), thread"), value())
+        snapshot(app, "chip-long")
+
+        app.buttons["drawer-button"].firstMatch.tap()
+        let row = app.cells["session-chat-deploy"]
+        XCTAssertTrue(app.cells["section-needs-you"].waitForExistence(timeout: 5))
+        scrollTo(row, in: app.collectionViews.firstMatch)
+        row.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertTrue(value().contains("Changelog draft, thread") && value().contains("Model picker catalog sync, thread"), "the kept draft: \(value())")
+        snapshot(app, "chip-draft-resting")
+        input.tap()
+        app.buttons["composer-send"].tap()
+        let links = app.links.matching(NSPredicate(format: "value == 'zeron-chat://open?id=chat-hermes'"))
+        XCTAssertTrue(links.firstMatch.waitForExistence(timeout: 5), "sent as the link")
+        snapshot(app, "chip-sent")
+        app.links.matching(NSPredicate(format: "value == 'zeron-chat://open?id=chat-long-gone'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Can't open this thread")).firstMatch.waitForExistence(timeout: 3))
+        snapshot(app, "chip-gone")
+        links.firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'session-title' AND label CONTAINS 'Changelog draft'")).firstMatch.waitForExistence(timeout: 5), "a tap opens it")
+    }
+
     func testArchiveWithUndo() {
         let app = launch(["-route", "drawer"])
         let cell = app.cells["session-chat-deploy"]
