@@ -7,7 +7,7 @@ Compare sends one prompt to several agents at once. Each answers in a chat of it
 3. The row also says where each works: **Each in its own worktree** for a git project, or **Same folder, no git**.
 4. Send. The button reads **Compare**.
 
-Send holds while fewer than two agents are picked or while the chat is still working. Compare sends text only: with files attached, a notice says to take them off. Compare runs the agents on this device, so it is not offered for a new chat set to start in a worktree, and a new chat being sent to the Cloud keeps Send held. From the new chat page, the chat is made first, titled after the prompt's first line.
+Send holds while fewer than two agents are picked or while the chat is still working. Compare sends text only: with files attached, a notice says to take them off. Each agent also gets this chat's latest messages and its newest tool calls, up to a limit, as background. The results of commands and MCP tools and the diffs of edits go along, with passwords and keys taken out. For a file read, a search or a web page the agent sees only the call, and makes it again if it needs the result. Compare runs the agents on this device, so it is not offered for a new chat set to start in a worktree, and a new chat being sent to the Cloud keeps Send held. From the new chat page, the chat is made first, titled after the prompt's first line.
 
 The composer goes back to **One** after it sends. If Compare is refused, your draft, the mode and the agents come back as they were, and agents that did not start are named in a notice.
 

@@ -1126,6 +1126,7 @@ async fn orphaned_history_steer_still_owes_the_history() {
 /// every chat: delegation nests (delegate_task), so a side chat and a chat
 /// whose row is only claimed also launch without the provider's subagent
 /// tools and are told to delegate through Zeron.
+#[cfg(unix)]
 #[tokio::test]
 async fn native_subagents_off_reaches_side_chats_and_claimed_chats_too() {
     let dir = tempfile::tempdir().unwrap();

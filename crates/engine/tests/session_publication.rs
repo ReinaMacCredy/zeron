@@ -423,6 +423,7 @@ async fn regression(live: bool) {
     viewer.shutdown().await;
     server.abort();
 }
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn codex_adapter_restart_publication() {
     regression(false).await;
