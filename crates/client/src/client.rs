@@ -44,6 +44,14 @@ pub enum SessionTarget {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct ToolOutput {
+    pub text: String,
+    pub trimmed: bool,
+    /// An MCP call's input; a command has none.
+    pub input: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct NewSession {
     pub target: SessionTarget,
     pub config: Option<ChatConfig>,
@@ -951,10 +959,7 @@ impl Client {
 
     pub async fn fetch_tool_blob(&self, blob_ref: &str) -> Result<String> {
         let chat_id = blob_ref.split_once('/').map_or(blob_ref, |(chat, _)| chat);
-        let device = self
-            .chat(chat_id)
-            .map(|c| c.device_id)
-            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))?;
+        let device = self.device_of_doc(chat_id)?;
         let reply = self
             .inner
             .host_rpc(
@@ -964,6 +969,66 @@ impl Client {
             )
             .await?;
         Ok(reply["text"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// A finished tool call's whole result, kept by the chat's host alone.
+    pub async fn read_tool_output(
+        &self,
+        doc_id: &str,
+        tool_id: &str,
+        execution_key: Option<&str>,
+    ) -> Result<ToolOutput> {
+        const CHUNKS: usize = 64;
+        let device = self.device_of_doc(doc_id)?;
+        let mut params = serde_json::json!({ "chatId": doc_id, "toolId": tool_id, "offset": 0u64 });
+        if let Some(key) = execution_key {
+            params["executionKey"] = key.into();
+        }
+        let mut text = String::new();
+        let mut offset = 0;
+        for _ in 0..CHUNKS {
+            let reply = self
+                .inner
+                .host_rpc(
+                    &device,
+                    zeron_rpc::methods::READ_TOOL_OUTPUT,
+                    params.clone(),
+                )
+                .await?;
+            let chunk: zeron_proto::ToolOutputChunk =
+                serde_json::from_value(reply).map_err(|e| ClientError::HostError(e.to_string()))?;
+            text.push_str(&chunk.text);
+            if chunk.done {
+                return Ok(ToolOutput {
+                    text,
+                    trimmed: chunk.trimmed,
+                    input: chunk.input,
+                });
+            }
+            if chunk.next_offset <= offset {
+                break;
+            }
+            offset = chunk.next_offset;
+            params["offset"] = offset.into();
+        }
+        Err(ClientError::HostError(
+            "tool output read made no progress".into(),
+        ))
+    }
+
+    /// The name of the device a chat, or a subagent of it, runs on.
+    pub fn host_name_of(&self, doc_id: &str) -> Option<String> {
+        let device = self.device_of_doc(doc_id).ok()?;
+        Some(self.workspace().device(&device)?.name.clone())
+    }
+
+    fn device_of_doc(&self, doc_id: &str) -> Result<String> {
+        let chat_id = doc_id
+            .split_once("--sub--")
+            .map_or(doc_id, |(chat, _)| chat);
+        self.chat(chat_id)
+            .map(|c| c.device_id)
+            .ok_or_else(|| ClientError::NotFound(chat_id.to_owned()))
     }
 
     pub async fn chat_wallpaper(

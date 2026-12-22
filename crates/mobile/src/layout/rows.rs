@@ -20,7 +20,7 @@ use super::markdown::{Ctx, PBlock, PText, Px, place, place_stack, place_text, pr
 use super::seams::{self, Chats};
 use super::strip::{Strip, place_strip};
 use super::style::{Family, TYPE, Weight};
-use super::tools::{ThoughtState, ToolGroup, place_tools};
+use super::tools::{ThoughtState, ToolGroup, display_tool, hidden_call, place_tools};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RowKind {
@@ -245,6 +245,10 @@ pub(crate) struct RowBuilder {
     pub html_slots: HashMap<String, Arc<super::html::HtmlSlot>>,
     pub(crate) blobs: HashMap<String, (Blob, u64)>,
     pub(crate) blob_clock: u64,
+    /// The row each blob was fetched for, by its key in `detail_open`.
+    pub(crate) blob_rows: HashMap<String, u64>,
+    /// Results its open rows need and nobody has asked the host for.
+    pub(crate) wants: Vec<String>,
     pub(crate) chat_id: Option<String>,
     named: HashMap<String, (Arc<SessionMessageEntry>, u64, bool)>,
     pub(crate) known: super::files::Known,
@@ -256,15 +260,29 @@ pub(crate) struct RowBuilder {
 pub(crate) enum Blob {
     Loading,
     Ready(Arc<str>),
-    Failed,
+    Whole(Arc<super::mcp::Whole>),
+    Failed(super::mcp::Miss),
 }
 
+/// What closed rows may keep of their results. Parsed, a 64 KiB one is 1 to
+/// 4 MB; a dropped one is asked for again as its row opens.
+const CLOSED_BLOB_BYTES: usize = 8 << 20;
+
 impl Blob {
+    fn bytes(&self) -> usize {
+        match self {
+            Blob::Loading | Blob::Failed(_) => 0,
+            Blob::Ready(text) => text.len(),
+            Blob::Whole(whole) => whole.bytes(),
+        }
+    }
+
     fn tag(&self) -> u64 {
         match self {
             Blob::Loading => 1,
             Blob::Ready(_) => 2,
-            Blob::Failed => 3,
+            Blob::Whole(_) => 3,
+            Blob::Failed(_) => 4,
         }
     }
 }
@@ -288,6 +306,7 @@ impl RowBuilder {
         if self.chat_id != input.chat_id {
             self.chat_id = input.chat_id.clone();
             self.blobs.clear();
+            self.blob_rows.clear();
         }
         self.file_scope = input.files.clone();
         let mut out: Vec<Placed> = Vec::with_capacity(self.entries.len() * 2 + 4);
@@ -401,6 +420,22 @@ impl RowBuilder {
         out
     }
 
+    /// Drops the closed rows' results past their budget, the oldest first.
+    pub(crate) fn trim_blobs(&mut self) {
+        let open = |r: &String| self.blob_rows.get(r).is_some_and(|row| self.detail_open.get(row) == Some(&true));
+        let mut closed: Vec<(u64, usize, String)> =
+            self.blobs.iter().filter(|(r, (blob, _))| blob.bytes() > 0 && !open(r)).map(|(r, (blob, order))| (*order, blob.bytes(), r.clone())).collect();
+        closed.sort_unstable_by_key(|(order, ..)| std::cmp::Reverse(*order));
+        let mut kept = 0;
+        for (_, bytes, r) in closed {
+            kept += bytes;
+            if kept > CLOSED_BLOB_BYTES {
+                self.blobs.remove(&r);
+                self.blob_rows.remove(&r);
+            }
+        }
+    }
+
     pub fn invalidate(&mut self, key: u64) {
         self.entries.retain(|_, s| !s.rows.iter().any(|p| p.core.key == key));
         self.pending.retain(|_, (_, row)| row.key != key);
@@ -434,6 +469,11 @@ impl RowBuilder {
                 _ => None,
             })
             .fold(gaps, |sig, answers| sig.rotate_left(7) ^ quick_hash(&format!("{answers:?}")));
+        let sig = entry
+            .parts
+            .iter()
+            .filter_map(|p| super::tools::named_chats(p, input.workspace.as_deref()))
+            .fold(sig, |sig, title| sig.rotate_left(7) ^ quick_hash(&title));
         let sig = if self.blobs.is_empty() {
             sig
         } else {
@@ -608,7 +648,7 @@ impl RowBuilder {
             *group_ix += 1;
             let gap = gap_for(rows, false);
             let agents = tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if is_agent_call(call)));
-            let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents, chats, own.and_then(|id| chats.get(id)));
+            let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents, chats, own.and_then(|id| chats.get(id)), input.workspace.as_deref());
             rows.push(Placed { core: Arc::new(row), gap });
             tools.clear();
         };
@@ -616,6 +656,13 @@ impl RowBuilder {
         let denied = first_denials(&entry.parts);
         for (pi, part) in entry.parts.iter().enumerate() {
             match part {
+                MessagePart::Tool { .. } if hidden_call(&entry.parts, pi, streaming) => {}
+                MessagePart::Tool { id, call, is_error: true, .. } if let Some(tool) = display_tool(call) => {
+                    flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, false);
+                    let gap = gap_for(&rows, false);
+                    let words = if tool == "show_visual" { "Couldn't show this visual" } else { "Couldn't show this image" };
+                    rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "exclamationmark.triangle", ColorRole::Danger, words, WhiteSpace::Normal)), gap });
+                }
                 // Consecutive tools and thoughts share a group; subagent
                 // spawns never share one with ordinary tools (desktop genus).
                 MessagePart::Tool { id, call, subagent_ref: Some(thread), .. } if call.is_create_thread() => {
@@ -875,14 +922,14 @@ impl RowBuilder {
         });
         let is_work = |ix: usize, part: &MessagePart| match part {
             MessagePart::Tool { call, html_render: Some(page), .. } if call.is_html_render() && page.url.is_none() => false,
-            MessagePart::Tool { .. } => true,
+            MessagePart::Tool { call, .. } => display_tool(call).is_none(),
             MessagePart::Reasoning { text, .. } => !text.trim().is_empty(),
             MessagePart::Text { text, .. } => !text.trim().is_empty() && reply_start.is_none_or(|start| ix < start),
             _ => false,
         };
-        let first_work = parts.iter().enumerate().position(|(ix, p)| is_work(ix, p))?;
+        let first_work = parts.iter().enumerate().position(|(ix, p)| is_work(ix, p) && !hidden_call(parts, ix, false))?;
         let pick = |keep: &dyn Fn(usize, &MessagePart) -> bool| SessionMessageEntry {
-            parts: parts.iter().enumerate().filter(|(ix, p)| keep(*ix, p)).map(|(_, p)| p.clone()).collect(),
+            parts: parts.iter().enumerate().filter(|(ix, p)| keep(*ix, p) && !hidden_call(parts, *ix, false)).map(|(_, p)| p.clone()).collect(),
             ..entry.clone()
         };
         let before = pick(&|ix, p| ix < first_work && !is_work(ix, p));
@@ -1917,7 +1964,8 @@ pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines:
     }
     let h = place_text(t, x, y, width, Some(out));
     let limit = y + max_lines as f32 * t.lh;
-    if h > max_lines as f32 * t.lh {
+    // The height is summed from `y`, so a text that just fits can come out a hair over.
+    if h > max_lines as f32 * t.lh + 0.5 {
         out.runs.truncate(runs_before + out.runs[runs_before..].iter().take_while(|r: &&TextRun| r.baseline < limit).count());
         out.links.retain(|l| l.y < limit);
         out.fade(x, limit - t.lh, width, t.lh, FadeEdge::Bottom);
@@ -2041,35 +2089,38 @@ fn badge_rows(u: &UserBubble, px: Px, max_w: f32) -> Vec<Vec<(usize, f32)>> {
     rows
 }
 
+fn formula_bytes(f: &zatex::Formula) -> usize {
+    f.items.capacity() * std::mem::size_of::<zatex::Item>()
+}
+
+fn math_bytes(t: &PText) -> usize {
+    t.math.capacity() * std::mem::size_of::<(usize, zatex::Formula)>() + t.math.iter().map(|(_, f)| formula_bytes(f)).sum::<usize>()
+}
+
+pub(crate) fn block_heap_bytes(b: &PBlock) -> usize {
+    match b {
+        PBlock::Text(t) | PBlock::Heading(t) => t.p.heap_bytes() + math_bytes(t),
+        PBlock::Code(c) => c.body.p.heap_bytes() + c.source.len() + c.label.as_ref().map_or(0, |l| l.p.heap_bytes()),
+        PBlock::Math(m) => formula_bytes(&m.formula),
+        PBlock::Quote(children) => children.iter().map(block_heap_bytes).sum(),
+        PBlock::List { items, .. } => items
+            .iter()
+            .map(|i| i.children.iter().map(block_heap_bytes).sum::<usize>() + i.marker.as_ref().map_or(0, |m| m.p.heap_bytes()))
+            .sum(),
+        PBlock::Table(t) => t.cells.iter().flatten().map(|c| c.p.heap_bytes() + math_bytes(c)).sum(),
+        PBlock::Rule => 0,
+        PBlock::Image { reference, .. } => reference.len(),
+    }
+}
+
 /// Heap held by a row's prepared text (diagnostics; blocks recurse).
 pub(crate) fn content_heap_bytes(content: &Content) -> usize {
-    fn formula_bytes(f: &zatex::Formula) -> usize {
-        f.items.capacity() * std::mem::size_of::<zatex::Item>()
-    }
-    fn math_bytes(t: &PText) -> usize {
-        t.math.capacity() * std::mem::size_of::<(usize, zatex::Formula)>() + t.math.iter().map(|(_, f)| formula_bytes(f)).sum::<usize>()
-    }
-    fn block(b: &PBlock) -> usize {
-        match b {
-            PBlock::Text(t) | PBlock::Heading(t) => t.p.heap_bytes() + math_bytes(t),
-            PBlock::Code(c) => c.body.p.heap_bytes() + c.source.len() + c.label.as_ref().map_or(0, |l| l.p.heap_bytes()),
-            PBlock::Math(m) => formula_bytes(&m.formula),
-            PBlock::Quote(children) => children.iter().map(block).sum(),
-            PBlock::List { items, .. } => items
-                .iter()
-                .map(|i| i.children.iter().map(block).sum::<usize>() + i.marker.as_ref().map_or(0, |m| m.p.heap_bytes()))
-                .sum(),
-            PBlock::Table(t) => t.cells.iter().flatten().map(|c| c.p.heap_bytes() + math_bytes(c)).sum(),
-            PBlock::Rule => 0,
-            PBlock::Image { reference, .. } => reference.len(),
-        }
-    }
     match content {
-        Content::Block(b) => block(b),
+        Content::Block(b) => block_heap_bytes(b),
         Content::User(u) => {
             u.sender.as_ref().map_or(0, |c| c.p.heap_bytes())
                 + u.text.p.heap_bytes()
-                + u.md.iter().map(block).sum::<usize>()
+                + u.md.iter().map(block_heap_bytes).sum::<usize>()
                 + u.more.p.heap_bytes()
                 + u.files.iter().map(|(_, n, _)| n.p.heap_bytes()).sum::<usize>()
                 + u.badges.iter().map(|b| b.label.p.heap_bytes()).sum::<usize>()

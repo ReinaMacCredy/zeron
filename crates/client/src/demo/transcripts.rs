@@ -265,13 +265,13 @@ fn edit(id: &str, path: &str, additions: u64, deletions: u64) -> MessagePart {
     part
 }
 
-fn exec(command: &str) -> ToolCall {
+pub(crate) fn exec(command: &str) -> ToolCall {
     ToolCall::Exec {
         command: command.into(),
     }
 }
 
-fn read(path: &str) -> ToolCall {
+pub(crate) fn read(path: &str) -> ToolCall {
     ToolCall::ReadFile { path: path.into() }
 }
 
@@ -301,7 +301,7 @@ fn user(id: &str, at: i64, body: &str) -> SessionMessageEntry {
     entry(id, MessageRole::User, PHONE, at, vec![text("t0", body)])
 }
 
-fn assistant(id: &str, host: &str, at: i64, parts: Vec<MessagePart>) -> SessionMessageEntry {
+pub(crate) fn assistant(id: &str, host: &str, at: i64, parts: Vec<MessagePart>) -> SessionMessageEntry {
     entry(id, MessageRole::Assistant, host, at, parts)
 }
 
@@ -1829,6 +1829,7 @@ pub(crate) fn fixture(chat_id: &str, host: &str, last_activity: i64) -> Vec<Sess
         "chat-cjk" => cjk(host, now),
         "chat-computer" => computer(host, now),
         "chat-visuals" => visuals(host, now),
+        super::tools::CHAT => super::tools::chat(host, now),
         "chat-deploy" => short(
             host,
             now,

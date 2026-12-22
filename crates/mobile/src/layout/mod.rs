@@ -16,6 +16,7 @@ mod markdown;
 mod file_icons;
 pub mod files;
 mod html;
+mod mcp;
 mod mentions;
 mod rows;
 mod seams;
@@ -515,7 +516,7 @@ enum Msg {
     Toggle(u64),
     ToggleDetail { row: u64, detail: u64, open: bool },
     Visual(Option<u64>),
-    FetchBlob(String, Box<dyn FnOnce() + Send>),
+    FetchBlob(String),
     Blob(String, rows::Blob),
     Folder(String, Option<(Vec<(String, Option<u64>)>, bool)>),
     Outside(String, Option<u64>),
@@ -535,7 +536,7 @@ pub struct TranscriptView {
     subagent: Mutex<Option<crate::client_ffi::companions::SubagentFollow>>,
     followed: Mutex<Option<(Arc<crate::client_ffi::CoreClient>, zeron_client::SessionHandle)>>,
     visuals: Arc<crate::visual::VisualHub>,
-    client: Mutex<Option<zeron_client::Client>>,
+    client: Arc<Mutex<Option<zeron_client::Client>>>,
 }
 
 /// A session snapshot as layout input, with the workspace as it stands (for
@@ -606,7 +607,24 @@ fn session_input(
     }
 }
 
-struct SubagentInput(Mutex<Sender<Msg>>);
+fn fetch_blob(client: Option<zeron_client::Client>, tx: Sender<Msg>, key: String) {
+    let Some(client) = client else { return };
+    zeron_client::runtime::handle().spawn(async move {
+        let blob = match mcp::parse_whole_ref(&key) {
+            Some((doc, tool, execution_key)) => match client.read_tool_output(doc, tool, execution_key).await {
+                Ok(output) => rows::Blob::Whole(Arc::new(output.into())),
+                Err(err) => rows::Blob::Failed(mcp::Miss::of(&err, client.host_name_of(doc))),
+            },
+            None => match client.fetch_tool_blob(&key).await {
+                Ok(text) => rows::Blob::Ready(text.into()),
+                Err(_) => rows::Blob::Failed(mcp::Miss { why: mcp::Why::Failed, host: None }),
+            },
+        };
+        let _ = tx.send(Msg::Blob(key, blob));
+    });
+}
+
+struct SubagentInput(Mutex<Sender<Msg>>, String);
 
 impl zeron_client::SubagentSink for SubagentInput {
     fn transcript(&self, entries: Vec<Arc<SessionMessageEntry>>) {
@@ -617,6 +635,7 @@ impl zeron_client::SubagentSink for SubagentInput {
             working: live,
             working_since_ms: None,
             streaming: live,
+            chat_id: Some(self.1.clone()),
             ..Default::default()
         };
         let _ = self.0.lock().unwrap().send(Msg::Input(input));
@@ -640,12 +659,19 @@ impl TranscriptView {
                 let _ = remeasure.lock().unwrap().send(Msg::Visual(Some(key)));
             }),
         ));
+        let client = Arc::new(Mutex::new(None));
+        let (fetch_client, fetch_tx) = (client.clone(), tx.clone());
+        let fetch = move |key: String| fetch_blob(fetch_client.lock().unwrap().clone(), fetch_tx.clone(), key);
         let worker_shared = shared.clone();
         let worker_visuals = visuals.clone();
         thread::Builder::new()
             .name("zeron-layout".into())
             .stack_size(8 << 20)
-            .spawn(move || Worker::new(&text, worker_shared, listener, Some(worker_visuals)).run(rx))
+            .spawn(move || {
+                let mut worker = Worker::new(&text, worker_shared, listener, Some(worker_visuals));
+                worker.fetch = Some(Box::new(fetch));
+                worker.run(rx)
+            })
             .expect("spawn layout thread");
         Arc::new(Self {
             tx: Mutex::new(tx),
@@ -654,7 +680,7 @@ impl TranscriptView {
             subagent: Mutex::new(None),
             followed: Mutex::new(None),
             visuals,
-            client: Mutex::new(None),
+            client,
         })
     }
 
@@ -715,7 +741,8 @@ impl TranscriptView {
         doc_id: String,
         frozen: bool,
     ) -> bool {
-        let sink = Arc::new(SubagentInput(Mutex::new(self.tx.lock().unwrap().clone())));
+        *self.client.lock().unwrap() = Some(client.client().clone());
+        let sink = Arc::new(SubagentInput(Mutex::new(self.tx.lock().unwrap().clone()), doc_id.clone()));
         let follow = crate::client_ffi::companions::follow_subagent(&client, &chat_id, &doc_id, frozen, sink);
         let attached = follow.is_some();
         *self.subagent.lock().unwrap() = follow;
@@ -742,19 +769,7 @@ impl TranscriptView {
     }
 
     pub fn fetch_blob(&self, blob_ref: String) {
-        let Some(client) = self.client.lock().unwrap().clone() else { return };
-        let tx = self.tx.lock().unwrap().clone();
-        let key = blob_ref.clone();
-        let start = Box::new(move || {
-            zeron_client::runtime::handle().spawn(async move {
-                let blob = match client.fetch_tool_blob(&key).await {
-                    Ok(text) => rows::Blob::Ready(text.into()),
-                    Err(_) => rows::Blob::Failed,
-                };
-                let _ = tx.send(Msg::Blob(key, blob));
-            });
-        });
-        self.send(Msg::FetchBlob(blob_ref, start));
+        self.send(Msg::FetchBlob(blob_ref));
     }
 
     /// The latest published frame.
@@ -860,6 +875,7 @@ pub(crate) struct Worker {
     shared: Arc<Shared>,
     listener: Option<Arc<dyn LayoutListener>>,
     visuals: Option<Arc<crate::visual::VisualHub>>,
+    fetch: Option<Box<dyn Fn(String) + Send>>,
 }
 
 impl Worker {
@@ -882,6 +898,7 @@ impl Worker {
             shared,
             listener: Some(listener),
             visuals,
+            fetch: None,
         }
     }
 
@@ -907,6 +924,7 @@ impl Worker {
                     Msg::Math(math) => dirty |= self.set_math(math),
                     Msg::ToggleDetail { row, detail, open } => {
                         self.builder.detail_open.insert(detail, !open);
+                        self.builder.trim_blobs();
                         self.builder.invalidate(row);
                         dirty = true;
                     }
@@ -916,15 +934,15 @@ impl Worker {
                         }
                         dirty = true;
                     }
-                    Msg::FetchBlob(blob_ref, start) => {
+                    Msg::FetchBlob(blob_ref) => {
                         let b = &mut self.builder;
                         b.blob_clock += 1;
                         match b.blobs.get_mut(&blob_ref) {
                             Some((rows::Blob::Loading, _)) => continue,
-                            Some((rows::Blob::Ready(_), order)) => *order = b.blob_clock,
+                            Some((rows::Blob::Ready(_) | rows::Blob::Whole(_), order)) => *order = b.blob_clock,
                             _ => {
-                                b.blobs.insert(blob_ref, (rows::Blob::Loading, b.blob_clock));
-                                start();
+                                b.blobs.insert(blob_ref.clone(), (rows::Blob::Loading, b.blob_clock));
+                                b.wants.push(blob_ref);
                             }
                         }
                         dirty = true;
@@ -932,6 +950,7 @@ impl Worker {
                     Msg::Blob(blob_ref, blob) => {
                         if let Some((state, _)) = self.builder.blobs.get_mut(&blob_ref) {
                             *state = blob;
+                            self.builder.trim_blobs();
                             dirty = true;
                         }
                     }
@@ -1021,6 +1040,10 @@ impl Worker {
             };
             self.builder.build(&mut ctx, &self.input)
         };
+        let wants = std::mem::take(&mut self.builder.wants);
+        if let Some(fetch) = &self.fetch {
+            wants.into_iter().for_each(fetch);
+        }
         let px = Px(self.typo.scale);
         let mut rows = Vec::with_capacity(placed.len());
         let mut y = 0.0f32;

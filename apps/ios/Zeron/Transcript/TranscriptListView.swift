@@ -318,9 +318,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
     }
 
+    private var heldForDetail = false
+    private var refollows = false
+
     private func setFollowing(_ value: Bool) {
         guard following != value, !(value && startsAtTop) else { return }
         following = value
+        heldForDetail = false
         onFollowChange?(value)
         if !value { stopSpring() }
     }
@@ -385,6 +389,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         let height = contentHeight(for: frame)
         if contentSize.height != height || contentSize.width != layoutWidth {
             contentSize = CGSize(width: layoutWidth, height: height)
+        }
+        if refollows {
+            refollows = false
+            if distanceFromBottom < 70 { setFollowing(true) }
         }
         if first {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
@@ -627,6 +635,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, toggleDetail detail: UInt64, open: Bool) {
         pendingFold = view.key
+        if open {
+            refollows = heldForDetail
+        } else if following {
+            // Its result may land later and long: the pressed row stays under the finger.
+            setFollowing(false)
+            heldForDetail = true
+        }
         engine.toggleDetail(row: view.key, detail: detail, open: open)
     }
 
