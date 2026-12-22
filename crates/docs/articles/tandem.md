@@ -7,7 +7,7 @@ Tandem pairs two models in one chat: the chat's own model plans, and a second mo
 3. **on** is the device that runs the plan: **This computer**, or another of your devices that takes work and has the project or can clone it.
 4. Send as usual.
 
-You can turn it on in the middle of a chat: it holds from your next message. It stays on for the chat until you turn it off with the token's **×** (**Back to One**). Turning it on turns Plan and Mission off. It is offered in chats of their own, not in side chats, a bot's chats, or the child chats an agent delegates to.
+You can turn it on in the middle of a chat: it holds from your next message. It stays on for the chat until you turn it off with the token's **×** (**Back to One**). Turning it on turns Plan and Mission off. It is offered in your own chats and threads, not in a bot's chats or the child chats an agent delegates to.
 
 ## Who does what
 

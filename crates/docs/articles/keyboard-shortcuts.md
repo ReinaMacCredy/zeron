@@ -13,7 +13,7 @@ Most of Zeron can be driven from the keyboard. Rebindable shortcuts live in [Set
 | Cmd+J | Toggle terminal (the dock under a chat) |
 | Cmd+/ | Open model picker |
 | Cmd+L | Focus composer: put the cursor in the message box |
-| Cmd+; | Side chat: reopen this chat's side chat in the right pane, or start one |
+| Cmd+; | New thread from this chat: reopen the one you last asked in within the day, or start one, in the right pane |
 | Cmd+I | Needs you and running: open or close the tray under the titlebar pill |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous session (or right pane tab) |
 | Cmd+Shift+J | Next session that needs you: open the next chat that waits on you |

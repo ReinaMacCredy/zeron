@@ -98,7 +98,7 @@ A chat that delegated work and the chats doing it share one tab, however many th
 
 Click the number for the list: the lead first, then **Needs you** (asking or failed), **Working**, and **Done**, which is folded until you click it and has **Mark all read** beside it. Type to find a chat by its title, move with the arrow keys, and press Enter, or click a chat, to show it in the same tab. In a split only that chat's side changes.
 
-Closing the tab puts the whole group away; it comes back when you open one of its chats or when one of them asks for you. Archive the chat the tab is showing and the tab goes back to the lead. A chat an agent opened for you as a thread, a fork and a side chat are not part of the group.
+Closing the tab puts the whole group away; it comes back when you open one of its chats or when one of them asks for you. Archive the chat the tab is showing and the tab goes back to the lead. A chat an agent opened for you as a thread, a fork and a thread you started are not part of the group.
 
 ### Pinned tabs
 
@@ -124,4 +124,4 @@ The buttons under an article's title open the page or setting it describes. **Pr
 
 ## The right pane
 
-The open chat can show a right pane with Threads, Changes, Files and a browser as tool tabs, and its agents, forks and side chats as tabs beside them. Toggle it with Cmd+R (**Toggle right sidebar**). With no tab open it shows its own page, where each thing to open has a letter: A for **Threads**, R for **Review** when there is something to review. Terminals live in the dock under the chat, which Cmd+J opens and closes. See [Right pane](zeron://docs/right-pane).
+The open chat can show a right pane with Threads, Changes, Files and a browser as tool tabs, and its agents, forks and threads as tabs beside them. Toggle it with Cmd+R (**Toggle right sidebar**). With no tab open it shows its own page, where each thing to open has a letter: A for **Threads**, R for **Review** when there is something to review. Terminals live in the dock under the chat, which Cmd+J opens and closes. See [Right pane](zeron://docs/right-pane).
