@@ -2638,6 +2638,42 @@ fn an_opened_mcp_call_asks_its_host_and_shows_the_result_when_it_lands() {
 }
 
 #[test]
+fn an_open_row_of_reads_keeps_its_result_until_the_newest_lands() {
+    let read = |id: &str, command: &str, resolved: bool| -> MessagePart {
+        let call = serde_json::json!({ "kind": "mcp", "server": "zeron", "tool": "run_on_device", "input": { "device": "PC", "commandId": command } });
+        serde_json::from_value(serde_json::json!({ "kind": "tool", "id": id, "resolved": resolved, "call": call })).unwrap()
+    };
+    let mut w = worker(393.0);
+    let (tx, asked) = mpsc::channel();
+    w.fetch = Some(Box::new(move |key| tx.send(key).unwrap()));
+    let mut show = |w: &mut Worker, parts: &[MessagePart]| {
+        let mut entry = (*message("m", MessageRole::Assistant, parts.to_vec())).clone();
+        entry.status = Some(MessageStatus::Streaming);
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], chat_id: Some("c".into()), streaming: true, ..Default::default() };
+        w.pass().display(0).unwrap().text
+    };
+    let land = |w: &mut Worker, id: &str, text: &str| {
+        let output = zeron_client::ToolOutput { text: text.into(), trimmed: false, input: None };
+        w.builder.blobs.get_mut(&mcp::whole_ref("c", id, None)).unwrap().0 = rows::Blob::Whole(Arc::new(output.into()));
+    };
+    w.builder.detail_open.insert(rows::row_key("m#g0/a1"), true);
+    let mut parts = vec![read("a1", "a", true)];
+    show(&mut w, &parts);
+    land(&mut w, "a1", "first words");
+    parts.extend([read("b1", "b", true), read("a2", "a", false)]);
+    let running = show(&mut w, &parts);
+    assert!(running.contains("on PC · 2 times") && running.contains("first words"), "{running}");
+    parts[2] = read("a2", "a", true);
+    let loading = show(&mut w, &parts);
+    assert!(loading.contains("first words"), "{loading}");
+    land(&mut w, "a2", "second words");
+    let landed = show(&mut w, &parts);
+    assert!(landed.contains("second words") && !landed.contains("first words"), "{landed}");
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["a1", "a2"].map(|id| mcp::whole_ref("c", id, None)));
+    assert!(!w.builder.blob_rows.contains_key(&mcp::whole_ref("c", "a1", None)), "a replaced result counts as a closed row's");
+}
+
+#[test]
 fn closed_mcp_rows_keep_their_results_only_up_to_a_budget() {
     let ids: Vec<String> = (0..24).map(|i| format!("k{i}")).collect();
     let parts = ids.iter().map(|id| {
