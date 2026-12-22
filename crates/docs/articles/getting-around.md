@@ -12,7 +12,7 @@ The narrow strip on the left switches between Zeron's pages. Hover a button to s
 | **Inbox** | The [Inbox](zeron://inbox): the history of what your agents asked, finished and failed today. |
 | **Tasks** | The [Tasks](zeron://tasks) page. A number counts the tasks you captured and have not seen yet. |
 | **Skills** | The [Skills](zeron://docs/skills) page: every skill your agents find. |
-| **Pull requests** | The [Pull requests](zeron://pull-requests) board. |
+| **Git** | The [Git](zeron://docs/git) page: a project's changes, pull requests and branch graph. |
 
 Between those buttons and the ones at the foot, the rail shows a mark for each chat you have open as a tab: the agent's mark, which turns into the loading ring while the chat works, as its tab's does, with a mark under it when the chat asks (a ?) or has failed (an ×), or a short running track while it waits on background work. The chat you are on stands on a tile the color of the chat card. Hover a mark for the chat's title, click it to go there, and right-click it for the tab's menu. The marks of pinned tabs stand first, above a short rule; a split shows its chats' marks joined in one cell, and a tab that a chat shares with those it delegated is one tree mark with the most pressing state under it. New chat tabs have no mark. The arrow above the marks folds them: they slide up into a small deck under it, with a mark for the most urgent one (asking, then failed, then working). A split folds as one card of the deck, with the mark of the chat in focus. Click the deck or the arrow to unfold them. Zeron remembers whether they are hidden.
 
