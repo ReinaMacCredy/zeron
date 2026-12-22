@@ -12,7 +12,7 @@ extension CompanionsViewController {
     enum Face: Equatable {
         case row(ActivityRow)
         case ask(ActivityAsk)
-        case summary(ActivityCounts)
+        case summary(ActivityCounts, picked: ActivityCounts.Kind?)
         case heading(String, adds: Bool)
         case sideCard(busy: Bool)
         case fold(Fold, count: Int, open: Bool, gap: CGFloat)
@@ -25,6 +25,8 @@ extension CompanionsViewController {
     struct PaneState {
         var items: [Item] = []
         var faces: [Item: Face] = [:]
+        /// The one kind of work the page shows, picked by its count.
+        var picked: ActivityCounts.Kind?
         var open: Set<Fold> = []
         var limits: [Fold: Int] = [:]
         var groups: Set<String> = []
@@ -58,7 +60,8 @@ extension CompanionsViewController {
             cell.onAnswer = { [weak self] in self?.answer(id, $0) }
         }
         let summary = UICollectionView.CellRegistration<ActivitySummaryCell, Item> { [weak self] cell, _, item in
-            if case let .summary(counts) = self?.pane.faces[item] { cell.configure(counts) }
+            if case let .summary(counts, picked) = self?.pane.faces[item] { cell.configure(counts, picked: picked) }
+            cell.onPick = { [weak self] in self?.pick($0) }
         }
         let heading = UICollectionView.CellRegistration<ActivityHeadingCell, Item> { [weak self] cell, _, item in
             guard let self, case let .heading(text, adds) = self.pane.faces[item] else { return }
@@ -161,6 +164,37 @@ extension CompanionsViewController {
         return b
     }
 
+    private func addPicked(_ kind: ActivityCounts.Kind, _ b: Buckets, _ add: (Item, Face?) -> Void) {
+        switch kind {
+        case .asking:
+            for id in b.asking { add(.ask(id), askFace(id)) }
+        case .working:
+            add(.heading(.agents), .heading("Working", adds: false))
+            for item in b.working { add(item, row(item, depth: b.depths[item] ?? 0).map(Face.row)) }
+        case .shells:
+            add(.heading(.agents), .heading("Shells", adds: false))
+            for id in shellOrder { add(.shell(id), row(.shell(id)).map(Face.row)) }
+        case .failed:
+            add(.heading(.agents), .heading("Failed", adds: false))
+            for item in newestFirst(b.failed) { add(item, row(item).map(Face.row)) }
+        case .done:
+            add(.heading(.agents), .heading("Done", adds: false))
+            if b.done.count > Fold.done.page || !pane.query.isEmpty { add(.search, .search(count: b.done.count)) }
+            addDone(b.done, add)
+            if pane.room > 0 { add(.room, .room(pane.room)) }
+        }
+    }
+
+    private func pick(_ kind: ActivityCounts.Kind) {
+        UISelectionFeedbackGenerator().selectionChanged()
+        view.endEditing(true)
+        pane.picked = pane.picked == kind ? nil : kind
+        pane.query = ""
+        pane.limits = [:]
+        refreshPane(animated: true)
+        collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: !UIAccessibility.isReduceMotionEnabled)
+    }
+
     private func layoutPane() -> (items: [Item], faces: [Item: Face]) {
         let b = buckets()
         var items: [Item] = []
@@ -171,7 +205,12 @@ extension CompanionsViewController {
             faces[item] = face
         }
         let counts = ActivityCounts(asking: b.asking.count, working: b.working.count, shells: shellOrder.count, failed: b.failed.count, done: b.done.count)
-        if counts != ActivityCounts() { add(.summary, .summary(counts)) }
+        if !counts.parts.contains(where: { $0.kind == pane.picked }) { pane.picked = nil }
+        if counts != ActivityCounts() { add(.summary, .summary(counts, picked: pane.picked)) }
+        if let picked = pane.picked {
+            addPicked(picked, b, add)
+            return (items, faces)
+        }
         for id in b.asking { add(.ask(id), askFace(id)) }
         if !b.working.isEmpty || !shellOrder.isEmpty {
             add(.heading(.agents), .heading("Working", adds: false))
@@ -475,7 +514,7 @@ extension CompanionsViewController {
         switch (pane.faces[item], cell) {
         case let (.row(face), cell as ActivityRowCell): cell.configure(face)
         case let (.ask(face), cell as ActivityAskCell): cell.configure(face)
-        case let (.summary(counts), cell as ActivitySummaryCell): cell.configure(counts)
+        case let (.summary(counts, picked), cell as ActivitySummaryCell): cell.configure(counts, picked: picked)
         default: break
         }
     }
@@ -540,6 +579,10 @@ extension CompanionsViewController {
     }
 
     func paneAnchor(_ section: Section) -> Item? {
+        if pane.picked != nil {
+            pane.picked = nil
+            refreshPane(animated: false)
+        }
         let wanted: Item = switch section {
         case .needsYou: .summary
         case .agents, .chats: .heading(.agents)
