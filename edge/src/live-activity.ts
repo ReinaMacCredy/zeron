@@ -20,16 +20,21 @@ export interface ActivityRow {
   title: string;
   project: string;
   branch?: string;
-  state: "working" | "asking" | "done";
+  state: "working" | "asking" | "done" | "failed";
   since?: number;
   step?: string;
+  agent?: string;
+  took?: number;
 }
 
 export interface ContentState {
   rows: ActivityRow[];
   running: number;
   asking: number;
+  failed?: number;
 }
+
+const MAX_ROWS = 5;
 
 const str = (v: FieldValue | undefined): string | undefined => (typeof v === "string" ? v : undefined);
 const num = (v: FieldValue | undefined): number | undefined => (typeof v === "number" ? v : undefined);
@@ -40,6 +45,11 @@ export const stepOf = (preview: string | undefined): string | undefined => {
     .map((l) => l.trim())
     .find((l) => l !== "");
   return line === undefined ? undefined : [...line].slice(0, 80).join("");
+};
+
+const agentOf = (chat: Row): string | undefined => {
+  const config = chat.fields.config;
+  return typeof config === "object" && config !== null && !Array.isArray(config) ? str(config.harness) : undefined;
 };
 
 const projectName = (space: Row | undefined, device: Row | undefined): string => {
@@ -69,15 +79,18 @@ export const liveRows = (
     const deviceId = str(c.fields.deviceId);
     const startedAt = num(session.fields.startedAt);
     const branch = str(c.fields.branch);
+    const title = [...(str(c.fields.title)?.trim() || "New session")].slice(0, 80).join("");
     const step = stepOf(str(c.fields.lastMessagePreview));
+    const agent = agentOf(c);
     out.push({
       id: session.id,
-      title: str(c.fields.title)?.trim() || "New session",
+      title,
       project: projectName(spaceId ? space(spaceId) : undefined, deviceId ? device(deviceId) : undefined),
       ...(branch ? { branch } : {}),
       state: indicator === "awaiting" ? "asking" : "working",
       ...(startedAt !== undefined ? { since: startedAt / 1000 } : {}),
-      ...(step ? { step } : {})
+      ...(step && step !== title ? { step } : {}),
+      ...(agent ? { agent } : {})
     });
   }
   return out.sort((a, b) =>
@@ -85,7 +98,28 @@ export const liveRows = (
   );
 };
 
-export const contentFor = (target: Pick<LiveActivityTarget, "chatId" | "which" | "pinned">, rows: ActivityRow[]): ContentState | null => {
+/** The rows of the last card whose run has failed since, for as long as the phone keeps a finished run. */
+export const failedRows = (
+  last: ContentState | null,
+  live: ActivityRow[],
+  session: (id: string) => Row | undefined,
+  now: number,
+  endAfter: number
+): ActivityRow[] =>
+  (last?.rows ?? []).flatMap(({ since, step: _step, ...row }) => {
+    const s = session(row.id);
+    if (s === undefined || s.deleted || live.some((r) => r.id === row.id) || indicatorOf(s.fields, now) !== "errored") return [];
+    const at = num(s.fields.updatedAt) ?? 0;
+    if (now - at > endAfter * 1000) return [];
+    const took = row.took ?? (row.state === "working" && since !== undefined ? Math.max(0, at / 1000 - since) : undefined);
+    return [{ ...row, state: "failed" as const, ...(took !== undefined ? { took } : {}) }];
+  });
+
+export const contentFor = (
+  target: Pick<LiveActivityTarget, "chatId" | "which" | "pinned">,
+  rows: ActivityRow[],
+  failed: ActivityRow[] = []
+): ContentState | null => {
   let shown = rows;
   if (target.which === "pinned") shown = shown.filter((r) => target.pinned.includes(r.id));
   if (target.which === "asking") shown = shown.filter((r) => r.state === "asking");
@@ -95,17 +129,27 @@ export const contentFor = (target: Pick<LiveActivityTarget, "chatId" | "which" |
     return { rows: [row], running: row.state === "working" ? 1 : 0, asking: row.state === "asking" ? 1 : 0 };
   }
   if (shown.length === 0) return null;
+  const asking = shown.filter((r) => r.state === "asking");
+  const working = shown.filter((r) => r.state === "working");
+  const broken = target.which === "asking" ? [] : failed;
   return {
-    rows: shown.slice(0, 3),
-    running: shown.filter((r) => r.state === "working").length,
-    asking: shown.filter((r) => r.state === "asking").length
+    rows: [...asking, ...broken, ...working].slice(0, MAX_ROWS),
+    running: working.length,
+    asking: asking.length,
+    ...(broken.length > 0 ? { failed: broken.length } : {})
   };
 };
 
-export const finalState = (last: ContentState | null): ContentState => ({
-  rows: (last?.rows ?? []).map(({ since: _since, ...row }) => ({ ...row, state: "done" as const })),
+export const finalState = (last: ContentState | null, failed: ActivityRow[] = [], now?: number): ContentState => ({
+  rows: (last?.rows ?? []).map(({ since, ...row }) => {
+    const broken = failed.find((r) => r.id === row.id);
+    if (broken) return broken;
+    const took = row.state === "working" && since !== undefined && now !== undefined ? { took: Math.max(0, now / 1000 - since) } : {};
+    return { ...row, ...took, state: "done" as const };
+  }),
   running: 0,
-  asking: 0
+  asking: 0,
+  ...(failed.length > 0 ? { failed: failed.length } : {})
 });
 
 export const newlyAsking = (prev: ContentState | null, next: ContentState): ActivityRow[] => {

@@ -13,6 +13,7 @@ struct SettingsRow: Hashable {
     enum Accessory: Hashable {
         case disclosure
         case none
+        case value(String)
         case check(Bool)
         case dot(Bool)
         case toggle(Bool)
@@ -54,6 +55,14 @@ struct SettingsRow: Hashable {
             switch row.accessory {
             case .disclosure: cell.accessories = [.disclosureIndicator()]
             case .none: cell.accessories = []
+            case let .value(text):
+                let label = UILabel()
+                label.text = text
+                label.font = Fonts.ui(.sans, 15)
+                label.textColor = Palette.secondary
+                label.accessibilityIdentifier = "value-\(row.id)"
+                label.sizeToFit()
+                cell.accessories = [.customView(configuration: .init(customView: label, placement: .trailing()))]
             case let .check(on): cell.accessories = on ? [.checkmark(options: .init(tintColor: Palette.accent))] : []
             case let .dot(online):
                 let dot = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 8))
@@ -73,6 +82,7 @@ struct SettingsRow: Hashable {
             case let .segmented(items, selected):
                 let control = UISegmentedControl(items: items)
                 control.selectedSegmentIndex = selected
+                control.apportionsSegmentWidthsByContent = true
                 control.isEnabled = !row.disabled
                 control.accessibilityIdentifier = "segment-\(row.id)"
                 control.addAction(UIAction { [weak control] _ in
