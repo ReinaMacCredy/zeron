@@ -245,6 +245,12 @@ local function run(r: any)
 			route.open_session(to.session)
 		elseif type(to) == "table" and type(to.settings) == "string" and to.settings ~= "account" then
 			route.settings(to.settings)
+		elseif type(to) == "table" and type(to.plugin) == "string" and type(to.page) == "string" then
+			for _, page in ui.shared("plugins.pages", {} :: { any }):peek() do
+				if page.plugin == to.plugin and page.id == to.page then
+					route.plugin_page(to.plugin, to.page)
+				end
+			end
 		end
 	elseif r.kind == "compose" and (type(r.value) == "string" or (type(r.value) == "table" and type(r.value.text) == "string")) then
 		local v = if type(r.value) == "string" then { text = r.value } else r.value

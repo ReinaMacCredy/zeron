@@ -3355,7 +3355,7 @@ fn git_s_base_stands_beside_the_scope_and_failures_say_what_git_said() {
     let (f_against, f_base) = (against.y + against.height, base_word.y + base_word.height);
     assert!((f_base - f_against).abs() < 0.5, "one line: {against:?} {base_word:?}");
     assert!(app.wait_until(|app| app.tree().contains("Bad object HEAD")), "{}", app.tree());
-    assert!(app.tree().contains("Git stopped in this chat's folder"), "{}", app.tree());
+    assert!(app.tree().contains("Git stopped in this folder"), "{}", app.tree());
     assert!(!app.tree().contains("git couldn't do it"), "{}", app.tree());
     world.borrow_mut()["fail"]["changes"] = json!("failed: no_ref: release/9");
     app.click("#git-scope >> role:button \"What changed\"");

@@ -12,7 +12,7 @@ The narrow strip on the left switches between Zeron's pages. Hover a button to s
 | **Inbox** | The [Inbox](zeron://inbox): the history of what your agents asked, finished and failed today. |
 | **Tasks** | The [Tasks](zeron://tasks) page. A number counts the tasks you captured and have not seen yet. |
 | **Skills** | The [Skills](zeron://docs/skills) page: every skill your agents find. |
-| **Pull requests** | The [Pull requests](zeron://pull-requests) board. |
+| **Git** | The [Git](zeron://docs/git) page: a project's changes, pull requests and branch graph. |
 
 The rail is for getting around, so your open chats are not on it: they are tabs along the top. Questions, plans and decisions wait in the **Waiting** pill above the composer, and the button on the right of the titlebar says how many chats need you. See **Needs you and running** below.
 

@@ -3565,20 +3565,25 @@ return ui.component(function(props: Props): Node
 				end,
 				on_copy = if props.refs and props.cargo
 					then function(e)
-						local text = references.encode((props.refs :: any)(), e.text)
+						local key = (props.refs :: any)()
+						local text = references.encode(key, e.text)
 						local files = PromptClip.draft_files(text, (props.cargo :: any):peek())
-						return if #files > 0 then PromptClip.content(e.text, text, files) else nil
+						if #files > 0 then
+							return PromptClip.content(e.text, text, files)
+						end
+						local linked = references.encode(key, e.text, "chat")
+						return if linked ~= e.text then PromptClip.content(e.text, linked, files) else nil
 					end
 					else nil,
 				on_paste = function(e)
 					-- (Files first: a copied file puts its name in `text` too.)
-					local clip = if e.text and props.on_files then PromptClip.read() else nil
+					local clip = if e.text then PromptClip.read() else nil
 					local files = if clip then clip.files else e.files
 					if files and #files > 0 and props.on_files then
 						props.on_files(files, if clip then clip.text else nil)
 						return true
 					end
-					if e.text and m.paste(e.text) then
+					if e.text and m.paste(if clip and #clip.files == 0 then clip.text else e.text) then
 						return true
 					end
 					if e.text and props.on_paste_text then

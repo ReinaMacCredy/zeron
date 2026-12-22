@@ -5034,6 +5034,7 @@ impl SessionsEngine {
                 note,
                 pre_tokens,
                 post_tokens,
+                0,
             )?;
             attach_compaction_summary(&self.inner, harness, handle.chat_id(), written);
         }
@@ -9589,6 +9590,7 @@ fn record_compaction(
     note: &CompactionNote,
     pre_tokens: Option<u64>,
     post_tokens: Option<u64>,
+    above: usize,
 ) -> Result<(String, zeron_doc::CompactionRecord), DocError> {
     // Read the window BEFORE clearing: the meter stores tokens and window
     // as one atomic value, so the clear takes the window with it.
@@ -9602,7 +9604,7 @@ fn record_compaction(
         summary: None,
         focus: note.focus.clone(),
     };
-    doc.push_message(&SessionMessageEntry {
+    doc.insert_message_before_last(above, &SessionMessageEntry {
         id: id.clone(),
         role: MessageRole::System,
         parts: vec![
@@ -13452,21 +13454,30 @@ async fn drive_run(
                     clock.start(false, now);
                 }
             }
-            let note = queued_compaction(&inner, &chat_id, &run_id)
-                .and_then(|queued| {
-                    let mut queued = lock(&queued);
-                    let queued = queued.as_mut().filter(|queued| queued.started)?;
-                    queued.compacted = Some((*pre_tokens, *post_tokens));
-                    Some(queued.note.clone())
-                })
-                .unwrap_or(CompactionNote {
-                    label: COMPACTED_WINDOW_NOTE,
-                    started: compacting_since,
-                    focus: None,
-                });
+            let asked = queued_compaction(&inner, &chat_id, &run_id).and_then(|queued| {
+                let mut queued = lock(&queued);
+                let queued = queued.as_mut().filter(|queued| queued.started)?;
+                queued.compacted = Some((*pre_tokens, *post_tokens));
+                Some(queued.note.clone())
+            });
+            // The harness compacted on its own: this run's prompts still waiting are answered from the compacted context, a stopped turn's are part of it.
+            let above = match &asked {
+                Some(_) => 0,
+                None => doc_ref.read_entries_shared().map_or(0, |entries| {
+                    let opened = entries
+                        .iter()
+                        .rposition(|entry| entry.id == resume_state.user_message_id);
+                    crate::doc_host::unanswered_prompts(&entries[opened.unwrap_or(0)..])
+                }),
+            };
+            let note = asked.unwrap_or(CompactionNote {
+                label: COMPACTED_WINDOW_NOTE,
+                started: compacting_since,
+                focus: None,
+            });
             compacting_since = None;
             inner.owe_compacted_note(&chat_id, harness.id(), note.focus.as_deref());
-            match record_compaction(doc_ref, &device_id, &note, *pre_tokens, *post_tokens) {
+            match record_compaction(doc_ref, &device_id, &note, *pre_tokens, *post_tokens, above) {
                 Ok(written) => attach_compaction_summary(&inner, &harness, &chat_id, written),
                 Err(err) => {
                     tracing::warn!(chat = %chat_id, error = %err, "compaction note write failed")

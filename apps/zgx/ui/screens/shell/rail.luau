@@ -34,19 +34,32 @@ local function is_pulls(page: any): boolean
 	return page.plugin == "github" and page.id == "pulls"
 end
 
-local function pulls_page(): any
+local function is_git(page: any): boolean
+	return page.plugin == "git" and page.id == "git"
+end
+
+local function page_where(is: (page: any) -> boolean): any
 	for _, page in pages:get() do
-		if is_pulls(page) then
+		if is(page) then
 			return page
 		end
 	end
 	return nil
 end
 
+local function git_page(): any
+	return page_where(is_git)
+end
+
+-- (The Git page has the pull requests: their own page is the way there only without it.)
+local function pulls_page(): any
+	return if git_page() then nil else page_where(is_pulls)
+end
+
 M.sidebar_pages = ui.computed(function(): { any }
 	local out: { any } = {}
 	for _, page in pages:get() do
-		if not is_pulls(page) then
+		if not is_pulls(page) and not is_git(page) then
 			table.insert(out, page)
 		end
 	end
@@ -225,6 +238,28 @@ local function search(): Node
 		icon = "search",
 		bold = "search-bold",
 	}
+end
+
+local function git(): Node
+	local function title(): string
+		local p = git_page()
+		return if p then p.title or "" else ""
+	end
+	return ui.show(function(): boolean
+		return git_page() ~= nil
+	end, RailButton {
+		key = "rail-git",
+		label = title,
+		tooltip = title,
+		lit = function(): boolean
+			local c = route.current:get()
+			return c.name == "plugin" and c.plugin == "git"
+		end,
+		on_click = function()
+			route.plugin_page("git", "git")
+		end,
+		icon = "git-branch",
+	})
 end
 
 local function tasks_badge(): Node
@@ -521,6 +556,7 @@ M.Rail = ui.component(function(): Node
 		home(),
 		bots(),
 		search(),
+		git(),
 		more(),
 		ui.div { grow = 1 },
 		help(),

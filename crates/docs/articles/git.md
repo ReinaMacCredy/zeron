@@ -1,74 +1,51 @@
-The Git tab shows a project's commit history and working tree, and lets you stage, commit, pull, and push.
+The Git page shows a project's changes, its pull requests and the graph of its branches, and lets you stage, commit, pull, push, merge and more. It needs no chat.
 
-## Open the Git tab
+## Open the Git page
 
-Click **Pull requests** in the rail, then switch the pill at the bottom of the page from **PRs** to **Git**. Both tabs share the repository menu, so pick a project there first.
+Click **Git** in the rail. Two menus at the top choose what you look at:
 
-The checkout chip in the toolbar chooses what you look at: **Main checkout**, or one of the **Agent worktrees** your chats created. **Pull** and **Push** sync the branch with its upstream; Push asks first.
+- The project.
+- The checkout: **Main checkout**, or a worktree one of your chats works in.
 
-## History and the commit panel
+The branch menu at the top right switches branches or creates one. **…** beside it has **Fetch**, **Pull** and **Discard all changes**.
 
-The main area is the commit graph, with **Fetch all**, commit search, and a toggle for branch tips only.
+From a chat, click **Git page** in its **Changes** or **History** tab to open the page on that chat's checkout.
 
-![The Git tab with a commit open](git-commit-panel.jpg)
-
-Click a commit to open the commit panel. It shows the author, date, parents, and SHA, plus **Files** with each diff inline. From there you can **Checkout**, **Cherry-pick**, **Copy SHA**, or **Create branch** at that commit. Drag the panel's left edge to resize it, and double-click the edge to reset it.
+![The Git page](git-page.jpg)
 
 ## Commit
 
-Click the top row, **Uncommitted changes**, click the commit button next to the **PRs** | **Git** pill, or press C when nothing has focus. The commit button's badge counts your changed files, and a dot on it means you left an unsent commit message. The composer opens with the file tray:
+**Changes** lists the files of the checkout.
 
-- **Staged** and **Changes** list your files. Tick a file to stage it, or use **Stage all**. Click a file to see its diff.
-- Click **Stash**, then **Stash all**, to set your changes aside. They show under **Stashed** with **Pop** and **Delete**.
-- Type a message in the box and press Cmd+Enter to commit the staged files. Plain Enter adds a new line.
-- Click **Write with AI** to draft the message from the staged diff. The model chip beside it picks a model for this commit only.
-- The chevron next to the composer's commit button offers **Commit**, **Amend**, and **Commit all**.
+- Tick a file to stage it, or use **Stage all**. Click a file to see its diff in place of the graph; Escape brings the graph back.
+- Hover a file and click the arrow to discard its changes. It asks first.
+- Type a message and click **Commit**, or press Cmd+Enter. The menu beside it has the other ways to commit.
+- **Write with AI** drafts the message from the staged files. It is there when a chat works in the checkout.
+- The button beside **Commit** is the next step with the remote: **Publish branch**, **Push** or **Pull**, with the number of commits.
 
-![Writing a commit](git-commit.jpg)
+## The graph
 
-When an agent is working in the same checkout, a banner says what the Git tab can still do.
+Every branch is drawn in its own color, newest commit first. The filled chip is the branch you are on, an outlined one is a remote's, and a tag has a tag icon. A dot on a branch means a chat works there; hover it for the chat's name. An arrow after a subject marks a commit you have not pushed. A number beside a branch is its pull request.
 
-## Settings > Agents > Source control
+- **Every branch** picks the branches to show, and hides the remote ones.
+- The search button finds commits by message, or one by its id.
+- Click a commit to unfold it in place, with its full message, its parents and its files. Click a file for its diff.
 
-[Settings > Agents > Source control](zeron://settings/source-control) has three sections:
+Right-click a commit, or click a branch's chip, for what can be done to it:
 
-| Section | Rows |
+| Action | What it does |
 | --- | --- |
-| **Commit message** | **Instruction** (presets **Default**, **Conventional**, **Match repo style**) and **Default model** |
-| **Pull Requests · AI chat** | **Chat history** and **New chat when idle**, for the PR chat |
-| **Git** | **While an agent is running**: **Safe actions only**, **Read-only**, or **Allow everything** |
+| **New branch from here**, **Add tag** | Asks for a name |
+| **Check out this commit**, **Switch to** | Moves the checkout there |
+| **Cherry-pick**, **Revert** | Adds one commit to the branch you are on |
+| **Merge into**, **Rebase onto this** | Asks first |
+| **Reset to here**, **Delete branch** | Asks first, and says how many commits go |
+| **Compare with** | Shows the files that differ |
 
-The gear next to **Write with AI** opens this page.
+When a merge, rebase, cherry-pick or revert conflicts, Zeron undoes it and lists the files. **Start a chat** opens a chat with the conflict in its message. **Pull** rebases your commits; if your uncommitted changes conflict with what came in, the conflict stays in the files for you to resolve.
 
-### Commit message
+## Pull requests
 
-**Instruction** is sent to the model with the staged diff when you click **Write with AI**. Leave it empty to use the default. The presets fill it in:
+Under **Changes**, **Pull requests** lists the open ones of the project's GitHub repository: **Mine**, **To review** and **All open**. Click one to review and merge it beside the list. **Show in graph** goes to its commit and **Check out** switches to its branch. See [Pull requests](zeron://docs/pull-requests).
 
-| Preset | Instruction |
-| --- | --- |
-| **Default** | Write a short commit message for this staged diff. |
-| **Conventional** | A Conventional Commits message (type(scope): subject) with a short bullet body. |
-| **Match repo style** | The same style as the recent subjects: "Area: what changed", then a short paragraph on why. |
-
-**Default model** reads **Automatic** unless you pick one: Zeron uses Claude Code with Haiku 4.5 when available, otherwise the cheapest model. **Reset** goes back to Automatic. The model chip next to **Write with AI** can still pick another model for one commit.
-
-### Pull Requests · AI chat
-
-**Chat history** decides what the [PR chat](zeron://docs/pull-requests) keeps:
-
-- **Keep per PR** (the default): reopening a PR shows its earlier chats.
-- **Fresh every time**: a new chat discards the old one unless you turn it into a thread.
-
-Under **Keep per PR**, **New chat when idle** starts a new chat after the chat has been idle this long: **Never**, **5 min**, **10 min**, **30 min** (the default), **1 hour**, or **1 day**. Earlier chats stay in the sessions list.
-
-### While an agent is running
-
-This decides what the Git tab may do in a checkout where an agent is working:
-
-| Choice | What it allows |
-| --- | --- |
-| **Safe actions only** (the default) | Stage, unstage, commit staged changes, create a branch without checking it out, and push, with a warning. Pull, amend, **Commit all**, and everything else wait for the agent. |
-| **Read-only** | The Git tab makes no changes until the agent stops. |
-| **Allow everything** | Every action runs, with a warning banner while the agent works. |
-
-> Each chat's own changes are also in the right pane: open its **Changes** tab from the pane button at the right of the titlebar, and use the **Uncommitted** | **History** switch at its top. See [Right pane](zeron://docs/right-pane).
+The section shows only for a project with a GitHub remote, while the GitHub plugin is on.
