@@ -17,11 +17,19 @@ pub(crate) struct Ctx<'a> {
     pub workspace: Option<Arc<zeron_client::WorkspaceSnapshot>>,
     /// The widest a chip may be: past it its title ends in an ellipsis.
     pub chip_room: f32,
-    /// How the chats the entry links to stand, for the rows kept by their text alone.
-    pub links_sig: u64,
+    pub drawn: super::mentions::Drawn,
+}
+
+impl Ctx<'_> {
+    pub fn chat_mark(&mut self, id: &str) -> String {
+        let mark = super::mentions::chat_mark(self.workspace.as_deref(), id);
+        self.drawn.marks.push((id.to_owned(), mark.clone()));
+        mark
+    }
 }
 
 pub(crate) fn chip_label(ctx: &mut Ctx, title: &str, style: Resolved, pads: f32) -> String {
+    ctx.drawn.chips = true;
     let room = if ctx.in_table { ctx.chip_room.min(ctx.typo.px(TABLE_COLUMN)) } else { ctx.chip_room } - pads;
     if room <= 0.0 {
         return title.to_owned();
@@ -347,10 +355,16 @@ pub(crate) fn prepare_runs(ctx: &mut Ctx, runs: &[InlineRun], kind: TextKind, mu
             continue;
         }
         let badge = link.as_deref().and_then(|url| {
-            mentions.as_ref().and_then(|m| m.badge(url, ctx.workspace.as_deref())).or_else(|| {
-                let id = super::mentions::linked_chat(url)?;
-                Some((content.clone(), super::strip::chat_link(id), super::mentions::chat_mark(ctx.workspace.as_deref(), id), None))
-            })
+            let id = super::mentions::linked_chat(url);
+            let (title, open, icon, end) = match mentions.as_ref().and_then(|m| m.badge(url)) {
+                Some(kid) => kid,
+                None => (content.clone(), super::strip::chat_link(id?), None, None),
+            };
+            let icon = match icon {
+                Some(icon) => icon,
+                None => ctx.chat_mark(id?),
+            };
+            Some((title, open, icon, end))
         });
         let (content, link) = match &badge {
             Some((title, url, _, end)) => {

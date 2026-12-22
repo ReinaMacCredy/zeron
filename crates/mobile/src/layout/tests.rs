@@ -2453,6 +2453,7 @@ fn a_link_to_any_thread_is_a_chip_wherever_it_stands() {
         ("a title in bold", "The thread [iOS **App** UI Redesign](zeron-chat:chat-hermes) does it.".into(), false, false),
         ("a sent message", format!("ask {link} about it"), true, false),
         ("a sent message with a file", format!("ask {link} about [mod.rs](zeron-file:src/mod.rs)"), true, false),
+        ("a bold title beside a file", "ask [iOS **App** UI Redesign](zeron-chat:chat-hermes) about [mod.rs](zeron-file:src/mod.rs)".into(), true, false),
     ] {
         let (text, icons, links) = shown(&frame(&mut worker(390.0), user, &words, streaming, true));
         assert_eq!(icons.iter().filter(|i| *i == "mark-hermes").count(), 1, "{place}: {icons:?} {text}");
@@ -2476,10 +2477,14 @@ fn a_link_to_any_thread_is_a_chip_wherever_it_stands() {
         assert_eq!(links, [format!("zeron-chat://open?id={child}")], "{kind}: one piece on one line");
     }
 
-    let mut w = worker(390.0);
-    let words = format!("The thread {link} does it.");
-    assert_eq!(shown(&frame(&mut w, false, &words, false, false)).1, ["tool-chat-round-line"], "a thread the phone does not list");
-    assert_eq!(shown(&frame(&mut w, false, &words, false, true)).1, ["mark-hermes"], "the same reply once it does");
+    for link in [link, "[iOS App UI Redesign](<zeron-chat:chat-hermes>)"] {
+        let mut w = worker(390.0);
+        let words = format!("The thread {link} does it.");
+        assert_eq!(shown(&frame(&mut w, false, &words, false, false)).1, ["tool-chat-round-line"], "a thread the phone does not list");
+        assert_eq!(shown(&frame(&mut w, false, &words, false, true)).1, ["mark-hermes"], "the same reply once it does");
+        w.width = 160.0;
+        assert!(shown(&frame(&mut w, false, &words, false, true)).0.contains('\u{2026}'), "turned to a narrower screen: {link}");
+    }
 
     let (text, icons, links) = shown(&frame(&mut worker(390.0), false, "Not [a thread](zeron-chat:../x) or [an agent](zeron-agent:gone).", false, true));
     assert!(text.contains("Not a thread or an agent.") && icons.is_empty() && links.is_empty(), "{text} {icons:?} {links:?}");

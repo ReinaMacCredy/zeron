@@ -1057,7 +1057,7 @@ impl Worker {
                 named: false,
                 workspace: self.input.workspace.clone(),
                 chip_room,
-                links_sig: 0,
+                drawn: Default::default(),
             };
             self.builder.build(&mut ctx, &self.input)
         };

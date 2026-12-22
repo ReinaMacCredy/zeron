@@ -53,6 +53,20 @@ pub fn chat_mention_links(text: &str) -> Vec<ChatMentionLink> {
         .collect()
 }
 
+/// Every inline link to a chat, however its Markdown is written: what a client
+/// draws as a chip. Only [`chat_mention_links`] reach the agent as a reference.
+pub fn chat_links(text: &str) -> Vec<ChatMentionLink> {
+    inline_links(text, CHAT_MENTION_SCHEME)
+        .into_iter()
+        .filter(|(_, title, _)| !title.trim().is_empty())
+        .map(|(range, title, chat_id)| ChatMentionLink {
+            range,
+            title: clean_title(&title),
+            chat_id,
+        })
+        .collect()
+}
+
 /// `(range, label text, id)` for each `[label](<scheme><id>)` that `rebuild`
 /// reproduces byte for byte, outside images.
 pub(crate) fn canonical_links(
@@ -60,6 +74,13 @@ pub(crate) fn canonical_links(
     scheme: &str,
     rebuild: impl Fn(&str, &str) -> Option<String>,
 ) -> Vec<(Range<usize>, String, String)> {
+    inline_links(text, scheme)
+        .into_iter()
+        .filter(|(range, title, id)| rebuild(id, title).as_deref() == Some(&text[range.clone()]))
+        .collect()
+}
+
+fn inline_links(text: &str, scheme: &str) -> Vec<(Range<usize>, String, String)> {
     if !text.contains(scheme) {
         return Vec::new();
     }
@@ -77,7 +98,11 @@ pub(crate) fn canonical_links(
             continue;
         }
         match event {
-            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) => {
+            pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link {
+                link_type: pulldown_cmark::LinkType::Inline,
+                dest_url,
+                ..
+            }) => {
                 if let Some(id) = dest_url.strip_prefix(scheme)
                     && valid_chat_id(id)
                 {
@@ -90,10 +115,9 @@ pub(crate) fn canonical_links(
             {
                 title.push_str(&text);
             }
+            pulldown_cmark::Event::SoftBreak if open.is_some() => title.push(' '),
             pulldown_cmark::Event::End(pulldown_cmark::TagEnd::Link) => {
-                if let Some((range, id)) = open.take()
-                    && rebuild(&id, &title).as_deref() == Some(&text[range.clone()])
-                {
+                if let Some((range, id)) = open.take() {
                     links.push((range, title.clone(), id));
                 }
             }

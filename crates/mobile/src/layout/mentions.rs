@@ -200,16 +200,23 @@ pub(crate) fn private_link(url: &str) -> bool {
     url.starts_with("zeron-chat:") || url.starts_with("zeron-agent:")
 }
 
-/// The ids of the chats a text links to; its words are parsed only as they are laid out.
-pub(crate) fn linked_ids(text: &str, out: &mut Vec<String>) {
-    for (at, scheme) in text.match_indices("(zeron-chat:") {
-        let rest = &text[at + scheme.len()..];
-        let end = rest.find(')').unwrap_or(rest.len());
-        if zeron_proto::chat_mentions::valid_chat_id(&rest[..end])
-            && !out.iter().any(|id| *id == rest[..end])
-        {
-            out.push(rest[..end].to_owned());
-        }
+/// What a laid-out piece drew as chips: it is laid out again once a mark or their room changed.
+#[derive(Default, Clone)]
+pub(crate) struct Drawn {
+    pub chips: bool,
+    pub marks: Vec<(String, String)>,
+}
+
+impl Drawn {
+    pub fn current(&self, workspace: Option<&WorkspaceSnapshot>) -> bool {
+        self.marks
+            .iter()
+            .all(|(id, mark)| chat_mark(workspace, id) == *mark)
+    }
+
+    pub fn add(&mut self, other: &Drawn) {
+        self.chips |= other.chips;
+        self.marks.extend_from_slice(&other.marks);
     }
 }
 
@@ -539,14 +546,10 @@ impl Mentions {
     pub(crate) fn badge(
         &self,
         link: &str,
-        workspace: Option<&WorkspaceSnapshot>,
-    ) -> Option<(String, String, String, Option<(ColorRole, bool)>)> {
+    ) -> Option<(String, String, Option<String>, Option<(ColorRole, bool)>)> {
         let (reference, kid) = self.of(link)?;
         let end = kid.state.map(|s| (s.tint(), s == State::Working));
-        let icon = match kid.kind {
-            Kind::Thread => chat_mark(workspace, reference),
-            _ => kid.icon(),
-        };
+        let icon = (kid.kind != Kind::Thread).then(|| kid.icon());
         Some((kid.title.clone(), kid.url(reference), icon, end))
     }
 
