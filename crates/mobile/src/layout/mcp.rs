@@ -24,6 +24,8 @@ const RADIUS: f32 = 10.0;
 const KEY_MAX: f32 = 0.38;
 const KEY_GAP: f32 = 10.0;
 const INDENT: f32 = 14.0;
+/// The most of the panel's width a deep level is indented by.
+const INDENT_MAX: f32 = 0.4;
 const CHEVRON: f32 = 14.0;
 const RETRY_H: f32 = 34.0;
 const PARA_GAP: f32 = 8.0;
@@ -363,6 +365,10 @@ impl<'a, 'c, 'm> Builder<'a, 'c, 'm> {
     }
 }
 
+fn indent(px: Px, depth: usize, w: f32) -> f32 {
+    (depth.saturating_sub(1) as f32 * px.v(INDENT)).min(w * INDENT_MAX)
+}
+
 fn prose_ratio() -> f32 {
     12.0 * T / TYPE.body.0
 }
@@ -431,7 +437,7 @@ impl Item {
                 h
             }
             Item::Leaf { depth, key, value, toggle } => {
-                let kx = depth.saturating_sub(1) as f32 * px.v(INDENT) + px.v(CHEVRON);
+                let kx = indent(px, *depth, w) + px.v(CHEVRON);
                 let kw = key.p.max_content_width().min((w - kx) * 0.5);
                 let vx = kx + kw + px.v(6.0);
                 let vw = (w - vx).max(1.0);
@@ -450,7 +456,7 @@ impl Item {
                 let h = key.lh + pad * 2.0;
                 if let Some(o) = out {
                     let cs = px.v(CHEVRON - 3.0);
-                    let cx = x + (depth - 1) as f32 * px.v(INDENT);
+                    let cx = x + indent(px, *depth, w);
                     let kx = cx + px.v(CHEVRON);
                     let name = if *open { "tool-alt-arrow-down" } else { "tool-alt-arrow-right" };
                     o.widget(WidgetKind::Icon { name: name.into(), color: ColorRole::TextTertiary }, (cx, y + (h - cs) / 2.0, cs, cs), None);
@@ -467,7 +473,7 @@ impl Item {
             Item::More { depth, label, toggle } => {
                 let h = px.v(RETRY_H);
                 if let Some(o) = out {
-                    let lx = depth.saturating_sub(1) as f32 * px.v(INDENT) + if *depth > 0 { px.v(CHEVRON) } else { 0.0 };
+                    let lx = indent(px, *depth, w) + if *depth > 0 { px.v(CHEVRON) } else { 0.0 };
                     place_text_lines(label, x + lx, y + (h - label.lh) / 2.0, (w - lx).max(1.0), 1, px, o);
                     toggled(o, (*toggle, false), h, label.p.text());
                 }
