@@ -61,6 +61,42 @@ worktree.
   (`docs/app-api.md`), not computer use. `zeron app launch --zgx --mock` does
   the same for the zgx app.
 
+## Heavy work: the PC first, one job at a time on the Mac
+
+Builds, not agents, overload the Mac. Send what the PC can run to it with
+Zeron's `run_on_device` (device `REINAMACCREDYPC`, needs Full access). Each
+call syncs this checkout there first, uncommitted changes included, and
+starts in its root:
+
+- Rust, any crate: `./scripts/pc-cargo.ps1 check -p zeron-engine`,
+  `./scripts/pc-cargo.ps1 test -p zeron-engine --lib <filter>`. The whole
+  engine `--lib` suite is fine there (3 min). Quote a bare separator:
+  `'--' --skip <name>`.
+- `apps/zgx` Rust: `cd apps/zgx; ../../scripts/pc-cargo.ps1 check`, or
+  `... test --bin zeron-zgx <filter>`. Most of `split_tests` (pane drags) fail
+  there; run those on the Mac.
+- Luau UI tests: `./scripts/pc-zgx-ui.ps1 [regex on test file names]`. The
+  whole suite takes about 6 min there. It says what a screen does, not how it
+  looks or moves: those proofs stay in a Dev app on the Mac.
+- Pass `background: true` for anything that may pass 10 minutes: a first build
+  of a checkout, or a whole suite.
+- Exit 75 means the PC is short of memory or disk. That, an offline PC, and
+  `transport: ... unreachable` or `readiness check timed out` (the sync is
+  stuck even though the PC reads online) all mean the same: use the Mac queue
+  below, do not retry in a loop.
+- `scripts/pc-known-failures.txt` lists what always fails there. Rerun any
+  other failure once on the PC, then on the Mac, before calling it a
+  regression.
+- The PC never compiles `cfg(unix)` or `cfg(target_os = "macos")` code. After
+  a change to such code, and in the merge gate, check on the Mac.
+
+What stays on the Mac (iOS, app builds, the merge gate)
+queues on one lock, so only one heavy job runs at a time:
+`lockf -k /tmp/zeron-heavy.lock nice -n 10 <cargo or xcodebuild command>`.
+Start it in the background, since it may wait for a peer. Never wrap a command
+that keeps running, such as a Dev app or a watcher. Shut down a simulator you
+booted when you are done with it: `xcrun simctl shutdown <udid>`.
+
 ## Finishing a worktree: merge gate, then clean up
 
 When the work is verified, run this gate from the main checkout and act on it
