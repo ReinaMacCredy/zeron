@@ -101,6 +101,7 @@ export type Details = {
 	empty_projects: State<boolean>?,
 	keep_active: State<boolean>?,
 	working: State<boolean>?,
+	pr: State<boolean>?,
 }
 export type Sort = "updated" | "created"
 export type Section = { id: string, name: string, sessions: { string }, pinned: boolean? }
@@ -1839,7 +1840,7 @@ return ui.component(function(props: Props): Node
 		end
 		local body = row {
 			class = "session-row",
-			provide = { session = s.id, sidebar_show_pr = false },
+			provide = { session = s.id, sidebar_show_pr = details.pr or false },
 			ref = card_ref,
 			on_press = if in_flyout
 				then nil
@@ -5475,8 +5476,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 	do
 		local view_open = ui.use_state(false)
 		Menu.hold_while(view_open)
-		local SHOW: { { key: string, label: string, icon: Icon.Name } } = {
-		}
+		local SHOW: { { key: string, label: string, icon: Icon.Name } } = {}
+		if details.pr then
+			table.insert(SHOW, { key = "pr", label = "ds.sidebar.view.pr", icon = "pull-request" })
+		end
 		if (details :: any).keep_active then
 			table.insert(SHOW, { key = "keep_active", label = "ds.sidebar.view.keep_active", icon = "bell" })
 		end

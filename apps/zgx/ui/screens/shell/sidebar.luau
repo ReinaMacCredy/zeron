@@ -49,6 +49,7 @@ local shared = {
 		-- (Zeron's project filter over the list: off until asked for.)
 		project_filter = ui.persist("shell_sidebar_show_project_filter", true),
 		working = ui.persist("shell_sidebar_show_working", false),
+		pr = ui.persist("shell_sidebar_show_pr", false),
 		-- The projects with none but archived sessions, folded into one row
 		-- at the projects' end: listed there (closed until it's opened), or
 		-- not at all (until asked for).
