@@ -7,9 +7,6 @@ local store = require("@app/screens/chat/store")
 local route = require("@app/screens/shell/route")
 require("@app/screens/shell/activity").on:set(false)
 require("@app/screens/shell/sidebar").options.organize:set({})
--- (Compact rows, which these tests measure: the sidebar's view now reaches
--- the home here too, and ours opens with full rows.)
-require("@app/screens/shell/sidebar").options.compact:set(true)
 local lanes = require("@app/screens/chat/lanes")
 
 local said = ui.state("calls", "")

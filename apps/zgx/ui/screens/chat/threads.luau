@@ -9,6 +9,7 @@ local ProgressBar = require("@ds/progress").ProgressBar
 local Checkbox = require("@ds/checkbox")
 local Glass = require("@ds/glass")
 local Transcript = require("@ds/transcript_threads")
+local control = require("@ds/control")
 local locale = require("@ds/locale")
 local status = require("@ds/status")
 local motion = require("@ds/motion")
@@ -20,34 +21,28 @@ local M = {}
 
 local published = ui.shared("chat.threads", {} :: { [string]: any })
 local waiting = ui.shared("chat.waiting", {} :: { any })
-local filter = ui.state("chat_threads_filter", {} :: { [string]: string })
 local folds = ui.state("chat_threads_folds", {} :: { [string]: boolean })
-local picked = ui.state("chat_threads_picked", {} :: { [string]: { [string]: boolean } })
+type Mode = { find: boolean?, picked: { [string]: boolean }? }
+local modes = ui.state("chat_threads_modes", {} :: { [string]: Mode })
+local find_text = ui.state("chat_threads_find", "")
+local NONE: Mode = {}
 local overview_open = ui.state("chat_threads_overview", {} :: { [string]: boolean })
 local drafts = ui.state("chat_threads_drafts", {} :: { [string]: any })
 local routes = ui.state("chat_threads_routes", nil :: any)
 
 local ROLES = { "worker", "design", "validator", "research", "general" }
 
-local CHIPS = { "working", "waiting", "review", "planned", "done" }
-local FIRST = { "waiting", "review", "working", "planned", "done" }
-local CAP = 50
-local CLUSTER_CAP = 10
-local CLUSTER_MIN = 3
--- A neighbour that must give way first needs a far larger shrink than its sibling (ds text loses width to both otherwise).
-local GIVES = 1e12
+-- The list's groups in their order, and those whose rows can go to Archived.
+local ORDER = { "waiting", "review", "stopped", "working", "planned", "watching" }
+local GOES: { [string]: boolean } = { review = true, stopped = true }
+local CAP = 20
+local KID_CAP = 10
+local ARCHIVED_CAP = 50
+local BATCH_MIN = 3
+local BATCH_SPAN = 3600
+local LINE_H = 26
+local INDENT = 33
 M.MENU_MAX = 6
-local GROUP_OF: { [string]: string } = {
-	readyForReview = "review",
-	waitingOnYou = "waiting",
-	failed = "waiting",
-	working = "working",
-	planned = "planned",
-	done = "done",
-	skipped = "done",
-	cancelled = "done",
-}
-
 function M.of(chat: string?): any
 	return if chat then published:get()[chat] else nil
 end
@@ -57,8 +52,25 @@ function M.rows(chat: string?): { any }
 	return if entry and entry.rows then entry.rows else {}
 end
 
-function M.group_of(row: any): string
-	return GROUP_OF[row.state] or "working"
+-- The row's group in the list, or nil for one listed in Archived.
+function M.group_of(r: any): string?
+	local st = r.state
+	if r.archived then
+		return nil
+	elseif st == "waitingOnYou" then
+		return if r.cut_off then "stopped" else "waiting"
+	elseif st == "working" then
+		return "working"
+	elseif st == "done" or st == "skipped" or st == "cancelled" then
+		return nil
+	elseif r.kind == "peer" then
+		return "watching"
+	elseif st == "readyForReview" then
+		return if r.reading then "working" else "review"
+	elseif st == "failed" then
+		return "stopped"
+	end
+	return "planned"
 end
 
 function M.question(chat: string?): string?
@@ -220,7 +232,7 @@ end
 function M.working_rows(chat: string?): { any }
 	local out: { any } = {}
 	for _, r in M.rows(chat) do
-		if M.group_of(r) == "working" then
+		if r.state == "working" and not r.archived then
 			table.insert(out, r)
 		end
 	end
@@ -427,30 +439,14 @@ local function tab_of(chat: string): (string?, string?)
 	return k, nil
 end
 
-local function set_filter(chat: string, group: string)
-	local all = table.clone(filter:peek())
-	all[chat] = group
-	filter:set(all)
-end
-
-local function clear_picks(chat: string)
-	if picked:peek()[chat] then
-		local all = table.clone(picked:peek())
-		all[chat] = nil
-		picked:set(all)
-	end
-end
-
-function M.focus(session: string?, group: string)
+function M.focus(session: string?)
 	if not session then
 		return
 	end
-	set_filter(session, group)
-	clear_picks(session)
 	M.open(session)
 	local k, id = tab_of(session)
 	if k and id then
-		state.patch(k, id, { thread = false })
+		state.patch(k, id, { thread = false, archived = false })
 	end
 end
 
@@ -463,8 +459,8 @@ function M.thread_shown(session: string?): string?
 	return if t and t.thread then t.thread else nil
 end
 
-function M.focused(session: string?, group: string): boolean
-	return session ~= nil and M.shown(session) and M.thread_shown(session) == nil and filter:peek()[session] == group
+function M.focused(session: string?): boolean
+	return session ~= nil and M.shown(session) and M.thread_shown(session) == nil
 end
 
 function M.edit(chat: string?)
@@ -661,7 +657,7 @@ function M.state_icon(st: string, size: number): Node
 	elseif st == "failed" then
 		return status.StatusIcon { kind = "failed", size = size }
 	elseif st == "waitingOnYou" then
-		return ui.div { shrink = 0, color = "$warning", Icon { name = "clock-circle", size = size } }
+		return status.StatusIcon { kind = "input", size = size }
 	elseif st == "cancelled" then
 		return ui.div { shrink = 0, color = "$text.tertiary", Icon { name = "close-circle", size = size } }
 	elseif st == "planned" then
@@ -683,70 +679,6 @@ local function open_row(ctx: Ctx, row: any)
 	state.patch(ctx.key, ctx.tab, { thread = row.chat })
 end
 
-local function entries(ctx: Ctx, row: any): { any }
-	local out: { any } = {}
-	local function add(list: { any }, label: string, icon: string, act: () -> ())
-		table.insert(list, { label = label, icon = icon, on_select = act })
-	end
-	if row.chat then
-		add(out, locale.s("chat.threads.menu.open"), "chat-round-line", function()
-			open_row(ctx, row)
-		end)
-	end
-	if row.read_only then
-		return out
-	end
-	if row.chat then
-		if row.state == "working" or row.state == "waitingOnYou" then
-			add(out, locale.s("chat.threads.menu.stop"), "stop", function()
-				settled(sessions.stop(row.chat))
-			end)
-		end
-		add(out, locale.s("common.archive"), "lucide-archive", function()
-			sessions.archive(row.chat)
-		end)
-	end
-	local marks: { any } = {}
-	if row.step then
-		local closed = row.state == "done" or row.state == "skipped"
-		if row.state ~= "done" then
-			add(marks, locale.s("chat.threads.menu.done"), "status-done", function()
-				call("threads.mark", { step = row.step, state = "done" })
-			end)
-		end
-		if not closed then
-			add(marks, locale.s("chat.threads.menu.skip"), "arrow-right", function()
-				call("threads.mark", { step = row.step, state = "skipped" })
-			end)
-		else
-			add(marks, locale.s("chat.threads.menu.reopen"), "lucide-undo-2", function()
-				call("threads.mark", { step = row.step, state = "open" })
-			end)
-		end
-		if row.chat and row.state ~= "working" then
-			add(marks, locale.s("chat.threads.menu.retry"), "restart", function()
-				call("threads.retry", { step = row.step })
-			end)
-		end
-	elseif row.chat then
-		if row.state ~= "done" then
-			add(marks, locale.s("chat.threads.menu.done"), "status-done", function()
-				settled(sessions.settle(row.chat, true))
-			end)
-		else
-			add(marks, locale.s("chat.threads.menu.reopen"), "lucide-undo-2", function()
-				settled(sessions.settle(row.chat, false))
-			end)
-		end
-	end
-	if #marks > 0 and #out > 0 then
-		table.insert(out, { separator = true })
-	end
-	for _, e in marks do
-		table.insert(out, e)
-	end
-	return out
-end
 
 local function dom_id(key: string): string
 	return (string.gsub(key, "[^%w%-]", "-"))
@@ -774,339 +706,36 @@ local function mark_of(row: any, size: number): Node?
 	}
 end
 
-local function more_menu(ctx: Ctx, row: any, list: { any }, open: any): Node
-	local anchor = IconButton {
-		icon = "more-horizontal",
-		label = locale.s("chat.threads.more", { title = row.title }),
-		size = "sm",
-		tone = "quiet",
-		on_click = function()
-			open:set(not open:peek())
-		end,
-	}
-	local panel: { [any]: any } = { open = open, anchor = anchor, placement = { side = "bottom", align = "end", offset = 4 }, w = 200 }
-	local group: { any } = {}
-	local function flush()
-		if #group > 0 then
-			if #panel > 0 then
-				table.insert(panel, Menu.Rule {})
-			end
-			table.insert(panel, Menu.Group(group))
-			group = {}
-		end
-	end
-	for _, e in list do
-		if e.separator then
-			flush()
-		else
-			table.insert(group, Menu.Row {
-				icon = e.icon,
-				label = e.label,
-				role = "menuitem",
-				on_click = function()
-					open:set(false)
-					e.on_select()
-				end,
-			})
-		end
-	end
-	flush()
-	return ui.menu(Menu.panel(panel))
-end
 
-local MOVE_MS = 220
-local EASE = "cubicBezier(.2,.8,.2,1)"
+local MOVE_MS = (motion.LIST :: any).duration
+local EASE = (motion.LIST :: any).ease
 
 function M.key_of(row: any): string
 	return if row.step then `step:{row.step}` else row.key
 end
 
-local function line_of(r: any): string
-	if r.state == "waitingOnYou" then
-		return M.question(r.chat) or r.line or ""
-	end
-	local working = Transcript.working_line(r)
-	if working then
-		return working
-	end
-	local facts = if r.state ~= "working" and r.state ~= "planned" then Transcript.facts(r.turn) else nil
-	local text = r.line or ""
-	if facts then
-		return if text ~= "" then `{facts} · {text}` else facts
-	end
-	return text
+local function selecting(chat: string): boolean
+	return (modes:get()[chat] or NONE).picked ~= nil
 end
 
-local function mark_kind(r: any): string
-	return if Transcript.quiet(r) then "quiet" else r.state
+local function is_picked(chat: string, key: string): boolean
+	local mine = (modes:get()[chat] or NONE).picked
+	return mine ~= nil and mine[key] == true
 end
 
-local function picks_of(chat: string): { [string]: boolean }
-	return picked:get()[chat] or {}
+local function set_mode(chat: string, mode: Mode?)
+	if mode and mode.find then
+		find_text:set("")
+	end
+	modes:set_key(chat, mode)
 end
 
-local function any_picked(chat: string): boolean
-	return next(picks_of(chat)) ~= nil
-end
-
-local function pick(chat: string, key: string, on: boolean)
-	local all = table.clone(picked:peek())
-	local mine = table.clone(all[chat] or {})
-	mine[key] = if on then true else nil
-	all[chat] = if next(mine) then mine else nil
-	picked:set(all)
-end
-
-local function pickable(r: any): boolean
-	return not r.read_only and (r.chat ~= nil or r.step ~= nil)
-end
-
-local function RowView(ctx: Ctx, now: () -> any, here: boolean): Node
-	local hovered = ui.use_state(false)
-	local menu_open = ui.use_state(false)
-	local r0 = now()
-	local opens = r0.chat ~= nil
-	local chat = ctx.session
-	local can_pick = pickable(r0)
-	local function is_picked(): boolean
-		return picks_of(chat)[M.key_of(now())] == true
+local function pick(chat: string, keys: { string }, on: boolean)
+	local mine = table.clone((modes:peek()[chat] or NONE).picked or {})
+	for _, k in keys do
+		mine[k] = if on then true else nil
 	end
-	local reduced = motion.reduced_now()
-	local fade_in = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, delay = 60, duration = 180 }
-	local fade_out = { opacity = 0, duration = motion.FADE }
-	local function list(): { any }
-		return entries(ctx, now())
-	end
-	local title: { any } = { items = "baseline", gap = ui.raw(6, "the mockup's step number"), min_w = 0, shrink = 1 }
-	if r0.number then
-		table.insert(title, ui.text {
-			function(): string
-				return tostring(now().number or "")
-			end,
-			color = "$text.tertiary",
-			tabular = true,
-			shrink = 0,
-			wrap = false,
-		})
-	end
-	table.insert(title, FadeText {
-		function(): string
-			return now().title or ""
-		end,
-		literal = true,
-		min_w = 0,
-		shrink = 1,
-		color = function(): string
-			local st = now().state
-			return if st == "planned" then "$text.secondary" elseif st == "failed" then "$danger" else "$text.primary"
-		end,
-	})
-	table.insert(title, ui.div {
-		self = "center",
-		shrink = 0,
-		Transcript.Chips {
-			chips = function(): { any }
-				return Transcript.chips(now())
-			end,
-		},
-	})
-	local lines: { any } = {
-		grow = 1,
-		min_w = 0,
-		items = "center",
-		gap = ui.raw(6, "the mockup's row"),
-		ui.row(title),
-		ui.presence(function(): string?
-			local l = line_of(now())
-			return if l ~= "" then l else nil
-		end, function(l: string): Node
-			return Transcript.LineTip(now, function(): Node
-				return ui.text { l, literal = true, wrap = false, truncate = true, text_size = ui.raw(12, "the mockup's row"), color = "$text.secondary" }
-			end)
-		end, { min_w = 0, shrink = GIVES, enter = fade_in, exit = fade_out }),
-		ui.presence(function(): string?
-			return tag_of(now())
-		end, function(tag: string): Node
-			return ui.text { tag, literal = true, wrap = false, truncate = true, text_size = ui.raw(11.5, "the mockup's row"), color = "$text.tertiary" }
-		end, { min_w = 0, shrink = GIVES }),
-	}
-	local corner: { any } = {
-		shrink = 0,
-		items = "center",
-		gap = ui.raw(6, "the mockup's row"),
-		ui.show(
-			function(): boolean
-				local r = now()
-				return r.state ~= "planned" and r.updated ~= nil
-			end,
-			ui.text {
-				function(): string
-					local at = now().updated
-					return if at then status.ago(status.since(at)) else ""
-				end,
-				text_size = ui.raw(11.5, "the mockup's row"),
-				color = "$text.tertiary",
-				wrap = false,
-				opacity = function(): number
-					return if hovered:get() or menu_open:get() then 0 else 1
-				end,
-			}
-		),
-		ui.presence(function(): string?
-			local r = now()
-			return if r.mark then `{r.mark}\0{r.model or ""}` else nil
-		end, function(): Node
-			return mark_of(now(), 14) or ui.div {}
-		end, {
-			shrink = 0,
-			opacity = function(): number
-				return if hovered:get() or menu_open:get() then 0 else 1
-			end,
-		}),
-	}
-	return ContextMenu {
-		ring = "$radius.lg",
-		w_full = true,
-		items = function(): { any }?
-			local l = list()
-			return if #l > 0 then l else nil
-		end,
-		ui.row {
-			id = if here then `threads-row-{dom_id(M.key_of(r0))}` else nil,
-			class = "threads-row",
-			role = if opens or can_pick then "button" else nil,
-			label = function(): string
-				return now().title or ""
-			end,
-			relative = true,
-			w_full = true,
-			px = ui.raw(8, "the mockup's row"),
-			py = ui.raw(5, "the mockup's row"),
-			gap = ui.raw(9, "the mockup's row"),
-			items = "center",
-			rounded = "$zeron.corner.9",
-			cursor = if opens or can_pick then "pointer" else nil,
-			bg = function(): string
-				if is_picked() then
-					return "$zeron.selected.flat.bg"
-				end
-				return if hovered:get() or menu_open:get() then "$hover" else "#00000000"
-			end,
-			on_hover = function(inside: boolean)
-				hovered:set(inside)
-			end,
-			on_click = if opens or can_pick
-				then function()
-					local r = now()
-					if can_pick and any_picked(chat) then
-						pick(chat, M.key_of(r), not is_picked())
-					elseif r.chat then
-						open_row(ctx, r)
-					end
-				end
-				else nil,
-			ui.div {
-				relative = true,
-				shrink = 0,
-				w = 16,
-				h = 16,
-				ui.presence(function(): string
-					return mark_kind(now())
-				end, function(kind: string): Node
-					local st = now().state
-					return ui.div {
-						class = `threads-row-{st}`,
-						if kind == "quiet" then status.Spinner { size = 16, ink = "$zeron.tone.warning.ink" } else M.state_icon(st, 16),
-					}
-				end, {
-					shrink = 0,
-					enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { from = 0, to = 1, duration = 160 }, scale = { 0.6, 1 }, duration = MOVE_MS, ease = EASE },
-					exit = { opacity = 0, duration = if reduced then motion.FADE else 160 },
-				}),
-				ui.show(
-					function(): boolean
-						return can_pick and (hovered:get() or any_picked(chat))
-					end,
-					ui.div {
-						absolute = true,
-						left = 0,
-						top = 0,
-						Checkbox {
-							value = is_picked,
-							on_change = function(on: boolean)
-								pick(chat, M.key_of(now()), on)
-							end,
-							name = locale.s("chat.threads.select", { title = r0.title or "" }),
-						},
-					}
-				),
-			},
-			ui.row(lines),
-			ui.row(corner),
-			ui.div {
-				absolute = true,
-				right = ui.raw(6, "the mockup's row"),
-				top = ui.raw(3, "the mockup's row"),
-				opacity = function(): number
-					return if hovered:get() or menu_open:get() then 1 else 0
-				end,
-				ui.presence(function(): string?
-					local l = list()
-					if #l == 0 then
-						return nil
-					end
-					local r = now()
-					return `{r.state}\0{r.chat or ""}`
-				end, function(): Node
-					return more_menu(ctx, now(), list(), menu_open)
-				end),
-			},
-		},
-	}
-end
-
-local arrivals = 0
-local function grouped(chat: string, mine: { [string]: { g: string, at: number } }): { [string]: { any } }
-	local by: { [string]: { any } } = {}
-	local seen: { [string]: boolean } = {}
-	for i, r in M.rows(chat) do
-		local g, k = M.group_of(r), M.key_of(r)
-		seen[k] = true
-		local p = mine[k]
-		if not p or p.g ~= g then
-			local at = 0
-			if p then
-				arrivals += 1
-				at = arrivals
-			end
-			p = { g = g, at = at }
-			mine[k] = p
-		end
-		by[g] = by[g] or {}
-		table.insert(by[g], { r = r, at = p.at, i = i })
-	end
-	for k in mine do
-		if not seen[k] then
-			mine[k] = nil
-		end
-	end
-	local out: { [string]: { any } } = {}
-	for g, list in by do
-		if g ~= "planned" then
-			table.sort(list, function(a: any, b: any): boolean
-				if a.at ~= b.at then
-					return a.at > b.at
-				end
-				return a.i < b.i
-			end)
-		end
-		local rows: { any } = {}
-		for _, x in list do
-			table.insert(rows, x.r)
-		end
-		out[g] = rows
-	end
-	return out
+	set_mode(chat, { picked = mine })
 end
 
 local function stem_of(title: string): string?
@@ -1115,36 +744,9 @@ local function stem_of(title: string): string?
 	return if s ~= base and s ~= "" then s else nil
 end
 
-local SEG_INK: { [string]: string } = {
-	working = "$zeron.status.working",
-	waitingOnYou = "$warning",
-	failed = "$danger",
-	readyForReview = "$success",
-}
-local SEG_ORDER = { "$zeron.status.working", "$warning", "$danger", "$success", "$text.tertiary" }
-
-local function Bar(counts: any): Node
-	local parts: { any } = {
-		w = ui.raw(64, "the mockup's cluster bar"),
-		h = ui.raw(5, "the mockup's cluster bar"),
-		shrink = 0,
-		gap = ui.raw(1.5, "the mockup's cluster bar"),
-		rounded = "$radius.full",
-		overflow = "hidden",
-	}
-	for _, ink in SEG_ORDER do
-		table.insert(parts, ui.div {
-			h_full = true,
-			bg = ink,
-			grow = function(): number
-				return counts:get()[ink] or 0
-			end,
-			hidden = function(): boolean
-				return (counts:get()[ink] or 0) == 0
-			end,
-		})
-	end
-	return ui.row(parts)
+local function batch_of(r: any): string?
+	local g = M.group_of(r)
+	return if r.kind ~= "peer" and (g == "review" or g == "stopped" or g == "working") then stem_of(r.title or "") else nil
 end
 
 local function newest(rows: { any }): number?
@@ -1157,7 +759,276 @@ local function newest(rows: { any }): number?
 	return at
 end
 
-local function MoreButton(id: string, left: () -> number, on_click: () -> ()): Node
+type Item = { key: string, group: string, title: string, rows: { any }, gone: { any }, batch: boolean, at: number? }
+
+local function build_items(entry: any): { [string]: { Item } }
+	local batches: { [string]: { rows: { any }, gone: { any }, first: number } } = {}
+	for _, r in entry.rows do
+		local stem = batch_of(r)
+		if stem then
+			local b = batches[stem] or { rows = {}, gone = {}, first = math.huge }
+			batches[stem] = b
+			table.insert(b.rows, r)
+			b.first = math.min(b.first, r.created or r.updated or 0)
+		end
+	end
+	local function put_by(title: string, created: number?, gone: any)
+		local b = batches[stem_of(title) or ""]
+		if b and (created or 0) >= b.first - BATCH_SPAN then
+			table.insert(b.gone, gone)
+		end
+	end
+	for _, r in entry.rows do
+		if r.state == "done" and not r.archived then
+			put_by(r.title or "", r.created or r.updated, r)
+		end
+	end
+	for _, a in entry.archived or {} do
+		put_by(a.title, a.created, a)
+	end
+	local by: { [string]: { Item } } = {}
+	local seen: { [string]: boolean } = {}
+	local function add(item: Item)
+		by[item.group] = by[item.group] or {}
+		table.insert(by[item.group], item)
+	end
+	for _, r in entry.rows do
+		local g, stem = M.group_of(r), batch_of(r)
+		local b = if stem then batches[stem] else nil
+		if stem and b and #b.rows + #b.gone >= BATCH_MIN then
+			if not seen[stem] then
+				seen[stem] = true
+				local has: { [string]: boolean } = {}
+				for _, m in b.rows do
+					has[M.group_of(m) :: string] = true
+				end
+				add({
+					key = `batch:{stem}`,
+					group = if has.working then "working" elseif has.stopped then "stopped" else "review",
+					title = stem,
+					rows = b.rows,
+					gone = b.gone,
+					batch = true,
+					at = newest(b.rows),
+				})
+			end
+		elseif g then
+			add({ key = M.key_of(r), group = g, title = r.title or "", rows = { r }, gone = {}, batch = false, at = r.updated })
+		end
+	end
+	for _, g in { "review", "stopped" } do
+		if by[g] then
+			table.sort(by[g], function(a: Item, b: Item): boolean
+				if a.at ~= b.at then
+					return (a.at or 0) > (b.at or 0)
+				end
+				return a.key < b.key
+			end)
+		end
+	end
+	return by
+end
+
+local built: { [string]: { entry: any, items: { [string]: { Item } } } } = {}
+
+local function items_of(chat: string): { [string]: { Item } }
+	local entry = M.of(chat)
+	if not entry then
+		built[chat] = nil
+		return {}
+	end
+	local hit = built[chat]
+	if hit and hit.entry == entry then
+		return hit.items
+	end
+	local items = build_items(entry)
+	built[chat] = { entry = entry, items = items }
+	return items
+end
+
+-- How many rows the list shows (a batch is one).
+function M.count(chat: string?): number
+	local n = 0
+	for _, list in (if chat then items_of(chat) else {}) do
+		n += #list
+	end
+	return n
+end
+
+local function matching(chat: string): { [string]: { Item } }
+	local all = items_of(chat)
+	if not (modes:get()[chat] or NONE).find then
+		return all
+	end
+	local needle = string.lower(find_text:get())
+	local out: { [string]: { Item } } = {}
+	for g, list in all do
+		for _, it in list do
+			if string.find(string.lower(it.title), needle, 1, true) then
+				out[g] = out[g] or {}
+				table.insert(out[g], it)
+			end
+		end
+	end
+	return out
+end
+
+local function pickable(chat: string, group: string?): { Item }
+	local all = items_of(chat)
+	local out: { Item } = {}
+	for _, g in ORDER do
+		if GOES[g] and (group == nil or group == g) then
+			for _, it in all[g] or {} do
+				table.insert(out, it)
+			end
+		end
+	end
+	return out
+end
+
+local function keys_of(list: { Item }): { string }
+	local out: { string } = {}
+	for _, it in list do
+		table.insert(out, it.key)
+	end
+	return out
+end
+
+local function all_picked(chat: string, list: { Item }): boolean
+	for _, it in list do
+		if not is_picked(chat, it.key) then
+			return false
+		end
+	end
+	return #list > 0
+end
+
+local function put_away(chat: string, list: { Item })
+	local chats: { string } = {}
+	local steps: { string } = {}
+	for _, it in list do
+		for _, r in it.rows do
+			if r.chat and GOES[M.group_of(r) or ""] then
+				table.insert(chats, r.chat)
+				if r.step and r.state == "readyForReview" then
+					table.insert(steps, r.step)
+					call("threads.mark", { step = r.step, state = "done" })
+				end
+			end
+		end
+	end
+	if selecting(chat) then
+		set_mode(chat, nil)
+	end
+	if #chats == 0 then
+		return
+	end
+	sessions.archive_all(chats, function(n: number)
+		ds.toast.show { title = locale.s("shell.sidebar.notice.archive_failed", { n = n }), tone = "danger" }
+	end)
+	ds.toast.show {
+		title = locale.s("shell.sidebar.notice.archived", { n = #chats }),
+		duration = 6000,
+		action = { label = locale.s("shell.updates.undo"), run = "threads.bring_back", value = { chats = chats, steps = steps } },
+	}
+end
+ds.toast.action("threads.bring_back", function(was: { chats: { string }, steps: { string } })
+	for _, id in was.chats do
+		sessions.unarchive(id)
+	end
+	for _, id in was.steps do
+		call("threads.mark", { step = id, state = "open" })
+	end
+end)
+
+local function sentence(it: Item): string
+	local r = it.rows[1]
+	for _, m in it.rows do
+		if m.kept and it.group == "review" then
+			return locale.s("chat.threads.kept", { why = m.kept })
+		end
+	end
+	if not it.batch then
+		local line = r.line or ""
+		if it.group == "waiting" then
+			return M.question(r.chat) or line
+		elseif it.group == "watching" then
+			return tag_of(r) or ""
+		elseif r.reading then
+			return locale.s("chat.threads.reading")
+		elseif r.cut_off then
+			return if line ~= "" then locale.s("chat.threads.cut_off", { line = line }) else locale.s("chat.threads.cut_off_bare")
+		end
+		return Transcript.working_line(r) or line
+	end
+	local running: any, failed_row: any = nil, nil
+	local failed_n, cut, done = 0, 0, #it.gone
+	for _, m in it.rows do
+		if m.state == "working" then
+			running = if not running or (m.activity_at or 0) > (running.activity_at or 0) then m else running
+		elseif m.state == "failed" or m.cut_off then
+			failed_row = failed_row or m
+			if m.cut_off then
+				cut += 1
+			else
+				failed_n += 1
+			end
+		else
+			done += 1
+		end
+	end
+	local total = #it.rows + #it.gone
+	local said: { string } = {}
+	if it.group == "working" then
+		table.insert(said, locale.s("chat.threads.batch.some", { done = done, total = total }))
+	elseif it.group == "review" then
+		table.insert(said, locale.s("chat.threads.batch.all", { n = total }))
+	end
+	if failed_n > 0 then
+		table.insert(said, locale.s("chat.threads.batch.failed", { n = failed_n }))
+	end
+	if cut > 0 then
+		table.insert(said, locale.s("chat.threads.batch.cut_off", { n = cut }))
+	end
+	local last = if running then Transcript.working_line(running) or running.title elseif failed_row then failed_row.line else nil
+	if last and last ~= "" then
+		table.insert(said, last)
+	end
+	return table.concat(said, " · ")
+end
+
+local function time_of(it: Item): string
+	local r = it.rows[1]
+	local at = if it.group == "working" and not it.batch and not r.reading then r.turn_started_at or it.at else it.at
+	return if at and it.group ~= "planned" then status.ago(status.since(at)) else ""
+end
+
+local function glyph_of(it: Item): string
+	if it.group == "working" and not it.rows[1].reading then
+		return if not it.batch and Transcript.quiet(it.rows[1]) then "quiet" else "working"
+	elseif it.group == "stopped" then
+		return "failed"
+	elseif it.batch then
+		return if it.group == "working" then "working" else "readyForReview"
+	end
+	return it.rows[1].state
+end
+
+local function Fold(open: any, body: () -> Node): Node
+	return ui.column {
+		w_full = true,
+		overflow = "hidden",
+		layout = "height",
+		layout_clip = true,
+		layout_duration = if motion.reduced_now() then 0 else MOVE_MS,
+		layout_ease = EASE,
+		ui.presence(function(): string?
+			return if open:get() then "open" else nil
+		end, body, { w_full = true, exit = { opacity = 0, duration = motion.FADE } }),
+	}
+end
+
+local function MoreButton(id: string, left: () -> number, pl: number, on_click: () -> ()): Node
 	return ui.show(
 		function(): boolean
 			return left() > 0
@@ -1169,9 +1040,11 @@ local function MoreButton(id: string, left: () -> number, on_click: () -> ()): N
 				return locale.s("chat.threads.show_more", { n = math.min(CAP, left()) })
 			end,
 			bg = "#00000000",
-			pl = ui.raw(33, "the mockup's more"),
-			py = ui.raw(5, "the mockup's more"),
-			text_size = ui.raw(12, "the mockup's more"),
+			h = LINE_H,
+			px = 0,
+			pl = ui.raw(pl, "under the rows' titles"),
+			items = "center",
+			text_size = ui.raw(12.5, "the mockup's thread line"),
 			color = "$text.secondary",
 			hover = { color = "$text.primary" },
 			on_click = on_click,
@@ -1185,307 +1058,671 @@ local function MoreButton(id: string, left: () -> number, on_click: () -> ()): N
 	)
 end
 
-local function rows_by_key(list: any): any
-	return ui.computed(function(): { [string]: any }
-		local out: { [string]: any } = {}
-		for _, r in list:get() do
-			out[M.key_of(r)] = r
-		end
-		return out
-	end)
-end
+local DOT: { [string]: string } = { working = "$accent", stopped = "$danger", review = "$success" }
 
-local function keyed_row(ctx: Ctx, by_key: any, r: any): Node
-	local k, last = M.key_of(r), r
-	return ui.presence(function(): string
-		return if by_key:get()[k] then "here" else "leaving"
-	end, function(which: string): Node
-		return RowView(ctx, function(): any
-			local x = by_key:get()[k]
-			if x then
-				last = x
+-- A batch's threads, unfolded: the ones still here, the running ones first, then the archived.
+local BatchLines = ui.component(function(props: { ctx: Ctx, now: () -> Item }): Node
+	local ctx = props.ctx
+	local cap = ui.use_state(KID_CAP)
+	local all = ui.computed(function(): { any }
+		local it = props.now()
+		local out: { any } = {}
+		for _, g in { "working", "stopped", "review" } do
+			for _, r in it.rows do
+				if M.group_of(r) == g then
+					table.insert(out, { chat = r.chat, title = r.title, dot = if r.reading then DOT.review else DOT[g] })
+				end
 			end
-			return last
-		end, which == "here")
-	end, { w_full = true })
-end
-
-local ClusterView = ui.component(function(props: { ctx: Ctx, stem: string, members: () -> { any } }): Node
-	local ctx, stem = props.ctx, props.stem
-	local fold = `{ctx.session}:{stem}`
-	local open = ui.computed(function(): boolean
-		return folds:get()[fold] == true
-	end)
-	local list = ui.computed(props.members)
-	local by_key = rows_by_key(list)
-	local cap = ui.use_state(CLUSTER_CAP)
-	local shown = ui.computed(function(): { any }
-		local all, out = list:get(), {}
-		for i = 1, math.min(#all, cap:get()) do
-			table.insert(out, all[i])
+		end
+		for _, a in it.gone do
+			table.insert(out, { chat = a.chat, title = a.title, dot = DOT.review })
 		end
 		return out
 	end)
-	local segments = ui.computed(function(): { [string]: number }
-		local n: { [string]: number } = {}
-		for _, r in list:get() do
-			local ink = SEG_INK[r.state] or "$text.tertiary"
-			n[ink] = (n[ink] or 0) + 1
-		end
-		return n
+	local shown = ui.computed(function(): { any }
+		return table.move(all:get(), 1, math.min(#all:get(), cap:get()), 1, {})
 	end)
-	local hovered = ui.use_state(false)
-	local reduced = motion.reduced_now()
 	return ui.column {
 		w_full = true,
+		ui.each(shown, function(r: any): Node
+			return ui.button {
+				class = "threads-batch-line",
+				label = r.title,
+				w_full = true,
+				h = LINE_H,
+				px = 0,
+				pl = ui.raw(INDENT, "under the rows' titles"),
+				pr = ui.raw(6, "the mockup's row"),
+				gap = "$space.2",
+				items = "center",
+				rounded = "$zeron.corner.7",
+				bg = "#00000000",
+				text_size = ui.raw(12.5, "the mockup's thread line"),
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				on_click = function()
+					if r.chat then
+						state.patch(ctx.key, ctx.tab, { thread = r.chat })
+					end
+				end,
+				ui.div { w = 6, h = 6, shrink = 0, rounded = "$radius.full", bg = r.dot },
+				FadeText { r.title, literal = true, grow = 1, min_w = 0 },
+			}
+		end, {
+			key = function(r: any): string
+				return `{r.chat or r.title}\0{r.dot}`
+			end,
+			w_full = true,
+		}),
+		MoreButton("threads-batch-more", function(): number
+			return #all:get() - cap:get()
+		end, INDENT, function()
+			cap:set(cap:peek() + CAP)
+		end),
+	}
+end)
+
+local function entries(ctx: Ctx, it: Item): { any }
+	local out: { any } = {}
+	local marks: { any } = {}
+	local row = it.rows[1]
+	local function add(list: { any }, label: string, icon: string, act: () -> ())
+		table.insert(list, { label = label, icon = icon, on_select = act })
+	end
+	if not it.batch and row.chat then
+		add(out, locale.s("chat.threads.menu.open"), "chat-round-line", function()
+			open_row(ctx, row)
+		end)
+		if not row.read_only and (row.state == "working" or row.state == "waitingOnYou") then
+			add(out, locale.s("chat.threads.menu.stop"), "stop", function()
+				settled(sessions.stop(row.chat))
+			end)
+		end
+	end
+	if GOES[it.group] then
+		add(out, locale.s("common.archive"), "lucide-archive", function()
+			put_away(ctx.session, { it })
+		end)
+	end
+	if not it.batch and row.step then
+		local function mark(st: string): () -> ()
+			return function()
+				call("threads.mark", { step = row.step, state = st })
+			end
+		end
+		add(marks, locale.s("chat.threads.menu.done"), "status-done", mark("done"))
+		add(marks, locale.s("chat.threads.menu.skip"), "arrow-right", mark("skipped"))
+		if row.chat and row.state ~= "working" then
+			add(marks, locale.s("chat.threads.menu.retry"), "restart", function()
+				call("threads.retry", { step = row.step })
+			end)
+		end
+	end
+	if #marks > 0 and #out > 0 then
+		table.insert(out, { separator = true })
+	end
+	for _, e in marks do
+		table.insert(out, e)
+	end
+	return out
+end
+
+local ItemView = ui.component(function(props: { ctx: Ctx, now: () -> Item }): Node
+	local ctx, now = props.ctx, props.now
+	local chat = ctx.session
+	local first = now()
+	local key, batch = first.key, first.batch
+	local dk = dom_id(key)
+	local hovered = ui.use_state(false)
+	local reduced = motion.reduced_now()
+	local open = ui.computed(function(): boolean
+		return folds:get()[`{chat}:{key}`] == true
+	end)
+	local function goes(): boolean
+		return GOES[now().group] == true
+	end
+	local line = ui.computed(function(): string
+		return sentence(now())
+	end)
+	local function branch(): string?
+		local it = now()
+		return if GOES[it.group] and not batch then it.rows[1].branch else nil
+	end
+	local function toggle()
+		folds:set_key(`{chat}:{key}`, if open:peek() then nil else true)
+	end
+	local function press()
+		local it = now()
+		if selecting(chat) then
+			if goes() then
+				pick(chat, { key }, not is_picked(chat, key))
+			end
+		elseif batch then
+			toggle()
+		else
+			open_row(ctx, it.rows[1])
+		end
+	end
+	local hook = {
+		mt = ui.raw(5, "the mockup's hook"),
+		gap = ui.raw(5, "the mockup's hook"),
+		items = "center",
+		text_size = ui.raw(12.5, "the mockup's hook"),
+		line_height = ui.raw(17, "the mockup's hook"),
+	}
+	local body: { any } = {
+		grow = 1,
+		min_w = 0,
 		ui.row {
-			id = `threads-cluster-{dom_id(stem)}`,
-			class = "threads-cluster",
-			role = "button",
+			w_full = true,
+			gap = "$space.2",
+			items = "center",
+			FadeText {
+				function(): string
+					return now().title
+				end,
+				literal = true,
+				grow = 1,
+				min_w = 0,
+				weight = "$font.weight.medium",
+				color = function(): string
+					return if now().group == "planned" then "$text.secondary" else "$text.primary"
+				end,
+			},
+			ui.text {
+				function(): string
+					return time_of(now())
+				end,
+				shrink = 0,
+				wrap = false,
+				tabular = true,
+				text_size = ui.raw(12, "the mockup's row"),
+				color = "$text.tertiary",
+				opacity = function(): number
+					return if hovered:get() and goes() and not selecting(chat) then 0 else 1
+				end,
+			},
+		},
+		ui.show(function(): boolean
+			return line:get() ~= ""
+		end, function(): Node
+			return Transcript.LineTip(function(): any
+				return now().rows[1]
+			end, function(): Node
+				return ui.text {
+					function(): string
+						return line:get()
+					end,
+					literal = true,
+					lines = 2,
+					truncate = true,
+					mt = ui.raw(1, "the mockup's row"),
+					text_size = ui.raw(12.5, "the mockup's row"),
+					line_height = ui.raw(17, "the mockup's row"),
+					color = "$text.secondary",
+				}
+			end)
+		end),
+	}
+	if batch then
+		table.insert(body, ui.button {
+			id = `threads-batch-{dk}`,
 			label = function(): string
-				return locale.s("chat.threads.cluster", { title = stem, n = #list:get() })
+				local it = now()
+				return locale.s("chat.threads.count", { n = #it.rows + #it.gone })
 			end,
 			expanded = function(): boolean
 				return open:get()
 			end,
-			w_full = true,
-			px = ui.raw(8, "the mockup's row"),
-			py = ui.raw(5, "the mockup's row"),
-			gap = ui.raw(9, "the mockup's row"),
+			self = "start",
+			p = 0,
+			bg = "#00000000",
+			mt = hook.mt,
+			gap = hook.gap,
 			items = "center",
-			rounded = "$zeron.corner.9",
-			cursor = "pointer",
-			bg = function(): string
-				return if hovered:get() then "$hover" else "#00000000"
-			end,
-			on_hover = function(inside: boolean)
-				hovered:set(inside)
-			end,
-			on_click = function()
-				local all = table.clone(folds:peek())
-				all[fold] = if open:peek() then nil else true
-				folds:set(all)
-			end,
-			ui.div {
-				w = 16,
-				h = 16,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				color = "$text.tertiary",
-				rotate = motion.tween(ui.computed(function(): number
-					return if open:get() then 0 else -90
-				end), { duration = if reduced then 0 else 200, ease = EASE }),
-				Icon { name = "lucide-chevron-down", size = 12 },
-			},
-			ui.row {
-				grow = 1,
-				min_w = 0,
-				gap = ui.raw(6, "the mockup's cluster"),
-				items = "baseline",
-				ui.text { stem, literal = true, wrap = false, truncate = true, min_w = 0, shrink = 1 },
-				ui.text {
-					function(): string
-						return tostring(#list:get())
-					end,
-					id = `threads-cluster-{dom_id(stem)}-count`,
-					tabular = true,
-					shrink = 0,
-					wrap = false,
-					text_size = ui.raw(12, "the mockup's cluster"),
-					color = "$text.tertiary",
-				},
-			},
-			Bar(segments),
+			text_size = hook.text_size,
+			line_height = hook.line_height,
+			color = "$text.secondary",
+			hover = { color = "$text.primary" },
+			on_click = toggle,
 			ui.text {
 				function(): string
-					local at = newest(list:get())
-					return if at then status.ago(status.since(at)) else ""
+					local it = now()
+					return locale.s("chat.threads.count", { n = #it.rows + #it.gone })
 				end,
-				text_size = ui.raw(11.5, "the mockup's row"),
-				color = "$text.tertiary",
 				wrap = false,
-				shrink = 0,
 			},
-		},
-		ui.column {
-			w_full = true,
-			overflow = "hidden",
-			layout = "height",
-			layout_clip = true,
-			layout_duration = if reduced then 0 else MOVE_MS,
-			layout_ease = EASE,
-			max_h = function(): number
-				return if open:get() then 1e6 else 0
-			end,
-			ui.show(
-				open,
-				ui.column {
-					w_full = true,
-					pl = ui.raw(22, "the mockup's cluster rows"),
-					ui.each(shown, function(r: any): Node
-						return keyed_row(ctx, by_key, r)
-					end, {
-						key = function(r: any): string
-							return M.key_of(r)
+			ui.div {
+				shrink = 0,
+				rotate = motion.tween(ui.computed(function(): number
+					return if open:get() then 180 else 0
+				end), { duration = MOVE_MS, ease = EASE }),
+				Icon { name = "lucide-chevron-down", size = 12 },
+			},
+		})
+	else
+		table.insert(body, ui.presence(branch, function(name: string): Node
+			return ui.row {
+				w_full = true,
+				min_w = 0,
+				mt = hook.mt,
+				gap = hook.gap,
+				items = "center",
+				text_size = hook.text_size,
+				line_height = hook.line_height,
+				color = "$text.secondary",
+				Icon { name = "git-branch", size = 13 },
+				ui.text { name, literal = true, wrap = false, truncate = true, min_w = 0 },
+			}
+		end, { w_full = true }))
+	end
+	local row = ui.row {
+		id = `threads-row-{dk}`,
+		class = "threads-row",
+		role = "button",
+		label = function(): string
+			return now().title
+		end,
+		relative = true,
+		w_full = true,
+		px = ui.raw(6, "the mockup's row"),
+		pt = ui.raw(8, "the mockup's row"),
+		pb = ui.raw(9, "the mockup's row"),
+		gap = ui.raw(11, "the mockup's row"),
+		items = "start",
+		rounded = "$zeron.corner.9",
+		cursor = if batch or first.rows[1].chat then "pointer" else nil,
+		opacity = ui.tween(ui.computed(function(): number
+			return if selecting(chat) and not goes() then 0.45 else 1
+		end), { duration = motion.FADE }),
+		bg = function(): string
+			if is_picked(chat, key) then
+				return "$zeron.selected.flat.bg"
+			end
+			return if hovered:get() then "$hover" else "#00000000"
+		end,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		on_click = press,
+		ui.show(function(): boolean
+			return batch or branch() ~= nil
+		end, ui.div {
+			absolute = true,
+			left = ui.raw(14, "the glyph's middle"),
+			top = ui.raw(29, "under the glyph"),
+			bottom = ui.raw(17, "the hook's middle"),
+			w = 13,
+			border = 1,
+			border_sides = { 0, 0, 1, 1 },
+			corners = { 0, 0, 0, 7 },
+			border_color = "$border.strong",
+		}),
+		ui.div {
+			shrink = 0,
+			w = 16,
+			h = 16,
+			mt = ui.raw(1, "the mockup's row"),
+			ui.presence(function(): string
+				return if selecting(chat) and goes() then "check" else glyph_of(now())
+			end, function(kind: string): Node
+				if kind == "check" then
+					return Checkbox {
+						value = function(): boolean
+							return is_picked(chat, key)
 						end,
-						w_full = true,
-						exit = { opacity = 0, duration = motion.FADE },
-					}),
-					MoreButton(`threads-cluster-{dom_id(stem)}-more`, function(): number
-						return #list:get() - cap:get()
-					end, function()
-						cap:set(cap:peek() + CAP)
-					end),
+						on_change = function(on: boolean)
+							pick(chat, { key }, on)
+						end,
+						name = locale.s("chat.threads.select", { title = first.title }),
+					}
+				end
+				return ui.div {
+					class = `threads-row-{kind}`,
+					if kind == "quiet" then status.Spinner { size = 16, ink = "$zeron.tone.warning.ink" } else M.state_icon(kind, 16),
 				}
-			),
+			end, {
+				shrink = 0,
+				enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { from = 0, to = 1, duration = 150 }, scale = { 0.6, 1 }, duration = MOVE_MS, ease = EASE },
+				exit = { opacity = 0, duration = motion.FADE },
+			}),
 		},
+		ui.column(body),
+		ui.div {
+			absolute = true,
+			right = ui.raw(4, "the mockup's row"),
+			top = ui.raw(5, "the mockup's row"),
+			ui.show(function(): boolean
+				return hovered:get() and goes() and not selecting(chat)
+			end, function(): Node
+				return IconButton {
+					id = `threads-archive-{dk}`,
+					icon = "lucide-archive",
+					label = locale.s("common.archive"),
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						put_away(chat, { now() })
+					end,
+				}
+			end),
+		},
+	}
+	local menu = ContextMenu {
+		ring = "$radius.lg",
+		w_full = true,
+		items = function(): { any }?
+			local list = entries(ctx, now())
+			return if #list > 0 then list else nil
+		end,
+		row,
+	}
+	if not batch then
+		return menu
+	end
+	return ui.column {
+		w_full = true,
+		menu,
+		Fold(open, function(): Node
+			return BatchLines { ctx = ctx, now = now }
+		end),
 	}
 end)
 
-local GroupSection = ui.component(function(props: { ctx: Ctx, group: string, rows: () -> { any } }): Node
-	local ctx, group = props.ctx, props.group
-	local chat = ctx.session
-	local list = ui.computed(props.rows)
-	local reduced = motion.reduced_now()
-	local built_at = ui.now()
-	local cap = ui.use_state(CAP)
-	local by_key = rows_by_key(list)
-	local items = ui.computed(function(): { any }
-		local rows = list:get()
-		local count: { [string]: number } = {}
-		for _, r in rows do
-			local s = stem_of(r.title or "")
-			if s then
-				count[s] = (count[s] or 0) + 1
+local function word_button(props: { id: string, words: () -> string, shown: (() -> boolean)?, strong: boolean?, on_click: () -> () }): Node
+	return ui.button {
+		id = props.id,
+		label = props.words,
+		shrink = 0,
+		bg = "#00000000",
+		px = ui.raw(6, "the mockup's text button"),
+		py = ui.raw(2, "the mockup's text button"),
+		rounded = "$radius.sm",
+		text_size = ui.raw(12, "the mockup's text button"),
+		color = if props.strong then "$text.primary" else "$text.secondary",
+		opacity = if props.shown
+			then ui.tween(ui.computed(function(): number
+				return if (props.shown :: any)() then 1 else 0
+			end), { duration = motion.FADE })
+			else nil,
+		focus = control.ring,
+		hover = { color = "$text.primary", bg = "$hover" },
+		on_click = props.on_click,
+		ui.text { props.words, wrap = false },
+	}
+end
+
+local GroupTitle = ui.component(function(props: { chat: string, group: string, first: () -> boolean, n: () -> number }): Node
+	local chat, group, first, n = props.chat, props.group, props.first, props.n
+	local hovered = ui.use_state(false)
+	local title: { any } = {
+		id = `threads-group-{group}`,
+		w_full = true,
+		h = ui.raw(28, "the mockup's group title"),
+		mt = function(): number
+			return if first() then 0 else 12
+		end,
+		px = ui.raw(6, "the mockup's group title"),
+		items = "center",
+		justify = "between",
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		ui.text {
+			function(): string
+				return `{locale.s(`chat.threads.group.{group}`)} · {n()}`
+			end,
+			wrap = false,
+			text_size = ui.raw(12.5, "the mockup's group title"),
+			color = "$text.secondary",
+		},
+	}
+	if GOES[group] then
+		table.insert(title, word_button {
+			id = `threads-group-{group}-all`,
+			words = function(): string
+				if not selecting(chat) then
+					return locale.s("chat.threads.archive_all")
+				end
+				return locale.s(if all_picked(chat, pickable(chat, group)) then "chat.threads.unselect_all" else "chat.threads.select_all")
+			end,
+			shown = function(): boolean
+				return hovered:get() or selecting(chat)
+			end,
+			on_click = function()
+				local list = pickable(chat, group)
+				if selecting(chat) then
+					pick(chat, keys_of(list), not all_picked(chat, list))
+				else
+					put_away(chat, list)
+				end
+			end,
+		})
+	end
+	return ui.row(title)
+end)
+
+local function archived_rows(chat: string): { any }
+	local entry = M.of(chat)
+	local out: { any } = {}
+	if not entry then
+		return out
+	end
+	local step_at: { [string]: string } = {}
+	for _, r in entry.rows do
+		if r.archived and r.chat and r.step then
+			step_at[r.chat] = r.step
+		elseif not r.archived and M.group_of(r) == nil then
+			table.insert(out, { key = M.key_of(r), chat = r.chat, step = r.step, title = r.title or "", at = r.updated, settled = r.state == "done", tag = tag_of(r), stays = r.state == "cancelled" })
+		end
+	end
+	for _, a in entry.archived or {} do
+		table.insert(out, { key = a.chat, chat = a.chat, step = step_at[a.chat], title = a.title, at = a.at, settled = a.settled, archived = true })
+	end
+	table.sort(out, function(a: any, b: any): boolean
+		if a.at ~= b.at then
+			return (a.at or 0) > (b.at or 0)
+		end
+		return a.key < b.key
+	end)
+	return out
+end
+
+local function archived_count(chat: string): number
+	local entry = M.of(chat)
+	if not entry then
+		return 0
+	end
+	local n = entry.archived_count or 0
+	for _, r in entry.rows do
+		if not r.archived and M.group_of(r) == nil then
+			n += 1
+		end
+	end
+	return n
+end
+
+local function bring_back(a: any)
+	if a.archived then
+		sessions.unarchive(a.chat)
+	end
+	if a.step then
+		call("threads.mark", { step = a.step, state = "open" })
+	elseif a.settled then
+		settled(sessions.settle(a.chat, false))
+	end
+end
+
+local function day_of(at: number?): string
+	if not at then
+		return locale.s("chat.threads.skipped")
+	end
+	local day = locale.month_day(at)
+	if day == locale.month_day(os.time()) then
+		return locale.s("chat.threads.day.today")
+	elseif day == locale.month_day(os.time() - 86400) then
+		return locale.s("chat.threads.day.yesterday")
+	end
+	return day
+end
+
+local ArchivedRow = ui.component(function(props: { ctx: Ctx, a: any }): Node
+	local ctx, a = props.ctx, props.a
+	local hovered = ui.use_state(false)
+	local dk = dom_id(a.key)
+	return ui.row {
+		id = `threads-archived-{dk}`,
+		class = "threads-archived-row",
+		role = "button",
+		label = a.title,
+		w_full = true,
+		h = 30,
+		px = ui.raw(6, "the mockup's archived row"),
+		gap = ui.raw(9, "the mockup's archived row"),
+		items = "center",
+		rounded = "$zeron.corner.8",
+		cursor = if a.chat then "pointer" else "default",
+		bg = function(): string
+			return if hovered:get() then "$hover" else "#00000000"
+		end,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		on_click = function()
+			if a.chat then
+				state.patch(ctx.key, ctx.tab, { thread = a.chat })
 			end
+		end,
+		ui.div { shrink = 0, color = "$text.tertiary", Icon { name = "lucide-check", size = 14 } },
+		FadeText { a.title, literal = true, grow = 1, min_w = 0 },
+		ui.presence(function(): string
+			return if hovered:get() and not a.stays then "back" else "time"
+		end, function(which: string): Node
+			if which == "back" then
+				return word_button {
+					id = `threads-bring-back-{dk}`,
+					words = function(): string
+						return locale.s("chat.threads.bring_back")
+					end,
+					on_click = function()
+						bring_back(a)
+					end,
+				}
+			end
+			return ui.text { a.tag or (if a.at then status.ago(status.since(a.at)) else ""), literal = true, wrap = false, tabular = true, text_size = ui.raw(12, "the mockup's row"), color = "$text.tertiary" }
+		end, { shrink = 0 }),
+	}
+end)
+
+local function PageHead(props: { back: string, back_label: Label, on_back: () -> (), [number]: any }): Node
+	return ui.row {
+		w_full = true,
+		h = ui.raw(40, "the mockup's page head"),
+		shrink = 0,
+		px = ui.raw(8, "the mockup's page head"),
+		gap = "$space.1",
+		items = "center",
+		IconButton {
+			id = props.back,
+			icon = "alt-arrow-left",
+			label = props.back_label,
+			size = "sm",
+			tone = "quiet",
+			on_click = props.on_back,
+		},
+		ui.row { grow = 1, min_w = 0, gap = "$space.2", items = "center", table.unpack(props) },
+	}
+end
+
+local Archived = ui.component(function(props: { ctx: Ctx }): Node
+	local ctx = props.ctx
+	local chat = ctx.session
+	local cap = ui.use_state(ARCHIVED_CAP)
+	local all = ui.computed(function(): { any }
+		local rows = archived_rows(chat)
+		local needle = if (modes:get()[chat] or NONE).find then string.lower(find_text:get()) else ""
+		if needle == "" then
+			return rows
 		end
 		local out: { any } = {}
-		local seen: { [string]: boolean } = {}
-		for _, r in rows do
-			local s = stem_of(r.title or "")
-			if s and count[s] >= CLUSTER_MIN then
-				if not seen[s] then
-					seen[s] = true
-					table.insert(out, { key = `cluster:{s}`, stem = s })
-				end
-			else
-				table.insert(out, { key = M.key_of(r) })
+		for _, a in rows do
+			if string.find(string.lower(a.title), needle, 1, true) then
+				table.insert(out, a)
 			end
 		end
 		return out
 	end)
 	local shown = ui.computed(function(): { any }
-		local all, out = items:get(), {}
-		for i = 1, math.min(#all, cap:get()) do
-			table.insert(out, all[i])
+		local out: { any } = {}
+		local day: string? = nil
+		for i, a in all:get() do
+			if i > cap:get() then
+				break
+			end
+			local d = day_of(a.at)
+			if d ~= day then
+				day = d
+				table.insert(out, { key = `day:{d}`, day = d, first = i == 1 })
+			end
+			table.insert(out, { key = `{a.key}\0{tostring(a.settled)}`, a = a })
 		end
 		return out
 	end)
-	local function members(stem: string): { any }
-		local out: { any } = {}
-		for _, r in list:get() do
-			if stem_of(r.title or "") == stem then
-				table.insert(out, r)
-			end
-		end
-		return out
-	end
-	local function item(it: any): Node
-		if it.stem then
-			return ClusterView {
-				ctx = ctx,
-				stem = it.stem,
-				members = function(): { any }
-					return members(it.stem)
-				end,
-			}
-		end
-		local arriving = ui.now() - built_at > 100
-		return ui.column {
-			w_full = true,
-			layout = if arriving and not reduced then "height" else nil,
-			layout_clip = arriving,
-			layout_enter = arriving and not reduced,
-			layout_duration = MOVE_MS,
-			layout_ease = EASE,
-			keyed_row(ctx, by_key, by_key:peek()[it.key]),
-		}
-	end
 	return ui.column {
-		id = `threads-section-{group}`,
+		id = "threads-archived-page",
 		w_full = true,
-		ui.presence(function(): string
-			return if #list:get() > 0 then "rows" else "none"
-		end, function(which: string): Node
-			if which == "none" then
-				return ui.row {
-					w_full = true,
-					justify = "center",
-					py = ui.raw(24, "the mockup's empty chip"),
-					ui.text {
-						locale.t("chat.threads.none_here"),
-						id = "threads-none",
-						text_size = ui.raw(12.5, "the mockup's empty chip"),
-						color = "$text.tertiary",
-					},
-				}
-			end
-			return ui.row {
-				w_full = true,
-				px = ui.raw(6, "the mockup's group head"),
-				pt = ui.raw(10, "the mockup's group head"),
-				pb = ui.raw(5, "the mockup's group head"),
-				items = "center",
-				ui.text {
-					function(): string
-						return locale.s("chat.threads.count", { n = #list:get() })
-					end,
-					id = "threads-section-count",
-					grow = 1,
-					wrap = false,
-					text_size = ui.raw(12.5, "the mockup's group head"),
-					color = "$text.secondary",
-				},
-				ui.button {
-					id = "threads-select-all",
-					label = locale.t("chat.threads.select_all"),
-					bg = "#00000000",
-					px = ui.raw(6, "the mockup's select all"),
-					py = ui.raw(2, "the mockup's select all"),
-					rounded = "$radius.sm",
-					text_size = ui.raw(11.5, "the mockup's select all"),
-					color = "$text.tertiary",
-					hover = { color = "$text.primary", bg = "$hover" },
-					on_click = function()
-						local all = table.clone(picked:peek())
-						local mine = table.clone(all[chat] or {})
-						for _, r in list:peek() do
-							if pickable(r) then
-								mine[M.key_of(r)] = true
-							end
-						end
-						all[chat] = if next(mine) then mine else nil
-						picked:set(all)
-					end,
-					ui.text { locale.t("chat.threads.select_all"), wrap = false },
-				},
-			}
-		end, { w_full = true, enter = { opacity = { 0, 1 }, duration = motion.FADE } }),
-		ui.each(shown, item, {
-			key = function(it: any): string
-				return it.key
+		grow = 1,
+		min_h = 0,
+		PageHead {
+			back = "threads-archived-back",
+			back_label = locale.t("chat.threads.back"),
+			on_back = function()
+				state.patch(ctx.key, ctx.tab, { archived = false })
 			end,
+			ui.text {
+				function(): string
+					return `{locale.s("chat.threads.archived")} · {archived_count(chat)}`
+				end,
+				id = "threads-archived-title",
+				wrap = false,
+				weight = "$font.weight.semibold",
+			},
+		},
+		ui.scroll {
 			w_full = true,
-			animate = if reduced then nil else { duration = MOVE_MS, ease = EASE },
-			enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, y = { 6, 0 }, duration = MOVE_MS, ease = EASE },
-			exit = { opacity = 0, duration = motion.FADE },
-		}),
-		MoreButton("threads-more", function(): number
-			return #items:get() - cap:get()
-		end, function()
-			cap:set(cap:peek() + CAP)
-		end),
+			grow = 1,
+			min_h = 0,
+			ui.column {
+				w_full = true,
+				px = "$space.2",
+				pb = ui.raw(10, "the mockup's list"),
+				ui.each(shown, function(x: any): Node
+					if x.day then
+						return ui.row {
+							w_full = true,
+							h = ui.raw(28, "the mockup's group title"),
+							mt = if x.first then 0 else ui.raw(12, "the mockup's group title"),
+							px = ui.raw(6, "the mockup's group title"),
+							items = "center",
+							ui.text { x.day, literal = true, wrap = false, text_size = ui.raw(12.5, "the mockup's group title"), color = "$text.secondary" },
+						}
+					end
+					return ArchivedRow { ctx = ctx, a = x.a }
+				end, {
+					key = function(x: any): string
+						return x.key
+					end,
+					w_full = true,
+					animate = if motion.reduced_now() then nil else { duration = MOVE_MS, ease = EASE },
+					exit = { opacity = 0, duration = motion.FADE },
+				}),
+				MoreButton("threads-archived-more", function(): number
+					return #all:get() - cap:get()
+				end, 29, function()
+					cap:set(cap:peek() + ARCHIVED_CAP)
+				end),
+			},
+		},
 	}
 end)
 
@@ -1501,10 +1738,7 @@ local function plan_title(p: any): string
 	return if closed_of(p) > 0 then locale.s("chat.threads.plan.numbered", { n = p.number or 1 }) else locale.s("chat.threads.plan.title")
 end
 
-local history_at = -1e9
-
 function M.history(ctx: Ctx)
-	history_at = ui.now()
 	state.patch(ctx.key, ctx.tab, { history = true })
 end
 
@@ -1677,306 +1911,385 @@ local function PlanBar(ctx: Ctx): Node
 	end, { w_full = true, shrink = 0 })
 end
 
-local function chip_of(chat: string, counts: { [string]: number }): string
-	local g = filter:get()[chat]
-	if g then
-		return g
-	end
-	for _, x in FIRST do
-		if (counts[x] or 0) > 0 then
-			return x
-		end
-	end
-	return FIRST[1]
+
+local function has_plan(chat: string): boolean
+	local entry = M.of(chat)
+	return entry ~= nil and entry.plan ~= nil
 end
 
-local function Chip(chat: string, group: string, n: () -> number, current: () -> string): Node
-	local name = locale.s(`chat.threads.group.{group}`)
-	return ui.button {
-		id = `threads-group-{group}`,
-		class = "threads-chip",
-		label = function(): string
-			return `{name} · {n()}`
-		end,
-		hidden = function(): boolean
-			return group == "planned" and n() == 0
-		end,
-		h = ui.raw(26, "the mockup's chip"),
-		px = ui.raw(9, "the mockup's chip"),
-		gap = ui.raw(6, "the mockup's chip"),
-		items = "center",
-		shrink = 0,
-		rounded = "$radius.md",
-		text_size = ui.raw(12.5, "the mockup's chip"),
-		bg = function(): string
-			return if current() == group then "$hover" else "#00000000"
-		end,
-		color = function(): string
-			return if current() == group then "$text.primary" else "$text.secondary"
-		end,
-		opacity = function(): number
-			return if n() == 0 then 0.5 else 1
-		end,
-		hover = { color = "$text.primary" },
-		on_click = function()
-			set_filter(chat, group)
-			clear_picks(chat)
-		end,
-		ui.text { name, literal = true, wrap = false },
-		ui.div {
-			color = "$text.tertiary",
-			Transcript.Roll {
-				id = `threads-group-{group}-count`,
-				value = function(): string
-					return tostring(n())
-				end,
-			},
-		},
-	}
-end
-
-local function bulk(chat: string, kind: string)
-	local mine = picks_of(chat)
-	for _, r in M.rows(chat) do
-		if mine[M.key_of(r)] then
-			if kind == "done" and M.group_of(r) ~= "done" then
-				if r.step then
-					call("threads.mark", { step = r.step, state = "done" })
-				elseif r.chat then
-					settled(sessions.settle(r.chat, true))
-				end
-			elseif kind == "stop" and r.chat and (r.state == "working" or r.state == "waitingOnYou") then
-				settled(sessions.stop(r.chat))
-			elseif kind == "archive" and r.chat then
-				sessions.archive(r.chat)
-			end
-		end
-	end
-	clear_picks(chat)
-end
-
-local function Bulk(chat: string): Node
-	local rows = ui.computed(function(): { any }
-		local mine, out = picks_of(chat), {}
-		for _, r in M.rows(chat) do
-			if mine[M.key_of(r)] then
-				table.insert(out, r)
-			end
-		end
-		return out
-	end)
-	local function has(test: (r: any) -> boolean): () -> boolean
-		return function(): boolean
-			for _, r in rows:get() do
-				if test(r) then
-					return true
-				end
-			end
-			return false
-		end
-	end
-	local function action(id: string, words: string, kind: string, shown: () -> boolean, tone: string): Node
-		return ui.show(shown, ds.Button {
-			locale.t(words),
-			id = id,
-			tone = tone,
-			size = "sm",
-			on_click = function()
-				bulk(chat, kind)
-			end,
-		})
-	end
-	local reduced = motion.reduced_now()
-	return ui.presence(function(): string?
-		return if #rows:get() > 0 then "on" else nil
-	end, function(): Node
-		return ui.row(Glass.style({
-			id = "threads-bulk",
-			w_full = true,
-			h = ui.raw(40, "the mockup's bulk bar"),
-			pl = ui.raw(12, "the mockup's bulk bar"),
-			pr = ui.raw(6, "the mockup's bulk bar"),
-			gap = ui.raw(6, "the mockup's bulk bar"),
-			items = "center",
-			rounded = ui.raw(11, "the mockup's bulk bar"),
-			ui.text {
-				function(): string
-					return locale.s("chat.threads.picked", { n = #rows:get() })
-				end,
-				id = "threads-bulk-count",
-				grow = 1,
-				wrap = false,
-				text_size = ui.raw(12.5, "the mockup's bulk bar"),
-			},
-			action("threads-bulk-done", "chat.threads.menu.done", "done", has(function(r: any): boolean
-				return M.group_of(r) ~= "done"
-			end), "primary"),
-			action("threads-bulk-stop", "chat.threads.menu.stop", "stop", has(function(r: any): boolean
-				return r.chat ~= nil and (r.state == "working" or r.state == "waitingOnYou")
-			end), "ghost"),
-			action("threads-bulk-archive", "common.archive", "archive", has(function(r: any): boolean
-				return r.chat ~= nil
-			end), "ghost"),
-			ds.Button {
-				locale.t("chat.threads.clear"),
-				id = "threads-bulk-clear",
-				tone = "ghost",
-				size = "sm",
-				on_click = function()
-					clear_picks(chat)
-				end,
-			},
-		}, "surface"))
-	end, {
-		absolute = true,
-		left = ui.raw(10, "the mockup's bulk bar"),
-		right = ui.raw(10, "the mockup's bulk bar"),
-		bottom = ui.raw(10, "the mockup's bulk bar"),
-		enter = if reduced then { opacity = { 0, 1 }, duration = motion.FADE } else { opacity = { 0, 1 }, y = { 14, 0 }, duration = 180, ease = EASE },
-		exit = { opacity = 0, duration = if reduced then motion.FADE else 140 },
-	})
-end
-
-local function List(ctx: Ctx): Node
+local List = ui.component(function(props: { ctx: Ctx }): Node
+	local ctx = props.ctx
 	local chat = ctx.session
-	local placed: { [string]: { g: string, at: number } } = {}
-	local query = ui.use_state("")
-	local groups = ui.computed(function(): { [string]: { any } }
-		return grouped(chat, placed)
+	local reduced = motion.reduced_now()
+	local caps = ui.use_state({} :: { [string]: number })
+	local groups = ui.computed(function(): { [string]: { Item } }
+		return matching(chat)
 	end)
-	local matching = ui.computed(function(): { [string]: { any } }
-		local needle = string.lower(query:get())
-		local all = groups:get()
-		if needle == "" then
-			return all
-		end
-		local out: { [string]: { any } } = {}
-		for g, rows in all do
-			local keep: { any } = {}
-			for _, r in rows do
-				if string.find(string.lower(r.title or ""), needle, 1, true) then
-					table.insert(keep, r)
-				end
+	local by_key = ui.computed(function(): { [string]: Item }
+		local out: { [string]: Item } = {}
+		for _, list in groups:get() do
+			for _, it in list do
+				out[it.key] = it
 			end
-			out[g] = keep
 		end
 		return out
 	end)
 	local function count(g: string): number
-		local rows = matching:get()[g]
-		return if rows then #rows else 0
+		local list = groups:get()[g]
+		return if list then #list else 0
 	end
-	local current = ui.computed(function(): string
-		local counts: { [string]: number } = {}
-		for _, g in CHIPS do
-			counts[g] = count(g)
+	local function cap_of(g: string): number
+		return caps:get()[g] or CAP
+	end
+	local first = ui.computed(function(): string?
+		for _, g in ORDER do
+			if count(g) > 0 then
+				return g
+			end
 		end
-		return chip_of(chat, counts)
+		return nil
 	end)
-	local chips: { any } = {
-		id = "threads-chips",
-		w_full = true,
-		shrink = 0,
-		px = ui.raw(10, "the mockup's chips"),
-		pb = ui.raw(8, "the mockup's chips"),
-		gap = ui.raw(4, "the mockup's chips"),
-		items = "center",
-		border = 1,
-		border_sides = { 0, 0, 1, 0 },
-		border_color = "$zeron.divider.subtle",
-	}
-	for _, g in CHIPS do
-		table.insert(chips, Chip(chat, g, function(): number
-			return count(g)
-		end, function(): string
-			return current:get()
-		end))
+	local flat = ui.computed(function(): { { key: string, kind: string, group: string } }
+		local out: { { key: string, kind: string, group: string } } = {}
+		for _, g in ORDER do
+			local list = groups:get()[g] or {}
+			if #list > 0 then
+				table.insert(out, { key = `title:{g}`, kind = "title", group = g })
+				for i = 1, math.min(#list, cap_of(g)) do
+					table.insert(out, { key = list[i].key, kind = "item", group = g })
+				end
+				if #list > cap_of(g) then
+					table.insert(out, { key = `more:{g}`, kind = "more", group = g })
+				end
+			end
+		end
+		return out
+	end)
+	local function line(x: { key: string, kind: string, group: string }): Node
+		local g, k = x.group, x.key
+		if x.kind == "title" then
+			return GroupTitle {
+				chat = chat,
+				group = g,
+				first = function(): boolean
+					return first:get() == g and not has_plan(chat)
+				end,
+				n = function(): number
+					return count(g)
+				end,
+			}
+		elseif x.kind == "more" then
+			return MoreButton(`threads-more-{g}`, function(): number
+				return count(g) - cap_of(g)
+			end, INDENT, function()
+				caps:set_key(g, (caps:peek()[g] or CAP) + CAP)
+			end)
+		end
+		local last = by_key:peek()[k]
+		return ItemView {
+			ctx = ctx,
+			now = function(): Item
+				last = by_key:get()[k] or last
+				return last
+			end,
+		}
+	end
+	local function empty_words(which: string): Node
+		return ui.column {
+			id = `threads-{which}`,
+			w_full = true,
+			items = "center",
+			px = "$space.4",
+			py = ui.raw(44, "the mockup's quiet list"),
+			gap = "$space.1",
+			text_size = ui.raw(12.5, "the mockup's quiet list"),
+			color = "$text.secondary",
+			ui.text { locale.t(`chat.threads.{which}`), wrap = true },
+			if which == "quiet" then ui.show(function(): boolean
+				return archived_count(chat) > 0
+			end, ui.text { locale.t("chat.threads.quiet_more"), wrap = true, color = "$text.tertiary" }) else nil,
+		}
 	end
 	return ui.column {
 		id = "threads-list",
-		relative = true,
 		w_full = true,
 		grow = 1,
 		min_h = 0,
-		ui.row {
+		ui.scroll {
+			id = "threads-scroll",
 			w_full = true,
-			h = ui.raw(44, "the mockup's list head"),
+			grow = 1,
+			min_h = 0,
+			ui.column {
+				w_full = true,
+				px = "$space.2",
+				pt = ui.raw(6, "the mockup's list"),
+				pb = ui.raw(10, "the mockup's list"),
+				PlanBar(ctx),
+				ui.presence(function(): string
+					if #flat:get() > 0 then
+						return ""
+					elseif (modes:get()[chat] or NONE).find and find_text:get() ~= "" then
+						return "none_here"
+					elseif #M.rows(chat) == 0 and archived_count(chat) == 0 then
+						return if has_plan(chat) then "" else "empty"
+					end
+					return "quiet"
+				end, function(which: string): Node
+					return if which == "" then ui.div {} else empty_words(which)
+				end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 150 }, exit = { opacity = 0, duration = motion.FADE } }),
+				ui.each(flat, line, {
+					key = function(x: any): string
+						return x.key
+					end,
+					w_full = true,
+					animate = if reduced then nil else { duration = MOVE_MS, ease = EASE },
+					enter = { opacity = { 0, 1 }, duration = if reduced then motion.FADE else 150 },
+					exit = { opacity = 0, duration = motion.FADE },
+				}),
+			},
+		},
+		ui.show(function(): boolean
+			return archived_count(chat) > 0 and not selecting(chat)
+		end, ui.button {
+			id = "threads-archived",
+			label = function(): string
+				return `{locale.s("chat.threads.archived")} {archived_count(chat)}`
+			end,
+			w_full = true,
 			shrink = 0,
-			pl = ui.raw(14, "the mockup's list head"),
-			pr = ui.raw(10, "the mockup's list head"),
-			gap = ui.raw(8, "the mockup's list head"),
+			h = ui.raw(42, "the mockup's foot"),
+			px = ui.raw(14, "the mockup's foot"),
+			gap = ui.raw(9, "the mockup's foot"),
 			items = "center",
+			rounded = 0,
+			bg = "#00000000",
+			border = 1,
+			border_sides = { 1, 0, 0, 0 },
+			border_color = "$zeron.divider.subtle",
+			color = "$text.secondary",
+			text_size = "$font.size.sm",
+			hover = { color = "$text.primary", bg = "$hover" },
+			on_click = function()
+				state.patch(ctx.key, ctx.tab, { archived = true })
+			end,
+			Icon { name = "lucide-archive", size = 14 },
+			ui.text { locale.t("chat.threads.archived"), wrap = false },
 			ui.text {
 				function(): string
-					return locale.s("chat.threads.count", { n = #M.rows(chat) })
+					return tostring(archived_count(chat))
 				end,
-				id = "threads-count",
-				grow = 1,
-				text_size = ui.raw(13, "the mockup's list head"),
-				color = "$text.secondary",
+				id = "threads-archived-count",
 				wrap = false,
+				tabular = true,
+				color = "$text.tertiary",
 			},
-			ui.show(
-				function(): boolean
-					return #M.rows(chat) > 0
+			ui.div { grow = 1 },
+			Icon { name = "alt-arrow-right", size = 14 },
+		}),
+	}
+end)
+
+local EDIT, HISTORY, ARCHIVED = "\0edit", "\0history", "\0archived"
+
+local function page_of(t: any): string
+	local entry = if t.editing or t.history then M.of(t.chat) else nil
+	local plan = entry and entry.plan
+	if t.editing and plan then
+		return EDIT
+	elseif t.thread then
+		return t.thread
+	elseif t.history and closed_of(plan) > 0 then
+		return HISTORY
+	end
+	return if t.archived then ARCHIVED else ""
+end
+
+local function mode_on(t: any): string?
+	local page = if t and t.kind == "threads" and t.chat then page_of(t) else nil
+	if page ~= "" and page ~= ARCHIVED then
+		return nil
+	end
+	local mode = modes:get()[t.chat]
+	if mode and mode.find then
+		return "find"
+	end
+	return if mode and mode.picked and page == "" then "pick" else nil
+end
+
+-- Whether the search field or the Select bar lies over the panel's tabs.
+function M.covers(t: any): boolean
+	return mode_on(t) ~= nil
+end
+
+M.Tools = ui.component(function(props: { tab: () -> any }): Node
+	return ui.presence(function(): string
+		local t = props.tab()
+		local page = if t and t.kind == "threads" and t.chat then page_of(t) else nil
+		if page == ARCHIVED then
+			return `find\0{t.chat}`
+		elseif page == "" and M.count(t.chat) > 0 then
+			return `{if #pickable(t.chat, nil) > 0 then "both" else "find"}\0{t.chat}`
+		end
+		return ""
+	end, function(which: string): Node
+		local kind, chat = string.match(which, "^(%a+)%z(.+)$")
+		if not kind or not chat then
+			return ui.div {}
+		end
+		local function tool(id: string, icon: any, label: Label, mode: () -> Mode): Node
+			return IconButton {
+				id = id,
+				icon = icon,
+				label = label,
+				tooltip_side = "bottom",
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					set_mode(chat, mode())
 				end,
-				ds.SearchField {
-					value = query,
+			}
+		end
+		return ui.row {
+			gap = "$zeron.space.hair",
+			ml = "$space.1",
+			items = "center",
+			tool("threads-find", "magnifer", locale.t("chat.threads.find"), function(): Mode
+				return { find = true }
+			end),
+			if kind == "both" then tool("threads-select", "checklist", locale.t("chat.threads.pick"), function(): Mode
+				return { picked = {} }
+			end) else nil,
+		}
+	end, { shrink = 0, enter = { opacity = { 0, 1 }, duration = 150 }, exit = { opacity = 0, duration = 0 } })
+end)
+
+M.Bar = ui.component(function(props: { tab: () -> any }): Node
+	local keys = ui.ref()
+	-- The bar that goes lets the keyboard go first, or it lands on the list's first row and scrolls there.
+	ui.effect(function()
+		if not mode_on(props.tab()) then
+			local el = keys:peek()
+			if el then
+				el:blur()
+			end
+		end
+	end)
+	return ui.presence(function(): string?
+		local t = props.tab()
+		local on = mode_on(t)
+		return if on then `{on}\0{t.chat}` else nil
+	end, function(which: string): Node
+		local kind, chat = string.match(which, "^(%a+)%z(.+)$")
+		local function leave_mode()
+			set_mode(chat :: string, nil)
+		end
+		local function close_button(label: Label): Node
+			return IconButton { id = "threads-bar-close", icon = "close", label = label, tooltip_side = "bottom", size = "sm", tone = "quiet", on_click = leave_mode }
+		end
+		if kind == "find" then
+			return ui.row {
+				id = "threads-find-bar",
+				w_full = true,
+				h_full = true,
+				px = "$space.2",
+				gap = "$space.1",
+				items = "center",
+				ds.TextField {
+					value = find_text,
 					placeholder = locale.t("chat.threads.find"),
 					name = locale.t("chat.threads.find"),
+					icon = "search",
+					inputmode = "search",
+					input_ref = keys,
 					size = "sm",
-					w = 200,
-				}
-			),
-		},
-		ui.presence(function(): string
-			local entry = M.of(chat)
-			return if #M.rows(chat) == 0 and not (entry and entry.plan) then "empty" else "list"
-		end, function(which: string): Node
-			if which == "empty" then
-				return ui.text {
-					locale.t("chat.threads.empty"),
-					id = "threads-empty",
-					wrap = true,
-					px = ui.raw(16, "the mockup's empty list"),
-					py = ui.raw(12, "the mockup's empty list"),
-					text_size = ui.raw(12, "the mockup's empty list"),
-					color = "$text.tertiary",
-				}
-			end
-			return ui.column {
-				w_full = true,
-				grow = 1,
-				min_h = 0,
-				ui.row(chips),
-				ui.scroll {
-					w_full = true,
 					grow = 1,
-					min_h = 0,
-					ui.column {
-						w_full = true,
-						px = ui.raw(8, "the mockup's list"),
-						pt = ui.raw(6, "the mockup's list"),
-						pb = ui.raw(60, "the mockup's list, room for the bulk bar"),
-						PlanBar(ctx),
-						ui.presence(function(): string
-							return current:get()
-						end, function(g: string): Node
-							return GroupSection {
-								ctx = ctx,
-								group = g,
-								rows = function(): { any }
-									return matching:get()[g] or {}
-								end,
-							}
-						end, { w_full = true, enter = { opacity = { 0, 1 }, duration = motion.FADE } }),
-					},
+					autofocus = true,
+					on_key = function(e: any): boolean
+						if e.key == "Escape" then
+							leave_mode()
+							return true
+						end
+						return false
+					end,
 				},
+				close_button(locale.t("chat.threads.find_close")),
 			}
-		end, { w_full = true, grow = 1, min_h = 0 }),
-		Bulk(chat),
-	}
-end
+		end
+		local n = ui.computed(function(): number
+			local k = 0
+			for _, it in pickable(chat :: string, nil) do
+				if is_picked(chat :: string, it.key) then
+					k += #it.rows
+				end
+			end
+			return k
+		end)
+		return ui.row {
+			id = "threads-select-bar",
+			ref = keys,
+			w_full = true,
+			h_full = true,
+			pl = ui.raw(14, "the mockup's select bar"),
+			pr = "$space.2",
+			gap = "$space.1",
+			items = "center",
+			focusable = true,
+			on_mount = function(el: any)
+				el:focus()
+			end,
+			on_key = function(e: any): boolean
+				if e.key == "Escape" then
+					leave_mode()
+					return true
+				end
+				return false
+			end,
+			ui.text {
+				function(): string
+					return locale.s("chat.threads.picked", { n = n:get() })
+				end,
+				id = "threads-picked",
+				grow = 1,
+				min_w = 0,
+				wrap = false,
+				truncate = true,
+				tabular = true,
+				weight = "$font.weight.medium",
+				text_size = "$font.size.sm",
+			},
+			word_button {
+				id = "threads-select-all",
+				words = function(): string
+					return locale.s(if all_picked(chat :: string, pickable(chat :: string, nil)) then "chat.threads.unselect_all" else "chat.threads.select_all")
+				end,
+				on_click = function()
+					local list = pickable(chat :: string, nil)
+					pick(chat :: string, keys_of(list), not all_picked(chat :: string, list))
+				end,
+			},
+			ui.show(function(): boolean
+				return n:get() > 0
+			end, word_button {
+				id = "threads-archive-picked",
+				strong = true,
+				words = function(): string
+					return locale.s("common.archive")
+				end,
+				on_click = function()
+					local go: { Item } = {}
+					for _, it in pickable(chat :: string, nil) do
+						if is_picked(chat :: string, it.key) then
+							table.insert(go, it)
+						end
+					end
+					put_away(chat :: string, go)
+				end,
+			}),
+			close_button(locale.t("chat.threads.pick_close")),
+		}
+	end, { absolute = true, left = 0, right = 0, top = 0, bottom = 0, enter = { opacity = { 0, 1 }, duration = 150 }, exit = { opacity = 0, duration = motion.FADE } })
+end)
 
 local history_folds = ui.state("chat_threads_history_open", {} :: { [string]: boolean })
 
@@ -2305,62 +2618,18 @@ local History = ui.component(function(props: { ctx: Ctx }): Node
 		end
 		return out
 	end)
-	local opening = ui.now() - history_at < 300
 	return ui.column {
 		id = "threads-history",
 		w_full = true,
 		grow = 1,
 		min_h = 0,
-		opacity = if opening then 0 else nil,
-		on_mount = if opening
-			then function(el: any)
-				if motion.reduced_now() then
-					anime.animate(el, { opacity = { 0, 1 }, duration = motion.FADE })
-				else
-					anime.animate(el, { opacity = { 0, 1 }, duration = 160 })
-					anime.animate(el, { x = { el.width or 320, 0 }, duration = MOVE_MS, ease = EASE })
-				end
-			end
-			else nil,
-		ui.row {
-			w_full = true,
-			h = ui.raw(36, "the mockup's list head"),
-			shrink = 0,
-			px = ui.raw(6, "the mockup's thread head"),
-			gap = "$space.1",
-			items = "center",
-			border = 1,
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$zeron.divider.subtle",
-			ui.button {
-				id = "threads-history-back",
-				label = function(): string
-					local e = M.of(chat)
-					return plan_title(e and e.plan)
-				end,
-				bg = "#00000000",
-				h = 24,
-				pl = ui.raw(2, "the mockup's back"),
-				pr = ui.raw(6, "the mockup's back"),
-				gap = ui.raw(4, "the mockup's back"),
-				items = "center",
-				rounded = "$radius.sm",
-				text_size = ui.raw(12.5, "the mockup's back"),
-				color = "$text.secondary",
-				hover = { bg = "$hover", color = "$text.primary" },
-				on_click = function()
-					state.patch(ctx.key, ctx.tab, { history = false })
-				end,
-				Icon { name = "alt-arrow-left", size = 14 },
-				ui.text {
-					function(): string
-						local e = M.of(chat)
-						return plan_title(e and e.plan)
-					end,
-					wrap = false,
-				},
-			},
-			ui.text { locale.t("chat.threads.history.head"), grow = 1, weight = "$font.weight.semibold", text_size = ui.raw(13.5, "the mockup's editor head"), wrap = false },
+		PageHead {
+			back = "threads-history-back",
+			back_label = locale.t("chat.threads.back"),
+			on_back = function()
+				state.patch(ctx.key, ctx.tab, { history = false })
+			end,
+			ui.text { locale.t("chat.threads.history.head"), wrap = false, weight = "$font.weight.semibold" },
 		},
 		ui.scroll {
 			w_full = true,
@@ -2423,64 +2692,23 @@ local ThreadView = ui.component(function(props: { ctx: Ctx, thread: string }): N
 		w_full = true,
 		grow = 1,
 		min_h = 0,
-		ui.row {
-			w_full = true,
-			h = ui.raw(36, "the mockup's list head"),
-			shrink = 0,
-			px = ui.raw(6, "the mockup's thread head"),
-			gap = "$space.1",
-			items = "center",
-			border = 1,
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$zeron.divider.subtle",
-			ui.button {
-				id = "threads-back",
-				label = locale.t("chat.threads.back"),
-				bg = "#00000000",
-				h = 24,
-				pl = ui.raw(2, "the mockup's back"),
-				pr = ui.raw(6, "the mockup's back"),
-				gap = ui.raw(4, "the mockup's back"),
-				items = "center",
-				rounded = "$radius.sm",
-				text_size = ui.raw(12.5, "the mockup's back"),
-				color = "$text.secondary",
-				hover = { bg = "$hover", color = "$text.primary" },
-				on_click = function()
-					state.patch(ctx.key, ctx.tab, { thread = false })
-				end,
-				Icon { name = "alt-arrow-left", size = 14 },
-				ui.text { locale.t("panel.tab.threads"), wrap = false },
-			},
-		},
-		ui.row {
-			w_full = true,
-			shrink = 0,
-			px = ui.raw(16, "the mockup's thread title"),
-			pt = ui.raw(10, "the mockup's thread title"),
-			pb = ui.raw(4, "the mockup's thread title"),
-			gap = ui.raw(8, "the mockup's thread title"),
-			items = "center",
+		PageHead {
+			back = "threads-back",
+			back_label = locale.t("chat.threads.back"),
+			on_back = function()
+				state.patch(ctx.key, ctx.tab, { thread = false })
+			end,
 			ui.presence(st, function(s: string): Node
-				return if s == "" then ui.div {} else M.state_icon(s, 18)
+				return if s == "" then ui.div {} else M.state_icon(s, 16)
 			end, { shrink = 0 }),
-			FadeText { title, id = "threads-thread-title", literal = true, min_w = 0, grow = 1, weight = "$font.weight.medium", text_size = ui.raw(14, "the mockup's thread title") },
+			FadeText { title, id = "threads-thread-title", literal = true, min_w = 0, grow = 1, weight = "$font.weight.semibold" },
 			ui.presence(function(): string
 				local r = row()
 				return if r and r.mark then `{r.mark}\0{r.model or ""}` else ""
 			end, function(which: string): Node
 				local r = row()
-				if which == "" or not r then
-					return ui.div {}
-				end
-				return ui.row {
-					gap = ui.raw(5, "the mockup's thread sub line"),
-					items = "center",
-					shrink = 0,
-					mark_of(r, 12),
-					if r.model then ui.text { r.model, literal = true, wrap = false, text_size = ui.raw(12, "the mockup's thread sub line"), color = "$text.secondary" } else nil,
-				}
-			end, { shrink = 0 }),
+				return if which == "" or not r then ui.div {} else mark_of(r, 14) or ui.div {}
+			end, { shrink = 0, mr = "$space.1" }),
 		},
 		ui.show(function(): boolean
 			return st() == "waitingOnYou"
@@ -2497,7 +2725,7 @@ local ThreadView = ui.component(function(props: { ctx: Ctx, thread: string }): N
 			border = 1,
 			border_color = "$warning",
 			color = "$warning",
-			Icon { name = "clock-circle", size = 12 },
+			Icon { name = "status-input", size = 12 },
 			ui.text {
 				function(): string
 					local r = row()
@@ -3294,7 +3522,7 @@ function M.Menu(props: { chat: string?, close: () -> () }): Node
 						elseif r.chat then
 							M.open(chat, r.chat)
 						else
-							M.focus(chat, "working")
+							M.focus(chat)
 						end
 					end,
 					trail = {
@@ -3323,7 +3551,7 @@ function M.Menu(props: { chat: string?, close: () -> () }): Node
 				label = locale.t("chat.threads.show_all"),
 				on_click = function()
 					props.close()
-					M.focus(chat, "working")
+					M.focus(chat)
 				end,
 			},
 		},
@@ -3333,29 +3561,47 @@ end
 M.Tab = ui.component(function(props: { tab: any, panel_key: string }): Node
 	local ctx: Ctx = { session = props.tab.chat or "", key = props.panel_key, tab = props.tab.id }
 	mount(ctx.session)
+	local function depth(page: string): number
+		return if page == "" then 0 elseif page == ARCHIVED then 1 else 2
+	end
+	local before: string? = nil
 	return ui.presence(function(): string
 		for _, t in state.of(ctx.key).tabs do
 			if t.id == ctx.tab then
-				local entry = if t.editing or t.history then M.of(ctx.session) else nil
-				local plan = entry and entry.plan
-				if t.editing and plan then
-					return "\0edit"
-				elseif t.thread then
-					return t.thread
-				end
-				return if t.history and closed_of(plan) > 0 then "\0history" else ""
+				return page_of(t)
 			end
 		end
 		return ""
-	end, function(thread: string): Node
-		if thread == "" then
-			return List(ctx)
-		elseif thread == "\0edit" then
-			return Editor { chat = ctx.session }
-		elseif thread == "\0history" then
-			return History { ctx = ctx }
+	end, function(page: string): Node
+		local from = before
+		before = page
+		local function body(): Node
+			if page == "" then
+				return List { ctx = ctx }
+			elseif page == ARCHIVED then
+				return Archived { ctx = ctx }
+			elseif page == EDIT then
+				return Editor { chat = ctx.session }
+			elseif page == HISTORY then
+				return History { ctx = ctx }
+			end
+			return ThreadView { ctx = ctx, thread = page }
 		end
-		return ThreadView { ctx = ctx, thread = thread }
+		local turned = from ~= nil and from ~= page and not motion.reduced_now()
+		return ui.column {
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			opacity = if turned then 0 else nil,
+			on_mount = if turned
+				then function(el: any)
+					local side = if depth(page) >= depth(from :: string) then 24 else -24
+					anime.animate(el, { opacity = { 0, 1 }, duration = 150 })
+					anime.animate(el, { x = { side, 0 }, duration = MOVE_MS, ease = EASE })
+				end
+				else nil,
+			body(),
+		}
 	end, { w_full = true, grow = 1, min_h = 0 })
 end)
 

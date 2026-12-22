@@ -5,7 +5,6 @@ local Menu = require("@ds/menu")
 local motion = require("@ds/motion")
 local PrivateText = require("@ds/private_text")
 local Tooltip = require("@ds/tooltip")
-local UpdateGlyph = require("@ds/update_glyph")
 local auth = require("@account/auth")
 local boundary = require("@app/screens/shell/boundary")
 local keys = require("@app/screens/shell/keys")
@@ -408,122 +407,6 @@ local function help(): Node
 	})
 end
 
-local about = ui.shared("about", { app_version = "", available = false })
-
-local function app_update(): any?
-	local here = updates.here()
-	if here then
-		return here
-	end
-	local a: any = about:get()
-	if a and a.blocker ~= nil and a.available == true then
-		return { phase = "available", action = "explain", latest = a.latest }
-	end
-	return nil
-end
-
-local function app_update_label(): string
-	local r = app_update()
-	if not r then
-		return ""
-	end
-	if r.phase == "downloading" then
-		return locale.s("shell.updates.downloading")
-	elseif r.phase == "ready" then
-		return locale.s("shell.updates.ready", { version = r.latest or "" })
-	elseif r.phase == "failed" then
-		return locale.s("shell.updates.failed")
-	end
-	return locale.s("shell.updates.version", { version = r.latest or "" })
-end
-
-local function explain()
-	local prompt: any = boundary.load("@app/screens/shell/update_prompt")
-	local watch: any = boundary.load("@app/screens/engine/update")
-	if prompt and watch then
-		prompt.open()
-		watch.show_prompt(prompt)
-	end
-end
-
-local function app_update_button(): Node
-	return RailButton {
-		key = "update-rail-button",
-		label = app_update_label,
-		tooltip = app_update_label,
-		on_click = function()
-			local r = app_update()
-			if not r or not r.action then
-				return
-			end
-			if r.action == "explain" then
-				explain()
-			else
-				updates.apply_here(r)
-			end
-		end,
-		UpdateGlyph {
-			phase = function(): any
-				local r = app_update()
-				return if r then r.phase else "available"
-			end,
-		},
-	}
-end
-
-local function update_entry(): Node
-	local function module(): any
-		return boundary.load("@app/screens/engine/update")
-	end
-	-- The app's own update wins (gpui shows only it): it restarts the engine too, and an idle stale engine restarts itself.
-	local function kind(): string
-		if app_update() then
-			return "app"
-		end
-		local update = module()
-		local now = if update then update.which() else ""
-		return if now == "ours" or now == "theirs" then now else ""
-	end
-	return ui.show(function(): boolean
-		return kind() ~= ""
-	end, ui.presence(kind, function(now: string): Node
-		if now == "app" then
-			return app_update_button()
-		end
-		local mine = now == "ours"
-		return RailButton {
-			key = "update-rail-button",
-			label = function(): string
-				return locale.s(if mine then "engine.update.restart" else "engine.update.out_of_date")
-			end,
-			tooltip = function(): string
-				return locale.s(if mine then "engine.update.restart_tip" else "engine.update.theirs_tip")
-			end,
-			on_click = if mine
-				then function()
-					local update = module()
-					if update then
-						update.restart()
-					end
-				end
-				else nil,
-			ui.row {
-				w = 20,
-				h = 20,
-				items = "center",
-				justify = "center",
-				rounded = "$radius.full",
-				bg = "$accent",
-				color = "$accent.text",
-				ds.Icon { name = if mine then "arrow-up" else "info-circle", size = 14 },
-			},
-		}
-	end, {
-		enter = motion.transition({ opacity = { 0, 1 }, duration = 140 }),
-		exit = motion.transition({ opacity = 0, duration = 100 }),
-	}))
-end
-
 -- You: your name, else your email; signed out, the workspace's ("Local",
 -- as Zeron's: kept on this device); nothing until the engine has said which.
 type User = { id: string?, name: string, avatar: string? }
@@ -583,6 +466,8 @@ local function account_entry(): Node
 	})
 end
 
+local updates_seen = ui.persist("shell_rail_updates_seen", nil :: string?)
+
 local function settings_entry(): Node
 	local function open(): boolean
 		return route.current:get().name == "settings"
@@ -594,18 +479,25 @@ local function settings_entry(): Node
 		key = "settings-trigger",
 		label = name,
 		tooltip = function(): string
-			return with_key(name(), "shell.settings")
+			local waiting = updates.waiting()
+			local words = with_key(name(), "shell.settings")
+			return if waiting then `{words}\n{waiting}` else words
 		end,
 		lit = open,
 		on_click = function()
 			if route.current:peek().name == "settings" then
 				route.leave_settings()
-			else
-				route.settings()
+				return
 			end
+			-- (The dot leads to what it marks, once for each thing that comes.)
+			local waiting = updates.waiting()
+			local new = waiting ~= nil and waiting ~= updates_seen:peek()
+			updates_seen:set(waiting)
+			route.settings(if new then "about" else nil)
 		end,
 		icon = "settings",
 		bold = "settings-bold",
+		badge = updates.Dot { id = "rail-settings-dot", absolute = true, right = -3, top = -3 },
 	}
 end
 
@@ -658,11 +550,6 @@ local function usage_entry(): Node
 	end)
 end
 
-local function tab_marks(): Node
-	local marks: any = boundary.load("@app/screens/shell/rail_tabs")
-	return if marks then marks.Zone() else ui.div { grow = 1 }
-end
-
 M.Rail = ui.component(function(): Node
 	-- Voice joins above Help.
 	local entries: { any } = {
@@ -671,10 +558,9 @@ M.Rail = ui.component(function(): Node
 		search(),
 		git(),
 		more(),
-		tab_marks(),
+		ui.div { grow = 1 },
 		help(),
 		settings_entry(),
-		update_entry(),
 		usage_entry(),
 		customize_entry(),
 		account_entry(),

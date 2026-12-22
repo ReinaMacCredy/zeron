@@ -23,6 +23,7 @@ local host = require("@app/screens/settings/host")
 local search = require("@app/screens/settings/search")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local waits = require("@app/screens/shell/updates")
 
 local M = {}
 
@@ -141,10 +142,12 @@ function M.update()
 		return
 	end
 	M.doing:set("updating")
+	waits.restarting(M.now:peek().self_updating == true and M.now:peek().flow == "ready")
 	host.call("about.apply"):after(function(answer: any)
 		updated_to:set(answer and answer.version or "")
 		M.doing:set("updated")
 	end, function(err: any)
+		waits.restarting(false)
 		local word = err.message
 		M.doing:set(if word == "held" then "" elseif word == "unmanaged" or word == "current" or word == "offline" then word else "failed")
 	end)
@@ -411,9 +414,11 @@ function M.view(): Node
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.about.updates_section"),
+			trail = waits.All {},
 			description = if M.now:peek().self_updating
 				then ui.t("settings.about.updates_self_description")
 				else ui.t("settings.about.updates_description"),
+			waits.Engine {},
 			ds.Settings.Group {
 				ui.column {
 					w_full = true,
@@ -426,6 +431,8 @@ function M.view(): Node
 						end,
 						control = ui.row {
 							items = "center",
+							gap = "$space.2",
+							waits.SkipHere {},
 							ui.show(function(): boolean
 								return now_update().accent == true
 							end, ds.Button {
@@ -473,6 +480,7 @@ function M.view(): Node
 					}),
 				},
 			},
+			ui.show(waits.listed, waits.List {}),
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.about.devices_section"),

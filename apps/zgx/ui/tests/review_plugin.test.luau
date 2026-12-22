@@ -1,10 +1,10 @@
 -- The Review built-in (screens/chat/review, its switch screens/plugins/builtins): a
--- Review button in the chat's header, there only with something to review
+-- Review row on the panel's page, there only with something to review
 -- and the built-in on, running the review and saying so while it runs; the
 -- findings a block of the transcript where the review was asked, each with
 -- its outcome, Fix on an open one and Fix all open in its head. On
 -- ui/review_plugin_fixture.luau: the chat fixture (its review host stood
--- in for) under the window's title bar.
+-- in for) beside that row.
 
 local function open(): any
 	local app = mount("review_plugin_fixture.luau")
@@ -44,14 +44,14 @@ local function landed(): any
 	return app
 end
 
-test("the chat's Review stands in its header only with something to review and the built-in on", function()
+test("the chat's Review stands on its panel only with something to review and the built-in on", function()
 	local app = open()
 	app:command("review_none")
 	app:frames(20)
 	expect(app:has("#chat-review")).to_be(false)
 	app:command("review_idle")
 	app:frames(20)
-	expect(app:has('#titlebar-actions >> #chat-review >> "Review"')).to_be(true)
+	expect(app:has('#chat-review >> "Review"')).to_be(true)
 	expect(calls(app)).to_contain("review.watch:s2")
 	-- Off in Settings → Plugins: gone at once; on, back.
 	app:command("review_builtin_off")
@@ -60,7 +60,7 @@ test("the chat's Review stands in its header only with something to review and t
 	app:command("review_builtin_on")
 	app:frames(20)
 	expect(app:has("#chat-review")).to_be(true)
-	-- (No composer chip: the header's is the one door.)
+	-- (No composer chip: the panel's is the one door.)
 	expect(app:has("#composer-review")).to_be(false)
 end)
 

@@ -52,7 +52,7 @@
 		// Washes over whatever is under them: hover a breath, pressed more.
 		"hover": "#ffffff0d",
 		"pressed": "#ffffff17",
-		"selection.item": "#ffffff1a",
+		"selection.item": "alpha({accent}, 0.15)",
 		// Scrollbars: no track (the content runs under it, as macOS's
 		// overlay bars), a thumb of the text's own ink, faint at rest and
 		// firmer under the pointer or dragged.
@@ -111,7 +111,7 @@
 			"sidebar": { "tint": "#ebebeb0d" },
 			// A panel's tab: shipping's `tab_frame` wash(0.10) chosen, `tab`'s
 			// wash(0.06) under the pointer (hsla(0, 0, 0.92, a)).
-			"tab": { "selected": "#ebebeb1a", "hover": "#ebebeb0f" },
+			"tab": { "selected": "{zeron.selected.flat.bg}", "hover": "#ebebeb0f" },
 			// A wall of printed cards in a dark room: the window's colour over
 			// each, so their paper reads as lit from the words' side, not
 			// brighter than the way on.
@@ -172,14 +172,12 @@
 				"on": "alpha({accent}, 0.78)",
 				"knob_lift": "0 1 2 0 #00000059"
 			},
-			// Selected: lighter, a firmer edge.
 			"selected": {
-				"bg": "#ffffff1c",
-				"ring": "#ffffff14",
+				"bg": "alpha({accent}, 0.15)",
+				"ring": "alpha({accent}, 0.2)",
 				"highlight": "0 0 0 0 #00000000",
 				"lift": "0 2 6 0 #00000073",
-				// Flat, as Zeron's sidebar rows: the shared wash alone.
-				"flat": { "bg": "#ebebeb24" }
+				"flat": { "bg": "alpha({accent}, 0.15)" }
 			},
 			// The way on: near-white, brighter under the pointer, sinking
 			// when pressed.
@@ -191,9 +189,9 @@
 			"accent.active": "#83699f",
 			// Menus and dropdowns: a deep charcoal over macOS's popover material
 			// (a light grey frost in dark), so it reads as our dark glass.
-			"menu": { "tint": "#08080826", "solid": "#1c1c1f", "shadow": "0 20 56 0 #00000052", "selected": "#ebebeb17" },
+			"menu": { "tint": "#08080826", "solid": "#1c1c1f", "shadow": "0 20 56 0 #00000052", "selected": "alpha({accent}, 0.15)" },
 			// What stands in a popup window: gpui's numbers, frost on and off.
-			"popup": { "tint": "#0c0c0c", "solid": "#27272a", "selected": "#ebebeb1c" },
+			"popup": { "tint": "#0c0c0c", "solid": "#27272a", "selected": "alpha({accent}, 0.15)" },
 			// A search's matched letters: the accent's wash firmer than light's
 			// (a faint violet on charcoal all but vanishes).
 			"match": { "wash": "alpha({accent}, 0.34)" },

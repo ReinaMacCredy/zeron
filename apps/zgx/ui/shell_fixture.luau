@@ -4,7 +4,6 @@ ds.setup()
 -- These fixtures' view: compact rows, no archived shelf, no project filter, whatever the defaults.
 do
 	local options = require("@app/screens/shell/sidebar").options
-	options.compact:set(true)
 	options.details.archived:set(false)
 	options.details.project_filter:set(false)
 end
