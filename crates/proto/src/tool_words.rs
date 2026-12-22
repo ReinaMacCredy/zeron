@@ -40,6 +40,46 @@ pub fn script_counts(commands: usize, tools: usize) -> String {
     .join(" · ")
 }
 
+/// The command on another device whose output a call to Zeron's `tool` only
+/// reads.
+pub fn device_read<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    let reads = tool == "run_on_device"
+        && !input["command"].is_string()
+        && input["wake"].as_bool() != Some(true);
+    input["commandId"].as_str().filter(|_| reads)
+}
+
+/// The rows of calls, each given as the command it reads ([`device_read`]):
+/// every row's calls by index. In a run of reads those of one command are one
+/// row, where its first stands; any other call has its own and ends the run.
+pub fn read_rows<'a>(calls: impl IntoIterator<Item = Option<&'a str>>) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut run: Vec<(&str, usize)> = Vec::new();
+    for (i, call) in calls.into_iter().enumerate() {
+        let known = run.iter().find(|(id, _)| Some(*id) == call);
+        if let Some((_, row)) = known {
+            rows[*row].push(i);
+            continue;
+        }
+        match call {
+            Some(id) => run.push((id, rows.len())),
+            None => run.clear(),
+        }
+        rows.push(vec![i]);
+    }
+    rows
+}
+
+/// What a row of folded reads names: "on PC · 3 times".
+pub fn read_times(target: &str, times: usize) -> String {
+    let times = format!("{times} times");
+    if target.is_empty() {
+        times
+    } else {
+        format!("{target} · {times}")
+    }
+}
+
 /// `show_image` or `show_visual`, whose picture is drawn on its own, by an MCP
 /// call's server and tool or another call's name (no server). Only Zeron's
 /// own: another server may ship a same-named tool.

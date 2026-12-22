@@ -9959,46 +9959,26 @@ fn script_len(parts: &[&Json]) -> usize {
 
 /// The command on another device whose output a call only reads.
 fn device_read(part: &Json) -> Option<&str> {
-    let input = &part["call"]["input"];
-    if part["kind"].as_str() != Some("tool") || zeron_tool(&part["call"]) != Some("run_on_device") || input["command"].is_string() || input["wake"].as_bool() == Some(true) {
+    if part["kind"].as_str() != Some("tool") {
         return None;
     }
-    input["commandId"].as_str()
+    tool_words::device_read(zeron_tool(&part["call"])?, &part["call"]["input"])
 }
 
 /// Rows for `parts`: reads of one command in a row are one row, the newest,
 /// under the first's id so it stays the same row while more come in.
 fn tool_rows(parts: &[&Json], live: bool) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::with_capacity(parts.len());
-    let mut at = 0;
-    while at < parts.len() {
-        let reads = parts[at..].iter().take_while(|p| device_read(p).is_some()).count();
-        if reads == 0 {
-            rows.extend(tool_live(parts[at], live && at + 1 == parts.len()));
-            at += 1;
+    for calls in tool_words::read_rows(parts.iter().map(|p| device_read(p))) {
+        let (first, newest) = (calls[0], calls[calls.len() - 1]);
+        let Some(row) = tool_live(parts[newest], live && newest + 1 == parts.len()) else { continue };
+        if calls.len() == 1 {
+            rows.push(row);
             continue;
         }
-        let end = at + reads;
-        let mut commands: Vec<(Option<&str>, Vec<usize>)> = Vec::new();
-        for i in at..end {
-            let id = device_read(parts[i]);
-            match commands.iter_mut().find(|(known, _)| *known == id) {
-                Some((_, reads)) => reads.push(i),
-                None => commands.push((id, vec![i])),
-            }
-        }
-        for (_, reads) in commands {
-            let newest = reads[reads.len() - 1];
-            let Some(row) = tool_live(parts[newest], live && newest + 1 == parts.len()) else { continue };
-            if reads.len() == 1 {
-                rows.push(row);
-                continue;
-            }
-            let times = format!("{} · {} times", row.field("target").map(text).unwrap_or_default(), reads.len());
-            let id = |i: usize| Value::from(parts[i]["id"].as_str().unwrap_or_default());
-            rows.push(with_fields(row, [("id", id(reads[0])), ("output_id", id(newest)), ("target", Value::from(times.trim_start_matches(" · ")))]));
-        }
-        at = end;
+        let target = tool_words::read_times(&row.field("target").map(text).unwrap_or_default(), calls.len());
+        let id = |i: usize| Value::from(parts[i]["id"].as_str().unwrap_or_default());
+        rows.push(with_fields(row, [("id", id(first)), ("output_id", id(newest)), ("target", Value::from(target.as_str()))]));
     }
     rows
 }
