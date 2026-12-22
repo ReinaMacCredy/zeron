@@ -1,0 +1,217 @@
+//! What a host owes its devices over the one socket they all share. Who goes next is decided when the socket
+//! has room, not when an answer is ready: on a slow uplink a line in order of arrival put every device's
+//! acknowledgements and liveness answers behind whichever big answer came first.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use tokio::sync::watch;
+
+use super::lock;
+
+/// What an urgent frame may find ahead of it on the wire. At 45 KB/s this is 0.7 s.
+pub(super) const PIECE_BYTES: usize = 32 << 10;
+/// Small answers in a row before a big one gets its next piece.
+const SMALL_RUN: u32 = 8;
+const WAITING_MAX: usize = 256;
+
+struct Waiting {
+    frames: VecDeque<Vec<u8>>,
+    item_of: Option<u64>,
+}
+
+#[derive(Default)]
+struct Lane {
+    small: VecDeque<Waiting>,
+    big: VecDeque<Waiting>,
+}
+
+#[derive(Default)]
+struct State {
+    urgent: VecDeque<Vec<u8>>,
+    lanes: HashMap<String, Lane>,
+    small_turn: VecDeque<String>,
+    big_turn: VecDeque<String>,
+    small_run: u32,
+    /// Streams with an item that is not on the wire yet, by connection and request.
+    owed: HashSet<(String, u64)>,
+}
+
+impl State {
+    fn take(&mut self) -> Option<Vec<u8>> {
+        if let Some(frame) = self.urgent.pop_front() {
+            return Some(frame);
+        }
+        if (self.small_run < SMALL_RUN || self.big_turn.is_empty())
+            && let Some(frame) = self.take_small()
+        {
+            self.small_run += 1;
+            return Some(frame);
+        }
+        self.small_run = 0;
+        self.take_big()
+    }
+
+    fn take_small(&mut self) -> Option<Vec<u8>> {
+        let conn = self.small_turn.pop_front()?;
+        let lane = self.lanes.get_mut(&conn)?;
+        let mut waiting = lane.small.pop_front()?;
+        if !lane.small.is_empty() {
+            self.small_turn.push_back(conn.clone());
+        }
+        if let Some(id) = waiting.item_of {
+            self.owed.remove(&(conn, id));
+        }
+        waiting.frames.pop_front()
+    }
+
+    /// One piece of one connection's oldest big answer: a device puts one such answer together at a time.
+    fn take_big(&mut self) -> Option<Vec<u8>> {
+        let conn = self.big_turn.pop_front()?;
+        let lane = self.lanes.get_mut(&conn)?;
+        let waiting = lane.big.front_mut()?;
+        let frame = waiting.frames.pop_front();
+        let sent = waiting.frames.is_empty().then_some(waiting.item_of);
+        if sent.is_some() {
+            lane.big.pop_front();
+        }
+        if !lane.big.is_empty() {
+            self.big_turn.push_back(conn.clone());
+        }
+        if let Some(Some(id)) = sent {
+            self.owed.remove(&(conn, id));
+        }
+        frame
+    }
+}
+
+pub(super) struct Outbox {
+    state: Mutex<State>,
+    moved: watch::Sender<()>,
+}
+
+impl Outbox {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State::default()),
+            moved: watch::channel(()).0,
+        })
+    }
+
+    async fn until<T>(&self, mut ready: impl FnMut(&mut State) -> Option<T>) -> T {
+        let mut moved = self.moved.subscribe();
+        loop {
+            if let Some(found) = ready(&mut lock(&self.state)) {
+                return found;
+            }
+            let _ = moved.changed().await;
+        }
+    }
+
+    pub(super) async fn next(&self) -> Vec<u8> {
+        let frame = self.until(State::take).await;
+        self.moved.send_replace(());
+        frame
+    }
+
+    pub(super) fn urgent(&self, frame: Vec<u8>) {
+        lock(&self.state).urgent.push_back(frame);
+        self.moved.send_replace(());
+    }
+
+    pub(super) fn open(&self, conn: &str) {
+        lock(&self.state).lanes.entry(conn.to_owned()).or_default();
+    }
+
+    /// Its device has gone: nothing still waiting for it is worth the wire.
+    pub(super) fn close(&self, conn: &str) {
+        {
+            let mut state = lock(&self.state);
+            state.lanes.remove(conn);
+            state.small_turn.retain(|c| c != conn);
+            state.big_turn.retain(|c| c != conn);
+            state.owed.retain(|(c, _)| c != conn);
+        }
+        self.moved.send_replace(());
+    }
+
+    /// False once the connection has closed.
+    pub(super) async fn push(
+        &self,
+        conn: &str,
+        frames: Vec<Vec<u8>>,
+        item_of: Option<u64>,
+    ) -> bool {
+        let mut waiting = Some(Waiting { frames: frames.into(), item_of });
+        let queued = self
+            .until(|state| {
+                let Some(lane) = state.lanes.get_mut(conn) else {
+                    return Some(false);
+                };
+                if lane.small.len() + lane.big.len() >= WAITING_MAX {
+                    return None;
+                }
+                let waiting = waiting.take()?;
+                let big = waiting.frames.len() > 1
+                    || waiting.frames.front().is_some_and(|f| f.len() > PIECE_BYTES);
+                let (line, turn) = if big {
+                    (&mut lane.big, &mut state.big_turn)
+                } else {
+                    (&mut lane.small, &mut state.small_turn)
+                };
+                if line.is_empty() {
+                    turn.push_back(conn.to_owned());
+                }
+                line.push_back(waiting);
+                Some(true)
+            })
+            .await;
+        self.moved.send_replace(());
+        queued
+    }
+
+    pub(super) fn settle(&self, conn: &str, id: u64) {
+        lock(&self.state).owed.remove(&(conn.to_owned(), id));
+        self.moved.send_replace(());
+    }
+
+    /// The stream asked for its next item only once the last one is on the wire, so a watch skips to the
+    /// newest value on a slow link, and no item overtakes an earlier one of its stream.
+    pub(super) fn paced(
+        self: &Arc<Self>,
+        conn: &str,
+        id: u64,
+        stream: BoxStream<'static, serde_json::Value>,
+    ) -> BoxStream<'static, serde_json::Value> {
+        let (outbox, key) = (self.clone(), (conn.to_owned(), id));
+        futures::stream::unfold(stream, move |mut stream| {
+            let (outbox, key) = (outbox.clone(), key.clone());
+            async move {
+                outbox
+                    .until(|state| (!state.owed.contains(&key)).then_some(()))
+                    .await;
+                let item = stream.next().await?;
+                {
+                    let mut state = lock(&outbox.state);
+                    if state.lanes.contains_key(&key.0) {
+                        state.owed.insert(key);
+                    }
+                }
+                Some((item, stream))
+            }
+        })
+        .boxed()
+    }
+}
+
+/// The request a stream item answers, read off the frame as [`crate::ServerFrame`] writes it.
+pub(super) fn item_of(text: &str) -> Option<u64> {
+    let rest = text.strip_prefix("{\"id\":")?;
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    rest[end..]
+        .starts_with(",\"item\":")
+        .then(|| rest[..end].parse().ok())
+        .flatten()
+}

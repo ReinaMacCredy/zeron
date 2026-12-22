@@ -35,6 +35,8 @@ struct RelayState {
     clients: HashMap<String, mpsc::UnboundedSender<Out>>,
     blackhole_host_bound: bool,
     largest_host_message: usize,
+    /// Bytes a second the relay takes from the host: its uplink. 0 is no limit.
+    host_uplink: u64,
 }
 
 struct FakeRelay {
@@ -179,6 +181,10 @@ async fn handle_socket(stream: tokio::net::TcpStream, state: Arc<Mutex<RelayStat
         let Ok((header, payload)) = decode_device_frame(&bytes) else {
             break;
         };
+        let uplink = state.lock().expect("lock").host_uplink;
+        if is_host && uplink > 0 {
+            tokio::time::sleep(Duration::from_secs_f64(bytes.len() as f64 / uplink as f64)).await;
+        }
         let mut st = state.lock().expect("lock");
         if is_host {
             st.largest_host_message = st.largest_host_message.max(bytes.len());
@@ -290,6 +296,29 @@ impl RpcService for TestService {
                 let n = params.get("n").and_then(|v| v.as_u64()).unwrap_or(0);
                 Ok(RpcReply::Stream(
                     futures::stream::iter((0..n).map(|i| serde_json::json!(i))).boxed(),
+                ))
+            }
+            // The newest of a value that changes every 10 ms, as a watch over the engine's session list is.
+            "Newest" => {
+                let bytes = params.get("bytes").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let (tx, rx) = tokio::sync::watch::channel(0u64);
+                tokio::spawn(async move {
+                    for n in 1.. {
+                        if tx.send(n).is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                });
+                let started = std::time::Instant::now();
+                Ok(RpcReply::Stream(
+                    futures::stream::unfold(rx, move |mut rx| async move {
+                        rx.changed().await.ok()?;
+                        let n = *rx.borrow_and_update();
+                        let at = started.elapsed().as_millis() as u64;
+                        Some((serde_json::json!({ "n": n, "at": at, "fill": "x".repeat(bytes) }), rx))
+                    })
+                    .boxed(),
                 ))
             }
             "Never" => {
@@ -755,6 +784,7 @@ async fn live_edge_relay_round_trip() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn zombie_relay_path_trips_the_echo_deadline() {
+    let _liveness = LIVENESS.lock().await;
     zeron_rpc::device_room::set_client_liveness_for_tests(
         Duration::from_millis(100),
         Duration::from_millis(600),
@@ -844,6 +874,58 @@ async fn a_huge_reply_crosses_the_relay_in_pieces() {
         .await
         .expect("echo");
     assert_eq!(echoed["params"], 1);
+}
+
+/// The liveness knobs are the process's: a test that turns them and one that loads a link take turns.
+static LIVENESS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_newest_of_a_watch() {
+    let _liveness = LIVENESS.lock().await;
+    let relay = FakeRelay::start().await;
+    let _host = HostRelay::spawn(
+        relay_config(&relay.edge_url(), 100),
+        TestService::new("host"),
+        noop_nudge(),
+    );
+    relay.wait_host_connected().await;
+    let links = [0, 1, 2].map(|_| cache(&relay.edge_url()));
+    let watcher = links[0].client("dev-a").await.expect("dial");
+    let reader = links[1].client("dev-a").await.expect("dial");
+    let uploader = links[2].client("dev-a").await.expect("dial");
+    relay.state.lock().unwrap().host_uplink = 400_000;
+
+    let started = std::time::Instant::now();
+    let mut watch = watcher
+        .subscribe("Newest", serde_json::json!({ "bytes": 60_000 }))
+        .await
+        .expect("watch");
+    let big = tokio::spawn({
+        let reader = reader.clone();
+        async move { reader.call("Big", serde_json::json!({ "bytes": 1_200_000 })).await }
+    });
+    let watched = tokio::spawn(async move {
+        let (mut last, mut stalest) = (0, 0);
+        while started.elapsed() < Duration::from_secs(4) {
+            let item = watch.recv().await.expect("an item");
+            let n = item["n"].as_u64().unwrap();
+            assert!(n > last, "in order: {n} after {last}");
+            last = n;
+            stalest = stalest.max(started.elapsed().as_millis() as u64 - item["at"].as_u64().unwrap());
+        }
+        stalest
+    });
+    let mut slowest = Duration::ZERO;
+    while started.elapsed() < Duration::from_secs(4) {
+        let asked = std::time::Instant::now();
+        uploader.call("Echo", serde_json::json!(1)).await.expect("echo");
+        slowest = slowest.max(asked.elapsed());
+    }
+    let stalest = watched.await.unwrap();
+    // About 0.9 s of either is what the loopback's own buffers hold.
+    assert!(slowest < Duration::from_millis(1_800), "an acknowledgement waited {slowest:?} behind the big answers");
+    assert!(stalest < 2_000, "a watch showed a value {stalest} ms old");
+    assert_eq!(big.await.unwrap().expect("whole").as_str().unwrap().len(), 1_200_000);
 }
 
 async fn raw_client(

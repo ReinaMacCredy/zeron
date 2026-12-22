@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, StreamExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::error::{Error as WsError, UrlError};
@@ -13,14 +13,26 @@ const STAGGER: Duration = Duration::from_millis(250);
 
 pub type WsStream = crate::socket::Connection<MaybeTlsStream<crate::socket::ProgressIo<TcpStream>>>;
 
+/// What a device link keeps in the kernel. Left to grow it reaches megabytes, minutes of a slow uplink that
+/// nothing urgent can overtake; this much still carries 1 MB/s over a 60 ms round trip.
+const LINK_SEND_BUFFER: u32 = 64 * 1024;
+
 pub async fn connect_ws(url: &str) -> Result<WsStream, WsError> {
-    connect_ws_with_headers(url).await.map(|(ws, _)| ws)
+    connect(url, None).await.map(|(ws, _)| ws)
 }
 
-pub async fn connect_ws_with_headers(
+/// A device link: calls and answers of every size, where the small ones must not wait long.
+pub async fn connect_link(
     url: &str,
 ) -> Result<(WsStream, tokio_tungstenite::tungstenite::http::HeaderMap), WsError> {
-    tokio::time::timeout(Duration::from_secs(20), connect_ws_inner(url))
+    connect(url, Some(LINK_SEND_BUFFER)).await
+}
+
+async fn connect(
+    url: &str,
+    send_buffer: Option<u32>,
+) -> Result<(WsStream, tokio_tungstenite::tungstenite::http::HeaderMap), WsError> {
+    tokio::time::timeout(Duration::from_secs(20), connect_ws_inner(url, send_buffer))
         .await
         .map_err(|_| {
             WsError::Io(io::Error::new(
@@ -41,6 +53,7 @@ fn ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
 
 async fn connect_ws_inner(
     url: &str,
+    send_buffer: Option<u32>,
 ) -> Result<(WsStream, tokio_tungstenite::tungstenite::http::HeaderMap), WsError> {
     let request = url.into_client_request()?;
     let uri = request.uri();
@@ -57,7 +70,7 @@ async fn connect_ws_inner(
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
         .await?
         .collect();
-    let stream = race_connect(interleave_families(addrs))
+    let stream = race_connect(interleave_families(addrs), send_buffer)
         .await
         .map_err(|err| io::Error::new(err.kind(), format!("{host}:{port}: {err}")))?;
     let _ = stream.set_nodelay(true);
@@ -75,7 +88,22 @@ async fn connect_ws_inner(
     ))
 }
 
-async fn race_connect(mut queue: VecDeque<SocketAddr>) -> io::Result<TcpStream> {
+async fn open(addr: SocketAddr, send_buffer: Option<u32>) -> io::Result<TcpStream> {
+    let socket = if addr.is_ipv6() {
+        TcpSocket::new_v6()?
+    } else {
+        TcpSocket::new_v4()?
+    };
+    if let Some(bytes) = send_buffer {
+        let _ = socket.set_send_buffer_size(bytes);
+    }
+    socket.connect(addr).await
+}
+
+async fn race_connect(
+    mut queue: VecDeque<SocketAddr>,
+    send_buffer: Option<u32>,
+) -> io::Result<TcpStream> {
     let Some(first) = queue.pop_front() else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -83,7 +111,7 @@ async fn race_connect(mut queue: VecDeque<SocketAddr>) -> io::Result<TcpStream> 
         ));
     };
     let mut pending = FuturesUnordered::new();
-    pending.push(TcpStream::connect(first));
+    pending.push(open(first, send_buffer));
     let stagger = tokio::time::sleep(STAGGER);
     tokio::pin!(stagger);
 
@@ -94,7 +122,7 @@ async fn race_connect(mut queue: VecDeque<SocketAddr>) -> io::Result<TcpStream> 
                 Some(Err(err)) => {
                     match queue.pop_front() {
                         Some(addr) => {
-                            pending.push(TcpStream::connect(addr));
+                            pending.push(open(addr, send_buffer));
                             stagger.as_mut().reset(tokio::time::Instant::now() + STAGGER);
                         }
                         None if pending.is_empty() => return Err(err),
@@ -105,7 +133,7 @@ async fn race_connect(mut queue: VecDeque<SocketAddr>) -> io::Result<TcpStream> 
             },
             _ = stagger.as_mut(), if !queue.is_empty() => {
                 if let Some(addr) = queue.pop_front() {
-                    pending.push(TcpStream::connect(addr));
+                    pending.push(open(addr, send_buffer));
                 }
                 stagger.as_mut().reset(tokio::time::Instant::now() + STAGGER);
             }
@@ -205,7 +233,7 @@ mod tests {
         ]
         .into();
         let started = std::time::Instant::now();
-        let stream = tokio::time::timeout(Duration::from_secs(5), race_connect(queue))
+        let stream = tokio::time::timeout(Duration::from_secs(5), race_connect(queue, None))
             .await
             .expect("raced connect hung on the blackholed address")
             .unwrap();
@@ -231,7 +259,7 @@ mod tests {
             format!("127.0.0.1:{pb}").parse().unwrap(),
         ]
         .into();
-        let err = tokio::time::timeout(Duration::from_secs(5), race_connect(queue))
+        let err = tokio::time::timeout(Duration::from_secs(5), race_connect(queue, None))
             .await
             .expect("failed race must resolve promptly")
             .unwrap_err();
