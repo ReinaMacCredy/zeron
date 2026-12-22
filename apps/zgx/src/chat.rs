@@ -9962,6 +9962,7 @@ fn zeron_said(part: &Json) -> (String, Option<String>, MarkedStep) {
             let on = |what: &str| arg("device").map_or_else(|| what.to_owned(), |device| format!("{what} on {device}").trim().to_owned());
             match arg("command") {
                 Some(command) => ("Ran", Some(on(&short_command(command))), None),
+                None if input["stop"].as_bool() == Some(true) => ("Stopped a command", Some(on("")), None),
                 None if input["wake"].as_bool() == Some(true) => ("Asked to be woken", Some(on("by a command")), None),
                 None => ("Read a command's output", Some(on("")), None),
             }
@@ -10020,7 +10021,7 @@ fn script_len(parts: &[&Json]) -> usize {
 /// The command on another device whose output a call only reads.
 fn device_read(part: &Json) -> Option<&str> {
     let input = &part["call"]["input"];
-    if part["kind"].as_str() != Some("tool") || zeron_tool(&part["call"]) != Some("run_on_device") || input["command"].is_string() || input["wake"].as_bool() == Some(true) {
+    if part["kind"].as_str() != Some("tool") || zeron_tool(&part["call"]) != Some("run_on_device") || input["command"].is_string() || ["wake", "stop"].iter().any(|flag| input[flag].as_bool() == Some(true)) {
         return None;
     }
     input["commandId"].as_str()
