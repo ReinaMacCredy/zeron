@@ -201,7 +201,7 @@ pub(crate) fn reads(host: &str, now: i64) -> Vec<SessionMessageEntry> {
     ));
     settled.push(text(
         "t1",
-        "The engine tests pass. The desktop and client checks run side by side now.",
+        "The engine tests pass. The client and phone checks run side by side now.",
     ));
     settled.push(start("q1", "cargo check -p zeron-client"));
     settled.push(start("q2", "cargo check -p zeron-mobile"));
