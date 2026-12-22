@@ -1557,9 +1557,14 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     
     func pullRequestDevices()  -> [PrDevice]
     
+    /**
+     * Every open pull request of these repositories, as one board.
+     */
+    func pullRequestList(deviceId: String, repositories: [String], stars: [String])  -> PullRequestBoard
+    
     func pullRequestPage(deviceId: String, url: String)  -> PullRequestPage
     
-    func pullRequestRepositories(deviceId: String) async  -> [PrRepository]
+    func pullRequestRepositories(deviceId: String) async  -> PrRepositories
     
     func deviceActivateAccount(deviceId: String, harness: String, accountId: String) async throws  -> [DeviceAccountInfo]
     
@@ -3396,6 +3401,21 @@ open func pullRequestDevices() -> [PrDevice]  {
 })
 }
     
+    /**
+     * Every open pull request of these repositories, as one board.
+     */
+open func pullRequestList(deviceId: String, repositories: [String], stars: [String]) -> PullRequestBoard  {
+    return try!  FfiConverterTypePullRequestBoard_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_pull_request_list(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(deviceId),
+        FfiConverterSequenceString.lower(repositories),
+        FfiConverterSequenceString.lower(stars),uniffiCallStatus
+    )
+})
+}
+    
 open func pullRequestPage(deviceId: String, url: String) -> PullRequestPage  {
     return try!  FfiConverterTypePullRequestPage_lift(try! rustCall() {
         uniffiCallStatus in
@@ -3407,7 +3427,7 @@ open func pullRequestPage(deviceId: String, url: String) -> PullRequestPage  {
 })
 }
     
-open func pullRequestRepositories(deviceId: String)async  -> [PrRepository]  {
+open func pullRequestRepositories(deviceId: String)async  -> PrRepositories  {
     return
         try!  await uniffiRustCallAsync(
             rustFutureFunc: {
@@ -3418,7 +3438,7 @@ open func pullRequestRepositories(deviceId: String)async  -> [PrRepository]  {
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypePrRepository.lift,
+            liftFunc: FfiConverterTypePrRepositories_lift,
             errorHandler: nil
             
         )
@@ -5267,7 +5287,10 @@ public protocol PullRequestBoardProtocol: AnyObject, Sendable {
     
     func setQuery(query: String)  -> PrBoardView
     
-    func setRepository(repository: String) async  -> PrBoardView
+    /**
+     * Narrows the board to one of its repositories; `None` shows them all.
+     */
+    func setRepository(repository: String?)  -> PrBoardView
     
     func setSort(field: PrSortField, ascending: Bool)  -> PrBoardView
     
@@ -5392,21 +5415,17 @@ open func setQuery(query: String) -> PrBoardView  {
 })
 }
     
-open func setRepository(repository: String)async  -> PrBoardView  {
-    return
-        try!  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_method_pullrequestboard_set_repository(
-                        self.uniffiCloneHandle(),FfiConverterString.lower(repository)
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypePrBoardView_lift,
-            errorHandler: nil
-            
-        )
+    /**
+     * Narrows the board to one of its repositories; `None` shows them all.
+     */
+open func setRepository(repository: String?) -> PrBoardView  {
+    return try!  FfiConverterTypePrBoardView_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_pullrequestboard_set_repository(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(repository),uniffiCallStatus
+    )
+})
 }
     
 open func setSort(field: PrSortField, ascending: Bool) -> PrBoardView  {
@@ -5985,6 +6004,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func runProjectAction(actionId: String) async throws  -> String
     
     func send(request: SendRequest) throws  -> SendOutcome
+    
+    /**
+     * Sends only this: comments staged for the person's own message stay staged.
+     */
+    func sendAlone(text: String, busy: BusyPolicy) throws  -> SendOutcome
     
     func sendQueuedNow(id: String) async throws  -> Bool
     
@@ -6770,6 +6794,20 @@ open func send(request: SendRequest)throws  -> SendOutcome  {
     uniffi_zeron_mobile_fn_method_sessionhandle_send(
             self.uniffiCloneHandle(),
         FfiConverterTypeSendRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sends only this: comments staged for the person's own message stay staged.
+     */
+open func sendAlone(text: String, busy: BusyPolicy)throws  -> SendOutcome  {
+    return try  FfiConverterTypeSendOutcome_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_send_alone(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterTypeBusyPolicy_lower(busy),uniffiCallStatus
     )
 })
 }
@@ -7603,6 +7641,11 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
     
     func setViewport(width: Float, textScale: Float) 
     
+    /**
+     * The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+     */
+    func setVisualMenus(menus: Bool) 
+    
     func setVisualSource(client: CoreClient, deviceId: String, pixelScale: Float) 
     
     func toggle(key: UInt64) 
@@ -7785,6 +7828,18 @@ open func setViewport(width: Float, textScale: Float)  {try! rustCall() {
             self.uniffiCloneHandle(),
         FfiConverterFloat.lower(width),
         FfiConverterFloat.lower(textScale),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+     */
+open func setVisualMenus(menus: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_transcriptview_set_visual_menus(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(menus),uniffiCallStatus
     )
 }
 }
@@ -8095,6 +8150,8 @@ public protocol VisualListener: AnyObject, Sendable {
     
     func frame(frame: SurfaceFrame) 
     
+    func send(message: VisualMessage) 
+    
 }
 open class VisualListenerImpl: VisualListener, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -8167,6 +8224,15 @@ open func frame(frame: SurfaceFrame)  {try! rustCall() {
 }
 }
     
+open func send(message: VisualMessage)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visuallistener_send(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeVisualMessage_lower(message),uniffiCallStatus
+    )
+}
+}
+    
 
     
 }
@@ -8232,6 +8298,30 @@ fileprivate struct UniffiCallbackInterfaceVisualListener {
                 }
                 return uniffiObj.frame(
                      frame: try FfiConverterTypeSurfaceFrame_lift(frame)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        send: { (
+            uniffiHandle: UInt64,
+            message: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeVisualListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.send(
+                     message: try FfiConverterTypeVisualMessage_lift(message)
                 )
             }
 
@@ -8328,15 +8418,31 @@ public protocol VisualSessionProtocol: AnyObject, Sendable {
     
     func attach(listener: VisualListener, dark: Bool, reduceMotion: Bool) 
     
+    func choose(control: UInt64, index: UInt32) 
+    
     func detach() 
     
     func pointer(surface: UInt64, phase: PointerPhase, x: Float, y: Float) 
     
+    /**
+     * Whether the chat took the message `VisualListener::send` gave.
+     */
+    func sent(message: UInt64, taken: Bool) 
+    
     func setAppearance(dark: Bool) 
+    
+    /**
+     * Whether this chat takes a message from it; without it what sends is drawn off.
+     */
+    func setCanSend(can: Bool) 
     
     func slide(control: UInt64, fraction: Float) 
     
+    func submit(control: UInt64) 
+    
     func title()  -> String
+    
+    func typeText(control: UInt64, text: String) 
     
 }
 open class VisualSession: VisualSessionProtocol, @unchecked Sendable {
@@ -8412,6 +8518,16 @@ open func attach(listener: VisualListener, dark: Bool, reduceMotion: Bool)  {try
 }
 }
     
+open func choose(control: UInt64, index: UInt32)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_choose(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(control),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
+    )
+}
+}
+    
 open func detach()  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_visualsession_detach(
@@ -8432,11 +8548,36 @@ open func pointer(surface: UInt64, phase: PointerPhase, x: Float, y: Float)  {tr
 }
 }
     
+    /**
+     * Whether the chat took the message `VisualListener::send` gave.
+     */
+open func sent(message: UInt64, taken: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_sent(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(message),
+        FfiConverterBool.lower(taken),uniffiCallStatus
+    )
+}
+}
+    
 open func setAppearance(dark: Bool)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_visualsession_set_appearance(
             self.uniffiCloneHandle(),
         FfiConverterBool.lower(dark),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Whether this chat takes a message from it; without it what sends is drawn off.
+     */
+open func setCanSend(can: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_set_can_send(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(can),uniffiCallStatus
     )
 }
 }
@@ -8451,6 +8592,15 @@ open func slide(control: UInt64, fraction: Float)  {try! rustCall() {
 }
 }
     
+open func submit(control: UInt64)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_submit(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(control),uniffiCallStatus
+    )
+}
+}
+    
 open func title() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -8458,6 +8608,16 @@ open func title() -> String  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+open func typeText(control: UInt64, text: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_visualsession_type_text(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(control),
+        FfiConverterString.lower(text),uniffiCallStatus
+    )
+}
 }
     
 
@@ -17592,6 +17752,9 @@ public func FfiConverterTypePrAskContext_lower(_ value: PrAskContext) -> RustBuf
 
 public struct PrBoardView: Equatable, Hashable {
     public var deviceId: String
+    /**
+     * Empty when the board shows every repository it was opened with.
+     */
     public var repository: String
     public var filter: PrFilter
     public var view: PrPersonalView
@@ -17606,7 +17769,10 @@ public struct PrBoardView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(deviceId: String, repository: String, filter: PrFilter, view: PrPersonalView, sortField: PrSortField, ascending: Bool, query: String, groups: [PrGroup], empty: String?, error: PrNotice?, canLoadMore: Bool, summary: String) {
+    public init(deviceId: String, 
+        /**
+         * Empty when the board shows every repository it was opened with.
+         */repository: String, filter: PrFilter, view: PrPersonalView, sortField: PrSortField, ascending: Bool, query: String, groups: [PrGroup], empty: String?, error: PrNotice?, canLoadMore: Bool, summary: String) {
         self.deviceId = deviceId
         self.repository = repository
         self.filter = filter
@@ -18042,6 +18208,7 @@ public func FfiConverterTypePrControlsView_lower(_ value: PrControlsView) -> Rus
 
 public struct PrDetailView: Equatable, Hashable {
     public var url: String
+    public var starKey: String
     public var repository: String
     public var number: UInt64
     public var title: String
@@ -18051,8 +18218,16 @@ public struct PrDetailView: Equatable, Hashable {
     public var review: PrChip?
     public var ci: PrChip
     public var branch: String
+    public var base: String
+    public var head: String
+    /**
+     * `None` while GitHub has not worked it out.
+     */
+    public var conflicts: Bool?
+    public var verdicts: [PrVerdict]
     public var changes: String
     public var fileCount: UInt32
+    public var files: [PrFile]
     public var blockers: [String]
     public var attention: [String]
     public var missing: [String]
@@ -18066,8 +18241,12 @@ public struct PrDetailView: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(url: String, repository: String, number: UInt64, title: String, body: String, author: String, state: PrChip, review: PrChip?, ci: PrChip, branch: String, changes: String, fileCount: UInt32, blockers: [String], attention: [String], missing: [String], checks: [PrCheckRow], checksEmpty: String?, activity: [PrActivity], openThreads: UInt32, handoffs: [PrHandoff], canJudge: Bool, isOpen: Bool) {
+    public init(url: String, starKey: String, repository: String, number: UInt64, title: String, body: String, author: String, state: PrChip, review: PrChip?, ci: PrChip, branch: String, base: String, head: String, 
+        /**
+         * `None` while GitHub has not worked it out.
+         */conflicts: Bool?, verdicts: [PrVerdict], changes: String, fileCount: UInt32, files: [PrFile], blockers: [String], attention: [String], missing: [String], checks: [PrCheckRow], checksEmpty: String?, activity: [PrActivity], openThreads: UInt32, handoffs: [PrHandoff], canJudge: Bool, isOpen: Bool) {
         self.url = url
+        self.starKey = starKey
         self.repository = repository
         self.number = number
         self.title = title
@@ -18077,8 +18256,13 @@ public struct PrDetailView: Equatable, Hashable {
         self.review = review
         self.ci = ci
         self.branch = branch
+        self.base = base
+        self.head = head
+        self.conflicts = conflicts
+        self.verdicts = verdicts
         self.changes = changes
         self.fileCount = fileCount
+        self.files = files
         self.blockers = blockers
         self.attention = attention
         self.missing = missing
@@ -18108,6 +18292,7 @@ public struct FfiConverterTypePrDetailView: FfiConverterRustBuffer {
         return
             try PrDetailView(
                 url: FfiConverterString.read(from: &buf), 
+                starKey: FfiConverterString.read(from: &buf), 
                 repository: FfiConverterString.read(from: &buf), 
                 number: FfiConverterUInt64.read(from: &buf), 
                 title: FfiConverterString.read(from: &buf), 
@@ -18117,8 +18302,13 @@ public struct FfiConverterTypePrDetailView: FfiConverterRustBuffer {
                 review: FfiConverterOptionTypePrChip.read(from: &buf), 
                 ci: FfiConverterTypePrChip.read(from: &buf), 
                 branch: FfiConverterString.read(from: &buf), 
+                base: FfiConverterString.read(from: &buf), 
+                head: FfiConverterString.read(from: &buf), 
+                conflicts: FfiConverterOptionBool.read(from: &buf), 
+                verdicts: FfiConverterSequenceTypePrVerdict.read(from: &buf), 
                 changes: FfiConverterString.read(from: &buf), 
                 fileCount: FfiConverterUInt32.read(from: &buf), 
+                files: FfiConverterSequenceTypePrFile.read(from: &buf), 
                 blockers: FfiConverterSequenceString.read(from: &buf), 
                 attention: FfiConverterSequenceString.read(from: &buf), 
                 missing: FfiConverterSequenceString.read(from: &buf), 
@@ -18134,6 +18324,7 @@ public struct FfiConverterTypePrDetailView: FfiConverterRustBuffer {
 
     public static func write(_ value: PrDetailView, into buf: inout [UInt8]) {
         FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.starKey, into: &buf)
         FfiConverterString.write(value.repository, into: &buf)
         FfiConverterUInt64.write(value.number, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
@@ -18143,8 +18334,13 @@ public struct FfiConverterTypePrDetailView: FfiConverterRustBuffer {
         FfiConverterOptionTypePrChip.write(value.review, into: &buf)
         FfiConverterTypePrChip.write(value.ci, into: &buf)
         FfiConverterString.write(value.branch, into: &buf)
+        FfiConverterString.write(value.base, into: &buf)
+        FfiConverterString.write(value.head, into: &buf)
+        FfiConverterOptionBool.write(value.conflicts, into: &buf)
+        FfiConverterSequenceTypePrVerdict.write(value.verdicts, into: &buf)
         FfiConverterString.write(value.changes, into: &buf)
         FfiConverterUInt32.write(value.fileCount, into: &buf)
+        FfiConverterSequenceTypePrFile.write(value.files, into: &buf)
         FfiConverterSequenceString.write(value.blockers, into: &buf)
         FfiConverterSequenceString.write(value.attention, into: &buf)
         FfiConverterSequenceString.write(value.missing, into: &buf)
@@ -18229,6 +18425,64 @@ public func FfiConverterTypePrDevice_lift(_ buf: RustBuffer) throws -> PrDevice 
 #endif
 public func FfiConverterTypePrDevice_lower(_ value: PrDevice) -> RustBuffer {
     return FfiConverterTypePrDevice.lower(value)
+}
+
+
+public struct PrFile: Equatable, Hashable {
+    public var path: String
+    public var additions: UInt32
+    public var deletions: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(path: String, additions: UInt32, deletions: UInt32) {
+        self.path = path
+        self.additions = additions
+        self.deletions = deletions
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PrFile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePrFile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PrFile {
+        return
+            try PrFile(
+                path: FfiConverterString.read(from: &buf), 
+                additions: FfiConverterUInt32.read(from: &buf), 
+                deletions: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PrFile, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.path, into: &buf)
+        FfiConverterUInt32.write(value.additions, into: &buf)
+        FfiConverterUInt32.write(value.deletions, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrFile_lift(_ buf: RustBuffer) throws -> PrFile {
+    return try FfiConverterTypePrFile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrFile_lower(_ value: PrFile) -> RustBuffer {
+    return FfiConverterTypePrFile.lower(value)
 }
 
 
@@ -18572,6 +18826,60 @@ public func FfiConverterTypePrNotice_lower(_ value: PrNotice) -> RustBuffer {
 }
 
 
+public struct PrRepositories: Equatable, Hashable {
+    public var repositories: [PrRepository]
+    public var error: PrNotice?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(repositories: [PrRepository], error: PrNotice?) {
+        self.repositories = repositories
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PrRepositories: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePrRepositories: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PrRepositories {
+        return
+            try PrRepositories(
+                repositories: FfiConverterSequenceTypePrRepository.read(from: &buf), 
+                error: FfiConverterOptionTypePrNotice.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PrRepositories, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypePrRepository.write(value.repositories, into: &buf)
+        FfiConverterOptionTypePrNotice.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrRepositories_lift(_ buf: RustBuffer) throws -> PrRepositories {
+    return try FfiConverterTypePrRepositories.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrRepositories_lower(_ value: PrRepositories) -> RustBuffer {
+    return FfiConverterTypePrRepositories.lower(value)
+}
+
+
 public struct PrRepository: Equatable, Hashable {
     public var repository: String
     public var projectId: String
@@ -18686,6 +18994,7 @@ public func FfiConverterTypePrReviewer_lower(_ value: PrReviewer) -> RustBuffer 
 
 public struct PrRow: Equatable, Hashable {
     public var url: String
+    public var repository: String
     public var starKey: String
     public var starred: Bool
     public var number: UInt64
@@ -18702,8 +19011,9 @@ public struct PrRow: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(url: String, starKey: String, starred: Bool, number: UInt64, title: String, author: String, status: String, statusTone: PrTone, glyphTone: PrTone, ciLabel: String, ciTone: PrTone, changes: String, updated: String, accessibility: String) {
+    public init(url: String, repository: String, starKey: String, starred: Bool, number: UInt64, title: String, author: String, status: String, statusTone: PrTone, glyphTone: PrTone, ciLabel: String, ciTone: PrTone, changes: String, updated: String, accessibility: String) {
         self.url = url
+        self.repository = repository
         self.starKey = starKey
         self.starred = starred
         self.number = number
@@ -18736,6 +19046,7 @@ public struct FfiConverterTypePrRow: FfiConverterRustBuffer {
         return
             try PrRow(
                 url: FfiConverterString.read(from: &buf), 
+                repository: FfiConverterString.read(from: &buf), 
                 starKey: FfiConverterString.read(from: &buf), 
                 starred: FfiConverterBool.read(from: &buf), 
                 number: FfiConverterUInt64.read(from: &buf), 
@@ -18754,6 +19065,7 @@ public struct FfiConverterTypePrRow: FfiConverterRustBuffer {
 
     public static func write(_ value: PrRow, into buf: inout [UInt8]) {
         FfiConverterString.write(value.url, into: &buf)
+        FfiConverterString.write(value.repository, into: &buf)
         FfiConverterString.write(value.starKey, into: &buf)
         FfiConverterBool.write(value.starred, into: &buf)
         FfiConverterUInt64.write(value.number, into: &buf)
@@ -18853,6 +19165,63 @@ public func FfiConverterTypePrThread_lift(_ buf: RustBuffer) throws -> PrThread 
 #endif
 public func FfiConverterTypePrThread_lower(_ value: PrThread) -> RustBuffer {
     return FfiConverterTypePrThread.lower(value)
+}
+
+
+/**
+ * Where one reviewer stands.
+ */
+public struct PrVerdict: Equatable, Hashable {
+    public var login: String
+    public var chip: PrChip
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(login: String, chip: PrChip) {
+        self.login = login
+        self.chip = chip
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PrVerdict: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePrVerdict: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PrVerdict {
+        return
+            try PrVerdict(
+                login: FfiConverterString.read(from: &buf), 
+                chip: FfiConverterTypePrChip.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PrVerdict, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.login, into: &buf)
+        FfiConverterTypePrChip.write(value.chip, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrVerdict_lift(_ buf: RustBuffer) throws -> PrVerdict {
+    return try FfiConverterTypePrVerdict.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrVerdict_lower(_ value: PrVerdict) -> RustBuffer {
+    return FfiConverterTypePrVerdict.lower(value)
 }
 
 
@@ -19677,6 +20046,11 @@ public struct QueueItem: Equatable, Hashable {
      * The first image attachment, for the row's thumbnail.
      */
     public var image: String?
+    /**
+     * What to say of a row whose files haven't reached the chat's computer
+     * yet: "Uploading photo", or "Sending photo" once it was sent now.
+     */
+    public var uploadLabel: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -19686,7 +20060,11 @@ public struct QueueItem: Equatable, Hashable {
          */primaryAction: QueuePrimaryAction?, 
         /**
          * The first image attachment, for the row's thumbnail.
-         */image: String?) {
+         */image: String?, 
+        /**
+         * What to say of a row whose files haven't reached the chat's computer
+         * yet: "Uploading photo", or "Sending photo" once it was sent now.
+         */uploadLabel: String?) {
         self.id = id
         self.text = text
         self.visibleText = visibleText
@@ -19701,6 +20079,7 @@ public struct QueueItem: Equatable, Hashable {
         self.fromLabel = fromLabel
         self.primaryAction = primaryAction
         self.image = image
+        self.uploadLabel = uploadLabel
     }
 
     
@@ -19732,7 +20111,8 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
                 actionPending: FfiConverterBool.read(from: &buf), 
                 fromLabel: FfiConverterOptionString.read(from: &buf), 
                 primaryAction: FfiConverterOptionTypeQueuePrimaryAction.read(from: &buf), 
-                image: FfiConverterOptionString.read(from: &buf)
+                image: FfiConverterOptionString.read(from: &buf), 
+                uploadLabel: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -19751,6 +20131,7 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.fromLabel, into: &buf)
         FfiConverterOptionTypeQueuePrimaryAction.write(value.primaryAction, into: &buf)
         FfiConverterOptionString.write(value.image, into: &buf)
+        FfiConverterOptionString.write(value.uploadLabel, into: &buf)
     }
 }
 
@@ -24782,10 +25163,11 @@ public struct VisualControl: Equatable, Hashable {
     public var w: Float
     public var h: Float
     public var label: String
+    public var enabled: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: UInt64, kind: ControlKind, x: Float, y: Float, w: Float, h: Float, label: String) {
+    public init(id: UInt64, kind: ControlKind, x: Float, y: Float, w: Float, h: Float, label: String, enabled: Bool) {
         self.id = id
         self.kind = kind
         self.x = x
@@ -24793,6 +25175,7 @@ public struct VisualControl: Equatable, Hashable {
         self.w = w
         self.h = h
         self.label = label
+        self.enabled = enabled
     }
 
     
@@ -24817,7 +25200,8 @@ public struct FfiConverterTypeVisualControl: FfiConverterRustBuffer {
                 y: FfiConverterFloat.read(from: &buf), 
                 w: FfiConverterFloat.read(from: &buf), 
                 h: FfiConverterFloat.read(from: &buf), 
-                label: FfiConverterString.read(from: &buf)
+                label: FfiConverterString.read(from: &buf), 
+                enabled: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -24829,6 +25213,7 @@ public struct FfiConverterTypeVisualControl: FfiConverterRustBuffer {
         FfiConverterFloat.write(value.w, into: &buf)
         FfiConverterFloat.write(value.h, into: &buf)
         FfiConverterString.write(value.label, into: &buf)
+        FfiConverterBool.write(value.enabled, into: &buf)
     }
 }
 
@@ -24856,11 +25241,26 @@ public struct VisualDisplay: Equatable, Hashable {
     public var paint: VisualPaint
     public var surfaces: [VisualSurface]
     public var controls: [VisualControl]
+    public var reading: [VisualReading]
     public var styles: [StyleDesc]
+    /**
+     * The line shown while it is made: it breathes.
+     */
+    public var building: Bool
+    /**
+     * The field a send with nothing typed goes back to.
+     */
+    public var focus: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(revision: UInt64, width: Float, height: Float, dark: Bool, paint: VisualPaint, surfaces: [VisualSurface], controls: [VisualControl], styles: [StyleDesc]) {
+    public init(revision: UInt64, width: Float, height: Float, dark: Bool, paint: VisualPaint, surfaces: [VisualSurface], controls: [VisualControl], reading: [VisualReading], styles: [StyleDesc], 
+        /**
+         * The line shown while it is made: it breathes.
+         */building: Bool, 
+        /**
+         * The field a send with nothing typed goes back to.
+         */focus: UInt64?) {
         self.revision = revision
         self.width = width
         self.height = height
@@ -24868,7 +25268,10 @@ public struct VisualDisplay: Equatable, Hashable {
         self.paint = paint
         self.surfaces = surfaces
         self.controls = controls
+        self.reading = reading
         self.styles = styles
+        self.building = building
+        self.focus = focus
     }
 
     
@@ -24894,7 +25297,10 @@ public struct FfiConverterTypeVisualDisplay: FfiConverterRustBuffer {
                 paint: FfiConverterTypeVisualPaint.read(from: &buf), 
                 surfaces: FfiConverterSequenceTypeVisualSurface.read(from: &buf), 
                 controls: FfiConverterSequenceTypeVisualControl.read(from: &buf), 
-                styles: FfiConverterSequenceTypeStyleDesc.read(from: &buf)
+                reading: FfiConverterSequenceTypeVisualReading.read(from: &buf), 
+                styles: FfiConverterSequenceTypeStyleDesc.read(from: &buf), 
+                building: FfiConverterBool.read(from: &buf), 
+                focus: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -24906,7 +25312,10 @@ public struct FfiConverterTypeVisualDisplay: FfiConverterRustBuffer {
         FfiConverterTypeVisualPaint.write(value.paint, into: &buf)
         FfiConverterSequenceTypeVisualSurface.write(value.surfaces, into: &buf)
         FfiConverterSequenceTypeVisualControl.write(value.controls, into: &buf)
+        FfiConverterSequenceTypeVisualReading.write(value.reading, into: &buf)
         FfiConverterSequenceTypeStyleDesc.write(value.styles, into: &buf)
+        FfiConverterBool.write(value.building, into: &buf)
+        FfiConverterOptionUInt64.write(value.focus, into: &buf)
     }
 }
 
@@ -24923,6 +25332,63 @@ public func FfiConverterTypeVisualDisplay_lift(_ buf: RustBuffer) throws -> Visu
 #endif
 public func FfiConverterTypeVisualDisplay_lower(_ value: VisualDisplay) -> RustBuffer {
     return FfiConverterTypeVisualDisplay.lower(value)
+}
+
+
+/**
+ * A message the person's press sends: `VisualSession::sent` answers it.
+ */
+public struct VisualMessage: Equatable, Hashable {
+    public var id: UInt64
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: UInt64, text: String) {
+        self.id = id
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension VisualMessage: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVisualMessage: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VisualMessage {
+        return
+            try VisualMessage(
+                id: FfiConverterUInt64.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: VisualMessage, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.id, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualMessage_lift(_ buf: RustBuffer) throws -> VisualMessage {
+    return try FfiConverterTypeVisualMessage.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualMessage_lower(_ value: VisualMessage) -> RustBuffer {
+    return FfiConverterTypeVisualMessage.lower(value)
 }
 
 
@@ -27166,6 +27632,26 @@ public enum ControlKind: Equatable, Hashable {
     case link(url: String
     )
     case tap
+    /**
+     * A quiz's option.
+     */
+    case choice(chosen: Bool
+    )
+    case fold(`open`: Bool
+    )
+    /**
+     * A text field in the box drawn for it. Its `value` stands in for what is typed only when
+     * `revision` moves: the script's own change.
+     */
+    case input(value: String, placeholder: String, textSize: Float, revision: UInt32
+    )
+    case select(options: [String], selected: UInt32?, shown: String
+    )
+    /**
+     * Why a visual can't be shown: `message` is to copy, `reason` to read.
+     */
+    case problem(message: String, reason: String?
+    )
 
 
 
@@ -27203,6 +27689,21 @@ public struct FfiConverterTypeControlKind: FfiConverterRustBuffer {
         )
         
         case 6: return .tap
+        
+        case 7: return .choice(chosen: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 8: return .fold(open: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 9: return .input(value: try FfiConverterString.read(from: &buf), placeholder: try FfiConverterString.read(from: &buf), textSize: try FfiConverterFloat.read(from: &buf), revision: try FfiConverterUInt32.read(from: &buf)
+        )
+        
+        case 10: return .select(options: try FfiConverterSequenceString.read(from: &buf), selected: try FfiConverterOptionUInt32.read(from: &buf), shown: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 11: return .problem(message: try FfiConverterString.read(from: &buf), reason: try FfiConverterOptionString.read(from: &buf)
+        )
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -27247,6 +27748,37 @@ public struct FfiConverterTypeControlKind: FfiConverterRustBuffer {
         case .tap:
             writeInt(&buf, Int32(6))
         
+        
+        case let .choice(chosen):
+            writeInt(&buf, Int32(7))
+            FfiConverterBool.write(chosen, into: &buf)
+            
+        
+        case let .fold(`open`):
+            writeInt(&buf, Int32(8))
+            FfiConverterBool.write(`open`, into: &buf)
+            
+        
+        case let .input(value,placeholder,textSize,revision):
+            writeInt(&buf, Int32(9))
+            FfiConverterString.write(value, into: &buf)
+            FfiConverterString.write(placeholder, into: &buf)
+            FfiConverterFloat.write(textSize, into: &buf)
+            FfiConverterUInt32.write(revision, into: &buf)
+            
+        
+        case let .select(options,selected,shown):
+            writeInt(&buf, Int32(10))
+            FfiConverterSequenceString.write(options, into: &buf)
+            FfiConverterOptionUInt32.write(selected, into: &buf)
+            FfiConverterString.write(shown, into: &buf)
+            
+        
+        case let .problem(message,reason):
+            writeInt(&buf, Int32(11))
+            FfiConverterString.write(message, into: &buf)
+            FfiConverterOptionString.write(reason, into: &buf)
+            
         }
     }
 }
@@ -32025,6 +32557,85 @@ public func FfiConverterTypeUsageLevel_lower(_ value: UsageLevel) -> RustBuffer 
 
 
 
+/**
+ * What VoiceOver goes through: the painted texts, and the controls among them.
+ */
+
+public enum VisualReading: Equatable, Hashable {
+    
+    case text(text: String, x: Float, y: Float, w: Float, h: Float
+    )
+    case control(id: UInt64
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VisualReading: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVisualReading: FfiConverterRustBuffer {
+    typealias SwiftType = VisualReading
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VisualReading {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(text: try FfiConverterString.read(from: &buf), x: try FfiConverterFloat.read(from: &buf), y: try FfiConverterFloat.read(from: &buf), w: try FfiConverterFloat.read(from: &buf), h: try FfiConverterFloat.read(from: &buf)
+        )
+        
+        case 2: return .control(id: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VisualReading, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(text,x,y,w,h):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            FfiConverterFloat.write(x, into: &buf)
+            FfiConverterFloat.write(y, into: &buf)
+            FfiConverterFloat.write(w, into: &buf)
+            FfiConverterFloat.write(h, into: &buf)
+            
+        
+        case let .control(id):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(id, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualReading_lift(_ buf: RustBuffer) throws -> VisualReading {
+    return try FfiConverterTypeVisualReading.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualReading_lower(_ value: VisualReading) -> RustBuffer {
+    return FfiConverterTypeVisualReading.lower(value)
+}
+
+
+
 
 public enum VisualShape: Equatable, Hashable {
     
@@ -36665,6 +37276,31 @@ fileprivate struct FfiConverterSequenceTypePrDevice: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypePrFile: FfiConverterRustBuffer {
+    typealias SwiftType = [PrFile]
+
+    public static func write(_ value: [PrFile], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePrFile.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PrFile] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PrFile]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePrFile.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypePrGroup: FfiConverterRustBuffer {
     typealias SwiftType = [PrGroup]
 
@@ -36857,6 +37493,31 @@ fileprivate struct FfiConverterSequenceTypePrThread: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypePrThread.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypePrVerdict: FfiConverterRustBuffer {
+    typealias SwiftType = [PrVerdict]
+
+    public static func write(_ value: [PrVerdict], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypePrVerdict.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [PrVerdict] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [PrVerdict]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypePrVerdict.read(from: &buf))
         }
         return seq
     }
@@ -38107,6 +38768,31 @@ fileprivate struct FfiConverterSequenceTypeTreeStatus: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeTreeStatus.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeVisualReading: FfiConverterRustBuffer {
+    typealias SwiftType = [VisualReading]
+
+    public static func write(_ value: [VisualReading], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVisualReading.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VisualReading] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VisualReading]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVisualReading.read(from: &buf))
         }
         return seq
     }
@@ -39703,10 +40389,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_pull_request_devices() != 63706) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_pull_request_list() != 34846) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_pull_request_page() != 58598) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_pull_request_repositories() != 2770) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_pull_request_repositories() != 12444) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_device_activate_account() != 12658) {
@@ -39901,7 +40590,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_pullrequestboard_set_query() != 32878) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_pullrequestboard_set_repository() != 11128) {
+    if (uniffi_zeron_mobile_checksum_method_pullrequestboard_set_repository() != 62754) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_pullrequestboard_set_sort() != 21723) {
@@ -40144,6 +40833,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send() != 45162) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_alone() != 38712) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now() != 29268) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40270,6 +40962,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_viewport() != 43528) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_menus() != 59478) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_source() != 5858) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40372,10 +41067,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_visuallistener_frame() != 6525) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_visuallistener_send() != 24837) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_visualsession_activate() != 12632) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_visualsession_attach() != 28354) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_choose() != 3877) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_visualsession_detach() != 24599) {
@@ -40384,13 +41085,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_visualsession_pointer() != 28063) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_sent() != 42920) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_visualsession_set_appearance() != 2236) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_set_can_send() != 6367) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_visualsession_slide() != 44625) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_submit() != 39934) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_visualsession_title() != 12743) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_visualsession_type_text() != 6708) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_constructor_captionfader_new() != 15591) {

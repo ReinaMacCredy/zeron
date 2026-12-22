@@ -222,7 +222,8 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
     }
 
     @objc private func edgeOpensDrawer(_ pan: UIPanGestureRecognizer) {
-        let progress = min(max(pan.translation(in: view).x / max(view.bounds.width * 0.6, 1), 0), 1)
+        let moved = pan.translation(in: view).x
+        let progress = min(max(moved / max(view.bounds.width, 1), 0), 1)
         switch pan.state {
         case .began:
             drawerTransition.interaction = UIPercentDrivenInteractiveTransition()
@@ -230,7 +231,7 @@ final class MainTabController: UITabBarController, UIGestureRecognizerDelegate, 
         case .changed:
             drawerTransition.interaction?.update(progress)
         case .ended, .cancelled, .failed:
-            drawerTransition.settle(finish: pan.state == .ended && (progress > 0.4 || pan.velocity(in: view).x > 500))
+            drawerTransition.settle(finish: pan.state == .ended && DrawerTransition.passes(moved, pan.velocity(in: view).x, width: view.bounds.width))
         default:
             break
         }

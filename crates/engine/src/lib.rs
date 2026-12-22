@@ -825,6 +825,7 @@ impl EngineCore {
         rpc.resume_chat_moves();
         rpc.publish_work_switch();
         rpc.follow_sent_work();
+        rpc.follow_awaited_commands();
         let mut service: Arc<dyn RpcService> = Arc::new(RelayRpc { inner: rpc });
         // Cloud runner: requests served to remote devices are the heartbeat's
         // `clients` activity (idle sleep), counted at the relay boundary.

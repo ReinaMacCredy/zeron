@@ -21,6 +21,8 @@ pub const MAX_RUNNING: usize = 16;
 pub const MAX_BACKGROUND: usize = 32;
 const MAX_ENDED: usize = 32;
 const KEEP_ENDED: Duration = Duration::from_secs(60 * 60);
+/// What the refusal of an id this engine doesn't know starts with.
+pub const UNKNOWN_COMMAND: &str = "No command ";
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
@@ -326,7 +328,7 @@ impl Commands {
 
     fn get(&self, id: &str) -> Result<Arc<Background>, String> {
         lock(&self.inner.background).get(id).cloned().ok_or_else(|| {
-            format!("No command {id} on this device (it may have ended over an hour ago, or Zeron restarted there)")
+            format!("{UNKNOWN_COMMAND}{id} on this device (it may have ended over an hour ago, or Zeron restarted there)")
         })
     }
 
@@ -391,18 +393,13 @@ impl Commands {
         .boxed()
     }
 
-    pub fn show(
+    pub fn follow(
         &self,
-        sessions: &crate::sessions::SessionsEngine,
-        chat: &str,
-        task: CommandTask,
+        chat_on_device: (String, Option<String>),
         follow: impl FnOnce() -> tokio::task::JoinHandle<()>,
     ) {
-        let mut followers = lock(&self.inner.followers);
-        let key = (chat.to_owned(), task.device.clone());
-        sessions.show_command(chat, task);
-        followers
-            .entry(key)
+        lock(&self.inner.followers)
+            .entry(chat_on_device)
             .or_insert_with(|| follow().abort_handle());
     }
 
@@ -413,7 +410,7 @@ impl Commands {
         device: &Option<String>,
     ) -> bool {
         let mut followers = lock(&self.inner.followers);
-        if sessions.shown_commands_on(chat, device) > 0 {
+        if sessions.follows_commands(chat, device) {
             return true;
         }
         followers.remove(&(chat.to_owned(), device.clone()));

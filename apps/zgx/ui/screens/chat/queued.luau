@@ -12,6 +12,7 @@ type Overlay = {
 	adds: { Add },
 	gone: { [string]: boolean },
 	removing: { [string]: boolean },
+	going: { [string]: boolean },
 	front: string?,
 	order: { string }?,
 	keys: { [string]: string },
@@ -24,7 +25,7 @@ local made = ui.shared("chat.queue.made", 0)
 M.LISTED_MS = 1500
 
 local function of(all: { [string]: Overlay }, session: string): Overlay
-	return all[session] or { adds = {}, gone = {}, removing = {}, keys = {} }
+	return all[session] or { adds = {}, gone = {}, removing = {}, going = {}, keys = {} }
 end
 
 local function change(session: string, fn: (Overlay) -> ())
@@ -34,6 +35,7 @@ local function change(session: string, fn: (Overlay) -> ())
 		adds = table.clone(was.adds),
 		gone = table.clone(was.gone),
 		removing = table.clone(was.removing),
+		going = table.clone(was.going),
 		front = was.front,
 		order = was.order,
 		keys = table.clone(was.keys),
@@ -122,10 +124,12 @@ function M.rows(session: string?, engine: { any }): { any }
 		if not hidden[r.id] then
 			local key = keys[r.id]
 			local removing = o.removing[r.id]
-			if key or removing then
+			local going = o.going[r.id]
+			if key or removing or going then
 				local row = table.clone(r)
 				row.key = key
 				row.removing = removing
+				row.going = r.going or going
 				table.insert(out, row)
 			else
 				table.insert(out, r)
@@ -242,6 +246,12 @@ function M.removing(session: string, id: string, on: boolean)
 	end)
 end
 
+function M.going(session: string, id: string, on: boolean)
+	change(session, function(o)
+		o.going[id] = if on then true else nil
+	end)
+end
+
 function M.front(session: string, id: string)
 	change(session, function(o)
 		o.front = id
@@ -322,6 +332,9 @@ function M.prune(session: string?, engine: { any })
 	for id in o.removing do
 		stale = stale or not listed[id]
 	end
+	for id in o.going do
+		stale = stale or not listed[id]
+	end
 	for id in o.keys do
 		stale = stale or not listed[id]
 	end
@@ -359,6 +372,11 @@ function M.prune(session: string?, engine: { any })
 		for id in table.clone(n.removing) do
 			if not listed[id] then
 				n.removing[id] = nil
+			end
+		end
+		for id in table.clone(n.going) do
+			if not listed[id] then
+				n.going[id] = nil
 			end
 		end
 		for id in table.clone(n.keys) do

@@ -800,7 +800,7 @@ fun QueuePanel(queue: List<QueueItem>, handle: SessionHandle, editingId: String?
 private fun gate(item: QueueItem): String? = when (val g = item.gate) {
     is QueueGate.Editing -> if (g.mine) "Editing" else "Being edited"
     is QueueGate.ReviewRequired -> "Needs review"
-    null -> if (item.actionPending) "Updating" else null
+    null -> if (item.actionPending) "Updating" else item.uploadLabel
 }
 
 @Composable

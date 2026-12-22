@@ -79,6 +79,8 @@ fn front_page_mirrors_the_desktop_sidebar() {
             "chat-deploy",
             "chat-computer",
             "chat-btw",
+            "chat-reads",
+            "chat-tools",
             "chat-old-mini"
         ]
     );

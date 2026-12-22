@@ -968,6 +968,27 @@ fn host_reason(err: ClientError) -> ClientError {
     }
 }
 
+/// Why a queued message didn't go, or didn't come off: the host's own words
+/// where it gave any.
+fn queue_refusal(err: ClientError) -> String {
+    match host_reason(err) {
+        ClientError::HostError(reason) => {
+            let mut letters = reason.chars();
+            match letters.next() {
+                Some(first) => first.to_uppercase().chain(letters).collect(),
+                None => "The chat's computer refused it.".to_owned(),
+            }
+        }
+        ClientError::HostUnavailable(_) | ClientError::Network(_) => {
+            "Can't reach the chat's computer. Check the connection and try again.".to_owned()
+        }
+        ClientError::Unsupported(_) => {
+            "The chat's computer needs a Zeron update for this.".to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
 fn empty_composer(chat_id: &str) -> ComposerState {
     ComposerState {
         chat_id: chat_id.to_owned(),
@@ -1070,7 +1091,7 @@ fn queue_item(
         action_pending,
         from_label: None,
         primary_action: QueuePrimaryAction::resolve(
-            item.delivery_gate.is_some() || action_pending,
+            item.delivery_gate.is_some() || action_pending || item.send_now.is_some(),
             caps.queue_actions,
             !item.attachments.is_empty(),
             caps.mid_turn_steering == Some(true),
@@ -1080,7 +1101,27 @@ fn queue_item(
             .iter()
             .find(|path| zeron_proto::attachment_mentions::is_image_path(path))
             .cloned(),
+        upload_label: item.awaiting_files.then(|| upload_label(item)),
     }
+}
+
+fn upload_label(item: &QueuedMessage) -> String {
+    let photos = item
+        .attachments
+        .iter()
+        .all(|path| zeron_proto::attachment_mentions::is_image_path(path));
+    let what = match (photos, item.attachments.len() > 1) {
+        (true, false) => "photo",
+        (true, true) => "photos",
+        (false, false) => "file",
+        (false, true) => "files",
+    };
+    let doing = if item.send_now.is_some() {
+        "Sending"
+    } else {
+        "Uploading"
+    };
+    format!("{doing} {what}")
 }
 
 fn open_input(
@@ -1651,13 +1692,27 @@ impl SessionHandle {
     }
 
     pub fn send(&self, request: SendRequest) -> Result<SendOutcome> {
+        let staged = self.composer().staged_comments.clone();
+        self.send_carrying(request, staged)
+    }
+
+    /// A message that isn't the person's draft (a visual's button): the comments they staged stay
+    /// for the one they write.
+    pub fn send_alone(&self, request: SendRequest) -> Result<SendOutcome> {
+        self.send_carrying(request, Vec::new())
+    }
+
+    fn send_carrying(
+        &self,
+        request: SendRequest,
+        staged: Vec<zeron_proto::comments::ReviewComment>,
+    ) -> Result<SendOutcome> {
         let client = self.core.client()?;
         let chat = client
             .workspace
             .chat(&self.core.chat_id)
             .ok_or_else(|| ClientError::NotFound(self.core.chat_id.clone()))?;
         let composer = self.composer();
-        let staged = composer.staged_comments.clone();
         if request.text.trim().is_empty() && request.attachments.is_empty() && staged.is_empty() {
             return Err(ClientError::InvalidArgument("empty message".into()));
         }
@@ -2291,7 +2346,6 @@ impl SessionHandle {
                 serde_json::json!({ "chatId": self.core.chat_id, "id": id }),
             )
             .await;
-        let label = if send_now { "send now" } else { "remove" };
         let key = if send_now { "sent" } else { "removed" };
         let outcome = match result {
             Ok(value) if value.get(key).and_then(|v| v.as_bool()) == Some(true) => {
@@ -2300,13 +2354,8 @@ impl SessionHandle {
                 }
                 Ok(true)
             }
-            Ok(_) => Err(
-                "The host did not confirm the action. The message may have already left the queue."
-                    .to_owned(),
-            ),
-            Err(err) => Err(format!(
-                "Couldn't complete {label}. Check the connection to the chat host and the queue before retrying. ({err})"
-            )),
+            Ok(_) => Err("The message may have already left the queue.".to_owned()),
+            Err(err) => Err(queue_refusal(err)),
         };
         let id = id.to_owned();
         match outcome {

@@ -36,8 +36,12 @@ enum GitText {
 
     static func chip(_ chip: PrChip) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        if let image = UIImage(systemName: chip.glyph.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))?.withTintColor(chip.tone.color, renderingMode: .alwaysOriginal) {
-            out.append(NSAttributedString(attachment: NSTextAttachment(image: image)))
+        let pull = chip.glyph == .pullRequest
+        let mark = pull ? PRIcon.image(side: 14) : UIImage(systemName: chip.glyph.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+        if let image = mark?.withTintColor(chip.tone.color, renderingMode: .alwaysOriginal) {
+            let glyph = NSTextAttachment(image: image)
+            if pull { glyph.bounds = CGRect(x: 0, y: -2, width: 14, height: 14) }
+            out.append(NSAttributedString(attachment: glyph))
             out.append(NSAttributedString(string: " "))
         }
         out.append(NSAttributedString(string: chip.label, attributes: [.foregroundColor: chip.tone.color, .font: Fonts.ui(.sansMedium, 14)]))

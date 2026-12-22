@@ -143,6 +143,16 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: oneLeft, evaluatedWith: queued)], timeout: 10), .completed)
         XCTAssertTrue(app.scrollViews["transcript"].descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Then add a TL;DR.'")).firstMatch.waitForExistence(timeout: 5))
         snapshot(app, "steered")
+
+        input.tap()
+        input.typeText("Compare this photo ?upload")
+        app.buttons["Queue message"].tap()
+        let uploading = { (words: String) in app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS 'Compare this photo'", words)).firstMatch }
+        XCTAssertTrue(uploading("Uploading photo ·").waitForExistence(timeout: 5))
+        snapshot(app, "queued-uploading")
+        app.buttons.matching(NSPredicate(format: "label == 'Steer'")).element(boundBy: 1).tap()
+        XCTAssertTrue(uploading("Sending photo ·").waitForExistence(timeout: 5))
+        snapshot(app, "queued-uploading-sent")
     }
 
     func testJumpToLatestAfterScrollingUp() {
@@ -366,7 +376,7 @@ final class SessionFlowTests: XCTestCase {
             list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
                 .press(forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)), withVelocity: .default, thenHoldForDuration: 0.1)
         }
-        cell.swipeLeft()
+        cell.swipeRight()
         app.buttons["Archive"].tap()
         let undo = app.buttons["toast-action"]
         XCTAssertTrue(undo.waitForExistence(timeout: 3))

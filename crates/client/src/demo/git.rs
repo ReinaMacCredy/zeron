@@ -19,7 +19,9 @@ use super::fixtures::MAC;
 use crate::error::{ClientError, Result};
 
 pub(crate) const REPOSITORY: &str = "zeron-sh/zeron";
+const APP_REPOSITORY: &str = "zeron-sh/zeron-ios";
 pub(crate) const CHECKOUT: &str = "/Users/dev/zeron";
+const APP_CHECKOUT: &str = "/Users/dev/zeron-ios";
 const VIEWER: &str = "reina";
 const PAGE_SIZE: usize = 6;
 
@@ -124,6 +126,7 @@ fn file_patch(path: &str, start: u32, removed: &[&str], added: &[&str]) -> Strin
 }
 
 struct Spec {
+    repository: &'static str,
     number: u64,
     title: &'static str,
     author: &'static str,
@@ -151,6 +154,7 @@ fn specs() -> Vec<Spec> {
     use ChangeRequestReviewDecision::{Approved, ChangesRequested, ReviewRequired};
     vec![
         Spec {
+            repository: REPOSITORY,
             number: 90,
             title: "Stream pull request status on every client",
             author: VIEWER,
@@ -182,6 +186,7 @@ fn specs() -> Vec<Spec> {
             ],
         },
         Spec {
+            repository: REPOSITORY,
             number: 97,
             title: "Retry relay calls once after a dropped socket",
             author: "mira",
@@ -202,6 +207,7 @@ fn specs() -> Vec<Spec> {
             )],
         },
         Spec {
+            repository: REPOSITORY,
             number: 95,
             title: "Group the board by what needs you",
             author: VIEWER,
@@ -219,6 +225,7 @@ fn specs() -> Vec<Spec> {
             )],
         },
         Spec {
+            repository: REPOSITORY,
             number: 99,
             title: "Show tool output inline on iPhone",
             author: "devon",
@@ -236,6 +243,7 @@ fn specs() -> Vec<Spec> {
             )],
         },
         Spec {
+            repository: REPOSITORY,
             number: 101,
             title: "Draft: paged history for large repositories",
             author: VIEWER,
@@ -253,6 +261,7 @@ fn specs() -> Vec<Spec> {
             )],
         },
         Spec {
+            repository: REPOSITORY,
             number: 93,
             title: "Cache the PR page per repository",
             author: "mira",
@@ -270,6 +279,7 @@ fn specs() -> Vec<Spec> {
             )],
         },
         Spec {
+            repository: REPOSITORY,
             number: 92,
             title: "Use the device name in hand-off prompts",
             author: "devon",
@@ -287,6 +297,7 @@ fn specs() -> Vec<Spec> {
             )],
         },
         Spec {
+            repository: REPOSITORY,
             number: 89,
             title: "Remove the legacy PR action note",
             author: VIEWER,
@@ -303,11 +314,50 @@ fn specs() -> Vec<Spec> {
                 &[],
             )],
         },
+        Spec {
+            repository: APP_REPOSITORY,
+            number: 14,
+            title: "Open the drawer from anywhere on Home, and let it follow the finger all the way",
+            author: "devon",
+            branch: "feat/drawer-follow",
+            draft: false,
+            decision: ReviewRequired,
+            mergeability: Mergeable,
+            checks: PASSING,
+            review_requested: false,
+            hours_ago: 2,
+            files: &[(
+                "Zeron/Shell/Drawer.swift",
+                &["        fade(progress)"],
+                &["        slide(to: x)"],
+            )],
+        },
+        Spec {
+            repository: APP_REPOSITORY,
+            number: 12,
+            title: "Say which phone sent a message",
+            author: "mira",
+            branch: "feat/sent-from",
+            draft: false,
+            decision: Approved,
+            mergeability: Mergeable,
+            checks: PASSING,
+            review_requested: false,
+            hours_ago: 30,
+            files: &[(
+                "Zeron/Transcript/MessageCell.swift",
+                &["        meta.text = when"],
+                &["        meta.text = \"\\(when) from \\(device)\""],
+            )],
+        },
     ]
 }
 
 fn build_pr(spec: &Spec, now: DateTime<Utc>) -> DemoPr {
-    let url = format!("https://github.com/{REPOSITORY}/pull/{}", spec.number);
+    let url = format!(
+        "https://github.com/{}/pull/{}",
+        spec.repository, spec.number
+    );
     let checks: Vec<_> = spec
         .checks
         .iter()
@@ -338,7 +388,7 @@ fn build_pr(spec: &Spec, now: DateTime<Utc>) -> DemoPr {
     let item = ChangeRequestListItem {
         provider: "github".into(),
         author: actor(spec.author),
-        repository: REPOSITORY.into(),
+        repository: spec.repository.into(),
         head_ref_oid: head.clone(),
         ci: ci.clone(),
         viewer_did_author: Some(spec.author == VIEWER),
@@ -681,13 +731,14 @@ impl GitDemo {
         Some(match method {
             m::LIST_CHANGE_REQUEST_PAGE => self.page(params),
             m::GET_CHANGE_REQUEST_REPOSITORY => {
-                let known = text(params, "cwd").starts_with(CHECKOUT);
+                let cwd = text(params, "cwd");
                 let asked = params["repository"].as_str();
-                reply(
-                    known
-                        .then_some(REPOSITORY)
-                        .filter(|repo| asked.is_none_or(|a| a == *repo)),
-                )
+                let known = if cwd == APP_CHECKOUT {
+                    Some(APP_REPOSITORY)
+                } else {
+                    cwd.starts_with(CHECKOUT).then_some(REPOSITORY)
+                };
+                reply(known.filter(|repo| asked.is_none_or(|a| a == *repo)))
             }
             m::GET_CHANGE_REQUEST => self.pr(params).map(|pr| pr.detail.clone()).and_then(reply),
             m::GET_CHANGE_REQUEST_DIFF => {
@@ -737,10 +788,12 @@ impl GitDemo {
 
     fn page(&self, params: &Value) -> Result<Value> {
         let filter = text(params, "filter");
+        let repository = text(params, "repository");
         let matching: Vec<_> = self
             .prs
             .iter()
             .filter(|pr| pr.item.state == ChangeRequestState::Open)
+            .filter(|pr| pr.item.repository == repository)
             .filter(|pr| match filter {
                 "authored" => pr.item.viewer_did_author == Some(true),
                 "reviewing" => pr.item.viewer_review_requested == Some(true),

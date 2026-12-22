@@ -248,8 +248,15 @@ pub struct PrRepository {
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PrRepositories {
+    pub repositories: Vec<PrRepository>,
+    pub error: Option<PrNotice>,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PrRow {
     pub url: String,
+    pub repository: String,
     pub star_key: String,
     pub starred: bool,
     pub number: u64,
@@ -275,6 +282,7 @@ pub struct PrGroup {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PrBoardView {
     pub device_id: String,
+    /// Empty when the board shows every repository it was opened with.
     pub repository: String,
     pub filter: PrFilter,
     pub view: PrPersonalView,
@@ -288,18 +296,47 @@ pub struct PrBoardView {
     pub summary: String,
 }
 
-struct BoardState {
+/// One repository's loaded pages.
+struct Source {
     repository: String,
-    filter: zp::ChangeRequestFilter,
-    view: board::PersonalView,
-    sort: board::Sort,
-    query: String,
-    stars: Vec<String>,
     items: Vec<zp::ChangeRequestListItem>,
     next_cursor: Option<String>,
     total: Option<u64>,
     fetched_at: Option<DateTime<Utc>>,
     error: Option<board::PageError>,
+}
+
+impl Source {
+    fn new(repository: String) -> Self {
+        Self {
+            repository,
+            items: Vec::new(),
+            next_cursor: None,
+            total: None,
+            fetched_at: None,
+            error: None,
+        }
+    }
+}
+
+struct BoardState {
+    sources: Vec<Source>,
+    repository: Option<String>,
+    filter: zp::ChangeRequestFilter,
+    view: board::PersonalView,
+    sort: board::Sort,
+    query: String,
+    stars: Vec<String>,
+}
+
+impl BoardState {
+    fn shown(&self) -> impl Iterator<Item = &Source> {
+        self.sources.iter().filter(|source| {
+            self.repository
+                .as_ref()
+                .is_none_or(|only| *only == source.repository)
+        })
+    }
 }
 
 #[derive(uniffi::Object)]
@@ -332,41 +369,69 @@ fn page_error(client: &zc::Client, device_id: &str, error: zc::ClientError) -> b
     }
 }
 
+fn notice(error: &board::PageError) -> PrNotice {
+    let (title, body) = error.copy();
+    PrNotice { title, body }
+}
+
 impl PullRequestBoard {
     async fn fetch(&self, more: bool, refresh: bool) -> PrBoardView {
-        let (repository, filter, after) = {
+        let (asks, filter) = {
             let state = lock(&self.state);
-            let after = more.then(|| state.next_cursor.clone()).flatten();
-            (state.repository.clone(), state.filter, after)
+            let asks: Vec<(String, Option<String>)> = if more {
+                state
+                    .shown()
+                    .filter(|source| source.next_cursor.is_some())
+                    .map(|source| (source.repository.clone(), source.next_cursor.clone()))
+                    .collect()
+            } else {
+                state
+                    .sources
+                    .iter()
+                    .map(|source| (source.repository.clone(), None))
+                    .collect()
+            };
+            (asks, state.filter)
         };
-        if more && after.is_none() {
-            return self.view();
-        }
         let client = self.client.clone();
         let device = self.device_id.clone();
-        let reply = zc::runtime::run(async move {
-            client
-                .pull_request_page(&device, &repository, filter, after, refresh)
-                .await
+        let replies = zc::runtime::run(async move {
+            Ok(client
+                .pull_request_pages(&device, asks, filter, refresh)
+                .await)
         })
-        .await;
+        .await
+        .unwrap_or_default();
         let mut state = lock(&self.state);
-        match reply {
-            Ok(page) => {
-                if !more {
-                    state.items.clear();
-                }
-                for item in page.items {
-                    if !state.items.iter().any(|known| known.url == item.url) {
-                        state.items.push(item);
+        if state.filter == filter {
+            for (repository, reply) in replies {
+                let Some(source) = state
+                    .sources
+                    .iter_mut()
+                    .find(|source| source.repository == repository)
+                else {
+                    continue;
+                };
+                match reply {
+                    Ok(page) => {
+                        if !more {
+                            source.items.clear();
+                        }
+                        for item in page.items {
+                            if !source.items.iter().any(|known| known.url == item.url) {
+                                source.items.push(item);
+                            }
+                        }
+                        source.next_cursor = page.next_cursor;
+                        source.total = page.total_count;
+                        source.fetched_at = page.fetched_at.or(Some(Utc::now()));
+                        source.error = None;
+                    }
+                    Err(error) => {
+                        source.error = Some(page_error(&self.client, &self.device_id, error));
                     }
                 }
-                state.next_cursor = page.next_cursor;
-                state.total = page.total_count;
-                state.fetched_at = page.fetched_at.or(Some(Utc::now()));
-                state.error = None;
             }
-            Err(error) => state.error = Some(page_error(&self.client, &self.device_id, error)),
         }
         drop(state);
         self.view()
@@ -384,20 +449,24 @@ impl PullRequestBoard {
     }
 
     pub async fn set_filter(&self, filter: PrFilter) -> PrBoardView {
-        lock(&self.state).filter = match filter {
-            PrFilter::Authored => zp::ChangeRequestFilter::Authored,
-            PrFilter::Reviewing => zp::ChangeRequestFilter::Reviewing,
-            PrFilter::All => zp::ChangeRequestFilter::All,
-        };
+        {
+            let mut state = lock(&self.state);
+            state.filter = match filter {
+                PrFilter::Authored => zp::ChangeRequestFilter::Authored,
+                PrFilter::Reviewing => zp::ChangeRequestFilter::Reviewing,
+                PrFilter::All => zp::ChangeRequestFilter::All,
+            };
+            for source in &mut state.sources {
+                *source = Source::new(std::mem::take(&mut source.repository));
+            }
+        }
         self.fetch(false, false).await
     }
 
-    pub async fn set_repository(&self, repository: String) -> PrBoardView {
-        if !board::valid_repository_filter(&repository) {
-            return self.view();
-        }
+    /// Narrows the board to one of its repositories; `None` shows them all.
+    pub fn set_repository(&self, repository: Option<String>) -> PrBoardView {
         lock(&self.state).repository = repository;
-        self.fetch(false, false).await
+        self.view()
     }
 
     pub fn set_view(&self, view: PrPersonalView) -> PrBoardView {
@@ -439,8 +508,8 @@ impl PullRequestBoard {
         let state = lock(&self.state);
         let now = Utc::now();
         let mut items: Vec<_> = state
-            .items
-            .iter()
+            .shown()
+            .flat_map(|source| &source.items)
             .filter(|item| state.view.shows(item, &state.stars))
             .filter(|item| board::matches_query(item, &state.query))
             .cloned()
@@ -452,6 +521,7 @@ impl PullRequestBoard {
                 starred: state.stars.contains(&star_key),
                 star_key,
                 url: item.url.clone(),
+                repository: item.repository.clone(),
                 number: item.number,
                 title: zp::view::single_line(&item.title),
                 author: if item.author.login.is_empty() {
@@ -487,7 +557,14 @@ impl PullRequestBoard {
             })
             .collect();
         let shown = items.len();
-        let summary = match (state.total, state.fetched_at) {
+        let any = state.shown().any(|source| !source.items.is_empty());
+        let failed: Vec<_> = state
+            .shown()
+            .filter(|source| source.error.is_some())
+            .collect();
+        let total: Option<u64> = state.shown().map(|source| source.total).sum();
+        let fetched_at = state.shown().filter_map(|source| source.fetched_at).min();
+        let mut summary = match (total, fetched_at) {
             (Some(total), Some(at)) => format!(
                 "{shown} of {total} · updated {}",
                 board::relative_time(at, now)
@@ -495,9 +572,13 @@ impl PullRequestBoard {
             (None, Some(at)) => format!("{shown} · updated {}", board::relative_time(at, now)),
             _ => String::new(),
         };
+        if any && !failed.is_empty() {
+            let names: Vec<_> = failed.iter().map(|s| s.repository.as_str()).collect();
+            summary = format!("{summary} · couldn’t load {}", names.join(", "));
+        }
         PrBoardView {
             device_id: self.device_id.clone(),
-            repository: state.repository.clone(),
+            repository: state.repository.clone().unwrap_or_default(),
             filter: match state.filter {
                 zp::ChangeRequestFilter::Authored => PrFilter::Authored,
                 zp::ChangeRequestFilter::Reviewing => PrFilter::Reviewing,
@@ -515,13 +596,14 @@ impl PullRequestBoard {
             },
             ascending: state.sort.direction == board::SortDirection::Ascending,
             query: state.query.clone(),
-            empty: (groups.is_empty() && state.error.is_none() && state.fetched_at.is_some())
+            empty: (groups.is_empty() && (any || failed.is_empty()) && fetched_at.is_some())
                 .then(|| state.view.empty_copy().into()),
-            error: state.error.as_ref().map(|error| {
-                let (title, body) = error.copy();
-                PrNotice { title, body }
-            }),
-            can_load_more: state.next_cursor.is_some(),
+            error: failed
+                .first()
+                .filter(|_| !any)
+                .and_then(|source| source.error.as_ref())
+                .map(notice),
+            can_load_more: state.shown().any(|source| source.next_cursor.is_some()),
             groups,
             summary,
         }
@@ -585,9 +667,24 @@ pub struct PrHandoff {
     pub summary: String,
 }
 
+/// Where one reviewer stands.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PrVerdict {
+    pub login: String,
+    pub chip: PrChip,
+}
+
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct PrFile {
+    pub path: String,
+    pub additions: u32,
+    pub deletions: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PrDetailView {
     pub url: String,
+    pub star_key: String,
     pub repository: String,
     pub number: u64,
     pub title: String,
@@ -597,8 +694,14 @@ pub struct PrDetailView {
     pub review: Option<PrChip>,
     pub ci: PrChip,
     pub branch: String,
+    pub base: String,
+    pub head: String,
+    /// `None` while GitHub has not worked it out.
+    pub conflicts: Option<bool>,
+    pub verdicts: Vec<PrVerdict>,
     pub changes: String,
     pub file_count: u32,
+    pub files: Vec<PrFile>,
     pub blockers: Vec<String>,
     pub attention: Vec<String>,
     pub missing: Vec<String>,
@@ -746,6 +849,38 @@ fn thread_view(thread: &zp::ChangeRequestReviewThread) -> PrThread {
     }
 }
 
+/// Each reviewer's latest say; a later comment does not take back an approval or a request.
+fn verdicts(pr: &zp::ChangeRequestDetail) -> Vec<PrVerdict> {
+    let mut latest: Vec<(&str, &str)> = Vec::new();
+    for review in &pr.reviews {
+        let (login, state) = (review.author.login.as_str(), review.state.as_str());
+        if login.is_empty() || login == pr.author.login {
+            continue;
+        }
+        let known = latest.iter().position(|(who, _)| *who == login);
+        match state.to_ascii_uppercase().as_str() {
+            "DISMISSED" => {
+                if let Some(at) = known {
+                    latest.remove(at);
+                }
+            }
+            "APPROVED" | "CHANGES_REQUESTED" => match known {
+                Some(at) => latest[at].1 = state,
+                None => latest.push((login, state)),
+            },
+            "COMMENTED" if known.is_none() => latest.push((login, state)),
+            _ => {}
+        }
+    }
+    latest
+        .into_iter()
+        .map(|(login, state)| PrVerdict {
+            login: login.to_owned(),
+            chip: chip(detail::status_style(state)),
+        })
+        .collect()
+}
+
 fn detail_view(pr: &zp::ChangeRequestDetail) -> PrDetailView {
     let assessment = Facts::from_detail(pr).assess();
     let threads = pr.review_threads.clone().unwrap_or_default();
@@ -811,6 +946,7 @@ fn detail_view(pr: &zp::ChangeRequestDetail) -> PrDetailView {
     };
     PrDetailView {
         url: pr.url.clone(),
+        star_key: board::star_key(&pr.url),
         repository: handoff::repository(&pr.url),
         number: pr.number,
         title: zp::view::single_line(&pr.title),
@@ -821,8 +957,25 @@ fn detail_view(pr: &zp::ChangeRequestDetail) -> PrDetailView {
             .then(|| chip(detail::status_style(&pr.review_decision))),
         ci: chip(detail::status_style(detail::ci_status(pr))),
         branch: format!("{} \u{2192} {}", pr.head_ref_name, pr.base_ref_name),
+        base: pr.base_ref_name.clone(),
+        head: pr.head_ref_name.clone(),
+        conflicts: match pr.mergeable.to_ascii_uppercase().as_str() {
+            "CONFLICTING" => Some(true),
+            "MERGEABLE" => Some(false),
+            _ => None,
+        },
+        verdicts: verdicts(pr),
         changes: changes(pr.additions, pr.deletions),
         file_count: pr.files.len() as u32,
+        files: pr
+            .files
+            .iter()
+            .map(|file| PrFile {
+                path: file.path.clone(),
+                additions: file.additions as u32,
+                deletions: file.deletions as u32,
+            })
+            .collect(),
         blockers: assessment
             .blockers
             .iter()
@@ -1718,6 +1871,30 @@ impl GitCheckout {
     }
 }
 
+impl CoreClient {
+    fn board_of(
+        &self,
+        device_id: String,
+        repositories: Vec<String>,
+        filter: zp::ChangeRequestFilter,
+        stars: Vec<String>,
+    ) -> Arc<PullRequestBoard> {
+        Arc::new(PullRequestBoard {
+            client: self.client.clone(),
+            device_id,
+            state: Mutex::new(BoardState {
+                sources: repositories.into_iter().map(Source::new).collect(),
+                repository: None,
+                filter,
+                view: board::PersonalView::Everything,
+                sort: board::Sort::DEFAULT,
+                query: String::new(),
+                stars,
+            }),
+        })
+    }
+}
+
 #[uniffi::export]
 impl CoreClient {
     pub fn pull_request_devices(&self) -> Vec<PrDevice> {
@@ -1739,19 +1916,36 @@ impl CoreClient {
             .collect()
     }
 
-    pub async fn pull_request_repositories(&self, device_id: String) -> Vec<PrRepository> {
-        let client = self.client.clone();
-        on_runtime(async move {
-            Ok::<_, zc::ClientError>(client.pull_request_repositories(&device_id).await)
-        })
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(repository, project_id)| PrRepository {
-            repository,
-            project_id,
-        })
-        .collect()
+    pub async fn pull_request_repositories(&self, device_id: String) -> PrRepositories {
+        let (client, device) = (self.client.clone(), device_id.clone());
+        let found =
+            zc::runtime::run(async move { client.pull_request_repositories(&device).await }).await;
+        match found {
+            Ok(found) => PrRepositories {
+                repositories: found
+                    .into_iter()
+                    .map(|(repository, project_id)| PrRepository {
+                        repository,
+                        project_id,
+                    })
+                    .collect(),
+                error: None,
+            },
+            Err(error) => PrRepositories {
+                repositories: Vec::new(),
+                error: Some(notice(&page_error(&self.client, &device_id, error))),
+            },
+        }
+    }
+
+    /// Every open pull request of these repositories, as one board.
+    pub fn pull_request_list(
+        &self,
+        device_id: String,
+        repositories: Vec<String>,
+        stars: Vec<String>,
+    ) -> Arc<PullRequestBoard> {
+        self.board_of(device_id, repositories, zp::ChangeRequestFilter::All, stars)
     }
 
     pub fn pull_request_board(
@@ -1760,23 +1954,14 @@ impl CoreClient {
         repository: String,
         stars: Vec<String>,
     ) -> Arc<PullRequestBoard> {
-        Arc::new(PullRequestBoard {
-            client: self.client.clone(),
+        let board = self.board_of(
             device_id,
-            state: Mutex::new(BoardState {
-                repository,
-                filter: zp::ChangeRequestFilter::Authored,
-                view: board::PersonalView::Everything,
-                sort: board::Sort::DEFAULT,
-                query: String::new(),
-                stars,
-                items: Vec::new(),
-                next_cursor: None,
-                total: None,
-                fetched_at: None,
-                error: None,
-            }),
-        })
+            vec![repository.clone()],
+            zp::ChangeRequestFilter::Authored,
+            stars,
+        );
+        lock(&board.state).repository = Some(repository);
+        board
     }
 
     pub fn pull_request_page(&self, device_id: String, url: String) -> Arc<PullRequestPage> {

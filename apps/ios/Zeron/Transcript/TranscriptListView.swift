@@ -134,6 +134,11 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             setNeedsLayout()
         }
     }
+    /// A message a visual's button, field or quiz sends; false when the chat didn't take it.
+    var onVisualSend: ((String) -> Bool)?
+    /// The visual's field that has the keyboard: it stays in view as the list's room changes.
+    private var edited: (visual: VisualView, room: () -> CGRect)?
+    var editsVisual: Bool { edited != nil }
     /// An attachment's picture, for an image chip opened full size.
     var imageFetcher: ((String) async -> UIImage?)?
     var onLink: ((URL) -> Bool)?
@@ -212,7 +217,20 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
     }
 
     override var contentInset: UIEdgeInsets {
-        didSet { if contentInset != oldValue { refreshRunway() } }
+        didSet {
+            guard contentInset != oldValue else { return }
+            refreshRunway()
+            revealField()
+        }
+    }
+
+    private func revealField() {
+        guard let edited, case let room = edited.room(), !room.isNull else { return }
+        let box = edited.visual.convert(room, to: self)
+        let top = contentOffset.y + adjustedContentInset.top + 12
+        let bottom = contentOffset.y + bounds.height - adjustedContentInset.bottom - 12
+        let by = box.maxY > bottom ? box.maxY - bottom : min(0, box.minY - top)
+        if by != 0 { setContentOffset(CGPoint(x: contentOffset.x, y: contentOffset.y + by), animated: false) }
     }
 
     private func refreshRunway() {
@@ -260,6 +278,7 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             self?.pool.forEach { $0.removeFromSuperview() }
             self?.pool.removeAll()
         }
+        engine.setVisualMenus(menus: true)
         MathSettings.apply(to: engine)
         mathObserver = NotificationCenter.default.addObserver(forName: MathSettings.didChange, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -309,9 +328,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
     }
 
+    private var heldForDetail = false
+    private var refollows = false
+
     private func setFollowing(_ value: Bool) {
         guard following != value, !(value && startsAtTop) else { return }
         following = value
+        heldForDetail = false
         onFollowChange?(value)
         if !value { stopSpring() }
     }
@@ -377,6 +400,10 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         let height = contentHeight(for: frame)
         if contentSize.height != height || contentSize.width != layoutWidth {
             contentSize = CGSize(width: layoutWidth, height: height)
+        }
+        if refollows {
+            refollows = false
+            if distanceFromBottom < 70 { setFollowing(true) }
         }
         if first {
             for i in 0..<frame.rowCount() { if let p = frame.placement(index: i) { knownKeys.insert(p.key) } }
@@ -672,6 +699,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
 
     func rowView(_ view: RowView, toggleDetail detail: UInt64, open: Bool) {
         pendingFold = view.key
+        if open {
+            refollows = heldForDetail
+        } else if following {
+            // Its result may land later and long: the pressed row stays under the finger.
+            setFollowing(false)
+            heldForDetail = true
+        }
         engine.toggleDetail(row: view.key, detail: detail, open: open)
     }
 
@@ -786,6 +820,16 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
             guard let self, let row = live?.superview as? RowView else { return }
             self.rowView(row, open: url)
         }
+        if let onVisualSend { live.onSend = onVisualSend }
+        live.onEditing = { [weak self, weak live] room in
+            guard let self, let live else { return }
+            self.setNeedsLayout()
+            guard let room else { return self.edited = nil }
+            self.edited = (live, room)
+            self.heldKey = nil
+            self.releaseFollow()
+            self.revealField()
+        }
         visuals[id] = live
         return live
     }
@@ -836,13 +880,13 @@ final class TranscriptListView: UIScrollView, RowViewDelegate, UIScrollViewDeleg
         }
     }
 
-    // A page keeps its own long press (text selection and its menu, "Quote in reply" among them):
+    // A page and a visual's field keep their own long press (text selection and its menu, "Quote in reply" among them):
     // the row's context menu, starting there, would cancel it.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         if event?.type == .touches {
             var view = hit
-            while let v = view, !(v is HtmlPageView) { view = v.superview }
+            while let v = view, !(v is HtmlPageView || v is VisualFieldView) { view = v.superview }
             for g in menuGestures where g.isEnabled != (view == nil) { g.isEnabled = view == nil }
         }
         return hit

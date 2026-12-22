@@ -16,6 +16,9 @@ use crate::doc_host::DocHost;
 use crate::sessions::SessionsEngine;
 use crate::workspace_host::WorkspaceHost;
 
+mod commands;
+pub use commands::{CommandEnd, CommandOutcome, CommandWait};
+
 const RESULT_LIMIT: usize = 12_000;
 const KEEP_SETTLED: chrono::Duration = chrono::Duration::days(3);
 const KEEP_PER_PARENT: usize = 100;
@@ -66,6 +69,7 @@ pub struct NewTask {
 struct State {
     tasks: Vec<DelegatedTask>,
     stopped: Vec<(String, String)>,
+    commands: Vec<CommandWait>,
 }
 
 #[derive(Clone)]
@@ -303,6 +307,7 @@ impl Delegations {
                 .tasks
                 .iter()
                 .any(|t| t.parent_chat_id == parent && t.holds_parent());
+        self.forget_commands(parent);
         if !held {
             return Vec::new();
         }
@@ -336,14 +341,22 @@ impl Delegations {
 
     pub fn waiting_on(&self, parent: &str, stopped_at: Option<DateTime<Utc>>) -> Option<Vec<WaitingOn>> {
         let state = lock(&self.inner.state);
-        let mut held = state
+        let held: Vec<&DelegatedTask> = state
             .tasks
             .iter()
             .filter(|t| t.parent_chat_id == parent && t.holds_parent() && !settled_by(t, stopped_at))
-            .peekable();
-        held.peek()?;
+            .collect();
+        let commands: Vec<&CommandWait> = state
+            .commands
+            .iter()
+            .filter(|w| w.chat_id == parent && !w.settled_by(stopped_at))
+            .collect();
+        if held.is_empty() && commands.is_empty() {
+            return None;
+        }
         Some(
-            held.filter(|t| t.is_open())
+            held.into_iter()
+                .filter(|t| t.is_open())
                 .map(|t| WaitingOn {
                     id: t.task_id.clone(),
                     kind: WaitingKind::SubagentChat,
@@ -353,17 +366,15 @@ impl Delegations {
                     harness: Some(t.harness),
                     started_at: Some(t.created_at),
                 })
+                .chain(commands.into_iter().filter(|w| w.end.is_none()).map(CommandWait::waiting_on))
                 .collect(),
         )
     }
 
     fn parents(&self) -> HashSet<String> {
-        lock(&self.inner.state)
-            .tasks
-            .iter()
-            .filter(|t| t.holds_parent())
-            .map(|t| t.parent_chat_id.clone())
-            .collect()
+        let state = lock(&self.inner.state);
+        let tasks = state.tasks.iter().filter(|t| t.holds_parent()).map(|t| &t.parent_chat_id);
+        tasks.chain(state.commands.iter().map(|w| &w.chat_id)).cloned().collect()
     }
 
     fn held(&self) -> Vec<DelegatedTask> {
@@ -377,17 +388,22 @@ impl Delegations {
 
     pub fn parents_expecting(&self, now: DateTime<Utc>) -> usize {
         let last_live = lock(&self.inner.last_live);
-        lock(&self.inner.state)
+        let fresh = |id: &str, at: DateTime<Utc>| {
+            now - last_live.get(id).map_or(at, |seen| at.max(*seen)) < HOLDS_MACHINE
+        };
+        let state = lock(&self.inner.state);
+        let tasks = state
             .tasks
             .iter()
-            .filter(|t| {
-                let fresh_at = last_live
-                    .get(&t.task_id)
-                    .copied()
-                    .map_or(t.updated_at, |seen| t.updated_at.max(seen));
-                t.holds_parent() && now - fresh_at < HOLDS_MACHINE
-            })
-            .map(|t| t.parent_chat_id.as_str())
+            .filter(|t| t.holds_parent() && fresh(&t.task_id, t.updated_at))
+            .map(|t| t.parent_chat_id.as_str());
+        let commands = state
+            .commands
+            .iter()
+            .filter(|w| fresh(&w.id, w.end.as_ref().map_or(w.started_at, |end| end.at)))
+            .map(|w| w.chat_id.as_str());
+        tasks
+            .chain(commands)
             .collect::<HashSet<_>>()
             .len()
     }
@@ -526,12 +542,7 @@ impl Supervisor {
             else {
                 continue;
             };
-            let there = self
-                .doc_host
-                .open(&task.parent_chat_id)
-                .ok()
-                .and_then(|handle| handle.doc().read_entries_shared().ok())
-                .is_some_and(|entries| entries.iter().any(|e| e.id == message));
+            let there = self.wake_landed(&task.parent_chat_id, &message);
             self.tasks.update_task(&task.task_id, |task| {
                 task.delivery_state = if there {
                     DeliveryState::Acknowledged
@@ -540,6 +551,15 @@ impl Supervisor {
                 };
             });
         }
+        self.redeliver_commands();
+    }
+
+    fn wake_landed(&self, parent: &str, message_id: &str) -> bool {
+        self.doc_host
+            .open(parent)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries_shared().ok())
+            .is_some_and(|entries| entries.iter().any(|e| e.id == message_id))
     }
 
     async fn look(&self, sessions: &[Session], chats: &[Chat]) -> Option<Duration> {
@@ -629,10 +649,11 @@ impl Supervisor {
             .into_iter()
             .filter(DelegatedTask::is_open)
             .map(|t| t.task_id)
+            .chain(lock(&self.tasks.inner.state).commands.iter().map(|w| w.id.clone()))
             .collect();
         lock(&self.tasks.inner.last_live).retain(|id, _| open_ids.contains(id));
         for parent in self.tasks.parents() {
-            if let Some(due) = self.wake(&parent) {
+            for due in [self.wake(&parent), self.wake_for_commands(&parent)].into_iter().flatten() {
                 next = Some(next.map_or(due, |n| n.min(due)));
             }
         }
@@ -760,15 +781,21 @@ impl Supervisor {
         true
     }
 
-    fn wake(&self, parent: &str) -> Option<Duration> {
+    /// Refused with when to look again, if that is known.
+    fn free_to_wake(&self, parent: &str) -> Result<(), Option<Duration>> {
         if self.sessions.turn_in_flight(parent) || lock(&self.tasks.inner.waking).contains(parent) {
-            return None;
+            return Err(None);
         }
         let now = tokio::time::Instant::now();
-        if let Some((_, at)) = lock(&self.tasks.inner.backoff).get(parent)
-            && *at > now
-        {
-            return Some(*at - now);
+        match lock(&self.tasks.inner.backoff).get(parent) {
+            Some((_, at)) if *at > now => Err(Some(*at - now)),
+            _ => Ok(()),
+        }
+    }
+
+    fn wake(&self, parent: &str) -> Option<Duration> {
+        if let Err(due) = self.free_to_wake(parent) {
+            return due;
         }
         let timing = self.tasks.timing();
         for task in self.tasks.held().into_iter().filter(|t| {
@@ -885,31 +912,7 @@ impl Supervisor {
         let this = self.clone();
         let parent = parent.to_owned();
         self.doc_host.spawn_worker(async move {
-            let sent = this
-                .doc_host
-                .deliver_wake(&parent, &message_id, &text, &dividers)
-                .await;
-            let sent = match sent {
-                Ok(true) => true,
-                Ok(false) => {
-                    let mut backoff = lock(&this.tasks.inner.backoff);
-                    let tries = backoff.get(&parent).map_or(0, |(tries, _)| *tries);
-                    let next = tokio::time::Instant::now() + this.tasks.timing().tick;
-                    backoff.insert(parent.clone(), (tries, next));
-                    false
-                }
-                Err(error) => {
-                    tracing::warn!(chat = %parent, %error, "delegated results weren't delivered");
-                    let mut backoff = lock(&this.tasks.inner.backoff);
-                    let tries = backoff.get(&parent).map_or(1, |(tries, _)| tries + 1);
-                    let wait = Duration::from_secs(2u64 << tries.min(7));
-                    backoff.insert(parent.clone(), (tries, tokio::time::Instant::now() + wait));
-                    tries >= MAX_WAKE_TRIES
-                }
-            };
-            if sent {
-                lock(&this.tasks.inner.backoff).remove(&parent);
-            }
+            let sent = this.send_wake(&parent, &message_id, &text, &dividers).await;
             for task in &tasks {
                 this.tasks.update_task(&task.task_id, |task| match kind {
                     WakeKind::Results if task.delivery_state != DeliveryState::Delivered => {}
@@ -928,6 +931,38 @@ impl Supervisor {
             lock(&this.tasks.inner.waking).remove(&parent);
             this.tasks.inner.changed.send_modify(|n| *n += 1);
         });
+    }
+
+    /// False means it is still owed.
+    async fn send_wake(
+        &self,
+        parent: &str,
+        message_id: &str,
+        text: &str,
+        dividers: &[zeron_proto::tandem::TandemRecord],
+    ) -> bool {
+        let sent = match self.doc_host.deliver_wake(parent, message_id, text, dividers).await {
+            Ok(true) => true,
+            Ok(false) => {
+                let mut backoff = lock(&self.tasks.inner.backoff);
+                let tries = backoff.get(parent).map_or(0, |(tries, _)| *tries);
+                let next = tokio::time::Instant::now() + self.tasks.timing().tick;
+                backoff.insert(parent.to_owned(), (tries, next));
+                false
+            }
+            Err(error) => {
+                tracing::warn!(chat = %parent, %error, "delegated results weren't delivered");
+                let mut backoff = lock(&self.tasks.inner.backoff);
+                let tries = backoff.get(parent).map_or(1, |(tries, _)| tries + 1);
+                let wait = Duration::from_secs(2u64 << tries.min(7));
+                backoff.insert(parent.to_owned(), (tries, tokio::time::Instant::now() + wait));
+                tries >= MAX_WAKE_TRIES
+            }
+        };
+        if sent {
+            lock(&self.tasks.inner.backoff).remove(parent);
+        }
+        sent
     }
 }
 

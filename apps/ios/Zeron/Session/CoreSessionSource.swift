@@ -146,7 +146,7 @@ final class CoreSessionSource: SessionSource {
             let gate: String? = switch q.gate {
             case let .editing(_, _, mine)?: mine ? "Editing" : "Being edited"
             case .reviewRequired?: "Needs review"
-            case nil: q.actionPending ? "Updating" : nil
+            case nil: q.actionPending ? "Updating" : q.uploadLabel
             }
             return SessionChrome.QueuedItem(id: q.id, text: q.visibleText, thumbnail: nil, gate: gate, from: q.fromLabel, action: q.primaryAction, image: q.image)
         }
@@ -252,9 +252,19 @@ final class CoreSessionSource: SessionSource {
 
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode) -> Bool {
-        do {
+        delivered {
             if mode == .interrupt, chrome.running { try handle.interrupt() }
             _ = try handle.send(request: SendRequest(text: text, attachments: images.map(\.outgoing), worktree: nil, busy: mode == .steer ? .steer : .queue))
+        }
+    }
+
+    func sendAlone(text: String, mode: DeliveryMode) -> Bool {
+        delivered { _ = try handle.sendAlone(text: text, busy: mode == .steer ? .steer : .queue) }
+    }
+
+    private func delivered(_ send: () throws -> Void) -> Bool {
+        do {
+            try send()
             app?.forgetFreshSideChat(chatId)
             app?.noteDeliveryActivity()
             sendFailure = nil

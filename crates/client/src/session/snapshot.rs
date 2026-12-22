@@ -158,6 +158,9 @@ pub struct QueueItem {
     pub primary_action: Option<QueuePrimaryAction>,
     /// The first image attachment, for the row's thumbnail.
     pub image: Option<String>,
+    /// What to say of a row whose files haven't reached the chat's computer
+    /// yet: "Uploading photo", or "Sending photo" once it was sent now.
+    pub upload_label: Option<String>,
 }
 
 /// The desktop queue row's primary action (`crates/ui/src/queue.rs`).

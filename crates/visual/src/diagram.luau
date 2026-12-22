@@ -1,11 +1,18 @@
 -- ui.diagram lowers to a canvas, whose height is fixed before its width is known: ranks and
 -- wrapped labels are settled here for the narrowest reply column, and the draw only spreads
 -- each rank across the width it gets.
-local ui = ...
+local ui, phone_text = ...
 
-local NARROW, MAX_HEIGHT, MORE = 320, 720, 22
-local CHAR, CHAR_XS = 6.6, 5.9
-local PAD_X, PAD_Y, LINE, NOTE_LINE = 12, 8, 18, 16
+local NARROW, MAX_HEIGHT = 320, 720
+local PAD_X, PAD_Y = 12, 8
+local TEXT, MORE, CHAR, CHAR_XS, LINE, NOTE_LINE, MIN_CELLS, MIN_GAP
+local function size(text)
+	TEXT, MORE = text, 22 * text
+	CHAR, CHAR_XS = 6.6 * text, 5.9 * text
+	LINE, NOTE_LINE = 18 * text, 16 * text
+	MIN_CELLS, MIN_GAP = if text > 1 then 5 else 10, 20 * text
+end
+size(phone_text or 1)
 local COL_GAP, MAX_NODES, MAX_EDGES = 20, 40, 80
 local PROPS = { nodes = true, edges = true, width = true, grow = true, key = true }
 local NODE = { "id", "label", "note", "color" }
@@ -87,7 +94,7 @@ local function known(entry, keys, what)
 	end
 end
 
-return function(props)
+local function lay_out(props)
 	if type(props) ~= "table" then
 		error("ui.diagram takes a table: ui.diagram { nodes = { ... }, edges = { ... } }", 3)
 	end
@@ -285,7 +292,7 @@ return function(props)
 	for _, rank in ranks do
 		local n = #rank.items
 		local room = (NARROW + COL_GAP) / n - COL_GAP - 2 * PAD_X
-		local limit = math.clamp(math.floor(room / CHAR), 10, 30)
+		local limit = math.clamp(math.floor(room / CHAR), MIN_CELLS, 30)
 		rank.h = 0
 		for _, item in rank.items do
 			if not item.pass then
@@ -307,7 +314,7 @@ return function(props)
 
 	-- Taller than a canvas may be: tighten the gaps, then the boxes, then leave the last ranks out
 	-- and say how many boxes that hides. A diagram in a reply's text has no second try.
-	local natural = if labelled then 44 else 32
+	local natural = if labelled then 44 * TEXT else 32
 	local gap, pad, count, more = natural, PAD_Y, #ranks, 0
 	local function height()
 		local text = 0
@@ -317,11 +324,11 @@ return function(props)
 		return text + count * 2 * pad + (count - 1) * gap + 2 + (if more > 0 then MORE else 0)
 	end
 	if count > 1 and height() > MAX_HEIGHT then
-		gap = 20
+		gap = MIN_GAP
 		if height() > MAX_HEIGHT then
 			pad = 4
 		else
-			gap = math.min(natural, 20 + math.floor((MAX_HEIGHT - height()) / (count - 1)))
+			gap = math.min(natural, MIN_GAP + math.floor((MAX_HEIGHT - height()) / (count - 1)))
 		end
 	end
 	while count > 1 and height() > MAX_HEIGHT do
@@ -395,7 +402,7 @@ return function(props)
 			end
 			if edge.label then
 				if edge.by_start then
-					table.insert(labels, { edge.label, a.x, pts[2] + 9, ranks[a.rank].pitch, not turns_right, a })
+					table.insert(labels, { edge.label, a.x, pts[2] + 9 * TEXT, ranks[a.rank].pitch, not turns_right, a })
 				else
 					table.insert(labels, { edge.label, b.x, label_y, ranks[b.rank].pitch, not edge.back, b })
 				end
@@ -445,6 +452,15 @@ return function(props)
 		end
 		-- Arrows that carry the same word to the same box say it once.
 		local said = {}
+		local taken = {}
+		local function free(x0, x1, y)
+			for _, t in taken do
+				if x0 < t[2] and x1 > t[1] and math.abs(y - t[3]) < NOTE_LINE - 2 then
+					return false
+				end
+			end
+			return x0 >= 0 and x1 <= w
+		end
 		for _, label in labels do
 			local text, x, ly, pitch, where = label[1], label[2], label[3], label[4], label[6]
 			said[where] = said[where] or {}
@@ -454,6 +470,18 @@ return function(props)
 				text = clip(text, room)
 				local span = 8 + cells(text) * CHAR_XS
 				local right = if label[5] then x + span <= w else x - span < 0
+				if phone_text then
+					local function clear(side, y)
+						return free(if side then x + 8 else x - span, if side then x + span else x - 8, y)
+					end
+					for _, try in { { right, 0 }, { not right, 0 }, { right, -NOTE_LINE }, { not right, -NOTE_LINE } } do
+						if clear(try[1], ly + try[2]) then
+							right, ly = try[1], ly + try[2]
+							break
+						end
+					end
+					table.insert(taken, { if right then x + 8 else x - span, if right then x + span else x - 8, ly })
+				end
 				g:text(if right then x + 8 else x - 8, ly, text, {
 					size = "xs",
 					color = "muted",
@@ -479,4 +507,26 @@ return function(props)
 		grow = props.grow,
 		key = props.key,
 	}
+end
+
+if not phone_text then
+	return lay_out
+end
+
+-- A phone's text changes size while the script runs, and the script may hold a diagram it made
+-- before that: each is laid out again in place.
+local made = setmetatable({}, { __mode = "k" })
+return function(props)
+	local node = lay_out(props)
+	made[node] = props
+	return node
+end, function(text)
+	size(text)
+	for node, props in made do
+		pcall(function()
+			for key, value in lay_out(props) do
+				node[key] = value
+			end
+		end)
+	end
 end

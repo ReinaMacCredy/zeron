@@ -271,8 +271,20 @@ impl Visual {
     /// The most of an unfinished script that loads, renders and draws something, with the source
     /// that made it. None while nothing of it can be shown yet.
     pub fn load_partial(prefix: &str, seed: u64) -> Option<(Self, String)> {
+        Self::load_partial_for(prefix, seed, None)
+    }
+
+    pub fn load_partial_at(prefix: &str, seed: u64, text_scale: f32) -> Option<(Self, String)> {
+        Self::load_partial_for(prefix, seed, Some(text_scale))
+    }
+
+    fn load_partial_for(
+        prefix: &str,
+        seed: u64,
+        text_scale: Option<f32>,
+    ) -> Option<(Self, String)> {
         candidates(prefix).into_iter().find_map(|source| {
-            let mut visual = Self::load(&source, seed).ok()?;
+            let mut visual = Self::load_for(&source, seed, &[], text_scale).ok()?;
             let tree = visual.render().ok()?;
             let mut report = Report::default();
             exercise_draws(&mut visual, &tree, &mut report).ok()?;

@@ -377,6 +377,7 @@ pub fn tool_list() -> Value {
 }
 
 const WAIT_ON_BACKGROUND: &str = "wait_on_background";
+const WAKES_NOTE: &str = "Running. Zeron wakes this chat when it ends, with its exit code and the end of its output: end your turn when nothing else is left to do, and don't poll it.";
 const REPORT_PROGRESS: &str = "report_progress";
 
 /// What a mission lead calls on every step, loaded up front instead of behind tool search.
@@ -871,7 +872,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "run_on_device",
-            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once; pass `commandId` alone later to read its output. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
+            "description": "Run a shell command on another of the person's devices, in the copy of this chat's folder Zeron keeps there. First that copy is synced to this chat's folder as it is now, uncommitted changes included (`sync: false` reuses it as the last command left it); what git ignores there (build output, installed dependencies) survives every sync, so a second build is warm. Then `command` runs in that folder under that device's shell (PowerShell on Windows) and returns `output`, `exitCode`, `timedOut`, `folder` and `changed`: whether it left files different there. `bringBack` fetches those changes as branch `zeron/<device>/<branch>` of this chat's repository, never merged or checked out. `background: true` starts a long command and returns `commandId` at once. With `wake: true` too, end your turn when nothing else is left to do: Zeron wakes this chat once, with the exit code and the end of the output, when the command ends (never for a server or a watcher, which don't). Don't poll it. `commandId` alone reads what it printed since the last read. Needs only Zeron on that device, no agent; this chat needs full access. To have an agent work there instead, use create_chat with `device`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -881,6 +882,7 @@ fn thread_tool_list() -> Value {
                     "bringBack": { "type": "boolean" },
                     "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 600, "description": "Default 120." },
                     "background": { "type": "boolean" },
+                    "wake": { "type": "boolean", "description": "Be woken when the background command ends. With `commandId`: for one already running." },
                     "commandId": { "type": "string", "description": "A background command's id: read its output instead of running one." }
                 },
                 "required": ["device"],
@@ -3103,6 +3105,9 @@ impl ThreadTools {
             .await?
             .ok_or("device names another of the person's devices (list_devices): a command on this one runs in this chat's own shell")?;
         if let Some(id) = args["commandId"].as_str().filter(|id| !id.is_empty()) {
+            if args["wake"] == true && self.wake_when_ended(id, &device.id).await? {
+                return Ok(json!({ "device": device.name, "commandId": id, "note": WAKES_NOTE }));
+            }
             let mut read = self
                 .work_call(
                     methods::READ_COMMAND_OUTPUT,
@@ -3140,11 +3145,19 @@ impl ThreadTools {
         if args["background"] == true {
             run["background"] = json!(true);
             let started = self.work_call(methods::RUN_COMMAND, run).await?;
+            let id = started["id"].as_str().unwrap_or_default();
+            let note = if args["wake"] != true {
+                "Started. To be woken when it ends, pass commandId and `wake: true`, then end your turn; commandId alone reads its output."
+            } else if self.wake_when_ended(id, &device.id).await? {
+                WAKES_NOTE
+            } else {
+                "It has already ended: pass commandId to read its output."
+            };
             return Ok(json!({
                 "device": device.name,
                 "folder": folder,
-                "commandId": started["id"],
-                "note": "Started. Pass commandId with device to run_on_device to read its output.",
+                "commandId": id,
+                "note": note,
             }));
         }
         run["timeoutMs"] =
@@ -3190,6 +3203,18 @@ impl ThreadTools {
             );
         }
         Ok(result)
+    }
+
+    /// False when the command isn't running any more.
+    async fn wake_when_ended(&self, command_id: &str, device_id: &str) -> Result<bool, String> {
+        let task = format!("{command_id}@{device_id}");
+        let marked = self
+            .call_engine(
+                methods::AWAIT_BACKGROUND,
+                json!({ "chatId": self.chat_id, "taskIds": [task], "waiting": true }),
+            )
+            .await?;
+        Ok(marked["matched"].as_array().is_some_and(|ids| !ids.is_empty()))
     }
 
     pub async fn fetch_work(&self, args: &Value) -> Result<Value, String> {

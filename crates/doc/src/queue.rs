@@ -19,6 +19,12 @@ pub struct QueuedMessage {
     pub edited_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_gate: Option<QueueDeliveryGate>,
+    /// Asked to go now while its files were still on their way: the host sends it so once they land.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_now: Option<QueueSendNow>,
+    /// The host's word that files it names haven't landed there yet: a `pending://` ref stays in the row after they do.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaiting_files: bool,
     /// The thread whose agent sent this row (thread tools); `None` for a
     /// row a person typed. Rides onto the transcript entry it becomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,6 +45,13 @@ pub struct QueuedMessage {
     /// row with these run-target settings and updates the chat's saved config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ChatConfig>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QueueSendNow {
+    Steer,
+    Interrupt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +97,8 @@ impl QueuedMessage {
             issued_at: 0,
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation: None,
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),
@@ -159,6 +174,45 @@ impl SessionDoc {
         Ok(())
     }
 
+    /// Marks a row to go as soon as its files land (or, with `None`, takes the mark off).
+    pub fn set_queued_send_now(
+        &self,
+        id: &str,
+        send_now: Option<QueueSendNow>,
+    ) -> Result<bool, DocError> {
+        let value = send_now
+            .map(|how| serde_json::to_value(how).map(|v| crate::schema::loro_value_from_json(&v)))
+            .transpose()?;
+        self.set_queued_field(id, "sendNow", value)
+    }
+
+    pub fn set_queued_awaiting_files(&self, id: &str, awaiting: bool) -> Result<bool, DocError> {
+        self.set_queued_field(id, "awaitingFiles", awaiting.then(|| true.into()))
+    }
+
+    fn set_queued_field(
+        &self,
+        id: &str,
+        key: &str,
+        value: Option<loro::LoroValue>,
+    ) -> Result<bool, DocError> {
+        let _row = self.queue_row_guard();
+        let queue = self.doc().get_movable_list("queue");
+        let Some(index) = index_of(&queue, id) else {
+            return Ok(false);
+        };
+        let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) = queue.get(index)
+        else {
+            return Ok(false);
+        };
+        match value {
+            Some(value) => map.insert(key, value)?,
+            None => map.delete(key)?,
+        }
+        self.commit();
+        Ok(true)
+    }
+
     pub fn set_queued_text(&self, id: &str, text: &str, now_ms: i64) -> Result<bool, DocError> {
         if text.trim().is_empty() {
             return self.remove_queued(id);
@@ -180,6 +234,7 @@ impl SessionDoc {
         }
         map.insert("text", text)?;
         map.insert("editedAt", now_ms)?;
+        map.delete("sendNow")?;
         self.commit();
         Ok(true)
     }
@@ -198,10 +253,13 @@ impl SessionDoc {
             return Ok(false);
         };
         match gate {
-            Some(gate) => map.insert(
-                "deliveryGate",
-                crate::schema::loro_value_from_json(&serde_json::to_value(gate)?),
-            )?,
+            Some(gate) => {
+                map.insert(
+                    "deliveryGate",
+                    crate::schema::loro_value_from_json(&serde_json::to_value(gate)?),
+                )?;
+                map.delete("sendNow")?;
+            }
             None => {
                 map.delete("deliveryGate")?;
             }
@@ -305,7 +363,12 @@ impl SessionDoc {
         }
         queue.delete(index, 1)?;
         self.commit();
-        Ok(item)
+        // Taken, it is on its way: put back, it waits like any other row.
+        Ok(item.map(|item| QueuedMessage {
+            send_now: None,
+            awaiting_files: false,
+            ..item
+        }))
     }
 
     pub fn take_queue_head(&self) -> Result<Option<QueuedMessage>, DocError> {
@@ -370,6 +433,15 @@ fn write_queued_map(map: &loro::LoroMap, item: &QueuedMessage) -> Result<(), Doc
     }
     if item.engine_sent {
         map.insert("engineSent", true)?;
+    }
+    if let Some(how) = &item.send_now {
+        map.insert(
+            "sendNow",
+            crate::schema::loro_value_from_json(&serde_json::to_value(how)?),
+        )?;
+    }
+    if item.awaiting_files {
+        map.insert("awaitingFiles", true)?;
     }
     if let Some(gate) = &item.delivery_gate {
         map.insert(
@@ -445,6 +517,13 @@ fn queued_from_json(v: serde_json::Value) -> Option<QueuedMessage> {
                 })
             }),
         },
+        send_now: v
+            .get("sendNow")
+            .and_then(|how| serde_json::from_value(how.clone()).ok()),
+        awaiting_files: v
+            .get("awaitingFiles")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false),
         config: v
             .get("config")
             .filter(|c| !c.is_null())
@@ -527,6 +606,8 @@ mod tests {
             issued_at: 1_000,
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation: None,
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),

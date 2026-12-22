@@ -3039,6 +3039,8 @@ mod tests {
             issued_at: 1,
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             config: None,
         };
         a.push_queued(&row("q1")).unwrap();
