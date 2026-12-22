@@ -4,6 +4,7 @@ use zeron_proto::{
     AccessMode, Chat, ChatConfig, Delegation, DelegationDelivery, DelegationStatus, DelegationWake,
     FindingOutcome, FindingOutcomeKind, ReasoningLevel, Session, SessionStatus, UserInputQuestion,
 };
+use zeron_proto::delegation::DeliveryState;
 
 use super::steps::marked_step_threads;
 use super::*;
@@ -400,6 +401,12 @@ fn step_next(steps: &[&TaskHandback]) -> Option<String> {
             next
         }
     })
+}
+
+const KEEP_TAIL: &str = " Zeron archives a finished child when your turn ends; to leave one for the person to look at, call set_thread with its threadId and `keep`, one line saying why.";
+
+fn goes_when_read(d: &Delegation) -> bool {
+    d.auto_archive && d.kept.is_none() && d.status == DelegationStatus::Completed
 }
 
 fn wake_text(tasks: &[TaskHandback]) -> String {
@@ -1140,6 +1147,11 @@ impl DocHost {
         )?;
         let chat_id = new_id();
         let anchor = new_id();
+        let wake = params.wake.unwrap_or(if params.wait {
+            DelegationWake::SettledOnly
+        } else {
+            DelegationWake::Always
+        });
         let delegation = Delegation {
             delegated_by_chat_id: owner.id.clone(),
             depth,
@@ -1149,11 +1161,7 @@ impl DocHost {
                 .sessions()
                 .and_then(|sessions| sessions.session_status(&owner.id))
                 .and_then(|session| session.started_at),
-            wake: params.wake.unwrap_or(if params.wait {
-                DelegationWake::SettledOnly
-            } else {
-                DelegationWake::Always
-            }),
+            wake,
             status: DelegationStatus::Running,
             cancel_requested: false,
             delivery: None,
@@ -1167,6 +1175,8 @@ impl DocHost {
             pane_facts: None,
             compare: params.compare.clone(),
             tandem: params.tandem,
+            auto_archive: wake != DelegationWake::Never && !params.tandem && params.compare.is_none(),
+            kept: None,
             route: params.route.clone(),
         };
         let (space_id, cwd) = match (params.space_id.as_deref(), cwd) {
@@ -1426,6 +1436,13 @@ impl DocHost {
         }
         lines.extend(ran.iter().map(|task| status_and_reply(task).0));
         lines.extend(step_next(&ran.iter().collect::<Vec<_>>()));
+        if chats.iter().any(|chat| {
+            settled.iter().any(|(child, _)| child == &chat.id)
+                && step_run_by(&steps, &chat.id).is_none()
+                && chat.delegation.as_ref().is_some_and(goes_when_read)
+        }) {
+            lines.push(KEEP_TAIL.trim_start().to_owned());
+        }
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
@@ -1832,7 +1849,18 @@ impl DocHost {
                 }
             })
             .collect();
-        wake_text(&tasks)
+        let mut text = wake_text(&tasks);
+        if tasks.iter().any(|task| {
+            task.step.is_none()
+                && chats
+                    .iter()
+                    .find(|chat| chat.id == task.id)
+                    .and_then(|chat| chat.delegation.as_ref())
+                    .is_some_and(goes_when_read)
+        }) {
+            text.push_str(KEEP_TAIL);
+        }
+        text
     }
 
     fn review_findings(
@@ -3165,7 +3193,61 @@ impl DocHost {
         if booted_at.is_some() {
             self.reoffer_lost_wakes().await;
         }
+        self.archive_read_children(workspace, &sessions);
         due
+    }
+
+    /// A finished child leaves the person's lists once its owner completed a
+    /// turn with the result in hand, unless that turn kept it.
+    fn archive_read_children(&self, workspace: &WorkspaceHost, sessions: &SessionsEngine) {
+        let Ok(chats) = workspace.read_chats() else {
+            return;
+        };
+        let marked = marked_step_threads(workspace);
+        let steps = workspace.read_task_steps().unwrap_or_default();
+        let tabs = self.takeover().and_then(|takeover| takeover.tabs());
+        for chat in chats.iter().filter(|chat| !chat.archived) {
+            let Some(d) = chat.delegation.as_ref().filter(|d| goes_when_read(d)) else {
+                continue;
+            };
+            let owner = &d.delegated_by_chat_id;
+            let ended = sessions
+                .session_status(owner)
+                .and_then(|session| turn_ended_at(&session));
+            let handed = if step_run_by(&steps, &chat.id).is_some() {
+                marked.contains(&chat.id)
+            } else if supervised(chat) {
+                sessions
+                    .delegations()
+                    .of_parent(owner)
+                    .iter()
+                    .rfind(|task| task.child_chat_id == chat.id)
+                    .is_some_and(|task| {
+                        // The turn before the wake ended after the child did too.
+                        task.delivery_state == DeliveryState::Acknowledged
+                            && ended.is_some_and(|ended| ended > task.updated_at)
+                    })
+            } else {
+                matches!(
+                    d.delivery,
+                    Some(DelegationDelivery::Delivered | DelegationDelivery::Acknowledged)
+                )
+            };
+            let read = self.is_host(owner)
+                && !sessions.turn_in_flight(owner)
+                && ended.is_some_and(|ended| d.completed_at.is_some_and(|done| ended > done));
+            if !handed
+                || !read
+                || sessions.turn_in_flight(&chat.id)
+                || children_pending(&chats, &chat.id)
+                || tabs.as_ref().is_some_and(|tabs| tabs.open.contains(&chat.id))
+            {
+                continue;
+            }
+            if let Err(err) = workspace.set_chat_archived(&chat.id, true) {
+                tracing::warn!(task = %chat.id, error = %err, "archiving a read child failed");
+            }
+        }
     }
 
     /// Wakes the owner once per quiet spell of a working child; returns when
@@ -3397,6 +3479,7 @@ impl DocHost {
                 d.completed_at = None;
                 d.delivery = None;
                 d.pane_facts = None;
+                d.kept = None;
                 true
             });
             if let Err(err) = reopened {
@@ -3478,6 +3561,8 @@ mod tests {
             pane_facts: None,
             compare: None,
             tandem: false,
+            auto_archive: false,
+            kept: None,
             progress: None,
             route: None,
         }

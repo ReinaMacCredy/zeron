@@ -1,10 +1,11 @@
 -- The Review built-in (screens/chat/review): the chat page of
--- ui/chat_fixture.luau (its review host stood in for there) under the
--- window's title bar, where the chat's Review button stands. What
+-- ui/chat_fixture.luau (its review host stood in for there) beside
+-- the row the panel's own page has for it. What
 -- tests/review_plugin.test.luau drives.
 
 local node = require("./chat_fixture")
-local TitleBar = require("@app/screens/shell/title_bar")
+local Review = require("@app/screens/chat/review")
+local store = require("@app/screens/chat/store")
 local Builtins = require("@app/screens/plugins/builtins")
 
 -- The Review built-in, on or off in Settings → Plugins.
@@ -22,11 +23,16 @@ return ui.overlay {
 	w_full = true,
 	h_full = true,
 	node,
-	TitleBar {
-		collapsed = ui.state("review_fixture_collapsed", false),
-		files = ui.state("review_fixture_files", false),
-		art = function(): boolean
-			return false
-		end,
+ui.div {
+		absolute = true,
+		right = 0,
+		top = 0,
+		w = 240,
+		ui.presence(function(): string?
+			local s = store.session:get()
+			return if s and Review.reviewable(s.id) then s.id else nil
+		end, function(id: string): Node
+			return Review.Choice { chat = id, key = "R" }
+		end, { w_full = true }),
 	},
 }

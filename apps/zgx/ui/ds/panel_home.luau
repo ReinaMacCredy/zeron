@@ -107,7 +107,7 @@ function M.Row(props: RowProps): Node
 	return ui.row(box)
 end
 
-export type ChoiceProps = { id: string, icon: Icon.Name, label: string | Message, key: string, on_click: () -> () }
+export type ChoiceProps = { id: string, icon: Icon.Name, label: string | Message | () -> string, key: string, on_click: () -> () }
 
 function M.Choice(props: ChoiceProps): Node
 	return M.Row {

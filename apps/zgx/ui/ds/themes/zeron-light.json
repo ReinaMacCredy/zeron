@@ -44,7 +44,7 @@
 		"success": "#15803d",
 		"hover": "#0000000a",
 		"pressed": "#00000012",
-		"selection.item": "#ffffffeb",
+		"selection.item": "alpha({accent}, 0.15)",
 		// Text selected: a light wash of the accent the words stay dark on
 		// (zgx's default resolves to a dark blue here).
 		"selection": "alpha({accent}, 0.2)",
@@ -104,7 +104,7 @@
 			// washes over it, where glass's tones fall under 3:1: secondary
 			// 7.0:1 on the page; tertiary 5.0:1 on the page and at least
 			// 4.68:1 on the darkest wash it sits on (a chip under the
-			// pointer, #00000014; a selected sidebar row, #00000012, 4.71).
+			// pointer, #00000014; a selected sidebar row, 15% accent, 4.57).
 			"solid": {
 				"secondary": "alpha({text.primary}, 0.74)",
 				"tertiary": "alpha({text.primary}, 0.64)"
@@ -118,7 +118,7 @@
 			"sidebar": { "tint": "#1a1a1a0d" },
 			// A panel's tab: shipping's `tab_frame` wash(0.10) chosen, `tab`'s
 			// wash(0.06) under the pointer (hsla(0, 0, 0.10, a)).
-			"tab": { "selected": "#1a1a1a1a", "hover": "#1a1a1a0f" },
+			"tab": { "selected": "{zeron.selected.flat.bg}", "hover": "#1a1a1a0f" },
 			// Code: the same hues as dark, at deep steps (700; 600 for the
 			// warm ones, which go muddy deeper), so each reads as ink on white
 			// paper and on pale glass. The structure is the text's ink, fainter.
@@ -149,15 +149,12 @@
 				"knob_lift": "0 1 2 0 #00000024"
 			},
 			"selected": {
-				"bg": "#ffffffeb",
-				"ring": "#00000033",
+				"bg": "alpha({accent}, 0.15)",
+				"ring": "alpha({accent}, 0.24)",
 				"highlight": "0 0 0 0 #00000000",
 				"lift": "0 0 0 0 #00000000",
-				// Flat, as sidebar rows (Linear's, Vercel's, macOS's): a dark
-				// wash a step above hover (4%), reading on glass and opaque alike.
-				"flat": { "bg": "#00000012" }
+				"flat": { "bg": "alpha({accent}, 0.15)" }
 			},
-			"segmented": { "thumb": "#ffffff8c" },
 			// Near-black, lifting a shade under the pointer, deepest pressed.
 			"primary": { "bg": "#1b1b1d", "hover": "#2d2d31", "active": "#000000", "text": "#ffffff" },
 			// Beside it: a fill of black, firmer as it is touched.
@@ -168,7 +165,7 @@
 			// Menus and dropdowns: a faint cool grey over macOS's popover
 			// material (near-opaque white in light), so it reads as frost, not
 			// a white sheet.
-			"menu": { "tint": "#ffffff73", "solid": "#fbfbfc", "shadow": "0 18 48 0 #0000001c", "selected": "#0000000f" },
+			"menu": { "tint": "#ffffff73", "solid": "#fbfbfc", "shadow": "0 18 48 0 #0000001c", "selected": "alpha({accent}, 0.15)" },
 			// What stands in a popup window: gpui's numbers, frost on and off.
 			"popup": { "tint": "#fefefe", "solid": "#ffffff" },
 			"browser_overlay": "#ffffff",

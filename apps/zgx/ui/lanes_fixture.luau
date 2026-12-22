@@ -119,6 +119,12 @@ stub_sessions.archive = function(id: string): any
 	note(`archive:{id}`)
 	return settled(true, nil)
 end
+stub_sessions.unarchive = function(id: string)
+	note(`unarchive:{id}`)
+end
+stub_sessions.archive_all = function(ids: { string }, _failed: any)
+	note(`archive:{table.concat(ids, "+")}`)
+end
 stub_sessions.settle = function(id: string, on: boolean): any
 	note(`settle:{id}:{on}`)
 	return settled(true, nil)
@@ -656,6 +662,27 @@ do
 			add(`m-old-{i}`, `Translate guides: verify batch 9{i}`, "cancelled", 14400 + i)
 		end
 		published:set({ ["chat-1"] = { rows = rows } })
+	end }
+	ui.command { id = "threads_away", title = "Finished threads are archived; one is kept, one is being read", run = function()
+		local all = table.clone(published:peek())
+		local entry = table.clone(all["chat-1"])
+		entry.rows = table.clone(entry.rows)
+		for i, r in entry.rows do
+			if r.step == "s1" then
+				entry.rows[i] = table.clone(r)
+				entry.rows[i].kept = "the CSV columns need your eye"
+			elseif r.chat == "dg-run" then
+				entry.rows[i] = table.clone(r)
+				entry.rows[i].state, entry.rows[i].reading = "readyForReview", true
+			end
+		end
+		entry.archived_count = 2
+		entry.archived = {
+			{ chat = "dg-gone", title = "Rename the cart module", at = os.time() - 60, created = NOW - 9000, settled = true },
+			{ chat = "dg-older", title = "Check the old links", at = os.time() - 3 * 86400, created = NOW - 90000, settled = false },
+		}
+		all["chat-1"] = entry
+		published:set(all)
 	end }
 	ui.command { id = "threads_open", title = "Open chat-1's Threads tab", run = function()
 		Threads.open("chat-1")

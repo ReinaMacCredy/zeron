@@ -50,7 +50,7 @@ fn the_pointer_reaches_the_page_the_title_bar_and_the_composer() {
         "#titlebar >> role:button \"Toggle sidebar\"",
         "#shell-sidebar >> role:button \"Sidebar view options\"",
         "#app-rail >> role:button \"Home\"",
-        "#shell-sidebar >> role:button \"Search\"",
+        "#app-rail >> role:button \"Search\"",
     ];
     check(&mut app, "a new chat", &head, &mut wrong);
     check(&mut app, "a new chat", &["role:textbox \"Message\""], &mut wrong);

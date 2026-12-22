@@ -18,7 +18,7 @@ pub const ELEMENTS: &[Element] = &[
     e(".session-title", "a sidebar row", "A session row's title.", &[]),
     e(".section-header", "the sidebar", "A project's, device's or section's header in the sidebar.", &["project"]),
     e(".project-icon", "a project's icon", "A project's icon, wherever one shows: the sidebar's groups and rows, tabs, the composer's and pickers' project, the panel, the palette. Replace it (`ui.change`) to draw your own; `project` is its project (`{ id }`, and with \"sessions.read\" its name, device and `icon`).", &["project"]),
-    e("#sidebar-actions", "the sidebar", "Search and plugins' pages, at the sidebar's top.", &[]),
+    e("#sidebar-actions", "the sidebar", "Plugins' pages, at the sidebar's top.", &[]),
     e("#titlebar", "the title bar", "The title bar.", &[]),
     e("#titlebar-actions", "the title bar", "The title bar's actions, at its end.", &[]),
     e("#rail", "the sidebar's rail", "The collapsed sidebar's rail.", &[]),
