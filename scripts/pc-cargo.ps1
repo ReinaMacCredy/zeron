@@ -8,6 +8,15 @@ $PSNativeCommandUseErrorActionPreference = $false
 . $PSScriptRoot/pc-queue.ps1
 Enter-PcQueue "$PWD cargo $($args -join ' ')"
 
+# Build folders only grow. With little room left the caches go first, then whole folders, the largest first.
+$room = { (Get-PSDrive D).Free / 1GB -ge 35 }
+if (-not (& $room)) { Remove-Item D:\zeron-pc\target-*\debug\incremental, D:\zeron-pc\target-*\debug\examples -Recurse -Force -ea 0 }
+if (-not (& $room)) {
+  Get-ChildItem D:\zeron-pc\target-* -Directory |
+    Sort-Object { -(Get-ChildItem $_ -Recurse -File -Force -ea 0 | Measure-Object Length -Sum).Sum } |
+    ForEach-Object { if (-not (& $room)) { "[pc-cargo] D: is short of space: emptied $_"; Remove-Item $_ -Recurse -Force -ea 0 } }
+}
+
 if (-not $env:CARGO_TARGET_DIR) {
   # Checkouts share a few build folders, and cargo names their crates alike: one another checkout built last
   # looks fresh here. So a folder that changes hands has this checkout's crates touched, and they build again.
@@ -23,10 +32,12 @@ if (-not $env:CARGO_TARGET_DIR) {
   Set-Content "$($slot.FullName)\.checkout" $root
   $env:CARGO_TARGET_DIR = $slot.FullName
 }
-$ram = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
-$drive = (Split-Path $env:CARGO_TARGET_DIR -Qualifier).TrimEnd(':')
-if ((Get-PSDrive $drive).Free / 1GB -lt 30) { Remove-Item D:\zeron-pc\target-*\debug\incremental -Recurse -Force -ea 0 }
-$disk = (Get-PSDrive $drive).Free / 1GB
+$memory = Get-CimInstance Win32_OperatingSystem
+$ram = $memory.FreePhysicalMemory / 1MB
+# What Windows can still promise, page file included: rustc and link fail with os error 1455 when it runs out,
+# often long before the memory itself does.
+$commit = $memory.FreeVirtualMemory / 1MB
+$disk = (Get-PSDrive (Split-Path $env:CARGO_TARGET_DIR -Qualifier).TrimEnd(':')).Free / 1GB
 if ($disk -lt 20) {
   '[pc-cargo] the PC has only {0:N0} GB of disk free' -f $disk
   exit 75
@@ -34,10 +45,10 @@ if ($disk -lt 20) {
 
 # Idle priority is inherited by rustc, so a game or another chat there keeps its frame rate.
 (Get-Process -Id $PID).PriorityClass = 'Idle'
-$env:CARGO_BUILD_JOBS = [math]::Clamp([int][math]::Floor($ram / 1.5), 2, 14)
+$env:CARGO_BUILD_JOBS = [math]::Clamp([int][math]::Floor([math]::Min($ram / 1.5, $commit / 3.5)), 2, 14)
 # Debug engine tests overflow the 2 MiB default thread stack on Windows.
 $env:RUST_MIN_STACK = '16777216'
-'[pc-cargo] {0:N1} GB free, {1} jobs: cargo {2}' -f $ram, $env:CARGO_BUILD_JOBS, ($args -join ' ')
+'[pc-cargo] {0:N1} GB memory free, {1:N1} with the page file, {2} jobs: cargo {3}' -f $ram, $commit, $env:CARGO_BUILD_JOBS, ($args -join ' ')
 $clock = [Diagnostics.Stopwatch]::StartNew()
 cargo @args | Tee-Object -Variable out
 $code = $LASTEXITCODE

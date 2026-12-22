@@ -3,6 +3,10 @@ param([string]$Slug, [string]$Snap, [string]$Dir, [string]$Args64)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+# A command stopped on the Mac takes its ssh with it. Windows leaves this process running, in its place in the
+# line, so it watches for that itself.
+$watch = @{ Ssh = (Get-Process -Id $PID).Parent.Parent.Id; Me = $PID }
+$null = Start-ThreadJob { while (Get-Process -Id ($using:watch).Ssh -ea 0) { Start-Sleep 3 }; taskkill /f /t /pid ($using:watch).Me }
 . $PSScriptRoot/pc-queue.ps1
 $repo = 'D:\zeron-pc\repo.git'
 $tree = "D:\zeron-pc\wt\$Slug"

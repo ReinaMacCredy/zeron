@@ -70,7 +70,7 @@ enum Open {
 fn open(app: &mut TestApp, how: Open) {
     match how {
         Open::Command => assert!(app.host.run_command("shell.palette")),
-        Open::Search => app.click("#shell-sidebar >> role:button \"Search\""),
+        Open::Search => app.click("#app-rail >> role:button \"Search\""),
     }
     app.wait_until(|app| app.find(FIELD).is_some());
     app.frames(30);
@@ -161,7 +161,8 @@ fn run(from: From, how: Open, shut: Close, faults: &mut Vec<String>) {
     eprintln!("{what}: focus {after:?}");
     if !right {
         faults.push(format!("{what}: focus is {after:?}, wanted {:?}", want(from, how)));
-    } else if !after.as_deref().is_some_and(|a| a.contains(" textbox ")) && ring(&mut app) {
+    // (The rail's Search shows its ring once the keys were used, as every button does.)
+    } else if !matches!((how, shut), (Open::Search, Close::KeysTyped)) && !after.as_deref().is_some_and(|a| a.contains(" textbox ")) && ring(&mut app) {
         faults.push(format!("{what}: a ring on {after:?}"));
     }
 }

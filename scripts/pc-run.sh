@@ -2,8 +2,11 @@
 # Runs one command for this checkout on Reina's PC as if it ran here: sends the files as they are now
 # (uncommitted ones included), waits for the PC's turn, prints its output and returns its exit code.
 # Usage: scripts/pc-run.sh cargo <check|test|clippy ...> | ui [regex on test file names]
-# Exits 69 when the PC can't be reached. Files a command writes there stay there.
+# Exits 69 when the PC can't be reached, 75 when its disk is full. Files a command writes there stay there.
 set -euo pipefail
+
+# In braces, so bash has read all of it before it starts: the file may be replaced while a job waits.
+{
 
 HOST="${ZERON_PC:-pc}"
 STORE=D:/zeron-pc
@@ -21,6 +24,8 @@ out="refs/zeron-pc-out/$$"
 sent="$(git rev-parse --path-format=absolute --git-common-dir)/zeron-pc"
 mkdir -p "$sent"
 trap 'git update-ref -d "$out" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# Stopping this command stops the PC's half: that ends when its ssh does.
+trap 'kill "${ssh:-}" 2>/dev/null; exit 143' TERM INT HUP
 
 # The files as a commit of no history, the same commit for the same files.
 cp "$(git rev-parse --git-path index)" "$tmp/index"
@@ -44,8 +49,14 @@ send() { # $sent names the last snapshot the PC got from each checkout: only wha
     *" ^$snap "*) ;;
     *) git bundle create -q "$job/snap.bundle" "$out" ${have[@]+"${have[@]}"} ;;
   esac
-  scp -qr "${SSH[@]}" "$job" "$HOST:$STORE/in/$1" || return 69
-  ssh "${SSH[@]}" "$HOST" "pwsh -NoProfile -File $STORE/in/$1/pc-job.ps1 -Slug $slug -Snap $snap -Dir ./$prefix -Args64 $args" || code=$?
+  if ! scp -qr "${SSH[@]}" "$job" "$HOST:$STORE/in/$1"; then
+    ssh "${SSH[@]}" "$HOST" 'echo on' >/dev/null || return 69
+    echo "[pc] the PC is on but the files could not be copied to its D: drive, likely full: tell Reina" >&2
+    return 75
+  fi
+  ssh "${SSH[@]}" "$HOST" "pwsh -NoProfile -File $STORE/in/$1/pc-job.ps1 -Slug $slug -Snap $snap -Dir ./$prefix -Args64 $args" &
+  ssh=$!
+  wait "$ssh" || code=$?
   [ "$code" -eq 90 ] || echo "$snap" >"$sent/$slug"
   return "$code"
 }
@@ -59,3 +70,4 @@ if [ "$code" -eq 90 ]; then
   send "$id-all" all || code=$?
 fi
 exit "$code"
+}

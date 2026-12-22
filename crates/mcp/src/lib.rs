@@ -698,7 +698,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "set_thread",
-            "description": "Change threads on any of the person's devices, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`), `group` (puts `threadId` or `threadIds` in the sidebar group of that name, made if there is none (one that is not your child needs `peer: true`), so related chats from any project sit together; `\"\"` takes them out; a thread is in one group at most, and joining one unpins it; list_threads gives each thread's `group`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
+            "description": "Change threads on any of the person's devices, in any project; set exactly one of `title` (renames `threadId`, this chat included), `archived` (archives or unarchives `threadId` or `threadIds`; not while one works, never cascades; one that is not your child needs `peer: true`), `keep` (one line saying why the person should look at your finished child `threadId`, which stays in their Threads list; the others are archived when your turn ends), `settled` (as the sidebar's Settle: on the Inbox's Settled shelf until its next message; not while one works or waits on a question; from the chat holding a takeover it also closes the thread's tab, reported as `closedTabs` and `keptTabs`), `group` (puts `threadId` or `threadIds` in the sidebar group of that name, made if there is none (one that is not your child needs `peer: true`), so related chats from any project sit together; `\"\"` takes them out; a thread is in one group at most, and joining one unpins it; list_threads gives each thread's `group`) or `access` (one `threadId`: this chat or a thread it opened or delegated, capped at this chat's access; a raise reaches its running turn and the approvals it waits on at once, a lower one applies from its next run; `auto-review` applies edits and has a model approve other safe actions, asking about the rest).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -706,6 +706,7 @@ fn thread_tool_list() -> Value {
                     "threadIds": { "type": "array", "items": { "type": "string" } },
                     "title": { "type": "string" },
                     "archived": { "type": "boolean" },
+                    "keep": { "type": "string", "maxLength": 160 },
                     "settled": { "type": "boolean" },
                     "group": { "type": "string" },
                     "access": { "type": "string", "enum": ["supervised", "auto-accept-edits", "auto-review", "full-access"] },
@@ -5839,17 +5840,19 @@ impl ThreadTools {
     }
 
     pub async fn set_thread(&self, args: &Value) -> Result<Value, String> {
-        let fields = ["title", "archived", "settled", "group", "access"]
+        let fields = ["title", "archived", "keep", "settled", "group", "access"]
             .into_iter()
             .filter(|field| !args[*field].is_null())
             .count();
         if fields != 1 {
-            return Err("set exactly one of title, archived, settled, group or access".into());
+            return Err("set exactly one of title, archived, keep, settled, group or access".into());
         }
         if !args["title"].is_null() {
             self.set_thread_title(args).await
         } else if !args["archived"].is_null() {
             self.set_thread_archived(args).await
+        } else if !args["keep"].is_null() {
+            self.keep_thread(args).await
         } else if !args["settled"].is_null() {
             self.set_thread_settled(args).await
         } else if !args["group"].is_null() {
@@ -5951,6 +5954,27 @@ impl ThreadTools {
             .await?;
         }
         Ok(json!({ "threadIds": ids, "archived": archived }))
+    }
+
+    async fn keep_thread(&self, args: &Value) -> Result<Value, String> {
+        let thread_id = Self::thread_id(args)?;
+        let reason: String = args["keep"]
+            .as_str()
+            .map(zeron_proto::view::single_line)
+            .filter(|reason| !reason.is_empty())
+            .ok_or("keep is one line saying why the person should look at this thread")?
+            .chars()
+            .take(160)
+            .collect();
+        if self.peer(thread_id).await?.delegated_by() != Some(self.chat_id.as_str()) {
+            return Err(format!("thread {thread_id} is not a task this chat delegated"));
+        }
+        self.call_engine(
+            methods::MUTATE,
+            json!({ "op": "keepChat", "chatId": thread_id, "reason": reason }),
+        )
+        .await?;
+        Ok(json!({ "threadId": thread_id, "kept": reason }))
     }
 
     async fn set_thread_settled(&self, args: &Value) -> Result<Value, String> {

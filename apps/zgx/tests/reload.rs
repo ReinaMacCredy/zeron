@@ -643,9 +643,6 @@ fn a_reload_keeps_the_sidebar_and_settings_where_they_were_scrolled() {
     app.host.shared("sessions", Value::Nil).set(Value::from_json(&many_sessions()).unwrap());
     app.frames(60);
     assert_eq!(app.error(), None, "the shell failed");
-    // (A project shows its first five sessions: the rest, asked for.)
-    app.click("#shell-sidebar >> role:button ~\"Show 55 more\"");
-    app.frames(30);
     // Down the sidebar's list, in steps as a hand scrolls.
     for _ in 0..6 {
         let row = (1..=60)

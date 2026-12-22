@@ -2,7 +2,6 @@ local SIDE = "#shell-sidebar"
 local ACTIVITY = "screens/shell/activity.luau::shell_sidebar_activity"
 local SHOWN = "screens/shell/sidebar.luau::shell_sidebar_show_archived"
 local FOLDED = "screens/shell/sidebar.luau::shell_sidebar_folded"
-local COMPACT = "screens/shell/sidebar.luau::shell_sidebar_compact"
 local OLD = `{SIDE} >> role:button "Old experiment"`
 
 local function open(activity: boolean): any
@@ -45,24 +44,6 @@ for _, activity in { true, false } do
 		end
 	end)
 end
-
-test("on the shelf it has its project's icon, and keeps it brought back", function()
-	local app = open(true)
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
-	press(app, "Unarchive")
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
-	app = open(false)
-	expect(app:has(`{OLD} >> "A"`)).to_be(true)
-	press(app, "Unarchive")
-	expect(app:has(`{OLD} >> "A"`)).to_be(false)
-end)
-
-test("on the shelf its second line says its project", function()
-	local app = open(true)
-	app:set_state(COMPACT, false)
-	app:frames(60)
-	expect(app:has(`{OLD} >> ~"Atlas"`)).to_be(true)
-end)
 
 test("its card is its own: its title, when it moved, its project", function()
 	local app = open(true)

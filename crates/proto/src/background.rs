@@ -434,6 +434,8 @@ mod tests {
                 pane_facts: None,
                 compare: None,
                 tandem: false,
+                auto_archive: false,
+                kept: None,
                 route: None,
             });
             chat

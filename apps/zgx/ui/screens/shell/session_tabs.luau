@@ -16,8 +16,6 @@ local frame = require("@app/screens/shell/frame")
 local art = require("@app/screens/shell/art")
 local top_bar = require("@app/screens/shell/top_bar")
 local chat_shared = require("@app/screens/chat/shared")
-local AgentFan = require("@ds/agent_fan")
-local Pills = require("@app/screens/chat/pills")
 local Menu = require("@ds/menu")
 local takeover = require("@app/screens/shell/takeover")
 local bots = require("@app/screens/bots/store")
@@ -250,7 +248,6 @@ local function group_of(key: string): string?
 	end
 	return nil
 end
-M.group_of = group_of
 local function full_w(key: string, w: number): number
 	return w * parts_of(key) + (if group_of(key) then Group.COUNT_W else 0)
 end
@@ -332,8 +329,6 @@ local function tab_state(key: string): string?
 	end
 	return best
 end
-
-M.state_of = tab_state
 
 local function face(key: string): string
 	local first = stack_of(key)[1]
@@ -581,45 +576,6 @@ local function tile(id: string): Node
 	return ui.div(shown_places)
 end
 
-local function project_tile(chat: string): (number) -> Node
-	return function(size: number): Node
-		local function now(): any
-			return project_of(chat_of(chat))
-		end
-		if not now() then
-			return ds.Tile { size = size, inside = ds.Icon { name = "side-chat", size = 14 } }
-		end
-		return ds.Tile {
-			size = size,
-			label = function(): string?
-				local p = now()
-				return if p then p.name else "Chat"
-			end,
-			hue = function(): string?
-				local p = now()
-				return if p then look.of(p).hue else nil
-			end,
-			src = function(): string?
-				local p = now()
-				return if p then look.of(p).src else nil
-			end,
-			emoji = function(): string?
-				local p = now()
-				return if p then look.of(p).emoji else nil
-			end,
-		}
-	end
-end
-
-local function agents_of(id: string): { any }
-	local panes = splits.panes(id)
-	if #panes ~= 1 then
-		return {}
-	end
-	local c = chat_of(panes[1])
-	return Pills.fan_of(panes[1], if c then c.fan else nil) or {}
-end
-
 local function own(c: any): any
 	if not c or not (c.agent or c.mark or c.harness) then
 		return nil
@@ -668,54 +624,6 @@ local function own_mark(id: string, size: number?): Node
 	end, { shrink = 0 })
 end
 
-local function foreign_of(id: string): { any }
-	return Pills.foreign(agents_of(id), own_of(id))
-end
-
-local function fan_tiles(id: string): { any }
-	local own = own_of(id)
-	local front = { key = "lead", lead = true, asking = false }
-	local out: { any } = { front }
-	local others = if own then foreign_of(id) else agents_of(id)
-	if own then
-		for _, t in agents_of(id) do
-			if not table.find(others, t) then
-				front.asking = front.asking or t.asking == true
-			end
-		end
-	end
-	for _, t in others do
-		if #out >= AgentFan.MAX then
-			break
-		end
-		table.insert(out, t)
-	end
-	return out
-end
-
-local function agents_lead(id: string, bare: boolean): Node
-	local chat = face(id)
-	local tile_of = project_tile(chat)
-	return Pills.Fan {
-		name = `session-tab-{id}-agents`,
-		chat = chat,
-		size = if bare then MARK else TILE,
-		bare = bare,
-		lead = if bare
-			then function(size: number): Node
-				return own_mark(id, size)
-			end
-			else tile_of,
-		words = function(): { any }
-			return agents_of(id)
-		end,
-		tiles = function(): { any }
-			return fan_tiles(id)
-		end,
-		place = { side = "bottom", align = "start", offset = 6 },
-	}
-end
-
 local function part_title(pane: string): string
 	if pane == splits.NEW then
 		return ui.t("shell.palette.new_chat"):get()
@@ -728,42 +636,15 @@ local function title(id: string): string
 	return part_title(face(id))
 end
 
-local function lead(id: string, hovered: any): Node
-	local function chat(): any
-		return chat_of(face(id))
-	end
+local function lead(id: string): Node
 	return ui.presence(function(): string
 		if #stack_of(id) >= 2 then
 			return "stack"
 		end
-		local c = chat()
-		if takeover.holder:get() == face(id) then
-			if c and (c.status == "working" or c.status == "connecting") then
-				return c.status
-			end
-			return if hovered:get() then "grip" else "holder"
-		end
-		if #agents_of(id) > 0 then
-			if not own_of(id) then
-				return "agents"
-			elseif #foreign_of(id) > 0 then
-				return "fan"
-			end
-			return if hovered:get() then "grip" else "own"
-		end
-		if c and (c.status == "working" or c.status == "connecting") then
-			return c.status
-		end
-		return if hovered:get() then "grip" else "mark"
+		return tab_state(id) or (if takeover.holder:get() == face(id) then "holder" else "mark")
 	end, function(which: string): Node
 		if which == "stack" then
 			return tile(id)
-		elseif which == "agents" or which == "fan" then
-			return agents_lead(id, which == "fan")
-		elseif which == "own" then
-			return own_mark(id)
-		elseif which == "grip" then
-			return ui.div { color = "$text.secondary", ds.Icon { name = "drag-handle", size = 14 } }
 		elseif which == "mark" then
 			return own_mark(id)
 		elseif which == "holder" then
@@ -775,63 +656,13 @@ local function lead(id: string, hovered: any): Node
 		-- (Stacked, as wide as its fan: the title starts after it, not under it.)
 		w = function(): number
 			local n = #stack_of(id)
-			if n >= 2 then
-				return TILE + FAN[math.clamp(n, 1, STACK)].x
-			end
-			if #agents_of(id) == 0 or takeover.holder:get() == face(id) then
-				return 16
-			end
-			local own = own_of(id)
-			if own and #foreign_of(id) == 0 then
-				return 16
-			end
-			return AgentFan.width(#fan_tiles(id), if own then MARK else TILE, own ~= nil)
+			return if n >= 2 then TILE + FAN[math.clamp(n, 1, STACK)].x else 16
 		end,
 		h = 16,
 		items = "center",
 		justify = "center",
 	})
 end
-
-local function state_mark(kind: string, size: number, compact: boolean?): Node
-	if kind ~= "waiting" then
-		return status.StatusDot { kind = kind :: any, size = size }
-	end
-	local track = if compact then size + 2 else 9
-	local run = ui.div {
-		relative = true,
-		w = ui.raw(track, "a run's track"),
-		h = ui.raw(2, "a run's track"),
-		shrink = 0,
-		rounded = "$radius.full",
-		overflow = "hidden",
-		ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, bg = "$zeron.status.working", opacity = 0.28 },
-		status.looping({
-			absolute = true,
-			left = 0,
-			top = 0,
-			bottom = 0,
-			w = ui.raw(4, "what runs along the track"),
-			rounded = "$radius.full",
-			bg = "$zeron.status.working",
-		}, function(el: any): any
-			return anime.animate(el, { x = { -4, track }, duration = 1100, ease = "inOut(2)", loop = true })
-		end, 1100),
-	}
-	if compact then
-		return run
-	end
-	return ui.row {
-		shrink = 0,
-		items = "end",
-		gap = ui.raw(1, "the prompt and its run"),
-		pb = ui.raw(1, "the run on the prompt's line"),
-		color = "$zeron.status.working",
-		ds.Icon { name = "chevron-right", size = 10 },
-		run,
-	}
-end
-M.state_mark = state_mark
 
 local function pen(shows: () -> boolean): Node
 	return ui.show(shows, ui.div { shrink = 0, color = "$warning", ds.Icon { name = "pen", size = 13 } })
@@ -849,58 +680,6 @@ local function close_button(on_click: () -> ()): Node
 		on_click = on_click,
 		ds.Icon { name = "close", size = 14 },
 	}
-end
-
-local function settle_button(id: string, hovered: any): Node
-	local function chat(): any
-		local panes = splits.panes(id)
-		return if #panes == 1 then chat_of(panes[1]) else nil
-	end
-	return ui.show(function(): boolean
-		return hovered:get() and chat() ~= nil and not group_of(id)
-	end, ui.presence(function(): string
-		local c = chat()
-		return if c and require("@app/screens/shell/sidebar").is_settled(c) then "unsettle" else "settle"
-	end, function(which: string): Node
-		local settled = which == "unsettle"
-		return ds.IconButton {
-			id = `session-tab-{id}-settle`,
-			label = ui.t(if settled then "ds.sidebar.unsettle_thread" else "ds.sidebar.settle_thread"),
-			tooltip = false,
-			size = "sm",
-			tone = "quiet",
-			w = SLOT,
-			h = SLOT,
-			rounded = "$radius.sm",
-			on_click = function()
-				local c = chat()
-				if c then
-					require("@app/screens/shell/sidebar").settle(c.id, not settled)
-				end
-			end,
-			ds.Icon { name = if settled then "lucide-undo-2" else "lucide-check", size = 14 },
-		}
-	end, { shrink = 0 }))
-end
-
-local function pin_button(id: string, hovered: any): Node
-	return ui.show(function(): boolean
-		-- (On a lead's tab the count would move from under the pointer.)
-		return hovered:get() and #splits.panes(id) == 1 and not group_of(id)
-	end, ds.IconButton {
-		id = `session-tab-{id}-pin`,
-		label = ui.t("shell.tabs.pin"),
-		tooltip = false,
-		size = "sm",
-		tone = "quiet",
-		w = SLOT,
-		h = SLOT,
-		rounded = "$radius.sm",
-		on_click = function()
-			splits.pin(id, true)
-		end,
-		ds.Icon { name = "pin", size = 14 },
-	})
 end
 
 local function group_host(key: () -> string): Group.Host
@@ -926,30 +705,21 @@ local function group_count(id: string): Node
 	end)
 end
 
-local function corner(id: string, hovered: any, active: () -> boolean): Node
-	return ui.row {
+local function corner(id: string, hovered: any): Node
+	return ui.show(function(): boolean
+		return hovered:get() or #splits.panes(id) >= 2
+	end, ui.row {
 		w = SLOT,
 		h = SLOT,
 		shrink = 0,
 		items = "center",
 		justify = "center",
 		ui.presence(function(): string
-			local state = tab_state(id)
-			if new_in(id) then
-				return if hovered:get() or active() then "" else state or ""
-			end
+			local state = if #splits.panes(id) >= 2 then tab_state(id) or "" else ""
 			if hovered:get() then
-				return "close"
+				return if new_in(id) then "" else "close"
 			end
-			if #splits.panes(id) >= 2 then
-				return state or (if active() then "close" else "")
-			end
-			if active() then
-				return "close"
-			elseif group_of(id) then
-				return ""
-			end
-			return if state and state ~= "working" and state ~= "connecting" then `dot:{state}` else ""
+			return state
 		end, function(which: string): Node
 			if which == "" then
 				return ui.div {}
@@ -958,55 +728,9 @@ local function corner(id: string, hovered: any, active: () -> boolean): Node
 					close(id)
 				end)
 			end
-			local dot = string.match(which, "^dot:(.+)$")
-			if dot then
-				return ui.div { id = `session-tab-{id}-state`, state_mark(dot, 6) }
-			end
 			return ui.div { id = `session-tab-{id}-state`, SessionRow.state(which :: any) }
 		end, { shrink = 0 }),
-	}
-end
-
-local function tree_badge(id: string): Node
-	local function tree(): any
-		local panes = splits.panes(id)
-		local c = if #panes == 1 then chat_of(panes[1]) else nil
-		return if c and not c.pr then c.tree else nil
-	end
-	return ui.presence(function(): string
-		local t = tree()
-		return if t then `{t.kind}:{t.commits}:{t.dirty}` else ""
-	end, function(key: string): Node
-		if key == "" then
-			return ui.div {}
-		end
-		local kind, commits, dirty = string.match(key, "^(%a+):(%d+):(%d+)$")
-		local ahead = kind == "ahead"
-		local c = chat_of(face(id))
-		local base = (c and c.branch) or ui.t("shell.tabs.tree.base"):get()
-		local tip = if ahead
-			then ui.t("shell.tabs.tree.ahead", { n = tonumber(commits), base = base }):get()
-			else ui.t("shell.tabs.tree.merged", { dirty = tonumber(dirty), base = base }):get()
-		local hue = if ahead then "$text.secondary" else "$zeron.pr.merged"
-		return ui.row {
-			id = `session-tab-{id}-tree`,
-			shrink = 0,
-			relative = true,
-			h = 16,
-			ml = ui.raw(8, "Zeron's tab's gaps"),
-			px = "$space.1",
-			gap = ui.raw(3, "Zeron's badge's gap"),
-			items = "center",
-			rounded = "$radius.sm",
-			color = hue,
-			tooltip = tip,
-			label = tip,
-			ui.div { absolute = true, left = 0, right = 0, top = 0, bottom = 0, rounded = "$radius.sm", bg = hue, opacity = 0.08 },
-			ds.Icon { name = if ahead then "arrow-up" else "check", size = 10 },
-			if ahead then ui.text { commits, literal = true, tabular = true, font = "$font.mono", text_size = ui.raw(10, "Zeron's badge") } else nil,
-			if not ahead and tonumber(dirty) ~= 0 then ui.div { w = 5, h = 5, rounded = "$radius.full", shrink = 0, bg = "$warning" } else nil,
-		}
-	end, { shrink = 0 })
+	})
 end
 
 -- A chat on another device: that device's glyph in its hue, after the title.
@@ -1050,7 +774,7 @@ end
 local function pane_mark(pane: string): Node
 	return ui.presence(function(): string
 		local c = chat_of(pane)
-		return if c and (c.status == "working" or c.status == "connecting") then c.status else "mark"
+		return if c and SessionRow.URGENCY[c.status or ""] then c.status else "mark"
 	end, function(which: string): Node
 		if which == "mark" then
 			return chat_mark(function(): any
@@ -1134,7 +858,7 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 	return {
 		ui.show(function(): boolean
 			return not split()
-		end, lead(id, hovered)),
+		end, lead(id)),
 		pen(function(): boolean
 			return #splits.panes(id) == 1 and chat_shared.draft_of(face(id)).text ~= ""
 		end),
@@ -1172,12 +896,10 @@ local function face_row(id: string, hovered: any, active: () -> boolean): { any 
 				text_size = TITLE_SIZE,
 			},
 			device_badge(id),
-			tree_badge(id),
 		}),
+		-- (Before the count, which stays where the pointer is.)
+		corner(id, hovered),
 		group_count(id),
-		settle_button(id, hovered),
-		pin_button(id, hovered),
-		corner(id, hovered, active),
 	}
 end
 
@@ -1419,6 +1141,17 @@ local function menu_items(id: string): { any }
 		table.insert(items, { label = ui.t(if pinned then "shell.tabs.unpin" else "shell.tabs.pin"):get(), icon = "pin", on_select = function()
 			splits.pin(id, not pinned)
 		end })
+	end
+	local panes = splits.panes(id)
+	local chat = if #panes == 1 and not group_of(id) then chat_of(panes[1]) else nil
+	if chat then
+		local sidebar = require("@app/screens/shell/sidebar")
+		local settled = sidebar.is_settled(chat)
+		table.insert(items, { label = ui.t(if settled then "ds.sidebar.not_done" else "ds.sidebar.mark_done"):get(), icon = if settled then "lucide-undo-2" else "lucide-circle-check", on_select = function()
+			sidebar.settle({ chat.id }, not settled)
+		end })
+	end
+	if #items > 0 then
 		table.insert(items, { separator = true })
 	end
 	if not pinned then
@@ -1449,7 +1182,6 @@ local function menu_items(id: string): { any }
 	end
 	return items
 end
-M.menu_items = menu_items
 
 type Lift = { x: number, y: number, gx: number, gy: number, top: number, w: number }
 local function lifted_card(id: string, at: State<Lift?>, t: State<number>): Node
@@ -2483,7 +2215,5 @@ function M.Strip(props: { window_x: (() -> number)?, start: (() -> number)?, rig
 	}
 end
 
-M.chat_of = chat_of
-M.close = close
 
 return M

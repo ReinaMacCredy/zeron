@@ -18,6 +18,7 @@ local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
 local boundary = require("@app/screens/shell/boundary")
+local Builtins = require("@app/screens/plugins/builtins")
 local Pages = require("@app/screens/chat/pages")
 local MessageRail = require("@ds/message_rail")
 local Compare = require("@app/screens/chat/compare")
@@ -145,6 +146,17 @@ local function Session(id: Id?): Node
 	-- Watch the session the page is on, and let it go as the page goes.
 	ui.effect(function()
 		store.open(which())
+	end)
+	ui.effect(function()
+		local id = which()
+		if id and Builtins.on("review") then
+			ui.after(0, function()
+				local review: any = boundary.load("@app/screens/chat/review")
+				if review then
+					review.watch(id)
+				end
+			end)
+		end
 	end)
 	ui.on_cleanup(function()
 		ui.after(0, function()
