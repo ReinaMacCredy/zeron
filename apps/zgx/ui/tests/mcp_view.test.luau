@@ -22,10 +22,11 @@ test("mcp view: orchestrator_capabilities opens on Summary, a row per harness, a
 	expect(app:has('role:tab "JSON"')).to_be(true)
 	expect(app:has(".mcp-capabilities")).to_be(true)
 	expect(app:has(".mcp-tree")).to_be(false)
-	for _, name in { "Claude Code", "Codex", "Cursor", "Devin" } do
+	for _, name in { "Claude Code", "Codex", "Cursor", "Devin", "Antigravity" } do
 		expect(app:has(`.mcp-harness >> "{name}"`)).to_be(true)
 	end
-	expect(app:count(".mcp-harness")).to_be(4)
+	expect(app:count(".mcp-harness")).to_be(5)
+	expect(app:has('.mcp-capabilities >> "claude & gpt: week spent, resets in 1d09h"')).to_be(true)
 	expect(app:has('.mcp-capabilities >> "claude-fable-5-2"')).to_be(true)
 	expect(app:has('.mcp-capabilities >> "+12 more"')).to_be(true)
 	expect(app:has('.mcp-capabilities >> "+8 more"')).to_be(true)

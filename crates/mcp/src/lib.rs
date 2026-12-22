@@ -30,6 +30,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use zeron_proto::chat_mentions::chat_mention_link;
 use zeron_proto::computer::ZERON_COMPUTER_TOOL_NAMES;
 use zeron_proto::html_render;
+use zeron_proto::model_options;
 use zeron_proto::tools::ToolSettingsState;
 use zeron_proto::{
     AccessMode, AgentProfile, AgentProfileDraft, AgentProfilesSnapshot, Chat, HarnessId,
@@ -509,6 +510,7 @@ fn thread_tool_list() -> Value {
         }
     });
     let peer = json!({ "type": "boolean", "description": "For a chat that isn't your child: set only when the person asked for this, when you're answering a message that chat sent you, or when there is no other way." });
+    let context = json!({ "type": "string", "enum": model_options::CONTEXT_SIZES, "description": "How much it holds before it compacts, on claude-code and codex; 1m is the most its model takes. Leave it out unless the task reads a great deal or runs very long: it then keeps this chat's on the same harness, else that harness's default." });
     let chat_request = json!({
         "type": "object",
         "properties": {
@@ -519,6 +521,7 @@ fn thread_tool_list() -> Value {
             "harness": { "type": "string", "description": "Such as claude-code or codex; default this chat's." },
             "model": { "type": "string", "description": "As that harness names it; default this chat's model on the same harness, else the harness default." },
             "reasoning": { "type": "string", "enum": REASONING_LEVELS },
+            "context": context,
             "device": { "type": "string", "description": "Another of the person's devices (id or name, from list_devices) to run it on; default this one. Its agent must be installed and signed in there. This chat's folder goes with it as it is now, uncommitted changes included (that device clones the project first if it never had it), and the child's work comes back as a branch `zeron/<device>/<branch>` of this chat's repository when it settles, never merged." },
             "code": { "type": "boolean", "description": "With device: false runs the child on that device's own copy instead of sending this chat's folder. Default true unless project or cwd names a place there." },
             "project": { "type": "string", "description": "Project id, path or name (on that device)." },
@@ -644,6 +647,7 @@ fn thread_tool_list() -> Value {
                     "harness": { "type": "string", "description": "Such as claude-code or codex." },
                     "model": { "type": "string", "description": "As the harness names it." },
                     "reasoning": { "type": "string", "enum": REASONING_LEVELS },
+                    "context": context,
                     "wait": wait,
                     "timeoutSeconds": timeout
                 },
@@ -1089,7 +1093,7 @@ fn thread_tool_list() -> Value {
         },
         {
             "name": "orchestrator_capabilities",
-            "description": format!("List what create_chat and create_thread can run on: each harness with whether it runs now, its reasoning levels and models (pinned ones plus the first {LISTED_MODELS} in catalog order; `omittedModels` counts the rest and `search` finds any of them), each model's one-line `notes` on cost and fit, and its `quota`; `guidance` on choosing a model and effort; the run settings a child inherits; where each create_chat role is routed (Settings > Routing); the saved agent profiles (pick by `whenToUse`, pass the id as `profile`); and the delegation limits. `harness` narrows it to one harness and adds each model's label, reasoning levels and options."),
+            "description": format!("List what create_chat and create_thread can run on: each harness with whether it runs now, its reasoning levels and models (pinned ones plus the first {LISTED_MODELS} in catalog order; `omittedModels` counts the rest and `search` finds any of them), each model's one-line `notes` on cost and fit, and its `quota`: per group of models, each usage window with how much is used and when it resets; `guidance` on choosing a model and effort; the run settings a child inherits; where each create_chat role is routed (Settings > Routing); the saved agent profiles (pick by `whenToUse`, pass the id as `profile`); and the delegation limits. `harness` narrows it to one harness and adds each model's label, reasoning levels and options."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2569,6 +2573,8 @@ impl ThreadTools {
         row["threadId"] = json!(thread_id);
         let title = row["title"].as_str().unwrap_or_default().to_owned();
         row["link"] = json!(chat_mention_link(thread_id, &title));
+        let context_note = self.context_note(args, &row).await;
+        note_context(&mut row, context_note);
         if args["wait"].as_bool() == Some(true) {
             row["turn"] = self.await_turn(thread_id, None, wait_timeout(args)).await?;
         }
@@ -2673,13 +2679,15 @@ impl ThreadTools {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect();
-        let harnesses: Vec<Value> = self.list_harnesses().await?["harnesses"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|harness| only.is_none_or(|id| harness["id"] == id))
-            .cloned()
-            .collect();
+        let (harnesses, unavailable): (Vec<Value>, Vec<Value>) =
+            self.list_harnesses().await?["harnesses"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|harness| only.is_none_or(|id| harness["id"] == id))
+                .cloned()
+                .partition(|harness| only.is_some() || harness["available"] == true);
+        let unavailable: Vec<&Value> = unavailable.iter().map(|harness| &harness["id"]).collect();
         if let Some(id) = only
             && harnesses.is_empty()
         {
@@ -2697,9 +2705,6 @@ impl ThreadTools {
         };
         let catalogs = futures::future::join_all(harnesses.iter().map(|harness| async move {
             let id = harness["id"].as_str().unwrap_or_default();
-            if harness["available"] != true && only.is_none() {
-                return Err(UNAVAILABLE_HARNESS.to_string());
-            }
             match tokio::time::timeout(MODEL_LIST_WAIT, self.models_of(id)).await {
                 Ok(Ok(models)) => Ok(models),
                 Ok(Err(err)) => Err(format!("Model list unavailable: {err}")),
@@ -2767,9 +2772,9 @@ impl ThreadTools {
                 }
                 if let Some(quota) = harness["id"]
                     .as_str()
-                    .and_then(|id| preview["quotas"].get(id))
+                    .and_then(|id| quota_summary(&preview["quotas"][id]))
                 {
-                    row["quota"] = quota.clone();
+                    row["quota"] = quota;
                 }
                 row
             })
@@ -2791,16 +2796,22 @@ impl ThreadTools {
                 })
             })
             .collect();
+        let mut routes = preview["rows"].as_array().cloned().unwrap_or_default();
+        routes.retain(|row| row["source"] != "off");
+        for row in &mut routes {
+            row["quota"] = json!(quota_summary(&row["quota"]));
+        }
         Ok(json!({
             "parentThreadId": caller.id,
             "guidance": format!("{DELEGATION_GUIDANCE} {}", zeron_proto::delegation::JOB_SHAPES),
-            "routing": preview["rows"],
+            "routing": routes,
             "inheritedHarness": config.map(|c| c.harness),
             "inheritedModel": config.and_then(|c| c.model.as_deref()),
             "inheritedReasoning": config.and_then(|c| c.reasoning),
             "access": config.map(|c| c.access),
             "depth": caller.delegation.as_ref().map_or(0, |d| d.depth),
             "harnesses": harnesses,
+            "unavailable": unavailable,
             "profiles": profiles,
             "features": {
                 "appOwnedSubagents": true,
@@ -2965,6 +2976,7 @@ impl ThreadTools {
             return Ok(view);
         }
         let mut view = started_view(view);
+        let context_note = self.context_note(args, &view).await;
         let child = view["chatId"]
             .as_str()
             .ok_or("engine returned no chatId")?
@@ -2977,6 +2989,7 @@ impl ThreadTools {
         if !wait {
             view["note"] = json!(BACKGROUND_NOTE);
             view["link"] = json!(link);
+            note_context(&mut view, context_note);
             return Ok(view);
         }
         let task_id = view["taskId"].as_str().map(str::to_string);
@@ -2986,6 +2999,7 @@ impl ThreadTools {
             waited["taskId"] = json!(task_id);
         }
         waited["link"] = json!(link);
+        note_context(&mut waited, context_note);
         Ok(waited)
     }
 
@@ -3038,6 +3052,7 @@ impl ThreadTools {
             "harness",
             "model",
             "reasoning",
+            "context",
         ] {
             if !args[key].is_null() {
                 thread[key] = args[key].clone();
@@ -3076,6 +3091,9 @@ impl ThreadTools {
             }
             let mut profile = self.work_call(methods::DEVICE_PROFILE, params).await?;
             profile["name"] = json!(device.name);
+            for agent in profile["agents"].as_array_mut().into_iter().flatten() {
+                agent["quota"] = json!(quota_summary(&agent["quota"]));
+            }
             return Ok(profile);
         }
         let now = Utc::now();
@@ -3325,6 +3343,9 @@ impl ThreadTools {
             if profile.harness == config.harness && !profile.model_options.is_empty() {
                 config.model_options = profile.model_options.clone();
             }
+        }
+        if let Some(size) = context_arg(args)? {
+            model_options::set_context(config.harness, &mut config.model_options, size);
         }
         let asked = access_arg(args)?.or(profile.as_ref().and_then(|p| p.access));
         if let Some(mode) = asked {
@@ -3749,6 +3770,8 @@ impl ThreadTools {
                 "model": config.model,
                 "status": "queued",
             });
+            let context_note = self.context_note(args, &result).await;
+            note_context(&mut result, context_note);
             row.describe(&mut result, "Its work comes back as a branch of this chat's repository when it settles, named in the wake.");
             Ok(RemoteStart {
                 result,
@@ -3811,6 +3834,8 @@ impl ThreadTools {
         thread["device"] = json!(row.device);
         let title = thread["title"].as_str().unwrap_or_default().to_owned();
         thread["link"] = json!(chat_mention_link(&row.chat_id, &title));
+        let context_note = self.context_note(args, &thread).await;
+        note_context(&mut thread, context_note);
         row.describe(&mut thread, "Call fetch_work with its threadId to bring its work back as a branch of this chat's repository.");
         if args["wait"].as_bool() == Some(true) {
             thread["turn"] = self
@@ -4074,9 +4099,37 @@ impl ThreadTools {
                 .filter(|profile| !profile.model_options.is_empty())
                 .map(|profile| profile.model_options.clone()),
             "instructions": profile.map(|profile| profile.instructions.clone()),
+            "context": context_arg(args)?,
             "profileId": profile.map(|profile| profile.id.clone()),
             "disabledTools": profile.map(|profile| profile.disabled_tools.clone()).unwrap_or_default(),
         }))
+    }
+
+    /// Set when the chat `made` runs on something with one fixed context size, whatever `context` asked.
+    async fn context_note(&self, args: &Value, made: &Value) -> Option<String> {
+        let size = context_arg(args).ok()??;
+        let id = made["harness"].as_str()?;
+        let harness: HarnessId = serde_json::from_value(json!(id)).ok()?;
+        let model = made["model"].as_str();
+        let takes = model_options::set_context(harness, &mut Default::default(), size)
+            && (harness != HarnessId::ClaudeCode
+                || self.models_of(id).await.ok().is_none_or(|models| {
+                    models
+                        .iter()
+                        .find(|m| m["id"].as_str() == model)
+                        .and_then(|m| m["options"].as_array())
+                        .is_none_or(|options| {
+                            options
+                                .iter()
+                                .any(|o| o["id"] == model_options::CONTEXT_WINDOW)
+                        })
+                }));
+        (!takes).then(|| {
+            format!(
+                "context {size} not applied: {} has one fixed context size",
+                model.unwrap_or(id)
+            )
+        })
     }
 
     async fn wait_for_task(&self, task_id: &str, timeout: Duration) -> Result<Value, String> {
@@ -6287,6 +6340,33 @@ fn request_target(args: &Value) -> Value {
     target
 }
 
+fn context_arg(args: &Value) -> Result<Option<&str>, String> {
+    let sizes = model_options::CONTEXT_SIZES;
+    match args["context"]
+        .as_str()
+        .map(str::trim)
+        .filter(|size| !size.is_empty())
+    {
+        Some(size) if !sizes.contains(&size) => {
+            Err(format!("context is one of {}", sizes.join(", ")))
+        }
+        size => Ok(size),
+    }
+}
+
+fn note_context(made: &mut Value, note: Option<String>) {
+    if let Some(note) = note {
+        made["contextNote"] = json!(note);
+    }
+}
+
+/// A quota as the agent reads it, by model group; none when nothing is known.
+fn quota_summary(quota: &Value) -> Option<Value> {
+    let state: zeron_proto::routing::QuotaState = serde_json::from_value(quota.clone()).ok()?;
+    let groups = state.summary(Utc::now().timestamp_millis());
+    (!groups.is_empty()).then(|| json!(groups))
+}
+
 fn started_view(mut view: Value) -> Value {
     if view["chatId"].is_null() {
         view["chatId"] = view["childThreadId"].clone();
@@ -6509,7 +6589,7 @@ fn applied_profile(
     Ok(config)
 }
 
-const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Avoid a harness near its quota. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
+const DELEGATION_GUIDANCE: &str = "Pick the cheapest model whose note says it is enough, and change effort before changing model. A small model only where a mistake is cheap to spot (search, reading logs, summaries); code edits and judgment calls go to a capable model. For work you hand over: search, reading and summarising under a few minutes go to a native sub-agent on a small model; writing code, long steps and work that needs review go to create_chat. Avoid a model near its limit in `quota`, unless that limit resets within minutes. A plan step runs on the person's choice on the step, else the lead's target, else its role's route.";
 
 fn listed_models<'a>(models: &'a [Value], pinned: &[&str], terms: &[String]) -> Vec<&'a Value> {
     if !terms.is_empty() {
@@ -7633,7 +7713,10 @@ mod tests {
                     .boxed(),
                 )),
                 methods::PREVIEW_ROUTES => Ok(RpcReply::Value(json!({
-                    "rows": [{ "role": "worker", "source": "off", "quota": { "known": true, "usedFraction": 0.9 } }],
+                    "rows": [
+                        { "role": "worker", "source": "routed", "quota": { "known": true, "usedFraction": 0.9 } },
+                        { "role": "design", "source": "off", "quota": { "known": true, "usedFraction": 0.9 } }
+                    ],
                     "quotas": { "claude-code": { "known": true, "usedFraction": 0.9, "exhausted": false } },
                     "modelNotes": { "claude-opus-5-5": "Edited by the person." },
                 }))),
@@ -10487,10 +10570,17 @@ mod tests {
             .await
             .unwrap();
         rig.tools
-            .create_chat(&json!({ "prompt": "x", "profile": "builder" }), 0)
+            .create_chat(
+                &json!({ "prompt": "x", "profile": "builder", "context": "600k" }),
+                0,
+            )
             .await
             .unwrap();
         let sent = logged(&rig.calls, methods::DELEGATE_TASK);
+        assert_eq!(
+            (&sent[0]["context"], &sent[3]["context"]),
+            (&Value::Null, &json!("600k"))
+        );
         assert_eq!(sent[0]["harness"], "codex");
         assert_eq!(sent[0]["model"], "gpt-5.6-luna");
         assert_eq!(sent[0]["reasoning"], "high");
@@ -10525,9 +10615,13 @@ mod tests {
             .await
             .unwrap();
         let harnesses = out["harnesses"].as_array().unwrap();
-        let codex = harnesses.iter().find(|h| h["harness"] == "codex").unwrap();
-        assert_eq!(codex["canRunChildTask"], false);
-        assert!(codex["models"].as_array().unwrap().is_empty());
+        assert!(harnesses.iter().all(|h| h["harness"] != "codex"));
+        assert!(
+            out["unavailable"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("codex"))
+        );
         let claude = harnesses
             .iter()
             .find(|h| h["harness"] == "claude-code")
@@ -10538,8 +10632,12 @@ mod tests {
             json!({ "claude-opus-5-5": "Edited by the person." }),
             "the person's note replaces the built-in one; a model with neither has none"
         );
-        assert_eq!(claude["quota"]["usedFraction"], 0.9);
-        assert!(codex.get("quota").is_none());
+        assert_eq!(claude["quota"], json!({ "all models": "90%" }));
+        assert_eq!(
+            out["routing"].as_array().unwrap().len(),
+            1,
+            "a role with no route is left out"
+        );
         assert_eq!(out["routing"][0]["role"], "worker");
         assert!(out["guidance"].as_str().unwrap().starts_with("Pick the cheapest model"));
         assert_eq!(out["parentThreadId"], "a");

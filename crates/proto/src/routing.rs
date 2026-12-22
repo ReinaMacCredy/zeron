@@ -238,27 +238,153 @@ pub struct QuotaState {
     pub used_fraction: Option<f64>,
     pub resets_at: Option<i64>,
     pub exhausted: bool,
-    /// Model families whose own window is spent while the harness still has room, each with its reset.
+    /// Model groups whose own window is spent while the harness still has room, each with its reset.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub exhausted_models: BTreeMap<String, Option<i64>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<QuotaLimit>,
+}
+
+/// One usage window. `models` is the group it binds, such as `fable` or `claude & gpt`; `None` binds every model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct QuotaLimit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<String>,
+    pub window: String,
+    pub used_fraction: f64,
+    pub resets_at: Option<i64>,
+}
+
+impl QuotaLimit {
+    pub fn spent(&self) -> bool {
+        self.used_fraction >= 1.0
+    }
+
+    fn covers(&self, model: &str) -> bool {
+        self.models
+            .as_deref()
+            .is_none_or(|group| group_covers(group, model))
+    }
+
+    /// What these windows leave together: the fullest one, or the last reset among the spent ones.
+    pub fn binding<'a>(
+        limits: impl Iterator<Item = &'a QuotaLimit> + Clone,
+    ) -> Option<(f64, Option<i64>)> {
+        let fullest = limits
+            .clone()
+            .max_by(|a, b| a.used_fraction.total_cmp(&b.used_fraction))?;
+        let resets_at = match fullest.spent() {
+            true => limits
+                .filter(|limit| limit.spent())
+                .filter_map(|limit| limit.resets_at)
+                .max(),
+            false => fullest.resets_at,
+        };
+        Some((fullest.used_fraction, resets_at))
+    }
+}
+
+fn group_covers(group: &str, model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    group.split(" & ").any(|name| model.contains(name))
 }
 
 impl QuotaState {
-    /// What a child on `model` meets: the harness quota, or its model's own spent window.
+    /// What a child on `model` meets: the windows every model draws on and its own group's.
     pub fn for_model(&self, model: Option<&str>) -> QuotaState {
-        let spent = model
-            .and_then(model_family)
-            .and_then(|family| self.exhausted_models.get(family));
-        match spent {
-            Some(resets_at) if !self.exhausted => QuotaState {
-                known: true,
-                used_fraction: Some(1.0),
-                resets_at: *resets_at,
-                exhausted: true,
-                exhausted_models: self.exhausted_models.clone(),
-            },
-            _ => self.clone(),
+        let Some(model) = model else {
+            return self.clone();
+        };
+        let limits: Vec<QuotaLimit> = self
+            .limits
+            .iter()
+            .filter(|limit| limit.covers(model))
+            .cloned()
+            .collect();
+        let mut state = QuotaState {
+            limits,
+            ..self.clone()
+        };
+        state
+            .exhausted_models
+            .retain(|group, _| group_covers(group, model));
+        if let Some(resets_at) = state.exhausted_models.values().max() {
+            state.known = true;
+            state.used_fraction = Some(1.0);
+            state.resets_at = match self.exhausted {
+                true => self.resets_at.max(*resets_at),
+                false => *resets_at,
+            };
+            state.exhausted = true;
+        } else if !self.exhausted
+            && let Some((used, resets_at)) = QuotaLimit::binding(state.limits.iter())
+        {
+            state.used_fraction = Some(used);
+            state.resets_at = resets_at;
         }
+        state
+    }
+
+    /// The quota as an agent reads it, one line per model group: `week 80%, resets in 1d12h`.
+    pub fn summary(&self, now: i64) -> BTreeMap<String, String> {
+        const ALL: &str = "all models";
+        let line = |what: String, resets_at: Option<i64>| match resets_at.filter(|at| *at > now) {
+            Some(at) => {
+                let left = crate::stats_view::duration((at - now).max(60_000) as u64);
+                format!("{what}, resets in {left}")
+            }
+            None => what,
+        };
+        let used = |fraction: f64| match fraction >= 1.0 {
+            true => "spent".to_string(),
+            // Never 100% while a request still goes through.
+            false => format!("{}%", (fraction * 100.0).round().min(99.0)),
+        };
+        let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for limit in &self.limits {
+            let group = limit.models.as_deref().unwrap_or(ALL).to_string();
+            let text = format!("{} {}", limit.window, used(limit.used_fraction));
+            groups
+                .entry(group)
+                .or_default()
+                .push(line(text, limit.resets_at));
+        }
+        let shown = |group: Option<&str>| {
+            self.limits
+                .iter()
+                .any(|limit| limit.spent() && limit.models.as_deref() == group)
+        };
+        // A limit met mid-run, before a usage reading shows it.
+        for (group, resets_at) in &self.exhausted_models {
+            if !shown(Some(group)) {
+                groups
+                    .entry(group.clone())
+                    .or_default()
+                    .insert(0, line("spent".into(), *resets_at));
+            }
+        }
+        let every_group_spent = !self.limits.is_empty()
+            && self.limits.iter().all(|limit| {
+                limit
+                    .models
+                    .as_ref()
+                    .is_some_and(|group| self.exhausted_models.contains_key(group))
+            });
+        if self.exhausted && !shown(None) && !every_group_spent {
+            groups
+                .entry(ALL.into())
+                .or_default()
+                .insert(0, line("spent".into(), self.resets_at));
+        } else if groups.is_empty()
+            && let Some(fraction) = self.used_fraction.filter(|fraction| *fraction > 0.0)
+        {
+            groups.insert(ALL.into(), vec![line(used(fraction), self.resets_at)]);
+        }
+        groups
+            .into_iter()
+            .map(|(group, lines)| (group, lines.join("; ")))
+            .collect()
     }
 }
 
