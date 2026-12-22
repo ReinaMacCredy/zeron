@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use zeron_client::workspace::WorkspaceSnapshot;
 use zeron_doc::parts::{MessagePart, SubagentStatus};
 use zeron_markdown::parser::{Block, BlockTree, IncrementalParser, InlineRun, InlineStyle};
 use zeron_proto::computer::presentation::{
@@ -15,12 +16,13 @@ use zeron_proto::computer::presentation::{
     computer_js_action_label, computer_output_hidden,
 };
 use zeron_proto::device_tools::device_call;
-use zeron_proto::{ChildRoute, DelegationStatus, HarnessId, ToolCall};
+use zeron_proto::{ChildRoute, DelegationStatus, HarnessId, ToolCall, tool_words};
 use zeron_text::WhiteSpace;
 
 use super::display::{ColorRole, Decoration, DisplayBuilder, FadeEdge, WidgetKind};
 use super::file_icons::{basename, file_icon_asset};
 use super::markdown::{Ctx, PText, Px, SpanPaint, place_text, prepare_plain};
+use super::mcp::{self, Panel};
 use super::rows::{Blob, Content, RowBuilder, RowCore, RowKind, next_version, place_text_lines, quick_hash, row_key};
 use super::seams::{ChatRef, Chats, brand_icon, model_label, route_badge, route_detail, single_line};
 use super::strip::{blob_link, chat_link, limit_link, linked, skill_link};
@@ -44,6 +46,7 @@ const MAX_LINES: usize = 24;
 const FULL_OUTPUT_MAX_LINES: usize = 400;
 const DIFF_MAX_LINES: usize = 600;
 const CALL_WRAP_COLS: usize = 80;
+const SCRIPT_SUB: f32 = 14.0;
 const AGENT_ROW: f32 = 38.0;
 const AGENT_CARD: f32 = 30.0;
 const AGENT_SUB: f32 = 16.0;
@@ -67,6 +70,16 @@ pub(crate) struct ToolLine {
     pub body: Vec<DetailBlock>,
     pub agent: Option<AgentExtra>,
     pub link: Option<String>,
+    pub script: Option<ScriptExtra>,
+}
+
+/// A Code Mode script's row: its calls' counts, and once open its calls one
+/// level in.
+pub(crate) struct ScriptExtra {
+    pub counts: PText,
+    pub failures: Option<PText>,
+    pub live: bool,
+    pub lines: Vec<ToolLine>,
 }
 
 pub(crate) struct AgentExtra {
@@ -103,6 +116,8 @@ pub(crate) enum DetailBlock {
     Stats(Vec<StatRow>),
     Diff { rows: Vec<DiffRowP>, notice: Option<PText>, digits: usize },
     Fetch(PText),
+    Note(PText),
+    Mcp(Panel),
 }
 
 pub(crate) struct StatRow {
@@ -164,6 +179,15 @@ fn group_summary(thoughts: usize, calls: &[(ToolCall, bool)], computer_apps: &[&
         out.replace_range(0..1, &up);
     }
     out
+}
+
+type ScriptRef<'a> = (&'a str, Option<&'a str>);
+
+fn script_of(part: &MessagePart) -> Option<ScriptRef<'_>> {
+    match part {
+        MessagePart::Tool { script: Some(script), .. } => Some((&script.message, script.run.as_deref())),
+        _ => None,
+    }
 }
 
 fn computer_app_of(part: &MessagePart) -> Option<String> {
@@ -263,6 +287,23 @@ fn call_text(call: &ToolCall) -> String {
             None => name.clone(),
         },
     }
+}
+
+struct Faces {
+    st: Styles,
+    medium: super::style::Resolved,
+    small: super::style::Resolved,
+    small_lh: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Group<'a> {
+    entry_id: &'a str,
+    id: &'a str,
+    agents: bool,
+    chats: &'a Chats,
+    own: Option<&'a ChatRef>,
+    workspace: Option<&'a WorkspaceSnapshot>,
 }
 
 struct Styles {
@@ -419,11 +460,128 @@ fn result_block(ctx: &mut Ctx, st: &Styles, part: &MessagePart) -> Option<Detail
     lines_block(ctx, st, output.as_deref()?, None)
 }
 
-pub(crate) fn blob_refs(own: Option<&str>, part: &MessagePart) -> [Option<String>; 2] {
-    let MessagePart::Tool { diff, diff_ref, diff_stats, output_ref, .. } = part else { return [None, None] };
+pub(crate) fn blob_refs(own: Option<&str>, part: &MessagePart) -> [Option<String>; 3] {
+    let MessagePart::Tool { diff, diff_ref, diff_stats, output_ref, .. } = part else { return [None, None, None] };
     let stats_only = diff.is_none() && diff_stats.as_ref().is_some_and(|s| !s.is_empty());
     let diff_ref = diff_ref.clone().or_else(|| own.filter(|_| stats_only).map(|chat| format!("{chat}/{}.diff", part.id())));
-    [diff_ref, output_ref.clone()]
+    [diff_ref, output_ref.clone(), whole_result(own, part)]
+}
+
+/// The result a call's host still holds: an MCP call's, or a command's whose
+/// end alone is in the transcript.
+fn whole_result(own: Option<&str>, part: &MessagePart) -> Option<String> {
+    let MessagePart::Tool { id, call, resolved: true, privacy_suppressed: false, output_truncated, execution_key, .. } = part else { return None };
+    let held = match call {
+        ToolCall::Exec { .. } => *output_truncated,
+        ToolCall::Mcp { .. } => !call.is_advisor() && computer_call(call).is_none(),
+        _ => false,
+    };
+    held.then(|| mcp::whole_ref(own?, id, execution_key.as_deref()).into())?
+}
+
+/// The last lines of a command's whole output, without its colour codes and
+/// with a rewritten line as it ended.
+fn command_lines(ctx: &mut Ctx, st: &Styles, text: &str) -> Option<DetailBlock> {
+    let text = zeron_proto::redact::strip_ansi(text);
+    let lines: Vec<&str> = text
+        .trim_end()
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or(line))
+        .collect();
+    let earlier = lines.len().saturating_sub(FULL_OUTPUT_MAX_LINES);
+    let mut shown = lines[earlier..].join("\n");
+    if earlier > 0 {
+        shown.insert_str(0, &format!("… {earlier} earlier lines\n"));
+    }
+    capped_lines(ctx, st, &shown, None, FULL_OUTPUT_MAX_LINES + 1)
+}
+
+/// What a call did, in the desktop transcript's words, and to what.
+fn said(call: &ToolCall, output: Option<&str>, workspace: Option<&WorkspaceSnapshot>) -> (Cow<'static, str>, String) {
+    if let Some(tool) = zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool)) {
+        let null = serde_json::Value::Null;
+        let input = call_input(call).unwrap_or(&null);
+        let output = output.and_then(|o| serde_json::from_str(o).ok()).unwrap_or_default();
+        let said = tool_words::zeron_said(tool, input, &output, |id| chat_title(id, workspace));
+        return (said.verb.into(), said.target.as_deref().map(single_line).unwrap_or_default());
+    }
+    let (_, chip) = zeron_proto::view::tool_chip_content(call);
+    let (verb, detail) = match call {
+        call if call.is_advisor() => ("Advisor", chip),
+        ToolCall::Exec { command } => ("Ran", single_line(&tool_words::short_command(command))),
+        ToolCall::ReadFile { .. } => ("Read", chip),
+        ToolCall::WriteFile { .. } => ("Wrote", chip),
+        ToolCall::EditFile { .. } => ("Edited", chip),
+        ToolCall::ApplyPatch { .. } => ("Patched", chip),
+        ToolCall::Search { pattern, .. } => ("Searched", single_line(pattern)),
+        ToolCall::Glob { .. } => ("Listed", chip),
+        ToolCall::WebFetch { .. } => ("Fetched", chip),
+        ToolCall::WebSearch { .. } => ("Searched the web", chip),
+        ToolCall::Todo { .. } => ("Updated the plan", chip),
+        ToolCall::Mcp { server, tool, input } => {
+            let action = input.as_ref().filter(|_| server == "zeron").and_then(|input| zeron_proto::tools::action_label(tool, input));
+            ("Used", format!("{server}.{}", action.unwrap_or(tool)))
+        }
+        ToolCall::Unknown { name, .. } if zeron_proto::cloud_setup_step(call).is_some() => return (single_line(name).into(), String::new()),
+        ToolCall::Unknown { name, .. } if name == "Wait for agents" => ("Waited for agents", String::new()),
+        ToolCall::Unknown { name, .. } => ("Used", call.skill_name().map_or_else(|| single_line(name), str::to_owned)),
+    };
+    (verb.into(), detail)
+}
+
+fn call_input(call: &ToolCall) -> Option<&serde_json::Value> {
+    match call {
+        ToolCall::Mcp { input, .. } | ToolCall::Unknown { input, .. } => input.as_ref(),
+        _ => None,
+    }
+}
+
+fn zeron_tool(call: &ToolCall) -> Option<&str> {
+    match call {
+        ToolCall::Mcp { server, tool, .. } if server == "zeron" => tool.rsplit("__").next(),
+        ToolCall::Unknown { name, .. } => name.strip_prefix("mcp__zeron__"),
+        _ => None,
+    }
+}
+
+fn chat_title(id: &str, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
+    let row = workspace?.session(id)?;
+    Some(row.title.trim().to_owned()).filter(|title| row.has_title && !title.is_empty())
+}
+
+/// The titles of the chats a reply's Zeron calls name, for its rows' cache.
+pub(crate) fn named_chats(part: &MessagePart, workspace: Option<&WorkspaceSnapshot>) -> Option<String> {
+    let MessagePart::Tool { call, .. } = part else { return None };
+    zeron_tool(call).filter(|tool| tool_words::SAID_TOOLS.contains(tool))?;
+    let input = call_input(call)?;
+    ["threadId", "taskId", "task"].iter().find_map(|key| chat_title(input.get(*key)?.as_str()?, workspace))
+}
+
+/// A call the transcript leaves out: Claude looking up its tools, and one
+/// whose picture or visual is drawn on its own (or was, at a later try).
+pub(crate) fn hidden_call(parts: &[MessagePart], at: usize, streaming: bool) -> bool {
+    let shown_by = |part: &MessagePart| match part {
+        MessagePart::Tool { call, is_error, resolved, .. } => display_tool(call).map(|tool| (tool.to_owned(), *is_error, *resolved)),
+        _ => None,
+    };
+    if matches!(&parts[at], MessagePart::Tool { call: ToolCall::Unknown { name, .. }, .. } if name == "ToolSearch") {
+        return true;
+    }
+    match shown_by(&parts[at]) {
+        Some((tool, true, _)) => parts[at + 1..].iter().filter_map(shown_by).any(|(later, failed, _)| later == tool && !failed),
+        Some((_, false, resolved)) => resolved || !streaming,
+        None => false,
+    }
+}
+
+/// `show_image` or `show_visual`.
+pub(crate) fn display_tool(call: &ToolCall) -> Option<&str> {
+    let name = match call {
+        ToolCall::Mcp { tool, .. } => tool,
+        ToolCall::Unknown { name, .. } => name,
+        _ => return None,
+    };
+    name.rsplit("__").next().filter(|name| matches!(*name, "show_image" | "show_visual"))
 }
 
 // MARK: - Thoughts (desktop `thought_lines`, engine-width wrapping)
@@ -792,43 +950,67 @@ fn place_thought(t: &ThoughtBody, bx: f32, by: f32, bw: f32, o: &mut DisplayBuil
 }
 
 impl RowBuilder {
-    fn full_result(&self, ctx: &mut Ctx, st: &Styles, part: &MessagePart) -> (Option<DetailBlock>, Option<DetailBlock>) {
-        let [diff_ref, output_ref] = blob_refs(self.chat_id.as_deref(), part);
+    /// The key of a call's whole result, asked for when nothing has it yet.
+    fn wanted_result(&mut self, part: &MessagePart) -> Option<String> {
+        let key = whole_result(self.chat_id.as_deref(), part)?;
+        if !self.blobs.contains_key(&key) {
+            self.blob_clock += 1;
+            self.blobs.insert(key.clone(), (Blob::Loading, self.blob_clock));
+            self.wants.push(key.clone());
+        }
+        Some(key)
+    }
+
+    fn full_result(&self, ctx: &mut Ctx, st: &Styles, part: &MessagePart) -> (Option<DetailBlock>, Vec<DetailBlock>) {
+        let [diff_ref, output_ref, whole] = blob_refs(self.chat_id.as_deref(), part);
         let bytes = match part {
             MessagePart::Tool { output_bytes, .. } => *output_bytes,
             _ => None,
+        };
+        let gone = |r: &String| matches!(self.blobs.get(r), Some((Blob::Failed(miss), _)) if matches!(miss.why, mcp::Why::Unavailable | mcp::Why::Outdated));
+        let output_ref = match (whole, output_ref) {
+            (Some(whole), Some(kept)) if gone(&whole) => Some(kept),
+            (whole, kept) => whole.or(kept),
         };
         let candidates = [(diff_ref, "diff", None), (output_ref, "output", bytes)];
         let shown = candidates
             .iter()
             .filter_map(|(r, ..)| r.as_ref())
             .filter_map(|r| match self.blobs.get(r) {
-                Some((Blob::Ready(text), order)) => Some((r, text.clone(), *order)),
+                Some((blob @ (Blob::Ready(_) | Blob::Whole(_)), order)) => Some((r, blob, *order)),
                 _ => None,
             })
             .max_by_key(|(.., order)| *order);
-        let full = shown.as_ref().and_then(|(r, text, _)| {
-            if r.ends_with(".diff") {
-                serde_json::from_str::<zeron_proto::ToolDiff>(text).ok().and_then(|diff| diff_block(ctx, st, &diff))
-            } else {
-                capped_lines(ctx, st, text, None, FULL_OUTPUT_MAX_LINES)
-            }
+        let full = shown.as_ref().and_then(|(r, blob, _)| match blob {
+            Blob::Ready(text) if r.ends_with(".diff") => serde_json::from_str::<zeron_proto::ToolDiff>(text).ok().and_then(|diff| diff_block(ctx, st, &diff)),
+            Blob::Ready(text) => capped_lines(ctx, st, text, None, FULL_OUTPUT_MAX_LINES),
+            Blob::Whole(whole) => command_lines(ctx, st, &whole.text),
+            _ => None,
         });
-        let offer = candidates.iter().find_map(|(r, what, bytes)| {
-            let r = r.as_ref()?;
+        let mut offer = Vec::new();
+        for (r, what, bytes) in &candidates {
+            let Some(r) = r.as_ref() else { continue };
             let label = match self.blobs.get(r).map(|(blob, _)| blob) {
-                Some(Blob::Ready(_)) if shown.as_ref().is_some_and(|(s, ..)| *s == r) => return None,
-                Some(Blob::Ready(_)) => format!("Show full {what}"),
+                Some(Blob::Ready(_) | Blob::Whole(_)) if shown.as_ref().is_some_and(|(s, ..)| *s == r) => continue,
+                Some(Blob::Ready(_) | Blob::Whole(_)) => format!("Show full {what}"),
                 Some(Blob::Loading) => format!("Loading full {what}…"),
-                Some(Blob::Failed) => format!("Couldn't load full {what} — tap to retry"),
+                Some(Blob::Failed(miss)) if miss.why == mcp::Why::Failed => format!("Couldn't load full {what} — tap to retry"),
+                Some(Blob::Failed(miss)) => {
+                    offer.push(DetailBlock::Note(prepare_plain(ctx, &miss.words(what), st.label, st.out_lh, ColorRole::TextSecondary, WhiteSpace::Normal)));
+                    if !miss.retries() {
+                        break;
+                    }
+                    "Try again".into()
+                }
                 None => match bytes {
                     Some(b) => format!("Show full {what} ({})", zeron_proto::transcript::format_kb(*b)),
                     None => format!("Show full {what}"),
                 },
             };
             let text = prepare_plain(ctx, &label, st.label, st.out_lh, ColorRole::Link, WhiteSpace::Pre);
-            Some(DetailBlock::Fetch(linked(text, blob_link(r))))
-        });
+            offer.push(DetailBlock::Fetch(linked(text, blob_link(r))));
+            break;
+        }
         (full, offer)
     }
 
@@ -908,10 +1090,11 @@ impl RowBuilder {
         agents: bool,
         chats: &Chats,
         own: Option<&ChatRef>,
+        workspace: Option<&WorkspaceSnapshot>,
     ) -> RowCore {
         let key = row_key(id);
         let mut parts: Vec<&MessagePart> = parts.to_vec();
-        if parts.iter().all(|p| matches!(p, MessagePart::Tool { call, .. } if computer_call(call).is_some())) {
+        if parts.iter().all(|p| matches!(p, MessagePart::Tool { call, script: None, .. } if computer_call(call).is_some())) {
             let mut apps: Vec<Option<String>> = Vec::new();
             for part in &parts {
                 let app = computer_app_of(part);
@@ -953,142 +1136,21 @@ impl RowBuilder {
         let small_lh = ctx.typo.px(AGENT_SUB * T);
         let advisor_out = parts.iter().any(|p| matches!(p, MessagePart::Tool { call, resolved: false, .. } if call.is_advisor()));
         let summary = prepare_plain(ctx, &group_summary(thoughts, &calls, &computer_apps, advisor_out), st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre);
+        let faces = Faces { st, medium, small, small_lh };
+        let group = Group { entry_id, id, agents, chats, own, workspace };
         let mut lines = Vec::new();
         if expanded {
-            let last = parts.len().saturating_sub(1);
-            for (i, part) in parts.iter().enumerate() {
-                let dkey = row_key(&format!("{id}/{}", part.id()));
-                match part {
-                    MessagePart::Tool { call, subagent_ref, delegate_route, .. }
-                        if agents && call.is_delegate_task() && (subagent_ref.is_some() || delegate_route.is_some()) =>
-                    {
-                        lines.push(delegate_line(ctx, &st, medium, call, subagent_ref.as_deref(), delegate_route.as_ref(), dkey, chats, own));
-                    }
-                    MessagePart::Tool { call, is_error, resolved, output, subagent_ref, subagent_status, .. } => {
-                        let computer = computer_call(call);
-                        let device = device_call(call);
-                        let (label, detail): (Cow<str>, String) = match (&computer, device) {
-                            (Some(c), _) => {
-                                let app = computer_call_app(c.tool, c.args, output.as_deref());
-                                (computer_action_label(c.tool, c.args, app.as_deref(), *resolved).into(), String::new())
-                            }
-                            (None, Some(device)) => (
-                                zeron_proto::device_tools::device_call_label(device, *resolved, *is_error).into(),
-                                zeron_proto::device_tools::device_call_detail(device, output.as_deref().unwrap_or("")).unwrap_or_default(),
-                            ),
-                            (None, None) => {
-                                let (label, detail) = zeron_proto::view::tool_chip_content(call);
-                                (label.into(), detail)
-                            }
-                        };
-                        let agent_title = detail.clone();
-                        let (running, is_error) = if agents {
-                            let spawned = subagent_ref.is_some();
-                            (
-                                spawned && matches!(subagent_status, Some(SubagentStatus::Running)) || !spawned && !*resolved,
-                                &(*is_error || spawned && matches!(subagent_status, Some(SubagentStatus::Failed))),
-                            )
-                        } else {
-                            (!*resolved, is_error)
-                        };
-                        let color = if *is_error { ColorRole::Danger } else { ColorRole::TextSecondary };
-                        let badge = if agents {
-                            None
-                        } else {
-                            file_path(call).map(|p| (file_icon_asset(p), prepare_plain(ctx, basename(p), st.label, st.lh, if *is_error { ColorRole::Danger } else { ColorRole::TextSoft }, WhiteSpace::Pre)))
-                        };
-                        let skill = call.skill_name().filter(|_| !agents && computer.is_none() && device.is_none());
-                        let detail_color = if *is_error {
-                            color
-                        } else if skill.is_some() {
-                            ColorRole::Link
-                        } else if agents {
-                            ColorRole::TextSoft
-                        } else {
-                            color
-                        };
-                        let detail = (badge.is_none() && !detail.is_empty()).then(|| prepare_plain(ctx, &detail, st.label, st.lh, detail_color, WhiteSpace::Pre));
-                        let stats = (!agents).then(|| line_stats(part)).flatten().map(|(add, del)| {
-                            (
-                                prepare_plain(ctx, &format!("+{add}"), st.mono_small, st.lh, ColorRole::Success, WhiteSpace::Pre),
-                                prepare_plain(ctx, &format!("−{del}"), st.mono_small, st.lh, ColorRole::Danger, WhiteSpace::Pre),
-                            )
-                        });
-                        let open = !agents && skill.is_none() && self.detail_open.get(&dkey).copied().unwrap_or(false);
-                        let mut body = Vec::new();
-                        if open && let Some(c) = &computer {
-                            body.extend(lines_block(ctx, &st, &computer_call_rows(c.tool, c.args).join("\n"), Some(CALL_WRAP_COLS)));
-                            let js_actions = computer_call_js_actions(c, output.as_deref());
-                            if !js_actions.is_empty() {
-                                let labels: Vec<String> = js_actions.iter().map(|action| computer_js_action_label(action, true)).collect();
-                                body.extend(lines_block(ctx, &st, &labels.join("\n"), None));
-                            } else if !computer_output_hidden(c.tool, c.args) {
-                                body.extend(result_block(ctx, &st, part));
-                            }
-                        }
-                        if open && computer.is_none() {
-                            body.extend(lines_block(ctx, &st, &call_text(call), Some(CALL_WRAP_COLS)));
-                            let (full, offer) = self.full_result(ctx, &st, part);
-                            match full {
-                                Some(full) => body.push(full),
-                                None => body.extend(result_block(ctx, &st, part)),
-                            }
-                            body.extend(offer);
-                        }
-                        let agent = (agents && call.is_subagent_spawn()).then(|| AgentExtra {
-                            trailing: spawn_tag(self.harness, call).map(|tag| prepare_plain(ctx, &tag, small, small_lh, ColorRole::TextFaint, WhiteSpace::Pre)),
-                            meta: None,
-                            route: None,
-                            open: None,
-                            spawn: Some(SpawnLink { doc_id: subagent_ref.clone(), title: agent_title }),
-                        });
-                        lines.push(ToolLine {
-                            icon: match (&computer, agents) {
-                                (Some(_), _) => "cursorarrow".to_owned(),
-                                (None, false) if device.is_some() => "tool-smartphone".to_owned(),
-                                (None, true) if subagent_ref.is_some() => brand_icon(self.harness, call.subagent_model()),
-                                (None, _) => tool_icon(call).to_owned(),
-                            },
-                            label: prepare_plain(ctx, &label, if agents { medium } else { st.label }, st.lh, color, WhiteSpace::Pre),
-                            detail,
-                            file: badge.as_ref().and_then(|_| file_path(call)).map(str::to_owned),
-                            badge,
-                            stats,
-                            failed: *is_error,
-                            running,
-                            key: dkey,
-                            open,
-                            body,
-                            agent,
-                            link: skill.map(|name| skill_link(name, call.skill_path())),
-                        });
-                    }
-                    MessagePart::Reasoning { text, .. } => {
-                        let tail = live && i == last;
-                        let open = self.detail_open.get(&dkey).copied().unwrap_or(tail);
-                        let body = if open && !text.trim().is_empty() {
-                            vec![DetailBlock::Thought(self.thought_body(ctx, &st, &format!("{entry_id}#{}", part.id()), text, tail))]
-                        } else {
-                            Vec::new()
-                        };
-                        lines.push(ToolLine {
-                            icon: "tool-chat-round-line".into(),
-                            label: prepare_plain(ctx, "Thought process", st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre),
-                            detail: None,
-                            badge: None,
-        file: None,
-                            stats: None,
-                            failed: false,
-                            running: false,
-                            key: dkey,
-                            open,
-                            body,
-                            agent: None,
-                            link: None,
-                        });
-                    }
-                    _ => {}
+            let mut at = 0;
+            while at < parts.len() {
+                let scripted = !agents && script_of(parts[at]).is_some();
+                let end = at + if scripted { tool_words::script_len(parts[at..].iter().map(|p| script_of(p))) } else { 1 };
+                let tail = live && end == parts.len();
+                if scripted {
+                    lines.push(self.script_line(ctx, &faces, &group, &parts[at..end], tail));
+                } else {
+                    lines.extend(self.part_line(ctx, &faces, &group, parts[at], tail));
                 }
+                at = end;
             }
         }
         RowCore {
@@ -1098,6 +1160,203 @@ impl RowBuilder {
             entry_id: Arc::from(entry_id),
             content: Content::Tools(ToolGroup { summary, lines, expanded, live, agents }),
             copy_text: String::new(),
+        }
+    }
+
+    fn script_line(&mut self, ctx: &mut Ctx, faces: &Faces, group: &Group, parts: &[&MessagePart], live: bool) -> ToolLine {
+        let key = row_key(&format!("{}/s:{}", group.id, parts[0].id()));
+        let open = self.detail_open.get(&key).copied().unwrap_or(false);
+        let label = parts
+            .iter()
+            .find_map(|p| match p {
+                MessagePart::Tool { script: Some(script), .. } => script.label.as_deref().map(str::trim).filter(|l| !l.is_empty()),
+                _ => None,
+            })
+            .unwrap_or("Script");
+        let commands = parts.iter().filter(|p| matches!(p, MessagePart::Tool { call: ToolCall::Exec { .. }, .. })).count();
+        let failures = parts.iter().filter(|p| matches!(p, MessagePart::Tool { is_error: true, .. })).count();
+        let counts = tool_words::script_counts(commands, parts.len() - commands);
+        let mut lines = Vec::new();
+        if open {
+            for (i, part) in parts.iter().enumerate() {
+                lines.extend(self.part_line(ctx, faces, group, part, live && i + 1 == parts.len()));
+            }
+        }
+        ToolLine {
+            icon: "tool-file-code".into(),
+            label: prepare_plain(ctx, &single_line(label), faces.medium, faces.st.lh, ColorRole::Text, WhiteSpace::Pre),
+            detail: None,
+            badge: None,
+            file: None,
+            stats: None,
+            failed: false,
+            running: live,
+            key,
+            open,
+            body: Vec::new(),
+            agent: None,
+            link: None,
+            script: Some(ScriptExtra {
+                counts: prepare_plain(ctx, &counts, faces.small, faces.small_lh, ColorRole::TextTertiary, WhiteSpace::Pre),
+                failures: (failures > 0).then(|| prepare_plain(ctx, &format!("{failures} failed"), faces.small, faces.small_lh, ColorRole::Danger, WhiteSpace::Pre)),
+                live,
+                lines,
+            }),
+        }
+    }
+
+    fn part_line(&mut self, ctx: &mut Ctx, faces: &Faces, group: &Group, part: &MessagePart, tail: bool) -> Option<ToolLine> {
+        let Faces { st, medium, small, small_lh } = faces;
+        let (medium, small, small_lh) = (*medium, *small, *small_lh);
+        let Group { entry_id, id, agents, chats, own, workspace } = *group;
+        let dkey = row_key(&format!("{id}/{}", part.id()));
+        match part {
+            MessagePart::Tool { call, subagent_ref, delegate_route, .. }
+                if agents && call.is_delegate_task() && (subagent_ref.is_some() || delegate_route.is_some()) =>
+            {
+                Some(delegate_line(ctx, st, medium, call, subagent_ref.as_deref(), delegate_route.as_ref(), dkey, chats, own))
+            }
+            MessagePart::Tool { call, is_error, resolved, output, subagent_ref, subagent_status, .. } => {
+                let computer = computer_call(call);
+                let device = device_call(call);
+                let (label, detail): (Cow<str>, String) = match (&computer, device) {
+                    (Some(c), _) => {
+                        let app = computer_call_app(c.tool, c.args, output.as_deref());
+                        (computer_action_label(c.tool, c.args, app.as_deref(), *resolved).into(), String::new())
+                    }
+                    (None, Some(device)) => (
+                        zeron_proto::device_tools::device_call_label(device, *resolved, *is_error).into(),
+                        zeron_proto::device_tools::device_call_detail(device, output.as_deref().unwrap_or("")).unwrap_or_default(),
+                    ),
+                    (None, None) if !agents => said(call, output.as_deref(), workspace),
+                    (None, None) => {
+                        let (label, detail) = zeron_proto::view::tool_chip_content(call);
+                        (label.into(), detail)
+                    }
+                };
+                let agent_title = detail.clone();
+                let (running, is_error) = if agents {
+                    let spawned = subagent_ref.is_some();
+                    (
+                        spawned && matches!(subagent_status, Some(SubagentStatus::Running)) || !spawned && !*resolved,
+                        &(*is_error || spawned && matches!(subagent_status, Some(SubagentStatus::Failed))),
+                    )
+                } else {
+                    (!*resolved, is_error)
+                };
+                let color = if *is_error { ColorRole::Danger } else { ColorRole::TextSecondary };
+                let badge = if agents {
+                    None
+                } else {
+                    file_path(call).map(|p| (file_icon_asset(p), prepare_plain(ctx, basename(p), st.label, st.lh, if *is_error { ColorRole::Danger } else { ColorRole::TextSoft }, WhiteSpace::Pre)))
+                };
+                let skill = call.skill_name().filter(|_| !agents && computer.is_none() && device.is_none());
+                let detail_color = if *is_error {
+                    color
+                } else if skill.is_some() {
+                    ColorRole::Link
+                } else if agents {
+                    ColorRole::TextSoft
+                } else {
+                    color
+                };
+                let detail = (badge.is_none() && !detail.is_empty()).then(|| prepare_plain(ctx, &detail, st.label, st.lh, detail_color, WhiteSpace::Pre));
+                let stats = (!agents).then(|| line_stats(part)).flatten().map(|(add, del)| {
+                    (
+                        prepare_plain(ctx, &format!("+{add}"), st.mono_small, st.lh, ColorRole::Success, WhiteSpace::Pre),
+                        prepare_plain(ctx, &format!("−{del}"), st.mono_small, st.lh, ColorRole::Danger, WhiteSpace::Pre),
+                    )
+                });
+                let open = !agents && skill.is_none() && self.detail_open.get(&dkey).copied().unwrap_or(false);
+                let mut body = Vec::new();
+                if open && let Some(c) = &computer {
+                    body.extend(lines_block(ctx, st, &computer_call_rows(c.tool, c.args).join("\n"), Some(CALL_WRAP_COLS)));
+                    let js_actions = computer_call_js_actions(c, output.as_deref());
+                    if !js_actions.is_empty() {
+                        let labels: Vec<String> = js_actions.iter().map(|action| computer_js_action_label(action, true)).collect();
+                        body.extend(lines_block(ctx, st, &labels.join("\n"), None));
+                    } else if !computer_output_hidden(c.tool, c.args) {
+                        body.extend(result_block(ctx, st, part));
+                    }
+                }
+                let mcp_input = match call {
+                    ToolCall::Mcp { input, .. } if !call.is_advisor() => Some(input.as_ref()),
+                    _ => None,
+                };
+                if open && computer.is_none() && let Some(input) = mcp_input {
+                    let whole = self.wanted_result(part);
+                    let result = whole.as_deref().and_then(|key| Some((&self.blobs.get(key)?.0, key)));
+                    let panel = mcp::Builder::new(ctx, &self.detail_open, format!("{id}/{}", part.id())).build(input, result);
+                    body.push(match panel {
+                        Some(panel) => DetailBlock::Mcp(panel),
+                        None => {
+                            let words = if *resolved { "This call returned nothing." } else { "This call hasn't finished yet." };
+                            DetailBlock::Note(prepare_plain(ctx, words, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Normal))
+                        }
+                    });
+                } else if open && computer.is_none() {
+                    body.extend(lines_block(ctx, st, &call_text(call), Some(CALL_WRAP_COLS)));
+                    let (full, offer) = self.full_result(ctx, st, part);
+                    match full {
+                        Some(full) => body.push(full),
+                        None => body.extend(result_block(ctx, st, part)),
+                    }
+                    body.extend(offer);
+                }
+                let agent = (agents && call.is_subagent_spawn()).then(|| AgentExtra {
+                    trailing: spawn_tag(self.harness, call).map(|tag| prepare_plain(ctx, &tag, small, small_lh, ColorRole::TextFaint, WhiteSpace::Pre)),
+                    meta: None,
+                    route: None,
+                    open: None,
+                    spawn: Some(SpawnLink { doc_id: subagent_ref.clone(), title: agent_title }),
+                });
+                Some(ToolLine {
+                    icon: match (&computer, agents) {
+                        (Some(_), _) => "cursorarrow".to_owned(),
+                        (None, false) if device.is_some() => "tool-smartphone".to_owned(),
+                        (None, true) if subagent_ref.is_some() => brand_icon(self.harness, call.subagent_model()),
+                        (None, _) => tool_icon(call).to_owned(),
+                    },
+                    label: prepare_plain(ctx, &label, if agents { medium } else { st.label }, st.lh, color, WhiteSpace::Pre),
+                    detail,
+                    file: badge.as_ref().and_then(|_| file_path(call)).map(str::to_owned),
+                    badge,
+                    stats,
+                    failed: *is_error,
+                    running,
+                    key: dkey,
+                    open,
+                    body,
+                    agent,
+                    link: skill.map(|name| skill_link(name, call.skill_path())),
+                    script: None,
+                })
+            }
+            MessagePart::Reasoning { text, .. } => {
+                let open = self.detail_open.get(&dkey).copied().unwrap_or(tail);
+                let body = if open && !text.trim().is_empty() {
+                    vec![DetailBlock::Thought(self.thought_body(ctx, st, &format!("{entry_id}#{}", part.id()), text, tail))]
+                } else {
+                    Vec::new()
+                };
+                Some(ToolLine {
+                    icon: "tool-chat-round-line".into(),
+                    label: prepare_plain(ctx, "Thought process", st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre),
+                    detail: None,
+                    badge: None,
+                    file: None,
+                    stats: None,
+                    failed: false,
+                    running: false,
+                    key: dkey,
+                    open,
+                    body,
+                    agent: None,
+                    link: None,
+                    script: None,
+                })
+            }
+            _ => None,
         }
     }
 }
@@ -1190,6 +1449,7 @@ fn delegate_line(
             spawn: None,
         }),
         link: None,
+        script: None,
     }
 }
 
@@ -1202,7 +1462,8 @@ pub(crate) fn place_tools(t: &ToolGroup, px: Px, x: f32, y: f32, cw: f32, mut ou
     let hh = d(px, HEADER_H);
     if let Some(o) = out.as_deref_mut() {
         let cs = d(px, 14.0);
-        o.widget(WidgetKind::Chevron { expanded: t.expanded }, (x + d(px, TRUNK_X) - cs / 2.0, y + (hh - cs) / 2.0, cs, cs), None);
+        let mark = if t.live { WidgetKind::Spinner } else { WidgetKind::Chevron { expanded: t.expanded } };
+        o.widget(mark, (x + d(px, TRUNK_X) - cs / 2.0, y + (hh - cs) / 2.0, cs, cs), None);
         let tx = x + d(px, TITLE_X);
         let tw = (cw - d(px, TITLE_X) - d(px, 4.0)).max(1.0);
         let sw = t.summary.p.max_content_width().min(tw);
@@ -1216,20 +1477,37 @@ pub(crate) fn place_tools(t: &ToolGroup, px: Px, x: f32, y: f32, cw: f32, mut ou
     if !t.expanded || t.lines.is_empty() {
         return hh;
     }
+    hh + place_lines(&t.lines, px, x, y + hh, cw, d(px, TOP_PAD), None, out)
+}
+
+/// Rows on their rail, `lead` below the header the trunk hangs from. A
+/// script's rail is `nested` under its row's key.
+#[allow(clippy::too_many_arguments)]
+fn place_lines(lines: &[ToolLine], px: Px, x: f32, y: f32, cw: f32, lead: f32, nested: Option<u64>, mut out: Option<&mut DisplayBuilder>) -> f32 {
     let row_h = d(px, ROW_H);
-    let mut ry = y + hh + d(px, TOP_PAD);
-    let mut tops = Vec::with_capacity(t.lines.len());
-    let mut heights = Vec::with_capacity(t.lines.len());
+    let mut ry = y + lead;
+    let mut tops = Vec::with_capacity(lines.len());
+    let mut heights = Vec::with_capacity(lines.len());
     let bx = x + d(px, TEXT_X);
     let bw = (cw - d(px, TEXT_X)).max(1.0);
-    for line in &t.lines {
+    for line in lines {
+        let head_h = row_h + line.script.as_ref().filter(|script| script.stacks(line, px, cw)).map_or(0.0, |_| d(px, SCRIPT_SUB));
         if let Some(o) = out.as_deref_mut() {
-            place_line_header(line, px, x, ry, cw, o);
+            match &line.script {
+                Some(script) => place_script_header(line, script, px, x, ry, cw, o),
+                None => place_line_header(line, px, x, ry, cw, o),
+            }
         }
-        let body = place_body(line, px, bx, ry + row_h, bw, out.as_deref_mut());
+        let body = match &line.script {
+            Some(script) if !script.lines.is_empty() => {
+                let inset = d(px, ICON_LEFT + ICON / 2.0 - TRUNK_X);
+                place_lines(&script.lines, px, x + inset, ry + head_h, cw - inset, 0.0, Some(line.key), out.as_deref_mut())
+            }
+            _ => place_body(line, px, bx, ry + head_h, bw, out.as_deref_mut()),
+        };
         tops.push(ry - y);
-        heights.push(row_h + body);
-        ry += row_h + body;
+        heights.push(head_h + body);
+        ry += head_h + body;
     }
     if let Some(o) = out {
         o.widget(
@@ -1242,10 +1520,49 @@ pub(crate) fn place_tools(t: &ToolGroup, px: Px, x: f32, y: f32, cw: f32, mut ou
                 heights,
             },
             (x, y, d(px, TEXT_X), ry - y),
-            None,
+            nested.map(|key| key.to_string()),
         );
     }
     ry - y
+}
+
+fn place_script_header(line: &ToolLine, script: &ScriptExtra, px: Px, x: f32, ry: f32, cw: f32, o: &mut DisplayBuilder) {
+    let row_h = d(px, ROW_H);
+    let is = d(px, ICON);
+    let mark = if script.live { WidgetKind::Spinner } else { WidgetKind::Icon { name: line.icon.clone(), color: ColorRole::TextSecondary } };
+    o.widget(mark, (x + d(px, ICON_LEFT), ry + (row_h - is) / 2.0, is, is), None);
+    let gap = d(px, 8.0);
+    let cs = d(px, 14.0);
+    let cx = x + cw - cs;
+    let name = if line.open { "tool-alt-arrow-down" } else { "tool-alt-arrow-right" };
+    o.widget(WidgetKind::Icon { name: name.into(), color: ColorRole::TextTertiary }, (cx, ry + (row_h - cs) / 2.0, cs, cs), None);
+    let stacked = script.stacks(line, px, cw);
+    let mut tx = x + d(px, TEXT_X);
+    let lw = line.label.p.max_content_width().min((cx - gap - tx).max(1.0));
+    place_text_lines(&line.label, tx, ry + (row_h - line.label.lh) / 2.0, lw + 1.0, 1, px, o);
+    let mut ty = ry + (row_h - script.counts.lh) / 2.0;
+    if stacked {
+        ty = ry + row_h - d(px, 5.0);
+    } else {
+        tx += lw + gap;
+    }
+    for text in [Some(&script.counts), script.failures.as_ref()].into_iter().flatten() {
+        let w = text.p.max_content_width();
+        place_text(text, tx, ty, w + 1.0, Some(&mut *o));
+        tx += w + gap;
+    }
+    let h = row_h + if stacked { d(px, SCRIPT_SUB) } else { 0.0 };
+    let said = format!("{}, {}", line.label.p.text(), script.counts.p.text());
+    o.widget(WidgetKind::ToolToggle { detail: line.key, open: line.open }, (x, ry, cw, h), Some(said));
+}
+
+impl ScriptExtra {
+    /// Whether the counts go under the title, which has no room beside them.
+    fn stacks(&self, line: &ToolLine, px: Px, cw: f32) -> bool {
+        let failures = self.failures.as_ref().map_or(0.0, |f| f.p.max_content_width() + d(px, 8.0));
+        let beside = line.label.p.max_content_width() + d(px, 8.0) + self.counts.p.max_content_width() + failures;
+        beside > cw - d(px, TEXT_X + 14.0 + 8.0)
+    }
 }
 
 fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut DisplayBuilder) {
@@ -1254,8 +1571,8 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
     let icon_color = if line.failed { ColorRole::Danger } else { ColorRole::TextSecondary };
     o.widget(WidgetKind::Icon { name: line.icon.clone(), color: icon_color }, (x + d(px, ICON_LEFT), ry + (row_h - is) / 2.0, is, is), None);
     let tx = x + d(px, TEXT_X);
-    let lw = line.label.p.max_content_width();
-    place_text(&line.label, tx, ry + (row_h - line.label.lh) / 2.0, lw + 1.0, Some(o));
+    let lw = line.label.p.max_content_width().min((x + cw - tx).max(1.0));
+    place_text_lines(&line.label, tx, ry + (row_h - line.label.lh) / 2.0, lw + 1.0, 1, px, o);
     let dx = tx + lw + d(px, 8.0);
     let stats_w = line.stats.as_ref().map_or(0.0, |(add, del)| add.p.max_content_width() + d(px, 4.0) + del.p.max_content_width());
     let avail = (x + cw - dx - if stats_w > 0.0 { stats_w + d(px, 8.0) } else { 0.0 }).max(0.0);
@@ -1276,7 +1593,7 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
                 (dx + d(px, 1.0) + (well - fs) / 2.0, by + d(px, 1.0) + (well - fs) / 2.0, fs, fs),
                 None,
             );
-            place_text_lines(name, dx + d(px, 27.0), ry + (row_h - name.lh) / 2.0, (bw - d(px, 33.0)).max(1.0), 1, px, o);
+            place_text_lines(name, dx + d(px, 27.0), ry + (row_h - name.lh) / 2.0, (bw - d(px, 33.0) + 0.5).max(1.0), 1, px, o);
             used = bw;
             file = line.file.as_ref().map(|path| (path, (dx, by, bw, bh)));
         }
@@ -1295,7 +1612,9 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
     match &line.link {
         Some(url) => o.links.push(super::display::LinkHit { x, y: ry, w: cw, h: row_h, url: url.clone(), scroller: o.scroller }),
         None => {
-            o.widget(WidgetKind::ToolToggle { detail: line.key, open: line.open }, (x, ry, cw, row_h), None);
+            let said = [Some(line.label.p.text()), line.badge.as_ref().map(|b| b.1.p.text()).or(line.detail.as_ref().map(|d| d.p.text()))];
+            let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
+            o.widget(WidgetKind::ToolToggle { detail: line.key, open: line.open }, (x, ry, cw, row_h), Some(said));
         }
     }
     if let Some((path, at)) = file {
@@ -1341,6 +1660,8 @@ fn place_block(block: &DetailBlock, px: Px, bx: f32, by: f32, bw: f32, out: Opti
             }
             lh
         }
+        DetailBlock::Note(t) => place_text(t, bx, by + pad / 2.0, bw, out) + pad,
+        DetailBlock::Mcp(panel) => panel.place(px, bx, by, bw, out),
         DetailBlock::Thought(t) => {
             let (shown, _) = thought_extent(t, bw);
             if let Some(o) = out {
@@ -1557,38 +1878,43 @@ fn place_agents(t: &ToolGroup, px: Px, x: f32, y: f32, cw: f32, mut out: Option<
 }
 
 pub(crate) fn heap_bytes(t: &ToolGroup) -> usize {
-    t.summary.p.heap_bytes()
-        + t.lines
-            .iter()
-            .map(|l| {
-                l.label.p.heap_bytes()
-                    + l.detail.as_ref().map_or(0, |d| d.p.heap_bytes())
-                    + l.badge.as_ref().map_or(0, |b| b.1.p.heap_bytes())
-                    + l.stats.as_ref().map_or(0, |(a, d)| a.p.heap_bytes() + d.p.heap_bytes())
-                    + l.agent.as_ref().map_or(0, |a| {
-                        a.trailing.as_ref().map_or(0, |t| t.p.heap_bytes())
-                            + a.meta.as_ref().map_or(0, |t| t.p.heap_bytes())
-                            + a.route.as_ref().map_or(0, |r| r.label.p.heap_bytes() + r.detail.len())
-                            + a.spawn.as_ref().map_or(0, |s| s.title.len())
+    t.summary.p.heap_bytes() + lines_heap_bytes(&t.lines)
+}
+
+fn lines_heap_bytes(lines: &[ToolLine]) -> usize {
+    lines
+        .iter()
+        .map(|l| {
+            l.label.p.heap_bytes()
+                + l.script.as_ref().map_or(0, |s| s.counts.p.heap_bytes() + lines_heap_bytes(&s.lines))
+                + l.detail.as_ref().map_or(0, |d| d.p.heap_bytes())
+                + l.badge.as_ref().map_or(0, |b| b.1.p.heap_bytes())
+                + l.stats.as_ref().map_or(0, |(a, d)| a.p.heap_bytes() + d.p.heap_bytes())
+                + l.agent.as_ref().map_or(0, |a| {
+                    a.trailing.as_ref().map_or(0, |t| t.p.heap_bytes())
+                        + a.meta.as_ref().map_or(0, |t| t.p.heap_bytes())
+                        + a.route.as_ref().map_or(0, |r| r.label.p.heap_bytes() + r.detail.len())
+                        + a.spawn.as_ref().map_or(0, |s| s.title.len())
+                })
+                + l.body
+                    .iter()
+                    .map(|b| match b {
+                        DetailBlock::Lines { lines, .. } => lines.iter().map(|p| p.p.heap_bytes()).sum(),
+                        DetailBlock::Thought(t) => t
+                            .lines
+                            .iter()
+                            .flat_map(|l| [&l.gutter, &l.bars, &l.body])
+                            .flatten()
+                            .map(|p| p.p.heap_bytes())
+                            .sum::<usize>(),
+                        DetailBlock::Stats(rows) => rows.iter().map(|r| r.path.p.heap_bytes()).sum(),
+                        DetailBlock::Diff { rows, .. } => rows.iter().map(|r| r.text.p.heap_bytes()).sum(),
+                        DetailBlock::Fetch(t) | DetailBlock::Note(t) => t.p.heap_bytes(),
+                        DetailBlock::Mcp(panel) => panel.heap_bytes(),
                     })
-                    + l.body
-                        .iter()
-                        .map(|b| match b {
-                            DetailBlock::Lines { lines, .. } => lines.iter().map(|p| p.p.heap_bytes()).sum(),
-                            DetailBlock::Thought(t) => t
-                                .lines
-                                .iter()
-                                .flat_map(|l| [&l.gutter, &l.bars, &l.body])
-                                .flatten()
-                                .map(|p| p.p.heap_bytes())
-                                .sum::<usize>(),
-                            DetailBlock::Stats(rows) => rows.iter().map(|r| r.path.p.heap_bytes()).sum(),
-                            DetailBlock::Diff { rows, .. } => rows.iter().map(|r| r.text.p.heap_bytes()).sum(),
-                            DetailBlock::Fetch(t) => t.p.heap_bytes(),
-                        })
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
+                    .sum::<usize>()
+        })
+        .sum::<usize>()
 }
 
 #[cfg(test)]

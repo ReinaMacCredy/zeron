@@ -2595,3 +2595,44 @@ fn truncated_tool_diff_shows_truncation_notice() {
         text
     );
 }
+
+#[test]
+fn an_opened_mcp_call_asks_its_host_and_shows_the_result_when_it_lands() {
+    let mcp = |id: &str| serde_json::json!({
+        "kind": "tool", "id": id, "resolved": true, "call": { "kind": "mcp", "server": "linear", "tool": "list_issues" },
+        "script": { "message": "s", "label": "Look around" },
+    });
+    let parts: Vec<MessagePart> = ["k1", "k2"].into_iter().map(|id| serde_json::from_value(mcp(id)).unwrap()).collect();
+    for width in [320.0, 393.0, 744.0] {
+        let mut w = worker(width);
+        let mut entry = (*message("m", MessageRole::Assistant, parts.clone())).clone();
+        entry.status = Some(MessageStatus::Streaming);
+        w.input = TranscriptInput { entries: vec![Arc::new(entry)], chat_id: Some("c".into()), streaming: true, ..Default::default() };
+        let text = |frame: &LayoutFrame| frame.display(0).unwrap().text;
+        assert_eq!(text(&w.pass()), "Called 2 toolsLook around2 tools");
+        let press = |w: &mut Worker, id: &str| {
+            w.builder.detail_open.insert(rows::row_key(id), true);
+            w.builder.invalidate(rows::row_key("m#g0"));
+        };
+        press(&mut w, "m#g0/s:k1");
+        press(&mut w, "m#g0/k1");
+        assert!(text(&w.pass()).contains("Usedlinear.list_issues"));
+        let key = mcp::whole_ref("c", "k1", None);
+        let loading = w.pass();
+        assert!(text(&loading).contains("Loading the result…"), "{}", text(&loading));
+        let output = zeron_client::ToolOutput {
+            text: serde_json::json!({ "z": [1, 2], "a": "x".repeat(400), "many": (0..60).collect::<Vec<_>>() }).to_string(),
+            trimmed: false,
+            input: Some(serde_json::json!({ "team": "mobile" })),
+        };
+        w.builder.blobs.insert(key, (rows::Blob::Whole(Arc::new(output.into())), 9));
+        let shown = w.pass();
+        let row = shown.display(0).unwrap();
+        assert!(row.text.contains("teammobile") && !row.text.contains("Loading"), "{}", row.text);
+        assert!(row.text.find("z:") < row.text.find("a:"), "the source's key order: {}", row.text);
+        assert!(row.text.contains("many:[60]"), "{}", row.text);
+        for run in row.runs.iter().filter(|r| r.scroller.is_none()) {
+            assert!(run.x + run.width <= width + 0.5, "inside {width}: {run:?}");
+        }
+    }
+}
