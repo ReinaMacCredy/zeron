@@ -2662,7 +2662,7 @@ fn an_open_row_of_reads_keeps_its_result_until_the_newest_lands() {
     land(&mut w, "a1", "first words");
     parts.extend([read("b1", "b", true), read("a2", "a", false)]);
     let running = show(&mut w, &parts);
-    assert!(running.contains("on PC · 2 times") && running.contains("first words"), "{running}");
+    assert!(running.contains("on PC· 2 times") && running.contains("first words"), "{running}");
     parts[2] = read("a2", "a", true);
     let loading = show(&mut w, &parts);
     assert!(loading.contains("first words"), "{loading}");
@@ -2671,6 +2671,20 @@ fn an_open_row_of_reads_keeps_its_result_until_the_newest_lands() {
     assert!(landed.contains("second words") && !landed.contains("first words"), "{landed}");
     assert_eq!(asked.try_iter().collect::<Vec<_>>(), ["a1", "a2"].map(|id| mcp::whole_ref("c", id, None)));
     assert!(!w.builder.blob_rows.contains_key(&mcp::whole_ref("c", "a1", None)), "a replaced result counts as a closed row's");
+    // However narrow the row, its count is drawn whole: no fade starts to its right, which would take it along.
+    let mut faded = false;
+    for width in [393.0, 340.0, 300.0, 260.0, 220.0] {
+        w.width = width;
+        let row = w.pass().display(0).unwrap();
+        let count = row.runs.iter().find(|r| run_text(&row, r).starts_with('·')).unwrap();
+        let line = row.fades.iter().filter(|f| count.baseline > f.y && count.baseline <= f.y + f.h);
+        for fade in line {
+            faded = true;
+            assert!(count.x >= fade.x + fade.w, "{width}: {count:?} {fade:?}");
+        }
+        assert!(row.text.contains("· 2 times") && count.x + count.width <= width, "{width}: {count:?}");
+    }
+    assert!(faded, "the words before it give way");
 }
 
 #[test]

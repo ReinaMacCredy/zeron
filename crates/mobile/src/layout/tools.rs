@@ -59,6 +59,9 @@ pub(crate) struct ToolLine {
     pub icon: String,
     pub label: PText,
     pub detail: Option<PText>,
+    /// How many reads the row folds: it stays whole while the words before it
+    /// give way.
+    pub times: Option<PText>,
     pub badge: Option<(String, PText)>,
     pub file: Option<String>,
     /// A file change's `+N −M` after the badge.
@@ -1204,6 +1207,7 @@ impl RowBuilder {
             icon: "tool-file-code".into(),
             label: prepare_plain(ctx, &single_line(label), faces.medium, faces.st.lh, ColorRole::Text, WhiteSpace::Pre),
             detail: None,
+            times: None,
             badge: None,
             file: None,
             stats: None,
@@ -1265,7 +1269,6 @@ impl RowBuilder {
                         (label.into(), detail)
                     }
                 };
-                let detail = if calls.len() > 1 { tool_words::read_times(&detail, calls.len()) } else { detail };
                 let agent_title = detail.clone();
                 let (running, is_error) = if agents {
                     let spawned = subagent_ref.is_some();
@@ -1293,6 +1296,7 @@ impl RowBuilder {
                     color
                 };
                 let detail = (badge.is_none() && !detail.is_empty()).then(|| prepare_plain(ctx, &detail, st.label, st.lh, detail_color, WhiteSpace::Pre));
+                let times = (calls.len() > 1).then(|| prepare_plain(ctx, &format!("· {}", tool_words::read_times("", calls.len())), st.label, st.lh, color, WhiteSpace::Pre));
                 let stats = (!agents).then(|| line_stats(part)).flatten().map(|(add, del)| {
                     (
                         prepare_plain(ctx, &format!("+{add}"), st.mono_small, st.lh, ColorRole::Success, WhiteSpace::Pre),
@@ -1364,6 +1368,7 @@ impl RowBuilder {
                     },
                     label: prepare_plain(ctx, &label, if agents { medium } else { st.label }, st.lh, color, WhiteSpace::Pre),
                     detail,
+                    times,
                     file: badge.as_ref().and_then(|_| file_path(call)).map(str::to_owned),
                     badge,
                     stats,
@@ -1388,6 +1393,7 @@ impl RowBuilder {
                     icon: "tool-chat-round-line".into(),
                     label: prepare_plain(ctx, "Thought process", st.label, st.lh, ColorRole::TextSecondary, WhiteSpace::Pre),
                     detail: None,
+                    times: None,
                     badge: None,
                     file: None,
                     stats: None,
@@ -1478,6 +1484,7 @@ fn delegate_line(
         icon: brand_icon(harness, model),
         label: prepare_plain(ctx, &label, medium, st.lh, if failed { ColorRole::Danger } else { ColorRole::TextSecondary }, WhiteSpace::Pre),
         detail: Some(prepare_plain(ctx, &title, st.label, st.lh, if failed { ColorRole::Danger } else { ColorRole::TextSoft }, WhiteSpace::Pre)),
+        times: None,
         badge: None,
         file: None,
         stats: None,
@@ -1616,11 +1623,14 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
     let icon_color = if line.failed { ColorRole::Danger } else { ColorRole::TextSecondary };
     o.widget(WidgetKind::Icon { name: line.icon.clone(), color: icon_color }, (x + d(px, ICON_LEFT), ry + (row_h - is) / 2.0, is, is), None);
     let tx = x + d(px, TEXT_X);
-    let lw = line.label.p.max_content_width().min((x + cw - tx).max(1.0));
+    // A gap, since a fade takes all text that starts before its end with it.
+    let times_gap = d(px, 4.0);
+    let times_w = line.times.as_ref().map_or(0.0, |t| times_gap + t.p.max_content_width());
+    let lw = line.label.p.max_content_width().min((x + cw - tx - times_w).max(1.0));
     place_text_lines(&line.label, tx, ry + (row_h - line.label.lh) / 2.0, lw + 1.0, 1, px, o);
     let dx = tx + lw + d(px, 8.0);
     let stats_w = line.stats.as_ref().map_or(0.0, |(add, del)| add.p.max_content_width() + d(px, 4.0) + del.p.max_content_width());
-    let avail = (x + cw - dx - if stats_w > 0.0 { stats_w + d(px, 8.0) } else { 0.0 }).max(0.0);
+    let avail = (x + cw - dx - if stats_w > 0.0 { stats_w + d(px, 8.0) } else { 0.0 } - times_w).max(0.0);
     let mut used = 0.0;
     let mut file = None;
     if let Some((asset, name)) = &line.badge {
@@ -1643,10 +1653,16 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
             file = line.file.as_ref().map(|path| (path, (dx, by, bw, bh)));
         }
     } else if let Some(detail) = &line.detail {
-        if avail > 1.0 {
+        let w = detail.p.max_content_width().min(avail);
+        // Beside a count, a name cut to a letter or two says nothing.
+        if avail > 1.0 && (line.times.is_none() || w >= detail.p.max_content_width().min(d(px, 32.0))) {
             place_text_lines(detail, dx, ry + (row_h - detail.lh) / 2.0, avail, 1, px, o);
-            used = detail.p.max_content_width().min(avail);
+            used = w;
         }
+    }
+    if let Some(times) = &line.times {
+        let at = times_gap + if used > 0.0 { dx + used } else { tx + lw };
+        place_text(times, at, ry + (row_h - times.lh) / 2.0, times.p.max_content_width() + 1.0, Some(&mut *o));
     }
     if let Some((add, del)) = &line.stats {
         let sx = dx + if used > 0.0 { used + d(px, 8.0) } else { 0.0 };
@@ -1657,7 +1673,7 @@ fn place_line_header(line: &ToolLine, px: Px, x: f32, ry: f32, cw: f32, o: &mut 
     match &line.link {
         Some(url) => o.links.push(super::display::LinkHit { x, y: ry, w: cw, h: row_h, url: url.clone(), scroller: o.scroller }),
         None => {
-            let said = [Some(line.label.p.text()), line.badge.as_ref().map(|b| b.1.p.text()).or(line.detail.as_ref().map(|d| d.p.text()))];
+            let said = [Some(line.label.p.text()), line.badge.as_ref().map(|b| b.1.p.text()).or(line.detail.as_ref().map(|d| d.p.text())), line.times.as_ref().map(|t| t.p.text())];
             let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
             o.widget(WidgetKind::ToolToggle { detail: line.key, open: line.open }, (x, ry, cw, row_h), Some(said));
         }
@@ -1933,6 +1949,7 @@ fn lines_heap_bytes(lines: &[ToolLine]) -> usize {
             l.label.p.heap_bytes()
                 + l.script.as_ref().map_or(0, |s| s.counts.p.heap_bytes() + lines_heap_bytes(&s.lines))
                 + l.detail.as_ref().map_or(0, |d| d.p.heap_bytes())
+                + l.times.as_ref().map_or(0, |t| t.p.heap_bytes())
                 + l.badge.as_ref().map_or(0, |b| b.1.p.heap_bytes())
                 + l.stats.as_ref().map_or(0, |(a, d)| a.p.heap_bytes() + d.p.heap_bytes())
                 + l.agent.as_ref().map_or(0, |a| {
