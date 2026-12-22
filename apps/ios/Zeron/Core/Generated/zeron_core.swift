@@ -5968,6 +5968,11 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     
     func send(request: SendRequest) throws  -> SendOutcome
     
+    /**
+     * Sends only this: comments staged for the person's own message stay staged.
+     */
+    func sendAlone(text: String, busy: BusyPolicy) throws  -> SendOutcome
+    
     func sendQueuedNow(id: String) async throws  -> Bool
     
     func setViewAttached(attached: Bool) 
@@ -6752,6 +6757,20 @@ open func send(request: SendRequest)throws  -> SendOutcome  {
     uniffi_zeron_mobile_fn_method_sessionhandle_send(
             self.uniffiCloneHandle(),
         FfiConverterTypeSendRequest_lower(request),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Sends only this: comments staged for the person's own message stay staged.
+     */
+open func sendAlone(text: String, busy: BusyPolicy)throws  -> SendOutcome  {
+    return try  FfiConverterTypeSendOutcome_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_sessionhandle_send_alone(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(text),
+        FfiConverterTypeBusyPolicy_lower(busy),uniffiCallStatus
     )
 })
 }
@@ -7585,6 +7604,11 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
     
     func setViewport(width: Float, textScale: Float) 
     
+    /**
+     * The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+     */
+    func setVisualMenus(menus: Bool) 
+    
     func setVisualSource(client: CoreClient, deviceId: String, pixelScale: Float) 
     
     func toggle(key: UInt64) 
@@ -7767,6 +7791,18 @@ open func setViewport(width: Float, textScale: Float)  {try! rustCall() {
             self.uniffiCloneHandle(),
         FfiConverterFloat.lower(width),
         FfiConverterFloat.lower(textScale),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * The app opens a native menu over a visual's select. Without one, long tabs stay a row of tabs.
+     */
+open func setVisualMenus(menus: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_transcriptview_set_visual_menus(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(menus),uniffiCallStatus
     )
 }
 }
@@ -24819,6 +24855,7 @@ public struct VisualDisplay: Equatable, Hashable {
     public var paint: VisualPaint
     public var surfaces: [VisualSurface]
     public var controls: [VisualControl]
+    public var reading: [VisualReading]
     public var styles: [StyleDesc]
     /**
      * The line shown while it is made: it breathes.
@@ -24831,7 +24868,7 @@ public struct VisualDisplay: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(revision: UInt64, width: Float, height: Float, dark: Bool, paint: VisualPaint, surfaces: [VisualSurface], controls: [VisualControl], styles: [StyleDesc], 
+    public init(revision: UInt64, width: Float, height: Float, dark: Bool, paint: VisualPaint, surfaces: [VisualSurface], controls: [VisualControl], reading: [VisualReading], styles: [StyleDesc], 
         /**
          * The line shown while it is made: it breathes.
          */building: Bool, 
@@ -24845,6 +24882,7 @@ public struct VisualDisplay: Equatable, Hashable {
         self.paint = paint
         self.surfaces = surfaces
         self.controls = controls
+        self.reading = reading
         self.styles = styles
         self.building = building
         self.focus = focus
@@ -24873,6 +24911,7 @@ public struct FfiConverterTypeVisualDisplay: FfiConverterRustBuffer {
                 paint: FfiConverterTypeVisualPaint.read(from: &buf), 
                 surfaces: FfiConverterSequenceTypeVisualSurface.read(from: &buf), 
                 controls: FfiConverterSequenceTypeVisualControl.read(from: &buf), 
+                reading: FfiConverterSequenceTypeVisualReading.read(from: &buf), 
                 styles: FfiConverterSequenceTypeStyleDesc.read(from: &buf), 
                 building: FfiConverterBool.read(from: &buf), 
                 focus: FfiConverterOptionUInt64.read(from: &buf)
@@ -24887,6 +24926,7 @@ public struct FfiConverterTypeVisualDisplay: FfiConverterRustBuffer {
         FfiConverterTypeVisualPaint.write(value.paint, into: &buf)
         FfiConverterSequenceTypeVisualSurface.write(value.surfaces, into: &buf)
         FfiConverterSequenceTypeVisualControl.write(value.controls, into: &buf)
+        FfiConverterSequenceTypeVisualReading.write(value.reading, into: &buf)
         FfiConverterSequenceTypeStyleDesc.write(value.styles, into: &buf)
         FfiConverterBool.write(value.building, into: &buf)
         FfiConverterOptionUInt64.write(value.focus, into: &buf)
@@ -32131,6 +32171,85 @@ public func FfiConverterTypeUsageLevel_lower(_ value: UsageLevel) -> RustBuffer 
 
 
 
+/**
+ * What VoiceOver goes through: the painted texts, and the controls among them.
+ */
+
+public enum VisualReading: Equatable, Hashable {
+    
+    case text(text: String, x: Float, y: Float, w: Float, h: Float
+    )
+    case control(id: UInt64
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension VisualReading: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeVisualReading: FfiConverterRustBuffer {
+    typealias SwiftType = VisualReading
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> VisualReading {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .text(text: try FfiConverterString.read(from: &buf), x: try FfiConverterFloat.read(from: &buf), y: try FfiConverterFloat.read(from: &buf), w: try FfiConverterFloat.read(from: &buf), h: try FfiConverterFloat.read(from: &buf)
+        )
+        
+        case 2: return .control(id: try FfiConverterUInt64.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: VisualReading, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .text(text,x,y,w,h):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(text, into: &buf)
+            FfiConverterFloat.write(x, into: &buf)
+            FfiConverterFloat.write(y, into: &buf)
+            FfiConverterFloat.write(w, into: &buf)
+            FfiConverterFloat.write(h, into: &buf)
+            
+        
+        case let .control(id):
+            writeInt(&buf, Int32(2))
+            FfiConverterUInt64.write(id, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualReading_lift(_ buf: RustBuffer) throws -> VisualReading {
+    return try FfiConverterTypeVisualReading.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeVisualReading_lower(_ value: VisualReading) -> RustBuffer {
+    return FfiConverterTypeVisualReading.lower(value)
+}
+
+
+
 
 public enum VisualShape: Equatable, Hashable {
     
@@ -38172,6 +38291,31 @@ fileprivate struct FfiConverterSequenceTypeTreeStatus: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeVisualReading: FfiConverterRustBuffer {
+    typealias SwiftType = [VisualReading]
+
+    public static func write(_ value: [VisualReading], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeVisualReading.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [VisualReading] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [VisualReading]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeVisualReading.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeVisualShape: FfiConverterRustBuffer {
     typealias SwiftType = [VisualShape]
 
@@ -40201,6 +40345,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send() != 45162) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_alone() != 38712) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now() != 29268) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -40322,6 +40469,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_viewport() != 43528) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_menus() != 59478) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_source() != 5858) {

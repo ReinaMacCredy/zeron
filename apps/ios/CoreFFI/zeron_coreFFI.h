@@ -1921,6 +1921,11 @@ uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_run_project_action(uint64_t
 RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_send(uint64_t ptr, RustBuffer request, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_ALONE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_ALONE
+RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_send_alone(uint64_t ptr, RustBuffer text, RustBuffer busy, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_send_queued_now(uint64_t ptr, RustBuffer id
@@ -2234,6 +2239,11 @@ void uniffi_zeron_mobile_fn_method_transcriptview_set_math(uint64_t ptr, int8_t 
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_VIEWPORT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_VIEWPORT
 void uniffi_zeron_mobile_fn_method_transcriptview_set_viewport(uint64_t ptr, float width, float text_scale, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_VISUAL_MENUS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_VISUAL_MENUS
+void uniffi_zeron_mobile_fn_method_transcriptview_set_visual_menus(uint64_t ptr, int8_t menus, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_VISUAL_SOURCE
@@ -5431,6 +5441,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_ALONE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_ALONE
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send_alone(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now(void
@@ -5674,6 +5690,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_set_math(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_VIEWPORT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_VIEWPORT
 uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_set_viewport(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_VISUAL_MENUS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_VISUAL_MENUS
+uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_set_visual_menus(void
     
 );
 #endif
