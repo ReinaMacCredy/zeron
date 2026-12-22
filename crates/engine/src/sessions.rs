@@ -15838,6 +15838,8 @@ mod tests {
                 issued_at: now_ms(),
                 edited_at: None,
                 delivery_gate: None,
+                send_now: None,
+                awaiting_files: false,
                 from_chat_id: None,
                 computer_generation: None,
                 delegated_tasks: Vec::new(),

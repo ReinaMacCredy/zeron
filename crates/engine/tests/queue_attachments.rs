@@ -7,6 +7,7 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use tokio::sync::mpsc;
 
+use zeron_doc::{QueueSendNow, QueuedMessage, SessionCommandPayload};
 use zeron_engine::doc_host::{
     BeginQueueEditOutcome, FinishQueueEditAction, FinishQueueEditOutcome,
 };
@@ -248,7 +249,7 @@ fn queue(rig: &Rig, text: &str, attachments: Vec<String>) -> String {
         .unwrap()
 }
 
-fn queued(rig: &Rig) -> usize {
+fn rows(rig: &Rig) -> Vec<QueuedMessage> {
     rig.core
         .doc_host
         .open(CHAT)
@@ -256,7 +257,40 @@ fn queued(rig: &Rig) -> usize {
         .doc()
         .read_queue()
         .unwrap()
-        .len()
+}
+
+fn queued(rig: &Rig) -> usize {
+    rows(rig).len()
+}
+
+const UPLOADING: &str = "pending://up-1/shot.png";
+
+async fn send_now(rig: &Rig, method: &str, id: &str) -> serde_json::Value {
+    zeron_rpc::memory_client(rig.core.rpc_service())
+        .call(method, serde_json::json!({ "chatId": CHAT, "id": id }))
+        .await
+        .unwrap()
+}
+
+/// The bytes of [`UPLOADING`] arrive, as the phone sends them.
+async fn land(rig: &Rig) -> String {
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n");
+    client
+        .call(
+            zeron_rpc::methods::UPLOAD_CHUNK,
+            serde_json::json!({ "uploadId": "up-1", "seq": 0, "data": png }),
+        )
+        .await
+        .unwrap();
+    let reply = client
+        .call(
+            zeron_rpc::methods::UPLOAD_COMMIT,
+            serde_json::json!({ "uploadId": "up-1", "fileName": "shot.png" }),
+        )
+        .await
+        .unwrap();
+    reply["path"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -280,20 +314,21 @@ async fn a_queued_row_with_files_steers_with_them_as_attachments() {
 async fn a_row_from_another_device_steers_once_its_bytes_land() {
     let rig = rig();
     running(&rig).await;
-    let reference = "pending://up-1/shot.png";
-    let id = queue(&rig, "from my phone", vec![reference.to_string()]);
-    let early = rig.core.doc_host.steer_queued_now(CHAT, &id).await;
-    assert!(
-        early
-            .as_ref()
-            .is_err_and(|e| e.to_string().contains("still uploading")),
-        "says why it can't go yet: {early:?}"
+    queue(&rig, "written first", Vec::new());
+    let id = queue(&rig, "from my phone", vec![UPLOADING.to_string()]);
+    wait_for(|| rows(&rig)[1].awaiting_files, "the row to say it waits").await;
+    let reply = send_now(&rig, zeron_rpc::methods::STEER_QUEUED_MESSAGE_NOW, &id).await;
+    assert_eq!(
+        reply,
+        serde_json::json!({ "sent": true, "waitsForFiles": true })
     );
-    assert_eq!(queued(&rig), 1, "and stays queued");
-    let png = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\n");
-    rig.core.uploads.append("up-1", &png, Some(0)).unwrap();
-    let landed = rig.core.uploads.commit("up-1", "shot.png").unwrap();
-    assert!(rig.core.doc_host.steer_queued_now(CHAT, &id).await.unwrap());
+    assert_eq!(rows(&rig)[0].id, id, "it goes next");
+    assert_eq!(rows(&rig)[0].send_now, Some(QueueSendNow::Steer));
+    assert!(
+        read_for(&rig, "from my phone").is_none(),
+        "not without its file"
+    );
+    let landed = land(&rig).await;
     wait_for(|| read_for(&rig, "from my phone").is_some(), "the steer").await;
     let (prompt, got) = read_for(&rig, "from my phone").unwrap();
     assert_eq!(got, vec![landed.clone()], "by this device's path");
@@ -301,6 +336,109 @@ async fn a_row_from_another_device_steers_once_its_bytes_land() {
         !prompt.contains("pending://"),
         "no ref left in the words: {prompt}"
     );
+    assert!(
+        read_for(&rig, "written first").is_none(),
+        "the turn it joined goes on: the other row still waits for its end"
+    );
+    assert_eq!(rows(&rig).len(), 1);
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_row_sent_now_interrupts_once_its_bytes_land() {
+    let rig = rig();
+    running(&rig).await;
+    let id = queue(&rig, "hold: look at this", vec![UPLOADING.to_string()]);
+    let reply = send_now(&rig, zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW, &id).await;
+    assert_eq!(reply["sent"], true);
+    assert_eq!(rows(&rig)[0].send_now, Some(QueueSendNow::Interrupt));
+    assert_eq!(
+        status(&rig.core),
+        Some(SessionStatus::Working),
+        "the turn runs on meanwhile"
+    );
+    let landed = land(&rig).await;
+    wait_for(
+        || read_for(&rig, "hold: look at this").is_some(),
+        "the send",
+    )
+    .await;
+    assert_eq!(
+        read_for(&rig, "hold: look at this").unwrap().1,
+        vec![landed]
+    );
+    assert_eq!(queued(&rig), 0);
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_edit_or_a_stop_takes_back_a_send_now_that_waits() {
+    let rig = rig();
+    running(&rig).await;
+    let id = queue(&rig, "changed my mind", vec![UPLOADING.to_string()]);
+    let sent = zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW;
+    send_now(&rig, sent, &id).await;
+    let (lease, hash) = edit_lease(&rig, &id).await;
+    rig.core
+        .doc_host
+        .finish_queued_message_edit_with_attachments(
+            CHAT,
+            &id,
+            &lease,
+            FinishQueueEditAction::Cancel,
+            None,
+            Some(&hash),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows(&rig)[0].send_now, None, "an edit takes it back");
+
+    send_now(&rig, sent, &id).await;
+    rig.core
+        .doc_host
+        .queue_command(CHAT, SessionCommandPayload::Interrupt { teardown: false })
+        .unwrap();
+    wait_for(
+        || rows(&rig)[0].send_now.is_none(),
+        "the Stop to take it back",
+    )
+    .await;
+    land(&rig).await;
+    wait_for(
+        || !rows(&rig)[0].awaiting_files,
+        "the row to say its file is here",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(read_for(&rig, "changed my mind").is_none());
+    assert_eq!(queued(&rig), 1, "it waits like any other row");
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_row_sent_now_whose_bytes_are_lost_fails_during_the_turn() {
+    let rig = rig();
+    running(&rig).await;
+    let id = queue(&rig, "never came", vec![UPLOADING.to_string()]);
+    send_now(&rig, zeron_rpc::methods::SEND_QUEUED_MESSAGE_NOW, &id).await;
+    let handle = rig.core.doc_host.open(CHAT).unwrap();
+    let mut row = handle.doc().read_queue().unwrap().remove(0);
+    row.issued_at -= 16 * 60 * 1000;
+    handle.doc().remove_queued(&id).unwrap();
+    handle.doc().push_queued(&row).unwrap();
+    wait_for(
+        || {
+            handle.doc().read_commands().unwrap().iter().any(|c| {
+                c.status == zeron_doc::SessionCommandStatus::Rejected
+                    && c.resolution.as_deref() == Some("attachments never arrived")
+            })
+        },
+        "the row to fail",
+    )
+    .await;
+    assert_eq!(queued(&rig), 0);
+    assert_eq!(status(&rig.core), Some(SessionStatus::Working));
     rig.core.sessions.shutdown().await;
 }
 

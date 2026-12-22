@@ -3408,6 +3408,16 @@ impl EngineRpc {
             .map_err(older_key_engine)
     }
 
+    /// `sent` says it was taken, and stays true for a row that goes once its
+    /// files land: an app from before that reads anything else as a failure.
+    fn queued_sent(&self, p: &QueuedMessageParams, sent: bool) -> serde_json::Value {
+        let mut reply = serde_json::json!({ "sent": sent });
+        if sent && self.doc_host.sends_once_files_land(&p.chat_id, &p.id) {
+            reply["waitsForFiles"] = true.into();
+        }
+        reply
+    }
+
     async fn forward(
         &self,
         target: &str,
@@ -7162,7 +7172,7 @@ impl EngineRpc {
                     .send_queued_now(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
+                RpcReply::value(&self.queued_sent(&p, sent))
             }
             methods::STEER_QUEUED_MESSAGE_NOW => {
                 let p: QueuedMessageParams = parse_params(params)?;
@@ -7171,7 +7181,7 @@ impl EngineRpc {
                     .steer_queued_now(&p.chat_id, &p.id)
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "sent": sent }))
+                RpcReply::value(&self.queued_sent(&p, sent))
             }
             methods::PROBE_SYNC => {
                 if params.get("retry").and_then(serde_json::Value::as_bool) == Some(true)

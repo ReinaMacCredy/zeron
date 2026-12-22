@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use zeron_doc::{
-    CommandBasedOn, CommandDisposition, DocError, EvaluationContext,
-    MessagePart, MessageRole, MessageStatus, QueueDeliveryGate, QueuedMessage, SessionCommandEntry,
+    CommandBasedOn, CommandDisposition, DocError, EvaluationContext, MessagePart, MessageRole,
+    MessageStatus, QueueDeliveryGate, QueueSendNow, QueuedMessage, SessionCommandEntry,
     SessionCommandPayload, SessionCommandStatus, SessionDoc, SessionMessageEntry, SubagentStatus,
     evaluate_command,
 };
@@ -5013,6 +5013,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),
@@ -5222,6 +5224,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             from_chat_id: from_chat_id.map(str::to_owned),
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
@@ -5395,6 +5399,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             from_chat_id: Some(chat_id.to_string()),
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
@@ -6192,6 +6198,15 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        self.interrupt_with_row(&handle, id).await
+    }
+
+    /// [`Self::send_queued_now`] for a caller that holds the drain lock.
+    async fn interrupt_with_row(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        id: &str,
+    ) -> Result<bool, EngineError> {
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -6205,13 +6220,16 @@ impl DocHost {
                 "queued message is blocked for editing or review".into(),
             ));
         }
+        if !self.missing_row_attachments(&candidate).is_empty() {
+            return self.send_once_files_land(handle, id, QueueSendNow::Interrupt);
+        }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
         if let Err(err) = self
-            .dispatch_queued(&handle, &item, QueueSend::Interrupt)
+            .dispatch_queued(handle, &item, QueueSend::Interrupt)
             .await
         {
             if was_paused {
@@ -6246,7 +6264,7 @@ impl DocHost {
     /// turn: inlined by harnesses that can, path refs in the prompt trailer
     /// for the rest.
     /// One whose files from another device haven't landed yet stays queued,
-    /// and the call says why.
+    /// marked to go the moment they do.
     pub async fn steer_queued_now(&self, chat_id: &str, id: &str) -> Result<bool, EngineError> {
         if !self.is_host(chat_id) {
             return Err(EngineError::Other(format!(
@@ -6256,6 +6274,16 @@ impl DocHost {
         }
         let handle = self.open(chat_id)?;
         let _drain = handle.drain_lock.lock().await;
+        self.steer_with_row(&handle, id).await
+    }
+
+    /// [`Self::steer_queued_now`] for a caller that holds the drain lock.
+    async fn steer_with_row(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        id: &str,
+    ) -> Result<bool, EngineError> {
+        let chat_id = handle.chat_id.as_str();
         let Some(candidate) = handle
             .doc
             .read_queue()?
@@ -6264,17 +6292,13 @@ impl DocHost {
         else {
             return Ok(false);
         };
-        if !self.missing_row_attachments(&candidate).is_empty() {
-            return Err(EngineError::Other(
-                "this message's images are still uploading".into(),
-            ));
-        }
         if candidate.delivery_gate.is_some() {
             return Err(EngineError::Other(
                 "queued message is blocked for editing or review".into(),
             ));
         }
-        if self.sessions().is_some_and(|sessions| {
+        let awaits_files = !self.missing_row_attachments(&candidate).is_empty();
+        let goes_next = self.sessions().is_some_and(|sessions| {
             sessions.defers_to_turn_end(chat_id, None)
                 // What Zeron or another chat sends while a Tandem executor works waits for its hand-back.
                 || (sessions.tandem().executing(chat_id) && !from_the_person(&candidate))
@@ -6282,7 +6306,8 @@ impl DocHost {
                     .config
                     .as_ref()
                     .is_some_and(|cfg| !sessions.live_run_matches_config(chat_id, cfg))
-        }) {
+        });
+        if goes_next && !awaits_files {
             let Some(item) = handle.doc.take_queued(id)? else {
                 return Ok(false);
             };
@@ -6293,19 +6318,25 @@ impl DocHost {
             handle.publish_queue();
             return Ok(true);
         }
-        if self.sessions().is_some_and(|sessions| {
-            sessions.turn_in_flight(chat_id) && !sessions.steers_mid_turn(self.harness_for(chat_id))
-        }) {
+        if !goes_next
+            && self.sessions().is_some_and(|sessions| {
+                sessions.turn_in_flight(chat_id)
+                    && !sessions.steers_mid_turn(self.harness_for(chat_id))
+            })
+        {
             return Err(EngineError::Other(
                 "the selected agent cannot accept mid-turn steering".into(),
             ));
+        }
+        if awaits_files {
+            return self.send_once_files_land(handle, id, QueueSendNow::Steer);
         }
         let Some(item) = handle.doc.take_queued(id)? else {
             return Ok(false);
         };
         let was_paused = handle.queue_paused.swap(false, Ordering::AcqRel);
         handle.publish_queue();
-        if let Err(err) = self.dispatch_queued(&handle, &item, QueueSend::Steer).await {
+        if let Err(err) = self.dispatch_queued(handle, &item, QueueSend::Steer).await {
             if was_paused {
                 handle.queue_paused.store(true, Ordering::Release);
             }
@@ -6316,6 +6347,89 @@ impl DocHost {
         Ok(true)
     }
 
+    /// A row asked to go now before its files are here goes next, and says so
+    /// on every device, until [`Self::settle_awaited_files`] sends it.
+    fn send_once_files_land(
+        &self,
+        handle: &Arc<ChatDocHandle>,
+        id: &str,
+        how: QueueSendNow,
+    ) -> Result<bool, EngineError> {
+        if !handle.doc.set_queued_send_now(id, Some(how))? {
+            return Ok(false);
+        }
+        handle.doc.set_queued_awaiting_files(id, true)?;
+        let ahead = {
+            let steered = lock(&handle.steered_rows);
+            handle
+                .doc
+                .read_queue()?
+                .iter()
+                .take_while(|row| {
+                    row.id != id && (row.send_now.is_some() || steered.contains(&row.id))
+                })
+                .count()
+        };
+        handle.doc.move_queued(id, ahead)?;
+        handle.publish_queue();
+        self.arm_attachment_wait(handle);
+        Ok(true)
+    }
+
+    pub(crate) fn sends_once_files_land(&self, chat_id: &str, id: &str) -> bool {
+        self.open(chat_id)
+            .and_then(|handle| Ok(handle.doc.read_queue()?))
+            .is_ok_and(|queue| {
+                queue
+                    .iter()
+                    .any(|row| row.id == id && row.send_now.is_some())
+            })
+    }
+
+    /// Runs during a live turn too, which the rest of the drain waits out: a
+    /// row's files landing has to reach the devices showing it, and a row
+    /// asked to go now goes then. Its caller holds the drain lock.
+    async fn settle_awaited_files(&self, handle: &Arc<ChatDocHandle>) {
+        let Ok(queue) = handle.doc.read_queue() else {
+            return;
+        };
+        let mut landed = Vec::new();
+        for row in queue {
+            let missing = self.missing_row_attachments(&row);
+            if row.awaiting_files == missing.is_empty() {
+                let _ = handle
+                    .doc
+                    .set_queued_awaiting_files(&row.id, !missing.is_empty());
+                handle.publish_queue();
+            }
+            let Some(how) = row.send_now else {
+                continue;
+            };
+            if missing.is_empty() {
+                landed.push((row.id, how));
+                continue;
+            }
+            self.fetch_from_store(&handle.chat_id, &missing);
+            if self.row_bytes_lost(&row, &missing) && self.fail_queued_row(handle, &row) {
+                self.forget_store_looks(&missing);
+                continue;
+            }
+            self.arm_attachment_wait(handle);
+        }
+        for (id, how) in landed {
+            let sent = match how {
+                QueueSendNow::Steer => self.steer_with_row(handle, &id).await,
+                QueueSendNow::Interrupt => self.interrupt_with_row(handle, &id).await,
+            };
+            if let Err(err) = sent {
+                tracing::warn!(chat = %handle.chat_id, row = %id, error = %err,
+                    "a row sent now stays queued: it couldn't go once its files landed");
+                let _ = handle.doc.set_queued_send_now(&id, None);
+                handle.publish_queue();
+            }
+        }
+    }
+
     pub async fn drain_queue(&self, handle: &Arc<ChatDocHandle>) {
         // What is sent to an outside client's chat waits in its queue: the client takes it (`TakeThreadMessages`).
         if zeron_proto::is_client_chat(&handle.chat_id) {
@@ -6324,13 +6438,6 @@ impl DocHost {
         let Some(_dispatch) = self.dispatch_guard() else {
             return;
         };
-        if self
-            .sessions()
-            .and_then(|sessions| sessions.deferred_until(&handle.chat_id))
-            .is_some_and(|at| at > now_ms())
-        {
-            return;
-        }
         let Some(sessions) = self.sessions() else {
             return;
         };
@@ -6339,6 +6446,13 @@ impl DocHost {
         }
         let _drain = handle.drain_lock.lock().await;
         if self.moved_away(&handle.chat_id).is_some() {
+            return;
+        }
+        self.settle_awaited_files(handle).await;
+        if sessions
+            .deferred_until(&handle.chat_id)
+            .is_some_and(|at| at > now_ms())
+        {
             return;
         }
         self.take_queued_goal_clears(&sessions, handle);
@@ -6751,6 +6865,8 @@ impl DocHost {
             issued_at: now,
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             from_chat_id: Some(chat_id.to_string()),
             computer_generation: Some(handle.doc.computer_generation()),
             delegated_tasks: Vec::new(),
@@ -6890,6 +7006,11 @@ impl DocHost {
     fn cancel_held_sends(&self, handle: &Arc<ChatDocHandle>) {
         lock(&handle.held_sends).clear();
         lock(&handle.steered_rows).clear();
+        for row in handle.doc.read_queue().unwrap_or_default() {
+            if row.send_now.is_some() {
+                let _ = handle.doc.set_queued_send_now(&row.id, None);
+            }
+        }
         handle.publish_queue();
     }
 
@@ -8486,6 +8607,8 @@ impl DocHost {
                 issued_at: entry.issued_at.min(now_ms()),
                 edited_at: None,
                 delivery_gate: None,
+                send_now: None,
+                awaiting_files: false,
                 config: None,
             };
             let queued = handle.doc.read_queue().is_ok_and(|q| q.iter().any(|r| r.id == row.id));
@@ -8915,6 +9038,8 @@ impl DocHost {
             issued_at: issued_at.min(now_ms()),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation,
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),
@@ -9242,6 +9367,8 @@ impl DocHost {
             issued_at: now_ms(),
             edited_at: None,
             delivery_gate: None,
+            send_now: None,
+            awaiting_files: false,
             computer_generation,
             delegated_tasks: Vec::new(),
             task_steps: Vec::new(),
