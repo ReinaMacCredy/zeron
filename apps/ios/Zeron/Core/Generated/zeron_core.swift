@@ -11215,6 +11215,10 @@ public struct ComposerState: Equatable, Hashable {
     public var deliveryDegraded: Bool
     public var room: RoomState
     public var transferProgress: Double?
+    /**
+     * None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+     */
+    public var transferStalled: Bool
     public var openInput: InputRequest?
     public var queueError: String?
     public var lastSubmittedMessageId: String?
@@ -11233,7 +11237,10 @@ public struct ComposerState: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(chatId: String, revision: UInt64, title: String, host: HostInfo, live: LiveStatus, queue: [QueueItem], pendingSends: [PendingSend], sendState: SendState?, deliveryDegraded: Bool, room: RoomState, transferProgress: Double?, openInput: InputRequest?, queueError: String?, lastSubmittedMessageId: String?, contextUsage: ContextUsage?, limitPill: LimitPill?, compacting: Bool, compactBlocked: String?, resumeCompaction: ResumeOffer?, prediction: String?, review: ReviewChipView?, stagedComments: [StagedCommentChip], 
+    public init(chatId: String, revision: UInt64, title: String, host: HostInfo, live: LiveStatus, queue: [QueueItem], pendingSends: [PendingSend], sendState: SendState?, deliveryDegraded: Bool, room: RoomState, transferProgress: Double?, 
+        /**
+         * None of it has moved for a while: the host isn't answering, and the phone keeps trying.
+         */transferStalled: Bool, openInput: InputRequest?, queueError: String?, lastSubmittedMessageId: String?, contextUsage: ContextUsage?, limitPill: LimitPill?, compacting: Bool, compactBlocked: String?, resumeCompaction: ResumeOffer?, prediction: String?, review: ReviewChipView?, stagedComments: [StagedCommentChip], 
         /**
          * What to show in place of an empty transcript, if anything.
          */transcriptLoad: TranscriptLoad) {
@@ -11248,6 +11255,7 @@ public struct ComposerState: Equatable, Hashable {
         self.deliveryDegraded = deliveryDegraded
         self.room = room
         self.transferProgress = transferProgress
+        self.transferStalled = transferStalled
         self.openInput = openInput
         self.queueError = queueError
         self.lastSubmittedMessageId = lastSubmittedMessageId
@@ -11289,6 +11297,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
                 deliveryDegraded: FfiConverterBool.read(from: &buf), 
                 room: FfiConverterTypeRoomState.read(from: &buf), 
                 transferProgress: FfiConverterOptionDouble.read(from: &buf), 
+                transferStalled: FfiConverterBool.read(from: &buf), 
                 openInput: FfiConverterOptionTypeInputRequest.read(from: &buf), 
                 queueError: FfiConverterOptionString.read(from: &buf), 
                 lastSubmittedMessageId: FfiConverterOptionString.read(from: &buf), 
@@ -11316,6 +11325,7 @@ public struct FfiConverterTypeComposerState: FfiConverterRustBuffer {
         FfiConverterBool.write(value.deliveryDegraded, into: &buf)
         FfiConverterTypeRoomState.write(value.room, into: &buf)
         FfiConverterOptionDouble.write(value.transferProgress, into: &buf)
+        FfiConverterBool.write(value.transferStalled, into: &buf)
         FfiConverterOptionTypeInputRequest.write(value.openInput, into: &buf)
         FfiConverterOptionString.write(value.queueError, into: &buf)
         FfiConverterOptionString.write(value.lastSubmittedMessageId, into: &buf)
@@ -19532,10 +19542,10 @@ public struct QueueItem: Equatable, Hashable {
      */
     public var image: String?
     /**
-     * What to say of a row whose files haven't reached the chat's computer
-     * yet: "Uploading photo", or "Sending photo" once it was sent now.
+     * What the row waits for: "Uploading photo", "Sending" once it was sent
+     * now, or why the host holds a steer.
      */
-    public var uploadLabel: String?
+    public var waitsLabel: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -19547,9 +19557,9 @@ public struct QueueItem: Equatable, Hashable {
          * The first image attachment, for the row's thumbnail.
          */image: String?, 
         /**
-         * What to say of a row whose files haven't reached the chat's computer
-         * yet: "Uploading photo", or "Sending photo" once it was sent now.
-         */uploadLabel: String?) {
+         * What the row waits for: "Uploading photo", "Sending" once it was sent
+         * now, or why the host holds a steer.
+         */waitsLabel: String?) {
         self.id = id
         self.text = text
         self.visibleText = visibleText
@@ -19564,7 +19574,7 @@ public struct QueueItem: Equatable, Hashable {
         self.fromLabel = fromLabel
         self.primaryAction = primaryAction
         self.image = image
-        self.uploadLabel = uploadLabel
+        self.waitsLabel = waitsLabel
     }
 
     
@@ -19597,7 +19607,7 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
                 fromLabel: FfiConverterOptionString.read(from: &buf), 
                 primaryAction: FfiConverterOptionTypeQueuePrimaryAction.read(from: &buf), 
                 image: FfiConverterOptionString.read(from: &buf), 
-                uploadLabel: FfiConverterOptionString.read(from: &buf)
+                waitsLabel: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -19616,7 +19626,7 @@ public struct FfiConverterTypeQueueItem: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.fromLabel, into: &buf)
         FfiConverterOptionTypeQueuePrimaryAction.write(value.primaryAction, into: &buf)
         FfiConverterOptionString.write(value.image, into: &buf)
-        FfiConverterOptionString.write(value.uploadLabel, into: &buf)
+        FfiConverterOptionString.write(value.waitsLabel, into: &buf)
     }
 }
 
