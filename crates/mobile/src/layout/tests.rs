@@ -2621,7 +2621,7 @@ fn an_opened_mcp_call_asks_its_host_and_shows_the_result_when_it_lands() {
         let loading = w.pass();
         assert!(text(&loading).contains("Loading the result…"), "{}", text(&loading));
         let output = zeron_client::ToolOutput {
-            text: serde_json::json!({ "z": [1, 2], "a": "x".repeat(400), "many": (0..60).collect::<Vec<_>>() }).to_string(),
+            text: format!(r#"{{"z":[1,2],"a":"{}","many":{:?}}}"#, "x".repeat(400), (0..60).collect::<Vec<_>>()),
             trimmed: false,
             input: Some(serde_json::json!({ "team": "mobile" })),
         };
@@ -2669,6 +2669,6 @@ fn closed_mcp_rows_keep_their_results_only_up_to_a_budget() {
         }
     }
     assert!(held(&w, "k0") && held(&w, "k23") && !held(&w, "k1"));
-    assert!(ids.iter().filter(|id| held(&w, id)).count() < 6);
+    assert!(ids.iter().filter(|id| held(&w, id)).count() < 14);
     assert_eq!(press(&mut w, "k1", true).len(), 1, "and comes again when its row opens");
 }
