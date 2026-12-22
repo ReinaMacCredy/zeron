@@ -469,7 +469,6 @@ local GROUPS: { Group } = {
 				fill = true,
 				about = "The window as Zeron's: its title bar, its sidebar (grouped, sorted, your sections, dragged), a new chat over its wallpaper, a session's page, the composer travelling between them.",
 				demo = function()
-					local compact = ui.persist("demo_sidebar_compact", true)
 					local collapsed = ui.state("demo_sidebar_collapsed", false)
 					local chosen = ui.state("demo_sidebar_selected", "s-onboarding" :: string?)
 					local pinned: { SidebarTypes.Session } = {
@@ -618,16 +617,11 @@ local GROUPS: { Group } = {
 					local sort = ui.persist("demo_sidebar_sort", "updated" :: SidebarTypes.Sort)
 					local places = ui.persist("demo_sidebar_places", { pinned = { "s-release" }, sections = {} } :: SidebarTypes.Places)
 					local details: SidebarTypes.Details = {
-						branch = ui.persist("demo_sidebar_show_branch", true),
-						pr = ui.persist("demo_sidebar_show_pr", true),
-						harness = ui.persist("demo_sidebar_show_harness", true),
-						project_icon = ui.persist("demo_sidebar_show_project_icon", true),
-						location = ui.persist("demo_sidebar_show_location", true),
+						empty_projects = ui.persist("demo_sidebar_show_empty_projects", true),
 					}
 					local MARA: SidebarTypes.User = { id = "mara", name = "Mara Okafor" }
 					local function sidebar(island: boolean, lots: boolean?): Node
 						return ds.Sidebar {
-							compact = compact,
 							organize = organize,
 							sort = sort,
 							places = places,
@@ -838,10 +832,6 @@ local GROUPS: { Group } = {
 						w_full = true,
 						h_full = true,
 						row(
-							ds.Segmented {
-								value = compact,
-								options = { { value = true, label = "Compact" }, { value = false, label = "Regular" } },
-							},
 							ds.Segmented {
 								value = collapsed,
 								options = { { value = false, label = "Open" }, { value = true, label = "Collapsed" } },

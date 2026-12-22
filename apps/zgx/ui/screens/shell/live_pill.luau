@@ -1,10 +1,7 @@
 local ds = require("@ds")
 local locale = require("@ds/locale")
 local Menu = require("@ds/menu")
-local motion = require("@ds/motion")
-local status = require("@ds/status")
 local toast = require("@ds/toast")
-local MarkStack = require("@ds/mark_stack")
 local Recorder = require("@ds/shortcut_recorder")
 local sessions = require("@account/sessions")
 local boundary = require("@app/screens/shell/boundary")
@@ -15,7 +12,7 @@ local route = require("@app/screens/shell/route")
 
 local M = {}
 
-local GLYPH, CHIP_H = MarkStack.GLYPH, 16
+local PILL_H = 28
 local WIDTH, MARK, ACTION_H, ROW_H, HEAD_H, GROUP_H = 360, 28, 26, 52, 44, 24
 local MOST_LIST_H, EDGE_FADE = 420, 20
 local DOT, DOT_RING = 10, 2
@@ -124,7 +121,7 @@ ui.effect(function()
 		local before = was and was[c.id]
 		if before and under_way(before) and (c.status == nil or c.status == "done") and not sessions.goal_waits(c) then
 			local id = c.id
-			flash:set({ id = id, chat = c })
+			flash:set({ id = id })
 			ui.after(FLASH_MS, function()
 				local f = flash:peek()
 				if f and f.id == id then
@@ -136,103 +133,14 @@ ui.effect(function()
 	was = seen
 end)
 
-local function mark_key(c: any): string
-	return c.mark or c.agent or c.agent_icon or c.harness or c.id
-end
-
-local function mark_of(c: any, size: number, bare: boolean?): Node
+local function mark_of(c: any, size: number): Node
 	return ds.AgentMark {
 		label = c.title or "",
 		mark = c.mark or c.agent,
 		icon = c.agent_icon,
 		seed = c.harness,
 		size = size,
-		bare = bare,
 	}
-end
-
--- (gpui's `pill_marks`: each provider once.)
-local marks_sig = ui.computed(function(): string
-	local out: { string } = {}
-	local seen: { [string]: boolean } = {}
-	local function add(c: any)
-		local k = mark_key(c)
-		if #out < MarkStack.MOST and not seen[k] then
-			seen[k] = true
-			table.insert(out, c.id)
-		end
-	end
-	local f = flash:get()
-	if f then
-		add(f.chat)
-	end
-	local b = board:get()
-	for _, list in { b.needs, b.working } do
-		for _, r in list do
-			add(r.chat)
-		end
-	end
-	return table.concat(out, "\0")
-end)
-
-local marks = ui.computed(function(): { any }
-	local ids = string.split(marks_sig:get(), "\0")
-	local by: { [string]: any } = {}
-	local f = flash:peek()
-	if f then
-		by[f.id] = f.chat
-	end
-	local b = board:peek()
-	for _, list in { b.needs, b.working } do
-		for _, r in list do
-			by[r.id] = by[r.id] or r.chat
-		end
-	end
-	local out: { any } = {}
-	for _, id in ids do
-		if by[id] then
-			table.insert(out, by[id])
-		end
-	end
-	return out
-end)
-
-local function glyph_state(): string
-	if flash:get() then
-		return "finished"
-	end
-	return if working_n:get() > 0 then "working" else "check"
-end
-
-local function count_chip(): Node
-	return ui.show(
-		function(): boolean
-			return needs_n:get() + working_n:get() > 0
-		end,
-		ui.row {
-			id = "live-pill-count",
-			h = CHIP_H,
-			min_w = CHIP_H,
-			px = ui.raw(4, "the digits clear of its round ends"),
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.full",
-			bg = function(): string
-				return if needs_n:get() > 0 then ASK else "$accent"
-			end,
-			ui.text {
-				function(): string
-					local n = needs_n:get()
-					return tostring(if n > 0 then n else working_n:get())
-				end,
-				text_size = "$font.size.xs",
-				weight = "$font.weight.semibold",
-				color = ui.raw("#ffffff", "white on the tone, as the rail's badge"),
-				tabular = true,
-			},
-		}
-	)
 end
 
 local function label(): string
@@ -244,7 +152,13 @@ local function label(): string
 	if w > 0 then
 		table.insert(parts, locale.s("shell.live.working", { n = w }))
 	end
-	return table.concat(parts, " · ")
+	return if #parts > 0 then table.concat(parts, " · ") else locale.s("shell.live.all_done")
+end
+
+-- What needs you alone, once anything does: what else runs is in the list.
+local function words(): string
+	local n = needs_n:get()
+	return if n > 0 then locale.s("shell.live.needs", { n = n }) else label()
 end
 
 local TONES = { failed = "$zeron.status.failed", working = "$accent", done = "$zeron.status.done" }
@@ -779,43 +693,52 @@ M.Button = ui.component(function(): Node
 			open:set(false)
 		end
 	end)
-	local reduced = motion.reduced_now()
-	local trigger = MarkStack.Trigger {
-		id = "live-pill",
-		label = label,
-		tooltip = locale.s("shell.live.tooltip", { key = ui.shortcut_text(keys.combo("shell.toggle_tray")) }),
-		open = open,
-		hovered = hovered,
-		on_click = function()
-			open:set(not open:peek())
-		end,
-		stack = MarkStack.Stack {
-			id = "live-mark",
-			marks = function(): { any }
-				return marks:get()
-			end,
-			key = function(c: any): string
-				return c.id
-			end,
-			mark = function(c: any, size: number): Node
-				return mark_of(c, size, true)
-			end,
-			enter = if reduced then nil else { scale = { 0.6, 1 }, opacity = { 0, 1 }, duration = 320, ease = "cubicBezier(.2, .8, .2, 1)" },
-		},
-		count_chip(),
-		ui.presence(glyph_state, function(which: string): Node
-			if which == "working" then
-				return status.StatusIcon { kind = "working", size = GLYPH }
-			end
-			return ui.div {
-				color = if which == "finished" then "$zeron.status.done" else nil,
-				ds.Icon { name = "check", size = GLYPH },
-			}
-		end, { w = GLYPH, h = GLYPH, shrink = 0 }),
-	}
 	local function close()
 		open:set(false)
 	end
+	local function needs(): boolean
+		return needs_n:get() > 0
+	end
+	local trigger = ui.row {
+		id = "live-pill",
+		role = "button",
+		label = label,
+		tooltip = locale.s("shell.live.tooltip", { key = ui.shortcut_text(keys.combo("shell.toggle_tray")) }),
+		-- (Under it, it would cover the open list's head.)
+		tooltip_placement = { side = "left" },
+		expanded = open,
+		h = PILL_H,
+		px = "$space.2",
+		items = "center",
+		rounded = "$radius.lg",
+		cursor = "pointer",
+		pointer_events = "auto",
+		bg = function(): string
+			if needs() or open:get() then
+				return "$zeron.selected.flat.bg"
+			end
+			return if hovered:get() then "$hover" else "#00000000"
+		end,
+		color = function(): string
+			if needs() then
+				return ASK
+			end
+			return if open:get() or hovered:get() then "$text.primary" else "$text.secondary"
+		end,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		-- (One chat asking: straight to it. More, or the one showing: the list.)
+		on_click = function()
+			local asking = board:peek().needs
+			if not open:peek() and #asking == 1 and asking[1].id ~= viewing() then
+				open_thread(asking[1], close)
+				return
+			end
+			open:set(not open:peek())
+		end,
+		ui.text { words, wrap = false, tabular = true, text_size = "$font.size.sm", weight = "$font.weight.medium" },
+	}
 	return ui.div {
 		shrink = 0,
 		ui.popover(Menu.panel {

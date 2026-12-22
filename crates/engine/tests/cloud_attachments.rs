@@ -1712,10 +1712,11 @@ async fn a_row_whose_file_aged_out_fails_with_a_retry_that_sends_it() {
     )
     .await;
     let handle = machine.doc_host.open(CHAT).unwrap();
-    assert!(
-        handle.doc().read_queue().unwrap().is_empty(),
-        "out of the queue"
-    );
+    wait_for(
+        || handle.doc().read_queue().unwrap().is_empty(),
+        "the row to leave the queue",
+    )
+    .await;
     let failed = commands(&machine).remove(0);
     assert_eq!(failed.issued_by, "laptop", "its sender's, to retry");
     assert_eq!(

@@ -62,6 +62,8 @@ function M.setup()
 			bar = { hover = "{hover}", pressed = "{pressed}", ink = "{text.secondary}" },
 			tab = { w = 112, gap = 3, size = 11.5, selected = "{zeron.selected.flat.bg}", hover = "{hover}" },
 			tree = "alpha({text.primary}, 0.12)",
+			-- A group's block in the sidebar's list.
+			block = { bg = "alpha({text.primary}, 0.045)" },
 			title = "alpha({text.primary}, 0.85)",
 			edge = "{border.subtle}",
 			-- A line between areas (a split, a bar's foot, a table's rows):

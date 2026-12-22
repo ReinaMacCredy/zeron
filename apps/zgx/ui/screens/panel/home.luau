@@ -854,7 +854,7 @@ end
 -- ---------------------------------------------------------------------------
 -- The page.
 
-type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> (), shown: (() -> boolean)? }
+type Choice = { id: string, icon: Icon.Name, label: string, key: string, run: () -> (), shown: (() -> boolean)?, row: ((key: string) -> Node)? }
 
 M.Page = ui.component(function(props: Props): Node
 	local sid = props.session
@@ -907,16 +907,39 @@ M.Page = ui.component(function(props: Props): Node
 			end,
 		})
 	end
+	if sid then
+		local Threads: any = boundary.load("@app/screens/chat/threads")
+		if Threads then
+			table.insert(choices, { id = "panel-open-threads", icon = "chat-round-line", label = "panel.tab.threads", key = "A", run = function()
+				Threads.open(sid)
+			end })
+		end
+		local Review: any = boundary.load("@app/screens/chat/review")
+		if Review then
+			table.insert(choices, {
+				id = "chat-review",
+				icon = "checklist",
+				label = "chat.review.button",
+				key = "R",
+				run = function()
+					Review.start(sid)
+				end,
+				shown = function(): boolean
+					return Review.reviewable(sid)
+				end,
+				row = function(key: string): Node
+					return Review.Choice { chat = sid, key = key }
+				end,
+			})
+		end
+	end
 	local letters: { [string]: Letter } = {}
 	local rows: { Node } = {}
 	for _, c in choices do
 		local shown = c.shown
 		letters[c.key] = { run = c.run, shown = shown }
-		if shown then
-			table.insert(rows, ui.show(shown, PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run }))
-		else
-			table.insert(rows, PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run })
-		end
+		local choice = if c.row then c.row(c.key) else PanelHome.Choice { id = c.id, icon = c.icon, label = locale.t(c.label), key = c.key, on_click = c.run }
+		table.insert(rows, if shown then ui.show(shown, choice) else choice)
 	end
 	local mine: Live = {
 		letters = letters,

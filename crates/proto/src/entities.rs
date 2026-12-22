@@ -788,6 +788,13 @@ pub struct Delegation {
     /// This chat is the executor of its owner's Tandem pair: every plan the owner hands off runs here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tandem: bool,
+    /// Archived once its owner ends a turn with the result in hand. Off for a
+    /// child from before this existed and for one the person brought back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_archive: bool,
+    /// Why the owner left this finished child for the person to look at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3966,6 +3973,8 @@ mod tests {
             pane_facts: None,
             compare: None,
             tandem: false,
+            auto_archive: false,
+            kept: None,
             route: None,
         });
         chat

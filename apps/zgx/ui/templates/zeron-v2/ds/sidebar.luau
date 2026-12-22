@@ -62,7 +62,7 @@ export type Section = { id: string, name: string, sessions: { string }, pinned: 
 export type Places = { pinned: { string }, sections: { Section } }
 export type Live<T> = T | State<T> | () -> T
 export type Props = {
-	compact: State<boolean>,
+	compact: State<boolean>?,
 	organize: State<any>?,
 	organize_order: State<{ string }>?,
 	sort: State<Sort>?,
@@ -91,8 +91,7 @@ export type Props = {
 	on_search: (() -> ())?,
 	pages: State<{ any }>?,
 	on_page: ((page: any) -> ())?,
-	on_archive: ((id: string) -> ())?,
-	on_archive_done: ((ids: { string }) -> ())?,
+	on_archive: ((ids: { string }) -> ())?,
 	on_group_read: ((ids: { string }) -> ())?,
 	fan_view: ((s: Session, cur: () -> Session) -> Node)?,
 	-- The Activity view: on, one list of what needs you (each session by its
@@ -523,7 +522,7 @@ local function laid_h(h: number?): number
 end
 
 return ui.component(function(props: Props): Node
-	local compact = props.compact
+	local compact = props.compact or ui.persist("shell_sidebar_compact", false)
 	local collapsed = props.collapsed
 	local is_island = props.island == true
 	local im = island.metrics()
@@ -706,14 +705,13 @@ return ui.component(function(props: Props): Node
 	local function act_peek(): boolean
 		return props.activity ~= nil and props.activity:peek() == true
 	end
-	local details: Details = props.details
-		or {
-			branch = ui.use_state(true),
-			pr = ui.use_state(true),
-			harness = ui.use_state(true),
-			project_icon = ui.use_state(true),
-			location = ui.use_state(true),
-		}
+	-- (The shell hands over only the switches its own sidebar has: the rest are kept here, by the names they were saved under.)
+	local details: Details = table.clone(props.details or {}) :: any
+	for _, name in { "branch", "pr", "harness", "project_icon", "location" } do
+		if (details :: any)[name] == nil then
+			(details :: any)[name] = ui.persist(`shell_sidebar_show_{name}`, true)
+		end
+	end
 	local sort: State<Sort> = props.sort or ui.use_state("updated" :: Sort)
 	local index = ui.computed(function(): Index
 		local projects = follow(props.projects, {} :: { Project })
@@ -1386,7 +1384,7 @@ return ui.component(function(props: Props): Node
 							function(): Node
 								return corner("ds.sidebar.archive", "archive-minimalistic", function()
 									if props.on_archive then
-										props.on_archive(s.id)
+										props.on_archive({ s.id })
 									end
 								end)
 							end
@@ -1992,7 +1990,9 @@ return ui.component(function(props: Props): Node
 			words = line(label(function(): string
 				return locale.s("ds.sidebar.search")
 			end), hint(ui.shortcut_text("cmd+k"))),
-			on_click = props.on_search,
+			on_click = props.on_search or function()
+				require("@app/screens/shell/view").palette:set(true)
+			end,
 		},
 		if props.head and not is_island then ui.row { w_full = true, justify = "end", props.head } else nil,
 		if props.pages
@@ -3062,7 +3062,7 @@ return ui.component(function(props: Props): Node
 			end) else {}
 		end
 		local function over(): { string }
-			return if props.on_archive_done then ids_of(function(s: Session): boolean
+			return if props.on_archive then ids_of(function(s: Session): boolean
 				return s.over == true
 			end) else {}
 		end
@@ -3072,8 +3072,8 @@ return ui.component(function(props: Props): Node
 			end
 		end
 		local function archive_done()
-			if props.on_archive_done then
-				props.on_archive_done(over())
+			if props.on_archive then
+				props.on_archive(over())
 			end
 		end
 		local dots = IconButton {
@@ -3134,9 +3134,7 @@ return ui.component(function(props: Props): Node
 					menu_item("archive-minimalistic", locale.s("ds.sidebar.archive_all"), function()
 						menu_open:set(false)
 						if props.on_archive then
-							for _, sid in sec_now().sessions do
-								props.on_archive(sid)
-							end
+							props.on_archive(table.clone(sec_now().sessions))
 						end
 					end),
 					menu_item("trash-bin-minimalistic", locale.s("ds.sidebar.delete"), function()

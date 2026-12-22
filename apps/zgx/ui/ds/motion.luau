@@ -163,6 +163,8 @@ function M.bezier(x: number, x1: number, y1: number, x2: number, y2: number): nu
 	end
 	return bez(t, y1, y2)
 end
+-- A list's rows: what opens, shuts or takes a new place, all of it starting together.
+M.LIST = { duration = 200, ease = "cubicBezier(.2,.8,.2,1)" } :: TweenOptions
 -- The base, and the longest, in milliseconds; the sidebar's default width,
 -- the distance the base covers.
 M.BASE, M.LONGEST, M.SIDEBAR = 180, 240, 256
