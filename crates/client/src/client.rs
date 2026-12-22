@@ -2315,6 +2315,7 @@ impl Client {
             if let Some(direct) = live.direct() {
                 direct.network_changed();
             }
+            live.relay.path_changed();
             live.kick();
             self.kick_rooms();
         }
@@ -2358,6 +2359,7 @@ impl Client {
                         room.redial();
                     }
                 }
+                live.relay.redial();
             }
             live.relay.clear_unsupported();
             self.inner.reconcile_watches();

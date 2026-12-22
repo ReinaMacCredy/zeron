@@ -933,6 +933,38 @@ async fn a_slow_host_uplink_carries_small_answers_past_big_ones_and_only_the_new
 }
 
 #[tokio::test]
+async fn one_calls_timeout_leaves_the_link_to_the_calls_still_on_it() {
+    let _liveness = LIVENESS.lock().await;
+    let relay = FakeRelay::start().await;
+    let service = TestService::new("host");
+    let streams = service.active_streams.clone();
+    let _host = HostRelay::spawn(relay_config(&relay.edge_url(), 100), service, noop_nudge());
+    relay.wait_host_connected().await;
+    let links = cache(&relay.edge_url());
+    let mut other = links
+        .client("dev-a")
+        .await
+        .expect("dial")
+        .subscribe("Never", serde_json::json!({}))
+        .await
+        .expect("a stream over the same link");
+    wait_until(|| streams.load(Ordering::SeqCst) == 1).await;
+    links.invalidate("dev-a");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), other.recv()).await.is_err(),
+        "the other call lost its link"
+    );
+    assert_eq!(streams.load(Ordering::SeqCst), 1);
+
+    // A link that is dead is still replaced, by its silence.
+    relay.set_blackhole_host_bound(true);
+    links.invalidate("dev-a");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(10), other.recv()).await.expect("closed in seconds").is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_dials_readiness_check_does_not_wait_for_the_host_to_list_its_agents() {
     struct Busy;
     #[async_trait]

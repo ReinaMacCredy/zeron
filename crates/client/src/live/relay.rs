@@ -310,6 +310,15 @@ impl Relay {
         self.links.close_all();
     }
 
+    /// Back from the background: the sockets of before may be dead without a word, and a picture sent now would wait on them.
+    pub(crate) fn redial(&self) {
+        self.links.close_all();
+    }
+
+    pub(crate) fn path_changed(&self) {
+        self.links.check_all();
+    }
+
     pub(crate) fn shutdown(&self) {
         self.links.disconnect_all();
         self.stop_watches();

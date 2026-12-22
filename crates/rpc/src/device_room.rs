@@ -38,6 +38,8 @@ const PING_INTERVAL: Duration = Duration::from_secs(10);
 const SILENCE_LEASE: Duration = Duration::from_secs(25);
 const ECHO_KIND: &str = "echo";
 const ECHO_DEADLINE: Duration = Duration::from_secs(20);
+/// How long a link may stay silent once something says it may be dead.
+const CHECK_PATIENCE: Duration = Duration::from_secs(8);
 
 static CLIENT_PING_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CLIENT_ECHO_DEADLINE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -607,6 +609,7 @@ pub struct DeviceLink {
     closed_rx: watch::Receiver<Option<String>>,
     pump: tokio::task::JoinHandle<()>,
     last_used: Arc<Mutex<tokio::time::Instant>>,
+    check: Arc<tokio::sync::Notify>,
 }
 
 impl DeviceLink {
@@ -636,6 +639,8 @@ impl DeviceLink {
         let (closed_tx, closed_rx) = watch::channel::<Option<String>>(None);
         let last_used = Arc::new(Mutex::new(tokio::time::Instant::now()));
         let used = last_used.clone();
+        let check = Arc::new(tokio::sync::Notify::new());
+        let checked = check.clone();
 
         let pump = tokio::spawn(async move {
             let transport = zeron_sync::socket::pump_with_timing(
@@ -659,7 +664,10 @@ impl DeviceLink {
                 // deadline while a slice of a picture is still going out.
                 let mut outgoing = std::collections::VecDeque::from([echo_frame.clone()]);
                 let mut echo_waits = true;
+                let mut answer_by = None;
                 loop {
+                    let deadline = last_echo + client_echo_deadline();
+                    let deadline = answer_by.map_or(deadline, |by| deadline.min(by));
                     tokio::select! {
                         room = wire_tx.reserve(), if !outgoing.is_empty() => {
                             let Ok(room) = room else {
@@ -689,6 +697,7 @@ impl DeviceLink {
                         },
                         message = wire_out.recv() => match message {
                             Some(bytes) => {
+                                answer_by = None;
                                 match decode_device_frame(&bytes) {
                                     Ok((header, payload)) if header.k == RELAY_KIND => {
                                         let code = relay_error_code(&payload)
@@ -738,7 +747,14 @@ impl DeviceLink {
                                 echo_waits = true;
                             }
                         }
-                        _ = tokio::time::sleep_until(last_echo + client_echo_deadline()), if echo_seen && wire_out.is_empty() => {
+                        _ = checked.notified() => {
+                            if !echo_waits {
+                                outgoing.push_front(echo_frame.clone());
+                                echo_waits = true;
+                            }
+                            answer_by = Some(tokio::time::Instant::now() + CHECK_PATIENCE);
+                        }
+                        _ = tokio::time::sleep_until(deadline), if echo_seen && wire_out.is_empty() => {
                             tracing::warn!("device-room: host echo silent past deadline; link suspect");
                             break "host echo silent".to_string();
                         }
@@ -757,6 +773,7 @@ impl DeviceLink {
             closed_rx,
             pump,
             last_used,
+            check,
         }
     }
 
@@ -1017,8 +1034,19 @@ impl LinkCache {
         }
     }
 
+    /// The network changed under the links: one that stays silent is replaced in seconds, not at its next deadline.
+    pub fn check_all(&self) {
+        for link in lock(&self.links).values() {
+            link.check.notify_one();
+        }
+    }
+
+    /// A call over the link failed or ran out of time. That call may have used an earlier link, or the host
+    /// may be slow at it: the one in use carries others' calls, so it goes only if it stays silent.
     pub fn invalidate(&self, device_id: &str) {
-        lock(&self.links).remove(device_id);
+        if let Some(link) = self.cached(device_id) {
+            link.check.notify_one();
+        }
     }
 
     pub fn disconnect_all(&self) {
@@ -1041,7 +1069,7 @@ impl LinkCache {
     fn cached(&self, device_id: &str) -> Option<Arc<DeviceLink>> {
         let mut links = lock(&self.links);
         match links.get(device_id) {
-            Some(link) if !link.is_closed() => Some(link.clone()),
+            Some(link) if !link.is_closed() && !link.client.is_closed() => Some(link.clone()),
             Some(_) => {
                 links.remove(device_id);
                 None
