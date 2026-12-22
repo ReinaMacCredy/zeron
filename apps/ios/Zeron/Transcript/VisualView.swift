@@ -171,8 +171,30 @@ final class VisualView: UIView {
         CATransaction.commit()
     }
 
+    private var texts: [UIAccessibilityElement] = []
+
+    // The elements are kept from one drawing to the next, so VoiceOver stays where it was.
     override var accessibilityElements: [Any]? {
-        get { controls.values.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) } }
+        get {
+            var used = 0
+            return display?.reading.compactMap { item -> Any? in
+                switch item {
+                case let .control(id):
+                    return controls[id]
+                case let .text(text, x, y, w, h):
+                    if used == texts.count {
+                        let made = UIAccessibilityElement(accessibilityContainer: self)
+                        made.accessibilityTraits = .staticText
+                        texts.append(made)
+                    }
+                    let element = texts[used]
+                    used += 1
+                    element.accessibilityLabel = text
+                    element.accessibilityFrameInContainerSpace = CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h))
+                    return element
+                }
+            }
+        }
         set {}
     }
 }

@@ -68,6 +68,17 @@ impl Layouter<'_, '_> {
             ink,
         );
         let h = title.lh.max(24.0);
+        if sheet.title.is_some() {
+            let room = if sheet.reset {
+                width - reset - 4.0
+            } else {
+                width
+            };
+            let top = y + (h - title.lh) / 2.0;
+            self.out
+                .paint
+                .para(self.ctx, &title, x, top, room, Align::Start, true);
+        }
         if sheet.reset {
             let at = [x + width - reset + QUIET_PAD, y];
             self.quiet(
@@ -79,17 +90,6 @@ impl Layouter<'_, '_> {
                 true,
                 Action::Reset,
             );
-        }
-        if sheet.title.is_some() {
-            let room = if sheet.reset {
-                width - reset - 4.0
-            } else {
-                width
-            };
-            let top = y + (h - title.lh) / 2.0;
-            self.out
-                .paint
-                .para(self.ctx, &title, x, top, room, Align::Start, true);
         }
         h
     }

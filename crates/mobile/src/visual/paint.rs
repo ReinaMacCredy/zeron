@@ -114,12 +114,21 @@ pub(crate) struct Paint {
     utf16: u32,
     pub runs: Vec<VisualRun>,
     pub shapes: Vec<VisualShape>,
+    pub said: Vec<Said>,
+}
+
+/// A painted text as VoiceOver gets it, in the order it was painted.
+#[derive(Debug, Clone)]
+pub(crate) struct Said {
+    pub text: String,
+    pub rect: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     runs: usize,
     shapes: usize,
+    said: usize,
 }
 
 impl Paint {
@@ -127,7 +136,26 @@ impl Paint {
         Mark {
             runs: self.runs.len(),
             shapes: self.shapes.len(),
+            said: self.said.len(),
         }
+    }
+
+    /// What was said since `from` as one: a figure and its label.
+    pub fn say_as_one(&mut self, from: usize) {
+        let mut parts = self.said.drain(from..);
+        let Some(mut one) = parts.next() else { return };
+        for part in parts {
+            let ([x, y, w, h], [px, py, pw, ph]) = (one.rect, part.rect);
+            let (left, top) = (x.min(px), y.min(py));
+            one.rect = [
+                left,
+                top,
+                (x + w).max(px + pw) - left,
+                (y + h).max(py + ph) - top,
+            ];
+            one.text = format!("{}, {}", one.text, part.text);
+        }
+        self.said.push(one);
     }
 
     pub fn shift_between(&mut self, from: Mark, to: Mark, dx: f32, dy: f32) {
@@ -137,6 +165,10 @@ impl Paint {
         for run in &mut self.runs[from.runs..to.runs] {
             run.x += dx;
             run.baseline += dy;
+        }
+        for said in &mut self.said[from.said..to.said] {
+            said.rect[0] += dx;
+            said.rect[1] += dy;
         }
         for shape in &mut self.shapes[from.shapes..to.shapes] {
             match shape {
@@ -218,6 +250,28 @@ impl Paint {
 
     #[allow(clippy::too_many_arguments)]
     pub fn para(
+        &mut self,
+        ctx: &mut TextCtx,
+        para: &Para,
+        x: f32,
+        y: f32,
+        width: f32,
+        align: Align,
+        truncate: bool,
+    ) -> f32 {
+        let height = self.draw_para(ctx, para, x, y, width, align, truncate);
+        let text = para.p.text().trim();
+        if !text.is_empty() {
+            self.said.push(Said {
+                text: text.to_owned(),
+                rect: [x, y, width.max(1.0), height],
+            });
+        }
+        height
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_para(
         &mut self,
         ctx: &mut TextCtx,
         para: &Para,

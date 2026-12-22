@@ -1,10 +1,12 @@
+use std::collections::HashMap;
+
 use zeron_visual::{Align, Axis, HandlerId, Justify, Node, NodeKind, TextSize, Weight};
 
 use super::chart;
 use super::held::{Held, Sent, Step};
 use super::paint::{Face, Mark, Paint, Para, TextCtx};
 use super::palette::Palette;
-use super::{ControlKind, SurfaceGesture, VisualControl};
+use super::{ControlKind, SurfaceGesture, VisualControl, VisualReading};
 
 pub(crate) mod metrics {
     pub const BUTTON_H: f32 = 32.0;
@@ -103,6 +105,8 @@ pub(crate) enum Action {
 pub(crate) struct ControlSpec {
     pub control: VisualControl,
     pub action: Action,
+    /// How many texts were said before it.
+    pub after: usize,
 }
 
 #[derive(Default)]
@@ -111,6 +115,7 @@ pub(crate) struct Laid {
     pub paint: Paint,
     pub surfaces: Vec<SurfaceSpec>,
     pub controls: Vec<ControlSpec>,
+    pub reading: Vec<VisualReading>,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +132,41 @@ impl Laid {
             surfaces: self.surfaces.len(),
             controls: self.controls.len(),
         }
+    }
+
+    /// The texts and controls in the order they read. A text on a control is that control's to
+    /// say; a row that acts and has no name of its own is named by the texts in it.
+    fn read(&mut self) {
+        let said = std::mem::take(&mut self.paint.said);
+        let holds = |c: &VisualControl, [x, y, w, h]: [f32; 4]| {
+            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+            cx >= c.x && cx <= c.x + c.w && cy >= c.y && cy <= c.y + c.h
+        };
+        let mut names: HashMap<usize, Vec<String>> = HashMap::new();
+        let mut order: Vec<(usize, usize, VisualReading)> = Vec::new();
+        for (ix, one) in said.into_iter().enumerate() {
+            let mut on = self.controls.iter().enumerate();
+            let holder = on.rfind(|(_, c)| holds(&c.control, one.rect));
+            match holder {
+                Some((at, c)) if c.control.label.is_empty() => {
+                    names.entry(at).or_default().push(one.text)
+                }
+                Some(_) => {}
+                None => {
+                    let [x, y, w, h] = one.rect;
+                    let text = one.text;
+                    order.push((ix, 1, VisualReading::Text { text, x, y, w, h }));
+                }
+            }
+        }
+        for (at, name) in names {
+            self.controls[at].control.label = name.join(", ");
+        }
+        for c in &self.controls {
+            order.push((c.after, 0, VisualReading::Control { id: c.control.id }));
+        }
+        order.sort_by_key(|(at, text, _)| (*at, *text));
+        self.reading = order.into_iter().map(|(_, _, item)| item).collect();
     }
 
     fn shift(&mut self, from: LaidMark, to: LaidMark, dx: f32, dy: f32) {
@@ -196,6 +236,7 @@ pub(crate) fn lay_out_line(ctx: &mut TextCtx, text: &str, color: super::Rgba, wi
     laid.height = laid
         .paint
         .para(ctx, &para, 0.0, 0.0, width, Align::Start, false);
+    laid.read();
     laid
 }
 
@@ -210,6 +251,7 @@ pub(crate) fn lay_out_sheet(
     let height = layouter.sheet(sheet, width);
     let mut out = layouter.out;
     out.height = height;
+    out.read();
     out
 }
 
@@ -422,6 +464,10 @@ impl<'a, 'b> Layouter<'a, 'b> {
             + BUTTON_PAD * 2.0
     }
 
+    pub(super) fn button_height(&mut self) -> f32 {
+        BUTTON_H.max(self.ctx.line_height(TextSize::Body) + 8.0)
+    }
+
     fn tab_width(&mut self, label: &str) -> f32 {
         self.plain(label, TextSize::Body, Weight::Medium, self.palette.text)
             .natural()
@@ -598,6 +644,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 let mut top = y;
                 if let Some(label) = &input.label {
                     top += self.caption(label, x, y, width) + 4.0;
+                    self.out.paint.said.pop();
                 }
                 let name = input.label.as_deref().unwrap_or_default();
                 let placeholder = input.placeholder.as_deref().unwrap_or_default();
@@ -623,6 +670,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 let mut top = y;
                 if let Some(label) = label {
                     top += self.caption(label, x, y, width) + 4.0;
+                    self.out.paint.said.pop();
                 }
                 let labels = options.iter().map(|o| o.label.clone()).collect();
                 let values = options.iter().map(|o| o.value.clone()).collect();
@@ -742,6 +790,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 enabled,
             },
             action,
+            after: self.out.paint.said.len(),
         });
     }
 
@@ -754,7 +803,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
         y: f32,
         width: f32,
     ) -> f32 {
-        let slot = self.out.controls.len();
+        let (slot, after) = (self.out.controls.len(), self.out.paint.said.len());
         let height = match stack.axis {
             Axis::Vertical => self.column(stack, path, x, y, width),
             Axis::Horizontal if stack.wrap => self.wrapped_row(stack, path, x, y, width),
@@ -768,7 +817,8 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 [x, y, width, height],
                 Action::Call(handler, ActionArg::None),
             );
-            let tap = self.out.controls.pop().expect("just pushed");
+            let mut tap = self.out.controls.pop().expect("just pushed");
+            tap.after = after;
             self.out.controls.insert(slot, tap);
         }
         height
@@ -1002,6 +1052,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
         y: f32,
         width: f32,
     ) -> f32 {
+        let said = self.out.paint.said.len();
         let tone = tone.map(|c| self.palette.color(c));
         let delta = delta.filter(|d| !d.is_empty());
         let value_color = tone
@@ -1052,6 +1103,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
                 false,
             );
         }
+        self.out.paint.say_as_one(said);
         height
     }
 
@@ -1177,7 +1229,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
         };
         let shown = if enabled { 1.0 } else { DISABLED };
         let para = self.plain(label, TextSize::Body, Weight::Medium, ink.alpha(shown));
-        let h = BUTTON_H.max(para.lh + 8.0);
+        let h = self.button_height();
         self.out.paint.rect(x, y, w, h, 8.0, fill.alpha(shown));
         let room = w - BUTTON_PAD * 2.0;
         self.out.paint.para(
@@ -1335,6 +1387,8 @@ impl<'a, 'b> Layouter<'a, 'b> {
         );
         let readout = self.plain(shown, TextSize::Sm, Weight::Regular, self.palette.text);
         let readout_w = readout.natural();
+        // Its control says both.
+        let said = self.out.paint.said.len();
         self.out.paint.para(
             self.ctx,
             &caption,
@@ -1353,6 +1407,7 @@ impl<'a, 'b> Layouter<'a, 'b> {
             Align::Start,
             true,
         );
+        self.out.paint.said.truncate(said);
         let row = caption.lh.max(readout.lh);
         let track_top = y + row + 4.0;
         let track_h = SLIDER_THUMB + 4.0;

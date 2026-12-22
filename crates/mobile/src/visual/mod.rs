@@ -162,6 +162,21 @@ pub struct VisualMessage {
     pub text: String,
 }
 
+/// What VoiceOver goes through: the painted texts, and the controls among them.
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
+pub enum VisualReading {
+    Text {
+        text: String,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Control {
+        id: u64,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct VisualDisplay {
     pub revision: u64,
@@ -171,6 +186,7 @@ pub struct VisualDisplay {
     pub paint: VisualPaint,
     pub surfaces: Vec<VisualSurface>,
     pub controls: Vec<VisualControl>,
+    pub reading: Vec<VisualReading>,
     pub styles: Vec<StyleDesc>,
     /// The line shown while it is made: it breathes.
     pub building: bool,
@@ -1197,6 +1213,7 @@ impl Worker {
                 .iter()
                 .map(|c| c.control.clone())
                 .collect(),
+            reading: self.laid.reading.clone(),
             styles: self.typo.table().to_vec(),
         }
     }
