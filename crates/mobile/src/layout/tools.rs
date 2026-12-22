@@ -190,6 +190,18 @@ fn script_of(part: &MessagePart) -> Option<ScriptRef<'_>> {
     }
 }
 
+/// The command on another device whose output a call only reads.
+fn device_read(part: &MessagePart) -> Option<&str> {
+    match part {
+        MessagePart::Tool { call, .. } => tool_words::device_read(zeron_tool(call)?, call_input(call)?),
+        _ => None,
+    }
+}
+
+fn answered(part: &MessagePart) -> bool {
+    matches!(part, MessagePart::Tool { resolved: true, .. })
+}
+
 fn computer_app_of(part: &MessagePart) -> Option<String> {
     match part {
         MessagePart::Tool { call, output, .. } => computer_call(call).and_then(|c| computer_call_app(c.tool, c.args, output.as_deref())),
@@ -961,6 +973,12 @@ impl RowBuilder {
         Some(key)
     }
 
+    /// The newest result here of folded reads.
+    fn held_result(&self, calls: &[&MessagePart]) -> Option<String> {
+        let own = self.chat_id.as_deref();
+        calls.iter().rev().filter_map(|p| whole_result(own, p)).find(|key| matches!(self.blobs.get(key), Some((Blob::Whole(_), _))))
+    }
+
     fn full_result(&self, ctx: &mut Ctx, st: &Styles, part: &MessagePart) -> (Option<DetailBlock>, Vec<DetailBlock>) {
         let [diff_ref, output_ref, whole] = blob_refs(self.chat_id.as_deref(), part);
         let bytes = match part {
@@ -1143,12 +1161,17 @@ impl RowBuilder {
             let mut at = 0;
             while at < parts.len() {
                 let scripted = !agents && script_of(parts[at]).is_some();
-                let end = at + if scripted { tool_words::script_len(parts[at..].iter().map(|p| script_of(p))) } else { 1 };
+                let end = at
+                    + if scripted {
+                        tool_words::script_len(parts[at..].iter().map(|p| script_of(p)))
+                    } else {
+                        parts[at..].iter().take_while(|p| agents || script_of(p).is_none()).count()
+                    };
                 let tail = live && end == parts.len();
                 if scripted {
                     lines.push(self.script_line(ctx, &faces, &group, &parts[at..end], tail));
                 } else {
-                    lines.extend(self.part_line(ctx, &faces, &group, parts[at], tail));
+                    lines.extend(self.part_lines(ctx, &faces, &group, &parts[at..end], tail));
                 }
                 at = end;
             }
@@ -1176,12 +1199,7 @@ impl RowBuilder {
         let commands = parts.iter().filter(|p| matches!(p, MessagePart::Tool { call: ToolCall::Exec { .. }, .. })).count();
         let failures = parts.iter().filter(|p| matches!(p, MessagePart::Tool { is_error: true, .. })).count();
         let counts = tool_words::script_counts(commands, parts.len() - commands);
-        let mut lines = Vec::new();
-        if open {
-            for (i, part) in parts.iter().enumerate() {
-                lines.extend(self.part_line(ctx, faces, group, part, live && i + 1 == parts.len()));
-            }
-        }
+        let lines = if open { self.part_lines(ctx, faces, group, parts, live) } else { Vec::new() };
         ToolLine {
             icon: "tool-file-code".into(),
             label: prepare_plain(ctx, &single_line(label), faces.medium, faces.st.lh, ColorRole::Text, WhiteSpace::Pre),
@@ -1205,11 +1223,24 @@ impl RowBuilder {
         }
     }
 
-    fn part_line(&mut self, ctx: &mut Ctx, faces: &Faces, group: &Group, part: &MessagePart, tail: bool) -> Option<ToolLine> {
+    fn part_lines(&mut self, ctx: &mut Ctx, faces: &Faces, group: &Group, parts: &[&MessagePart], live: bool) -> Vec<ToolLine> {
+        tool_words::read_rows(parts.iter().map(|p| device_read(p)))
+            .into_iter()
+            .filter_map(|calls| {
+                let tail = live && calls.last() == Some(&(parts.len() - 1));
+                let calls: Vec<&MessagePart> = calls.into_iter().map(|i| parts[i]).collect();
+                self.part_line(ctx, faces, group, &calls, tail)
+            })
+            .collect()
+    }
+
+    /// One call's row, or the newest's of folded reads, under the first's key.
+    fn part_line(&mut self, ctx: &mut Ctx, faces: &Faces, group: &Group, calls: &[&MessagePart], tail: bool) -> Option<ToolLine> {
+        let (first, part) = (calls.first()?, *calls.last()?);
         let Faces { st, medium, small, small_lh } = faces;
         let (medium, small, small_lh) = (*medium, *small, *small_lh);
         let Group { entry_id, id, agents, chats, own, workspace } = *group;
-        let dkey = row_key(&format!("{id}/{}", part.id()));
+        let dkey = row_key(&format!("{id}/{}", first.id()));
         match part {
             MessagePart::Tool { call, subagent_ref, delegate_route, .. }
                 if agents && call.is_delegate_task() && (subagent_ref.is_some() || delegate_route.is_some()) =>
@@ -1234,6 +1265,7 @@ impl RowBuilder {
                         (label.into(), detail)
                     }
                 };
+                let detail = if calls.len() > 1 { tool_words::read_times(&detail, calls.len()) } else { detail };
                 let agent_title = detail.clone();
                 let (running, is_error) = if agents {
                     let spawned = subagent_ref.is_some();
@@ -1268,8 +1300,11 @@ impl RowBuilder {
                     )
                 });
                 let open = !agents && skill.is_none() && self.detail_open.get(&dkey).copied().unwrap_or(false);
+                // While the newest read runs, the row keeps the last result.
+                let part = calls.iter().rfind(|p| answered(p)).copied().unwrap_or(part);
                 if open {
                     let refs = blob_refs(self.chat_id.as_deref(), part);
+                    self.blob_rows.retain(|_, row| *row != dkey);
                     self.blob_rows.extend(refs.into_iter().flatten().map(|r| (r, dkey)));
                 }
                 let mut body = Vec::new();
@@ -1288,13 +1323,19 @@ impl RowBuilder {
                     _ => None,
                 };
                 if open && computer.is_none() && let Some(input) = mcp_input {
-                    let whole = self.wanted_result(part);
+                    let mut whole = self.wanted_result(part);
+                    if whole.as_ref().is_some_and(|key| matches!(self.blobs.get(key), Some((Blob::Loading, _))))
+                        && let Some(held) = self.held_result(calls)
+                    {
+                        self.blob_rows.insert(held.clone(), dkey);
+                        whole = Some(held);
+                    }
                     let result = whole.as_deref().and_then(|key| Some((&self.blobs.get(key)?.0, key)));
-                    let panel = mcp::Builder::new(ctx, &self.detail_open, format!("{id}/{}", part.id())).build(input, result);
+                    let panel = mcp::Builder::new(ctx, &self.detail_open, format!("{id}/{}", first.id())).build(input, result);
                     body.push(match panel {
                         Some(panel) => DetailBlock::Mcp(panel),
                         None => {
-                            let words = if *resolved { "This call returned nothing." } else { "This call hasn't finished yet." };
+                            let words = if answered(part) { "This call returned nothing." } else { "This call hasn't finished yet." };
                             DetailBlock::Note(prepare_plain(ctx, words, st.label, st.out_lh, ColorRole::TextFaint, WhiteSpace::Normal))
                         }
                     });
