@@ -767,3 +767,49 @@ fn a_show_visual_call_leaves_no_tool_row_and_its_visual_sits_in_place() {
     app.frames(10);
     assert_eq!(app.text("#visual-sent"), "Why the jump? | Signups");
 }
+
+/// A press that changes the visual's shape moves only what is below it: the
+/// control under the pointer stays there and keeps the focus. Focus on a
+/// control that is built again passes to the next one, which the list scrolls
+/// to; and at the chat's end, the list follows its end up.
+#[test]
+fn a_press_that_changes_a_visuals_height_leaves_the_control_where_it_was() {
+    use serde_json::json;
+    crate::visuals::preload(
+        "v:press-hold",
+        "Weeks",
+        r#"
+local s = ui.state { view = "Few" }
+return function()
+    local rows = { gap = 8 }
+    for i = 1, s.view == "Many" and 12 or 1 do
+        rows[i] = ui.text("Week " .. i)
+    end
+    return ui.column {
+        s.view == "Many" and ui.row { ui.text "All of them" } or ui.text "The first",
+        ui.tabs { options = { "Few", "Many" }, value = s.view, on_change = function(v) s.view = v end },
+        ui.column(rows),
+    }
+end
+"#,
+    );
+    let long = (1..=80).map(|n| format!("Paragraph {n}.")).collect::<Vec<_>>().join("\n\n");
+    let mut app = transcript_of(json!({ "id": "a1", "role": "assistant", "status": "complete", "createdAt": 0, "parts": [
+        { "kind": "text", "id": "t1", "text": long },
+        { "kind": "visual", "id": "v:press-hold", "path": "/u/v_press-hold-visual.luau", "title": "Weeks" },
+        { "kind": "text", "id": "t2", "text": "That's all." },
+    ]}));
+    for (tab, shown) in [("Many", true), ("Few", false), ("Many", true)] {
+        let tab = format!("role:radio \"{tab}\"");
+        let (node, y) = (app.find(&tab).expect("the tab"), app.bounds(&tab).y);
+        app.click(&tab);
+        let mut ys = Vec::new();
+        for _ in 0..30 {
+            app.frames(1);
+            ys.push(app.bounds(&tab).y);
+        }
+        assert_eq!(has(&mut app, "\"Week 12\""), shown, "{}", app.tree());
+        let (still, kept, focused) = (ys.iter().all(|now| (now - y).abs() < 1.), app.find(&tab) == Some(node), app.ui.input.focused() == Some(node));
+        assert!(still && kept && focused, "{tab} from {y}: {ys:?}, the same node: {kept}, focused: {focused}");
+    }
+}

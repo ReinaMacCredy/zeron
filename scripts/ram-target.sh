@@ -2,7 +2,7 @@
 # Mount the RAM disk worktree targets live on, recreate the directories their
 # target symlinks point to, drop the ones idle over a day or left by a removed
 # worktree, and print the mount point.
-# Usage: scripts/ram-target.sh [GB, default 24] | --path
+# Usage: scripts/ram-target.sh [GB, default 16] | --path
 
 set -euo pipefail
 shopt -s nullglob
@@ -13,7 +13,7 @@ if [ "${1:-}" = --path ]; then
   echo "$MOUNT"
   exit 0
 fi
-GB="${1:-${ZERON_RAM_GB:-24}}"
+GB="${1:-${ZERON_RAM_GB:-16}}"
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCK="${TMPDIR:-/tmp}/zeron-ram-target.lock"
 

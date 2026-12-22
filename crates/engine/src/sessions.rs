@@ -14458,6 +14458,13 @@ async fn drive_run(
         if let AgentEvent::UsageLimit { resets_at, model } = &event {
             turn_limit = Some(resets_at.or(turn_limit.flatten()));
             if resume_state.default_instance {
+                // Antigravity's error never says that only this model's group ran out.
+                let model = model.clone().or_else(|| {
+                    let ran_on = priced_model
+                        .as_deref()
+                        .filter(|_| harness_id == HarnessId::Antigravity)?;
+                    zeron_proto::plan_usage::limit_group(harness_id, ran_on)
+                });
                 match inner.run_account(&chat_id, &run_id, harness_id) {
                     Some(account) => inner.quota.note_limit_on(
                         harness_id,

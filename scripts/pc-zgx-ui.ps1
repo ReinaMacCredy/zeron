@@ -1,15 +1,16 @@
 # Runs the Luau UI tests of apps/zgx on Reina's PC, split over several zgx processes.
 # Usage: ./scripts/pc-zgx-ui.ps1 [regex on test file names, such as composer]
 # Exits 0 when nothing failed beyond scripts/pc-known-failures.txt.
-# Exits 75 without starting when the PC is short of memory.
+# Waits for the PC's turn and for memory (pc-queue.ps1).
 param([string]$Files = '.')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-$root = Split-Path $PSScriptRoot
+$root = git rev-parse --show-toplevel
 $store = 'D:\zeron-target-zgx-cli'
+. $PSScriptRoot/pc-queue.ps1
+Enter-PcQueue "$PWD Luau UI tests $Files"
 
 $ram = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
-if ($ram -lt 4) { '[pc-zgx-ui] PC busy: {0:N1} GB memory free' -f $ram; exit 75 }
 (Get-Process -Id $PID).PriorityClass = 'Idle'
 
 $rev = [regex]::Match((Get-Content "$root/apps/zgx/Cargo.toml" -Raw), '(?m)^zgx = .*git = "([^"]+)", rev = "([0-9a-f]+)"')

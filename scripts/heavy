@@ -1,0 +1,283 @@
+#!/bin/bash
+# One heavy job at a time on this Mac, and Reina's PC takes the checks and tests it can run.
+# Linked as cargo, xcodebuild and xcrun in ~/.local/bin, so every agent and every script passes here.
+# Outside a zeron-fork or zgx checkout, or typed in a terminal, it runs the real program at once.
+#   scripts/heavy <command ...>               run another heavy command in this Mac's turn
+#   scripts/heavy status | install | uninstall
+#   ZERON_MAC="why" cargo test ...            keep a check or test on this Mac
+
+# (rustc and cc ask xcrun for the SDK on every link.)
+[ "${0##*/}" = xcrun ] && case "${1:-}" in simctl | xcodebuild) ;; *) exec /usr/bin/xcrun "$@" ;; esac
+
+LOCK="${ZERON_HEAVY_LOCK:-/tmp/zeron-heavy.lock}"
+STATE="${ZERON_HEAVY_STATE:-$HOME/.local/state/zeron-heavy}"
+SIM_IDLE_MIN="${ZERON_SIM_IDLE_MIN:-10}"
+SELF="$(realpath "${BASH_SOURCE[0]}")"
+SCRIPTS="${SELF%/*}"
+NAME="${0##*/}"
+
+say() { echo "[heavy] $*" >&2; }
+
+real() {
+  case "$NAME" in xcodebuild | xcrun) echo "/usr/bin/$NAME"; return ;; esac
+  local dir IFS=:
+  for dir in $PATH /opt/homebrew/bin "$HOME/.cargo/bin"; do
+    [ -x "$dir/$NAME" ] && [ "$(realpath "$dir/$NAME")" != "$SELF" ] && { echo "$dir/$NAME"; return; }
+  done
+  say "no $NAME on PATH"
+  exit 127
+}
+
+# Which of the two repositories the current folder belongs to, without starting git.
+repo() {
+  local main="${SCRIPTS%/scripts}" dir="$PWD" git _
+  [ -f "$main/.git" ] && read -r _ main <"$main/.git"
+  main="${main%%/.git*}"
+  while [ -n "$dir" ]; do
+    if [ -e "$dir/.git" ]; then
+      git="$dir/.git"
+      [ -f "$git" ] && read -r _ git <"$git"
+      case "$git" in
+        "$main/.git"*) echo zeron ;;
+        "$HOME/Code/zgx/.git"*) echo zgx ;;
+      esac
+      return
+    fi
+    dir="${dir%/*}"
+  done
+}
+
+# Whether an ancestor holds the lock. Read from the process tree, since build scripts run cargo under
+# env -i, and one process at a time, since ps over every process takes most of a minute under load.
+held() {
+  local pid=$PPID up cmd
+  while [ "${pid:-1}" -gt 1 ]; do
+    read -r up cmd <<<"$(/bin/ps -o ppid=,command= -p "$pid")"
+    case "$cmd" in "lockf "*"$LOCK "* | "/usr/bin/lockf "*"$LOCK "*) return 0 ;; esac
+    pid="$up"
+  done
+  return 1
+}
+
+jobs_list() {
+  local file since state dir what now
+  now="$(date +%s)"
+  for file in "$STATE"/jobs/*; do
+    [ -e "$file" ] || continue
+    kill -0 "${file##*/}" 2>/dev/null || { rm -f "$file"; continue; }
+    IFS=$'\t' read -r since state dir what <"$file"
+    printf '  %-7s %3d min  %s: %s\n' "$state" $(((now - since) / 60)) "${dir##*/}" "${what:0:110}"
+  done
+}
+
+record() { # where, seconds waited, seconds run, exit code, command
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%FT%T)" "$1" "$2" "$3" "$4" "${PWD##*/}" "${5:0:200}" >>"$STATE/log.tsv"
+}
+
+queue() {
+  held && exec "$@"
+  mkdir -p "$STATE/jobs"
+  printf '%s\twaiting\t%s\t%s\n' "$(date +%s)" "$PWD" "${ZERON_MAC:+($ZERON_MAC) }${*##*/}" >"$STATE/jobs/$$"
+  if ! /usr/bin/lockf -k -s -t 0 "$LOCK" true; then
+    say "waiting for this Mac's turn:"
+    jobs_list >&2
+  fi
+  exec /usr/bin/lockf -k "$LOCK" "$SELF" --run "$$" "$@"
+}
+
+run() {
+  local job="$STATE/jobs/$1" start since code
+  shift
+  start="$(date +%s)"
+  since="$(cut -f1 "$job" 2>/dev/null)"
+  printf '%s\trunning\t%s\t%s\n' "$start" "$PWD" "${*##*/}" >"$job"
+  nice -n 10 "$@"
+  code=$?
+  record mac $((start - ${since:-start})) $(($(date +%s) - start)) "$code" "$*"
+  rm -f "$job"
+  exit "$code"
+}
+
+# A test file only Unix compiles runs no test on the PC, and passes.
+unix_only() {
+  local arg prev
+  for arg in "$@"; do
+    [ "$prev" = --test ] && arg="--test=$arg"
+    case "$arg" in
+      --test=*)
+        grep -qsE '^#!\[cfg\((unix|target_os = "macos")' "$(git rev-parse --show-toplevel)"/{crates/*,apps/*}/tests/"${arg#--test=}.rs" && return 0
+        ;;
+    esac
+    prev="$arg"
+  done
+  return 1
+}
+
+stays() {
+  [ -z "${ZERON_MAC:-}" ] && [ "$(repo)" = zeron ] || return 0
+  local arg
+  for arg in "$@"; do
+    case "$arg" in --) break ;; --target | --target=* | --fix | /* | --*=/*) return 0 ;; esac
+  done
+  unix_only "$@" && { say "that test file is Unix-only, so it runs on this Mac"; return 0; }
+  return 1
+}
+
+cargo_cmd() {
+  local bin arg sub skip built build=() start code
+  bin="$(real)" || exit
+  for arg in "$@"; do
+    [ -n "$skip" ] && { skip=''; continue; }
+    case "$arg" in
+      -C | -Z | --config | --color) skip=1 ;;
+      -* | +*) ;;
+      *) sub="$arg"; break ;;
+    esac
+  done
+  case "$sub" in
+    c | check | t | test | clippy | nextest)
+      stays "$@" && queue "$bin" "$@"
+      held && {
+        say "leave lockf out: cargo queues itself, and this one belongs on the PC. Run it again as plain: cargo $*"
+        exit 75
+      }
+      start="$(date +%s)"
+      "$SCRIPTS/pc-run.sh" cargo "$@"
+      code=$?
+      mkdir -p "$STATE"
+      record pc - $(($(date +%s) - start)) "$code" "cargo $*"
+      [ "$code" -eq 69 ] || exit "$code"
+      say "the PC is off or out of reach, so this runs on the Mac"
+      queue "$bin" "$@"
+      ;;
+    r | run)
+      # Build in turn, then run outside it: a program that stays open would hold every other job.
+      for arg in "$@"; do
+        [ "$arg" = -- ] && break
+        [ -z "$built" ] && [ "$arg" = "$sub" ] && { arg=build; built=1; }
+        build+=("$arg")
+      done
+      (queue "$bin" "${build[@]}") || exit
+      exec "$bin" "$@"
+      ;;
+    b | build | bench | d | doc | rustc | rustdoc | install | fix | llvm-cov | mutants | ndk) queue "$bin" "$@" ;;
+    *) exec "$bin" "$@" ;;
+  esac
+}
+
+booted() { /usr/bin/xcrun simctl list devices booted | grep -oE '[0-9A-F-]{36}'; }
+
+sim_touch() {
+  local arg
+  for arg in "$@"; do
+    [ "$arg" = booted ] && touch -c "$STATE"/sims/* 2>/dev/null
+    [ -e "$STATE/sims/$arg" ] && touch "$STATE/sims/$arg"
+  done
+}
+
+# In use: touched lately, or named by a running process other than the simulator's own.
+sim_in_use() {
+  [ -n "$(find "$STATE/sims/$1" -mmin "-$SIM_IDLE_MIN" 2>/dev/null)" ] && return 0
+  /bin/ps -Axo command= | grep -F "$1" | grep -vE 'CoreSimulator/Devices|grep ' | grep -q .
+}
+
+sim_close() {
+  /usr/bin/xcrun simctl shutdown "$1" 2>/dev/null
+  rm -f "$STATE/sims/$1"
+}
+
+# Takes the Mac's one simulator. One that Zeron's Device panel booted is not counted and never shut down.
+sim_claim() {
+  local id="$1" on other busy said
+  mkdir -p "$STATE/sims"
+  while :; do
+    on="$(booted)"
+    busy=''
+    for other in $on; do
+      [ "$other" = "$id" ] || [ ! -e "$STATE/sims/$other" ] && continue
+      if sim_in_use "$other"; then busy="$other"; else sim_close "$other"; fi
+    done
+    [ -z "$busy" ] && break
+    [ -n "$said" ] || say "waiting for simulator $busy: one at a time on this Mac. It frees when shut down or idle $SIM_IDLE_MIN min"
+    said=1
+    sleep 10
+  done
+  case "$on" in *"$id"*) sim_touch "$id" ;; *) touch "$STATE/sims/$id" ;; esac
+  /usr/bin/lockf -k -s -t 0 "$STATE/reaper.lock" true &&
+    /usr/bin/perl -MPOSIX -e 'exit if fork; setsid; exec @ARGV' /usr/bin/lockf -k -s -t 0 "$STATE/reaper.lock" "$SELF" --reap </dev/null >/dev/null 2>&1
+}
+
+reap() {
+  local file id on
+  while sleep "${ZERON_REAP_EVERY:-60}"; do
+    on="$(booted)"
+    for file in "$STATE"/sims/*; do
+      [ -e "$file" ] || exit 0
+      id="${file##*/}"
+      case "$on" in *"$id"*) ;; *) rm -f "$file"; continue ;; esac
+      sim_in_use "$id" || { sim_close "$id"; record sim - - 0 "shut down idle simulator $id"; }
+    done
+  done
+}
+
+xcodebuild_cmd() {
+  local arg id test
+  for arg in "$@"; do
+    case "$arg" in
+      -version | -list | -show* | -help | -checkFirstLaunchStatus | *AgentDeviceRunner*) exec "$(real)" "$@" ;;
+      test | test-without-building) test=1 ;;
+      *Simulator*id=*) id="${arg##*id=}"; id="${id%%,*}" ;;
+    esac
+  done
+  [ -n "$test" ] && [ -n "$id" ] && sim_claim "$id"
+  queue "$(real)" "$@"
+}
+
+status() {
+  if /usr/bin/lockf -k -s -t 0 "$LOCK" true; then echo "Mac: free"; else echo "Mac: busy"; fi
+  jobs_list
+  echo "Simulators:"
+  booted | sed 's/^/  /'
+}
+
+link() {
+  local name
+  for name in cargo xcodebuild xcrun; do
+    if [ -e "$HOME/.local/bin/$name" ] && [ "$(realpath "$HOME/.local/bin/$name")" != "$SELF" ]; then
+      say "$HOME/.local/bin/$name is another program; left alone"
+    elif [ "$1" = install ]; then
+      ln -sfn "$SELF" "$HOME/.local/bin/$name"
+    else
+      rm -f "$HOME/.local/bin/$name"
+    fi
+  done
+}
+
+case "$NAME" in
+  xcrun)
+    case "${1:-}" in
+      simctl)
+        sim_touch "$@"
+        case "${2:-}" in boot | bootstatus) [ -t 0 ] || [ "$(repo)" != zeron ] || sim_claim "$3" ;; esac
+        exec /usr/bin/xcrun "$@"
+        ;;
+      xcodebuild) NAME=xcodebuild; shift ;;
+    esac
+    ;;
+esac
+case "$NAME" in
+  cargo | xcodebuild)
+    [ ! -t 0 ] && [ -n "$(repo)" ] || exec "$(real)" "$@"
+    "${NAME}_cmd" "$@"
+    ;;
+  *)
+    case "${1:-}" in
+      --run) shift; run "$@" ;;
+      --reap) reap ;;
+      status) status ;;
+      install | uninstall) link "$1" ;;
+      '') sed -n '2,8s/^# *//p' "$SELF" ;;
+      *) queue "$@" ;;
+    esac
+    ;;
+esac

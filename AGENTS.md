@@ -18,8 +18,8 @@ worktree.
 - In the main checkout:
   - Commit only your own paths: `git commit -m "..." -- <paths>`. Never
     `git commit -a`, `git add .`, or `git add -A`.
-  - Iterate with `cargo check -p <crate>`; run `cargo build` or `cargo test`
-    only to verify.
+  - Iterate with `cargo check -p <crate>`; run `cargo test` only to verify, and
+    `cargo build` only for a binary you will run.
   - Never switch branches here, and never revert, format, or stash files you
     did not change.
   - When done, quit your `Zeron Dev <N>` and report that the running app
@@ -27,23 +27,25 @@ worktree.
 - In a worktree, `.maestro/worktree/<slug>` on its own branch:
   - Build with its own `CARGO_TARGET_DIR=$PWD/target`, never into the main
     checkout's `target/`.
-  - Before your first cargo command in a worktree, whoever created it, run
-    `ls -ld target /Volumes/ZeronBuild`. If `target` is missing or the
+  - `cargo check` and `cargo test` need no setup: they build on the PC (see
+    "Heavy work"). Before the first command that builds on this Mac
+    (`cargo build`, `ZERON_MAC=... cargo`, an iOS core), whoever created the
+    worktree, run `ls -ld target /Volumes/ZeronBuild`. If `target` is missing or the
     volume is not mounted (a restart unmounts it), run
     `scripts/seed-worktree-target.sh` from the worktree; running it twice is
     harmless. It links `target/` and
-    `apps/zgx/target` to a 24G RAM disk (`/Volumes/ZeronBuild`, mounted by
-    `scripts/ram-target.sh`), so checks and narrow tests write nothing to
+    `apps/zgx/target` to a 16G RAM disk (`/Volumes/ZeronBuild`, mounted by
+    `scripts/ram-target.sh`), so those builds write nothing to
     the SSD, writes a git-ignored `.cargo/config.toml` that turns
     incremental compilation off, and runs `scripts/sweep-cold-targets.sh`,
     which moves any on-disk worktree `target/` idle over 3 days to
-    `~/.Trash`. The first check there is cold (about 4 min). Zeron does not
+    `~/.Trash`. The first build there is cold (about 4 min). Zeron does not
     seed the worktrees it creates.
   - The seed also empties a RAM target idle over a day and removes those of
     deleted worktrees.
-  - On the RAM disk run only `cargo check -p <crate>` and narrow tests
-    (`cargo test -p <crate> --lib <filter>`, `--test <file>`, a small
-    crate): up to 8G a worktree, so three busy ones fit. Never
+  - On the RAM disk build only what `ZERON_MAC` keeps here, narrowed
+    (`check -p <crate>`, `test -p <crate> --test <file>`, a small crate): up
+    to 8G a worktree, so two busy ones fit. Never
     `cargo test -p zeron-engine` without `--lib` or `--test` (72 test
     binaries, 18G), `cargo build -p zeron`, or a `Zeron Dev <N>` bundle
     there: they fill the disk for every worktree.
@@ -61,41 +63,48 @@ worktree.
   (`docs/app-api.md`), not computer use. `zeron app launch --zgx --mock` does
   the same for the zgx app.
 
-## Heavy work: the PC first, one job at a time on the Mac
+## Heavy work: type the plain command, it picks the machine
 
-Builds, not agents, overload the Mac. Send what the PC can run to it with
-Zeron's `run_on_device` (device `REINAMACCREDYPC`, needs Full access). Each
-call syncs this checkout there first, uncommitted changes included, and
-starts in its root:
+Builds, not agents, overload the Mac. In every zeron-fork and zgx checkout
+`cargo`, `xcodebuild` and `xcrun` on PATH are `scripts/heavy`, which sends
+the work to the right machine and runs one heavy job at a time on each.
+Start heavy commands in the background, since they may wait their turn. If
+`command -v cargo` is not `~/.local/bin/cargo`, run `scripts/heavy install`
+from the main checkout; `scripts/heavy uninstall` turns all of it off.
 
-- Rust, any crate: `./scripts/pc-cargo.ps1 check -p zeron-engine`,
-  `./scripts/pc-cargo.ps1 test -p zeron-engine --lib <filter>`. The whole
-  engine `--lib` suite is fine there (3 min). Quote a bare separator:
-  `'--' --skip <name>`.
-- `apps/zgx` Rust: `cd apps/zgx; ../../scripts/pc-cargo.ps1 check`, or
-  `... test --bin zeron-zgx <filter>`. Most of `split_tests` (pane drags) fail
-  there; run those on the Mac.
-- Luau UI tests: `./scripts/pc-zgx-ui.ps1 [regex on test file names]`. The
-  whole suite takes about 6 min there. It says what a screen does, not how it
-  looks or moves: those proofs stay in a Dev app on the Mac.
-- Pass `background: true` for anything that may pass 10 minutes: a first build
-  of a checkout, or a whole suite.
-- Exit 75 means the PC is short of memory or disk. That, an offline PC, and
-  `transport: ... unreachable` or `readiness check timed out` (the sync is
-  stuck even though the PC reads online) all mean the same: use the Mac queue
-  below, do not retry in a loop.
-- `scripts/pc-known-failures.txt` lists what always fails there. Rerun any
-  other failure once on the PC, then on the Mac, before calling it a
-  regression.
-- The PC never compiles `cfg(unix)` or `cfg(target_os = "macos")` code. After
-  a change to such code, and in the merge gate, check on the Mac.
-
-What stays on the Mac (iOS, app builds, the merge gate)
-queues on one lock, so only one heavy job runs at a time:
-`lockf -k /tmp/zeron-heavy.lock nice -n 10 <cargo or xcodebuild command>`.
-Start it in the background, since it may wait for a peer. Never wrap a command
-that keeps running, such as a Dev app or a watcher. Shut down a simulator you
-booted when you are done with it: `xcrun simctl shutdown <udid>`.
+- `cargo check`, `clippy`, `test` and `nextest` run on Reina's PC, from any
+  checkout or worktree, uncommitted changes included, with the output and exit
+  code you would get here. A busy PC means waiting there, never moving the job
+  to the Mac: that is Reina's decision (2026-12-22).
+- `cargo build`, iOS and Android targets, `xcodebuild` and app builds run on
+  this Mac, in turn. Do not add `lockf` or `nice`: a check or test inside
+  `lockf` is refused. Any other heavy command goes in turn as
+  `scripts/heavy <command>`; `scripts/heavy status` shows who has the Mac.
+- The PC is Windows and never compiles `cfg(unix)` or
+  `cfg(target_os = "macos")` code, so its green says nothing about such code.
+  After changing some, check it here with the reason in `ZERON_MAC`:
+  `ZERON_MAC='cfg(macos)' cargo check -p zeron-engine`. A `--test <file>` that
+  is Unix-only stays here by itself. The other uses of `ZERON_MAC` are a
+  test that needs an environment variable (none are carried over), one that
+  writes files you want back (they stay on the PC), and a `apps/zgx` Rust test
+  that fails there with `no state named`: Windows spells those names with
+  backslashes, so most of `split_tests` and `plugins::examples_tests` prove
+  nothing on the PC. "The PC is busy" is not a reason.
+- The Luau UI suite: `scripts/pc-run.sh ui [regex on test file names]`, about
+  7 min whole. It says what a screen does, not how it looks or moves: those
+  proofs stay in a Dev app on the Mac.
+- After a failed test run the PC says which failures are new;
+  `scripts/pc-known-failures.txt` lists what always fails there. Rerun a new
+  one once, then on the Mac, before calling it a regression.
+- When the PC is off, the command runs in the Mac's turn by itself. Exit 75
+  from the PC means its D: drive is short of space: tell Reina.
+- One simulator at a time: booting a second waits until the first is shut down
+  or unused for 10 min, and then it is shut down for you. Name it by id in
+  `-destination` (`id=<udid>`), and shut yours down when done:
+  `xcrun simctl shutdown <udid>`.
+- `run_on_device` (device `REINAMACCREDYPC`) stays for other commands on the
+  PC. It syncs the chat's own folder, not a worktree, and the PC scripts it
+  runs (`./scripts/pc-cargo.ps1`, `./scripts/pc-zgx-ui.ps1`) take the same turn.
 
 ## Finishing a worktree: merge gate, then clean up
 
@@ -108,11 +117,14 @@ in the same hand-off, without waiting to be asked:
    Reina.
 2. No overlap: `git merge --no-edit <branch>`. A conflict means abort
    (`git merge --abort`), report, stop.
-3. Merge landed: build the crates you touched on `main` (`cargo build -p
-   <crate>`; for `apps/zgx`, `cargo test` there plus
-   `scripts/ci/test-zgx.sh ui <zgx>` for the Luau UI suite) and run the filtered tests of the modules you changed,
-   which the worktree skipped. A failure means revert the merge commit and
-   report.
+3. Merge landed: from the main checkout run the filtered tests of the modules
+   you changed (`cargo test -p <crate> --lib <filter>`; for `apps/zgx`,
+   `cargo test --no-fail-fast` there plus `scripts/pc-run.sh ui`). They run on
+   the PC. Then compile on this Mac what the PC cannot:
+   `ZERON_MAC='merge gate' cargo check -p <crate>` for each crate you touched,
+   and any Unix-only test file you changed. Run them as separate commands, not
+   as one script inside `lockf` or `scripts/heavy`, which would hold the Mac
+   while the PC works. A new failure means revert the merge commit and report.
 4. Green: `git worktree remove --force .maestro/worktree/<slug>` and
    `git branch -d <branch>`. Quit your Dev app and move its
    `ZERON_DEV_ROOT` folder to `~/.Trash` (the dcg guard blocks recursive
@@ -147,7 +159,7 @@ the next session does not mistake them for abandoned.
 - `[profile.dev]` uses `debug = "line-tables-only"` because macOS keeps every
   codegen `.o` in `target/debug/deps` and Cargo never prunes stale hashes.
   Do not raise it back to full debuginfo in a shared checkout.
-- Run `scripts/gc-target.sh` before a `cargo build` or `cargo test`, in the
+- Run `scripts/gc-target.sh` before a build on this Mac, in the
   main checkout or a worktree. It `cargo clean -p`s each workspace crate whose
   artifacts passed 8G, so stale codegen stops piling up while third-party
   deps stay built. It waits on cargo's lock, so a peer's build is safe.

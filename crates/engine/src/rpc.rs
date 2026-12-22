@@ -2651,6 +2651,7 @@ impl EngineRpc {
                         model_options: profile
                             .filter(|profile| !profile.model_options.is_empty())
                             .map(|profile| profile.model_options.clone()),
+                        context: None,
                         instructions: profile.map(|profile| profile.instructions.clone()),
                         profile_id: profile.map(|profile| profile.id.clone()),
                         disabled_tools: profile

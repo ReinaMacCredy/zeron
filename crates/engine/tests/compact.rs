@@ -706,9 +706,10 @@ async fn a_steer_during_a_compaction_waits_for_it() {
     let _ = release.send(());
     wait_for(sent, "it goes once the compaction is over").await;
     assert!(!queued());
-    let mailbox = harness.mailbox.lock().unwrap().clone();
-    assert!(mailbox[0].starts_with("/compact"), "{mailbox:?}");
-    assert!(mailbox[1].starts_with("one more thing"), "{mailbox:?}");
+    let mailbox = || harness.mailbox.lock().unwrap().clone();
+    wait_for(|| mailbox().len() == 2, "the agent gets it").await;
+    assert!(mailbox()[0].starts_with("/compact"), "{:?}", mailbox());
+    assert!(mailbox()[1].starts_with("one more thing"), "{:?}", mailbox());
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -546,7 +546,29 @@ local function capabilities(root: Json): Node
 					else nil,
 			}
 		elseif c == 3 then
-			local used = num_of(field(field(h, "quota"), "usedFraction"))
+			local quota = field(h, "quota")
+			local used = num_of(field(quota, "usedFraction"))
+			if used == nil and quota and quota.t == "obj" and #quota.keys > 0 then
+				local lines: { Node } = {}
+				for i, group in quota.keys do
+					local line = str_of(quota.vals[i])
+					if line then
+						table.insert(
+							lines,
+							ui.text {
+								if #quota.keys > 1 then `{group}: {line}` else line,
+								literal = true,
+								wrap = true,
+								min_w = 0,
+								text_size = "$font.size.xs",
+								tabular = true,
+								color = "$text.secondary",
+							}
+						)
+					end
+				end
+				return ui.column { min_w = 0, gap = "$zeron.space.tight", lines }
+			end
 			if used == nil then
 				return ui.text { locale.t("ds.mcp_view.none"), text_size = "$font.size.sm", color = "$text.tertiary" }
 			end
@@ -590,7 +612,7 @@ local function capabilities(root: Json): Node
 			columns = {
 				{ label = locale.s("ds.mcp_view.harness"), w = 128 },
 				{ label = locale.s("ds.mcp_view.model") },
-				{ label = locale.s("ds.mcp_view.quota"), w = 112 },
+				{ label = locale.s("ds.mcp_view.quota"), w = 200 },
 				{ label = locale.s("ds.mcp_view.effort") },
 			},
 			rows = #harnesses,
