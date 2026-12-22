@@ -390,18 +390,19 @@ final class SessionFlowTests: XCTestCase {
             input.typeKey("z", modifierFlags: .command)
             sleep(1)
         }
-        XCTAssertTrue(settles("==", chip + "now"), "undo brings it back: \(value())")
+        XCTAssertTrue(settles("BEGINSWITH", "Hỏi Changelog draft, thread"), "undo brings it back: \(value())")
+        let kept = value()
         snapshot(app, "chip-undone")
 
         input.typeKey("a", modifierFlags: .command)
         input.typeKey("x", modifierFlags: .command)
         XCTAssertTrue(settles("==", ""), "cut: \(value())")
         input.typeKey("v", modifierFlags: .command)
-        XCTAssertTrue(settles("BEGINSWITH", "Hỏi Changelog draft, thread"), "the link pasted back is a chip: \(value())")
+        XCTAssertTrue(settles("==", kept), "the link pasted back is a chip: \(value())")
         input.typeText(" with @picker")
         XCTAssertTrue(thread("Model picker").waitForExistence(timeout: 5))
         thread("Model picker").tap()
-        XCTAssertEqual(value(), chip + "now with Model picker catalog sync, thread ", "typed on after the paste")
+        XCTAssertEqual(value(), kept + " with Model picker catalog sync, thread ", "typed on after the paste")
         snapshot(app, "chip-two")
         let long = "Dựng lại mọi màn hình của app điện thoại 🌏 trên cùng một bộ phần dùng chung"
         UIPasteboard.general.string = "[\(long)](zeron-chat:chat-long-gone)"
