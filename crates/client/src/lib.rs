@@ -56,7 +56,7 @@ pub use workspace::{
     ContextChat, DeviceView, FrontGroup, FrontPage, HostRef, OutlineRow, ProjectRef, ProjectView,
     PullRequestGroups, SearchField, SearchHit, SectionView, SessionRow, SidebarView, TaskDetail,
     TaskDraft, TaskRow, TasksPage, TodayPage, TodayPart, TodayPullRequests, TodaySlot, TodayTask,
-    TodayUsage, WorkspaceSnapshot, project_color_index, relative_time_label,
+    TodayUsage, ThreadGroup, ThreadLine, ThreadList, ThreadMark, WorkspaceSnapshot, project_color_index, relative_time_label,
 };
 pub use zeron_term_link::remote::TerminalPath;
 

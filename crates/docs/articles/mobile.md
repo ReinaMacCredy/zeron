@@ -54,7 +54,7 @@ You can hold the phone to your ear (the screen turns off and Codex plays through
 
 ## More on iPhone
 
-- [The composer on iPhone](zeron://docs/mobile-composer): chips, permissions, context and stats, side chats and hand-offs.
+- [The composer on iPhone](zeron://docs/mobile-composer): chips, permissions, context and stats, threads and hand-offs.
 - [The transcript on iPhone](zeron://docs/mobile-transcript): Worked for, other agents, fork and rewind, usage limits and session info.
 - [Tasks on iPhone](zeron://docs/mobile-tasks): the Tasks tab and a task's sheet.
 - [The sessions list on iPhone](zeron://docs/mobile-inbox): organizing sessions.

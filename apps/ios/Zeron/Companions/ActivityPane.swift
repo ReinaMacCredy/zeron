@@ -6,15 +6,17 @@ extension CompanionsViewController {
         case failed, done
 
         var title: String { rawValue.capitalized }
-        var page: Int { self == .failed ? 4 : 8 }
+        var page: Int { self == .failed ? 4 : CompanionsViewController.page }
     }
+
+    static let page = 8
 
     enum Face: Equatable {
         case row(ActivityRow)
         case ask(ActivityAsk)
         case summary(ActivityCounts, picked: ActivityCounts.Kind?)
         case heading(String, adds: Bool)
-        case sideCard(busy: Bool)
+        case yoursCard(busy: Bool)
         case fold(Fold, count: Int, open: Bool, gap: CGFloat)
         case search(count: Int)
         case more(String)
@@ -28,18 +30,18 @@ extension CompanionsViewController {
         /// The one kind of work the page shows, picked by its count.
         var picked: ActivityCounts.Kind?
         var open: Set<Fold> = []
-        var limits: [Fold: Int] = [:]
+        var limits: [String: Int] = [:]
+        /// What is unfolded: a batch by its key, finished work of one name by that name.
         var groups: Set<String> = []
         var query = ""
         var room: CGFloat = 0
-        var lastActive: [String: Int64] = [:]
         var answered: Set<String> = []
         var leaving = false
         var stale = false
     }
 
+    /// The turn's own agents, which are no threads.
     private struct Buckets {
-        var asking: [String] = []
         var working: [Item] = []
         var depths: [Item: Int] = [:]
         var failed: [Item] = []
@@ -67,8 +69,8 @@ extension CompanionsViewController {
             guard let self, case let .heading(text, adds) = self.pane.faces[item] else { return }
             cell.configure(text, add: adds ? self.addButton(item) : nil)
         }
-        let card = UICollectionView.CellRegistration<ActivitySideCard, Item> { [weak self] cell, _, item in
-            guard let self, case let .sideCard(busy) = self.pane.faces[item] else { return }
+        let card = UICollectionView.CellRegistration<ActivityYoursCard, Item> { [weak self] cell, _, item in
+            guard let self, case let .yoursCard(busy) = self.pane.faces[item] else { return }
             cell.configure(busy: busy, add: self.addButton(item))
         }
         let fold = UICollectionView.CellRegistration<ActivityFoldCell, Item> { [weak self] cell, _, item in
@@ -80,13 +82,13 @@ extension CompanionsViewController {
             cell.onChange = { [weak self] text in
                 guard let self else { return }
                 self.pane.query = text
-                self.pane.limits[.done] = nil
+                self.pane.limits[Fold.done.rawValue] = nil
                 self.refreshPane(animated: false)
             }
         }
         let more = UICollectionView.CellRegistration<ActivityMoreCell, Item> { [weak self] cell, _, item in
-            guard case let .more(text) = self?.pane.faces[item], case let .more(fold) = item else { return }
-            cell.configure(text, id: "activity-more-\(fold.rawValue)")
+            guard case let .more(text) = self?.pane.faces[item], case let .more(list) = item else { return }
+            cell.configure(text, id: "activity-more-\(list)")
         }
         let note = UICollectionView.CellRegistration<ActivityNoteCell, Item> { [weak self] cell, _, item in
             if case let .note(title, detail) = self?.pane.faces[item] { cell.configure(title: title, detail: detail) }
@@ -100,7 +102,7 @@ extension CompanionsViewController {
             case .ask: cv.dequeueConfiguredReusableCell(using: ask, for: path, item: item)
             case .summary: cv.dequeueConfiguredReusableCell(using: summary, for: path, item: item)
             case .heading: cv.dequeueConfiguredReusableCell(using: heading, for: path, item: item)
-            case .sideCard: cv.dequeueConfiguredReusableCell(using: card, for: path, item: item)
+            case .yoursCard: cv.dequeueConfiguredReusableCell(using: card, for: path, item: item)
             case .fold: cv.dequeueConfiguredReusableCell(using: fold, for: path, item: item)
             case .search: cv.dequeueConfiguredReusableCell(using: search, for: path, item: item)
             case .more: cv.dequeueConfiguredReusableCell(using: more, for: path, item: item)
@@ -114,22 +116,22 @@ extension CompanionsViewController {
         let button = UIButton(type: .system)
         button.setImage(UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)), for: .normal)
         button.tintColor = Palette.accent
-        if item == .heading(.terminals) {
+        if item == .heading(Self.terminalsKey) {
             button.addAction(UIAction { [weak self] _ in self?.perform(.newTerminal) }, for: .touchUpInside)
             button.accessibilityLabel = "New terminal"
             button.accessibilityIdentifier = "companions-add-terminals"
             return button
         }
         button.menu = UIMenu(children: [
-            UIAction(title: "New side chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.perform(.newSideChat) },
+            UIAction(title: "New thread from this chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.perform(.newThread) },
             UIAction(title: "Fork this chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) },
             UIMenu(options: .displayInline, children: [
                 UIAction(title: "New terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.perform(.newTerminal) },
             ]),
         ])
         button.showsMenuAsPrimaryAction = true
-        button.accessibilityLabel = "Add side chat or terminal"
-        button.accessibilityIdentifier = "companions-add-sideChats"
+        button.accessibilityLabel = "Add thread or terminal"
+        button.accessibilityIdentifier = "companions-add-threads"
         return button
     }
 
@@ -154,34 +156,58 @@ extension CompanionsViewController {
             if working { b.depths[.run(id)] = above + 1 }
             place(.run(id), working ? .running : run.state == .failed ? .failed : .done)
         }
-        for id in kidOrder {
-            guard let row = delegated[id] else { continue }
-            if row.state == .running, row.asks { b.asking.append(id) } else { place(.delegated(id), row.state) }
-        }
         for id in earlier {
             if let row = transcripts[id] { place(.agent(id), row.state) }
         }
         return b
     }
 
+    private func counted(_ kind: ActivityCounts.Kind) -> [ThreadLine] {
+        threads.lines.filter { ActivityCounts.kind(of: $0) == kind }
+    }
+
+    private func addThread(_ line: ThreadLine, _ add: (Item, Face?) -> Void) {
+        if line.mark == .asks, let id = line.chatId { return add(.ask(id), askFace(id)) }
+        add(.thread(line.key), row(.thread(line.key)).map(Face.row))
+        guard pane.groups.contains(line.key) else { return }
+        for own in line.batch { add(.thread(own.key), row(.thread(own.key), depth: 1).map(Face.row)) }
+    }
+
+    private func addGroup(_ group: ThreadGroup, _ add: (Item, Face?) -> Void) {
+        let count = group.lines.reduce(0) { $0 + max(1, $1.batch.count) }
+        add(.heading(group.title), .heading(group.yours && forking ? "Forking\u{2026}" : "\(group.title) \u{00B7} \(count)", adds: group.yours))
+        let limit = pane.limits[group.title] ?? Self.page
+        for line in group.lines.prefix(limit) { addThread(line, add) }
+        if group.lines.count > limit { add(.more(group.title), .more("Show \(group.lines.count - limit) more")) }
+    }
+
+    private func addTurn(_ b: Buckets, shells: Bool, _ add: (Item, Face?) -> Void) {
+        let shown = shells ? shellOrder : []
+        guard !b.working.isEmpty || !shown.isEmpty else { return }
+        add(.heading(Self.turnKey), .heading(b.working.isEmpty ? "Shells" : "Agents in this turn", adds: false))
+        for item in b.working { add(item, row(item, depth: b.depths[item] ?? 0).map(Face.row)) }
+        for id in shown { add(.shell(id), row(.shell(id)).map(Face.row)) }
+    }
+
     private func addPicked(_ kind: ActivityCounts.Kind, _ b: Buckets, _ add: (Item, Face?) -> Void) {
+        let lines = counted(kind)
+        let items = lines.map { Item.thread($0.key) }
         switch kind {
         case .asking:
-            for id in b.asking { add(.ask(id), askFace(id)) }
+            for line in lines { addThread(line, add) }
         case .working:
-            add(.heading(.agents), .heading("Working", adds: false))
-            for item in b.working { add(item, row(item, depth: b.depths[item] ?? 0).map(Face.row)) }
+            if !lines.isEmpty { add(.heading(kind.rawValue), .heading("Working", adds: false)) }
+            for line in lines { addThread(line, add) }
+            addTurn(b, shells: false, add)
         case .shells:
-            add(.heading(.agents), .heading("Shells", adds: false))
+            add(.heading(kind.rawValue), .heading("Shells", adds: false))
             for id in shellOrder { add(.shell(id), row(.shell(id)).map(Face.row)) }
         case .failed:
-            add(.heading(.agents), .heading("Failed", adds: false))
-            for item in newestFirst(b.failed) { add(item, row(item).map(Face.row)) }
+            add(.heading(kind.rawValue), .heading("Failed", adds: false))
+            for item in newestFirst(items + b.failed) { add(item, row(item).map(Face.row)) }
         case .done:
-            add(.heading(.agents), .heading("Done", adds: false))
-            if b.done.count > Fold.done.page || !pane.query.isEmpty { add(.search, .search(count: b.done.count)) }
-            addDone(b.done, add)
-            if pane.room > 0 { add(.room, .room(pane.room)) }
+            add(.heading(kind.rawValue), .heading("Done", adds: false))
+            addDone(items + b.done, add)
         }
     }
 
@@ -204,62 +230,57 @@ extension CompanionsViewController {
             items.append(item)
             faces[item] = face
         }
-        let counts = ActivityCounts(asking: b.asking.count, working: b.working.count, shells: shellOrder.count, failed: b.failed.count, done: b.done.count)
+        let counts = ActivityCounts(
+            asking: counted(.asking).count,
+            working: counted(.working).count + b.working.count,
+            shells: shellOrder.count,
+            failed: counted(.failed).count + b.failed.count,
+            done: counted(.done).count + b.done.count
+        )
         if !counts.parts.contains(where: { $0.kind == pane.picked }) { pane.picked = nil }
         if counts != ActivityCounts() { add(.summary, .summary(counts, picked: pane.picked)) }
         if let picked = pane.picked {
             addPicked(picked, b, add)
             return (items, faces)
         }
-        for id in b.asking { add(.ask(id), askFace(id)) }
-        if !b.working.isEmpty || !shellOrder.isEmpty {
-            add(.heading(.agents), .heading("Working", adds: false))
-            for item in b.working { add(item, row(item, depth: b.depths[item] ?? 0).map(Face.row)) }
-            for id in shellOrder { add(.shell(id), row(.shell(id)).map(Face.row)) }
-        } else if b.asking.isEmpty {
-            if counts == ActivityCounts(), review == nil, terminals.isEmpty, sides.isEmpty {
-                add(.calm, .note(title: "Nothing running", detail: "Agents and shells this chat starts show up here."))
-            } else {
-                add(.heading(.agents), .heading("Nothing running", adds: false))
-            }
+        let yours = threads.groups.first(where: \.yours)
+        for group in threads.groups where !group.yours { addGroup(group, add) }
+        addTurn(b, shells: true, add)
+        if counts == ActivityCounts(), review == nil, terminals.isEmpty, threads.groups.isEmpty {
+            add(.calm, .note(title: "Nothing running", detail: "Agents and shells this chat starts show up here."))
         }
         if review != nil {
-            add(.heading(.review), .heading("Review", adds: false))
+            add(.heading(Self.reviewKey), .heading("Review", adds: false))
             add(.review, row(.review).map(Face.row))
         }
         if !terminalOrder.isEmpty {
-            add(.heading(.terminals), .heading("Terminals", adds: true))
+            add(.heading(Self.terminalsKey), .heading("Terminals", adds: true))
             for id in terminalOrder { add(.terminal(id), row(.terminal(id)).map(Face.row)) }
         }
-        if sideOrder.isEmpty {
-            add(.sideCard, .sideCard(busy: forking))
-        } else {
-            add(.heading(.sideChats), .heading(forking ? "Forking\u{2026}" : "Side chats", adds: true))
-            for id in sideOrder { add(.sideChat(id), row(.sideChat(id)).map(Face.row)) }
-        }
-        let gap: CGFloat = sideOrder.isEmpty ? 0 : 12
+        if let yours { addGroup(yours, add) } else { add(.yoursCard, .yoursCard(busy: forking)) }
+        let gap: CGFloat = yours == nil ? 0 : 12
         if !b.failed.isEmpty {
             let open = pane.open.contains(.failed)
             add(.fold(.failed), .fold(.failed, count: b.failed.count, open: open, gap: gap))
             if open {
-                let limit = pane.limits[.failed] ?? Fold.failed.page
+                let limit = pane.limits[Fold.failed.rawValue] ?? Fold.failed.page
                 for item in newestFirst(b.failed).prefix(limit) { add(item, row(item).map(Face.row)) }
-                if b.failed.count > limit { add(.more(.failed), .more("Show \(b.failed.count - limit) more")) }
+                if b.failed.count > limit { add(.more(Fold.failed.rawValue), .more("Show \(b.failed.count - limit) more")) }
             }
         }
         if !b.done.isEmpty {
             let open = pane.open.contains(.done)
             add(.fold(.done), .fold(.done, count: b.done.count, open: open, gap: b.failed.isEmpty ? gap : 0))
-            if open {
-                if b.done.count > Fold.done.page || !pane.query.isEmpty { add(.search, .search(count: b.done.count)) }
-                addDone(b.done, add)
-                if pane.room > 0 { add(.room, .room(pane.room)) }
-            }
+            if open { addDone(b.done, add) }
         }
         return (items, faces)
     }
 
+    static let turnKey = "turn", reviewKey = "review", terminalsKey = "terminals"
+
     private func addDone(_ done: [Item], _ add: (Item, Face?) -> Void) {
+        if done.count > Self.page || !pane.query.isEmpty { add(.search, .search(count: done.count)) }
+        defer { if pane.room > 0 { add(.room, .room(pane.room)) } }
         let query = pane.query.trimmingCharacters(in: .whitespaces)
         var titles: [String] = []
         var members: [String: [Item]] = [:]
@@ -270,7 +291,7 @@ extension CompanionsViewController {
             members[title, default: []].append(item)
         }
         if titles.isEmpty { return add(.noMatch, .note(title: nil, detail: "No finished work matches \u{201C}\(query)\u{201D}")) }
-        let limit = pane.limits[.done] ?? Fold.done.page
+        let limit = pane.limits[Fold.done.rawValue] ?? Fold.done.page
         for title in titles.prefix(limit) {
             guard let same = members[title], var lead = row(same[0]) else { continue }
             guard same.count > 1 else {
@@ -285,13 +306,13 @@ extension CompanionsViewController {
             add(.group(title), .row(lead))
             if open { for item in same { add(item, row(item, depth: 1, inGroup: true).map(Face.row)) } }
         }
-        if titles.count > limit { add(.more(.done), .more("Show more")) }
+        if titles.count > limit { add(.more(Fold.done.rawValue), .more("Show more")) }
     }
 
     private func activeMs(_ item: Item) -> Int64 {
         switch item {
-        case let .delegated(id): pane.lastActive[id] ?? delegated[id]?.startedAtMs ?? 0
-        case let .agent(id), let .run(id): pane.lastActive[id] ?? transcripts[id]?.startedAtMs ?? .max
+        case let .thread(key): lines[key]?.atMs ?? 0
+        case let .agent(id), let .run(id): app.row(id)?.lastActivityMs ?? transcripts[id]?.startedAtMs ?? .max
         default: 0
         }
     }
@@ -304,9 +325,8 @@ extension CompanionsViewController {
 
     private func searchable(_ item: Item) -> (title: String, words: String) {
         switch item {
-        case let .delegated(id):
-            let row = delegated[id]
-            return (row?.title ?? "", [row?.kind, row?.deviceName, row?.model].compactMap { $0 }.joined(separator: " "))
+        case let .thread(key):
+            return (lines[key]?.title ?? "", lines[key]?.line ?? "")
         case let .agent(id):
             return (transcripts[id]?.title ?? "", transcripts[id]?.kind ?? "")
         case let .run(id):
@@ -345,24 +365,25 @@ extension CompanionsViewController {
 
     private func row(_ item: Item, depth: Int = 0, inGroup: Bool = false) -> ActivityRow? {
         switch item {
-        case let .delegated(id):
-            guard let row = delegated[id] else { return nil }
-            var out = ActivityRow(id: "companion-delegated-\(id)", icon: .harness(row.harness), title: row.title, detail: Self.dotted([row.kind, row.deviceName]), depth: depth)
-            switch row.state {
-            case .running:
-                out.badge = .working
-                out.detail = Self.dotted([Self.model(row), row.deviceName, Self.oneLine(row.tail) ?? "Working"])
-                out.time = elapsed(row.startedAtMs)
-                out.trail = .stop(id: "delegated-stop")
-            case .failed:
-                out.badge = .failed
-                out.alarm = "Failed"
-                out.detail = Self.dotted([row.deviceName, Self.oneLine(row.tail)])
-                out.time = age(item)
-            case .done:
-                out.badge = .done
-                if inGroup { out.detail = Self.dotted([row.deviceName, Self.oneLine(row.tail) ?? row.kind]) }
-                out.time = age(item)
+        case let .thread(key):
+            guard let line = lines[key] else { return nil }
+            let badge: ActivityRow.Badge = switch line.mark {
+            case .asks: .ask
+            case .done: .done
+            case .failed: .failed
+            case .working: .working
+            case .unseen: .unseen
+            case .planned, .quiet: .none
+            }
+            let icon: ActivityRow.Icon = line.batch.isEmpty ? line.chatId.map { .harness(app.row($0)?.harness) } ?? .symbol("circle.dashed") : .symbol("square.stack")
+            var out = ActivityRow(id: "companion-thread-\(line.chatId ?? key)", icon: icon, badge: badge, title: line.title, detail: Self.oneLine(line.line) ?? "", depth: depth)
+            out.time = line.atMs.map { line.mark == .working ? elapsed($0) : relativeTimeLabel(atMs: $0, nowMs: nowMs()) } ?? ""
+            out.opens = line.chatId != nil || !line.batch.isEmpty
+            if !line.batch.isEmpty {
+                out.count = line.batch.count
+                out.trail = .unfolds(open: pane.groups.contains(key))
+            } else if line.canStop {
+                out.trail = .stop(id: "thread-stop")
             }
             return out
         case let .agent(id):
@@ -424,16 +445,6 @@ extension CompanionsViewController {
             case .exited, .gone: "Ended"
             }
             return ActivityRow(id: "companion-terminal", icon: .symbol("apple.terminal"), title: tab.name, mono: true, detail: Self.dotted([tab.folder, app.deviceName(tab.ref.deviceId)]), time: state, trail: .chevron)
-        case let .sideChat(id):
-            guard let vm = sides[id] else { return nil }
-            let badge: ActivityRow.Badge = switch vm.status {
-            case .working: .working
-            case .awaiting: .ask
-            case .errored: .failed
-            case .completed: vm.unseen ? .done : .none
-            case .idle, .woke: .none
-            }
-            return ActivityRow(id: "companion-side-chat", icon: .harness(vm.harness), badge: vm.sendFailed ? .failed : badge, title: vm.title, detail: SessionCell.corner(vm)?.word ?? "Side chat", time: vm.timeLabel, trail: .chevron)
         default:
             return nil
         }
@@ -444,11 +455,13 @@ extension CompanionsViewController {
     }
 
     private func askFace(_ id: String) -> Face? {
-        guard let row = delegated[id] else { return nil }
+        guard let line = chatLines[id] else { return nil }
         let ask = askers[id]?.ask
-        let when = pane.lastActive[id].map { "Asks \(elapsed($0)) ago" } ?? "Needs you"
-        let head = ActivityRow(id: "companion-delegated-\(id)", icon: .harness(row.harness), badge: .ask, title: row.title, detail: Self.dotted([when, Self.model(row), row.deviceName]))
-        return .ask(ActivityAsk(row: head, ask: ask, preview: Self.oneLine(row.tail) ?? "It has a question for you.", held: ask != nil && held[id]?.requestId == ask?.requestId))
+        let row = app.row(id)
+        let when = line.atMs.map { "Asks \(elapsed($0)) ago" } ?? "Needs you"
+        let device = row.flatMap { $0.deviceId == app.row(chatId)?.deviceId ? nil : $0.deviceName }
+        let head = ActivityRow(id: "companion-thread-\(id)", icon: .harness(row?.harness), badge: .ask, title: line.title, detail: Self.dotted([when, device]))
+        return .ask(ActivityAsk(row: head, ask: ask, preview: Self.oneLine(line.line) ?? "It has a question for you.", held: ask != nil && held[id]?.requestId == ask?.requestId))
     }
 
     // MARK: Keeping it current
@@ -489,8 +502,8 @@ extension CompanionsViewController {
             return false
         }
         guard moved || !reshaped.isEmpty else { return }
-        var s = NSDiffableDataSourceSnapshot<Section, Item>()
-        s.appendSections([.agents])
+        var s = NSDiffableDataSourceSnapshot<Int, Item>()
+        s.appendSections([0])
         s.appendItems(next.items)
         s.reconfigureItems(reshaped)
         guard moved, animates else { return dataSource.apply(s, animatingDifferences: false) }
@@ -531,11 +544,11 @@ extension CompanionsViewController {
         case let .fold(fold):
             let opens = !pane.open.contains(fold)
             if opens { pane.open.insert(fold) } else { pane.open.remove(fold) }
-            pane.limits[fold] = nil
+            pane.limits[fold.rawValue] = nil
             if fold == .done, !opens {
                 view.endEditing(true)
                 pane.query = ""
-                pane.groups = []
+                pane.groups.formIntersection(lines.keys)
             }
             refreshPane(animated: true)
             if opens {
@@ -547,11 +560,15 @@ extension CompanionsViewController {
         case let .group(title):
             pane.groups.formSymmetricDifference([title])
             refreshPane(animated: true)
-        case let .more(fold):
-            pane.limits[fold] = fold == .failed ? .max : (pane.limits[fold] ?? fold.page) + 40
+        case let .thread(key):
+            guard lines[key]?.batch.isEmpty == false else { return false }
+            pane.groups.formSymmetricDifference([key])
             refreshPane(animated: true)
-        case .sideCard:
-            perform(.newSideChat)
+        case let .more(list):
+            pane.limits[list] = list == Fold.failed.rawValue ? .max : (pane.limits[list] ?? Self.page) + 40
+            refreshPane(animated: true)
+        case .yoursCard:
+            perform(.newThread)
         case let .ask(id):
             openSideChat?(id)
         default:
@@ -563,7 +580,8 @@ extension CompanionsViewController {
     private func stop(_ item: Item) {
         switch item {
         case let .run(id), let .shell(id): stopRun(id)
-        case let .delegated(id), let .ask(id): stopDelegated(id)
+        case let .thread(key): lines[key]?.chatId.map(stopThread)
+        case let .ask(id): stopThread(id)
         case .review: stopReview()
         default: break
         }
@@ -578,29 +596,14 @@ extension CompanionsViewController {
         return UISwipeActionsConfiguration(actions: [stop])
     }
 
-    func paneAnchor(_ section: Section) -> Item? {
-        if pane.picked != nil {
-            pane.picked = nil
-            refreshPane(animated: false)
-        }
-        let wanted: Item = switch section {
-        case .needsYou: .summary
-        case .agents, .chats: .heading(.agents)
-        case .terminals: .heading(.terminals)
-        case .sideChats: sideOrder.isEmpty ? .sideCard : .heading(.sideChats)
-        case .review: .heading(.review)
-        case .earlier: pane.faces[.fold(.done)] == nil ? .fold(.failed) : .fold(.done)
-        }
-        return pane.faces[wanted] == nil ? nil : wanted
-    }
-
     func followKeyboard() {
         NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
     }
 
     @objc private func keyboardMoved(_ note: Notification) {
         guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect, let window = view.window else { return }
-        let covered = view.convert(view.bounds, to: window).maxY - end.minY
+        let typing = collectionView.visibleCells.contains { ($0 as? ActivitySearchCell)?.typing == true }
+        let covered = typing ? view.convert(view.bounds, to: window).maxY - end.minY : 0
         collectionView.contentInset.bottom = max(Self.paneFoot, covered - view.safeAreaInsets.bottom)
         // Room below the list keeps the field where it is as matches come and go.
         pane.room = covered > 0 ? max(0, view.bounds.height - covered - 58) : 0

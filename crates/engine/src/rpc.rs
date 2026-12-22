@@ -4450,17 +4450,13 @@ impl EngineRpc {
     }
 }
 
-// A thread an agent opened (`created_by_chat_id` alone) is the person's to keep.
 fn chat_descendants(
     chats: &[zeron_proto::Chat],
     root: &str,
     root_on_cloud: bool,
 ) -> Vec<(String, bool)> {
     let owned_by = |chat: &zeron_proto::Chat, parent: &str| {
-        chat.delegated_by() == Some(parent)
-            || chat.sidechat_source_chat_id.as_deref() == Some(parent)
-            || (chat.created_by_chat_id.as_deref() == Some(parent)
-                && (chat.forked_from_chat_id.is_some() || chat.child_kind.is_some()))
+        chat.relation().is_some_and(|relation| relation.from == parent && relation.goes_with)
     };
     let mut out: Vec<(String, bool)> = Vec::new();
     let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::from([root]);

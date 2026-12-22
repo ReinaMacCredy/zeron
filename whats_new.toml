@@ -30,7 +30,10 @@ visual = "threads-tidy"
 text = "The sidebar is simpler. Each group is a block of its own, a chat is one line, and the chats it handed work to fold under it. Hover a finished chat, or a group, for Mark done and Archive."
 
 [[entry.improvements]]
-text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
+text = "Threads is one list in order of what matters: waiting on you, ready for review, stopped, working, and last your own threads: side chats, forks and the ones an agent opened for you. A batch of threads with numbered names folds into one row, and Select all turns into Unselect all."
+
+[[entry.improvements]]
+text = "A thread an agent opened for you now tells you when it finishes, asks something or fails, like one you opened yourself."
 
 [[entry.improvements]]
 text = "Tabs have room for longer names. A tab shows the chat's state, its name and how many chats it delegated; the close button comes when you hover it. Pin tab and Mark done are in its right-click menu."

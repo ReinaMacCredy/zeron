@@ -191,8 +191,6 @@ final class SidePaneController: UIViewController, UIGestureRecognizerDelegate {
         if let shell { terminals.select(shell: shell) } else { terminals.openShell() }
     }
 
-    func activity() -> CompanionsViewController? { pages[.activity] as? CompanionsViewController }
-
     override func accessibilityPerformEscape() -> Bool {
         dismiss(animated: true)
         return true

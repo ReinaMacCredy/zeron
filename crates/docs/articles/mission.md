@@ -41,10 +41,13 @@ It is one list, in the order that matters:
 | **Working** | Threads whose agent is running |
 | **Planned** | Steps of the plan that have not started |
 | **Watching** | Chats the lead only watches; they are read-only here |
+| **Your threads** | The threads that work for you: side chats, forks, and the ones the agent opened with `create_thread` |
 
 A row is the thread's state, its title and how long ago it changed. A second line shows only when there is something to say: the question it asks, why it stopped, or the last thing it said.
 
 Three or more threads whose titles differ only by a number at the end, such as **Verify batch 01** to **batch 60**, fold into one row with how many are done. Click it to open the fold.
+
+A thread of yours that asks you something moves up to **Waiting on you** until you answer; otherwise it stays under **Your threads**, with a dot while it has something you have not read. Each row there says where the thread comes from: **Reads this chat**, **Fork of this chat**, **Opened by the agent** or **Started here**, and whether it also stands in the sidebar. Hover the group's name for **New thread from this chat** and **Fork this chat**.
 
 The magnifier finds a thread by title.
 

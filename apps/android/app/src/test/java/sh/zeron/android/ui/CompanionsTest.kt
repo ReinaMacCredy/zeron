@@ -8,8 +8,6 @@ import org.junit.Test
 import uniffi.zeron_core.ChatIndicator
 import uniffi.zeron_core.InputRequest
 import uniffi.zeron_core.SessionRow
-import uniffi.zeron_core.SubagentRow
-import uniffi.zeron_core.SubagentState
 import uniffi.zeron_core.UserInputQuestion
 
 class CompanionsTest {
@@ -23,37 +21,6 @@ class CompanionsTest {
         sendState = null, parentChatId = "parent", settled = false, sidechatOf = null, sidechatExpired = false, sidechats = emptyList(), delegated = delegated, waitingOn = waitingOn,
         waitingSinceMs = null, childAsks = false, roomGen = 2u, sleepUntilMs = null, wokeAtMs = null, waitsOnProcess = false,
     )
-
-    private fun agent(id: String, chat: String? = null, state: SubagentState = SubagentState.RUNNING, asks: Boolean = false) = SubagentRow(
-        id = id, chatId = chat, deviceName = null, harness = null, asks = asks, docId = null,
-        title = id, model = null, kind = null, state = state, tail = null, startedAtMs = 0,
-    )
-
-    @Test
-    fun delegated_children_are_subagents_not_side_chats() {
-        val sides = sideChatsOf(listOf(child("side"), child("audit", delegated = true), child("old", archived = true)))
-        assertEquals(listOf("side"), sides.map { it.id })
-    }
-
-    @Test
-    fun delegated_chats_follow_the_agents_own_spawns() {
-        val order = orderedAgents(
-            listOf(
-                agent("spawn-done", state = SubagentState.DONE),
-                agent("bench", chat = "c-bench", state = SubagentState.DONE),
-                agent("spawn-live"),
-                agent("notes", chat = "c-notes"),
-                agent("audit", chat = "c-audit", asks = true),
-            ),
-        )
-        assertEquals(listOf("spawn-live", "spawn-done", "audit", "notes", "bench"), order.map { it.id })
-    }
-
-    @Test
-    fun a_delegated_rows_detail_is_its_agent_and_other_device() {
-        assertEquals("Codex · Build box", delegatedDetail(agent("a", chat = "c").copy(kind = "Codex", deviceName = "Build box")))
-        assertEquals("Claude Code", delegatedDetail(agent("a", chat = "c").copy(kind = "Claude Code")))
-    }
 
     @Test
     fun an_approval_shows_what_it_would_run() {

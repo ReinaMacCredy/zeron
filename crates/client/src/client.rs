@@ -906,6 +906,11 @@ impl Client {
         self.inner.workspace.snapshot()
     }
 
+    /// The threads of a chat, as every app lists them.
+    pub fn threads_of(&self, chat_id: &str) -> crate::ThreadList {
+        self.inner.workspace.threads_of(chat_id)
+    }
+
     pub fn connectivity(&self) -> Connectivity {
         self.inner.connectivity()
     }

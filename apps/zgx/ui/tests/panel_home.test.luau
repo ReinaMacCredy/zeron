@@ -373,7 +373,7 @@ end
 
 test("the side chats and subagents lists open their lanes' tabs", function()
 	local app = home()
-	expect(app:has('#panel-home-side >> "Side chats"')).to_be(true)
+	expect(app:has('#panel-home-side >> "Your threads"')).to_be(true)
 	expect(app:has('#panel-home-subagents >> "Subagents"')).to_be(true)
 	app:click('role:button "Open side chat Why does the sync test flake?"')
 	expect(eventually(app, function(): boolean

@@ -1154,7 +1154,7 @@ pub(crate) fn seed(
                     status,
                     cancel_requested: false,
                     delivery: None,
-                    summary: None,
+                    summary: (status == DelegationStatus::Failed).then(|| "The account hit its limit".into()),
                     started_at: ms(last - 4 * MIN),
                     completed_at: (status != DelegationStatus::Running)
                         .then(|| ms(last - 2 * MIN + 14_000)),

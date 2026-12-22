@@ -245,12 +245,11 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
 
     private var inspectorShown: Bool { isShowing(.inspector) }
 
-    func toggleCompanions(for chatId: String, section: CompanionsViewController.Section?) {
+    func toggleCompanions(for chatId: String) {
         if inspectorShown, inspectorChatId == chatId, inspector.viewControllers.count == 1 {
             return hideCompanions()
         }
         let root = companionsRoot(for: chatId)
-        root.initialSection = section
         inspector.setViewControllers([root], animated: false)
         revealInspector()
     }
