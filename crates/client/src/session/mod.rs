@@ -172,6 +172,9 @@ struct CoreState {
     upload_beat: i64,
     /// When the share of the files that has landed last changed.
     upload_moved: i64,
+    /// Rows this phone asked to go now, with their last edit then, and the ones the host left for the turn's end.
+    wished: HashMap<String, Option<i64>>,
+    left_for_later: HashSet<String>,
     queue_actions_pending: HashSet<String>,
     queue_error: Option<String>,
     last_submitted: Option<String>,
@@ -274,6 +277,8 @@ impl SessionCore {
                 grace_started: HashMap::new(),
                 upload_beat: 0,
                 upload_moved: 0,
+                wished: HashMap::new(),
+                left_for_later: HashSet::new(),
                 queue_actions_pending: HashSet::new(),
                 queue_error: None,
                 last_submitted: None,
@@ -554,6 +559,7 @@ impl SessionCore {
             let change = st.tracker.refresh(self.doc.doc(), &dirty);
             if dirty.queue {
                 st.queue = self.doc.read_queue().unwrap_or_default();
+                follow_wishes(&mut st);
             }
             if dirty.commands {
                 st.commands = self.doc.read_commands().unwrap_or_default();
@@ -665,7 +671,21 @@ impl SessionCore {
         let device = workspace.device(&host_id);
         let capabilities =
             client.host_capabilities(&host_id, row.as_ref().and_then(|r| r.harness.as_deref()));
-        let held = held_reasons(&st.commands);
+        let indicator = row.as_ref().map_or(ChatIndicator::Idle, |r| r.indicator);
+        let host_indicator = row
+            .as_ref()
+            .map_or(ChatIndicator::Idle, |r| r.host_indicator);
+        let parked = row.as_ref().is_some_and(|r| r.held_by_subagents);
+        let busy = matches!(
+            host_indicator,
+            ChatIndicator::Working | ChatIndicator::AwaitingInput
+        ) && !parked;
+        let turn_running =
+            (host_indicator == ChatIndicator::Working && !parked) || snapshot.streaming;
+        let mut held = held_reasons(&st.commands);
+        if turn_running {
+            held.extend(st.left_for_later.iter().map(|id| (id.as_str(), "waits for the turn to end")));
+        }
         let queue = st
             .queue
             .iter()
@@ -686,17 +706,6 @@ impl SessionCore {
                 queued
             })
             .collect();
-        let indicator = row.as_ref().map_or(ChatIndicator::Idle, |r| r.indicator);
-        let host_indicator = row
-            .as_ref()
-            .map_or(ChatIndicator::Idle, |r| r.host_indicator);
-        let parked = row.as_ref().is_some_and(|r| r.held_by_subagents);
-        let busy = matches!(
-            host_indicator,
-            ChatIndicator::Working | ChatIndicator::AwaitingInput
-        ) && !parked;
-        let turn_running =
-            (host_indicator == ChatIndicator::Working && !parked) || snapshot.streaming;
         let compacting = st.compacting || row.as_ref().is_some_and(|r| r.compacting);
         let compact_blocked = compaction::compact_blocked(compacting, busy || snapshot.streaming);
         let resume_compaction = compact_blocked
@@ -822,6 +831,16 @@ impl SessionCore {
                 st.upload_moved = now_ms();
             }
             st.transfer_progress = progress;
+        });
+    }
+
+    fn wish(&self, id: &str) {
+        self.update_state(|st| {
+            st.queue_error = None;
+            let row = st.queue.iter().find(|row| row.id == id);
+            if let Some(edited_at) = row.filter(|row| row.send_now.is_some()).map(|row| row.edited_at) {
+                st.wished.insert(id.to_owned(), edited_at);
+            }
         });
     }
 
@@ -1135,6 +1154,24 @@ fn held_reasons(commands: &[SessionCommandEntry]) -> HashMap<&str, &str> {
         .filter(|c| c.status == SessionCommandStatus::Applied)
         .filter_map(|c| Some((command_message(&c.payload)?, c.resolution.as_deref()?)))
         .collect()
+}
+
+/// A mark that comes off a row still queued, and not for an edit, is the host's word that the agent
+/// can't take it now.
+fn follow_wishes(st: &mut CoreState) {
+    let queue = &st.queue;
+    let left = &mut st.left_for_later;
+    left.retain(|id| queue.iter().any(|row| row.id == *id && row.send_now.is_none()));
+    st.wished.retain(|id, edited_at| match queue.iter().find(|row| row.id == *id) {
+        Some(row) if row.send_now.is_some() => true,
+        Some(row) => {
+            if row.edited_at == *edited_at && row.delivery_gate.is_none() {
+                left.insert(id.clone());
+            }
+            false
+        }
+        None => false,
+    });
 }
 
 fn command_message(payload: &SessionCommandPayload) -> Option<&str> {
@@ -2189,6 +2226,9 @@ impl SessionHandle {
             self.hold(&client, &id, HeldBody::Row { item }, &refs)?;
         } else {
             self.core.write(|doc| doc.push_queued(&item))?;
+            if send_now.is_some() {
+                self.core.wish(&id);
+            }
         }
         Ok(id)
     }
@@ -2368,7 +2408,7 @@ impl SessionHandle {
         }
         let marked = self.core.write(|doc| doc.set_queued_send_now(id, Some(how)))?;
         if marked {
-            self.core.update_state(|st| st.queue_error = None);
+            self.core.wish(id);
             client.after_command(&self.core, false);
         }
         Ok(marked)
@@ -2713,6 +2753,8 @@ mod setup_placeholder_tests {
             grace_started: HashMap::new(),
             upload_beat: 0,
             upload_moved: 0,
+            wished: HashMap::new(),
+            left_for_later: HashSet::new(),
             queue_actions_pending: HashSet::new(),
             queue_error: None,
             last_submitted: None,
@@ -2867,6 +2909,19 @@ mod setup_placeholder_tests {
         let held = held_reasons(&st.commands).get(message.as_str()).copied();
         let row = queue_item(&st.queue[0], "phone", &HashSet::new(), &HostCapabilities::default(), held);
         assert_eq!(row.waits_label.as_deref(), Some("Held until the turn ends"));
+
+        let wished = |st: &mut CoreState, mark, edited_at| {
+            st.queue[0].send_now = mark;
+            st.queue[0].edited_at = edited_at;
+            follow_wishes(st);
+            st.left_for_later.contains(&message)
+        };
+        st.wished.insert(message.clone(), None);
+        assert!(!wished(&mut st, Some(QueueSendNow::Steer), None), "on its way");
+        assert!(wished(&mut st, None, None), "the host took the mark off: it says it waits");
+        st.wished.insert(message.clone(), None);
+        st.left_for_later.clear();
+        assert!(!wished(&mut st, None, Some(5)), "an edit took it off");
     }
 }
 
