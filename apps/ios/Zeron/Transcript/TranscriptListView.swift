@@ -866,12 +866,13 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                     UIPasteboard.general.string = block
                 })
             }
-            if let message = frame.messageText(index: index), !message.isEmpty, message != block {
+            let blocks = frame.messageBlocks(index: index)
+            let message = blocks.isEmpty ? block : blocks.map(\.text).joined(separator: "\n\n")
+            if message != block {
                 actions.append(UIAction(title: "Copy Message", image: UIImage(systemName: "doc.on.clipboard")) { _ in
                     UIPasteboard.general.string = message
                 })
             }
-            let selectable = frame.messageText(index: index) ?? block
             let user = frame.placement(index: index)?.kind == .user
             if let onQuote = self.onQuote {
                 let image = UIImage(systemName: "text.quote")
@@ -880,17 +881,15 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
                         onQuote(Quote(text: block, user: user, whole: false, place: .init(key: model.display.key, words: block)))
                     })
                 }
-                if !selectable.isEmpty, selectable != block {
-                    actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { [weak self] _ in
-                        let first = self?.blocks(around: index, of: selectable, in: frame).first
-                        onQuote(Quote(text: selectable, user: user, whole: true, place: first.map { .init(key: $0.key, words: $0.text) }))
+                if message != block {
+                    actions.append(UIAction(title: user ? "Quote whole message" : "Quote whole reply", image: image) { _ in
+                        onQuote(Quote(text: message, user: user, whole: true, place: blocks.first.map { .init(key: $0.key, words: $0.text) }))
                     })
                 }
             }
-            if !selectable.isEmpty {
+            if !message.isEmpty {
                 actions.append(UIAction(title: "Select Text", image: UIImage(systemName: "character.cursor.ibeam")) { [weak self] _ in
-                    guard let self else { return }
-                    self.presentSelection(selectable, blocks: self.blocks(around: index, of: selectable, in: frame), user: user)
+                    self?.presentSelection(message, blocks: blocks, user: user)
                 })
             }
             if let offer = frame.branch(index: index) {
@@ -922,32 +921,7 @@ extension TranscriptListView: UIContextMenuInteractionDelegate {
         return UITargetedPreview(view: row, parameters: params)
     }
 
-    /// The blocks `message` was joined from, a blank line between them; none when they do not add up to it.
-    private func blocks(around index: UInt32, of message: String, in frame: LayoutFrame) -> [(key: UInt64, text: String)] {
-        var i = index
-        while i > 0, frame.messageText(index: i - 1) == message { i -= 1 }
-        // (Two messages of the same words in a row: the run splits where each is whole.)
-        var group: [(key: UInt64, text: String)] = []
-        var joined = ""
-        var passed = false
-        while let display = frame.display(index: i) {
-            if joined == message, !display.copyText.isEmpty {
-                group = []
-                joined = ""
-            }
-            passed = passed || i == index
-            if !display.copyText.isEmpty {
-                joined += (joined.isEmpty ? "" : "\n\n") + display.copyText
-                group.append((display.key, display.copyText))
-            }
-            guard message.hasPrefix(joined) else { return [] }
-            if passed, joined == message { return group }
-            i += 1
-        }
-        return []
-    }
-
-    private func presentSelection(_ text: String, blocks: [(key: UInt64, text: String)], user: Bool) {
+    private func presentSelection(_ text: String, blocks: [MessageBlock], user: Bool) {
         guard let vc = findViewController() else { return }
         let sheet = SelectTextViewController(text: text)
         if let onQuote {

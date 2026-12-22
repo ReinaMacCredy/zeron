@@ -4328,6 +4328,11 @@ public protocol LayoutFrameProtocol: AnyObject, Sendable {
     func indexOf(key: UInt64)  -> UInt32?
     
     /**
+     * The rows `message_text` joins, a blank line between them; none for a row no message owns.
+     */
+    func messageBlocks(index: UInt32)  -> [MessageBlock]
+    
+    /**
      * Copyable text of the whole message owning `index` (context menus).
      */
     func messageText(index: UInt32)  -> String?
@@ -4467,6 +4472,19 @@ open func indexOf(key: UInt64) -> UInt32?  {
     uniffi_zeron_mobile_fn_method_layoutframe_index_of(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(key),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The rows `message_text` joins, a blank line between them; none for a row no message owns.
+     */
+open func messageBlocks(index: UInt32) -> [MessageBlock]  {
+    return try!  FfiConverterSequenceTypeMessageBlock.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_layoutframe_message_blocks(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(index),uniffiCallStatus
     )
 })
 }
@@ -16376,6 +16394,60 @@ public func FfiConverterTypeLoginOptionInfo_lift(_ buf: RustBuffer) throws -> Lo
 #endif
 public func FfiConverterTypeLoginOptionInfo_lower(_ value: LoginOptionInfo) -> RustBuffer {
     return FfiConverterTypeLoginOptionInfo.lower(value)
+}
+
+
+public struct MessageBlock: Equatable, Hashable {
+    public var key: UInt64
+    public var text: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(key: UInt64, text: String) {
+        self.key = key
+        self.text = text
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension MessageBlock: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMessageBlock: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MessageBlock {
+        return
+            try MessageBlock(
+                key: FfiConverterUInt64.read(from: &buf), 
+                text: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MessageBlock, into buf: inout [UInt8]) {
+        FfiConverterUInt64.write(value.key, into: &buf)
+        FfiConverterString.write(value.text, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageBlock_lift(_ buf: RustBuffer) throws -> MessageBlock {
+    return try FfiConverterTypeMessageBlock.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMessageBlock_lower(_ value: MessageBlock) -> RustBuffer {
+    return FfiConverterTypeMessageBlock.lower(value)
 }
 
 
@@ -36218,6 +36290,31 @@ fileprivate struct FfiConverterSequenceTypeLoginOptionInfo: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeMessageBlock: FfiConverterRustBuffer {
+    typealias SwiftType = [MessageBlock]
+
+    public static func write(_ value: [MessageBlock], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeMessageBlock.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [MessageBlock] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [MessageBlock]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeMessageBlock.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeModelInfo: FfiConverterRustBuffer {
     typealias SwiftType = [ModelInfo]
 
@@ -40093,6 +40190,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_index_of() != 52386) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_layoutframe_message_blocks() != 11122) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_layoutframe_message_text() != 60311) {
