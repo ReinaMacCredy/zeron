@@ -495,8 +495,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		text = draft,
 		editing = editing,
 		focus = take_keys,
-		say = function(tone: string, key: string)
-			notice:set({ tone = tone, text = locale.s(key), dismissable = true })
+		say = function(tone: string, key: string, text: string?)
+			notice:set({ tone = tone, text = text or locale.s(key), dismissable = true })
 		end,
 		cargo = function(): { any }
 			return Shared.draft_peek(chat).cargo

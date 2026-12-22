@@ -1422,14 +1422,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let v = pick(&args);
         let allowed = crate::plugins::preview::refuse("chat.queue");
         let shown = if allowed.is_ok() { v.queue_shown(&args) } else { None };
-        async move { allowed?; v.queue_op(args, shown).await.map(|_| Value::Nil).map_err(String::from) }
+        async move { allowed?; v.queue_op(args, shown).await.map(Value::Bool) }
     });
     let pick = which.clone();
     host.async_action("chat.steer_all", move |args| {
         let v = pick(&args);
         let allowed = crate::plugins::preview::refuse("chat.steer_all");
         let shown = if allowed.is_ok() { v.steer_all_shown(&args) } else { None };
-        async move { allowed?; v.steer_all(args, shown).await.map(|_| Value::Nil).map_err(String::from) }
+        async move { allowed?; v.steer_all(args, shown).await.map(|_| Value::Nil) }
     });
     let pick = which.clone();
     host.async_action("chat.prediction_consume", move |args| {
@@ -1475,7 +1475,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let pick = which.clone();
     host.async_action("chat.queue_edit", move |args| {
         let v = pick(&args);
-        { let allowed = crate::plugins::preview::refuse("chat.queue_edit"); async move { allowed?; v.begin_edit(args).await.map_err(String::from) } }
+        { let allowed = crate::plugins::preview::refuse("chat.queue_edit"); async move { allowed?; v.begin_edit(args).await } }
     });
     let (pick, main) = (which.clone(), view.clone());
     host.async_action("chat.queue_finish", move |args| {
@@ -1483,7 +1483,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let v = pick(&args);
         // (An edit the window's composer put away is its view's, though a pane may have that chat open since.)
         let v = if !v.editing.borrow().contains_key(&id) && main.editing.borrow().contains_key(&id) { main.clone() } else { v };
-        { let allowed = crate::plugins::preview::refuse("chat.queue_finish"); async move { allowed?; v.finish_edit(args).await.map(|_| Value::Nil).map_err(String::from) } }
+        { let allowed = crate::plugins::preview::refuse("chat.queue_finish"); async move { allowed?; v.finish_edit(args).await.map(|_| Value::Nil) } }
     });
     host.async_action("chat.refs", move |args| async move { refs(args).await.map_err(String::from) });
 }
@@ -5463,7 +5463,7 @@ impl View {
         engine::get().call("Mutate", params).await.map(|_| ()).map_err(|e| engine::outcome(&e))
     }
 
-    async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
+    async fn begin_edit(self: &Rc<Self>, args: Value) -> Result<Value, String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
         let item = args.field("item").map(text).unwrap_or_default();
@@ -5480,13 +5480,13 @@ impl View {
         let answer = engine::get()
             .call("BeginQueuedMessageEdit", params)
             .await
-            .map_err(|e| engine::outcome(&e))?;
+            .map_err(host_words)?;
         match answer["outcome"].as_str() {
             Some("acquired") => {}
             Some("locked") if held_elsewhere(chats.here.borrow().as_deref(), answer["ownerDeviceId"].as_str().unwrap_or("")) => {
-                return Err("locked");
+                return Err("locked".into());
             }
-            _ => return Err("missing"),
+            _ => return Err("missing".into()),
         }
         let lease = Lease {
             item: item.clone(),
@@ -5538,7 +5538,7 @@ impl View {
         });
     }
 
-    async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
+    async fn finish_edit(self: &Rc<Self>, args: Value) -> Result<(), String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
         let action = args.field("action").map(text).unwrap_or_else(|| "cancel".into());
@@ -5583,11 +5583,11 @@ impl View {
         let answer = engine::get()
             .call("FinishQueuedMessageEdit", params)
             .await
-            .map_err(|e| engine::outcome(&e))?;
+            .map_err(host_words)?;
         match answer["outcome"].as_str() {
             Some("committed" | "cancelled" | "discarded" | "released") => Ok(()),
-            Some("conflict") => Err("conflict"),
-            _ => Err("missing"),
+            Some("conflict") => Err("conflict".into()),
+            _ => Err("missing".into()),
         }
     }
 
@@ -5606,7 +5606,7 @@ impl View {
             let mut slot = self.open.borrow_mut();
             let open = slot.as_mut().filter(|o| o.id == id)?;
             let row = open.queue.iter().find(|q| q["id"].as_str() == Some(item.as_str()))?.clone();
-            if !runs_now(&row, chats.running(&id), steers) {
+            if row["awaitingFiles"].as_bool() == Some(true) || !runs_now(&row, chats.running(&id), steers) {
                 return None;
             }
             let shown = |e: &Entry| &*e.id == item.as_str();
@@ -5691,12 +5691,12 @@ impl View {
     }
 
     // Rows come off first and only those that came off are sent, so no row's words are in two places.
-    async fn steer_all(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), Outcome> {
+    async fn steer_all(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
-        let early = |why: Outcome| {
+        let early = |why: &str| {
             self.unshow(&shown);
-            Err(why)
+            Err(why.to_owned())
         };
         let Some(chat) = chats.chat(&id) else { return early("missing") };
         let Some(rows) = self.steer_all_rows(&args) else { return early("missing") };
@@ -5712,8 +5712,8 @@ impl View {
         for row in rows {
             let params = routed(json!({ "chatId": id, "id": row.id }));
             match self.row_call(&id, &row.id, "RemoveQueuedMessage", params, "removed", false).await {
-                Ok(true) => taken.push(row),
-                Ok(false) => {}
+                Ok(Some(_)) => taken.push(row),
+                Ok(None) => {}
                 Err(why) => {
                     eprintln!("zeron-zgx: chat: steer all: a queued row wasn't removed ({why})");
                     stopped = Some(why);
@@ -5722,7 +5722,7 @@ impl View {
             }
         }
         if taken.is_empty() {
-            return early(stopped.unwrap_or("gone"));
+            return early(stopped.as_deref().unwrap_or("gone"));
         }
         let (words, paths) = whole_of(&taken);
         let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
@@ -5746,7 +5746,7 @@ impl View {
                 if let Some(item) = &shown {
                     self.mark_failed(&id, item, None);
                 }
-                return Err(engine::outcome(&e));
+                return Err(host_words(e));
             }
         };
         let Some(whole) = whole else { return early("failed") };
@@ -5772,22 +5772,18 @@ impl View {
         }
     }
 
-    async fn queue_op(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<(), Outcome> {
+    async fn queue_op(self: &Rc<Self>, args: Value, shown: Option<String>) -> Result<bool, String> {
         let result = self.queue_call(&args).await;
         let id = args.field("id").map(text).unwrap_or_default();
         // A turn that did not stop for it keeps it for the turn's end: it shows in the queue.
         let queued_again = shown.as_deref().is_some_and(|item| self.in_queue(&id, item));
-        if !matches!(result, Ok(true)) || queued_again {
+        if !matches!(result, Ok(Some(false))) || queued_again {
             self.unshow(&shown);
         }
-        match result {
-            Ok(true) => Ok(()),
-            Ok(false) => Err("gone"),
-            Err(why) => Err(why),
-        }
+        result?.ok_or_else(|| "gone".into())
     }
 
-    async fn queue_call(self: &Rc<Self>, args: &Value) -> Result<bool, Outcome> {
+    async fn queue_call(self: &Rc<Self>, args: &Value) -> Result<Option<bool>, String> {
         let chats = CHATS.with(Rc::clone);
         let id = args.field("id").map(text).unwrap_or_default();
         let item = args.field("item").map(text).unwrap_or_default();
@@ -5814,10 +5810,10 @@ impl View {
                 engine::get()
                     .call("MoveQueuedMessage", params)
                     .await
-                    .map_err(|e| engine::outcome(&e))?;
-                return Ok(true);
+                    .map_err(host_words)?;
+                return Ok(Some(false));
             }
-            _ => return Err("failed"),
+            _ => return Err("failed".into()),
         };
         self.row_call(&id, &item, method, params, said, false).await
     }
@@ -5830,19 +5826,20 @@ impl View {
 
     // A row queued a moment ago reaches another device as the doc syncs, so a miss is asked again.
     // `just_queued`: this row was queued here a moment ago, so not being listed yet doesn't mean it left.
-    async fn row_call(&self, chat: &str, item: &str, method: &str, params: Json, said: &str, just_queued: bool) -> Result<bool, Outcome> {
+    // `None`: it had left. `Some(true)`: taken, and it goes once its files reach the host.
+    async fn row_call(&self, chat: &str, item: &str, method: &str, params: Json, said: &str, just_queued: bool) -> Result<Option<bool>, String> {
         let mut wait = std::time::Duration::from_millis(100);
         for _ in 0..6 {
             let answer = engine::get()
                 .call(method, params.clone())
                 .await
-                .map_err(|e| engine::outcome(&e))?;
+                .map_err(host_words)?;
             if answer[said].as_bool() != Some(false) {
-                return Ok(true);
+                return Ok(Some(answer["waitsForFiles"].as_bool() == Some(true)));
             }
             let here = self.in_queue(chat, item);
             if !here && !just_queued {
-                return Ok(false);
+                return Ok(None);
             }
             zgx::timer::sleep(wait).await;
             wait *= 2;
@@ -5850,10 +5847,19 @@ impl View {
         // Six seconds on, heard here and gone from the list: it ran as the next turn.
         let here = self.in_queue(chat, item);
         if just_queued && !here {
-            return Ok(false);
+            return Ok(None);
         }
         eprintln!("zeron-zgx: chat: {method} for {chat}: the host never found queued row {item}");
-        Err("failed")
+        Err("failed".into())
+    }
+}
+
+/// A refusal in the host's own words, or the code for one that never reached it.
+fn host_words(error: String) -> String {
+    match engine::outcome(&error) {
+        "failed" if error.starts_with("transport: ") || error == "connection closed" => "offline".into(),
+        "failed" => error,
+        code => code.into(),
     }
 }
 
@@ -11036,6 +11042,12 @@ fn session_value(chats: &Chats, open: &Open, offline: bool, sending: bool, editi
             if gate["kind"].as_str() == Some("reviewRequired") {
                 fields.push(("review", Value::Bool(true)));
             }
+            if q["awaitingFiles"].as_bool() == Some(true) {
+                fields.push(("uploading", Value::Bool(true)));
+            }
+            if q["sendNow"].is_string() {
+                fields.push(("going", Value::Bool(true)));
+            }
             if !q["config"].is_null() && runs_otherwise(config, &q["config"]) {
                 fields.push(("reconfigures", Value::Bool(true)));
             }
@@ -11918,6 +11930,8 @@ mod tests {
                 issued_at: 0,
                 edited_at: None,
                 delivery_gate: None,
+                send_now: None,
+                awaiting_files: false,
                 from_chat_id: from.map(str::to_owned),
                 computer_generation: None,
                 delegated_tasks: Vec::new(),
