@@ -40,6 +40,21 @@ pub fn script_counts(commands: usize, tools: usize) -> String {
     .join(" · ")
 }
 
+/// `show_image` or `show_visual`, whose picture is drawn on its own, by an MCP
+/// call's server and tool or another call's name (no server). Only Zeron's
+/// own: another server may ship a same-named tool.
+pub fn display_tool<'a>(server: Option<&str>, name: &'a str) -> Option<&'a str> {
+    let own = ["mcp__zeron__", "zeron__", "zeron.", "zeron/", "zeron_"]
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix));
+    let name = match server {
+        Some("zeron") => own.unwrap_or(name),
+        Some(_) => return None,
+        None => own?,
+    };
+    matches!(name, "show_image" | "show_visual").then_some(name)
+}
+
 pub const SAID_TOOLS: &[&str] = &[
     "plan",
     "read_thread",

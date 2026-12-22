@@ -9647,27 +9647,20 @@ fn compact_blocks(entry: &Json) -> Option<Value> {
     Some(Value::List(out.into()))
 }
 
-const DISPLAY_TOOLS: &[&str] = &["show_image", "show_visual"];
-
 fn display_tool(part: &Json) -> bool {
-    if part["kind"].as_str() != Some("tool") {
-        return false;
-    }
-    let call = &part["call"];
-    let name = match call["kind"].as_str() {
-        Some("mcp") => call["tool"].as_str(),
-        Some("unknown") => call["name"].as_str(),
-        _ => None,
-    };
-    name.and_then(|n| n.rsplit("__").next()).is_some_and(|n| DISPLAY_TOOLS.contains(&n))
+    display_name(part).is_some()
 }
 
 fn display_name(part: &Json) -> Option<&str> {
-    if !display_tool(part) {
+    if part["kind"].as_str() != Some("tool") {
         return None;
     }
     let call = &part["call"];
-    call["tool"].as_str().or(call["name"].as_str()).and_then(|n| n.rsplit("__").next())
+    match call["kind"].as_str()? {
+        "mcp" => tool_words::display_tool(call["server"].as_str().or(Some("")), call["tool"].as_str()?),
+        "unknown" => tool_words::display_tool(None, call["name"].as_str()?),
+        _ => None,
+    }
 }
 
 fn display_failed_block<'a>(part: &Json, later: impl IntoIterator<Item = &'a Json>) -> Option<Value> {

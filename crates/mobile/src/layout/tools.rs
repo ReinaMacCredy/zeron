@@ -574,14 +574,12 @@ pub(crate) fn hidden_call(parts: &[MessagePart], at: usize, streaming: bool) -> 
     }
 }
 
-/// `show_image` or `show_visual`.
 pub(crate) fn display_tool(call: &ToolCall) -> Option<&str> {
-    let name = match call {
-        ToolCall::Mcp { tool, .. } => tool,
-        ToolCall::Unknown { name, .. } => name,
-        _ => return None,
-    };
-    name.rsplit("__").next().filter(|name| matches!(*name, "show_image" | "show_visual"))
+    match call {
+        ToolCall::Mcp { server, tool, .. } => tool_words::display_tool(Some(server), tool),
+        ToolCall::Unknown { name, .. } => tool_words::display_tool(None, name),
+        _ => None,
+    }
 }
 
 // MARK: - Thoughts (desktop `thought_lines`, engine-width wrapping)
