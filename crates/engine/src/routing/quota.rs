@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::Deserialize;
-use zeron_proto::plan_usage::window_model;
-use zeron_proto::{AgentUsageWindow, ChildRoute, HarnessId, RouteTarget};
+use zeron_proto::routing::QuotaLimit;
+use zeron_proto::{AgentUsageWindow, ChildRoute, HarnessId, RouteTarget, plan_usage};
 
 use super::{NativePolicy, OutOfQuota, QuotaState, Resolved, RoutingSettings};
 use crate::agent_accounts::AgentAccounts;
@@ -23,43 +23,33 @@ pub struct CachedQuota {
     pub used_fraction: f64,
     pub resets_at: Option<i64>,
     pub fetched_at: i64,
-    pub exhausted_models: BTreeMap<String, Option<i64>>,
+    pub limits: Vec<QuotaLimit>,
     /// The provider said it refuses requests, whatever the windows read.
     pub refused: bool,
 }
 
 impl CachedQuota {
     pub fn from_windows(harness: HarnessId, windows: &[AgentUsageWindow], fetched_at: i64) -> Self {
-        let model = |window: &AgentUsageWindow| window_model(harness, &window.label);
-        let exhausted_models = windows
+        let limits: Vec<QuotaLimit> = windows
             .iter()
-            .filter(|window| window.used_fraction >= 1.0)
-            .filter_map(|window| {
-                let reset = window.resets_at.map(|at| at.timestamp_millis());
-                Some((model(window)?.to_string(), reset))
-            })
+            .map(|window| plan_usage::limit(harness, window))
             .collect();
-        let windows: Vec<&AgentUsageWindow> =
-            windows.iter().filter(|w| model(w).is_none()).collect();
-        let used_fraction = windows
-            .iter()
-            .map(|window| f64::from(window.used_fraction))
-            .fold(0.0, f64::max);
-        let exhausted = windows.iter().filter(|window| window.used_fraction >= 1.0);
-        let resets_at = exhausted
-            .filter_map(|window| window.resets_at.map(|at| at.timestamp_millis()))
-            .max()
-            .or_else(|| {
-                windows
-                    .iter()
-                    .filter_map(|window| window.resets_at.map(|at| at.timestamp_millis()))
-                    .min()
-            });
+        // With no window every model draws on, the harness has the room its emptiest group has.
+        let (used_fraction, resets_at) =
+            QuotaLimit::binding(limits.iter().filter(|limit| limit.models.is_none()))
+                .or_else(|| {
+                    by_group(&limits)
+                        .into_values()
+                        .min_by(|(a, a_reset), (b, b_reset)| {
+                            a.total_cmp(b).then(a_reset.cmp(b_reset))
+                        })
+                })
+                .unwrap_or_default();
         CachedQuota {
             used_fraction,
             resets_at,
             fetched_at,
-            exhausted_models,
+            limits,
             refused: false,
         }
     }
@@ -74,13 +64,29 @@ impl CachedQuota {
     }
 }
 
+fn by_group(limits: &[QuotaLimit]) -> BTreeMap<String, (f64, Option<i64>)> {
+    let groups: HashSet<&String> = limits
+        .iter()
+        .filter_map(|limit| limit.models.as_ref())
+        .collect();
+    groups
+        .into_iter()
+        .filter_map(|group| {
+            let own = limits
+                .iter()
+                .filter(|limit| limit.models.as_ref() == Some(group));
+            Some((group.clone(), QuotaLimit::binding(own)?))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Memo {
     pub until: i64,
     pub noted_at: i64,
 }
 
-/// `memo` is a harness-wide limit; `models` are limits on one model's own window, keyed by family.
+/// `memo` is a harness-wide limit; `models` are limits on one model group's own window, keyed by group.
 pub fn merge(
     cache: Option<CachedQuota>,
     memo: Option<Memo>,
@@ -94,11 +100,16 @@ pub fn merge(
                 .as_ref()
                 .is_none_or(|cache| cache.fetched_at <= memo.noted_at)
     };
-    let mut exhausted_models: BTreeMap<String, Option<i64>> = cache
+    let limits: Vec<QuotaLimit> = cache
         .iter()
-        .flat_map(|cache| &cache.exhausted_models)
-        .filter(|(_, at)| at.is_none_or(|at| at > now))
-        .map(|(family, at)| (family.clone(), *at))
+        .flat_map(|cache| &cache.limits)
+        .filter(|limit| limit.resets_at.is_none_or(|at| at > now))
+        .cloned()
+        .collect();
+    let mut exhausted_models: BTreeMap<String, Option<i64>> = by_group(&limits)
+        .into_iter()
+        .filter(|(_, (used, _))| *used >= 1.0)
+        .map(|(group, (_, resets_at))| (group, resets_at))
         .collect();
     exhausted_models.extend(
         models
@@ -113,6 +124,7 @@ pub fn merge(
             resets_at: Some(memo.until),
             exhausted: true,
             exhausted_models,
+            limits,
         };
     }
     match cache {
@@ -125,6 +137,7 @@ pub fn merge(
                 resets_at: cache.resets_at,
                 exhausted,
                 exhausted_models,
+                limits,
             }
         }
         None => QuotaState {
@@ -233,14 +246,14 @@ impl QuotaBook {
     }
 
     pub fn clear_on(&self, harness: HarnessId, account: Option<&str>, model: Option<&str>) {
-        let family = model.and_then(zeron_proto::routing::model_family);
+        let group = model.and_then(|model| plan_usage::limit_group(harness, model));
         self.limited
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|of, _| {
                 of.harness != harness
                     || !of.counts_for(account)
-                    || of.model.as_deref().is_some_and(|s| Some(s) != family)
+                    || of.model.is_some() && of.model != group
             });
     }
 
@@ -841,6 +854,104 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn each_model_group_answers_for_its_own_windows() {
+        const HOUR: i64 = 3_600_000;
+        let read = |harness, windows: &[(&str, f32, i64)]| {
+            let windows: Vec<AgentUsageWindow> = windows
+                .iter()
+                .map(|(label, used_fraction, hours)| AgentUsageWindow {
+                    label: (*label).into(),
+                    used_fraction: *used_fraction,
+                    resets_at: chrono::DateTime::from_timestamp_millis(NOW + hours * HOUR),
+                })
+                .collect();
+            merge(
+                Some(CachedQuota::from_windows(harness, &windows, NOW)),
+                None,
+                &BTreeMap::new(),
+                NOW,
+            )
+        };
+        let lines = |state: &QuotaState| {
+            state
+                .summary(NOW)
+                .into_iter()
+                .map(|(group, line)| format!("{group}: {line}"))
+                .collect::<Vec<_>>()
+        };
+
+        let google = [
+            ("Gemini Session", 0.0, 5),
+            ("Gemini Week", 0.998, 117),
+            ("Claude & GPT Week", 1.0, 33),
+        ];
+        let state = read(HarnessId::Antigravity, &google);
+        assert!(!state.exhausted, "Gemini still has room");
+        assert_eq!(
+            lines(&state),
+            [
+                "claude & gpt: week spent, resets in 1d09h",
+                "gemini: session 0%, resets in 5h00m; week 99%, resets in 4d21h",
+            ]
+        );
+        let opus = state.for_model(Some("claude-opus-5-5"));
+        assert!(
+            opus.exhausted && opus.resets_at == Some(NOW + 33 * HOUR),
+            "{opus:?}"
+        );
+        assert!(!state.for_model(Some("gemini-4-neon")).exhausted);
+        let both = read(
+            HarnessId::Antigravity,
+            &[("Gemini Week", 1.0, 117), google[2]],
+        );
+        assert!(
+            both.exhausted && both.resets_at == Some(NOW + 33 * HOUR),
+            "{both:?}"
+        );
+        assert_eq!(
+            both.for_model(Some("gemini-4-neon")).resets_at,
+            Some(NOW + 117 * HOUR)
+        );
+        assert_eq!(lines(&both).len(), 2);
+
+        let claude = read(
+            HarnessId::ClaudeCode,
+            &[("Week", 0.8, 36), ("Fable", 0.98, 36)],
+        );
+        assert_eq!(
+            lines(&claude),
+            [
+                "all models: week 80%, resets in 1d12h",
+                "fable: week 98%, resets in 1d12h"
+            ]
+        );
+        let devin = read(HarnessId::Devin, &[("Day", 0.0, 22), ("Week", 0.81, 118)]);
+        assert_eq!(
+            devin.resets_at,
+            Some(NOW + 118 * HOUR),
+            "the reset of the window that number is from"
+        );
+
+        let book = QuotaBook::new();
+        book.note_limit(
+            HarnessId::Antigravity,
+            Some("claude & gpt"),
+            Some(NOW + HOUR),
+            NOW,
+        );
+        let noted = book.state(HarnessId::Antigravity, NOW);
+        assert_eq!(lines(&noted), ["claude & gpt: spent, resets in 1h00m"]);
+        book.clear(HarnessId::Antigravity, Some("gemini-4-neon"));
+        assert!(
+            book.state(HarnessId::Antigravity, NOW)
+                .for_model(Some("claude-opus-5-5"))
+                .exhausted
+        );
+        book.clear(HarnessId::Antigravity, Some("claude-sonnet-5-5"));
+        assert!(!book.state(HarnessId::Antigravity, NOW).known);
     }
 
     #[test]

@@ -24,6 +24,39 @@ pub fn auto_compact_tokens(choice_id: &str) -> Option<u64> {
     }
 }
 
+/// What create_chat's `context` takes; `1m` is the most the model holds.
+pub const CONTEXT_SIZES: [&str; 6] = ["200k", "300k", "400k", "600k", "800k", "1m"];
+
+/// Codex's own id: a chat keeps Claude's `contextWindow` when it moves to Codex, which must not widen it.
+pub const CODEX_CONTEXT: &str = "codexContext";
+
+pub fn context_size_tokens(size: &str) -> Option<u64> {
+    context_window_tokens(size).or_else(|| auto_compact_tokens(size))
+}
+
+/// Sets the options that make a chat on `harness` hold `size`; false when that harness has none.
+pub fn set_context(
+    harness: HarnessId,
+    options: &mut serde_json::Map<String, serde_json::Value>,
+    size: &str,
+) -> bool {
+    match harness {
+        HarnessId::ClaudeCode => {
+            let window = if size == "200k" { "200k" } else { "1m" };
+            options.insert(CONTEXT_WINDOW.into(), window.into());
+            match auto_compact_tokens(size) {
+                Some(_) => options.insert(AUTO_COMPACT.into(), size.into()),
+                None => options.remove(AUTO_COMPACT),
+            };
+        }
+        HarnessId::Codex => {
+            options.insert(CODEX_CONTEXT.into(), size.into());
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Where a chat with these picks compacts; a custom window applies on 1M only.
 pub fn compact_threshold(window_choice: &str, compact_choice: &str) -> Option<u64> {
     let window = context_window_tokens(window_choice)?;
